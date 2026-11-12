@@ -109,6 +109,11 @@ impl History {
         self.undo.last().map(|s| s.seq)
     }
 
+    /// The sequence number of the step redo would restore (CV-7).
+    pub fn next_redo_seq(&self) -> Option<u64> {
+        self.redo.last().map(|s| s.seq)
+    }
+
     /// Ends the open typing group (caret movement, focus change).
     pub fn close_group(&mut self) {
         if let Some(s) = self.undo.last_mut() {

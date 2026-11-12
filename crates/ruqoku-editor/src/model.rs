@@ -1,6 +1,6 @@
 //! A document open for editing, shared by every view of it (AR-20).
 
-use gpui_kit::EventEmitter;
+use gpui_kit::{Context, EventEmitter};
 
 use ruqoku_core::assists::AssistConfig;
 use ruqoku_core::buffer::Buffer;
@@ -42,5 +42,17 @@ impl DocModel {
 
     pub fn doc(&self) -> &Document {
         self.buffer.doc()
+    }
+
+    /// Runs an edit on the buffer; when the text changed, every view of the
+    /// document and the shell's saving hear of it (AR-20).
+    pub fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> R) -> R {
+        let version = self.buffer.version;
+        let r = f(&mut self.buffer);
+        if self.buffer.version != version {
+            cx.emit(DocEvent::Edited);
+            cx.notify();
+        }
+        r
     }
 }

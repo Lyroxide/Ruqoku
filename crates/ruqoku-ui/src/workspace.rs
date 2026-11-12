@@ -23,7 +23,7 @@ use ruqoku_core::project::{ItemKind, Project, WritingMode, display_title};
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
 use ruqoku_core::warnings;
 use ruqoku_core::workspace::{CaretState, WorkspaceState};
-use ruqoku_editor::{DocEvent, DocModel, EditorConfig, EditorEvent, EditorView};
+use ruqoku_editor::{DocEvent, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, ViewSelection};
 
 use crate::actions::*;
 use crate::theme::{Chrome, chrome};
@@ -299,7 +299,7 @@ impl Workspace {
         if let (Some(id), Some(e)) = (self.current.clone(), self.editor.clone()) {
             let e = e.read(cx);
             let s = e.selection();
-            self.state.carets.insert(id, CaretState { para: s.head.para, off: s.head.off, scroll: e.scroll() });
+            self.state.carets.insert(id, CaretState { para: s.head.pos.para, off: s.head.pos.off, scroll: e.scroll() });
         }
     }
 
@@ -334,7 +334,7 @@ impl Workspace {
             let mut e = EditorView::new(model, mode, window, cx);
             e.zoom = if zoom > 0.0 { zoom.clamp(0.5, 3.0) } else { 1.0 };
             if let Some(c) = caret {
-                e.set_selection(ruqoku_core::history::Selection::caret(Pos::new(c.para, c.off)), cx);
+                e.set_selection(ViewSelection::caret(DocPos::new(0, Pos::new(c.para, c.off))), cx);
                 e.set_scroll(c.scroll);
             }
             e
@@ -388,7 +388,10 @@ impl Workspace {
     pub fn jump(&mut self, j: Jump, window: &mut Window, cx: &mut Context<Self>) {
         self.open_item(&j.item, true, window, cx);
         if let Some(e) = self.editor.clone() {
-            e.update(cx, |e, cx| e.jump_to(j.pos, cx));
+            e.update(cx, |e, cx| {
+                let src = (0..e.source_count()).find(|&s| e.source(s).read(cx).item == j.item).unwrap_or(0);
+                e.jump_to(DocPos::new(src, j.pos), cx);
+            });
         }
     }
 
@@ -807,11 +810,15 @@ impl Workspace {
         let footer_count = if sel.is_empty() {
             stats.map(|(c, _)| i18n::format_chars(c.primary(basis))).unwrap_or_default()
         } else {
-            let doc = editor.read(cx).doc.read(cx).doc().clone();
-            let n = count::count_range(&doc, sel.anchor, sel.head).primary(basis);
+            let e = editor.read(cx);
+            let mut c = Counts::default();
+            for (src, r) in e.selected_ranges(cx) {
+                c.add(&count::count_range(e.source(src).read(cx).doc(), r.start, r.end));
+            }
+            let n = c.primary(basis);
             i18n::t_args("count.selection_of", &[("n", &i18n::format_chars(n))])
         };
-        let read_only = editor.read(cx).doc.read(cx).buffer.read_only;
+        let read_only = editor.read(cx).caret_source().read(cx).buffer.read_only;
         let mode_label = match mode {
             WritingMode::Vertical => i18n::t("mode.toggle_v"),
             WritingMode::Horizontal => i18n::t("mode.toggle_h"),

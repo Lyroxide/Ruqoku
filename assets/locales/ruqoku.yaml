@@ -49,6 +49,7 @@ ruby.title: {en: "Ruby", ja: "ルビ"}
 ruby.placeholder: {en: "Reading", ja: "読み"}
 ruby.remove: {en: "Remove ruby", ja: "ルビを削除"}
 emphasis.skipped_ruby: {en: "Text with ruby was left without emphasis", ja: "ルビ付きの文字には傍点を付けませんでした"}
+span.one_document: {en: "Select text within one document", ja: "一つの文書の中で選択してください"}
 
 # Tree roots, templates and defaults
 root.manuscript: {en: "Manuscript", ja: "原稿"}

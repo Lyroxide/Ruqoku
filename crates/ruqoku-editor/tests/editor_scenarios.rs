@@ -1,0 +1,625 @@
+//! Scenario tests for the editor view through its real input paths: key
+//! bindings, the platform input handler and the IME protocol (§20.10 "Editor").
+//! They run headless; glyphs are not painted, but the text engine lays out
+//! with the bundled fonts, so caret movement and scrolling are real.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Bounds, ElementInputHandler, Entity, Focusable, InputEvent, InputHandler, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, UTF16Selection, Window, px, size,
+};
+
+use ruqoku_core::assists::AssistConfig;
+use ruqoku_core::notation;
+use ruqoku_core::project::WritingMode;
+use ruqoku_core::settings::AppSettings;
+use ruqoku_editor::{DocModel, DocPos, EditorConfig, EditorView, ViewSelection};
+use ruqoku_text::FontRegistry;
+
+fn fonts_dir() -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"))
+}
+
+fn setup(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let registry = Arc::new(FontRegistry::new(fonts_dir()));
+        cx.set_global(EditorConfig::new(AppSettings::default(), registry));
+        ruqoku_editor::actions::bind_keys(cx);
+    });
+}
+
+/// Assists off, so typed text is inserted literally.
+fn plain_assists() -> AssistConfig {
+    AssistConfig { bracket_pairing: false, wrap_selection: false, convert_notation: false, indent: false, ..AssistConfig::default() }
+}
+
+fn model(cx: &mut TestAppContext, text: &str, assist: AssistConfig) -> Entity<DocModel> {
+    let doc = notation::read_document(text);
+    cx.update(|cx| cx.new(|_| DocModel::new("doc", "", doc, false, assist)))
+}
+
+const SIZE: (f32, f32) = (800.0, 600.0);
+
+fn frame(window: &mut Window, cx: &mut App) {
+    window.refresh();
+    window.draw(cx).clear(cx);
+}
+
+/// The platform's text-input protocol, driven directly (no OS input method).
+struct Ime<'a> {
+    handler: ElementInputHandler<EditorView>,
+    window: &'a mut Window,
+}
+
+impl Ime<'_> {
+    fn commit_text(&mut self, text: &str, cx: &mut App) {
+        self.handler.replace_text_in_range(None, text, self.window, cx);
+        frame(self.window, cx);
+    }
+
+    fn compose_text(&mut self, text: &str, selected: Option<std::ops::Range<usize>>, cx: &mut App) {
+        self.handler.replace_and_mark_text_in_range(None, text, selected, self.window, cx);
+        frame(self.window, cx);
+    }
+
+    fn marked_text_range(&mut self, cx: &mut App) -> Option<std::ops::Range<usize>> {
+        self.handler.marked_text_range(self.window, cx)
+    }
+
+    fn selected_text_range(&mut self, cx: &mut App) -> Option<UTF16Selection> {
+        self.handler.selected_text_range(false, self.window, cx)
+    }
+}
+
+struct Ed {
+    window: AnyWindowHandle,
+    view: Entity<EditorView>,
+}
+
+fn open(cx: &mut TestAppContext, docs: &[Entity<DocModel>], mode: WritingMode) -> Ed {
+    let docs = docs.to_vec();
+    let handle = cx.open_window(size(px(SIZE.0), px(SIZE.1)), move |window, cx| EditorView::with_sources(docs, mode, window, cx));
+    let view = handle.update(cx, |_, _, cx| cx.entity()).expect("window");
+    let ed = Ed { window: handle.into(), view };
+    let v = ed.view.clone();
+    ed.with(cx, move |w, cx| {
+        v.read(cx).focus_handle(cx).focus(w, cx);
+        frame(w, cx);
+    });
+    ed
+}
+
+impl Ed {
+    fn with<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        cx.update_window(self.window, |_, window, cx| f(window, cx)).expect("window")
+    }
+
+    fn press(&self, cx: &mut TestAppContext, keys: &str) {
+        for k in keys.split(' ') {
+            self.with(cx, |w, cx| {
+                let Ok(key) = Keystroke::parse_with_os(k, cx.platform_info().os) else { panic!("bad keystroke {k}") };
+                frame(w, cx);
+                w.dispatch_keystroke(key, cx);
+                frame(w, cx);
+            });
+        }
+    }
+
+    /// Types characters one key at a time, as a keyboard without an IME does.
+    fn type_text(&self, cx: &mut TestAppContext, text: &str) {
+        for c in text.chars() {
+            let s = c.to_string();
+            self.with(cx, |w, cx| {
+                let Ok(mut key) = Keystroke::parse_with_os(&s, cx.platform_info().os) else { panic!("bad keystroke {s}") };
+                key.key_char = Some(s);
+                w.dispatch_keystroke(key, cx);
+                frame(w, cx);
+            });
+        }
+    }
+
+    fn ime<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Ime, &mut App) -> R) -> R {
+        let view = self.view.clone();
+        self.with(cx, move |w, cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(SIZE.0), px(SIZE.1)) };
+            let mut input = Ime { handler: ElementInputHandler::new(bounds, view), window: w };
+            f(&mut input, cx)
+        })
+    }
+
+    fn click(&self, cx: &mut TestAppContext, position: Point<Pixels>) {
+        self.with(cx, |w, cx| {
+            let modifiers = Modifiers::default();
+            w.dispatch_event(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }.to_platform_input(), cx);
+            frame(w, cx);
+            w.dispatch_event(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+            frame(w, cx);
+        });
+    }
+
+    /// (anchor, head) as (para, off) pairs, in a view of one document.
+    fn sel(&self, cx: &mut TestAppContext) -> ((usize, usize), (usize, usize)) {
+        let (a, h) = self.dsel(cx);
+        assert_eq!((a.0, h.0), (0, 0), "selection outside the first document");
+        ((a.1, a.2), (h.1, h.2))
+    }
+
+    /// (anchor, head) as (source, para, off).
+    fn dsel(&self, cx: &mut TestAppContext) -> ((usize, usize, usize), (usize, usize, usize)) {
+        self.view.read_with(cx, |v, _| {
+            let s = v.selection();
+            ((s.anchor.src, s.anchor.pos.para, s.anchor.pos.off), (s.head.src, s.head.pos.para, s.head.pos.off))
+        })
+    }
+
+    fn caret(&self, cx: &mut TestAppContext) -> (usize, usize) {
+        self.sel(cx).1
+    }
+
+    fn scroll(&self, cx: &mut TestAppContext) -> f32 {
+        self.view.read_with(cx, |v, _| v.scroll())
+    }
+}
+
+fn text(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
+    m.read_with(cx, |m, _| m.doc().plain_text())
+}
+
+#[gpui::test]
+fn typing_enter_and_backspace(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.type_text(cx, "あいう");
+    assert_eq!(text(cx, &m), "あいう");
+    assert_eq!(ed.caret(cx), (0, 9));
+    ed.press(cx, "enter");
+    ed.type_text(cx, "え");
+    assert_eq!(text(cx, &m), "あいう\nえ");
+    assert_eq!(ed.caret(cx), (1, 3));
+    ed.press(cx, "backspace backspace");
+    assert_eq!(text(cx, &m), "あいう");
+    assert_eq!(ed.caret(cx), (0, 9));
+    ed.press(cx, "left delete");
+    assert_eq!(text(cx, &m), "あい");
+}
+
+#[gpui::test]
+fn undo_and_redo_restore_text_and_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.type_text(cx, "雨");
+    ed.press(cx, "enter");
+    ed.type_text(cx, "風");
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), "雨\n");
+    assert_eq!(ed.caret(cx), (1, 0));
+    ed.press(cx, "ctrl-z ctrl-z");
+    assert_eq!(text(cx, &m), "");
+    assert_eq!(ed.caret(cx), (0, 0));
+    ed.press(cx, "ctrl-shift-z ctrl-shift-z ctrl-shift-z");
+    assert_eq!(text(cx, &m), "雨\n風");
+    assert_eq!(ed.caret(cx), (1, 3));
+}
+
+#[gpui::test]
+fn indent_assist_on_typing(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "", AssistConfig::default());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    // TA-8 for an IME commit; a bracket suppresses it and is paired (TA-1).
+    ed.ime(cx, |i, cx| i.commit_text("雨", cx));
+    assert_eq!(text(cx, &m), "\u{3000}雨");
+    ed.press(cx, "enter");
+    ed.ime(cx, |i, cx| i.commit_text("「", cx));
+    assert_eq!(text(cx, &m), "\u{3000}雨\n「」");
+    assert_eq!(ed.caret(cx), (1, "「".len()));
+}
+
+#[gpui::test]
+fn selection_movement_and_replacement(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "abc def\nghi", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    assert_eq!(ed.caret(cx), (0, 0));
+    ed.press(cx, "right right shift-right shift-right");
+    assert_eq!(ed.sel(cx), ((0, 2), (0, 4)));
+    ed.type_text(cx, "X");
+    assert_eq!(text(cx, &m), "abXdef\nghi");
+    // Down moves to the next paragraph keeping the goal position.
+    ed.press(cx, "down");
+    assert_eq!(ed.caret(cx).0, 1);
+    ed.press(cx, "ctrl-end");
+    assert_eq!(ed.caret(cx), (1, 3));
+    ed.press(cx, "ctrl-shift-home");
+    assert_eq!(ed.sel(cx), ((1, 3), (0, 0)));
+    ed.press(cx, "ctrl-a");
+    assert_eq!(ed.sel(cx), ((0, 0), (1, 3)));
+    ed.press(cx, "backspace");
+    assert_eq!(text(cx, &m), "");
+}
+
+#[gpui::test]
+fn vertical_keys_follow_the_writing_mode(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "あいう\nえお", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    // In vertical writing "down" is the next character and "left" the next line.
+    ed.press(cx, "down down");
+    assert_eq!(ed.caret(cx), (0, 6));
+    ed.press(cx, "left");
+    assert_eq!(ed.caret(cx).0, 1);
+    ed.press(cx, "up");
+    assert_eq!(ed.caret(cx).0, 1);
+}
+
+#[gpui::test]
+fn composition_commit_and_cancel(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "前後", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    ed.press(cx, "down");
+    // Compose: the document is unchanged while the marked text is shown.
+    ed.ime(cx, |i, cx| {
+        i.compose_text("かんじ", Some(3..3), cx);
+        assert_eq!(i.marked_text_range(cx), Some(1..4));
+        // Document-relative: 前 then the caret after かんじ.
+        let s = i.selected_text_range(cx).unwrap();
+        assert_eq!(s.range, 4..4);
+    });
+    assert_eq!(text(cx, &m), "前後");
+    ed.ime(cx, |i, cx| i.commit_text("漢字", cx));
+    assert_eq!(text(cx, &m), "前漢字後");
+    assert_eq!(ed.caret(cx), (0, "前漢字".len()));
+    // Cancel: an empty preedit restores the original offsets.
+    ed.ime(cx, |i, cx| {
+        i.compose_text("か", None, cx);
+        i.compose_text("", None, cx);
+        assert_eq!(i.marked_text_range(cx), None);
+    });
+    assert_eq!(text(cx, &m), "前漢字後");
+    assert_eq!(ed.caret(cx), (0, "前漢字".len()));
+}
+
+#[gpui::test]
+fn composition_over_a_selection_spanning_paragraphs(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "ab\ncd\nef", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.press(cx, "right shift-down");
+    assert_eq!(ed.sel(cx), ((0, 1), (1, 1)));
+    ed.ime(cx, |i, cx| {
+        i.compose_text("X", None, cx);
+        assert_eq!(i.marked_text_range(cx), Some(1..2));
+    });
+    assert_eq!(text(cx, &m), "ab\ncd\nef");
+    ed.ime(cx, |i, cx| i.commit_text("Y", cx));
+    assert_eq!(text(cx, &m), "aYd\nef");
+    assert_eq!(ed.caret(cx), (0, 2));
+}
+
+#[gpui::test]
+fn input_handler_reports_utf16_offsets(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "あ𠮷\nい", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.press(cx, "ctrl-end");
+    ed.ime(cx, |i, cx| {
+        let s = i.selected_text_range(cx).unwrap();
+        // あ (1) + 𠮷 (2) + line feed (1) + い (1).
+        assert_eq!(s.range, 5..5);
+    });
+}
+
+#[gpui::test]
+fn two_views_share_one_document(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "一二三四五", plain_assists());
+    let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    let b = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    b.press(cx, "ctrl-end");
+    assert_eq!(b.caret(cx), (0, 15));
+    a.press(cx, "ctrl-end");
+    a.press(cx, "backspace backspace");
+    assert_eq!(text(cx, &m), "一二三");
+    b.with(cx, frame);
+    // The other view's caret stays inside the shortened text.
+    assert_eq!(b.caret(cx), (0, 9));
+}
+
+#[gpui::test]
+fn long_documents_scroll_to_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let body: Vec<String> = (0..400).map(|i| format!("{i}行目の段落。")).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    assert_eq!(ed.scroll(cx), 0.0);
+    ed.press(cx, "ctrl-end");
+    ed.with(cx, frame);
+    assert_eq!(ed.caret(cx).0, 399);
+    let far = ed.scroll(cx);
+    assert!(far > 1000.0, "scrolled to the end: {far}");
+    ed.press(cx, "pageup");
+    assert!(ed.caret(cx).0 < 399);
+    assert!(ed.scroll(cx) < far);
+    ed.press(cx, "ctrl-home");
+    ed.with(cx, frame);
+    assert_eq!(ed.caret(cx), (0, 0));
+    assert_eq!(ed.scroll(cx), 0.0);
+}
+
+#[gpui::test]
+fn clicking_places_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "あいうえお\nかきくけこ", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.press(cx, "ctrl-end");
+    // Far below the text: the caret goes to the last paragraph.
+    ed.click(cx, gpui_kit::point(px(400.0), px(580.0)));
+    assert_eq!(ed.caret(cx).0, 1);
+    // Top-left of the text area: the first paragraph.
+    ed.click(cx, gpui_kit::point(px(5.0), px(5.0)));
+    assert_eq!(ed.caret(cx), (0, 0));
+}
+
+#[gpui::test]
+fn copy_and_paste_keep_notation(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "｜漢字《かんじ》の\n二段落目", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.press(cx, "ctrl-a ctrl-c ctrl-end");
+    ed.press(cx, "enter ctrl-v");
+    let written = m.read_with(cx, |m, _| notation::write_document(m.doc()));
+    assert_eq!(written, "｜漢字《かんじ》の\n二段落目\n｜漢字《かんじ》の\n二段落目\n");
+    assert_eq!(ed.caret(cx), (3, "二段落目".len()));
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), "漢字の\n二段落目\n");
+}
+
+#[gpui::test]
+fn the_title_sits_above_the_text(cx: &mut TestAppContext) {
+    setup(cx);
+    let doc = notation::read_document("本文");
+    let m = cx.update(|cx| cx.new(|_| DocModel::new("doc", "題名", doc, false, plain_assists())));
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.press(cx, "ctrl-end");
+    // A click on the title puts the caret at the start of the text.
+    ed.click(cx, gpui_kit::point(px(400.0), px(30.0)));
+    assert_eq!(ed.caret(cx), (0, 0));
+    ed.type_text(cx, "x");
+    assert_eq!(text(cx, &m), "x本文");
+}
+
+#[gpui::test]
+fn wheel_scrolls_without_moving_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let body: Vec<String> = (0..200).map(|i| format!("{i}")).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    ed.with(cx, |w, cx| {
+        let ev = gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(400.0), px(300.0)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-500.0))),
+            ..Default::default()
+        };
+        w.dispatch_event(ev.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    // ED-19: the vertical wheel scrolls a vertical text forward.
+    assert!(ed.scroll(cx) > 400.0, "scrolled: {}", ed.scroll(cx));
+    assert_eq!(ed.caret(cx), (0, 0));
+}
+
+// ---------------------------------------------------------------- several documents (AR-9, §6.1)
+
+fn titled(cx: &mut TestAppContext, title: &str, text: &str) -> Entity<DocModel> {
+    let doc = notation::read_document(text);
+    let (t, item) = (title.to_string(), title.to_string());
+    cx.update(|cx| cx.new(|_| DocModel::new(item, t, doc, false, plain_assists())))
+}
+
+impl Ed {
+    fn select(&self, cx: &mut TestAppContext, a: (usize, usize, usize), h: (usize, usize, usize)) {
+        let p = |(s, para, off): (usize, usize, usize)| DocPos::new(s, ruqoku_core::doc::Pos::new(para, off));
+        self.view.update(cx, |v, cx| v.set_selection(ViewSelection::new(p(a), p(h)), cx));
+        self.with(cx, frame);
+    }
+}
+
+#[gpui::test]
+fn movement_crosses_document_boundaries(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "一二\n三");
+    let b = titled(cx, "B", "四五");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    assert_eq!(ed.dsel(cx).1, (0, 0, 0));
+    ed.press(cx, "ctrl-end");
+    assert_eq!(ed.dsel(cx).1, (1, 0, 6));
+    ed.press(cx, "home left");
+    assert_eq!(ed.dsel(cx).1, (0, 1, 3));
+    ed.press(cx, "right");
+    assert_eq!(ed.dsel(cx).1, (1, 0, 0));
+    ed.press(cx, "up up");
+    assert_eq!(ed.dsel(cx).1.0, 0);
+    ed.press(cx, "ctrl-down ctrl-down");
+    assert_eq!(ed.dsel(cx).1, (1, 0, 0));
+}
+
+#[gpui::test]
+fn edits_go_to_the_document_holding_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "一");
+    let b = titled(cx, "B", "二");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Vertical);
+    ed.press(cx, "ctrl-end");
+    ed.type_text(cx, "x");
+    ed.press(cx, "enter");
+    ed.ime(cx, |i, cx| i.commit_text("三", cx));
+    assert_eq!(text(cx, &a), "一");
+    assert_eq!(text(cx, &b), "二x\n三");
+    assert_eq!(ed.dsel(cx).1, (1, 1, 3));
+    ed.view.read_with(cx, |v, cx| assert_eq!(v.caret_source().read(cx).item, "B"));
+}
+
+#[gpui::test]
+fn boundaries_survive_backspace_and_delete(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "一");
+    let b = titled(cx, "B", "二");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    // CV-4: Backspace at the start of a document and Delete at its end do nothing.
+    ed.select(cx, (1, 0, 0), (1, 0, 0));
+    ed.press(cx, "backspace");
+    ed.select(cx, (0, 0, 3), (0, 0, 3));
+    ed.press(cx, "delete ctrl-delete");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("一".into(), "二".into()));
+}
+
+#[gpui::test]
+fn a_selection_across_documents_is_replaced_without_joining(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "abc\ndef");
+    let b = titled(cx, "B", "ghi\njkl");
+    let c = titled(cx, "C", "mno");
+    let ed = open(cx, &[a.clone(), b.clone(), c.clone()], WritingMode::Horizontal);
+    ed.select(cx, (0, 0, 1), (2, 0, 2));
+    // CV-5: copied text joins the documents with one blank line.
+    ed.press(cx, "ctrl-c");
+    let copied = cx.read_from_clipboard().and_then(|i| i.text());
+    assert_eq!(copied.as_deref(), Some("bc\ndef\n\nghi\njkl\n\nmn"));
+    // CV-4: each document loses its part; the text typed goes into the first.
+    ed.type_text(cx, "X");
+    assert_eq!(text(cx, &a), "aX");
+    assert_eq!(text(cx, &b), "");
+    assert_eq!(text(cx, &c), "o");
+    assert_eq!(ed.dsel(cx), ((0, 0, 2), (0, 0, 2)));
+}
+
+#[gpui::test]
+fn undo_follows_the_order_of_edits_across_documents(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "");
+    let b = titled(cx, "B", "");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    ed.type_text(cx, "1");
+    ed.press(cx, "ctrl-end");
+    ed.type_text(cx, "2");
+    ed.press(cx, "ctrl-home");
+    ed.type_text(cx, "3");
+    // CV-7: the latest step among the documents shown, each from its own history.
+    ed.press(cx, "ctrl-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("1".into(), "2".into()));
+    ed.press(cx, "ctrl-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("1".into(), "".into()));
+    assert_eq!(ed.dsel(cx).1, (1, 0, 0));
+    ed.press(cx, "ctrl-shift-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("1".into(), "2".into()));
+    ed.press(cx, "ctrl-shift-z");
+    assert_eq!(text(cx, &a), "31");
+}
+
+#[gpui::test]
+fn reordering_keeps_the_caret_on_its_text(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "一二");
+    let b = titled(cx, "B", "三四");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    ed.select(cx, (1, 0, 3), (1, 0, 3));
+    ed.view.update(cx, |v, cx| v.set_sources(vec![b.clone(), a.clone()], cx));
+    ed.with(cx, frame);
+    assert_eq!(ed.dsel(cx).1, (0, 0, 3));
+    ed.type_text(cx, "x");
+    assert_eq!(text(cx, &b), "三x四");
+    // A document no longer shown loses the caret to the start.
+    ed.view.update(cx, |v, cx| v.set_sources(vec![a.clone()], cx));
+    ed.with(cx, frame);
+    assert_eq!(ed.dsel(cx).1, (0, 0, 0));
+}
+
+#[gpui::test]
+fn another_view_editing_above_keeps_this_view_still(cx: &mut TestAppContext) {
+    setup(cx);
+    let body: Vec<String> = (0..300).map(|i| format!("{i}行目")).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    let top = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    let deep = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    deep.press(cx, "ctrl-end pageup");
+    let before = deep.scroll(cx);
+    assert!(before > 1000.0);
+    // AR-6: a paragraph added above the viewport moves the scroll position with the text.
+    top.press(cx, "ctrl-home enter");
+    deep.with(cx, frame);
+    let after = deep.scroll(cx);
+    assert!(after > before, "{before} -> {after}");
+    assert!(after - before < 100.0, "{before} -> {after}");
+}
+
+#[gpui::test]
+fn two_thousand_documents_open_and_scroll(cx: &mut TestAppContext) {
+    setup(cx);
+    let docs: Vec<Entity<DocModel>> = (0..2000).map(|i| titled(cx, &format!("{i}"), "　雨が降っていた。\n「傘、忘れたの？」\n")).collect();
+    let ed = open(cx, &docs, WritingMode::Vertical);
+    ed.press(cx, "ctrl-end");
+    assert_eq!(ed.dsel(cx).1, (1999, 1, 27));
+    assert!(ed.scroll(cx) > 100_000.0, "{}", ed.scroll(cx));
+    ed.press(cx, "ctrl-home");
+    assert_eq!(ed.scroll(cx), 0.0);
+}
+
+#[gpui::test]
+fn deleting_a_selection_across_documents_deletes_only_the_selection(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "abc");
+    let b = titled(cx, "B", "def");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    // The selection's part in the first document is empty: nothing more goes.
+    ed.select(cx, (0, 0, 3), (1, 0, 1));
+    ed.press(cx, "backspace");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("abc".into(), "ef".into()));
+    ed.select(cx, (0, 0, 2), (1, 0, 1));
+    ed.press(cx, "delete");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("ab".into(), "f".into()));
+    assert_eq!(ed.dsel(cx), ((0, 0, 2), (0, 0, 2)));
+}
+
+#[gpui::test]
+fn a_bracket_typed_over_documents_replaces_rather_than_wraps(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = model(cx, "abc", AssistConfig::default());
+    let b = model(cx, "def", AssistConfig::default());
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    ed.select(cx, (0, 0, 1), (1, 0, 1));
+    ed.type_text(cx, "「");
+    assert_eq!(text(cx, &b), "ef");
+    assert!(!text(cx, &a).contains("bc"), "{}", text(cx, &a));
+}
+
+#[gpui::test]
+fn reflow_keeps_the_text_at_the_top_of_the_view(cx: &mut TestAppContext) {
+    setup(cx);
+    let body: Vec<String> = (0..200).map(|i| format!("{i:03}{}", "あ".repeat(60))).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.with(cx, |w, cx| {
+        let ev = gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(400.0), px(300.0)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-4000.0))),
+            ..Default::default()
+        };
+        w.dispatch_event(ev.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    let top = gpui_kit::point(px(200.0), px(150.0));
+    ed.click(cx, top);
+    let before = ed.caret(cx).0;
+    assert!(before > 20, "{before}");
+    // A narrower pane rewraps every paragraph (fit to pane).
+    cx.simulate_window_resize(ed.window, size(px(400.0), px(SIZE.1)));
+    ed.with(cx, frame);
+    ed.click(cx, gpui_kit::point(px(100.0), px(150.0)));
+    let after = ed.caret(cx).0;
+    assert!(after.abs_diff(before) <= 1, "{before} -> {after}");
+}
