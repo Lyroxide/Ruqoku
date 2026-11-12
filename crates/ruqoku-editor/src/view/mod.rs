@@ -41,6 +41,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::assists;
+use ruqoku_core::buffer::Delta;
 use ruqoku_core::doc::{Document, ExplicitMark, Mark, Pos};
 use ruqoku_core::history::Selection;
 use ruqoku_core::i18n;
@@ -83,6 +84,8 @@ struct Source {
     model: Entity<DocModel>,
     /// The buffer version the rows were last brought up to.
     version: u64,
+    /// The buffer version the view's positions in the document refer to.
+    mapped: u64,
 }
 
 /// A composition in progress (AR-16), in one document.
@@ -222,14 +225,30 @@ impl EditorView {
     fn attach(&mut self, docs: Vec<Entity<DocModel>>, cx: &mut Context<Self>) {
         self.source_subs = docs
             .iter()
-            .map(|d| {
-                cx.observe(d, |this: &mut Self, _, cx| {
-                    this.sync(cx);
-                    cx.notify();
-                })
+            .enumerate()
+            .flat_map(|(src, d)| {
+                [
+                    cx.observe(d, |this: &mut Self, _, cx| {
+                        this.sync(cx);
+                        cx.notify();
+                    }),
+                    cx.subscribe(d, move |this: &mut Self, _, ev: &DocEvent, cx| {
+                        if let DocEvent::Edited(delta) = ev {
+                            this.follow(src, delta, cx);
+                            this.sync(cx);
+                            cx.notify();
+                        }
+                    }),
+                ]
             })
             .collect();
-        self.sources = docs.into_iter().map(|model| Source { version: model.read(cx).buffer.version, model }).collect();
+        self.sources = docs
+            .into_iter()
+            .map(|model| {
+                let version = model.read(cx).buffer.version;
+                Source { model, version, mapped: version }
+            })
+            .collect();
         let models: Vec<&DocModel> = self.sources.iter().map(|s| s.model.read(cx)).collect();
         // Estimated for now; the first frame knows the style and re-estimates.
         self.rows = Rows::new(models.iter().map(|m| (m.title.as_str(), m.doc())), Estimate::default());
@@ -294,10 +313,49 @@ impl EditorView {
         self.sources[src].model.read(cx).buffer.read_only
     }
 
+    /// Moves this view's positions in one document through an edit made to
+    /// it, so that each stays on its text: a pane keeps its own caret while
+    /// another pane edits the same document (§3.4). A position at an
+    /// insertion point stays before the inserted text.
+    fn follow(&mut self, src: usize, delta: &Delta, cx: &App) {
+        let mapped = &mut self.sources[src].mapped;
+        if delta.to <= *mapped {
+            // Already followed: this view made the edit.
+            return;
+        }
+        let continues = delta.from == *mapped;
+        *mapped = delta.to;
+        if continues {
+            delta.map_all(self.positions_in(src), false);
+        }
+        // Positions are kept inside the text once every edit so far is
+        // followed: until then a later delta of the same update (a paste,
+        // then its indentation) still maps them. After a missed edit they
+        // are only kept inside the text.
+        let m = self.sources[src].model.read(cx);
+        if m.buffer.version == delta.to {
+            let doc = m.doc();
+            for p in self.positions_in(src) {
+                *p = doc.clamp(*p);
+            }
+        }
+    }
+
+    /// The view's positions in one document: the selection, the text a
+    /// composition replaces and where a drag began.
+    fn positions_in(&mut self, src: usize) -> impl Iterator<Item = &mut Pos> {
+        let replaces = self.composing.as_mut().and_then(|c| c.replaces.as_mut());
+        [&mut self.sel.anchor, &mut self.sel.head]
+            .into_iter()
+            .chain(replaces.into_iter().flat_map(|r| [&mut r.anchor, &mut r.head]))
+            .chain(self.drag_origin.as_mut().into_iter().flat_map(|r| [&mut r.start, &mut r.end]))
+            .filter(move |p| p.src == src)
+            .map(|p| &mut p.pos)
+    }
+
     /// Brings the rows up to date with every source's text and title. An
-    /// edit made elsewhere (another pane, a command) keeps this view's
-    /// positions inside the text, and an edit above the viewport does not
-    /// move the text on screen (AR-6).
+    /// edit above the viewport does not move the text on screen (AR-6); the
+    /// view's positions follow edits in `follow`.
     fn sync(&mut self, cx: &App) {
         for src in 0..self.sources.len() {
             let m = self.sources[src].model.read(cx);
@@ -324,19 +382,6 @@ impl EditorView {
             if self.composing.as_ref().is_some_and(|c| c.src == src) {
                 // The text under a composition changed: it no longer applies.
                 self.composing = None;
-            }
-            let replaces = self.composing.as_mut().and_then(|c| c.replaces.as_mut());
-            for p in [&mut self.sel.anchor, &mut self.sel.head].into_iter().chain(replaces.into_iter().flat_map(|r| [&mut r.anchor, &mut r.head])) {
-                if p.src == src {
-                    p.pos = doc.clamp(p.pos);
-                }
-            }
-            if let Some(r) = &mut self.drag_origin {
-                for p in [&mut r.start, &mut r.end] {
-                    if p.src == src {
-                        p.pos = doc.clamp(p.pos);
-                    }
-                }
             }
         }
     }

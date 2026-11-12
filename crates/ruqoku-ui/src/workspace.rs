@@ -274,7 +274,7 @@ impl Workspace {
         let queue = self.queue.clone();
         let item = id.to_string();
         let sub = cx.subscribe(&model, move |ws: &mut Workspace, m, ev: &DocEvent, cx| match ev {
-            DocEvent::Edited => {
+            DocEvent::Edited(_) => {
                 let mm = m.read(cx);
                 if !mm.buffer.read_only {
                     queue.text_changed(&path, mm.doc().clone(), mm.buffer.blank_on_save());

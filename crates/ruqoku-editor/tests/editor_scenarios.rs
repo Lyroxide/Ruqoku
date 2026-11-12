@@ -331,6 +331,111 @@ fn two_views_share_one_document(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn another_pane_editing_keeps_the_caret_on_its_text(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "一二三四五", plain_assists());
+    let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    let b = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    // B's caret after 三.
+    b.press(cx, "ctrl-end left left");
+    assert_eq!(b.caret(cx), (0, 9));
+    // Typing before it in A moves it along.
+    a.press(cx, "ctrl-home");
+    a.type_text(cx, "あい");
+    assert_eq!(b.caret(cx), (0, 15));
+    // A paragraph break before it carries it to the new paragraph.
+    a.press(cx, "enter");
+    assert_eq!(text(cx, &m), "あい\n一二三四五");
+    assert_eq!(b.caret(cx), (1, 9));
+    // Typing after it leaves it alone.
+    a.press(cx, "ctrl-end");
+    a.type_text(cx, "六");
+    assert_eq!(b.caret(cx), (1, 9));
+    // Undo in A is an edit like any other.
+    a.press(cx, "ctrl-z ctrl-z");
+    assert_eq!(text(cx, &m), "あい一二三四五");
+    assert_eq!(b.caret(cx), (0, 15));
+    // Deleting the text around it leaves it where the text was.
+    a.press(cx, "ctrl-home shift-end backspace");
+    assert_eq!(text(cx, &m), "");
+    assert_eq!(b.caret(cx), (0, 0));
+}
+
+#[gpui::test]
+fn another_pane_editing_keeps_the_selection_on_its_text(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "一二三\n四五六", plain_assists());
+    let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    let b = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    // B selects 五六.
+    b.press(cx, "ctrl-end shift-left shift-left");
+    assert_eq!(b.sel(cx), ((1, 9), (1, 3)));
+    a.press(cx, "ctrl-home enter");
+    a.type_text(cx, "序");
+    assert_eq!(text(cx, &m), "\n序一二三\n四五六");
+    assert_eq!(b.sel(cx), ((2, 9), (2, 3)));
+    // Joining its paragraph to the one before moves it into that paragraph.
+    a.press(cx, "down home backspace");
+    assert_eq!(text(cx, &m), "\n序一二三四五六");
+    assert_eq!(b.sel(cx), ((1, 21), (1, 15)));
+}
+
+#[gpui::test]
+fn another_pane_pasting_with_indentation_keeps_the_caret_on_its_text(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "abc", plain_assists());
+    m.update(cx, |m, _| m.indent_pasted = true);
+    let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    let b = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    b.press(cx, "ctrl-end");
+    assert_eq!(b.caret(cx), (0, 3));
+    // TA-12: the paste and the indentation after it are two edits in one update.
+    cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("\n\u{3000}「".to_string())));
+    a.press(cx, "ctrl-home ctrl-v");
+    assert_eq!(text(cx, &m), "\n「abc");
+    assert_eq!(b.caret(cx), (1, 6));
+}
+
+#[gpui::test]
+fn edits_are_announced_with_what_changed(cx: &mut TestAppContext) {
+    use ruqoku_core::buffer::Cause;
+    use ruqoku_core::history::StepKind;
+    use ruqoku_editor::DocEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    setup(cx);
+    let m = model(cx, "", plain_assists());
+    let heard: Rc<RefCell<Vec<Cause>>> = Rc::default();
+    let h = heard.clone();
+    cx.update(|cx| {
+        cx.subscribe(&m, move |_, ev: &DocEvent, _| {
+            if let DocEvent::Edited(d) = ev {
+                h.borrow_mut().extend(d.applied.iter().map(|a| a.cause));
+            }
+        })
+        .detach()
+    });
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    // Nothing to delete: no edit, so nothing to save.
+    ed.press(cx, "backspace delete");
+    assert!(heard.borrow().is_empty());
+    ed.type_text(cx, "雨");
+    ed.press(cx, "ctrl-z");
+    let kinds: Vec<_> = heard
+        .borrow()
+        .iter()
+        .map(|c| match *c {
+            Cause::Edit { kind, .. } => ("edit", kind),
+            Cause::Undo { kind, .. } => ("undo", kind),
+            Cause::Redo { kind, .. } => ("redo", kind),
+            Cause::Reset => ("reset", StepKind::Command),
+        })
+        .collect();
+    assert_eq!(kinds, [("edit", StepKind::Typing), ("undo", StepKind::Typing)]);
+}
+
+#[gpui::test]
 fn long_documents_scroll_to_the_caret(cx: &mut TestAppContext) {
     setup(cx);
     let body: Vec<String> = (0..400).map(|i| format!("{i}行目の段落。")).collect();
@@ -548,6 +653,7 @@ fn another_view_editing_above_keeps_this_view_still(cx: &mut TestAppContext) {
     let deep = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
     deep.press(cx, "ctrl-end pageup");
     let before = deep.scroll(cx);
+    let caret = deep.caret(cx);
     assert!(before > 1000.0);
     // AR-6: a paragraph added above the viewport moves the scroll position with the text.
     top.press(cx, "ctrl-home enter");
@@ -555,6 +661,8 @@ fn another_view_editing_above_keeps_this_view_still(cx: &mut TestAppContext) {
     let after = deep.scroll(cx);
     assert!(after > before, "{before} -> {after}");
     assert!(after - before < 100.0, "{before} -> {after}");
+    // And the caret with it.
+    assert_eq!(deep.caret(cx), (caret.0 + 1, caret.1));
 }
 
 #[gpui::test]

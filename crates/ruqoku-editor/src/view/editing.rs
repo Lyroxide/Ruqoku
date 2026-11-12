@@ -20,9 +20,13 @@ use crate::config::EditorConfig;
 use crate::ruby::{RubyPopover, RubyPopoverEvent};
 
 impl EditorView {
-    /// Runs an edit on one document's buffer, then brings the rows up to date.
+    /// Runs an edit on one document's buffer, then brings the view's
+    /// positions and rows up to date.
     pub(super) fn edit_doc<R>(&mut self, src: usize, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> R) -> R {
-        let r = self.sources[src].model.clone().update(cx, |m, cx| m.edit(cx, f));
+        let (r, delta) = self.sources[src].model.clone().update(cx, |m, cx| m.edit(cx, f));
+        if let Some(d) = delta {
+            self.follow(src, &d, cx);
+        }
         self.sync(cx);
         r
     }

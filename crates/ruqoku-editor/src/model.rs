@@ -1,9 +1,11 @@
 //! A document open for editing, shared by every view of it (AR-20).
 
+use std::sync::Arc;
+
 use gpui_kit::{Context, EventEmitter};
 
 use ruqoku_core::assists::AssistConfig;
-use ruqoku_core::buffer::Buffer;
+use ruqoku_core::buffer::{Buffer, Delta};
 use ruqoku_core::doc::Document;
 
 pub struct DocModel {
@@ -19,8 +21,9 @@ pub struct DocModel {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocEvent {
-    /// The text changed.
-    Edited,
+    /// The text changed, and how: views of the document keep their positions
+    /// on their text, and the session count reads it (TG-10).
+    Edited(Arc<Delta>),
     /// Flush requested by the view (focus lost, AS-2).
     Flush,
 }
@@ -44,15 +47,16 @@ impl DocModel {
         self.buffer.doc()
     }
 
-    /// Runs an edit on the buffer; when the text changed, every view of the
-    /// document and the shell's saving hear of it (AR-20).
-    pub fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> R) -> R {
-        let version = self.buffer.version;
+    /// Runs an edit on the buffer. When the text changed, every view of the
+    /// document and the shell's saving hear what changed (AR-20); the delta
+    /// is also returned to the caller, which has heard it then.
+    pub fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> R) -> (R, Option<Arc<Delta>>) {
         let r = f(&mut self.buffer);
-        if self.buffer.version != version {
-            cx.emit(DocEvent::Edited);
+        let delta = self.buffer.take_delta().map(Arc::new);
+        if let Some(d) = &delta {
+            cx.emit(DocEvent::Edited(d.clone()));
             cx.notify();
         }
-        r
+        (r, delta)
     }
 }

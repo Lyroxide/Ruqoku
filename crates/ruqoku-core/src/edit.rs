@@ -72,6 +72,98 @@ impl Change {
         }
         Some(Change { start: u0, old, new })
     }
+
+    /// The text this change replaced, narrowed from whole paragraphs to
+    /// where the text differs, so that positions can be mapped through it.
+    /// Where the inserted text repeats its surroundings ("aa" to "aaa") the
+    /// difference is placed as late as possible. A change of spans alone
+    /// replaces nothing.
+    pub fn replacement(&self) -> Replacement {
+        let (old, new, start) = (&self.old, &self.new, self.start);
+        // Whole paragraphs inserted or removed; the engine does not make these.
+        if old.is_empty() || new.is_empty() {
+            let at = Pos::new(start, 0);
+            return Replacement { range: at..Pos::new(start + old.len(), 0), inserted_end: Pos::new(start + new.len(), 0) };
+        }
+        // The texts are read as old and new paragraphs joined by line feeds;
+        // the difference lies between their common prefix and suffix.
+        let mut i = 0;
+        while i + 1 < old.len() && i + 1 < new.len() && old[i].text == new[i].text {
+            i += 1;
+        }
+        let prefix = old[..i].iter().map(|p| p.text.len() + 1).sum::<usize>() + common_prefix(&old[i].text, &new[i].text);
+        let mut suffix = 0;
+        let (mut io, mut inn) = (old.len(), new.len());
+        loop {
+            let (o, n) = (&old[io - 1].text, &new[inn - 1].text);
+            let k = common_suffix(o, n);
+            suffix += k;
+            if k < o.len() || k < n.len() || io == 1 || inn == 1 {
+                break;
+            }
+            // Whole paragraphs alike: the line feed before them is shared too.
+            suffix += 1;
+            io -= 1;
+            inn -= 1;
+        }
+        let (old_len, new_len) = (joined_len(old), joined_len(new));
+        let suffix = suffix.min(old_len.min(new_len) - prefix);
+        let at = |paras: &[Arc<Paragraph>], x: usize| {
+            let (para, off) = locate(paras, x);
+            Pos::new(start + para, off)
+        };
+        Replacement { range: at(old, prefix)..at(old, old_len - suffix), inserted_end: at(new, new_len - suffix) }
+    }
+}
+
+/// The length of paragraphs' texts joined by line feeds.
+fn joined_len(paras: &[Arc<Paragraph>]) -> usize {
+    paras.iter().map(|p| p.text.len() + 1).sum::<usize>().saturating_sub(1)
+}
+
+/// The paragraph and offset of byte `x` of paragraphs' texts joined by line feeds.
+fn locate(paras: &[Arc<Paragraph>], mut x: usize) -> (usize, usize) {
+    for (i, p) in paras.iter().enumerate() {
+        if x <= p.text.len() {
+            return (i, x);
+        }
+        x -= p.text.len() + 1;
+    }
+    unreachable!("offset beyond the paragraphs")
+}
+
+/// The bytes `a` and `b` share at their start, ending on a character boundary.
+fn common_prefix(a: &str, b: &str) -> usize {
+    let mut n = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    while !a.is_char_boundary(n) {
+        n -= 1;
+    }
+    n
+}
+
+/// The bytes `a` and `b` share at their end, starting on a character boundary.
+fn common_suffix(a: &str, b: &str) -> usize {
+    let mut n = a.bytes().rev().zip(b.bytes().rev()).take_while(|(x, y)| x == y).count();
+    while !a.is_char_boundary(a.len() - n) {
+        n -= 1;
+    }
+    n
+}
+
+/// A replaced stretch of text: the range it covered in the document before,
+/// and the end of what replaced it in the document after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replacement {
+    pub range: Range<Pos>,
+    pub inserted_end: Pos,
+}
+
+impl Replacement {
+    /// Maps a position in the document before to the document after.
+    /// `after` decides where a position at the insertion point goes.
+    pub fn map(&self, p: Pos, after: bool) -> Pos {
+        map_pos(p, &self.range, self.inserted_end, after)
+    }
 }
 
 /// The result of an edit.
@@ -807,5 +899,130 @@ mod tests {
         let (_, n, _) = format_indentation(&mut d, 0..len, &['「', '『', '（', '【'], Selection::default());
         assert_eq!(n, 2);
         assert_eq!(d.plain_text(), "　雨\n「はい」\n「いいえ」\n\n　既に");
+    }
+
+    /// The replacement of the edit that replaces `range` in `text` with `ins`.
+    fn replacement_of(text: &str, range: Range<Pos>, ins: &str) -> Replacement {
+        let mut d = Document::from_plain(text);
+        let frag: Vec<Paragraph> = ins.split('\n').map(Paragraph::new).collect();
+        replace(&mut d, range, &frag, InsertMode::Typed).change.replacement()
+    }
+
+    #[test]
+    fn replacement_narrows_to_the_differing_text() {
+        let p = Pos::new;
+        // Typing inside a paragraph.
+        let r = replacement_of("一二\n三四五\n六", p(1, 3)..p(1, 3), "あい");
+        assert_eq!(r, Replacement { range: p(1, 3)..p(1, 3), inserted_end: p(1, 9) });
+        assert_eq!(r.map(p(1, 6), false), p(1, 12));
+        assert_eq!(r.map(p(1, 3), false), p(1, 3));
+        assert_eq!(r.map(p(1, 3), true), p(1, 9));
+        assert_eq!(r.map(p(2, 3), false), p(2, 3));
+        // A paragraph break moves the rest of the paragraph and the paragraphs after it.
+        let r = replacement_of("一二\n三四五\n六", p(1, 3)..p(1, 3), "\n");
+        assert_eq!(r.map(p(1, 6), false), p(2, 3));
+        assert_eq!(r.map(p(2, 0), false), p(3, 0));
+        assert_eq!(r.map(p(0, 6), false), p(0, 6));
+        // Deleting across paragraphs: positions inside go to its start.
+        let r = replacement_of("一二\n三四五\n六", p(0, 3)..p(1, 6), "");
+        assert_eq!(r.range, p(0, 3)..p(1, 6));
+        assert_eq!(r.map(p(1, 3), false), p(0, 3));
+        assert_eq!(r.map(p(1, 9), false), p(0, 6));
+        assert_eq!(r.map(p(2, 3), false), p(1, 3));
+        // Replacing with the same text replaces nothing.
+        let r = replacement_of("一二三", p(0, 3)..p(0, 6), "二");
+        assert!(r.range.is_empty());
+        assert_eq!(r.map(p(0, 3), false), p(0, 3));
+        assert_eq!(r.map(p(0, 6), false), p(0, 6));
+        // A repeated character: the difference is placed last.
+        let r = replacement_of("ああ", p(0, 0)..p(0, 0), "あ");
+        assert_eq!(r, Replacement { range: p(0, 6)..p(0, 6), inserted_end: p(0, 9) });
+    }
+
+    #[test]
+    fn a_change_of_spans_replaces_no_text() {
+        let mut d = doc("強調する");
+        let c = toggle_emphasis(&mut d, Pos::new(0, 0)..Pos::new(0, 6)).changes.remove(0);
+        let r = c.replacement();
+        assert!(r.range.is_empty());
+        assert_eq!(r.map(Pos::new(0, 9), false), Pos::new(0, 9));
+    }
+
+    #[test]
+    fn whole_paragraph_changes_map_like_line_edits() {
+        let para = |s: &str| Arc::new(Paragraph::new(s));
+        // Two paragraphs inserted before paragraph 1.
+        let c = Change { start: 1, old: vec![], new: vec![para("x"), para("y")] };
+        let r = c.replacement();
+        assert_eq!(r.map(Pos::new(1, 2), false), Pos::new(3, 2));
+        assert_eq!(r.map(Pos::new(0, 2), false), Pos::new(0, 2));
+        // Paragraphs 1 and 2 removed.
+        let c = Change { start: 1, old: vec![para("x"), para("y")], new: vec![] };
+        let r = c.replacement();
+        assert_eq!(r.map(Pos::new(2, 1), false), Pos::new(1, 0));
+        assert_eq!(r.map(Pos::new(3, 2), false), Pos::new(1, 2));
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn text() -> impl Strategy<Value = String> {
+        prop::collection::vec(prop_oneof![Just("a"), Just("あ"), Just("\n"), Just("e\u{301}")], 0..10).prop_map(|v| v.concat())
+    }
+
+    /// The position at byte `x` of a document's text joined by line feeds, and back.
+    fn pos_at(d: &Document, mut x: usize) -> Pos {
+        for (i, p) in d.paragraphs().iter().enumerate() {
+            if x <= p.text.len() {
+                return Pos::new(i, x);
+            }
+            x -= p.text.len() + 1;
+        }
+        unreachable!()
+    }
+    fn offset_of(d: &Document, p: Pos) -> usize {
+        d.paragraphs()[..p.para].iter().map(|q| q.text.len() + 1).sum::<usize>() + p.off
+    }
+    fn boundary(s: &str, x: usize) -> usize {
+        (0..=x.min(s.len())).rev().find(|&i| s.is_char_boundary(i)).unwrap()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(3000))]
+
+        /// The narrowed replacement describes the edit exactly, and positions
+        /// keep the text on their side of it.
+        #[test]
+        fn replacement_describes_the_edit(t in text(), a in 0usize..40, b in 0usize..40, ins in text()) {
+            let before = Document::from_plain(&t);
+            let (a, b) = (boundary(&t, a.min(b)), boundary(&t, a.max(b)));
+            let mut after = before.clone();
+            let frag: Vec<Paragraph> = ins.split('\n').map(Paragraph::new).collect();
+            let e = replace(&mut after, pos_at(&before, a)..pos_at(&before, b), &frag, InsertMode::Typed);
+            let r = e.change.replacement();
+            let (o, n) = (before.plain_text(), after.plain_text());
+            let (ra, rb, ie) = (offset_of(&before, r.range.start), offset_of(&before, r.range.end), offset_of(&after, r.inserted_end));
+            prop_assert!(ra <= rb && ra <= ie);
+            prop_assert_eq!(&o[..ra], &n[..ra]);
+            prop_assert_eq!(&o[rb..], &n[ie..]);
+            for x in (0..=o.len()).filter(|&x| o.is_char_boundary(x)) {
+                let p = pos_at(&before, x);
+                let m = offset_of(&after, r.map(p, false));
+                if x <= ra {
+                    prop_assert_eq!(m, x);
+                } else if x >= rb {
+                    prop_assert_eq!(&n[m..], &o[x..]);
+                } else {
+                    prop_assert_eq!(m, ra);
+                }
+                // Paragraphs the change does not touch move exactly as the edit says.
+                if p.para < e.change.start || p.para >= e.change.start + e.change.old.len() {
+                    prop_assert_eq!(r.map(p, false), e.map(p, false));
+                }
+            }
+        }
     }
 }
