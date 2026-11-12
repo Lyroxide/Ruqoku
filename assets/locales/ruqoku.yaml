@@ -175,7 +175,17 @@ tree.title: {en: "Tree", ja: "ツリー"}
 tree.toggle: {en: "Show or hide the tree", ja: "ツリーの表示を切り替え"}
 tree.restore: {en: "Restore", ja: "元に戻す"}
 tree.trashed: {en: "Moved to the trash", ja: "ごみ箱に移動しました"}
-tree.failed: {en: "The change could not be saved: {error}", ja: "変更を保存できませんでした：{error}"}
+tree.error.no_item: {en: "The item no longer exists", ja: "項目が見つかりません"}
+tree.error.root: {en: "Top-level folders cannot be moved or deleted", ja: "最上位のフォルダは移動も削除もできません"}
+tree.error.fixed_root: {en: "Manuscript, Research and Trash cannot be renamed", ja: "原稿・資料・ごみ箱の名前は変更できません"}
+tree.error.cannot_hold: {en: "Images and web pages cannot hold other items", ja: "画像やウェブページの中には項目を置けません"}
+tree.error.into_itself: {en: "An item cannot be moved into itself", ja: "項目をそれ自身の中には移動できません"}
+tree.error.manuscript_kind: {en: "Only documents and folders can go in the Manuscript", ja: "原稿に置けるのは文書とフォルダだけです"}
+tree.error.in_trash: {en: "Items in the trash must be restored first", ja: "ごみ箱の中の項目は、先に元に戻してください"}
+tree.error.bad_place: {en: "Items cannot be placed there", ja: "その位置には置けません"}
+tree.error.unknown_value: {en: "That label, status or keyword no longer exists", ja: "そのラベル・ステータス・キーワードはもうありません"}
+tree.error.invalid_id: {en: "This item's folder has a name that cannot be written to", ja: "この項目のフォルダ名には書き込めません"}
+tree.error.changed: {en: "The item has changed since, so this step cannot be undone", ja: "その後に項目が変更されたため、この操作は取り消せません"}
 
 # Copy for posting and export
 copy.title: {en: "Copy for posting", ja: "投稿用にコピー"}

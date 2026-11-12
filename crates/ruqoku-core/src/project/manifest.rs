@@ -1,0 +1,262 @@
+//! The manifest `project.ruqoku` (§19.4).
+
+use std::str::FromStr;
+
+use toml_edit::{ArrayOfTables, DocumentMut, Item as TItem, Table, value};
+
+use super::item::{ItemId, datetime_of, datetime_value, is_valid_id};
+use super::{APP_VERSION, FORMAT, OpenError, WritingMode};
+use crate::count::CountBasis;
+use crate::export::{ExportOptions, Site};
+use crate::i18n::{self, Lang};
+use crate::util;
+
+/// A label (MD-1). Items refer to it by `id`, so a rename touches no item file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label {
+    pub id: String,
+    pub name: String,
+    /// `#RRGGBB`.
+    pub color: String,
+}
+
+/// A status (MD-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub id: String,
+    pub name: String,
+}
+
+/// A project-wide keyword (MD-4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keyword {
+    pub id: String,
+    pub name: String,
+    /// `#RRGGBB`, or empty before one is assigned.
+    pub color: String,
+}
+
+/// The manifest, with unknown keys preserved (PF-8).
+#[derive(Clone, Debug)]
+pub struct Manifest {
+    toml: DocumentMut,
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub created: String,
+    pub default_mode: WritingMode,
+    pub primary_count: CountBasis,
+    pub sites: Vec<Site>,
+    pub keep_explicit_marks: bool,
+    pub narou_emphasis: char,
+    pub separator_blank_lines: usize,
+    pub separator_line: String,
+    pub manuscript: ItemId,
+    pub research: ItemId,
+    pub trash: ItemId,
+    /// Whether the `。」` warning is on for this project (TA-13 "Ignore in this project").
+    pub warn_period: bool,
+    /// The renamable titles of the label and status fields (MD-2).
+    pub label_title: String,
+    pub status_title: String,
+    pub labels: Vec<Label>,
+    pub statuses: Vec<Status>,
+    pub keywords: Vec<Keyword>,
+}
+
+impl Manifest {
+    /// The manifest of a new project, with the default labels and statuses
+    /// named in `lang` (MD-1, MD-3, IN-7).
+    pub(super) fn new(title: &str, mode: WritingMode, roots: [ItemId; 3], lang: Lang) -> Manifest {
+        const LABELS: [(&str, &str); 6] = [
+            ("label.red", "#D9534F"),
+            ("label.orange", "#E8893A"),
+            ("label.yellow", "#D4B23A"),
+            ("label.green", "#4FA36B"),
+            ("label.blue", "#4A7FD6"),
+            ("label.purple", "#8E6FD8"),
+        ];
+        const STATUSES: [&str; 4] = ["status.todo", "status.draft", "status.revising", "status.done"];
+        let [manuscript, research, trash] = roots;
+        Manifest {
+            toml: DocumentMut::new(),
+            id: util::new_ulid(),
+            title: title.to_string(),
+            author: String::new(),
+            created: util::now_rfc3339(),
+            default_mode: mode,
+            primary_count: CountBasis::NoWhitespace,
+            sites: Vec::new(),
+            keep_explicit_marks: false,
+            narou_emphasis: '・',
+            separator_blank_lines: 1,
+            separator_line: String::new(),
+            manuscript,
+            research,
+            trash,
+            warn_period: true,
+            label_title: i18n::tr_in(lang, "field.label"),
+            status_title: i18n::tr_in(lang, "field.status"),
+            labels: LABELS
+                .iter()
+                .enumerate()
+                .map(|(i, (k, c))| Label { id: format!("lbl-{:02}", i + 1), name: i18n::tr_in(lang, k), color: c.to_string() })
+                .collect(),
+            statuses: STATUSES
+                .iter()
+                .enumerate()
+                .map(|(i, k)| Status { id: format!("st-{:02}", i + 1), name: i18n::tr_in(lang, k) })
+                .collect(),
+            keywords: Vec::new(),
+        }
+    }
+
+    pub fn export_options(&self) -> ExportOptions {
+        ExportOptions {
+            keep_explicit_marks: self.keep_explicit_marks,
+            narou_emphasis: self.narou_emphasis,
+            separator_blank_lines: self.separator_blank_lines,
+            separator_line: self.separator_line.clone(),
+            crlf: false,
+            bom: false,
+        }
+    }
+
+    pub fn label(&self, id: &str) -> Option<&Label> {
+        self.labels.iter().find(|l| l.id == id)
+    }
+
+    pub fn status(&self, id: &str) -> Option<&Status> {
+        self.statuses.iter().find(|s| s.id == id)
+    }
+
+    pub fn keyword(&self, id: &str) -> Option<&Keyword> {
+        self.keywords.iter().find(|k| k.id == id)
+    }
+
+    pub(super) fn to_toml(&self) -> String {
+        let mut d = self.toml.clone();
+        d["format"] = value(FORMAT);
+        d["id"] = value(&self.id);
+        d["title"] = value(&self.title);
+        d["author"] = value(&self.author);
+        d["created"] = datetime_value(&self.created);
+        d["app_version"] = value(APP_VERSION);
+        let tbl = |d: &mut DocumentMut, k: &str| {
+            if !d.contains_table(k) {
+                d[k] = TItem::Table(Table::new());
+            }
+        };
+        tbl(&mut d, "writing");
+        d["writing"]["default_mode"] = value(self.default_mode.as_str());
+        d["writing"]["primary_count"] = value(match self.primary_count {
+            CountBasis::NoWhitespace => "no_whitespace",
+            CountBasis::All => "all",
+        });
+        tbl(&mut d, "posting");
+        d["posting"]["sites"] = value(self.sites.iter().map(|s| s.as_str()).collect::<toml_edit::Array>());
+        d["posting"]["keep_explicit_marks"] = value(self.keep_explicit_marks);
+        d["posting"]["narou_emphasis"] = value(self.narou_emphasis.to_string());
+        tbl(&mut d, "export");
+        d["export"]["separator_blank_lines"] = value(self.separator_blank_lines as i64);
+        d["export"]["separator_line"] = value(&self.separator_line);
+        tbl(&mut d, "assists");
+        d["assists"]["warn_period_before_bracket"] = value(self.warn_period);
+        tbl(&mut d, "fields");
+        d["fields"]["label_title"] = value(&self.label_title);
+        d["fields"]["status_title"] = value(&self.status_title);
+        write_rows(&mut d, "labels", self.labels.iter().map(|l| (&l.id, vec![("name", &l.name), ("color", &l.color)])));
+        write_rows(&mut d, "statuses", self.statuses.iter().map(|s| (&s.id, vec![("name", &s.name)])));
+        write_rows(&mut d, "keywords", self.keywords.iter().map(|k| (&k.id, vec![("name", &k.name), ("color", &k.color)])));
+        tbl(&mut d, "roots");
+        d["roots"]["manuscript"] = value(&self.manuscript);
+        d["roots"]["research"] = value(&self.research);
+        d["roots"]["trash"] = value(&self.trash);
+        d.to_string()
+    }
+
+    pub(super) fn from_toml(s: &str) -> Result<Manifest, OpenError> {
+        let d = DocumentMut::from_str(s).map_err(|e| OpenError::Corrupt(e.to_string()))?;
+        let format = d.get("format").and_then(|v| v.as_integer()).ok_or_else(|| OpenError::Corrupt("missing format".into()))?;
+        if format > FORMAT {
+            let by = d.get("app_version").and_then(|v| v.as_str()).unwrap_or("?").to_string();
+            return Err(OpenError::NewerFormat { format, written_by: by });
+        }
+        let get = |t: &str, k: &str| d.get(t).and_then(|x| x.get(k));
+        let s_of = |v: Option<&TItem>| v.and_then(|x| x.as_str()).map(str::to_string);
+        // SP-6: root IDs become folder names, so anything that is not a plain name is refused.
+        let root = |k: &str| match s_of(get("roots", k)) {
+            None => Err(OpenError::Corrupt(format!("missing root {k}"))),
+            Some(id) if !is_valid_id(&id) => Err(OpenError::Corrupt(format!("invalid root {k}"))),
+            Some(id) => Ok(id),
+        };
+        let row = |t: &Table, k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        Ok(Manifest {
+            id: s_of(d.get("id")).unwrap_or_else(util::new_ulid),
+            title: s_of(d.get("title")).unwrap_or_default(),
+            author: s_of(d.get("author")).unwrap_or_default(),
+            created: datetime_of(d.get("created")).unwrap_or_else(util::now_rfc3339),
+            default_mode: match s_of(get("writing", "default_mode")).as_deref() {
+                Some("horizontal") => WritingMode::Horizontal,
+                _ => WritingMode::Vertical,
+            },
+            primary_count: match s_of(get("writing", "primary_count")).as_deref() {
+                Some("all") => CountBasis::All,
+                _ => CountBasis::NoWhitespace,
+            },
+            sites: get("posting", "sites")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_str().and_then(Site::parse)).collect())
+                .unwrap_or_default(),
+            keep_explicit_marks: get("posting", "keep_explicit_marks").and_then(|v| v.as_bool()).unwrap_or(false),
+            narou_emphasis: s_of(get("posting", "narou_emphasis")).and_then(|s| s.chars().next()).unwrap_or('・'),
+            separator_blank_lines: get("export", "separator_blank_lines").and_then(|v| v.as_integer()).unwrap_or(1).clamp(0, 20)
+                as usize,
+            separator_line: s_of(get("export", "separator_line")).unwrap_or_default(),
+            warn_period: get("assists", "warn_period_before_bracket").and_then(|v| v.as_bool()).unwrap_or(true),
+            manuscript: root("manuscript")?,
+            research: root("research")?,
+            trash: root("trash")?,
+            label_title: s_of(get("fields", "label_title")).unwrap_or_else(|| i18n::t("field.label")),
+            status_title: s_of(get("fields", "status_title")).unwrap_or_else(|| i18n::t("field.status")),
+            labels: rows(&d, "labels").map(|(id, t)| Label { id, name: row(t, "name"), color: row(t, "color") }).collect(),
+            statuses: rows(&d, "statuses").map(|(id, t)| Status { id, name: row(t, "name") }).collect(),
+            keywords: rows(&d, "keywords").map(|(id, t)| Keyword { id, name: row(t, "name"), color: row(t, "color") }).collect(),
+            toml: d,
+        })
+    }
+}
+
+/// The rows of the array of tables `key` that have a string `id`, first of
+/// each ID only.
+fn rows<'a>(d: &'a DocumentMut, key: &str) -> impl Iterator<Item = (String, &'a Table)> {
+    let mut seen = Vec::new();
+    d.get(key).and_then(|v| v.as_array_of_tables()).into_iter().flat_map(|a| a.iter()).filter_map(move |t| {
+        let id = t.get("id")?.as_str()?.to_string();
+        if seen.contains(&id) {
+            return None;
+        }
+        seen.push(id.clone());
+        Some((id, t))
+    })
+}
+
+/// Writes the array of tables `key`, one row per entry, keeping the unknown
+/// keys of rows that already existed (PF-8). An empty list removes the key.
+fn write_rows<'a>(d: &mut DocumentMut, key: &str, entries: impl Iterator<Item = (&'a String, Vec<(&'static str, &'a String)>)>) {
+    let old: Vec<(String, Table)> = rows(d, key).map(|(id, t)| (id, t.clone())).collect();
+    let mut out = ArrayOfTables::new();
+    for (id, fields) in entries {
+        let mut t = old.iter().find(|(o, _)| o == id).map(|(_, t)| t.clone()).unwrap_or_default();
+        t["id"] = value(id);
+        for (k, v) in fields {
+            t[k] = value(v);
+        }
+        out.push(t);
+    }
+    if out.is_empty() {
+        d.remove(key);
+    } else {
+        d[key] = TItem::ArrayOfTables(out);
+    }
+}

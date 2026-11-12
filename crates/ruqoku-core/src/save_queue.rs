@@ -3,8 +3,13 @@
 //! Text is handed over as an immutable [`Document`] snapshot (cheap: paragraphs
 //! are shared) and serialised on the background thread, so typing is never
 //! blocked by a save. Every write goes through [`fsx::write_atomic_with`].
+//!
+//! Writes to different files are independent and land in no particular order,
+//! except that writes which create their folder go first. The latest content
+//! submitted for a file is the one that ends up on disk.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -31,6 +36,34 @@ impl Default for Timing {
     }
 }
 
+/// What a write may assume about the folder it writes into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Folder {
+    /// The folder must exist (the project folder): one removed underneath us
+    /// is an error, not silently recreated.
+    Existing,
+    /// The folder is created when missing (machine-local state in `.ruqoku/`).
+    Create,
+    /// An item's folder. It is never written into through a redirection
+    /// (SP-6, PF-17), and is created only for an item not yet on disk.
+    Item { create: bool },
+}
+
+impl Folder {
+    fn creates(self) -> bool {
+        matches!(self, Folder::Create | Folder::Item { create: true })
+    }
+
+    /// The policy for a write that replaces `self`'s content: a folder still
+    /// to be created stays to be created.
+    fn then(self, newer: Folder) -> Folder {
+        match (self, newer) {
+            (Folder::Item { create: a }, Folder::Item { create: b }) => Folder::Item { create: a || b },
+            _ => newer,
+        }
+    }
+}
+
 /// What a write carries.
 #[derive(Clone)]
 pub enum Content {
@@ -50,6 +83,7 @@ impl Content {
 
 struct Job {
     content: Content,
+    folder: Folder,
     first: Instant,
     last: Instant,
     immediate: bool,
@@ -125,7 +159,7 @@ impl SaveQueue {
         SaveQueue { shared, worker: Some(worker) }
     }
 
-    fn submit(&self, path: &Path, content: Content, immediate: bool) {
+    fn submit(&self, path: &Path, folder: Folder, content: Content, immediate: bool) {
         let now = Instant::now();
         let mut st = self.shared.state.lock().unwrap();
         st.generation += 1;
@@ -133,12 +167,14 @@ impl SaveQueue {
         match st.jobs.get_mut(path) {
             Some(j) => {
                 j.content = content;
+                j.folder = j.folder.then(folder);
                 j.last = now;
                 j.immediate |= immediate;
                 j.generation = generation;
             }
             None => {
-                st.jobs.insert(path.to_path_buf(), Job { content, first: now, last: now, immediate, retry_at: None, generation });
+                let job = Job { content, folder, first: now, last: now, immediate, retry_at: None, generation };
+                st.jobs.insert(path.to_path_buf(), job);
             }
         }
         st.version += 1;
@@ -148,25 +184,13 @@ impl SaveQueue {
 
     /// A text change: written after the idle delay, or the max delay during
     /// continuous typing (AS-2).
-    pub fn text_changed(&self, path: &Path, doc: Document, blank: Vec<usize>) {
-        self.submit(path, Content::Text { doc, blank }, false);
+    pub fn text_changed(&self, path: &Path, folder: Folder, doc: Document, blank: Vec<usize>) {
+        self.submit(path, folder, Content::Text { doc, blank }, false);
     }
 
     /// A structure or metadata write: written immediately (AS-3).
-    pub fn write_now(&self, path: &Path, bytes: Vec<u8>) {
-        self.submit(path, Content::Bytes(Arc::new(bytes)), true);
-    }
-
-    /// Drops a pending write (the file is being removed or replaced elsewhere).
-    pub fn forget(&self, path: &Path) {
-        let mut st = self.shared.state.lock().unwrap();
-        st.jobs.remove(path);
-        st.failures.remove(path);
-        st.version += 1;
-    }
-
-    pub fn has_pending(&self, path: &Path) -> bool {
-        self.shared.state.lock().unwrap().jobs.contains_key(path)
+    pub fn write_now(&self, path: &Path, folder: Folder, bytes: Vec<u8>) {
+        self.submit(path, folder, Content::Bytes(Arc::new(bytes)), true);
     }
 
     /// Writes everything pending now and waits until each write has been
@@ -283,16 +307,18 @@ fn worker(s: Arc<Shared>) {
             return;
         }
         let now = Instant::now();
-        let mut due: Vec<(PathBuf, Content, u64)> = Vec::new();
+        let mut due: Vec<(PathBuf, Content, Folder, u64)> = Vec::new();
         let mut next: Option<Instant> = None;
         for (p, j) in st.jobs.iter() {
             let at = due_at(j, &s.timing);
             if at <= now {
-                due.push((p.clone(), j.content.clone(), j.generation));
+                due.push((p.clone(), j.content.clone(), j.folder, j.generation));
             } else {
                 next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
         }
+        // A new item's folder is made before its other files are written.
+        due.sort_by_key(|d| !d.2.creates());
         st.kick = false;
         if due.is_empty() {
             st = match next {
@@ -301,19 +327,19 @@ fn worker(s: Arc<Shared>) {
             };
             continue;
         }
-        for (p, _, _) in &due {
+        for (p, ..) in &due {
             st.jobs.remove(p);
         }
-        st.in_flight.extend(due.iter().map(|(p, _, _)| p.clone()));
+        st.in_flight.extend(due.iter().map(|(p, ..)| p.clone()));
         drop(st);
         let mut results = Vec::new();
-        for (p, c, generation) in due {
+        for (p, c, folder, generation) in due {
             let bytes = c.bytes();
-            let r = write(&p, &bytes, s.committer.as_ref());
-            results.push((p, c, generation, r));
+            let r = write(&p, folder, &bytes, s.committer.as_ref());
+            results.push((p, c, folder, generation, r));
         }
         st = s.state.lock().unwrap();
-        for (p, c, generation, r) in results {
+        for (p, c, folder, generation, r) in results {
             if let Some(i) = st.in_flight.iter().position(|x| *x == p) {
                 st.in_flight.swap_remove(i);
             }
@@ -329,10 +355,12 @@ fn worker(s: Arc<Shared>) {
                     match st.jobs.get_mut(&p) {
                         Some(newer) if newer.generation > generation => {
                             newer.retry_at = newer.retry_at.or(Some(retry_at));
+                            newer.folder = folder.then(newer.folder);
                         }
                         _ => {
                             let now = Instant::now();
-                            st.jobs.insert(p, Job { content: c, first: now, last: now, immediate: true, retry_at: Some(retry_at), generation });
+                            let job = Job { content: c, folder, first: now, last: now, immediate: true, retry_at: Some(retry_at), generation };
+                            st.jobs.insert(p, job);
                         }
                     }
                 }
@@ -343,17 +371,16 @@ fn worker(s: Arc<Shared>) {
     }
 }
 
-fn write(path: &Path, bytes: &[u8], c: &dyn Committer) -> std::io::Result<()> {
-    if let Some(d) = path.parent() {
-        if !d.exists() {
-            // A document folder removed underneath us is an error, not recreated
-            // silently, unless it is the machine-local state folder.
-            if d.file_name().is_some_and(|n| n == ".ruqoku") {
-                std::fs::create_dir_all(d)?;
-            } else {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "folder removed"));
-            }
+fn write(path: &Path, folder: Folder, bytes: &[u8], c: &dyn Committer) -> io::Result<()> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if matches!(folder, Folder::Item { .. }) && fsx::is_redirection(dir) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "redirection not followed"));
+    }
+    if !dir.is_dir() {
+        if !folder.creates() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "folder removed"));
         }
+        fsx::create_dir_durable(dir)?;
     }
     fsx::write_atomic_with(path, bytes, c)
 }
@@ -380,8 +407,8 @@ mod tests {
         let d = dir("debounce");
         let p = d.join("text.txt");
         let q = SaveQueue::with(fast(), Box::new(fsx::Real));
-        q.text_changed(&p, notation::read_document("一"), vec![]);
-        q.text_changed(&p, notation::read_document("一二"), vec![]);
+        q.text_changed(&p, Folder::Existing, notation::read_document("一"), vec![]);
+        q.text_changed(&p, Folder::Existing, notation::read_document("一二"), vec![]);
         assert_eq!(q.status(), SaveStatus::Saving);
         assert!(!p.exists());
         std::thread::sleep(Duration::from_millis(150));
@@ -398,7 +425,7 @@ mod tests {
         let mut s = String::new();
         while start.elapsed() < Duration::from_millis(400) {
             s.push('字');
-            q.text_changed(&p, notation::read_document(&s), vec![]);
+            q.text_changed(&p, Folder::Existing, notation::read_document(&s), vec![]);
             std::thread::sleep(Duration::from_millis(10));
             if p.exists() {
                 break;
@@ -412,7 +439,7 @@ mod tests {
         let d = dir("flush");
         let p = d.join("text.txt");
         let q = SaveQueue::with(Timing::default(), Box::new(fsx::Real));
-        q.text_changed(&p, notation::read_document("あ\n\u{3000}"), vec![1]);
+        q.text_changed(&p, Folder::Existing, notation::read_document("あ\n\u{3000}"), vec![1]);
         q.flush(Duration::from_secs(5)).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "あ\n\n");
     }
@@ -445,7 +472,7 @@ mod tests {
             let p = d.join("text.txt");
             std::fs::write(&p, "old\n").unwrap();
             let q = SaveQueue::with(fast(), Box::new(Flaky { left: AtomicUsize::new(2), step }));
-            q.text_changed(&p, notation::read_document("new"), vec![]);
+            q.text_changed(&p, Folder::Existing, notation::read_document("new"), vec![]);
             let r = q.flush(Duration::from_secs(5));
             assert!(r.is_err(), "{step:?}");
             assert!(matches!(q.status(), SaveStatus::Failed(_)));
@@ -453,7 +480,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&p).unwrap(), "old\n");
             assert_eq!(q.pending_bytes(&p).unwrap(), b"new\n");
             // Newer text during the failure is not lost either.
-            q.text_changed(&p, notation::read_document("newer"), vec![]);
+            q.text_changed(&p, Folder::Existing, notation::read_document("newer"), vec![]);
             let t = Instant::now();
             while q.is_failing() || q.status() != SaveStatus::Saved {
                 assert!(t.elapsed() < Duration::from_secs(5), "{step:?}: never recovered");
@@ -480,7 +507,7 @@ mod tests {
         let d = dir("inflight");
         let p = d.join("text.txt");
         let q = SaveQueue::with(fast(), Box::new(Slow));
-        q.text_changed(&p, notation::read_document("x"), vec![]);
+        q.text_changed(&p, Folder::Existing, notation::read_document("x"), vec![]);
         let r = q.flush(Duration::from_millis(50));
         assert_eq!(r.map_err(|f| f.into_iter().map(|f| f.path).collect::<Vec<_>>()), Err(vec![p.clone()]));
         q.flush(Duration::from_secs(5)).unwrap();
@@ -490,11 +517,51 @@ mod tests {
     #[test]
     fn removed_folder_is_an_error() {
         let d = dir("removed");
-        let p = d.join("gone").join("text.txt");
+        for folder in [Folder::Existing, Folder::Item { create: false }] {
+            let p = d.join("gone").join("text.txt");
+            let q = SaveQueue::with(fast(), Box::new(fsx::Real));
+            q.text_changed(&p, folder, notation::read_document("x"), vec![]);
+            assert!(q.flush(Duration::from_secs(2)).is_err(), "{folder:?}");
+            assert!(!d.join("gone").exists());
+            q.discard_failing();
+            assert_eq!(q.status(), SaveStatus::Saved);
+        }
+    }
+
+    /// A new item's folder and the state folder are created; the text written
+    /// into a new item in the same batch lands after its folder exists.
+    #[test]
+    fn folders_created_when_asked() {
+        let d = dir("create");
         let q = SaveQueue::with(fast(), Box::new(fsx::Real));
-        q.text_changed(&p, notation::read_document("x"), vec![]);
-        assert!(q.flush(Duration::from_secs(2)).is_err());
-        q.discard_failing();
-        assert_eq!(q.status(), SaveStatus::Saved);
+        let state = d.join(".ruqoku").join("workspace.json");
+        q.write_now(&state, Folder::Create, b"{}".to_vec());
+        let item = d.join("items").join("A");
+        q.text_changed(&item.join("text.txt"), Folder::Item { create: false }, notation::read_document("本文"), vec![]);
+        q.write_now(&item.join("item.toml"), Folder::Item { create: true }, b"kind = \"text\"\n".to_vec());
+        // A rename before the first write lands must not lose the folder creation.
+        q.write_now(&item.join("item.toml"), Folder::Item { create: false }, b"kind = \"folder\"\n".to_vec());
+        q.flush(Duration::from_secs(5)).unwrap();
+        assert_eq!(std::fs::read_to_string(&state).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(item.join("item.toml")).unwrap(), "kind = \"folder\"\n");
+        assert_eq!(std::fs::read_to_string(item.join("text.txt")).unwrap(), "本文\n");
+    }
+
+    /// An item folder that is a link is never written into (SP-6, PF-17).
+    #[cfg(unix)]
+    #[test]
+    fn redirected_item_folder_refused() {
+        let d = dir("redirect");
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(d.join("items")).unwrap();
+        std::os::unix::fs::symlink(&outside, d.join("items").join("A")).unwrap();
+        let q = SaveQueue::with(fast(), Box::new(fsx::Real));
+        for create in [false, true] {
+            q.write_now(&d.join("items").join("A").join("item.toml"), Folder::Item { create }, b"x".to_vec());
+            assert!(q.flush(Duration::from_secs(2)).is_err());
+            q.discard_failing();
+        }
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 }

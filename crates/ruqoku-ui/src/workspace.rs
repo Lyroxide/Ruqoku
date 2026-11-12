@@ -19,8 +19,8 @@ use ruqoku_core::export::{self, Problem, ProblemKind, Profile};
 use ruqoku_core::fsx;
 use ruqoku_core::i18n;
 use ruqoku_core::notation;
-use ruqoku_core::project::{ItemKind, Project, WritingMode, display_title};
-use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
+use ruqoku_core::project::{ItemId, ItemKind, Project, WritingMode, display_title};
+use ruqoku_core::save_queue::{Failure, SaveStatus};
 use ruqoku_core::warnings;
 use ruqoku_core::workspace::{CaretState, WorkspaceState};
 use ruqoku_editor::{DocEvent, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, ViewSelection};
@@ -28,8 +28,6 @@ use ruqoku_editor::{DocEvent, DocModel, DocPos, EditorConfig, EditorEvent, Edito
 use crate::actions::*;
 use crate::theme::{Chrome, chrome};
 use crate::tree::TreeState;
-
-pub type ItemId = String;
 
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
@@ -77,7 +75,6 @@ struct DocStats {
 
 pub struct Workspace {
     pub project: Project,
-    pub queue: Arc<SaveQueue>,
     pub state: WorkspaceState,
     pub focus: FocusHandle,
     pub tree: TreeState,
@@ -107,16 +104,14 @@ impl Focusable for Workspace {
 
 impl Workspace {
     pub fn new(project: Project, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let queue = Arc::new(SaveQueue::new());
         let state = WorkspaceState::load(&project.workspace_path());
         {
             let cfg = cx.global_mut::<EditorConfig>();
-            cfg.sites = project.manifest.sites.clone();
+            cfg.sites = project.manifest().sites.clone();
         }
         let tree = TreeState::new(&project, &state, cx);
         let mut ws = Workspace {
             project,
-            queue,
             state,
             focus: cx.focus_handle(),
             tree,
@@ -136,11 +131,11 @@ impl Workspace {
         };
         ws.count_manuscript_on_disk();
         // The load report (§19.8): repairs exist in memory only (AS-20).
-        if !ws.project.repairs.is_empty() {
+        if !ws.project.repairs().is_empty() {
             let mut seen = HashSet::new();
             let detail: Vec<(String, Option<Jump>)> = ws
                 .project
-                .repairs
+                .repairs()
                 .iter()
                 .filter(|r| seen.insert(r.kind.key()))
                 .map(|r| (i18n::t(r.kind.key()), None))
@@ -152,7 +147,7 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let Ok(()) = this.update(cx, |ws: &mut Workspace, cx| {
-                    let v = ws.queue.version();
+                    let v = ws.project.queue().version();
                     if v != ws.save_seen {
                         ws.save_seen = v;
                         cx.notify();
@@ -176,7 +171,7 @@ impl Workspace {
     }
 
     pub fn title(&self) -> String {
-        self.project.manifest.title.clone()
+        self.project.manifest().title.clone()
     }
 
     // ------------------------------------------------------------ notices
@@ -218,8 +213,9 @@ impl Workspace {
 
     fn count_manuscript_on_disk(&mut self) {
         for id in self.project.manuscript_documents() {
-            if let Ok(d) = self.project.read_text(&id) {
-                self.disk_counts.insert(id, count::count_document(&d));
+            if let Ok(b) = self.project.read_body(&id) {
+                self.project.body_loaded(&id, &b);
+                self.disk_counts.insert(id, count::count_document(&b.doc));
             }
         }
     }
@@ -227,7 +223,7 @@ impl Workspace {
     fn assist_for(&self, id: &str, cx: &App) -> (ruqoku_core::assists::AssistConfig, Vec<char>, bool) {
         let s = &cx.global::<EditorConfig>().settings.assists;
         let indent = self.project.indent_enabled(id, s.indent_manuscript, s.indent_elsewhere);
-        let closing = if s.warn_period && self.project.manifest.warn_period { s.closing_watched() } else { Vec::new() };
+        let closing = if s.warn_period && self.project.manifest().warn_period { s.closing_watched() } else { Vec::new() };
         (s.config(indent), closing, s.indent_pasted)
     }
 
@@ -246,7 +242,7 @@ impl Workspace {
             }
         }
         self.doc_stats = None;
-        cx.global_mut::<EditorConfig>().sites = self.project.manifest.sites.clone();
+        cx.global_mut::<EditorConfig>().sites = self.project.manifest().sites.clone();
         cx.notify();
     }
 
@@ -254,36 +250,34 @@ impl Workspace {
         if let Some(m) = self.docs.get(id) {
             return Some(m.clone());
         }
-        let doc = match self.project.read_text(id) {
-            Ok(d) => d,
+        let body = match self.project.read_body(id) {
+            Ok(b) => b,
             Err(e) => {
                 self.notify_error(i18n::t_args("doc.read_failed", &[("error", &e.to_string())]), cx);
                 return None;
             }
         };
-        let read_only = self.project.read_only.contains(id);
+        self.project.body_loaded(id, &body);
         let (assist, closing, pasted) = self.assist_for(id, cx);
         let title = self.project.item(id).map(display_title).unwrap_or_default();
         let model = cx.new(|_| {
-            let mut m = DocModel::new(id.to_string(), title, doc, read_only, assist);
+            let mut m = DocModel::new(id.to_string(), title, body.doc, body.invalid_utf8, assist);
             m.warn_closing = closing;
             m.indent_pasted = pasted;
             m
         });
-        let path = self.project.text_path(id);
-        let queue = self.queue.clone();
         let item = id.to_string();
         let sub = cx.subscribe(&model, move |ws: &mut Workspace, m, ev: &DocEvent, cx| match ev {
             DocEvent::Edited(_) => {
                 let mm = m.read(cx);
                 if !mm.buffer.read_only {
-                    queue.text_changed(&path, mm.doc().clone(), mm.buffer.blank_on_save());
+                    ws.project.save_text(&item, mm.doc().clone(), mm.buffer.blank_on_save());
                 }
                 ws.on_text_changed(&item, cx);
             }
             DocEvent::Flush => {
                 // AS-2: flush on focus loss without blocking the interface.
-                let _ = queue.flush(Duration::ZERO);
+                let _ = ws.project.queue().flush(Duration::ZERO);
             }
         });
         self._subs.push(sub);
@@ -307,7 +301,7 @@ impl Workspace {
         self.stash_caret(cx);
         self.state.expanded = self.tree.expanded.iter().cloned().collect();
         self.state.expanded.sort();
-        self.queue.write_now(&self.project.workspace_path(), self.state.to_bytes());
+        self.project.save_workspace_state(&self.state);
     }
 
     /// Opens a document in the pane (TR-1).
@@ -325,9 +319,9 @@ impl Workspace {
             e.update(cx, |e, cx| e.commit_composition(window, cx));
         }
         self.stash_caret(cx);
-        let _ = self.queue.flush(Duration::ZERO);
+        let _ = self.project.queue().flush(Duration::ZERO);
         let Some(model) = self.model_for(id, cx) else { return };
-        let mode = self.state.pane.mode.unwrap_or(self.project.manifest.default_mode);
+        let mode = self.state.pane.mode.unwrap_or(self.project.manifest().default_mode);
         let zoom = self.state.pane.zoom;
         let caret = self.state.carets.get(id).cloned();
         let editor = cx.new(|cx| {
@@ -434,7 +428,7 @@ impl Workspace {
     }
 
     fn manuscript_count(&mut self, cx: &App) -> usize {
-        let basis = self.project.manifest.primary_count;
+        let basis = self.project.manifest().primary_count;
         let mut total = 0;
         for id in self.project.manuscript_documents() {
             let c = match self.docs.get(&id).cloned() {
@@ -445,7 +439,7 @@ impl Workspace {
                 None => match self.disk_counts.get(&id) {
                     Some(c) => *c,
                     None => {
-                        let c = self.project.read_text(&id).map(|d| count::count_document(&d)).unwrap_or_default();
+                        let c = self.project.read_body(&id).map(|b| count::count_document(&b.doc)).unwrap_or_default();
                         self.disk_counts.insert(id.clone(), c);
                         c
                     }
@@ -466,7 +460,7 @@ impl Workspace {
     fn save_now(&mut self, _: &SaveNow, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(window, cx);
         self.save_state(cx);
-        match self.queue.flush(Duration::from_secs(3)) {
+        match self.project.queue().flush(Duration::from_secs(3)) {
             Ok(()) => self.notify_text(i18n::t("save.saved"), cx),
             Err(f) => self.notify_error(failure_text(&f), cx),
         }
@@ -476,7 +470,7 @@ impl Workspace {
     pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), Vec<Failure>> {
         self.commit_composition(window, cx);
         self.save_state(cx);
-        self.queue.flush(Duration::from_secs(5))
+        self.project.queue().flush(Duration::from_secs(5))
     }
 
     /// Commits the editor's composition and queues the result at once: the
@@ -492,7 +486,7 @@ impl Workspace {
         if let Some(m) = self.docs.get(&id) {
             let m = m.read(cx);
             if !m.buffer.read_only {
-                self.queue.text_changed(&self.project.text_path(&id), m.doc().clone(), m.buffer.blank_on_save());
+                self.project.save_text(&id, m.doc().clone(), m.buffer.blank_on_save());
             }
         }
     }
@@ -500,10 +494,11 @@ impl Workspace {
     /// AS-6: "Save a copy elsewhere…" for a failing file: documents first,
     /// each until its current text has been saved elsewhere.
     pub fn save_copy_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let failing = self.queue.failing_paths();
+        let queue = self.project.queue();
+        let failing = queue.failing_paths();
         let is_doc = |p: &PathBuf| self.docs.keys().any(|id| &self.project.text_path(id) == p);
         let ordered: Vec<PathBuf> = failing.iter().filter(|p| is_doc(p)).chain(failing.iter().filter(|p| !is_doc(p))).cloned().collect();
-        let candidates: Vec<(PathBuf, Vec<u8>)> = ordered.into_iter().filter_map(|p| self.queue.pending_bytes(&p).map(|b| (p, b))).collect();
+        let candidates: Vec<(PathBuf, Vec<u8>)> = ordered.into_iter().filter_map(|p| queue.pending_bytes(&p).map(|b| (p, b))).collect();
         let pick = candidates.iter().position(|(p, b)| self.rescued.get(p) != Some(&hash(b))).unwrap_or(0);
         let Some((path, bytes)) = candidates.into_iter().nth(pick) else { return };
         let name = self
@@ -565,8 +560,8 @@ impl Workspace {
                         }
                         Document::from_paragraphs(paras)
                     }
-                    None => match self.project.read_text(&id) {
-                        Ok(d) => d,
+                    None => match self.project.read_body(&id) {
+                        Ok(b) => b.doc,
                         Err(e) => return Err((id, e)),
                     },
                 };
@@ -577,7 +572,7 @@ impl Workspace {
     }
 
     fn ordered_profiles(&self) -> Vec<Profile> {
-        let mut v: Vec<Profile> = self.project.manifest.sites.iter().map(|s| s.profile()).collect();
+        let mut v: Vec<Profile> = self.project.manifest().sites.iter().map(|s| s.profile()).collect();
         for p in Profile::ALL {
             if !v.contains(&p) {
                 v.push(p);
@@ -665,7 +660,7 @@ impl Workspace {
         if let Some(e) = self.editor.clone() {
             e.update(cx, |e, cx| e.commit_composition(window, cx));
         }
-        let _ = self.queue.flush(Duration::from_secs(2));
+        let _ = self.project.queue().flush(Duration::from_secs(2));
         let docs = match self.subject_documents(&subject, cx) {
             Ok(d) => d,
             Err((id, e)) => {
@@ -674,13 +669,13 @@ impl Workspace {
                 return;
             }
         };
-        let mut opts = self.project.manifest.export_options();
+        let mut opts = self.project.manifest().export_options();
         if purpose == Purpose::Export && cfg!(target_os = "windows") {
             opts.crlf = true;
         }
         let refs: Vec<&Document> = docs.iter().map(|(_, d)| d).collect();
         let (text, mut problems) = export::convert_documents(&refs, profile, &opts);
-        let chars: usize = refs.iter().map(|d| count::count_document(d).primary(self.project.manifest.primary_count)).sum();
+        let chars: usize = refs.iter().map(|d| count::count_document(d).primary(self.project.manifest().primary_count)).sum();
         if let Some(site) = profile.site() {
             if let Some(k) = export::length_problems(site, chars) {
                 problems.push(Problem { doc: 0, para: 0, off: 0, kind: k });
@@ -730,7 +725,7 @@ impl Workspace {
     // ------------------------------------------------------------ rendering
 
     fn render_title_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let title = self.project.manifest.title.clone();
+        let title = self.project.manifest().title.clone();
         let tree_visible = self.state.tree_visible;
         gpui_kit::component::TitleBar::new()
             .child(
@@ -805,7 +800,7 @@ impl Workspace {
             let e = editor.read(cx);
             (e.mode, e.zoom, e.selection())
         };
-        let basis = self.project.manifest.primary_count;
+        let basis = self.project.manifest().primary_count;
         let stats = self.current_stats(cx);
         let footer_count = if sel.is_empty() {
             stats.map(|(c, _)| i18n::format_chars(c.primary(basis))).unwrap_or_default()
@@ -892,7 +887,7 @@ impl Workspace {
     }
 
     fn render_status_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let status = self.queue.status();
+        let status = self.project.queue().status();
         let (save_text, save_color, failing) = match &status {
             SaveStatus::Saved => (i18n::t("save.saved"), c.muted, false),
             SaveStatus::Saving => (i18n::t("save.saving"), c.muted, false),
@@ -1027,7 +1022,7 @@ impl Workspace {
             Purpose::Copy => i18n::t("copy.title"),
             Purpose::Export => i18n::t("export.title"),
         };
-        let sites = &self.project.manifest.sites;
+        let sites = &self.project.manifest().sites;
         let mut list = div()
             .key_context(CHOOSER)
             .track_focus(&ch.focus)

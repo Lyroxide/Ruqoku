@@ -1,11 +1,11 @@
 //! Machine-local workspace state (`.ruqoku/workspace.json`, §15 scopes, SH-2, SH-4).
+//! The project writes it through its save queue.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fsx;
 use crate::project::WritingMode;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -75,12 +75,5 @@ impl WorkspaceState {
 
     pub fn to_bytes(&self) -> Vec<u8> {
         serde_json::to_vec_pretty(self).unwrap_or_default()
-    }
-
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        fsx::write_atomic(path, &self.to_bytes())
     }
 }

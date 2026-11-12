@@ -1,5 +1,6 @@
-//! The basic tree (§4.3, M1): select, open, create, rename, trash and restore,
-//! with its own undo stack (TR-11).
+//! The basic tree (§4.3, M1): select, open, create, rename, trash, restore
+//! and keyboard moves (TR-6). The commands and their undo stack (TR-11) live
+//! in the project store; the tree shows them.
 
 use std::collections::HashSet;
 
@@ -12,32 +13,19 @@ use gpui_kit::{
 };
 
 use ruqoku_core::i18n;
-use ruqoku_core::project::{ItemKind, Project, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, Nudge, Outcome, Place, Project, StoreError, display_title};
 use ruqoku_core::workspace::WorkspaceState;
 
 use crate::actions::*;
 use crate::theme::Chrome;
-use crate::workspace::{ItemId, Workspace};
-
-/// One reversible tree operation (TR-11).
-#[derive(Clone, Debug)]
-pub enum TreeOp {
-    Create(ItemId),
-    Rename { id: ItemId, old: String, new: String },
-    Trash(ItemId),
-    Restore(ItemId),
-}
+use crate::workspace::Workspace;
 
 pub struct TreeState {
     pub focus: FocusHandle,
     pub expanded: HashSet<ItemId>,
     pub selected: Option<ItemId>,
     pub renaming: Option<(ItemId, Entity<InputState>, Vec<Subscription>)>,
-    pub undo: Vec<TreeOp>,
-    pub redo: Vec<TreeOp>,
 }
-
-const UNDO_DEPTH: usize = 200;
 
 impl TreeState {
     pub fn new(project: &Project, state: &WorkspaceState, cx: &mut App) -> Self {
@@ -45,7 +33,7 @@ impl TreeState {
         if state.expanded.is_empty() {
             // First open: show the manuscript and the custom roots expanded.
             for r in project.roots() {
-                if r != project.manifest.trash {
+                if r != project.manifest().trash {
                     expanded.insert(r.clone());
                 }
                 for c in project.children(&r) {
@@ -53,7 +41,7 @@ impl TreeState {
                 }
             }
         }
-        TreeState { focus: cx.focus_handle(), expanded, selected: None, renaming: None, undo: Vec::new(), redo: Vec::new() }
+        TreeState { focus: cx.focus_handle(), expanded, selected: None, renaming: None }
     }
 }
 
@@ -75,12 +63,9 @@ impl Workspace {
         out
     }
 
-    fn push_op(&mut self, op: TreeOp) {
-        self.tree.undo.push(op);
-        if self.tree.undo.len() > UNDO_DEPTH {
-            self.tree.undo.remove(0);
-        }
-        self.tree.redo.clear();
+    /// A command the store refused, with the reason (§3.3).
+    fn refused(&mut self, e: StoreError, cx: &mut Context<Self>) {
+        self.notify_text(i18n::t(e.key()), cx);
     }
 
     fn select(&mut self, id: &str, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -104,30 +89,22 @@ impl Workspace {
 
     /// Where a new item goes (TR-3): after the edited document when the editor
     /// has focus, otherwise after the selected item; into a selected root.
-    fn new_item_place(&self, window: &Window, cx: &App) -> (ItemId, Option<ItemId>) {
+    fn new_item_place(&self, window: &Window, cx: &App) -> Place {
         let editor_focused = self.editor.as_ref().is_some_and(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx));
         let anchor = if editor_focused { self.current.clone() } else { self.tree.selected.clone().or(self.current.clone()) };
-        let manuscript = self.project.manifest.manuscript.clone();
-        let Some(a) = anchor else { return (manuscript, None) };
-        if self.project.in_trash(&a) {
-            return (manuscript, None);
-        }
+        let manuscript = Place::LastIn(self.project.manifest().manuscript.clone());
+        let Some(a) = anchor.filter(|a| !self.project.in_trash(a)) else { return manuscript };
         match self.project.item(&a) {
-            Some(it) if it.kind == ItemKind::Root => (a.clone(), None),
-            Some(it) => match &it.parent {
-                Some(p) => (p.clone(), Some(a.clone())),
-                None => (manuscript, None),
-            },
-            None => (manuscript, None),
+            Some(it) if it.kind == ItemKind::Root => Place::LastIn(a),
+            Some(it) if it.parent.is_some() => Place::After(a),
+            _ => manuscript,
         }
     }
 
     fn create(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
-        let (parent, after) = self.new_item_place(window, cx);
-        match self.project.create_item(kind, "", &parent, after.as_deref()) {
+        let place = self.new_item_place(window, cx);
+        match self.project.create_item(kind, "", place) {
             Ok(id) => {
-                self.push_op(TreeOp::Create(id.clone()));
-                self.tree.expanded.insert(parent.clone());
                 self.reveal(&id);
                 self.tree.selected = Some(id.clone());
                 if kind == ItemKind::Text {
@@ -139,7 +116,7 @@ impl Workspace {
                 self.start_rename(&id, window, cx);
                 self.save_state(cx);
             }
-            Err(e) => self.notify_error(i18n::t_args("tree.failed", &[("error", &e.to_string())]), cx),
+            Err(e) => self.refused(e, cx),
         }
         cx.notify();
     }
@@ -181,11 +158,8 @@ impl Workspace {
         let old = self.project.item(&id).map(|i| i.title.clone()).unwrap_or_default();
         if new != old {
             match self.project.rename(&id, &new) {
-                Ok(()) => {
-                    self.push_op(TreeOp::Rename { id: id.clone(), old, new });
-                    self.title_changed(&id, cx);
-                }
-                Err(e) => self.notify_error(i18n::t_args("tree.failed", &[("error", &e.to_string())]), cx),
+                Ok(()) => self.title_changed(&id, cx),
+                Err(e) => self.refused(e, cx),
             }
         }
         if refocus {
@@ -214,14 +188,13 @@ impl Workspace {
         // Select a neighbour so the keyboard keeps working.
         let rows = self.visible_rows();
         let idx = rows.iter().position(|(r, _)| r == id);
-        match self.project.move_to_trash(id) {
+        match self.project.move_to_trash(&[id.to_string()]) {
             Ok(()) => {
-                self.push_op(TreeOp::Trash(id.to_string()));
                 let rows = self.visible_rows();
                 self.tree.selected = idx.and_then(|i| rows.get(i.min(rows.len().saturating_sub(1)))).map(|r| r.0.clone());
                 self.notify_text(i18n::t("tree.trashed"), cx);
             }
-            Err(e) => self.notify_error(i18n::t_args("tree.failed", &[("error", &e.to_string())]), cx),
+            Err(e) => self.refused(e, cx),
         }
         cx.notify();
     }
@@ -229,47 +202,57 @@ impl Workspace {
     fn restore(&mut self, id: &str, cx: &mut Context<Self>) {
         match self.project.restore_from_trash(id) {
             Ok(()) => {
-                self.push_op(TreeOp::Restore(id.to_string()));
                 self.reveal(id);
                 self.tree.selected = Some(id.to_string());
             }
-            Err(e) => self.notify_error(i18n::t_args("tree.failed", &[("error", &e.to_string())]), cx),
+            Err(e) => self.refused(e, cx),
         }
         cx.notify();
     }
 
-    fn apply_op(&mut self, op: &TreeOp, undo: bool, cx: &mut Context<Self>) -> std::io::Result<()> {
-        match (op, undo) {
-            (TreeOp::Create(id), true) | (TreeOp::Trash(id), false) | (TreeOp::Restore(id), true) => self.project.move_to_trash(id),
-            (TreeOp::Create(id), false) | (TreeOp::Trash(id), true) | (TreeOp::Restore(id), false) => {
-                let r = self.project.restore_from_trash(id);
-                self.reveal(id);
-                self.tree.selected = Some(id.clone());
-                r
-            }
-            (TreeOp::Rename { id, old, new }, u) => {
-                let r = self.project.rename(id, if u { old } else { new });
-                self.title_changed(id, cx);
-                self.tree.selected = Some(id.clone());
-                r
-            }
-        }
-    }
+    // ------------------------------------------------------------ undo (TR-11)
 
     fn tree_undo(&mut self, _: &TreeUndo, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(op) = self.tree.undo.pop() else { return };
-        match self.apply_op(&op, true, cx) {
-            Ok(()) => self.tree.redo.push(op),
-            Err(e) => self.notify_error(i18n::t_args("tree.failed", &[("error", &e.to_string())]), cx),
-        }
-        cx.notify();
+        let r = self.project.undo();
+        self.show_outcome(r, cx);
     }
 
     fn tree_redo(&mut self, _: &TreeRedo, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(op) = self.tree.redo.pop() else { return };
-        match self.apply_op(&op, false, cx) {
-            Ok(()) => self.tree.undo.push(op),
-            Err(e) => self.notify_error(i18n::t_args("tree.failed", &[("error", &e.to_string())]), cx),
+        let r = self.project.redo();
+        self.show_outcome(r, cx);
+    }
+
+    /// Shows what an undo or redo changed: titles, and the item it was about
+    /// unless that is now in the trash.
+    fn show_outcome(&mut self, r: Option<Result<Outcome, StoreError>>, cx: &mut Context<Self>) {
+        match r {
+            None => return,
+            Some(Ok(o)) => {
+                for id in &o.items {
+                    self.title_changed(id, cx);
+                }
+                if let Some(s) = o.subject.filter(|s| self.project.item(s).is_some() && !self.project.in_trash(s)) {
+                    self.reveal(&s);
+                    self.tree.selected = Some(s);
+                    self.save_state(cx);
+                }
+            }
+            Some(Err(e)) => self.refused(e, cx),
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ moving (TR-6)
+
+    fn tree_nudge(&mut self, nudge: Nudge, cx: &mut Context<Self>) {
+        let Some(s) = self.tree.selected.clone() else { return };
+        let Some(place) = self.project.nudge_place(&s, nudge) else { return };
+        match self.project.move_items(std::slice::from_ref(&s), place) {
+            Ok(()) => {
+                self.reveal(&s);
+                self.save_state(cx);
+            }
+            Err(e) => self.refused(e, cx),
         }
         cx.notify();
     }
@@ -336,7 +319,7 @@ impl Workspace {
 
     pub fn render_tree(&mut self, c: &Chrome, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.visible_rows();
-        let trash = self.project.manifest.trash.clone();
+        let trash = self.project.manifest().trash.clone();
         let mut list = div().id("tree-rows").flex_1().min_h_0().overflow_y_scroll().py_1().flex().flex_col();
         for (id, depth) in rows {
             let Some(it) = self.project.item(&id) else { continue };
@@ -484,6 +467,10 @@ impl Workspace {
             }))
             .on_action(cx.listener(Self::tree_undo))
             .on_action(cx.listener(Self::tree_redo))
+            .on_action(cx.listener(|ws, _: &TreeMoveUp, _, cx| ws.tree_nudge(Nudge::Up, cx)))
+            .on_action(cx.listener(|ws, _: &TreeMoveDown, _, cx| ws.tree_nudge(Nudge::Down, cx)))
+            .on_action(cx.listener(|ws, _: &TreeIndent, _, cx| ws.tree_nudge(Nudge::Indent, cx)))
+            .on_action(cx.listener(|ws, _: &TreeOutdent, _, cx| ws.tree_nudge(Nudge::Outdent, cx)))
             .w(px(width))
             .flex_none()
             .h_full()

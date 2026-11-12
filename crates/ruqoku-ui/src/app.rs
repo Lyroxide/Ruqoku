@@ -108,7 +108,7 @@ impl RuqokuApp {
             return;
         };
         if let Some(ws) = self.workspace().cloned() {
-            if ws.read(cx).project.root == root {
+            if ws.read(cx).project.root() == root.as_path() {
                 return;
             }
             if !self.close_project_inner(window, cx) {
@@ -117,7 +117,7 @@ impl RuqokuApp {
         }
         match Project::open(&root, force) {
             Ok(project) => {
-                let title = project.manifest.title.clone();
+                let title = project.manifest().title.clone();
                 let ws = cx.new(|cx| Workspace::new(project, window, cx));
                 let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
                 let mut recent = RecentList::load();
@@ -192,7 +192,7 @@ impl RuqokuApp {
                         }
                         Ok(1) => {
                             let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| {
-                                ws2.read(cx).queue.discard_failing();
+                                ws2.read(cx).project.queue().discard_failing();
                                 app.discard_ok = true;
                                 match then {
                                     AfterClose::Quit => cx.quit(),
@@ -218,7 +218,7 @@ impl RuqokuApp {
             return false;
         }
         if let Some(ws) = self.workspace().cloned() {
-            let (root, title, chars) = ws.update(cx, |w, cx| (w.project.root.clone(), w.title(), w.manuscript_chars(cx)));
+            let (root, title, chars) = ws.update(cx, |w, cx| (w.project.root().to_path_buf(), w.title(), w.manuscript_chars(cx)));
             let mut recent = RecentList::load();
             recent.update_count(&root, &title, chars);
             let _ = recent.save();

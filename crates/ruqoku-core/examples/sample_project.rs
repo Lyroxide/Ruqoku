@@ -8,7 +8,8 @@
 use std::path::PathBuf;
 
 use ruqoku_core::i18n::Lang;
-use ruqoku_core::project::{ItemKind, Project, Template, WritingMode};
+use ruqoku_core::notation;
+use ruqoku_core::project::{ItemKind, Place, Project, Template, WritingMode};
 
 const PASSAGE: &str = "\u{3000}｜放課後《ほうかご》の教室は、いつもより静かだった。
 \u{3000}窓の外では《《夕焼け》》が校庭を赤く染めている。
@@ -29,17 +30,18 @@ fn main() {
         .into_iter()
         .find(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Text))
         .unwrap();
-    std::fs::write(p.text_path(&episode), PASSAGE).unwrap();
+    p.save_text(&episode, notation::read_document(PASSAGE), Vec::new());
     if chars > 0 {
-        let chapter = p.item(&episode).unwrap().parent.clone().unwrap();
-        let id = p.create_item(ItemKind::Text, "長編", &chapter, Some(&episode)).unwrap();
+        let id = p.create_item(ItemKind::Text, "長編", Place::After(episode.clone())).unwrap();
         let mut s = String::new();
         let line = "\u{3000}雨の音が遠くで続いていた。彼は傘を閉じて、静かに駅の階段を上った。";
         while s.chars().count() < chars {
             s.push_str(line);
             s.push('\n');
         }
-        std::fs::write(p.text_path(&id), s).unwrap();
+        p.save_text(&id, notation::read_document(&s), Vec::new());
     }
+    // Dropping the project writes everything queued.
+    drop(p);
     println!("{}", root.display());
 }

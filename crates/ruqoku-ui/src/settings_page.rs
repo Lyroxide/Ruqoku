@@ -109,7 +109,7 @@ impl SettingsPage {
         }));
         let (mut title, mut author, mut separator) = (None, None, None);
         if let Some(ws) = workspace.as_ref().and_then(|w| w.upgrade()) {
-            let m = ws.read(cx).project.manifest.clone();
+            let m = ws.read(cx).project.manifest().clone();
             let t = cx.new(|cx| InputState::new(window, cx).default_value(m.title.clone()));
             let a = cx.new(|cx| InputState::new(window, cx).default_value(m.author.clone()));
             let sep = cx.new(|cx| InputState::new(window, cx).placeholder("＊＊＊").default_value(m.separator_line.clone()));
@@ -160,10 +160,8 @@ impl SettingsPage {
     fn update_project(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ruqoku_core::project::Manifest)) {
         let Some(ws) = self.workspace.as_ref().and_then(|w| w.upgrade()) else { return };
         ws.update(cx, |ws, cx| {
-            f(&mut ws.project.manifest);
-            // Through the queue, so a failure is retried and guards quitting (AS-6, AS-7).
-            let path = ws.project.root.join(ruqoku_core::project::MANIFEST);
-            ws.queue.write_now(&path, ws.project.manifest.to_toml().into_bytes());
+            // Written through the project's queue, so a failure is retried and guards quitting (AS-6, AS-7).
+            ws.project.update_manifest(f);
             ws.refresh_assists(cx);
         });
         cx.notify();
@@ -426,7 +424,7 @@ impl SettingsPage {
         let Some(ws) = self.workspace.as_ref().and_then(|w| w.upgrade()) else {
             return vec![div().py_4().text_sm().text_color(c.muted).child(i18n::t("settings.no_project")).into_any_element()];
         };
-        let m = ws.read(cx).project.manifest.clone();
+        let m = ws.read(cx).project.manifest().clone();
         let modes = vec![(WritingMode::Vertical, i18n::t("mode.vertical")), (WritingMode::Horizontal, i18n::t("mode.horizontal"))];
         let bases = vec![(CountBasis::NoWhitespace, i18n::t("count.no_whitespace")), (CountBasis::All, i18n::t("count.all"))];
         let mut narou: Vec<(char, String)> = vec![('・', "・".to_string())];
