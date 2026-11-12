@@ -1,0 +1,15 @@
+[package]
+name = "ruqoku-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ruqoku-core.workspace = true
+ruqoku-text.workspace = true
+gpui-kit.workspace = true
+read-fonts.workspace = true
+icu_segmenter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

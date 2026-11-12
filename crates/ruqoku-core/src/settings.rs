@@ -1,0 +1,460 @@
+//! Application settings (§15), stored as `settings.toml` in the configuration
+//! folder, and the application folders (§19.9).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::assists::AssistConfig;
+use crate::doc::ExplicitMark;
+use crate::fsx;
+use crate::i18n::Lang;
+use crate::project::WritingMode;
+use crate::text::Strictness;
+
+/// The application folders (§19.9).
+pub mod paths {
+    use std::path::PathBuf;
+
+    fn home() -> PathBuf {
+        dirs::home_dir().unwrap_or_else(std::env::temp_dir)
+    }
+
+    pub fn config_dir() -> PathBuf {
+        if let Some(p) = std::env::var_os("RUQOKU_CONFIG_DIR") {
+            return PathBuf::from(p);
+        }
+        #[cfg(target_os = "macos")]
+        return home().join("Library/Application Support/Ruqoku");
+        #[cfg(target_os = "windows")]
+        return dirs::config_dir().unwrap_or_else(home).join("Ruqoku");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        return dirs::config_dir().unwrap_or_else(|| home().join(".config")).join("ruqoku");
+    }
+
+    pub fn state_dir() -> PathBuf {
+        if let Some(p) = std::env::var_os("RUQOKU_STATE_DIR") {
+            return PathBuf::from(p);
+        }
+        #[cfg(target_os = "macos")]
+        return config_dir();
+        #[cfg(target_os = "windows")]
+        return dirs::data_local_dir().unwrap_or_else(home).join("Ruqoku");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        return dirs::state_dir().unwrap_or_else(|| home().join(".local/state")).join("ruqoku");
+    }
+
+    pub fn log_dir() -> PathBuf {
+        #[cfg(target_os = "macos")]
+        return home().join("Library/Logs/Ruqoku");
+        #[cfg(not(target_os = "macos"))]
+        return state_dir().join("logs");
+    }
+
+    pub fn cache_dir() -> PathBuf {
+        #[cfg(target_os = "macos")]
+        return home().join("Library/Caches/Ruqoku");
+        #[cfg(target_os = "windows")]
+        return dirs::data_local_dir().unwrap_or_else(home).join("Ruqoku").join("cache");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        return dirs::cache_dir().unwrap_or_else(|| home().join(".cache")).join("ruqoku");
+    }
+
+    pub fn fonts_dir() -> PathBuf {
+        config_dir().join("fonts")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// The editor surface palette (§4.11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Palette {
+    White,
+    Paper,
+    Sepia,
+    Dark,
+    Black,
+}
+
+impl Palette {
+    pub const ALL: [Palette; 5] = [Palette::White, Palette::Paper, Palette::Sepia, Palette::Dark, Palette::Black];
+    pub fn key(self) -> &'static str {
+        match self {
+            Palette::White => "palette.white",
+            Palette::Paper => "palette.paper",
+            Palette::Sepia => "palette.sepia",
+            Palette::Dark => "palette.dark",
+            Palette::Black => "palette.black",
+        }
+    }
+    /// (background, ink, secondary ink) as 0xRRGGBB.
+    pub fn colors(self) -> (u32, u32, u32) {
+        match self {
+            Palette::White => (0xFFFFFF, 0x1A1A1A, 0x6B6B6B),
+            Palette::Paper => (0xF7F3E8, 0x2A2622, 0x7A7268),
+            Palette::Sepia => (0xEADBC0, 0x3B2F22, 0x7D6A52),
+            Palette::Dark => (0x1F2023, 0xD9D6CF, 0x8D8A84),
+            Palette::Black => (0x000000, 0xC8C8C8, 0x7A7A7A),
+        }
+    }
+    pub fn is_dark(self) -> bool {
+        matches!(self, Palette::Dark | Palette::Black)
+    }
+}
+
+/// The eight accent presets (§4.11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Accent {
+    #[default]
+    Blue,
+    Indigo,
+    Purple,
+    Pink,
+    Red,
+    Orange,
+    Green,
+    Teal,
+}
+
+impl Accent {
+    pub const ALL: [Accent; 8] =
+        [Accent::Blue, Accent::Indigo, Accent::Purple, Accent::Pink, Accent::Red, Accent::Orange, Accent::Green, Accent::Teal];
+    pub fn rgb(self) -> u32 {
+        match self {
+            Accent::Blue => 0x3B7DD8,
+            Accent::Indigo => 0x5B5FC7,
+            Accent::Purple => 0x8B5CC6,
+            Accent::Pink => 0xC8558F,
+            Accent::Red => 0xC9503F,
+            Accent::Orange => 0xD07A2C,
+            Accent::Green => 0x3E9A5A,
+            Accent::Teal => 0x2C9A97,
+        }
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            Accent::Blue => "accent.blue",
+            Accent::Indigo => "accent.indigo",
+            Accent::Purple => "accent.purple",
+            Accent::Pink => "accent.pink",
+            Accent::Red => "accent.red",
+            Accent::Orange => "accent.orange",
+            Accent::Green => "accent.green",
+            Accent::Teal => "accent.teal",
+        }
+    }
+}
+
+/// Horizontal-in-vertical (TY-21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tcy {
+    Off,
+    #[default]
+    TwoDigits,
+    UpToThreeDigits,
+}
+
+/// What `Tab` inserts (TA-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabInserts {
+    #[default]
+    FullWidthSpace,
+    Tab,
+    Nothing,
+}
+
+/// Per-writing-mode appearance (§5.13).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModeAppearance {
+    /// Font family id (a bundled family's id, §18.2).
+    pub font: String,
+    pub size: f32,
+    pub line_spacing: f32,
+    pub letter_spacing: f32,
+    /// Fit to pane with an upper limit (`true`), or fixed (`false`).
+    pub fit: bool,
+    pub line_length: u32,
+}
+
+impl ModeAppearance {
+    pub fn default_for(mode: WritingMode) -> Self {
+        match mode {
+            WritingMode::Vertical => ModeAppearance {
+                font: "noto-serif-jp".into(),
+                size: 18.0,
+                line_spacing: 1.8,
+                letter_spacing: 0.0,
+                fit: true,
+                line_length: 40,
+            },
+            WritingMode::Horizontal => ModeAppearance {
+                font: "noto-sans-jp".into(),
+                size: 16.0,
+                line_spacing: 1.8,
+                letter_spacing: 0.0,
+                fit: true,
+                line_length: 40,
+            },
+        }
+    }
+    pub fn clamped(&self) -> Self {
+        ModeAppearance {
+            font: self.font.clone(),
+            size: finite_or(self.size, 18.0).clamp(10.0, 48.0),
+            line_spacing: finite_or(self.line_spacing, 1.8).clamp(1.5, 3.0),
+            letter_spacing: finite_or(self.letter_spacing, 0.0).clamp(0.0, 0.2),
+            fit: self.fit,
+            line_length: self.line_length.clamp(10, 80),
+        }
+    }
+}
+
+fn finite_or(v: f32, d: f32) -> f32 {
+    if v.is_finite() { v } else { d }
+}
+
+impl Default for ModeAppearance {
+    fn default() -> Self {
+        Self::default_for(WritingMode::Vertical)
+    }
+}
+
+/// Typing-assist settings (§15, §5.8).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssistSettings {
+    pub bracket_pairing: bool,
+    /// The enabled pairs as a string of open/close characters, e.g. `「」『』`.
+    pub pairs: String,
+    pub wrap_selection: bool,
+    pub convert_notation: bool,
+    pub indent_manuscript: bool,
+    pub indent_elsewhere: bool,
+    /// `None`: the opening brackets of the enabled pairs.
+    pub indent_suppressing: Option<String>,
+    pub indent_pasted: bool,
+    pub warn_period: bool,
+    pub warn_closing: String,
+    pub tab_inserts: TabInserts,
+}
+
+impl Default for AssistSettings {
+    fn default() -> Self {
+        AssistSettings {
+            bracket_pairing: true,
+            pairs: "「」『』（）【】".into(),
+            wrap_selection: true,
+            convert_notation: true,
+            indent_manuscript: true,
+            indent_elsewhere: false,
+            indent_suppressing: None,
+            indent_pasted: false,
+            warn_period: true,
+            warn_closing: "」』".into(),
+            tab_inserts: TabInserts::FullWidthSpace,
+        }
+    }
+}
+
+impl AssistSettings {
+    pub fn pair_list(&self) -> Vec<(char, char)> {
+        let cs: Vec<char> = self.pairs.chars().filter(|c| !c.is_whitespace()).collect();
+        cs.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+    }
+
+    pub fn suppressing(&self) -> Vec<char> {
+        match &self.indent_suppressing {
+            Some(s) => s.chars().filter(|c| !c.is_whitespace()).collect(),
+            None => self.pair_list().into_iter().map(|p| p.0).collect(),
+        }
+    }
+
+    pub fn closing_watched(&self) -> Vec<char> {
+        self.warn_closing.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// The assist configuration for a document; `indent` is resolved by the caller.
+    pub fn config(&self, indent: bool) -> AssistConfig {
+        AssistConfig {
+            bracket_pairing: self.bracket_pairing,
+            wrap_selection: self.wrap_selection,
+            pairs: self.pair_list(),
+            convert_notation: self.convert_notation,
+            indent,
+            indent_suppressing: self.suppressing(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    /// `None`: follow the system language (IN-2).
+    pub language: Option<Lang>,
+    pub reopen_last: bool,
+    pub accent: Accent,
+    pub theme: ThemeChoice,
+    pub vertical: ModeAppearance,
+    pub horizontal: ModeAppearance,
+    pub palette_light: Palette,
+    pub palette_dark: Palette,
+    pub caret_blink: bool,
+    pub caret_width: f32,
+    pub highlight_current_line: bool,
+    pub show_title: bool,
+    pub strictness: Strictness,
+    pub hanging: bool,
+    pub tcy: Tcy,
+    pub standard_mark_vertical: ExplicitMark,
+    pub standard_mark_horizontal: ExplicitMark,
+    pub assists: AssistSettings,
+    pub reading_speed: u32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        AppSettings {
+            language: None,
+            reopen_last: true,
+            accent: Accent::Blue,
+            theme: ThemeChoice::System,
+            vertical: ModeAppearance::default_for(WritingMode::Vertical),
+            horizontal: ModeAppearance::default_for(WritingMode::Horizontal),
+            palette_light: Palette::Paper,
+            palette_dark: Palette::Dark,
+            caret_blink: true,
+            caret_width: 2.0,
+            highlight_current_line: false,
+            show_title: true,
+            strictness: Strictness::Strict,
+            hanging: true,
+            tcy: Tcy::TwoDigits,
+            standard_mark_vertical: ExplicitMark::SesameFilled,
+            standard_mark_horizontal: ExplicitMark::DotFilled,
+            assists: AssistSettings::default(),
+            reading_speed: 500,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn path() -> PathBuf {
+        paths::config_dir().join("settings.toml")
+    }
+
+    /// Loads settings; a missing or unreadable file gives the defaults
+    /// (and the error, so it can be reported).
+    pub fn load_from(path: &Path) -> (AppSettings, Option<String>) {
+        match std::fs::read_to_string(path) {
+            Ok(s) => match toml::from_str::<AppSettings>(&s) {
+                Ok(v) => (v.sanitized(), None),
+                Err(e) => (AppSettings::default(), Some(e.to_string())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (AppSettings::default(), None),
+            Err(e) => (AppSettings::default(), Some(e.to_string())),
+        }
+    }
+
+    pub fn load() -> (AppSettings, Option<String>) {
+        Self::load_from(&Self::path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let s = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        fsx::write_atomic(path, s.as_bytes())
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        self.save_to(&Self::path())
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        self.vertical = self.vertical.clamped();
+        self.horizontal = self.horizontal.clamped();
+        self.caret_width = finite_or(self.caret_width, 2.0).clamp(1.0, 4.0);
+        self.reading_speed = self.reading_speed.clamp(100, 3000);
+        self
+    }
+
+    pub fn appearance(&self, mode: WritingMode) -> &ModeAppearance {
+        match mode {
+            WritingMode::Vertical => &self.vertical,
+            WritingMode::Horizontal => &self.horizontal,
+        }
+    }
+
+    pub fn appearance_mut(&mut self, mode: WritingMode) -> &mut ModeAppearance {
+        match mode {
+            WritingMode::Vertical => &mut self.vertical,
+            WritingMode::Horizontal => &mut self.horizontal,
+        }
+    }
+
+    pub fn standard_mark(&self, mode: WritingMode) -> ExplicitMark {
+        match mode {
+            WritingMode::Vertical => self.standard_mark_vertical,
+            WritingMode::Horizontal => self.standard_mark_horizontal,
+        }
+    }
+
+    pub fn effective_lang(&self) -> Lang {
+        self.language.unwrap_or_else(crate::i18n::system_lang)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_defaults() {
+        let d = std::env::temp_dir().join(format!("ruqoku-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join("settings.toml");
+        let (s, err) = AppSettings::load_from(&p);
+        assert!(err.is_none());
+        assert_eq!(s, AppSettings::default());
+        let mut s2 = s.clone();
+        s2.language = Some(Lang::Ja);
+        s2.vertical.size = 22.0;
+        s2.standard_mark_vertical = ExplicitMark::CircleOpen;
+        s2.save_to(&p).unwrap();
+        let (s3, err) = AppSettings::load_from(&p);
+        assert!(err.is_none());
+        assert_eq!(s3, s2);
+        // Partial files fill in defaults; out-of-range values are clamped.
+        std::fs::write(&p, "[vertical]\nsize = 200.0\n").unwrap();
+        let (s4, _) = AppSettings::load_from(&p);
+        assert_eq!(s4.vertical.size, 48.0);
+        assert_eq!(s4.vertical.font, "noto-serif-jp");
+        assert!(s4.reopen_last);
+        // Garbage gives defaults and an error.
+        std::fs::write(&p, "this = = no").unwrap();
+        let (s5, err) = AppSettings::load_from(&p);
+        assert!(err.is_some());
+        assert_eq!(s5, AppSettings::default());
+    }
+
+    #[test]
+    fn pairs() {
+        let a = AssistSettings::default();
+        assert_eq!(a.pair_list().len(), 4);
+        assert_eq!(a.suppressing(), vec!['「', '『', '（', '【']);
+    }
+}

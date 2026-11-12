@@ -1,0 +1,24 @@
+//! Ruqoku core: the document model, canonical notation, editing engine,
+//! typing assists, counting, export, project storage and settings.
+//! Nothing here depends on the UI framework (AR-3).
+
+pub mod assists;
+pub mod buffer;
+pub mod count;
+pub mod doc;
+pub mod edit;
+pub mod export;
+pub mod fsx;
+pub mod history;
+pub mod i18n;
+pub mod lock;
+pub mod notation;
+pub mod order;
+pub mod project;
+pub mod recent;
+pub mod save_queue;
+pub mod settings;
+pub mod text;
+pub mod util;
+pub mod warnings;
+pub mod workspace;

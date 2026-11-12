@@ -1,0 +1,185 @@
+//! Shaping with harfrust and a bounded cache (AR-8).
+//!
+//! Results are kept in font units, so one entry serves every size. The key
+//! holds the face, the direction (and so the feature set) and the text, so a
+//! writing-mode switch can never reuse glyphs shaped for the other direction.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use harfrust::{Buffer, Direction, Feature, Language, ShapeOptions, ShaperFont, Tag};
+
+use crate::fonts::Face;
+
+/// One shaped glyph in font units. `cluster` is a byte offset into the run text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SGlyph {
+    pub glyph: u32,
+    pub cluster: u32,
+    pub x_advance: f32,
+    pub y_advance: f32,
+    pub x_offset: f32,
+    pub y_offset: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dir {
+    /// Left to right (horizontal mode, sideways runs, horizontal-in-vertical).
+    Ltr,
+    /// Top to bottom with vertical alternates (upright runs in vertical mode).
+    Ttb,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Key {
+    face: u16,
+    dir: Dir,
+    text: Box<str>,
+}
+
+/// A two-generation cache: an approximation of LRU with O(1) operations.
+pub struct ShapeCache {
+    young: HashMap<Key, Arc<[SGlyph]>>,
+    old: HashMap<Key, Arc<[SGlyph]>>,
+    cap: usize,
+    pub hits: u64,
+    pub misses: u64,
+}
+
+impl Default for ShapeCache {
+    fn default() -> Self {
+        Self::with_capacity(16_384)
+    }
+}
+
+impl ShapeCache {
+    pub fn with_capacity(cap: usize) -> Self {
+        ShapeCache { young: HashMap::new(), old: HashMap::new(), cap, hits: 0, misses: 0 }
+    }
+
+    pub fn shape(&mut self, face: &Face, dir: Dir, text: &str) -> Arc<[SGlyph]> {
+        let key = Key { face: face.id.0, dir, text: text.into() };
+        if let Some(v) = self.young.get(&key) {
+            self.hits += 1;
+            return v.clone();
+        }
+        let v = match self.old.remove(&key) {
+            Some(v) => {
+                self.hits += 1;
+                v
+            }
+            None => {
+                self.misses += 1;
+                shape(face, dir, text).into()
+            }
+        };
+        if self.young.len() >= self.cap {
+            self.old = std::mem::take(&mut self.young);
+        }
+        self.young.insert(key, v.clone());
+        v
+    }
+
+    pub fn len(&self) -> usize {
+        self.young.len() + self.old.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+fn japanese() -> Option<Language> {
+    Language::new("ja")
+}
+
+/// Shapes `text` with `face` in font units.
+pub fn shape(face: &Face, dir: Dir, text: &str) -> Vec<SGlyph> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let sf = ShaperFont::new(&face.font);
+    let mut buf = Buffer::new();
+    buf.push_str(text);
+    buf.guess_segment_properties();
+    buf.set_language(japanese());
+    let features: &[Feature] = match dir {
+        Dir::Ltr => {
+            buf.set_direction(Direction::LeftToRight);
+            &[]
+        }
+        Dir::Ttb => {
+            buf.set_direction(Direction::TopToBottom);
+            // vert is on by default for vertical text; vrt2 where present.
+            const F: [Feature; 2] = [
+                Feature { tag: Tag::new(b"vert"), value: 1, start: 0, end: u32::MAX },
+                Feature { tag: Tag::new(b"vrt2"), value: 1, start: 0, end: u32::MAX },
+            ];
+            &F
+        }
+    };
+    if harfrust::shape(&sf, &mut buf, ShapeOptions::new().features(features)).is_err() {
+        return Vec::new();
+    }
+    let infos = buf.glyph_infos();
+    let pos = buf.glyph_positions();
+    let mut out: Vec<SGlyph> = infos
+        .iter()
+        .zip(pos)
+        .map(|(i, p)| SGlyph {
+            glyph: i.glyph_id,
+            cluster: i.cluster,
+            x_advance: p.x_advance as f32,
+            y_advance: p.y_advance as f32,
+            x_offset: p.x_offset as f32,
+            y_offset: p.y_offset as f32,
+        })
+        .collect();
+    if dir == Dir::Ttb && !face.has_vmtx {
+        // TY-22: no vertical metrics — one em per glyph, centred in the cell.
+        let asc = face.ascender * face.upem;
+        for g in &mut out {
+            let w = face.h_advance(g.glyph);
+            g.y_advance = -face.upem;
+            g.x_offset = -w / 2.0;
+            g.y_offset = -asc;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fonts::FontRegistry;
+
+    #[test]
+    fn vertical_alternates_are_applied() {
+        let r = FontRegistry::bundled().unwrap();
+        let f = r.face(r.load("noto-serif-jp", 400).unwrap());
+        for c in ['、', '。', '「', 'ー', '…'] {
+            let nominal = f.glyph_for(c).unwrap();
+            let v = shape(&f, Dir::Ttb, &c.to_string());
+            assert_eq!(v.len(), 1);
+            assert_ne!(v[0].glyph, nominal, "{c} has no vertical alternate");
+            assert!((v[0].y_advance + f.upem).abs() < 1.0, "{c}: one em down");
+        }
+        let h = shape(&f, Dir::Ltr, "「");
+        assert_eq!(h[0].glyph, f.glyph_for('「').unwrap());
+    }
+
+    #[test]
+    fn cache_reuses() {
+        let r = FontRegistry::bundled().unwrap();
+        let f = r.face(r.load("noto-sans-jp", 400).unwrap());
+        let mut c = ShapeCache::with_capacity(2);
+        let a = c.shape(&f, Dir::Ltr, "abc");
+        let b = c.shape(&f, Dir::Ltr, "abc");
+        assert!(Arc::ptr_eq(&a, &b));
+        c.shape(&f, Dir::Ttb, "abc");
+        c.shape(&f, Dir::Ltr, "x");
+        c.shape(&f, Dir::Ltr, "y");
+        assert!(c.len() <= 4);
+        assert_eq!(c.misses, 4);
+    }
+}

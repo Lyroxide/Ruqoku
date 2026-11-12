@@ -1,0 +1,11 @@
+[package]
+name = "ruqoku"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ruqoku-core.workspace = true
+ruqoku-ui.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

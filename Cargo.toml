@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ruqoku-core",
+    "crates/ruqoku-text",
+    "crates/ruqoku-editor",
+    "crates/ruqoku-ui",
+    "crates/ruqoku",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.92"
+repository = "https://github.com/Lyroxide/Ruqoku"
+
+[workspace.dependencies]
+ruqoku-core = { path = "crates/ruqoku-core" }
+ruqoku-text = { path = "crates/ruqoku-text" }
+ruqoku-editor = { path = "crates/ruqoku-editor" }
+ruqoku-ui = { path = "crates/ruqoku-ui" }
+
+gpui-kit = "=0.9.1"
+harfrust = "0.16"
+skrifa = "0.50"
+read-fonts = "0.47"
+write-fonts = "0.56"
+icu_segmenter = "2.4"
+icu_properties = "2.4"
+icu_locale_core = "2.2"
+unicode-segmentation = "1.13"
+toml = "0.9"
+toml_edit = "0.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+ulid = "1"
+anyhow = "1"
+thiserror = "2"
+blake3 = "1"
+dirs = "6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rfd = "0.15"
+proptest = "1"
+libc = "0.2"
+windows-sys = { version = "0.60", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_Globalization"] }
+time = { version = "0.3", features = ["formatting", "parsing", "macros", "local-offset"] }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"

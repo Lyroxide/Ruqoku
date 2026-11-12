@@ -1,0 +1,252 @@
+# Ruqoku translation catalogue (§17). Every key carries every language (IN-6).
+# Placeholders are written {name}.
+
+# Units and counts
+unit.chars: {en: "{n} chars", ja: "{n}字"}
+unit.pages: {en: "{n} pages", ja: "{n}枚"}
+unit.minutes: {en: "{n} min", ja: "{n}分"}
+count.no_whitespace: {en: "Without spaces", ja: "空白を除く"}
+count.all: {en: "All characters", ja: "空白を含む"}
+count.paragraphs: {en: "Paragraphs", ja: "段落"}
+count.paper: {en: "400-character pages", ja: "原稿用紙換算"}
+count.reading: {en: "Reading time", ja: "読了時間"}
+count.selection: {en: "{n} selected", ja: "選択 {n}"}
+
+# Emphasis marks
+mark.standard: {en: "Standard (sesame)", ja: "標準（ゴマ）"}
+mark.sesame_filled: {en: "Sesame", ja: "ゴマ"}
+mark.sesame_open: {en: "Open sesame", ja: "白ゴマ"}
+mark.dot_filled: {en: "Dot", ja: "黒丸"}
+mark.dot_open: {en: "Open dot", ja: "白丸"}
+mark.circle_filled: {en: "Bullseye", ja: "蛇の目"}
+mark.circle_open: {en: "Circle", ja: "丸"}
+mark.double_circle_filled: {en: "Filled double circle", ja: "二重丸（黒）"}
+mark.double_circle_open: {en: "Double circle", ja: "二重丸"}
+mark.triangle_filled: {en: "Triangle", ja: "黒三角"}
+mark.triangle_open: {en: "Open triangle", ja: "白三角"}
+
+# Posting profiles
+profile.kakuyomu: {en: "カクヨム", ja: "カクヨム"}
+profile.narou: {en: "小説家になろう", ja: "小説家になろう"}
+profile.plain_readings: {en: "Plain text, readings in parentheses", ja: "プレーンテキスト（読みを括弧で）"}
+profile.plain_text: {en: "Plain text, no readings", ja: "プレーンテキスト（読みなし）"}
+
+# Posting checks
+check.ruby_base_too_long: {en: "Ruby base longer than {max} characters", ja: "ルビの親文字が{max}字を超えています"}
+check.ruby_text_too_long: {en: "Ruby text longer than {max} characters", ja: "ルビが{max}字を超えています"}
+check.ruby_symbol: {en: "Ruby base contains symbols the site may not accept", ja: "親文字にサイトが受け付けない記号があります"}
+check.bar_before_emphasis: {en: "A bar before emphasis may be read as ruby", ja: "傍点の前の縦線がルビと解釈される可能性があります"}
+check.too_short: {en: "Shorter than the site minimum of {min} characters", ja: "サイトの最低文字数（{min}字）に足りません"}
+check.too_long: {en: "Longer than the site maximum of {max} characters", ja: "サイトの最大文字数（{max}字）を超えています"}
+
+# Ruby and emphasis commands
+ruby.err.multiple_paragraphs: {en: "Ruby cannot span paragraphs", ja: "ルビは段落をまたげません"}
+ruby.err.cuts_through: {en: "The selection cuts through existing ruby", ja: "選択範囲が既存のルビにかかっています"}
+ruby.err.forbidden: {en: "The selection contains characters that cannot take ruby", ja: "ルビを付けられない文字が含まれています"}
+ruby.err.select_first: {en: "Select the text to add ruby to", ja: "ルビを付ける文字を選択してください"}
+ruby.err.invalid: {en: "Ruby text cannot contain line breaks or 《》｜", ja: "ルビに改行や《》｜は使えません"}
+ruby.title: {en: "Ruby", ja: "ルビ"}
+ruby.placeholder: {en: "Reading", ja: "読み"}
+ruby.remove: {en: "Remove ruby", ja: "ルビを削除"}
+emphasis.skipped_ruby: {en: "Text with ruby was left without emphasis", ja: "ルビ付きの文字には傍点を付けませんでした"}
+
+# Tree roots, templates and defaults
+root.manuscript: {en: "Manuscript", ja: "原稿"}
+root.research: {en: "Research", ja: "資料"}
+root.trash: {en: "Trash", ja: "ごみ箱"}
+root.recovered: {en: "Recovered", ja: "復旧"}
+template.blank: {en: "Blank", ja: "白紙"}
+template.web_novel: {en: "Web novel", ja: "Web小説"}
+template.chapter1: {en: "Chapter 1", ja: "第一章"}
+template.episode1: {en: "Episode 1", ja: "第一話"}
+template.characters: {en: "Characters", ja: "登場人物"}
+template.world: {en: "World", ja: "世界観"}
+template.plot: {en: "Plot", ja: "プロット"}
+item.untitled: {en: "Untitled", ja: "無題"}
+item.new_document: {en: "New document", ja: "新規文書"}
+item.new_folder: {en: "New folder", ja: "新規フォルダ"}
+field.label: {en: "Label", ja: "ラベル"}
+field.status: {en: "Status", ja: "ステータス"}
+label.red: {en: "Red", ja: "赤"}
+label.orange: {en: "Orange", ja: "橙"}
+label.yellow: {en: "Yellow", ja: "黄"}
+label.green: {en: "Green", ja: "緑"}
+label.blue: {en: "Blue", ja: "青"}
+label.purple: {en: "Purple", ja: "紫"}
+status.todo: {en: "To do", ja: "未着手"}
+status.draft: {en: "First draft", ja: "下書き"}
+status.revising: {en: "Revising", ja: "推敲中"}
+status.done: {en: "Done", ja: "完成"}
+
+# Load repairs
+repair.unreadable: {en: "Unreadable item information; the text was kept in Recovered", ja: "項目情報を読めませんでした。本文は「復旧」に保護しました"}
+repair.redirection: {en: "A linked folder was skipped", ja: "リンクされたフォルダを読み飛ばしました"}
+repair.parent_missing: {en: "An item whose folder was missing was moved to Recovered", ja: "親が見つからない項目を「復旧」に移しました"}
+repair.parent_cannot_hold: {en: "An item in a place it cannot be was moved to Recovered", ja: "置けない場所にあった項目を「復旧」に移しました"}
+repair.cycle: {en: "A loop in the tree was broken", ja: "ツリーの循環を解消しました"}
+repair.root_recreated: {en: "A missing top-level folder was recreated", ja: "見つからない最上位フォルダを作り直しました"}
+repair.root_parent: {en: "A top-level folder found inside another item was moved back to the top level", ja: "他の項目の中にあった最上位フォルダを最上位に戻しました"}
+repair.id_mismatch: {en: "An item's ID did not match its folder", ja: "項目のIDがフォルダ名と一致しませんでした"}
+repair.invalid_utf8: {en: "A document is not valid UTF-8 and opened read-only", ja: "UTF-8として読めない文書を読み取り専用で開きました"}
+
+# Appearance
+palette.white: {en: "White", ja: "白"}
+palette.paper: {en: "Paper", ja: "紙"}
+palette.sepia: {en: "Sepia", ja: "セピア"}
+palette.dark: {en: "Dark", ja: "ダーク"}
+palette.black: {en: "Black", ja: "黒"}
+accent.blue: {en: "Blue", ja: "青"}
+accent.indigo: {en: "Indigo", ja: "藍"}
+accent.purple: {en: "Purple", ja: "紫"}
+accent.pink: {en: "Pink", ja: "桃"}
+accent.red: {en: "Red", ja: "赤"}
+accent.orange: {en: "Orange", ja: "橙"}
+accent.green: {en: "Green", ja: "緑"}
+accent.teal: {en: "Teal", ja: "青緑"}
+
+# Editor hints
+ruby.advisory: {en: "Exceeds the ruby limits of {sites}", ja: "{sites}のルビの制限を超えています"}
+emphasis.select_first: {en: "Select text first", ja: "先に文字を選択してください"}
+warning.none_at_caret: {en: "No warning at the caret", ja: "カーソル位置に警告はありません"}
+format.indent_done: {en: "Indented {n} paragraphs", ja: "{n}段落を字下げしました"}
+
+# Application
+app.name: {en: "Ruqoku", ja: "鏤刻"}
+app.name_full: {en: "Ruqoku 鏤刻", ja: "鏤刻 Ruqoku"}
+app.tagline: {en: "A quiet place to write Japanese stories", ja: "日本語の物語を書くための静かな場所"}
+common.ok: {en: "OK", ja: "OK"}
+common.cancel: {en: "Cancel", ja: "キャンセル"}
+
+# Start screen and new project
+start.recent: {en: "Recent projects", ja: "最近のプロジェクト"}
+start.new: {en: "New project", ja: "新規プロジェクト"}
+start.open: {en: "Open project", ja: "プロジェクトを開く"}
+start.none: {en: "No recent projects", ja: "最近開いたプロジェクトはありません"}
+start.missing: {en: "Folder not found", ja: "フォルダが見つかりません"}
+start.remove: {en: "Remove from list", ja: "一覧から削除"}
+new.title: {en: "Title", ja: "タイトル"}
+new.title_placeholder: {en: "The story's title", ja: "作品のタイトル"}
+new.parent: {en: "Location", ja: "保存場所"}
+new.choose: {en: "Choose…", ja: "選択…"}
+new.template: {en: "Template", ja: "テンプレート"}
+new.mode: {en: "Writing mode", ja: "書字方向"}
+new.create: {en: "Create", ja: "作成"}
+new.error_title: {en: "Enter a title", ja: "タイトルを入力してください"}
+new.error_exists: {en: "A folder with this name already exists and is not empty", ja: "同じ名前の空でないフォルダが既にあります"}
+new.error_failed: {en: "Could not create the project: {error}", ja: "プロジェクトを作成できませんでした：{error}"}
+
+# Opening and closing
+open.not_a_project: {en: "This is not a Ruqoku project", ja: "鏤刻のプロジェクトではありません"}
+open.newer: {en: "This project was saved by a newer version of Ruqoku ({version}) and cannot be opened by this one", ja: "このプロジェクトは新しいバージョンの鏤刻（{version}）で保存されているため、開けません"}
+open.locked: {en: "This project is already open in Ruqoku on {host} (process {pid}, since {time})", ja: "このプロジェクトは既に{host}の鏤刻で開かれています（プロセス{pid}、{time}から）"}
+open.locked_other: {en: "This project appears to be open on another computer, {host}, since {time}", ja: "このプロジェクトは別のコンピューター（{host}）で{time}から開かれているようです"}
+open.locked_other_detail: {en: "Opening it here while it is open there can overwrite changes made on the other computer.", ja: "向こうで開いたままここで開くと、別のコンピューターでの変更を上書きするおそれがあります。"}
+open.anyway: {en: "Open anyway", ja: "それでも開く"}
+open.failed: {en: "Could not open the project: {error}", ja: "プロジェクトを開けませんでした：{error}"}
+load.repaired: {en: "Some problems were found and repaired while opening. Nothing has been written to disk yet.", ja: "開く際に問題が見つかり、修復しました。まだディスクには書き込まれていません。"}
+project.close: {en: "Close project", ja: "プロジェクトを閉じる"}
+quit.failing: {en: "Some changes could not be saved", ja: "保存できていない変更があります"}
+quit.save_copy: {en: "Save a copy…", ja: "コピーを保存…"}
+quit.discard: {en: "Close without saving", ja: "保存せずに閉じる"}
+
+# Saving
+save.saved: {en: "Saved", ja: "保存済み"}
+save.saving: {en: "Saving…", ja: "保存中…"}
+save.failed: {en: "Not saved: {error}", ja: "保存できません：{error}"}
+save.copy_elsewhere: {en: "Save a copy elsewhere…", ja: "別の場所にコピーを保存…"}
+save.copy_saved: {en: "A copy was saved to {path}", ja: "コピーを{path}に保存しました"}
+save.copy_failed: {en: "Could not save the copy: {error}", ja: "コピーを保存できませんでした：{error}"}
+
+# Workspace
+pane.no_document: {en: "Choose a document in the tree", ja: "ツリーから文書を選んでください"}
+doc.read_only: {en: "Read-only", ja: "読み取り専用"}
+doc.read_failed: {en: "The document could not be read: {error}", ja: "文書を読み込めませんでした：{error}"}
+mode.vertical: {en: "Vertical", ja: "縦書き"}
+mode.horizontal: {en: "Horizontal", ja: "横書き"}
+mode.toggle_v: {en: "縦", ja: "縦"}
+mode.toggle_h: {en: "横", ja: "横"}
+mode.toggle: {en: "Toggle vertical / horizontal", ja: "縦書き／横書きを切り替え"}
+count.selection_of: {en: "{n} selected", ja: "選択中 {n}"}
+status.manuscript: {en: "Manuscript {n}", ja: "原稿 {n}"}
+status.warnings: {en: "{n} warnings", ja: "警告 {n}件"}
+notice.show: {en: "Show", ja: "表示"}
+tree.title: {en: "Tree", ja: "ツリー"}
+tree.toggle: {en: "Show or hide the tree", ja: "ツリーの表示を切り替え"}
+tree.restore: {en: "Restore", ja: "元に戻す"}
+tree.trashed: {en: "Moved to the trash", ja: "ごみ箱に移動しました"}
+tree.failed: {en: "The change could not be saved: {error}", ja: "変更を保存できませんでした：{error}"}
+
+# Copy for posting and export
+copy.title: {en: "Copy for posting", ja: "投稿用にコピー"}
+copy.done: {en: "Copied {n} for {profile}", ja: "{profile}用に{n}をコピーしました"}
+copy.nothing: {en: "Open a document first", ja: "先に文書を開いてください"}
+copy.posting_site: {en: "Posting site", ja: "投稿先"}
+export.title: {en: "Export document", ja: "文書を書き出す"}
+export.done: {en: "Exported to {path} ({profile})", ja: "{path}に書き出しました（{profile}）"}
+export.failed: {en: "Could not export: {error}", ja: "書き出せませんでした：{error}"}
+export.read_failed: {en: "“{title}” could not be read, so nothing was copied or exported: {error}", ja: "「{title}」を読み込めなかったため、コピー・書き出しを中止しました：{error}"}
+
+# Settings
+settings.title: {en: "Settings", ja: "設定"}
+settings.close: {en: "Close settings", ja: "設定を閉じる"}
+settings.general: {en: "General", ja: "一般"}
+settings.editor: {en: "Editor", ja: "エディタ"}
+settings.typesetting: {en: "Typesetting", ja: "組版"}
+settings.assists: {en: "Typing assists", ja: "入力補助"}
+settings.project: {en: "Project", ja: "プロジェクト"}
+settings.no_project: {en: "Open a project to change its settings", ja: "プロジェクトを開くと設定を変更できます"}
+settings.language: {en: "Interface language", ja: "表示言語"}
+settings.reopen_last: {en: "Reopen last project on launch", ja: "起動時に前回のプロジェクトを開く"}
+settings.accent: {en: "Accent colour", ja: "アクセントカラー"}
+settings.theme: {en: "Theme", ja: "テーマ"}
+theme.system: {en: "Follow system", ja: "システムに合わせる"}
+theme.light: {en: "Light", ja: "ライト"}
+theme.dark: {en: "Dark", ja: "ダーク"}
+settings.mode_for: {en: "Settings for", ja: "対象"}
+settings.font: {en: "Font", ja: "フォント"}
+settings.size: {en: "Size", ja: "サイズ"}
+settings.line_spacing: {en: "Line spacing", ja: "行間"}
+settings.letter_spacing: {en: "Letter spacing", ja: "字間"}
+settings.line_length: {en: "Line length", ja: "1行の文字数"}
+settings.chars_n: {en: "{n} chars", ja: "{n}字"}
+settings.fit: {en: "Shorten lines to fit the window", ja: "ウィンドウに合わせて行を短くする"}
+settings.palette: {en: "Editor palette", ja: "エディタの配色"}
+settings.palette_light: {en: "With the light theme", ja: "ライトテーマ時"}
+settings.palette_dark: {en: "With the dark theme", ja: "ダークテーマ時"}
+settings.caret: {en: "Caret and display", ja: "カーソルと表示"}
+settings.caret_blink: {en: "Caret blink", ja: "カーソルの点滅"}
+settings.caret_width: {en: "Caret width", ja: "カーソルの太さ"}
+settings.show_title: {en: "Show the document title above the text", ja: "本文の前に文書のタイトルを表示"}
+settings.strictness: {en: "Line-breaking strictness", ja: "禁則処理の強さ"}
+settings.strict: {en: "Strict", ja: "強い"}
+settings.normal: {en: "Normal", ja: "標準"}
+settings.loose: {en: "Loose", ja: "弱い"}
+settings.hanging: {en: "Hanging punctuation", ja: "ぶら下げ"}
+settings.tcy: {en: "Horizontal-in-vertical", ja: "縦中横"}
+settings.tcy_off: {en: "Off", ja: "なし"}
+settings.tcy_2: {en: "2 digits", ja: "2桁"}
+settings.tcy_3: {en: "Up to 3 digits", ja: "3桁まで"}
+settings.mark_vertical: {en: "Standard emphasis mark (vertical)", ja: "標準の傍点（縦書き）"}
+settings.mark_horizontal: {en: "Standard emphasis mark (horizontal)", ja: "標準の傍点（横書き）"}
+settings.bracket_pairing: {en: "Bracket pairing", ja: "括弧の自動入力"}
+settings.pairs: {en: "Bracket pairs", ja: "対象の括弧"}
+settings.wrap_selection: {en: "Wrap selection with brackets", ja: "選択範囲を括弧で囲む"}
+settings.convert_notation: {en: "Convert typed notation to ruby and emphasis", ja: "入力した記法をルビ・傍点に変換"}
+settings.indent_manuscript: {en: "Indent new paragraphs (Manuscript)", ja: "段落の字下げ（原稿）"}
+settings.indent_elsewhere: {en: "Indent new paragraphs (elsewhere)", ja: "段落の字下げ（原稿以外）"}
+settings.indent_pasted: {en: "Apply indentation to pasted paragraphs", ja: "貼り付けた段落も字下げする"}
+settings.warn_period: {en: "Warn about 。 before a closing bracket", ja: "閉じ括弧の前の「。」を警告"}
+settings.warn_closing: {en: "Closing brackets to watch", ja: "警告の対象とする閉じ括弧"}
+settings.tab_inserts: {en: "Tab inserts", ja: "Tabキーで入力する文字"}
+settings.tab_fullwidth: {en: "Full-width space", ja: "全角スペース"}
+settings.tab_tab: {en: "Tab", ja: "タブ"}
+settings.tab_nothing: {en: "Nothing", ja: "なし"}
+settings.project_title: {en: "Title", ja: "タイトル"}
+settings.author: {en: "Author", ja: "著者"}
+settings.default_mode: {en: "Default writing mode", ja: "標準の書字方向"}
+settings.primary_count: {en: "Primary count", ja: "文字数の数え方"}
+settings.posting_site: {en: "Post to {site}", ja: "{site}に投稿する"}
+settings.keep_marks: {en: "Keep explicit marks when posting", ja: "投稿時に傍点の種類を保つ"}
+settings.narou_emphasis: {en: "小説家になろう emphasis character", ja: "小説家になろうの傍点文字"}
+settings.separator_blank: {en: "Blank lines between documents", ja: "文書間の空行"}
+settings.separator_line: {en: "Separator line between documents", ja: "文書間の区切り行"}
