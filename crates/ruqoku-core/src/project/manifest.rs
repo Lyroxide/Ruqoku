@@ -4,12 +4,30 @@ use std::str::FromStr;
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item as TItem, Table, value};
 
-use super::item::{ItemId, datetime_of, datetime_value, is_valid_id};
-use super::{APP_VERSION, FORMAT, OpenError, WritingMode};
+use super::item::ItemId;
+use super::{APP_VERSION, FORMAT, WritingMode};
 use crate::count::CountBasis;
 use crate::export::{ExportOptions, Site};
-use crate::i18n::{self, Lang};
+use crate::i18n::Lang;
+use crate::timestamp::Timestamp;
 use crate::util;
+
+/// Why a manifest could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum ManifestError {
+    #[error("{0}")]
+    Syntax(#[from] toml_edit::TomlError),
+    #[error("the format version is missing")]
+    MissingFormat,
+    /// Written by a newer version of Ruqoku (PF-9).
+    #[error("format {format} written by Ruqoku {written_by}")]
+    NewerFormat { format: i64, written_by: String },
+    #[error("the {0} root is missing")]
+    MissingRoot(&'static str),
+    /// A root ID that cannot name a folder (SP-6).
+    #[error("the {0} root is not a valid item ID")]
+    InvalidRoot(&'static str),
+}
 
 /// A label (MD-1). Items refer to it by `id`, so a rename touches no item file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,7 +61,8 @@ pub struct Manifest {
     pub id: String,
     pub title: String,
     pub author: String,
-    pub created: String,
+    /// None when the file names no moment; what it holds is kept (PF-8).
+    pub created: Option<Timestamp>,
     pub default_mode: WritingMode,
     pub primary_count: CountBasis,
     pub sites: Vec<Site>,
@@ -83,7 +102,7 @@ impl Manifest {
             id: util::new_ulid(),
             title: title.to_string(),
             author: String::new(),
-            created: util::now_rfc3339(),
+            created: Some(Timestamp::now()),
             default_mode: mode,
             primary_count: CountBasis::NoWhitespace,
             sites: Vec::new(),
@@ -95,21 +114,21 @@ impl Manifest {
             research,
             trash,
             warn_period: true,
-            label_title: i18n::tr_in(lang, "field.label"),
-            status_title: i18n::tr_in(lang, "field.status"),
+            label_title: lang.t("field.label"),
+            status_title: lang.t("field.status"),
             labels: LABELS
                 .iter()
                 .enumerate()
                 .map(|(i, (k, c))| Label {
                     id: format!("lbl-{:02}", i + 1),
-                    name: i18n::tr_in(lang, k),
+                    name: lang.t(k),
                     color: c.to_string(),
                 })
                 .collect(),
             statuses: STATUSES
                 .iter()
                 .enumerate()
-                .map(|(i, k)| Status { id: format!("st-{:02}", i + 1), name: i18n::tr_in(lang, k) })
+                .map(|(i, k)| Status { id: format!("st-{:02}", i + 1), name: lang.t(k) })
                 .collect(),
             keywords: Vec::new(),
         }
@@ -144,7 +163,9 @@ impl Manifest {
         d["id"] = value(&self.id);
         d["title"] = value(&self.title);
         d["author"] = value(&self.author);
-        d["created"] = datetime_value(&self.created);
+        if let Some(t) = self.created {
+            d["created"] = t.to_toml();
+        }
         d["app_version"] = value(APP_VERSION);
         let tbl = |d: &mut DocumentMut, k: &str| {
             if !d.contains_table(k) {
@@ -152,13 +173,10 @@ impl Manifest {
             }
         };
         tbl(&mut d, "writing");
-        d["writing"]["default_mode"] = value(self.default_mode.as_str());
-        d["writing"]["primary_count"] = value(match self.primary_count {
-            CountBasis::NoWhitespace => "no_whitespace",
-            CountBasis::All => "all",
-        });
+        d["writing"]["default_mode"] = value(util::name_of(&self.default_mode));
+        d["writing"]["primary_count"] = value(util::name_of(&self.primary_count));
         tbl(&mut d, "posting");
-        d["posting"]["sites"] = value(self.sites.iter().map(|s| s.as_str()).collect::<toml_edit::Array>());
+        d["posting"]["sites"] = value(self.sites.iter().map(util::name_of).collect::<toml_edit::Array>());
         d["posting"]["keep_explicit_marks"] = value(self.keep_explicit_marks);
         d["posting"]["narou_emphasis"] = value(self.narou_emphasis.to_string());
         tbl(&mut d, "export");
@@ -177,45 +195,38 @@ impl Manifest {
             self.keywords.iter().map(|k| (&k.id, vec![("name", &k.name), ("color", &k.color)])),
         );
         tbl(&mut d, "roots");
-        d["roots"]["manuscript"] = value(&self.manuscript);
-        d["roots"]["research"] = value(&self.research);
-        d["roots"]["trash"] = value(&self.trash);
+        d["roots"]["manuscript"] = value(self.manuscript.as_str());
+        d["roots"]["research"] = value(self.research.as_str());
+        d["roots"]["trash"] = value(self.trash.as_str());
         d.to_string()
     }
 
-    pub(super) fn from_toml(s: &str) -> Result<Manifest, OpenError> {
-        let d = DocumentMut::from_str(s).map_err(|e| OpenError::Corrupt(e.to_string()))?;
-        let format =
-            d.get("format").and_then(|v| v.as_integer()).ok_or_else(|| OpenError::Corrupt("missing format".into()))?;
+    /// Reads a manifest. Field titles it does not name are given in `lang`.
+    pub(super) fn from_toml(s: &str, lang: Lang) -> Result<Manifest, ManifestError> {
+        let d = DocumentMut::from_str(s)?;
+        let format = d.get("format").and_then(|v| v.as_integer()).ok_or(ManifestError::MissingFormat)?;
         if format > FORMAT {
             let by = d.get("app_version").and_then(|v| v.as_str()).unwrap_or("?").to_string();
-            return Err(OpenError::NewerFormat { format, written_by: by });
+            return Err(ManifestError::NewerFormat { format, written_by: by });
         }
         let get = |t: &str, k: &str| d.get(t).and_then(|x| x.get(k));
         let s_of = |v: Option<&TItem>| v.and_then(|x| x.as_str()).map(str::to_string);
         // SP-6: root IDs become folder names, so anything that is not a plain name is refused.
-        let root = |k: &str| match s_of(get("roots", k)) {
-            None => Err(OpenError::Corrupt(format!("missing root {k}"))),
-            Some(id) if !is_valid_id(&id) => Err(OpenError::Corrupt(format!("invalid root {k}"))),
-            Some(id) => Ok(id),
+        let root = |k: &'static str| match get("roots", k).and_then(|v| v.as_str()) {
+            None => Err(ManifestError::MissingRoot(k)),
+            Some(id) => ItemId::parse(id).ok_or(ManifestError::InvalidRoot(k)),
         };
         let row = |t: &Table, k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
         Ok(Manifest {
             id: s_of(d.get("id")).unwrap_or_else(util::new_ulid),
             title: s_of(d.get("title")).unwrap_or_default(),
             author: s_of(d.get("author")).unwrap_or_default(),
-            created: datetime_of(d.get("created")).unwrap_or_else(util::now_rfc3339),
-            default_mode: match s_of(get("writing", "default_mode")).as_deref() {
-                Some("horizontal") => WritingMode::Horizontal,
-                _ => WritingMode::Vertical,
-            },
-            primary_count: match s_of(get("writing", "primary_count")).as_deref() {
-                Some("all") => CountBasis::All,
-                _ => CountBasis::NoWhitespace,
-            },
+            created: Timestamp::from_toml(d.get("created")),
+            default_mode: named(get("writing", "default_mode")).unwrap_or_default(),
+            primary_count: named(get("writing", "primary_count")).unwrap_or_default(),
             sites: get("posting", "sites")
                 .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|v| v.as_str().and_then(Site::parse)).collect())
+                .map(|a| a.iter().filter_map(|v| v.as_str().and_then(util::from_name)).collect())
                 .unwrap_or_default(),
             keep_explicit_marks: get("posting", "keep_explicit_marks").and_then(|v| v.as_bool()).unwrap_or(false),
             narou_emphasis: s_of(get("posting", "narou_emphasis")).and_then(|s| s.chars().next()).unwrap_or('・'),
@@ -228,8 +239,8 @@ impl Manifest {
             manuscript: root("manuscript")?,
             research: root("research")?,
             trash: root("trash")?,
-            label_title: s_of(get("fields", "label_title")).unwrap_or_else(|| i18n::t("field.label")),
-            status_title: s_of(get("fields", "status_title")).unwrap_or_else(|| i18n::t("field.status")),
+            label_title: s_of(get("fields", "label_title")).unwrap_or_else(|| lang.t("field.label")),
+            status_title: s_of(get("fields", "status_title")).unwrap_or_else(|| lang.t("field.status")),
             labels: rows(&d, "labels")
                 .map(|(id, t)| Label { id, name: row(t, "name"), color: row(t, "color") })
                 .collect(),
@@ -240,6 +251,11 @@ impl Manifest {
             toml: d,
         })
     }
+}
+
+/// The variant a string value names ([`util::from_name`]).
+fn named<T: serde::de::DeserializeOwned>(v: Option<&TItem>) -> Option<T> {
+    v?.as_str().and_then(util::from_name)
 }
 
 /// The rows of the array of tables `key` that have a string `id`, first of

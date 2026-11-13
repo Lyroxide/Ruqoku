@@ -25,7 +25,7 @@ fn main() {
     let chars: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     std::fs::create_dir_all(&parent).unwrap();
     let root = Project::create(&parent, "サンプル", Template::WebNovel, WritingMode::Vertical, Lang::Ja).unwrap();
-    let mut p = Project::open(&root, false).unwrap();
+    let mut p = Project::open(&root, false, Lang::Ja).unwrap();
     let episode =
         p.manuscript_documents().into_iter().find(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Text)).unwrap();
     p.save_text(&episode, notation::read_document(PASSAGE), Vec::new());

@@ -21,10 +21,11 @@ use gpui_kit::{
 
 use ruqoku_core::export::Profile;
 use ruqoku_core::fsx;
-use ruqoku_core::i18n;
+use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, ItemKind, Project, WritingMode, display_title};
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
 use ruqoku_core::workspace::{PaneState, WorkspaceState};
+use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::WORKSPACE;
 
 use crate::actions::*;
@@ -137,6 +138,7 @@ impl Workspace {
     /// is posted at open, and again for kinds found later, when documents
     /// read in the background turn out to need them.
     fn load_report(&mut self, cx: &mut Context<Self>) {
+        let lang = cx.lang();
         let reported = &mut self.reported;
         let detail: Vec<(String, Option<Jump>)> = self
             .project
@@ -145,10 +147,10 @@ impl Workspace {
             .repairs()
             .iter()
             .filter(|r| reported.insert(r.kind.key()))
-            .map(|r| (i18n::t(r.kind.key()), None))
+            .map(|r| (lang.t(r.kind.key()), None))
             .collect();
         if !detail.is_empty() {
-            self.notices.update(cx, |n, cx| n.post(i18n::t("load.repaired"), detail, false, true, cx));
+            self.notices.update(cx, |n, cx| n.post(lang.t("load.repaired"), detail, false, true, cx));
         }
     }
 
@@ -256,12 +258,12 @@ impl Workspace {
 
     /// Shows a document in a pane (TR-1), at the caret the writer left in it
     /// in that pane (ED-22).
-    pub fn open_in(&mut self, i: usize, id: &str, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_in(&mut self, i: usize, id: &ItemId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.project.read(cx).project().is_document(id) {
             return;
         }
         let pane = self.panes[i].pane.clone();
-        if pane.read(cx).item().map(String::as_str) != Some(id) && !pane.update(cx, |p, cx| p.open(id, window, cx)) {
+        if pane.read(cx).item() != Some(id) && !pane.update(cx, |p, cx| p.open(id, window, cx)) {
             return;
         }
         if focus {
@@ -394,8 +396,8 @@ impl Workspace {
             let r = flush.await;
             let _ = this.update(cx, |ws: &mut Workspace, cx| {
                 ws.notices.update(cx, |n, cx| match r {
-                    Ok(()) => n.text(i18n::t("save.saved"), cx),
-                    Err(f) => n.error(failure_text(&f), cx),
+                    Ok(()) => n.text(cx.t("save.saved"), cx),
+                    Err(f) => n.error(failure_text(&f, cx.lang()), cx),
                 })
             });
         })
@@ -413,6 +415,7 @@ impl Workspace {
     /// AS-6: "Save a copy elsewhere…" for a failing file: documents first,
     /// each until its current text has been saved elsewhere.
     pub fn save_copy_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
         let (path, bytes, name) = {
             let model = self.project.read(cx);
             let p = model.project();
@@ -428,7 +431,7 @@ impl Workspace {
             let name = docs
                 .iter()
                 .find(|(t, _)| *t == path)
-                .and_then(|(_, id)| p.item(id).map(display_title))
+                .and_then(|(_, id)| p.item(id).map(|it| display_title(it, lang)))
                 .unwrap_or_else(|| "text".into());
             (path, bytes, name)
         };
@@ -442,8 +445,8 @@ impl Workspace {
                         ws.rescued.insert(path, hash(&bytes));
                     }
                     ws.notices.update(cx, |n, cx| match r {
-                        Ok(()) => n.text(i18n::t_args("save.copy_saved", &[("path", &p.display().to_string())]), cx),
-                        Err(e) => n.error(i18n::t_args("save.copy_failed", &[("error", &e.to_string())]), cx),
+                        Ok(()) => n.text(lang.t_args("save.copy_saved", &[("path", &p.display().to_string())]), cx),
+                        Err(e) => n.error(lang.t_args("save.copy_failed", &[("error", &e.to_string())]), cx),
                     });
                 });
             }
@@ -468,13 +471,13 @@ impl Workspace {
     fn open_chooser(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
         let subject = self.subject(window, cx);
         if subject.is_empty() {
-            self.notices.update(cx, |n, cx| n.text(i18n::t("copy.nothing"), cx));
+            self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
             return;
         }
         let anchor = self.active_pane().update(cx, |p, cx| p.caret_anchor(cx));
         let manifest = self.project.read(cx).project().manifest().clone();
-        let last = self.state.last_profile.clone();
-        let chooser = cx.new(|cx| Chooser::new(purpose, subject, &manifest, last.as_deref(), anchor, cx));
+        let last = self.state.last_profile;
+        let chooser = cx.new(|cx| Chooser::new(purpose, subject, &manifest, last, anchor, cx));
         let sub = cx.subscribe_in(&chooser, window, |ws: &mut Self, _, ev: &ChooserEvent, window, cx| match ev {
             ChooserEvent::Picked { profile, purpose, subject } => {
                 let (profile, purpose, subject) = (*profile, *purpose, subject.clone());
@@ -498,7 +501,7 @@ impl Workspace {
     fn copy_direct(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
         let subject = self.subject(window, cx);
         if subject.is_empty() {
-            self.notices.update(cx, |n, cx| n.text(i18n::t("copy.nothing"), cx));
+            self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
             return;
         }
         self.run_profile(profile, Purpose::Copy, subject, window, cx);
@@ -514,28 +517,30 @@ impl Workspace {
     ) {
         // AS-2: flush before copy and export. Open documents are converted
         // as they are in memory, so nothing here waits for the writes.
+        let lang = cx.lang();
         self.commit_compositions(window, cx);
         let model = self.project.read(cx);
         model.queue().flush_soon();
         let converted = match model.documents_of(&subject, cx) {
-            Ok(docs) => posting::convert(&docs, profile, purpose, model.project().manifest()),
+            Ok(docs) => posting::convert(&docs, profile, purpose, model.project().manifest(), lang),
             Err((id, e)) => {
-                let title = model.project().item(&id).map(display_title).unwrap_or_default();
-                let msg = i18n::t_args("export.read_failed", &[("title", &title), ("error", &e.to_string())]);
+                let title = model.project().item(&id).map(|it| display_title(it, lang)).unwrap_or_default();
+                let msg = lang.t_args("export.read_failed", &[("title", &title), ("error", &e.message(lang))]);
                 self.notices.update(cx, |n, cx| n.error(msg, cx));
                 return;
             }
         };
-        let export_name = subject.first().and_then(|s| model.project().item(s)).map(display_title).unwrap_or_default();
-        self.state.last_profile = Some(profile.key().to_string());
+        let export_name =
+            subject.first().and_then(|s| model.project().item(s)).map(|it| display_title(it, lang)).unwrap_or_default();
+        self.state.last_profile = Some(profile);
         self.save_state(cx);
-        let pname = i18n::t(profile.key());
+        let pname = lang.t(profile.key());
         let sticky = !converted.detail.is_empty();
         match purpose {
             Purpose::Copy => {
                 cx.write_to_clipboard(ClipboardItem::new_string(converted.text));
                 let msg =
-                    i18n::t_args("copy.done", &[("n", &i18n::format_chars(converted.chars)), ("profile", &pname)]);
+                    lang.t_args("copy.done", &[("n", &lang.format_chars(converted.chars)), ("profile", &pname)]);
                 self.notices.update(cx, |n, cx| n.post(msg, converted.detail, false, sticky, cx));
             }
             Purpose::Export => {
@@ -550,13 +555,13 @@ impl Workspace {
                         let _ = this.update(cx, |ws: &mut Workspace, cx| {
                             ws.notices.update(cx, |n, cx| match r {
                                 Ok(()) => {
-                                    let msg = i18n::t_args(
+                                    let msg = lang.t_args(
                                         "export.done",
                                         &[("path", &path.display().to_string()), ("profile", &pname)],
                                     );
                                     n.post(msg, detail, false, sticky, cx)
                                 }
-                                Err(e) => n.error(i18n::t_args("export.failed", &[("error", &e.to_string())]), cx),
+                                Err(e) => n.error(lang.t_args("export.failed", &[("error", &e.to_string())]), cx),
                             })
                         });
                     }
@@ -569,6 +574,7 @@ impl Workspace {
     // ------------------------------------------------------------ rendering
 
     fn render_title_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
         let title = self.title(cx);
         let tree_visible = self.state.tree_visible;
         gpui_kit::component::TitleBar::new()
@@ -577,7 +583,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(i18n::t("app.name")))
+                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("app.name")))
                     .child(div().text_sm().text_color(c.muted).child(title)),
             )
             .child(
@@ -592,7 +598,7 @@ impl Workspace {
                             .small()
                             .icon(IconName::PanelLeft)
                             .selected(tree_visible)
-                            .tooltip(i18n::t("tree.toggle"))
+                            .tooltip(lang.t("tree.toggle"))
                             .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx))),
                     )
                     .child(
@@ -600,7 +606,7 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon(IconName::Settings)
-                            .tooltip(i18n::t("settings.title"))
+                            .tooltip(lang.t("settings.title"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings))),
                     )
                     .child(
@@ -608,7 +614,7 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon(IconName::FolderClosed)
-                            .tooltip(i18n::t("project.close"))
+                            .tooltip(lang.t("project.close"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close))),
                     ),
             )
@@ -627,14 +633,15 @@ impl Workspace {
     }
 
     fn render_status_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
         let (save_text, save_color, failing) = match self.project.read(cx).queue().status() {
-            SaveStatus::Saved => (i18n::t("save.saved"), c.muted, false),
-            SaveStatus::Saving => (i18n::t("save.saving"), c.muted, false),
-            SaveStatus::Failed(f) => (i18n::t_args("save.failed", &[("error", &f.error)]), c.danger, true),
+            SaveStatus::Saved => (lang.t("save.saved"), c.muted, false),
+            SaveStatus::Saving => (lang.t("save.saving"), c.muted, false),
+            SaveStatus::Failed(f) => (lang.t_args("save.failed", &[("error", &f.error.message(lang))]), c.danger, true),
         };
         let manuscript = match self.manuscript_chars(cx) {
-            Some(n) => i18n::t_args("status.manuscript", &[("n", &i18n::format_chars(n))]),
-            None => i18n::t("status.counting"),
+            Some(n) => lang.t_args("status.manuscript", &[("n", &lang.format_chars(n))]),
+            None => lang.t("status.counting"),
         };
         let pane = self.active_pane().clone();
         let (item, mode) = {
@@ -649,7 +656,7 @@ impl Workspace {
                     .id("save-copy")
                     .cursor_pointer()
                     .text_color(c.accent)
-                    .child(i18n::t("save.copy_elsewhere"))
+                    .child(lang.t("save.copy_elsewhere"))
                     .on_click(cx.listener(|ws, _, window, cx| ws.save_copy_elsewhere(window, cx))),
             );
         }
@@ -660,7 +667,7 @@ impl Workspace {
                     .id("status-warnings")
                     .cursor_pointer()
                     .text_color(c.warning)
-                    .child(i18n::t_args("status.warnings", &[("n", &i18n::format_int(warnings))]))
+                    .child(lang.t_args("status.warnings", &[("n", &i18n::format_int(warnings))]))
                     .on_click(cx.listener(|ws, _, window, cx| ws.next_warning(&NextWarning, window, cx))),
             );
         }
@@ -668,7 +675,7 @@ impl Workspace {
             div()
                 .id("status-lang")
                 .cursor_pointer()
-                .child(i18n::lang().native_name())
+                .child(lang.native_name())
                 .on_click(cx.listener(|_, _, _, cx| crate::app::toggle_language(cx))),
         );
         if let Some(m) = mode {
@@ -677,8 +684,8 @@ impl Workspace {
                     .id("status-mode")
                     .cursor_pointer()
                     .child(match m {
-                        WritingMode::Vertical => i18n::t("mode.vertical"),
-                        WritingMode::Horizontal => i18n::t("mode.horizontal"),
+                        WritingMode::Vertical => lang.t("mode.vertical"),
+                        WritingMode::Horizontal => lang.t("mode.horizontal"),
                     })
                     .on_click(cx.listener(move |_, _, _, cx| pane.update(cx, |p, cx| p.toggle_mode(cx)))),
             );
@@ -700,10 +707,10 @@ impl Workspace {
     }
 }
 
-fn failure_text(f: &[Failure]) -> String {
+fn failure_text(f: &[Failure], lang: Lang) -> String {
     match f.first() {
-        Some(x) => i18n::t_args("save.failed", &[("error", &x.error)]),
-        None => i18n::t("save.saved"),
+        Some(x) => lang.t_args("save.failed", &[("error", &x.error.message(lang))]),
+        None => lang.t("save.saved"),
     }
 }
 

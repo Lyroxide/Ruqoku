@@ -8,10 +8,9 @@ use gpui_kit::{
 
 use ruqoku_core::edit::RubyTarget;
 use ruqoku_core::export::{self, Site};
-use ruqoku_core::i18n;
 
 use crate::actions::CancelPopover;
-use crate::config::EditorConfig;
+use crate::config::{EditorConfig, Translate};
 use crate::keymap::context;
 
 pub enum RubyPopoverEvent {
@@ -50,8 +49,9 @@ impl RubyPopover {
         cx: &mut Context<Self>,
     ) -> Self {
         let existing = target.existing.clone().unwrap_or_default();
+        let placeholder = cx.t("ruby.placeholder");
         let input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(i18n::t("ruby.placeholder"));
+            let mut s = InputState::new(window, cx).placeholder(placeholder);
             if !existing.is_empty() {
                 s = s.default_value(existing.clone());
             }
@@ -96,7 +96,7 @@ impl Render for RubyPopover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ruby = self.input.read(cx).value().trim().to_string();
         let cfg = cx.global::<EditorConfig>();
-        let dark = cfg.dark;
+        let dark = cfg.dark();
         let (bg, fg, border, muted, warn) = if dark {
             (0x2A2A2E, 0xE8E8EA, 0x46464C, 0xA0A0A8, 0xE0A040)
         } else {
@@ -118,7 +118,7 @@ impl Render for RubyPopover {
             .border_color(rgb(border))
             .rounded_md()
             .shadow_lg()
-            .child(div().text_xs().text_color(rgb(muted)).child(i18n::t("ruby.title")))
+            .child(div().text_xs().text_color(rgb(muted)).child(cx.t("ruby.title")))
             // Live preview (RB-5): the base with its ruby above.
             .child(
                 div()
@@ -131,16 +131,16 @@ impl Render for RubyPopover {
             )
             .child(Input::new(&self.input));
         if !advisory.is_empty() {
-            let names: Vec<String> = advisory.iter().map(|s| i18n::t(s.key())).collect();
+            let names: Vec<String> = advisory.iter().map(|s| cx.t(s.key())).collect();
             panel = panel.child(
                 div()
                     .text_xs()
                     .text_color(rgb(warn))
-                    .child(i18n::t_args("ruby.advisory", &[("sites", &names.join("、"))])),
+                    .child(cx.t_args("ruby.advisory", &[("sites", &names.join("、"))])),
             );
         }
         if self.target.existing.is_some() {
-            panel = panel.child(div().text_xs().text_color(rgb(muted)).child(i18n::t("ruby.remove")));
+            panel = panel.child(div().text_xs().text_color(rgb(muted)).child(cx.t("ruby.remove")));
         }
         let _ = self.vertical;
         deferred(anchored().position(self.anchor).snap_to_window_with_margin(px(8.0)).child(panel)).with_priority(1)

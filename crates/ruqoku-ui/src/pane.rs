@@ -15,10 +15,9 @@ use gpui_kit::{
 
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
-use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::workspace::{CaretState, PaneState};
-use ruqoku_editor::{DocPos, EditorEvent, EditorView, ViewSelection};
+use ruqoku_editor::{DocPos, EditorEvent, EditorView, Translate, ViewSelection};
 
 use crate::notices::Notices;
 use crate::project::ProjectModel;
@@ -123,7 +122,7 @@ impl Pane {
 
     /// The writing mode of the text shown.
     pub fn mode(&self, cx: &App) -> Option<WritingMode> {
-        self.editor.as_ref().map(|e| e.read(cx).mode)
+        self.editor.as_ref().map(|e| e.read(cx).mode())
     }
 
     /// Where the caret and scroll position are in the document shown (ED-22).
@@ -135,7 +134,7 @@ impl Pane {
 
     /// Shows a document (TR-1) with the caret where the writer left it in
     /// this pane. Returns false, with a notice, when it cannot be read.
-    pub fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn open(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.commit_composition(window, cx);
         let here = self.caret(cx);
         self.carets.extend(here);
@@ -146,16 +145,15 @@ impl Pane {
         }) {
             Ok(m) => m,
             Err(e) => {
-                self.notices
-                    .update(cx, |n, cx| n.error(i18n::t_args("doc.read_failed", &[("error", &e.to_string())]), cx));
+                let msg = cx.t_args("doc.read_failed", &[("error", &e.message(cx.lang()))]);
+                self.notices.update(cx, |n, cx| n.error(msg, cx));
                 return false;
             }
         };
         let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
         let zoom = self.zoom;
         let editor = cx.new(|cx| {
-            let mut e = EditorView::new(model, mode, window, cx);
-            e.zoom = zoom;
+            let mut e = EditorView::new(model, mode, window, cx).with_zoom(zoom);
             if let Some(c) = caret {
                 e.set_selection(ViewSelection::caret(DocPos::new(0, Pos::new(c.para, c.off))), cx);
                 e.set_scroll(c.scroll);
@@ -179,7 +177,7 @@ impl Pane {
             cx.observe(&editor, |_, _, cx| cx.notify()),
         ];
         self.editor = Some(editor);
-        self.item = Some(id.to_string());
+        self.item = Some(id.clone());
         cx.emit(PaneEvent::Changed);
         cx.notify();
         true
@@ -221,7 +219,7 @@ impl Pane {
     pub fn toggle_mode(&mut self, cx: &mut Context<Self>) {
         if let Some(e) = &self.editor {
             e.update(cx, |e, cx| {
-                let m = e.mode.toggled();
+                let m = e.mode().toggled();
                 e.set_mode(m, cx);
             });
         }
@@ -253,19 +251,21 @@ impl Pane {
         let basis = self.project.read(cx).project().manifest().primary_count;
         if editor.read(cx).selection().is_empty() {
             let c = self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default();
-            return i18n::format_chars(c.primary(basis));
+            return cx.lang().format_chars(c.primary(basis));
         }
         let e = editor.read(cx);
         let mut c = Counts::default();
         for (src, r) in e.selected_ranges(cx) {
             c.add(&count::count_range(e.source(src).read(cx).doc(), r.start, r.end));
         }
-        i18n::t_args("count.selection_of", &[("n", &i18n::format_chars(c.primary(basis)))])
+        let lang = cx.lang();
+        lang.t_args("count.selection_of", &[("n", &lang.format_chars(c.primary(basis)))])
     }
 }
 
 impl Render for Pane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = cx.lang();
         let c = chrome(cx);
         let root = div().track_focus(&self.focus).flex_1().min_w_0().h_full().flex().flex_col();
         let split = Button::new("pane-split")
@@ -273,14 +273,14 @@ impl Render for Pane {
             .xsmall()
             .icon(IconName::PanelRight)
             .disabled(!self.can_split)
-            .tooltip(i18n::t("pane.split_right"))
+            .tooltip(lang.t("pane.split_right"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::SplitRight)));
         let close = Button::new("pane-close")
             .ghost()
             .xsmall()
             .icon(IconName::Close)
             .disabled(!self.can_close)
-            .tooltip(i18n::t("pane.close"))
+            .tooltip(lang.t("pane.close"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Close)));
         let header = div()
             .h(px(34.0))
@@ -306,18 +306,18 @@ impl Render for Pane {
                         .bg(c.surround)
                         .text_color(c.muted)
                         .text_sm()
-                        .child(i18n::t("pane.no_document")),
+                        .child(lang.t("pane.no_document")),
                 );
         };
-        let id = self.item.clone().unwrap_or_default();
-        let crumbs = self.project.read(cx).project().path_titles(&id).join(" / ");
+        let project = self.project.read(cx).project();
+        let crumbs = self.item.as_ref().map(|id| project.path_titles(id, lang).join(" / ")).unwrap_or_default();
         let (mode, zoom, read_only) = {
             let e = editor.read(cx);
-            (e.mode, e.zoom, e.caret_source().read(cx).buffer.read_only)
+            (e.mode(), e.zoom(), e.caret_source().read(cx).buffer().is_read_only())
         };
         let mode_label = match mode {
-            WritingMode::Vertical => i18n::t("mode.toggle_v"),
-            WritingMode::Horizontal => i18n::t("mode.toggle_h"),
+            WritingMode::Vertical => lang.t("mode.toggle_v"),
+            WritingMode::Horizontal => lang.t("mode.toggle_h"),
         };
         let header = header
             .child(
@@ -328,7 +328,7 @@ impl Render for Pane {
                     .min_w_0()
                     .child(div().text_sm().text_color(c.muted).truncate().child(crumbs))
                     .when(read_only, |d| {
-                        d.child(div().text_xs().text_color(c.warning).child(i18n::t("doc.read_only")))
+                        d.child(div().text_xs().text_color(c.warning).child(lang.t("doc.read_only")))
                     }),
             )
             .child(
@@ -341,7 +341,7 @@ impl Render for Pane {
                             .ghost()
                             .small()
                             .label(mode_label)
-                            .tooltip(i18n::t("mode.toggle"))
+                            .tooltip(lang.t("mode.toggle"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 // Buttons don't take focus, so the pane takes it (PN-4).
                                 this.focus(window, cx);

@@ -9,6 +9,6 @@ pub mod model;
 pub mod ruby;
 pub mod view;
 
-pub use config::EditorConfig;
-pub use model::{DocEvent, DocModel};
+pub use config::{EditorConfig, Translate};
+pub use model::{DocConfig, DocEvent, DocModel};
 pub use view::{DocPos, EditorEvent, EditorView, ViewSelection};

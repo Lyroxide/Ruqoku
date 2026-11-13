@@ -359,6 +359,17 @@ impl Default for AppSettings {
     }
 }
 
+/// Why the settings file could not be used.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Parse(#[from] toml::de::Error),
+    #[error(transparent)]
+    Write(#[from] toml::ser::Error),
+}
+
 impl AppSettings {
     pub fn path() -> PathBuf {
         paths::config_dir().join("settings.toml")
@@ -366,31 +377,31 @@ impl AppSettings {
 
     /// Loads settings; a missing or unreadable file gives the defaults
     /// (and the error, so it can be reported).
-    pub fn load_from(path: &Path) -> (AppSettings, Option<String>) {
+    pub fn load_from(path: &Path) -> (AppSettings, Option<SettingsError>) {
         match std::fs::read_to_string(path) {
             Ok(s) => match toml::from_str::<AppSettings>(&s) {
                 Ok(v) => (v.sanitized(), None),
-                Err(e) => (AppSettings::default(), Some(e.to_string())),
+                Err(e) => (AppSettings::default(), Some(e.into())),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (AppSettings::default(), None),
-            Err(e) => (AppSettings::default(), Some(e.to_string())),
+            Err(e) => (AppSettings::default(), Some(e.into())),
         }
     }
 
-    pub fn load() -> (AppSettings, Option<String>) {
+    pub fn load() -> (AppSettings, Option<SettingsError>) {
         Self::load_from(&Self::path())
     }
 
     /// The file's content, for a save queue (AR-21, AR-23).
-    pub fn to_toml(&self) -> std::io::Result<String> {
-        toml::to_string_pretty(self).map_err(std::io::Error::other)
+    pub fn to_toml(&self) -> Result<String, SettingsError> {
+        Ok(toml::to_string_pretty(self)?)
     }
 
-    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+    pub fn save_to(&self, path: &Path) -> Result<(), SettingsError> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        fsx::write_atomic(path, self.to_toml()?.as_bytes())
+        Ok(fsx::write_atomic(path, self.to_toml()?.as_bytes())?)
     }
 
     pub fn sanitized(mut self) -> Self {

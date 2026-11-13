@@ -1,16 +1,34 @@
 //! Per-document undo history (§5.11).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::doc::{Document, Pos};
 use crate::edit::Change;
 
-/// Project-wide step sequence numbers (ED-53).
-static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+/// Step sequence numbers, one counter for every document of a project
+/// (ED-53), so that a view of several documents can undo their steps in the
+/// order they were made (CV-7). Clones share the counter.
+#[derive(Clone, Debug)]
+pub struct Sequence(Arc<AtomicU64>);
 
-pub fn next_sequence() -> u64 {
-    SEQUENCE.fetch_add(1, Ordering::Relaxed)
+impl Default for Sequence {
+    fn default() -> Self {
+        // 0 is never issued: it stands for "no step".
+        Sequence(Arc::new(AtomicU64::new(1)))
+    }
+}
+
+impl Sequence {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next number; each is issued once and later ones are larger.
+    pub fn issue(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed)
+    }
 }
 
 /// A selection: anchor and head.
@@ -82,14 +100,17 @@ pub struct Step {
 pub struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// Where step numbers come from: the project's sequence (ED-53).
+    sequence: Sequence,
 }
 
 /// The typing-group pause (ED-29).
 pub const GROUP_PAUSE: Duration = Duration::from_millis(800);
 
 impl History {
-    pub fn new() -> Self {
-        Self::default()
+    /// An empty history numbering its steps from `sequence`.
+    pub fn new(sequence: Sequence) -> Self {
+        History { undo: Vec::new(), redo: Vec::new(), sequence }
     }
 
     pub fn clear(&mut self) {
@@ -166,7 +187,7 @@ impl History {
         if let Some(last) = self.undo.last_mut() {
             last.open = false;
         }
-        let seq = next_sequence();
+        let seq = self.sequence.issue();
         self.undo.push(Step {
             seq,
             group: None,
@@ -220,7 +241,7 @@ mod tests {
     #[test]
     fn typing_groups_and_breaks() {
         let mut d = Document::new();
-        let mut h = History::new();
+        let mut h = History::default();
         let t0 = Instant::now();
         let mut caret = Pos::new(0, 0);
         for (i, ch) in ["あ", "い", "う"].iter().enumerate() {
@@ -257,10 +278,28 @@ mod tests {
         assert_eq!(d.plain_text(), "あいうえ");
     }
 
+    /// ED-53: documents of one project number their steps from one sequence.
+    #[test]
+    fn documents_share_the_project_sequence() {
+        let seq = Sequence::new();
+        let (mut a, mut b) = (History::new(seq.clone()), History::new(seq));
+        let mut d = Document::new();
+        let step = |h: &mut History, d: &mut Document, s: &str| {
+            let e = insert_text(d, Pos::new(0, 0)..Pos::new(0, 0), s);
+            h.record(StepKind::Paste, vec![e.change], Selection::default(), Selection::default(), Default::default())
+        };
+        let first = step(&mut a, &mut d, "一");
+        let second = step(&mut b, &mut d, "二");
+        let third = step(&mut a, &mut d, "三");
+        assert!(first < second && second < third);
+        // Another project counts on its own.
+        assert_eq!(step(&mut History::default(), &mut d, "四"), 1);
+    }
+
     #[test]
     fn ime_commit_is_own_step() {
         let mut d = Document::new();
-        let mut h = History::new();
+        let mut h = History::default();
         let now = Instant::now();
         let e = insert_text(&mut d, Pos::new(0, 0)..Pos::new(0, 0), "漢字");
         h.record_at(

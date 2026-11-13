@@ -18,9 +18,9 @@
 use std::collections::VecDeque;
 
 use super::Project;
-use super::item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo, is_valid_id};
+use super::item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo};
 use crate::order;
-use crate::util;
+use crate::timestamp::Timestamp;
 
 /// Why a tree command was refused. Nothing changed and nothing was written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -43,14 +43,12 @@ pub enum StoreError {
     BadPlace,
     #[error("no such label, status or keyword")]
     UnknownValue,
-    #[error("the item's folder name cannot be written")]
-    InvalidId,
     #[error("the items changed since")]
     Changed,
 }
 
 impl StoreError {
-    pub const ALL: [StoreError; 11] = [
+    pub const ALL: [StoreError; 10] = [
         StoreError::NoSuchItem,
         StoreError::Root,
         StoreError::FixedRoot,
@@ -60,7 +58,6 @@ impl StoreError {
         StoreError::InTrash,
         StoreError::BadPlace,
         StoreError::UnknownValue,
-        StoreError::InvalidId,
         StoreError::Changed,
     ];
 
@@ -76,7 +73,6 @@ impl StoreError {
             StoreError::InTrash => "tree.error.in_trash",
             StoreError::BadPlace => "tree.error.bad_place",
             StoreError::UnknownValue => "tree.error.unknown_value",
-            StoreError::InvalidId => "tree.error.invalid_id",
             StoreError::Changed => "tree.error.changed",
         }
     }
@@ -171,7 +167,7 @@ impl Project {
     // ------------------------------------------------------------ transactions
 
     /// The item, recording its state for the open transaction.
-    pub(super) fn item_mut(&mut self, id: &str) -> Option<&mut Item> {
+    pub(super) fn item_mut(&mut self, id: &ItemId) -> Option<&mut Item> {
         self.touch(id);
         self.items.get_mut(id)
     }
@@ -181,13 +177,13 @@ impl Project {
         self.items.insert(it.id.clone(), it);
     }
 
-    fn touch(&mut self, id: &str) {
+    fn touch(&mut self, id: &ItemId) {
         let Some(tx) = &mut self.tx else {
             debug_assert!(false, "item changed outside a transaction");
             return;
         };
         if !tx.iter().any(|(t, _)| t == id) {
-            tx.push((id.to_string(), self.items.get(id).cloned()));
+            tx.push((id.clone(), self.items.get(id).cloned()));
         }
     }
 
@@ -209,10 +205,6 @@ impl Project {
                 _ => true,
             })
             .collect();
-        let r =
-            r.and_then(
-                |v| if changed.iter().all(|(id, _)| is_valid_id(id)) { Ok(v) } else { Err(StoreError::InvalidId) },
-            );
         match r {
             Ok(v) => {
                 for (id, _) in &changed {
@@ -331,14 +323,14 @@ impl Project {
         }
     }
 
-    fn siblings(&self, parent: &str, moving: &[ItemId]) -> Vec<ItemId> {
+    fn siblings(&self, parent: &ItemId, moving: &[ItemId]) -> Vec<ItemId> {
         self.children(parent).iter().filter(|c| !moving.contains(c)).cloned().collect()
     }
 
     /// `k` order keys for items placed at `idx` among the children of
     /// `parent` (not counting `moving`), rebalancing the siblings when no
     /// keys fit (PF-19).
-    fn alloc_keys(&mut self, parent: &str, idx: usize, k: usize, moving: &[ItemId]) -> Vec<String> {
+    fn alloc_keys(&mut self, parent: &ItemId, idx: usize, k: usize, moving: &[ItemId]) -> Vec<String> {
         let sibs = self.siblings(parent, moving);
         let order_of = |p: &Project, i: usize| p.items[&sibs[i]].order.clone();
         let hi = sibs.get(idx).map(|_| order_of(self, idx));
@@ -384,7 +376,7 @@ impl Project {
     }
 
     /// Sibling indices from the top level down: sorting by it is tree order.
-    fn tree_path(&self, id: &str) -> Vec<usize> {
+    fn tree_path(&self, id: &ItemId) -> Vec<usize> {
         let mut path = Vec::new();
         let mut cur = self.items.get(id);
         while let Some(it) = cur {
@@ -402,7 +394,7 @@ impl Project {
     }
 
     /// Whether `parent` may hold items of `kinds` (§3.2, §3.3).
-    fn check_container(&self, parent: &str, kinds: impl IntoIterator<Item = ItemKind>) -> Result<(), StoreError> {
+    fn check_container(&self, parent: &ItemId, kinds: impl IntoIterator<Item = ItemKind>) -> Result<(), StoreError> {
         let p = self.items.get(parent).ok_or(StoreError::NoSuchItem)?;
         if !p.kind.can_have_children() {
             return Err(StoreError::CannotHold);
@@ -441,8 +433,8 @@ impl Project {
     }
 
     /// Renames an item (TR-2). The fixed roots keep their names (§3.3).
-    pub fn rename(&mut self, id: &str, title: &str) -> Result<(), StoreError> {
-        self.set_meta(&[id.to_string()], MetaChange::Title(title.to_string()))
+    pub fn rename(&mut self, id: &ItemId, title: &str) -> Result<(), StoreError> {
+        self.set_meta(std::slice::from_ref(id), MetaChange::Title(title.to_string()))
     }
 
     /// Applies one property change to every item in `ids` as one command (SH-9, MD-9).
@@ -532,7 +524,7 @@ impl Project {
     }
 
     /// The place a keyboard move takes an item to, if it can move (TR-6).
-    pub fn nudge_place(&self, id: &str, nudge: Nudge) -> Option<Place> {
+    pub fn nudge_place(&self, id: &ItemId, nudge: Nudge) -> Option<Place> {
         let parent = self.items.get(id)?.parent.clone()?;
         let sibs = self.children(&parent);
         let i = sibs.iter().position(|s| s == id)?;
@@ -565,16 +557,13 @@ impl Project {
         let trash = self.manifest.trash.clone();
         let end = self.children(&trash).len();
         let keys = self.alloc_keys(&trash, end, moving.len(), &[]);
-        let deleted = util::now_rfc3339();
+        let deleted = Some(Timestamp::now());
         for (id, key) in moving.iter().zip(keys) {
             let it = self.item_mut(id).unwrap();
-            it.trash = Some(TrashInfo {
-                from_parent: it.parent.clone().unwrap_or_default(),
-                from_order: it.order.clone(),
-                deleted: deleted.clone(),
-            });
-            it.parent = Some(trash.clone());
-            it.order = key;
+            // Only roots have no parent, and they were refused above.
+            let from_parent = it.parent.replace(trash.clone()).ok_or(StoreError::Root)?;
+            let from_order = std::mem::replace(&mut it.order, key);
+            it.trash = Some(TrashInfo { from_parent, from_order, deleted });
         }
         self.rebuild_children();
         Ok(())
@@ -583,13 +572,13 @@ impl Project {
     /// Restores a trashed item to where it came from, or to Research when
     /// that place is gone. An item that was not trashed itself (it is inside
     /// a trashed item) is left alone.
-    pub fn restore_from_trash(&mut self, id: &str) -> Result<(), StoreError> {
+    pub fn restore_from_trash(&mut self, id: &ItemId) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| p.restore_in(id))?;
-        self.record(CommandKind::Restore, Some(id.to_string()), changed);
+        self.record(CommandKind::Restore, Some(id.clone()), changed);
         Ok(())
     }
 
-    pub(super) fn restore_in(&mut self, id: &str) -> Result<(), StoreError> {
+    pub(super) fn restore_in(&mut self, id: &ItemId) -> Result<(), StoreError> {
         let it = self.items.get(id).ok_or(StoreError::NoSuchItem)?;
         let Some(info) = it.trash.clone() else { return Ok(()) };
         let kinds: Vec<ItemKind> = self.subtree(id).iter().filter_map(|d| self.items.get(d).map(|i| i.kind)).collect();

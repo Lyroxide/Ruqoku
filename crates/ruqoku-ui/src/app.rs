@@ -10,14 +10,14 @@ use gpui_kit::{
     PromptLevel, Render, Styled, Subscription, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
-use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
-use ruqoku_core::project::{OpenError, Project};
+use ruqoku_core::project::{ManifestError, OpenError, Project};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::save_queue::{Failure, SaveStatus};
 use ruqoku_core::settings::AppSettings;
-use ruqoku_editor::EditorConfig;
+use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_text::FontRegistry;
 
@@ -49,12 +49,11 @@ pub struct RuqokuApp {
 
 /// Switches between the two interface languages (status bar shortcut).
 pub fn toggle_language(cx: &mut App) {
-    let next = match i18n::lang() {
+    let next = match cx.lang() {
         Lang::En => Lang::Ja,
         Lang::Ja => Lang::En,
     };
     update_settings(cx, |s| s.language = Some(next));
-    i18n::set_lang(next);
     cx.refresh_windows();
 }
 
@@ -73,7 +72,7 @@ impl RuqokuApp {
         app.watch_start(&start, window, cx);
         app._subs.push(cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)));
         // SH-18: reopen the last project.
-        let reopen = cx.global::<EditorConfig>().settings.reopen_last;
+        let reopen = cx.global::<EditorConfig>().settings().reopen_last;
         if reopen
             && let Some(p) =
                 RecentList::load().projects.first().filter(|p| RecentList::exists(p)).map(|p| p.path.clone())
@@ -106,12 +105,8 @@ impl RuqokuApp {
 
     fn open_project(&mut self, _: &OpenProject, window: &mut Window, cx: &mut Context<Self>) {
         // SH-17: a project folder or its manifest file.
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
-            multiple: false,
-            prompt: Some(i18n::t("start.open").into()),
-        });
+        let prompt = Some(cx.t("start.open").into());
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: false, prompt });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(mut v))) = rx.await
                 && let Some(p) = v.pop()
@@ -123,8 +118,9 @@ impl RuqokuApp {
     }
 
     fn open_path(&mut self, path: &Path, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
         let Some(root) = Project::resolve(path) else {
-            self.show_message(PromptLevel::Warning, i18n::t("open.not_a_project"), None, window, cx);
+            self.show_message(PromptLevel::Warning, lang.t("open.not_a_project"), None, window, cx);
             return;
         };
         if let Some(ws) = self.workspace().cloned() {
@@ -142,7 +138,7 @@ impl RuqokuApp {
             );
             return;
         }
-        match Project::open(&root, force) {
+        match Project::open(&root, force, lang) {
             Ok(project) => {
                 let title = project.manifest().title.clone();
                 let ws = cx.new(|cx| Workspace::new(project, window, cx));
@@ -160,21 +156,21 @@ impl RuqokuApp {
                         WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
                     },
                 ));
-                window.set_window_title(&format!("{title} — {}", i18n::t("app.name")));
+                window.set_window_title(&format!("{title} — {}", lang.t("app.name")));
                 self.screen = Screen::Project(ws);
                 self.settings = None;
                 cx.notify();
             }
             Err(OpenError::Locked(LockError::OtherHost(info))) => {
                 // AS-14: another computer's lock; "Open anyway" after a warning.
-                let msg = i18n::t_args(
+                let msg = lang.t_args(
                     "open.locked_other",
-                    &[("host", &info.host), ("time", &i18n::format_timestamp(&info.time))],
+                    &[("host", &info.host), ("time", &lang.format_timestamp(info.time))],
                 );
-                let answers = [i18n::t("open.anyway"), i18n::t("common.cancel")];
+                let answers = [lang.t("open.anyway"), lang.t("common.cancel")];
                 let answers: Vec<&str> = answers.iter().map(|s| s.as_str()).collect();
                 let rx =
-                    window.prompt(PromptLevel::Warning, &msg, Some(&i18n::t("open.locked_other_detail")), &answers, cx);
+                    window.prompt(PromptLevel::Warning, &msg, Some(&lang.t("open.locked_other_detail")), &answers, cx);
                 let root = root.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     if rx.await == Ok(0) {
@@ -186,31 +182,38 @@ impl RuqokuApp {
             }
             Err(OpenError::Locked(LockError::HeldHere(info))) => {
                 // SH-19: refused, naming the lock holder.
-                let msg = i18n::t_args(
+                let msg = lang.t_args(
                     "open.locked",
                     &[
                         ("host", &info.host),
                         ("pid", &info.pid.to_string()),
-                        ("time", &i18n::format_timestamp(&info.time)),
+                        ("time", &lang.format_timestamp(info.time)),
                     ],
                 );
                 self.show_message(PromptLevel::Warning, msg, None, window, cx);
             }
-            Err(OpenError::NewerFormat { written_by, .. }) => {
+            Err(OpenError::Locked(LockError::Busy)) => {
+                self.show_message(PromptLevel::Warning, lang.t("open.lock_busy"), None, window, cx)
+            }
+            Err(OpenError::Manifest(ManifestError::NewerFormat { written_by, .. })) => {
                 self.show_message(
                     PromptLevel::Warning,
-                    i18n::t_args("open.newer", &[("version", &written_by)]),
+                    lang.t_args("open.newer", &[("version", &written_by)]),
                     None,
                     window,
                     cx,
                 );
             }
+            // The headline is the writer's; what the file holds wrong is for whoever repairs it.
+            Err(OpenError::Manifest(e)) => {
+                self.show_message(PromptLevel::Critical, lang.t("open.corrupt"), Some(e.to_string()), window, cx)
+            }
             Err(OpenError::NotAProject) => {
-                self.show_message(PromptLevel::Warning, i18n::t("open.not_a_project"), None, window, cx)
+                self.show_message(PromptLevel::Warning, lang.t("open.not_a_project"), None, window, cx)
             }
             Err(e) => self.show_message(
                 PromptLevel::Critical,
-                i18n::t_args("open.failed", &[("error", &e.to_string())]),
+                lang.t_args("open.failed", &[("error", &e.to_string())]),
                 None,
                 window,
                 cx,
@@ -226,7 +229,7 @@ impl RuqokuApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ok = i18n::t("common.ok");
+        let ok = cx.t("common.ok");
         drop(window.prompt(level, &msg, detail.as_deref(), &[ok.as_str()], cx));
     }
 
@@ -284,10 +287,14 @@ impl RuqokuApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let msg = i18n::t("quit.failing");
-        let detail =
-            failures.iter().map(|f| format!("{}: {}", f.path.display(), f.error)).collect::<Vec<_>>().join("\n");
-        let answers = [i18n::t("quit.save_copy"), i18n::t("quit.discard"), i18n::t("common.cancel")];
+        let lang = cx.lang();
+        let msg = lang.t("quit.failing");
+        let detail = failures
+            .iter()
+            .map(|f| format!("{}: {}", f.path.display(), f.error.message(lang)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let answers = [lang.t("quit.save_copy"), lang.t("quit.discard"), lang.t("common.cancel")];
         let answers: Vec<&str> = answers.iter().map(|s| s.as_str()).collect();
         let rx = window.prompt(PromptLevel::Critical, &msg, Some(&detail), &answers, cx);
         let ws = ws.clone();
@@ -321,7 +328,7 @@ impl RuqokuApp {
         self.watch_start(&start, window, cx);
         self.screen = Screen::Start(start);
         self.settings = None;
-        window.set_window_title(&i18n::t("app.name"));
+        window.set_window_title(&cx.t("app.name"));
         cx.notify();
     }
 
@@ -449,7 +456,6 @@ pub fn run() {
         if let Some(e) = err {
             tracing::warn!(error = %e, "settings could not be read; using defaults");
         }
-        i18n::set_lang(settings.effective_lang());
         let registry = match FontRegistry::bundled() {
             Some(r) => Arc::new(r),
             None => {
@@ -486,7 +492,7 @@ pub fn run() {
             ..gpui_kit::component::TitleBar::window_options()
         };
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
-            window.set_window_title(&i18n::t("app.name"));
+            window.set_window_title(&cx.t("app.name"));
             let view = cx.new(|cx| RuqokuApp::new(window, cx));
             let v = view.clone();
             window.on_window_should_close(cx, move |window, cx| v.update(cx, |app, cx| app.should_close(window, cx)));

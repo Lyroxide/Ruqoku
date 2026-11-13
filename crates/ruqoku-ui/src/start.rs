@@ -11,9 +11,9 @@ use gpui_kit::{
     px,
 };
 
-use ruqoku_core::i18n;
-use ruqoku_core::project::{Project, Template, WritingMode};
+use ruqoku_core::project::{CreateError, Project, Template, WritingMode};
 use ruqoku_core::recent::RecentList;
+use ruqoku_editor::Translate;
 
 use crate::theme::chrome;
 
@@ -54,7 +54,8 @@ impl StartScreen {
     }
 
     pub fn show_new_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::t("new.title_placeholder")));
+        let placeholder = cx.t("new.title_placeholder");
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subs = vec![cx.subscribe_in(&title, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.create(window, cx);
@@ -73,12 +74,8 @@ impl StartScreen {
     }
 
     fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(i18n::t("new.choose").into()),
-        });
+        let prompt = Some(cx.t("new.choose").into());
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(mut v))) = rx.await
                 && let Some(p) = v.pop()
@@ -95,29 +92,32 @@ impl StartScreen {
     }
 
     fn create(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
         let Some(f) = &mut self.form else { return };
         let title = f.title.read(cx).value().trim().to_string();
         if title.is_empty() {
-            f.error = Some(i18n::t("new.error_title"));
+            f.error = Some(lang.t("new.error_title"));
             cx.notify();
             return;
         }
-        match Project::create(&f.parent, &title, f.template, f.mode, i18n::lang()) {
+        // IN-7: what the project names for itself is named in the interface's language.
+        match Project::create(&f.parent, &title, f.template, f.mode, lang) {
             Ok(path) => {
                 self.form = None;
                 cx.emit(StartEvent::Open(path));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                f.error = Some(i18n::t("new.error_exists"));
+            Err(CreateError::NotEmpty) => {
+                f.error = Some(lang.t("new.error_exists"));
             }
-            Err(e) => {
-                f.error = Some(i18n::t_args("new.error_failed", &[("error", &e.to_string())]));
+            Err(CreateError::Io(e)) => {
+                f.error = Some(lang.t_args("new.error_failed", &[("error", &e.to_string())]));
             }
         }
         cx.notify();
     }
 
     fn render_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
         let c = chrome(cx);
         let f = self.form.as_ref().unwrap();
         let seg = |id: &'static str, label: String, on: bool| {
@@ -138,10 +138,10 @@ impl StartScreen {
             .border_color(c.border)
             .rounded(px(8.0))
             .shadow_lg()
-            .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(i18n::t("start.new")))
-            .child(field(i18n::t("new.title"), Input::new(&f.title).into_any_element()))
+            .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("start.new")))
+            .child(field(lang.t("new.title"), Input::new(&f.title).into_any_element()))
             .child(field(
-                i18n::t("new.parent"),
+                lang.t("new.parent"),
                 div()
                     .flex()
                     .gap_2()
@@ -151,17 +151,17 @@ impl StartScreen {
                         Button::new("new-choose")
                             .small()
                             .outline()
-                            .label(i18n::t("new.choose"))
+                            .label(lang.t("new.choose"))
                             .on_click(cx.listener(|s, _, window, cx| s.choose_parent(window, cx))),
                     )
                     .into_any_element(),
             ))
             .child(field(
-                i18n::t("new.template"),
+                lang.t("new.template"),
                 div()
                     .flex()
                     .gap_1()
-                    .child(seg("tpl-web", i18n::t("template.web_novel"), f.template == Template::WebNovel).on_click(
+                    .child(seg("tpl-web", lang.t("template.web_novel"), f.template == Template::WebNovel).on_click(
                         cx.listener(|s, _, _, cx| {
                             if let Some(f) = &mut s.form {
                                 f.template = Template::WebNovel;
@@ -169,7 +169,7 @@ impl StartScreen {
                             cx.notify();
                         }),
                     ))
-                    .child(seg("tpl-blank", i18n::t("template.blank"), f.template == Template::Blank).on_click(
+                    .child(seg("tpl-blank", lang.t("template.blank"), f.template == Template::Blank).on_click(
                         cx.listener(|s, _, _, cx| {
                             if let Some(f) = &mut s.form {
                                 f.template = Template::Blank;
@@ -180,11 +180,11 @@ impl StartScreen {
                     .into_any_element(),
             ))
             .child(field(
-                i18n::t("new.mode"),
+                lang.t("new.mode"),
                 div()
                     .flex()
                     .gap_1()
-                    .child(seg("mode-v", i18n::t("mode.vertical"), f.mode == WritingMode::Vertical).on_click(
+                    .child(seg("mode-v", lang.t("mode.vertical"), f.mode == WritingMode::Vertical).on_click(
                         cx.listener(|s, _, _, cx| {
                             if let Some(f) = &mut s.form {
                                 f.mode = WritingMode::Vertical;
@@ -192,7 +192,7 @@ impl StartScreen {
                             cx.notify();
                         }),
                     ))
-                    .child(seg("mode-h", i18n::t("mode.horizontal"), f.mode == WritingMode::Horizontal).on_click(
+                    .child(seg("mode-h", lang.t("mode.horizontal"), f.mode == WritingMode::Horizontal).on_click(
                         cx.listener(|s, _, _, cx| {
                             if let Some(f) = &mut s.form {
                                 f.mode = WritingMode::Horizontal;
@@ -208,7 +208,7 @@ impl StartScreen {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(Button::new("new-cancel").ghost().label(i18n::t("common.cancel")).on_click(cx.listener(
+                    .child(Button::new("new-cancel").ghost().label(lang.t("common.cancel")).on_click(cx.listener(
                         |s, _, _, cx| {
                             s.form = None;
                             cx.notify();
@@ -217,7 +217,7 @@ impl StartScreen {
                     .child(
                         Button::new("new-create")
                             .primary()
-                            .label(i18n::t("new.create"))
+                            .label(lang.t("new.create"))
                             .on_click(cx.listener(|s, _, window, cx| s.create(window, cx))),
                     ),
             )
@@ -227,16 +227,17 @@ impl StartScreen {
 
 impl Render for StartScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = cx.lang();
         let c = chrome(cx);
         let mut list = div().id("recent").flex().flex_col().gap_1().max_h(px(420.0)).overflow_y_scroll();
         if self.recent.projects.is_empty() {
-            list = list.child(div().py_4().text_sm().text_color(c.muted).child(i18n::t("start.none")));
+            list = list.child(div().py_4().text_sm().text_color(c.muted).child(lang.t("start.none")));
         }
         for (i, p) in self.recent.projects.clone().into_iter().enumerate() {
             let exists = RecentList::exists(&p);
             let path = p.path.clone();
             let path2 = p.path.clone();
-            let opened = i18n::format_timestamp(&p.last_opened);
+            let opened = lang.format_timestamp(p.last_opened);
             let mut row = div()
                 .id(SharedString::from(format!("recent-{i}")))
                 .px_3()
@@ -265,8 +266,8 @@ impl Render for StartScreen {
                         .items_end()
                         .text_xs()
                         .text_color(c.muted)
-                        .child(i18n::format_chars(p.manuscript_chars))
-                        .child(if exists { opened } else { i18n::t("start.missing") }),
+                        .child(lang.format_chars(p.manuscript_chars))
+                        .child(if exists { opened } else { lang.t("start.missing") }),
                 );
             if exists {
                 row = row.on_click(cx.listener(move |_, _, _, cx| cx.emit(StartEvent::Open(path.clone()))));
@@ -275,7 +276,7 @@ impl Render for StartScreen {
                     Button::new(SharedString::from(format!("recent-rm-{i}")))
                         .xsmall()
                         .ghost()
-                        .label(i18n::t("start.remove"))
+                        .label(lang.t("start.remove"))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.recent.remove(&path2);
                             let _ = s.recent.save();
@@ -295,8 +296,8 @@ impl Render for StartScreen {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_2xl().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(i18n::t("app.name_full")))
-                    .child(div().text_sm().text_color(c.muted).child(i18n::t("app.tagline"))),
+                    .child(div().text_2xl().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("app.name_full")))
+                    .child(div().text_sm().text_color(c.muted).child(lang.t("app.tagline"))),
             )
             .child(
                 div()
@@ -306,14 +307,14 @@ impl Render for StartScreen {
                         Button::new("start-new")
                             .primary()
                             .icon(IconName::Plus)
-                            .label(i18n::t("start.new"))
+                            .label(lang.t("start.new"))
                             .on_click(cx.listener(|s, _, window, cx| s.show_new_form(window, cx))),
                     )
                     .child(
                         Button::new("start-open")
                             .outline()
                             .icon(IconName::FolderOpen)
-                            .label(i18n::t("start.open"))
+                            .label(lang.t("start.open"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenDialog))),
                     ),
             )
@@ -322,7 +323,7 @@ impl Render for StartScreen {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_xs().text_color(c.muted).child(i18n::t("start.recent")))
+                    .child(div().text_xs().text_color(c.muted).child(lang.t("start.recent")))
                     .child(list),
             );
         let form = if self.form.is_some() { Some(self.render_form(cx)) } else { None };

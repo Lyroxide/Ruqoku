@@ -1,6 +1,8 @@
-//! Editor-wide state shared by every editor view: settings, the text engine,
-//! the bridge from engine faces to the framework's font IDs (AR-10) and the
-//! cache of rotated glyph images (AR-12).
+//! Application-wide state shared by every view: settings, the interface
+//! language, the text engine, the bridge from engine faces to the
+//! framework's font IDs (AR-10) and the cache of rotated glyph images
+//! (AR-12). Nothing here belongs to a project: what a project decides for its
+//! documents travels with each document ([`crate::model::DocConfig`]).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -9,8 +11,8 @@ use std::sync::Arc;
 use gpui_kit::{App, Font, FontFeatures, FontId, FontStyle, FontWeight, Global, SharedString, px};
 use read_fonts::model::glyph::outline::{DrawOptions, PathSink};
 
-use ruqoku_core::export::Site;
 use ruqoku_core::font::FamilyId;
+use ruqoku_core::i18n::Lang;
 use ruqoku_core::settings::AppSettings;
 use ruqoku_text::{Engine, Face, FaceId, FontRegistry};
 
@@ -24,12 +26,17 @@ pub struct FontProblem {
 #[derive(Default)]
 pub struct FontBridge {
     ids: HashMap<FaceId, FontId>,
-    pub problems: Vec<FontProblem>,
+    problems: Vec<FontProblem>,
 }
 
 impl FontBridge {
     pub fn font_id(&self, face: FaceId) -> Option<FontId> {
         self.ids.get(&face).copied()
+    }
+
+    /// Faces the framework could not be given, or resolved otherwise (AR-10).
+    pub fn problems(&self) -> &[FontProblem] {
+        &self.problems
     }
 }
 
@@ -43,17 +50,19 @@ pub struct RotatedGlyph {
     pub y_max: f32,
 }
 
+/// Settings and the palette change only through [`EditorConfig::update_settings`]
+/// and [`EditorConfig::set_dark`], which bump the generation views compare.
 pub struct EditorConfig {
-    pub settings: AppSettings,
-    pub engine: Arc<Engine>,
-    pub fonts: FontBridge,
-    pub rotated: HashMap<(FaceId, u32), Option<Arc<RotatedGlyph>>>,
-    /// The project's posting sites, for the ruby advisory (RB-5).
-    pub sites: Vec<Site>,
-    pub dark: bool,
+    settings: AppSettings,
+    /// The interface language the settings resolve to (IN-2).
+    lang: Lang,
+    engine: Arc<Engine>,
+    fonts: FontBridge,
+    rotated: HashMap<(FaceId, u32), Option<Arc<RotatedGlyph>>>,
+    dark: bool,
     /// Bumped whenever settings or the palette change, so views can tell a
     /// settings change from cache updates made while painting.
-    pub generation: u64,
+    generation: u64,
 }
 
 impl Global for EditorConfig {}
@@ -61,11 +70,11 @@ impl Global for EditorConfig {}
 impl EditorConfig {
     pub fn new(settings: AppSettings, registry: Arc<FontRegistry>) -> Self {
         EditorConfig {
+            lang: settings.effective_lang(),
             settings,
             engine: Arc::new(Engine::new(registry)),
             fonts: FontBridge::default(),
             rotated: HashMap::new(),
-            sites: Vec::new(),
             dark: false,
             generation: 0,
         }
@@ -73,6 +82,68 @@ impl EditorConfig {
 
     pub fn global(cx: &App) -> &EditorConfig {
         cx.global::<EditorConfig>()
+    }
+
+    pub fn settings(&self) -> &AppSettings {
+        &self.settings
+    }
+
+    /// Changes the settings, kept within their ranges, and tells views.
+    pub fn update_settings(&mut self, f: impl FnOnce(&mut AppSettings)) {
+        f(&mut self.settings);
+        self.settings = std::mem::take(&mut self.settings).sanitized();
+        self.lang = self.settings.effective_lang();
+        self.generation += 1;
+    }
+
+    /// The interface language (IN-2).
+    pub fn lang(&self) -> Lang {
+        self.lang
+    }
+
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+
+    pub fn fonts(&self) -> &FontBridge {
+        &self.fonts
+    }
+
+    /// Whether the window shows the dark palette.
+    pub fn dark(&self) -> bool {
+        self.dark
+    }
+
+    pub fn set_dark(&mut self, dark: bool) {
+        if self.dark != dark {
+            self.dark = dark;
+            self.generation += 1;
+        }
+    }
+
+    /// A number that changes with every change of settings or palette.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// The interface's text, in the language the settings choose (IN-1, IN-2).
+/// Anything that can reach the application state can ask: `cx.t("key")`.
+pub trait Translate {
+    fn lang(&self) -> Lang;
+
+    fn t(&self, key: &str) -> String {
+        self.lang().t(key)
+    }
+
+    fn t_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.lang().t_args(key, args)
+    }
+}
+
+impl Translate for App {
+    fn lang(&self) -> Lang {
+        EditorConfig::global(self).lang
     }
 }
 

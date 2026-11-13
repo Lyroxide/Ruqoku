@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::doc::Document;
 use crate::fsx::{self, Committer};
+use crate::i18n::Lang;
 use crate::notation;
 
 /// Timing of the queue (AS-2, AS-6).
@@ -96,10 +97,46 @@ struct Job {
     generation: u64,
 }
 
+/// Why a write did not land.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WriteError {
+    /// An item folder that is a redirection is never written into (SP-6, PF-17).
+    #[error("the folder is a link, which is not followed")]
+    Redirected,
+    /// The folder the file belongs in is gone, and is not silently recreated.
+    #[error("the folder was removed")]
+    FolderRemoved,
+    /// The write was still pending or under way when a flush stopped waiting.
+    #[error("the write did not finish in time")]
+    TimedOut,
+    /// What the system reported.
+    #[error("{message}")]
+    Io { kind: io::ErrorKind, message: String },
+}
+
+impl From<io::Error> for WriteError {
+    fn from(e: io::Error) -> Self {
+        WriteError::Io { kind: e.kind(), message: e.to_string() }
+    }
+}
+
+impl WriteError {
+    /// What to tell the writer, in `lang`. The system's own messages are
+    /// shown as it words them.
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            WriteError::Redirected => lang.t("io.redirected"),
+            WriteError::FolderRemoved => lang.t("io.folder_removed"),
+            WriteError::TimedOut => lang.t("io.timed_out"),
+            WriteError::Io { message, .. } => message.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub path: PathBuf,
-    pub error: String,
+    pub error: WriteError,
 }
 
 /// The save state shown in the status bar (AS-6).
@@ -118,7 +155,7 @@ struct State {
     jobs: HashMap<PathBuf, Job>,
     /// Paths being written right now.
     in_flight: Vec<PathBuf>,
-    failures: HashMap<PathBuf, String>,
+    failures: HashMap<PathBuf, WriteError>,
     shutdown: bool,
     generation: u64,
     /// Bumped whenever the status may have changed; the UI polls it.
@@ -190,7 +227,7 @@ impl State {
     }
 
     /// Records how a write taken by [`State::take_due`] went.
-    fn finish(&mut self, w: Write, result: io::Result<()>, now: Instant, timing: &Timing) {
+    fn finish(&mut self, w: Write, result: Result<(), WriteError>, now: Instant, timing: &Timing) {
         if let Some(i) = self.in_flight.iter().position(|p| *p == w.path) {
             self.in_flight.swap_remove(i);
         }
@@ -203,7 +240,7 @@ impl State {
             Err(e) => e,
         };
         tracing::warn!(error = %e, "write failed");
-        self.failures.insert(w.path.clone(), e.to_string());
+        self.failures.insert(w.path.clone(), e);
         // Keep the content (AS-6) unless newer content superseded it.
         let retry_at = now + timing.retry;
         match self.jobs.get_mut(&w.path) {
@@ -318,7 +355,7 @@ impl SaveQueue {
                 st.failures.iter().map(|(p, e)| Failure { path: p.clone(), error: e.clone() }).collect();
             for p in st.jobs.keys().chain(st.in_flight.iter()) {
                 if !st.failures.contains_key(p) && !f.iter().any(|x| &x.path == p) {
-                    f.push(Failure { path: p.clone(), error: "timed out".into() });
+                    f.push(Failure { path: p.clone(), error: WriteError::TimedOut });
                 }
             }
             f.sort_by(|a, b| a.path.cmp(&b.path));
@@ -424,18 +461,18 @@ fn worker(s: Arc<Shared>) {
     }
 }
 
-fn write(path: &Path, folder: Folder, bytes: &[u8], c: &dyn Committer) -> io::Result<()> {
+fn write(path: &Path, folder: Folder, bytes: &[u8], c: &dyn Committer) -> Result<(), WriteError> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if matches!(folder, Folder::Item { .. }) && fsx::is_redirection(dir) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "redirection not followed"));
+        return Err(WriteError::Redirected);
     }
     if !dir.is_dir() {
         if !folder.creates() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "folder removed"));
+            return Err(WriteError::FolderRemoved);
         }
         fsx::create_dir_durable(dir)?;
     }
-    fsx::write_atomic_with(path, bytes, c)
+    Ok(fsx::write_atomic_with(path, bytes, c)?)
 }
 
 /// The queue's timing, over made-up instants.
@@ -510,7 +547,7 @@ mod timing_tests {
         let (due, next) = st.take_due(t0, &t);
         assert_eq!(written(&due), [(path("item.toml"), "x".into())]);
         assert_eq!(next, Some(t0 + 40 * MS));
-        st.finish(due.into_iter().next().unwrap(), Err(io::Error::other("disk full")), t0, &t);
+        st.finish(due.into_iter().next().unwrap(), Err(io::Error::other("disk full").into()), t0, &t);
         assert!(st.take_due(t0, &t).0.is_empty());
         st.kick();
         let mut paths: Vec<PathBuf> = st.take_due(t0, &t).0.into_iter().map(|w| w.path).collect();
@@ -527,9 +564,9 @@ mod timing_tests {
         st.submit(&path("a"), Folder::Existing, text("新"), true, t0);
         let w = st.take_due(t0, &t).0.pop().unwrap();
         assert!(!st.attempted(), "in flight");
-        st.finish(w, Err(io::Error::other("disk full")), t0 + MS, &t);
+        st.finish(w, Err(io::Error::other("disk full").into()), t0 + MS, &t);
         assert!(st.attempted(), "only a retry is left");
-        assert_eq!(st.status(), SaveStatus::Failed(Failure { path: path("a"), error: "disk full".into() }));
+        assert_eq!(st.status(), SaveStatus::Failed(Failure { path: path("a"), error: io::Error::other("disk full").into() }));
         let (due, next) = st.take_due(t0 + 30 * MS, &t);
         assert!(due.is_empty());
         assert_eq!(next, Some(t0 + 31 * MS));
@@ -548,7 +585,7 @@ mod timing_tests {
         st.submit(&path("a"), Folder::Item { create: true }, text("古"), true, t0);
         let w = st.take_due(t0, &t).0.pop().unwrap();
         st.submit(&path("a"), Folder::Item { create: false }, text("新"), false, t0 + MS);
-        st.finish(w, Err(io::Error::other("disk full")), t0 + 2 * MS, &t);
+        st.finish(w, Err(io::Error::other("disk full").into()), t0 + 2 * MS, &t);
         let (due, _) = st.take_due(t0 + 32 * MS, &t);
         assert_eq!(written(&due), [(path("a"), "新\n".into())]);
         assert_eq!(due[0].folder, Folder::Item { create: true });

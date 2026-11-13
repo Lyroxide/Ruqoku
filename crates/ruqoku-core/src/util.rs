@@ -1,12 +1,24 @@
-//! Small shared helpers: time stamps and identifiers.
+//! Small shared helpers: identifiers and the names of stored enums.
 
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-/// The current UTC time as RFC 3339 with second precision (`2026-11-11T09:00:00Z`).
-pub fn now_rfc3339() -> String {
-    let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
-    now.format(&Rfc3339).unwrap_or_default()
+/// The name a unit variant is stored under. Enums kept in files derive
+/// serde, which is then the one place their names are spelled; this reads
+/// it for files written by hand (`toml_edit`).
+///
+/// # Panics
+/// If `v` does not serialise as a string (a variant with data).
+pub fn name_of<T: Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        other => panic!("not a unit variant: {other:?}"),
+    }
+}
+
+/// The unit variant stored under `name` ([`name_of`]).
+pub fn from_name<T: DeserializeOwned>(name: &str) -> Option<T> {
+    T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name)).ok()
 }
 
 /// A new ULID (PF-4).
@@ -65,6 +77,13 @@ mod tests {
         let a = new_ulid();
         assert!(is_ulid(&a));
         assert!(ulid_millis(&a).is_some());
-        assert!(now_rfc3339().ends_with('Z'));
+    }
+
+    #[test]
+    fn stored_names() {
+        use crate::project::WritingMode;
+        assert_eq!(name_of(&WritingMode::Horizontal), "horizontal");
+        assert_eq!(from_name::<WritingMode>("vertical"), Some(WritingMode::Vertical));
+        assert_eq!(from_name::<WritingMode>("diagonal"), None);
     }
 }

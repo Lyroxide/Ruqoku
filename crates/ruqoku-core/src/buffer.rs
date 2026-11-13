@@ -6,18 +6,20 @@ use std::ops::Range;
 use crate::assists::{AssistState, Plan};
 use crate::doc::{Document, Paragraph, Pos};
 use crate::edit::{self, Change, Edit, InsertMode, Replacement};
-use crate::history::{AssistUndoInfo, History, Selection, StepKind};
+use crate::history::{AssistUndoInfo, History, Selection, Sequence, StepKind};
 
+/// The text changes only through the methods below, so that each change is
+/// recorded for undo, moves the assist state along and is reported once in
+/// a [`Delta`].
 #[derive(Clone, Debug)]
 pub struct Buffer {
-    pub item: String,
     doc: Document,
-    pub history: History,
-    pub assist: AssistState,
+    history: History,
+    assist: AssistState,
     /// Incremented on every change of the text.
-    pub version: u64,
+    version: u64,
     /// Opened read-only (invalid UTF-8, PF-14).
-    pub read_only: bool,
+    read_only: bool,
     /// What changed since [`Buffer::take_delta`] last asked, from `outbox_from`.
     outbox: Vec<Applied>,
     outbox_from: u64,
@@ -82,11 +84,11 @@ fn inverse(c: &Change) -> Change {
 }
 
 impl Buffer {
-    pub fn new(item: impl Into<String>, doc: Document, read_only: bool) -> Buffer {
+    /// A buffer numbering its undo steps from the project's `sequence` (ED-53).
+    pub fn new(doc: Document, read_only: bool, sequence: Sequence) -> Buffer {
         Buffer {
-            item: item.into(),
             doc,
-            history: History::new(),
+            history: History::new(sequence),
             assist: AssistState::default(),
             version: 0,
             read_only,
@@ -97,6 +99,30 @@ impl Buffer {
 
     pub fn doc(&self) -> &Document {
         &self.doc
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// The assist state the next event is planned from (§5.8).
+    pub fn assist_state(&self) -> &AssistState {
+        &self.assist
+    }
+
+    /// Incremented on every change of the text.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Opened read-only (invalid UTF-8, PF-14): no method changes the text.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Ends the open typing group: caret movement, focus change (ED-29).
+    pub fn close_group(&mut self) {
+        self.history.close_group();
     }
 
     /// Paragraphs to write blank (TA-9 on disk).
@@ -123,26 +149,32 @@ impl Buffer {
         }
     }
 
-    fn apply_ops(&mut self, ops: &[crate::assists::Op]) -> Vec<Change> {
-        ops.iter().map(|op| edit::replace(&mut self.doc, op.range.clone(), &op.frag, op.mode).change).collect()
+    fn apply_all(&mut self, changes: &[Change]) {
+        for c in changes {
+            c.apply(&mut self.doc);
+        }
     }
 
-    /// Applies an assist plan: the event as one step and the assists as a
-    /// separate step after it (TA-14). Returns the selection to show.
+    /// Applies an assist plan made from this buffer's text and assist state:
+    /// the event as one step and the assists as a separate step after it
+    /// (TA-14). A plan that changes no text only moves the assist state on
+    /// (TA-9). Returns the selection to show.
     pub fn run(&mut self, plan: Plan, before: Selection) -> Selection {
         if self.read_only {
             return before;
         }
-        let ev = self.apply_ops(&plan.event);
-        let seq = self.history.record(plan.event_kind, ev.clone(), before, plan.after_event, AssistUndoInfo::default());
-        self.applied(Cause::Edit { kind: plan.event_kind, seq }, ev);
-        let asst = self.apply_ops(&plan.assists);
-        let changed_as = asst.iter().any(|c| !c.is_noop());
+        self.apply_all(&plan.event);
+        let seq =
+            self.history.record(plan.event_kind, plan.event.clone(), before, plan.after_event, AssistUndoInfo::default());
+        self.applied(Cause::Edit { kind: plan.event_kind, seq }, plan.event);
+        self.apply_all(&plan.assists);
+        let changed_as = plan.assists.iter().any(|c| !c.is_noop());
         if changed_as {
             self.history.close_group();
         }
-        let seq = self.history.record(StepKind::Assist, asst.clone(), plan.after_event, plan.after, plan.assist_info);
-        self.applied(Cause::Edit { kind: StepKind::Assist, seq }, asst);
+        let seq =
+            self.history.record(StepKind::Assist, plan.assists.clone(), plan.after_event, plan.after, plan.assist_info);
+        self.applied(Cause::Edit { kind: StepKind::Assist, seq }, plan.assists);
         if changed_as {
             self.history.close_group();
         }
@@ -255,19 +287,23 @@ mod tests {
     use crate::assists::{self, AssistConfig};
     use crate::notation;
 
+    fn buffer(doc: Document, read_only: bool) -> Buffer {
+        Buffer::new(doc, read_only, Sequence::new())
+    }
+
     #[test]
     fn typing_assists_and_undo() {
-        let mut b = Buffer::new("x", Document::new(), false);
+        let mut b = buffer(Document::new(), false);
         let cfg = AssistConfig::default();
         let mut sel = Selection::caret(Pos::new(0, 0));
         // TA-8: the first character of an empty paragraph gains an indent.
-        let p = assists::on_insert(b.doc(), sel, "雨", true, &b.assist, &cfg);
+        let p = assists::on_insert(b.doc(), sel, "雨", true, b.assist_state(), &cfg);
         sel = b.run(p, sel);
         assert_eq!(b.doc().plain_text(), "\u{3000}雨");
         // Undo the assist: the typed text stays and the indent is declined.
         let s = b.undo().unwrap();
         assert_eq!(b.doc().plain_text(), "雨");
-        assert_eq!(b.assist.declined, Some(0));
+        assert_eq!(b.assist_state().declined, Some(0));
         assert_eq!(s, Selection::caret(Pos::new(0, "雨".len())));
         b.undo();
         assert_eq!(b.doc().plain_text(), "");
@@ -280,7 +316,7 @@ mod tests {
     #[test]
     fn pasted_indent_redo_restores_a_valid_caret() {
         // TA-12 after a paste of "x\n　「x」" into an empty document (the view's sequence).
-        let mut b = Buffer::new("x", Document::new(), false);
+        let mut b = buffer(Document::new(), false);
         let at = Selection::caret(Pos::new(0, 0));
         let frag = notation::parse_fragment("x\n\u{3000}「x」");
         let e = b.replace(StepKind::Paste, at.range(), &frag, InsertMode::Paste, at).unwrap();
@@ -303,9 +339,9 @@ mod tests {
 
     #[test]
     fn read_only_refuses_edits() {
-        let mut b = Buffer::new("x", notation::read_document("あ"), true);
+        let mut b = buffer(notation::read_document("あ"), true);
         let sel = Selection::caret(Pos::new(0, 0));
-        let p = assists::on_insert(b.doc(), sel, "い", false, &b.assist, &AssistConfig::default());
+        let p = assists::on_insert(b.doc(), sel, "い", false, b.assist_state(), &AssistConfig::default());
         b.run(p, sel);
         assert_eq!(b.doc().plain_text(), "あ");
         assert!(b.replace(StepKind::Paste, sel.range(), &[Paragraph::new("x")], InsertMode::Paste, sel).is_none());
@@ -314,16 +350,16 @@ mod tests {
 
     #[test]
     fn deltas_say_what_changed_and_why() {
-        let mut b = Buffer::new("x", Document::new(), false);
+        let mut b = buffer(Document::new(), false);
         let cfg = AssistConfig::default();
         let sel = Selection::caret(Pos::new(0, 0));
-        let p = assists::on_insert(b.doc(), sel, "雨", true, &b.assist, &cfg);
+        let p = assists::on_insert(b.doc(), sel, "雨", true, b.assist_state(), &cfg);
         b.run(p, sel);
         let d = b.take_delta().unwrap();
-        assert_eq!((d.from, d.to), (0, b.version));
+        assert_eq!((d.from, d.to), (0, b.version()));
         // The typed text and the indent assist after it (TA-14), each with its step.
         let causes: Vec<Cause> = d.applied.iter().map(|a| a.cause).collect();
-        let seq = b.history.latest_seq().unwrap();
+        let seq = b.history().latest_seq().unwrap();
         assert!(
             matches!(causes[..], [Cause::Edit { kind: StepKind::Ime, seq: s0 }, Cause::Edit { kind: StepKind::Assist, seq: s1 }] if s0 < s1 && s1 == seq),
             "{causes:?}"
@@ -342,17 +378,17 @@ mod tests {
 
     #[test]
     fn edits_that_change_nothing_make_no_delta() {
-        let mut b = Buffer::new("x", notation::read_document("あい"), false);
+        let mut b = buffer(notation::read_document("あい"), false);
         let sel = Selection::new(Pos::new(0, 0), Pos::new(0, 3));
         b.replace(StepKind::Paste, sel.range(), &[Paragraph::new("あ")], InsertMode::Paste, sel);
         assert_eq!(b.take_delta(), None);
-        assert_eq!(b.version, 0);
-        assert!(!b.history.can_undo());
+        assert_eq!(b.version(), 0);
+        assert!(!b.history().can_undo());
     }
 
     #[test]
     fn positions_follow_their_text_through_a_delta() {
-        let mut b = Buffer::new("x", notation::read_document("一二三\n四五六"), false);
+        let mut b = buffer(notation::read_document("一二三\n四五六"), false);
         let caret = Selection::caret(Pos::new(0, 3));
         b.replace(
             StepKind::Paste,
@@ -378,7 +414,7 @@ mod tests {
 
     #[test]
     fn a_reset_maps_the_unchanged_text() {
-        let mut b = Buffer::new("x", notation::read_document("一\n二\n三"), false);
+        let mut b = buffer(notation::read_document("一\n二\n三"), false);
         b.reset(notation::read_document("一\n二\n追加\n三"));
         let d = b.take_delta().unwrap();
         assert_eq!(d.applied[0].cause, Cause::Reset);

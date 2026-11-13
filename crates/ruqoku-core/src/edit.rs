@@ -27,11 +27,23 @@ pub struct Change {
     pub new: Vec<Arc<Paragraph>>,
 }
 
+/// Whether `doc` has `paras` from paragraph `start`.
+fn holds(doc: &Document, start: usize, paras: &[Arc<Paragraph>]) -> bool {
+    doc.paragraphs()
+        .get(start..start + paras.len())
+        .is_some_and(|have| have.iter().zip(paras).all(|(a, b)| Arc::ptr_eq(a, b) || a == b))
+}
+
 impl Change {
+    /// Applies the change to the document it was made in (or one with the
+    /// same paragraphs there).
     pub fn apply(&self, doc: &mut Document) {
+        debug_assert!(holds(doc, self.start, &self.old), "change applied to text it was not made in");
         doc.splice(self.start..self.start + self.old.len(), self.new.clone());
     }
+    /// Takes the change back out of the document it left.
     pub fn revert(&self, doc: &mut Document) {
+        debug_assert!(holds(doc, self.start, &self.new), "change reverted from text it did not leave");
         doc.splice(self.start..self.start + self.new.len(), self.old.clone());
     }
     pub fn is_noop(&self) -> bool {
@@ -529,7 +541,7 @@ pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
             continue;
         }
         let clusters = non_ruby_clusters(p, r.clone());
-        if clusters.len() < text::grapheme_boundaries(&p.text[r.clone()]).len() - 1 {
+        if clusters.len() < text::grapheme_count(&p.text[r.clone()]) {
             out.skipped_ruby = true;
         }
         if !clusters.is_empty() {
@@ -593,7 +605,7 @@ pub fn set_emphasis_mark(doc: &mut Document, sel: Range<Pos>, mark: Mark) -> Emp
             continue;
         }
         let clusters = non_ruby_clusters(&p, r.clone());
-        if clusters.len() < text::grapheme_boundaries(&p.text[r.clone()]).len() - 1 {
+        if clusters.len() < text::grapheme_count(&p.text[r.clone()]) {
             out.skipped_ruby = true;
         }
         let mut spans = subtract(&p.spans, &r, |s| !s.kind.is_ruby());

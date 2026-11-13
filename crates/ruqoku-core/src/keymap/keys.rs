@@ -23,14 +23,9 @@ pub struct Keystroke {
 pub struct Keys(Vec<Keystroke>);
 
 /// Text that is not a key sequence.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0} is not a key sequence")]
 pub struct BadKeys(pub String);
-
-impl fmt::Display for BadKeys {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} is not a key sequence", self.0)
-    }
-}
 
 /// Keys with a name, beside single characters.
 const NAMED: [&str; 15] = [

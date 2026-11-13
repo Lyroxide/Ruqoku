@@ -67,7 +67,7 @@ pub(super) fn emit_glyphs(f: &mut Frame, l: &ParagraphLayout, pb: f32, color: Hs
                     continue;
                 }
                 if let Some(rg) = config::rotated_glyph(cx, g.face, g.glyph) {
-                    let face = cx.global::<EditorConfig>().engine.fonts.face(g.face);
+                    let face = cx.global::<EditorConfig>().engine().fonts.face(g.face);
                     let s = g.size / face.upem;
                     let b = geom.rect(
                         g.inline + rg.x_min * s,

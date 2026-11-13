@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 
 use ruqoku_core::doc::Pos;
-use ruqoku_core::i18n;
 use ruqoku_core::project::ItemId;
+use ruqoku_editor::Translate;
 
 use crate::theme::chrome;
 
@@ -103,6 +103,7 @@ impl Notices {
 impl Render for Notices {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
+        let show = cx.t("notice.show");
         let mut col = div().absolute().bottom(px(64.0)).right(px(16.0)).flex().flex_col().gap_2().w(px(360.0));
         for n in &self.list {
             let id = n.id;
@@ -140,7 +141,7 @@ impl Render for Notices {
                             .id(SharedString::from(format!("notice-{id}-{k}")))
                             .cursor_pointer()
                             .text_color(c.accent)
-                            .child(i18n::t("notice.show"))
+                            .child(show.clone())
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(NoticeEvent::Show(j.clone())))),
                     );
                 }

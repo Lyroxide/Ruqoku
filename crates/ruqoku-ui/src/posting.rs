@@ -10,8 +10,9 @@ use gpui_kit::{
 use ruqoku_core::count;
 use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::export::{self, Problem, ProblemKind, Profile, Site};
-use ruqoku_core::i18n;
+use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, Manifest};
+use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
@@ -55,12 +56,11 @@ impl Chooser {
         purpose: Purpose,
         subject: Vec<ItemId>,
         manifest: &Manifest,
-        last: Option<&str>,
+        last: Option<Profile>,
         anchor: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let profiles = ordered_profiles(manifest);
-        let last = last.and_then(|k| Profile::ALL.into_iter().find(|p| p.key() == k));
         let index = last.and_then(|l| profiles.iter().position(|p| *p == l)).unwrap_or(0);
         Chooser { purpose, subject, profiles, sites: manifest.sites.clone(), index, focus: cx.focus_handle(), anchor }
     }
@@ -89,10 +89,11 @@ fn ordered_profiles(manifest: &Manifest) -> Vec<Profile> {
 
 impl Render for Chooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = cx.lang();
         let c = chrome(cx);
         let title = match self.purpose {
-            Purpose::Copy => i18n::t("copy.title"),
-            Purpose::Export => i18n::t("export.title"),
+            Purpose::Copy => lang.t("copy.title"),
+            Purpose::Export => lang.t("export.title"),
         };
         let mut list = div()
             .key_context(CHOOSER)
@@ -125,8 +126,8 @@ impl Render for Chooser {
                     .hover(|d| d.bg(c.hover))
                     .flex()
                     .justify_between()
-                    .child(i18n::t(p.key()))
-                    .when(is_site, |d| d.child(div().text_xs().text_color(c.muted).child(i18n::t("copy.posting_site"))))
+                    .child(lang.t(p.key()))
+                    .when(is_site, |d| d.child(div().text_xs().text_color(c.muted).child(lang.t("copy.posting_site"))))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx))),
             );
         }
@@ -156,8 +157,14 @@ pub struct Converted {
 }
 
 /// Converts documents for a profile (§13.1) and checks them against the
-/// site's rules (EX-3, EX-4).
-pub fn convert(docs: &[(ItemId, Document)], profile: Profile, purpose: Purpose, manifest: &Manifest) -> Converted {
+/// site's rules (EX-3, EX-4), telling of problems in `lang`.
+pub fn convert(
+    docs: &[(ItemId, Document)],
+    profile: Profile,
+    purpose: Purpose,
+    manifest: &Manifest,
+    lang: Lang,
+) -> Converted {
     let mut opts = manifest.export_options();
     if purpose == Purpose::Export && cfg!(target_os = "windows") {
         opts.crlf = true;
@@ -175,18 +182,18 @@ pub fn convert(docs: &[(ItemId, Document)], profile: Profile, purpose: Purpose, 
         .take(20)
         .map(|p| {
             let jump = docs.get(p.doc).map(|(id, _)| Jump { item: id.clone(), pos: Pos::new(p.para, p.off) });
-            (problem_text(&p.kind), jump)
+            (problem_text(&p.kind, lang), jump)
         })
         .collect();
     Converted { text, chars, detail }
 }
 
-fn problem_text(k: &ProblemKind) -> String {
+fn problem_text(k: &ProblemKind, lang: Lang) -> String {
     match k {
         ProblemKind::RubyBaseTooLong { max, .. }
         | ProblemKind::RubyTextTooLong { max, .. }
-        | ProblemKind::TooLong { max, .. } => i18n::t_args(k.key(), &[("max", &i18n::format_int(*max))]),
-        ProblemKind::TooShort { min, .. } => i18n::t_args(k.key(), &[("min", &i18n::format_int(*min))]),
-        _ => i18n::t(k.key()),
+        | ProblemKind::TooLong { max, .. } => lang.t_args(k.key(), &[("max", &i18n::format_int(*max))]),
+        ProblemKind::TooShort { min, .. } => lang.t_args(k.key(), &[("min", &i18n::format_int(*min))]),
+        _ => lang.t(k.key()),
     }
 }

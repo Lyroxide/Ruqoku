@@ -16,10 +16,11 @@ use ruqoku_core::assists::AssistConfig;
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::keymap::{Keymap, Overrides, Problem, command};
 use ruqoku_core::notation;
-use ruqoku_core::project::WritingMode;
+use ruqoku_core::history::Sequence;
+use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
-use ruqoku_editor::{DocModel, DocPos, EditorConfig, EditorView, ViewSelection};
+use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorConfig, EditorView, ViewSelection};
 use ruqoku_text::fonts::FontClass;
 use ruqoku_text::{FaceSource, Family, FontRegistry};
 
@@ -46,9 +47,19 @@ fn plain_assists() -> AssistConfig {
     }
 }
 
-fn model(cx: &mut TestAppContext, text: &str, assist: AssistConfig) -> Entity<DocModel> {
+/// The undo sequence the documents of a test share, as those of one project do (ED-53).
+static PROJECT: std::sync::LazyLock<Sequence> = std::sync::LazyLock::new(Sequence::new);
+
+/// A document of the test's project.
+fn doc_model(cx: &mut TestAppContext, item: &str, title: &str, text: &str, assist: AssistConfig) -> Entity<DocModel> {
     let doc = notation::read_document(text);
-    cx.update(|cx| cx.new(|_| DocModel::new("doc", "", doc, false, assist)))
+    let (item, title) = (ItemId::parse(item).unwrap(), title.to_string());
+    let config = DocConfig { assist, ..DocConfig::default() };
+    cx.update(|cx| cx.new(|_| DocModel::new(item, title, doc, false, config, PROJECT.clone())))
+}
+
+fn model(cx: &mut TestAppContext, text: &str, assist: AssistConfig) -> Entity<DocModel> {
+    doc_model(cx, "doc", "", text, assist)
 }
 
 const SIZE: (f32, f32) = (800.0, 600.0);
@@ -485,7 +496,7 @@ fn another_pane_editing_keeps_the_selection_on_its_text(cx: &mut TestAppContext)
 fn another_pane_pasting_with_indentation_keeps_the_caret_on_its_text(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "abc", plain_assists());
-    m.update(cx, |m, _| m.indent_pasted = true);
+    m.update(cx, |m, cx| m.set_config(DocConfig { indent_pasted: true, ..m.config().clone() }, cx));
     let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
     let b = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
     b.press(cx, "ctrl-end");
@@ -588,8 +599,7 @@ fn copy_and_paste_keep_notation(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_title_sits_above_the_text(cx: &mut TestAppContext) {
     setup(cx);
-    let doc = notation::read_document("本文");
-    let m = cx.update(|cx| cx.new(|_| DocModel::new("doc", "題名", doc, false, plain_assists())));
+    let m = doc_model(cx, "doc", "題名", "本文", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
     ed.press(cx, "ctrl-end");
     // A click on the title puts the caret at the start of the text.
@@ -622,9 +632,7 @@ fn wheel_scrolls_without_moving_the_caret(cx: &mut TestAppContext) {
 // ---------------------------------------------------------------- several documents (AR-9, §6.1)
 
 fn titled(cx: &mut TestAppContext, title: &str, text: &str) -> Entity<DocModel> {
-    let doc = notation::read_document(text);
-    let (t, item) = (title.to_string(), title.to_string());
-    cx.update(|cx| cx.new(|_| DocModel::new(item, t, doc, false, plain_assists())))
+    doc_model(cx, title, title, text, plain_assists())
 }
 
 impl Ed {
@@ -667,7 +675,7 @@ fn edits_go_to_the_document_holding_the_caret(cx: &mut TestAppContext) {
     assert_eq!(text(cx, &a), "一");
     assert_eq!(text(cx, &b), "二x\n三");
     assert_eq!(ed.dsel(cx).1, (1, 1, 3));
-    ed.view.read_with(cx, |v, cx| assert_eq!(v.caret_source().read(cx).item, "B"));
+    ed.view.read_with(cx, |v, cx| assert_eq!(v.caret_source().read(cx).item().as_str(), "B"));
 }
 
 #[gpui::test]
@@ -898,19 +906,19 @@ fn fonts_added_and_removed_while_editing(cx: &mut TestAppContext) {
     };
     cx.update(|cx| {
         let cfg = cx.global_mut::<EditorConfig>();
-        cfg.engine.fonts.add_family(mine.clone()).unwrap();
-        cfg.settings.vertical.font = mine.id.clone();
+        cfg.engine().fonts.add_family(mine.clone()).unwrap();
+        cfg.update_settings(|s| s.vertical.font = mine.id.clone());
     });
     let m = model(cx, "縦書きabc", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
     cx.update(|cx| {
-        let fonts = &cx.global::<EditorConfig>().engine.fonts;
+        let fonts = &cx.global::<EditorConfig>().engine().fonts;
         // Faces load only for a chain that needs them (FN-17).
         assert!(fonts.faces().iter().any(|f| f.family == mine.id), "the view did not use the family");
         assert!(fonts.take_unregistered().is_empty(), "the view did not register the face");
     });
     ed.press(cx, "ctrl-end");
-    cx.update(|cx| cx.global::<EditorConfig>().engine.fonts.remove_family(&mine.id).unwrap());
+    cx.update(|cx| cx.global::<EditorConfig>().engine().fonts.remove_family(&mine.id).unwrap());
     ed.type_text(cx, "xyz");
     ed.press(cx, "up backspace");
     assert_eq!(text(cx, &m), "縦書きabcxz");

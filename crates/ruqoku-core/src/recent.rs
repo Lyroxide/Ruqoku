@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fsx;
 use crate::settings::paths;
+use crate::timestamp::Timestamp;
 
 pub const MAX_RECENT: usize = 20;
 
@@ -13,8 +14,7 @@ pub const MAX_RECENT: usize = 20;
 pub struct RecentProject {
     pub path: PathBuf,
     pub title: String,
-    /// RFC 3339.
-    pub last_opened: String,
+    pub last_opened: Timestamp,
     #[serde(default)]
     pub manuscript_chars: usize,
 }
@@ -59,7 +59,7 @@ impl RecentList {
             RecentProject {
                 path: path.to_path_buf(),
                 title: title.to_string(),
-                last_opened: crate::util::now_rfc3339(),
+                last_opened: Timestamp::now(),
                 manuscript_chars: chars,
             },
         );

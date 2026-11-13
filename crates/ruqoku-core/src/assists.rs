@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use crate::doc::{Document, Paragraph, Pos, Span};
-use crate::edit::{self, InsertMode};
+use crate::edit::{self, Change, InsertMode};
 use crate::history::{AssistUndoInfo, Selection, StepKind};
 use crate::notation;
 use crate::text::{self, FULLWIDTH_SPACE};
@@ -103,36 +103,37 @@ impl AssistState {
     }
 }
 
-/// One edit operation of a plan; positions are in the document as it stands
-/// after the previous operations of the plan.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Op {
-    pub range: Range<Pos>,
-    pub frag: Vec<Paragraph>,
-    pub mode: InsertMode,
+/// One edit a plan makes in its working copy; positions are in the document
+/// as it stands after the previous edits of the plan.
+struct Op {
+    range: Range<Pos>,
+    frag: Vec<Paragraph>,
+    mode: InsertMode,
 }
 
 impl Op {
-    pub fn insert(at: Pos, s: &str) -> Op {
+    fn insert(at: Pos, s: &str) -> Op {
         Op { range: at..at, frag: s.split('\n').map(Paragraph::new).collect(), mode: InsertMode::Typed }
     }
-    pub fn delete(range: Range<Pos>) -> Op {
+    fn delete(range: Range<Pos>) -> Op {
         Op { range, frag: vec![Paragraph::default()], mode: InsertMode::Typed }
     }
-    pub fn replace_text(range: Range<Pos>, s: &str) -> Op {
+    fn replace_text(range: Range<Pos>, s: &str) -> Op {
         Op { range, frag: s.split('\n').map(Paragraph::new).collect(), mode: InsertMode::Typed }
     }
 }
 
-/// The outcome of an editor event.
+/// The outcome of an editor event. Its changes were worked out on a copy of
+/// the document, so the buffer applies them as they are, without editing
+/// again (AR-4); each is in the document the previous one left.
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub event_kind: StepKind,
     /// The event's own edit (empty for a type-over, TA-3).
-    pub event: Vec<Op>,
+    pub event: Vec<Change>,
     pub after_event: Selection,
     /// Automatic changes, recorded as one separate undo step (TA-14).
-    pub assists: Vec<Op>,
+    pub assists: Vec<Change>,
     pub after: Selection,
     pub state: AssistState,
     pub assist_info: AssistUndoInfo,
@@ -152,19 +153,20 @@ impl Plan {
     }
 }
 
-/// A working copy that applies ops and tracks positions through them.
+/// A working copy that applies ops, records their changes and tracks
+/// positions through them.
 struct Work {
     doc: Document,
-    ops: Vec<Op>,
+    changes: Vec<Change>,
 }
 
 impl Work {
     fn new(doc: &Document) -> Self {
-        Work { doc: doc.clone(), ops: Vec::new() }
+        Work { doc: doc.clone(), changes: Vec::new() }
     }
     /// Applies an op and maps `tracked` positions through it (`after` bias per position).
     fn apply(&mut self, op: Op, tracked: &mut [(&mut Pos, bool)], pending: &mut [Pending]) {
-        let e = edit::replace(&mut self.doc, op.range.clone(), &op.frag, op.mode);
+        let e = edit::replace(&mut self.doc, op.range, &op.frag, op.mode);
         for (p, after) in tracked.iter_mut() {
             **p = e.map(**p, *after);
         }
@@ -172,7 +174,7 @@ impl Work {
             pd.open = e.map(pd.open, false);
             pd.close = e.map(pd.close, true);
         }
-        self.ops.push(op);
+        self.changes.push(e.change);
     }
     fn para(&self, i: usize) -> &Paragraph {
         self.doc.para(i)
@@ -219,9 +221,8 @@ pub fn on_insert(
         let (mut s, mut e) = (sel.start(), sel.end());
         retain_containing(&mut st.pending, &(s..e));
         w.apply(Op::insert(s, input), &mut [(&mut s, true), (&mut e, true)], &mut st.pending);
-        let event = w.ops.clone();
+        let event = std::mem::take(&mut w.changes);
         let after_event = if sel.anchor <= sel.head { Selection::new(s, e) } else { Selection::new(e, s) };
-        w.ops.clear();
         let open_at = Pos::new(s.para, s.off - first.len_utf8());
         let mut open_at_m = open_at;
         w.apply(
@@ -240,7 +241,7 @@ pub fn on_insert(
             event_kind: kind,
             event,
             after_event,
-            assists: w.ops,
+            assists: w.changes,
             after,
             state: st,
             assist_info: AssistUndoInfo::default(),
@@ -269,7 +270,7 @@ pub fn on_insert(
     if st.provisional == Some(ins.para) {
         st.provisional = None;
     }
-    let event = std::mem::take(&mut w.ops);
+    let event = std::mem::take(&mut w.changes);
 
     // TA-2: both brackets typed at once.
     let mut info = AssistUndoInfo::default();
@@ -338,7 +339,7 @@ pub fn on_insert(
         event_kind: kind,
         event,
         after_event,
-        assists: w.ops,
+        assists: w.changes,
         after: Selection::caret(caret),
         state: st,
         assist_info: info,
@@ -397,7 +398,7 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
         retain_containing(&mut st.pending, &sel.range());
         let mut c = sel.start();
         w.apply(Op::delete(sel.range()), &mut [(&mut c, false)], &mut st.pending);
-        return plan_simple(StepKind::Delete, w.ops, c, st);
+        return plan_simple(StepKind::Delete, w.changes, c, st);
     }
     let caret = sel.head;
     if caret == Pos::new(0, 0) {
@@ -410,7 +411,7 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
         let p = st.pending.remove(i);
         let mut c = p.open;
         w.apply(Op::delete(p.open..caret), &mut [], &mut st.pending);
-        let event = std::mem::take(&mut w.ops);
+        let event = std::mem::take(&mut w.changes);
         let close_at = p.open;
         w.apply(
             Op::delete(close_at..Pos::new(close_at.para, close_at.off + p.close_ch.len_utf8())),
@@ -421,7 +422,7 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
             event_kind: StepKind::Delete,
             event,
             after_event: Selection::caret(p.open),
-            assists: w.ops,
+            assists: w.changes,
             after: Selection::caret(c),
             state: st,
             assist_info: AssistUndoInfo::default(),
@@ -450,7 +451,7 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
         st.provisional = None;
         st.declined = None;
     }
-    plan_simple(StepKind::Delete, w.ops, c, st)
+    plan_simple(StepKind::Delete, w.changes, c, st)
 }
 
 /// Event: `Delete` (forward).
@@ -476,13 +477,13 @@ pub fn on_delete(doc: &Document, sel: Selection, state: &AssistState, _cfg: &Ass
     retain_containing(&mut st.pending, &range);
     let mut c = range.start;
     w.apply(Op::delete(range), &mut [(&mut c, false)], &mut st.pending);
-    plan_simple(StepKind::Delete, w.ops, c, st)
+    plan_simple(StepKind::Delete, w.changes, c, st)
 }
 
-fn plan_simple(kind: StepKind, ops: Vec<Op>, caret: Pos, st: AssistState) -> Plan {
+fn plan_simple(kind: StepKind, event: Vec<Change>, caret: Pos, st: AssistState) -> Plan {
     Plan {
         event_kind: kind,
-        event: ops,
+        event,
         after_event: Selection::caret(caret),
         assists: Vec::new(),
         after: Selection::caret(caret),
@@ -499,7 +500,7 @@ pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, c
     let start = sel.start();
     let mut caret = start;
     w.apply(Op::replace_text(sel.range(), "\n"), &mut [(&mut caret, true)], &mut st.pending);
-    let event = std::mem::take(&mut w.ops);
+    let event = std::mem::take(&mut w.changes);
     let after_event = Selection::caret(caret);
     let left = start.para;
     let mut info = AssistUndoInfo::default();
@@ -527,7 +528,7 @@ pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, c
         event_kind: StepKind::Break,
         event,
         after_event,
-        assists: w.ops,
+        assists: w.changes,
         after: Selection::caret(caret),
         state: st,
         assist_info: info,
@@ -558,7 +559,7 @@ pub fn on_caret_leave(doc: &Document, left: usize, sel: Selection, state: &Assis
         event_kind: StepKind::Assist,
         event: Vec::new(),
         after_event: sel,
-        assists: w.ops,
+        assists: w.changes,
         after: Selection::new(a, h),
         state: st,
         assist_info: AssistUndoInfo::default(),
@@ -569,6 +570,7 @@ pub fn on_caret_leave(doc: &Document, left: usize, sel: Selection, state: &Assis
 mod tests {
     use super::*;
     use crate::buffer::Buffer;
+    use crate::history::Sequence;
 
     /// Parses a test fixture: `▮` marks the caret, `␣` a full-width space,
     /// `↵` a paragraph break.
@@ -612,7 +614,7 @@ mod tests {
     impl Ed {
         fn new(s: &str) -> Self {
             let (doc, caret) = fixture(s);
-            Ed { buf: Buffer::new("test", doc, false), sel: Selection::caret(caret), cfg: AssistConfig::default() }
+            Ed { buf: Buffer::new(doc, false, Sequence::new()), sel: Selection::caret(caret), cfg: AssistConfig::default() }
         }
         fn doc(&self) -> &Document {
             self.buf.doc()
@@ -622,26 +624,26 @@ mod tests {
             self
         }
         fn ty(&mut self, s: &str) -> &mut Self {
-            let p = on_insert(self.buf.doc(), self.sel, s, false, &self.buf.assist, &self.cfg);
+            let p = on_insert(self.buf.doc(), self.sel, s, false, self.buf.assist_state(), &self.cfg);
             self.run(p)
         }
         fn ime(&mut self, s: &str) -> &mut Self {
-            let p = on_insert(self.buf.doc(), self.sel, s, true, &self.buf.assist, &self.cfg);
+            let p = on_insert(self.buf.doc(), self.sel, s, true, self.buf.assist_state(), &self.cfg);
             self.run(p)
         }
         fn enter(&mut self) -> &mut Self {
-            let p = on_paragraph_break(self.buf.doc(), self.sel, &self.buf.assist, &self.cfg);
+            let p = on_paragraph_break(self.buf.doc(), self.sel, self.buf.assist_state(), &self.cfg);
             self.run(p)
         }
         fn bs(&mut self) -> &mut Self {
-            let p = on_backspace(self.buf.doc(), self.sel, &self.buf.assist, &self.cfg);
+            let p = on_backspace(self.buf.doc(), self.sel, self.buf.assist_state(), &self.cfg);
             self.run(p)
         }
         /// Moves the caret, leaving its paragraph as a click does (TA-9).
         fn click(&mut self, at: Pos) -> &mut Self {
             let left = self.sel.head.para;
             self.sel = Selection::caret(at);
-            let p = on_caret_leave(self.buf.doc(), left, self.sel, &self.buf.assist, &self.cfg);
+            let p = on_caret_leave(self.buf.doc(), left, self.sel, self.buf.assist_state(), &self.cfg);
             self.run(p)
         }
         fn undo_once(&mut self) -> &mut Self {
@@ -805,6 +807,7 @@ mod tests {
 mod proptests {
     use super::*;
     use crate::buffer::Buffer;
+    use crate::history::Sequence;
     use proptest::prelude::*;
 
     /// Pieces of text that trigger every assist: brackets of each default
@@ -887,7 +890,7 @@ mod proptests {
             cfg in config(),
             events in prop::collection::vec(event(), 1..16),
         ) {
-            let mut buf = Buffer::new("p", notation::read_document(&paras.join("\n")), false);
+            let mut buf = Buffer::new(notation::read_document(&paras.join("\n")), false, Sequence::new());
             let mut sel = Selection::default();
             for ev in events {
                 let plan = match ev {
@@ -898,36 +901,32 @@ mod proptests {
                         if sel.head.para == left {
                             continue;
                         }
-                        on_caret_leave(buf.doc(), left, sel, &buf.assist, &cfg)
+                        on_caret_leave(buf.doc(), left, sel, buf.assist_state(), &cfg)
                     }
-                    Event::Type(s) => on_insert(buf.doc(), sel, s, false, &buf.assist, &cfg),
-                    Event::Commit(ref s) => on_insert(buf.doc(), sel, s, true, &buf.assist, &cfg),
-                    Event::Backspace => on_backspace(buf.doc(), sel, &buf.assist, &cfg),
-                    Event::Delete => on_delete(buf.doc(), sel, &buf.assist, &cfg),
-                    Event::Break => on_paragraph_break(buf.doc(), sel, &buf.assist, &cfg),
+                    Event::Type(s) => on_insert(buf.doc(), sel, s, false, buf.assist_state(), &cfg),
+                    Event::Commit(ref s) => on_insert(buf.doc(), sel, s, true, buf.assist_state(), &cfg),
+                    Event::Backspace => on_backspace(buf.doc(), sel, buf.assist_state(), &cfg),
+                    Event::Delete => on_delete(buf.doc(), sel, buf.assist_state(), &cfg),
+                    Event::Break => on_paragraph_break(buf.doc(), sel, buf.assist_state(), &cfg),
                 };
                 let before = (buf.doc().clone(), sel);
                 // What the event and the assists change, each applied on its own.
-                let changes = |doc: &mut Document, ops: &[Op]| {
-                    let mut any = false;
-                    for op in ops {
-                        any |= !edit::replace(doc, op.range.clone(), &op.frag, op.mode).change.is_noop();
-                    }
-                    any
-                };
                 let mut evented = before.0.clone();
-                let event_changes = changes(&mut evented, &plan.event);
-                let assists_change = changes(&mut evented.clone(), &plan.assists);
+                for c in &plan.event {
+                    c.apply(&mut evented);
+                }
+                let event_changes = plan.event.iter().any(|c| !c.is_noop());
+                let assists_change = plan.assists.iter().any(|c| !c.is_noop());
                 let after_event = plan.after_event;
                 prop_assert!(valid(&evented, after_event), "{ev:?}: {after_event:?} in {evented:?}");
 
                 // Each event starts a step of its own, as after a caret move.
-                buf.history.close_group();
-                let n = buf.history.undo_len();
+                buf.close_group();
+                let n = buf.history().undo_len();
                 sel = buf.run(plan, sel);
                 let after = (buf.doc().clone(), sel);
                 prop_assert!(valid(&after.0, sel), "{ev:?}: {sel:?} in {:?}", after.0);
-                let steps = buf.history.undo_len() - n;
+                let steps = buf.history().undo_len() - n;
                 // One step for the event and one for the assists, each when it changes something.
                 prop_assert_eq!(steps, usize::from(event_changes) + usize::from(assists_change), "{:?}", ev);
                 if steps == 0 {

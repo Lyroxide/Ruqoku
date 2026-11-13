@@ -1,26 +1,80 @@
 //! Items and their `item.toml` (§3.2, §19.5).
 
+use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 
-use toml_edit::{DocumentMut, Item as TItem, Table, value};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use toml_edit::{DocumentMut, Item as TItem, value};
 
-use crate::i18n;
+use crate::i18n::Lang;
 use crate::order;
+use crate::timestamp::Timestamp;
 use crate::util;
 
-pub type ItemId = String;
+/// An item's ID: the name of its folder under `items/`, and how every other
+/// file refers to the item (PF-4). Items Ruqoku creates get a ULID, but an
+/// item loads under whatever its folder is called (PF-16), so any name that
+/// is one plain path component is an ID (SP-6). Holding one means the name
+/// was checked: it can be joined to a path and written. Cheap to clone.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ItemId(Arc<str>);
 
-/// Whether `id` can name an item folder: one plain path component that the
-/// loader would read back (SP-6). IDs are ULIDs (PF-4), but an item loads under
-/// whatever its folder is called (PF-16), so only confinement is checked here.
-pub fn is_valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 255
-        && !id.starts_with('.')
-        && !id.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
+impl ItemId {
+    /// A new ID for a new item (PF-4).
+    pub fn generate() -> ItemId {
+        ItemId(util::new_ulid().into())
+    }
+
+    /// `s` as an ID, if it can name an item folder: one plain path component
+    /// that the loader would read back (SP-6).
+    pub fn parse(s: &str) -> Option<ItemId> {
+        let ok = !s.is_empty()
+            && s.len() <= 255
+            && !s.starts_with('.')
+            && !s.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control());
+        ok.then(|| ItemId(s.into()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The folder name, to join to the `items/` folder.
+impl AsRef<std::path::Path> for ItemId {
+    fn as_ref(&self) -> &std::path::Path {
+        std::path::Path::new(&*self.0)
+    }
+}
+
+impl fmt::Display for ItemId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for ItemId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl Serialize for ItemId {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ItemId {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        ItemId::parse(&s).ok_or_else(|| serde::de::Error::custom(format!("not an item ID: {s:?}")))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ItemKind {
     Root,
     Folder,
@@ -30,25 +84,6 @@ pub enum ItemKind {
 }
 
 impl ItemKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ItemKind::Root => "root",
-            ItemKind::Folder => "folder",
-            ItemKind::Text => "text",
-            ItemKind::Image => "image",
-            ItemKind::Webpage => "webpage",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "root" => ItemKind::Root,
-            "folder" => ItemKind::Folder,
-            "text" => ItemKind::Text,
-            "image" => ItemKind::Image,
-            "webpage" => ItemKind::Webpage,
-            _ => return None,
-        })
-    }
     pub fn has_text(self) -> bool {
         matches!(self, ItemKind::Folder | ItemKind::Text)
     }
@@ -57,7 +92,8 @@ impl ItemKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum IndentAssist {
     #[default]
     Default,
@@ -65,28 +101,12 @@ pub enum IndentAssist {
     Off,
 }
 
-impl IndentAssist {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            IndentAssist::Default => "default",
-            IndentAssist::On => "on",
-            IndentAssist::Off => "off",
-        }
-    }
-    fn parse(s: &str) -> Self {
-        match s {
-            "on" => IndentAssist::On,
-            "off" => IndentAssist::Off,
-            _ => IndentAssist::Default,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrashInfo {
     pub from_parent: ItemId,
     pub from_order: String,
-    pub deleted: String,
+    /// None when the file names no moment; what it holds is kept (PF-8).
+    pub deleted: Option<Timestamp>,
 }
 
 /// One item of the tree (§19.5). Only the project store changes items, so that
@@ -98,7 +118,8 @@ pub struct Item {
     pub title: String,
     pub parent: Option<ItemId>,
     pub order: String,
-    pub created: String,
+    /// None when the file names no moment; what it holds is kept (PF-8).
+    pub created: Option<Timestamp>,
     pub include_in_export: bool,
     pub indent_assist: IndentAssist,
     /// A label of the manifest, by ID (MD-1).
@@ -118,12 +139,12 @@ pub struct Item {
 impl Item {
     pub(super) fn new(kind: ItemKind, title: &str, parent: Option<ItemId>, order: String) -> Item {
         Item {
-            id: util::new_ulid(),
+            id: ItemId::generate(),
             kind,
             title: title.to_string(),
             parent,
             order,
-            created: util::now_rfc3339(),
+            created: Some(Timestamp::now()),
             include_in_export: true,
             indent_assist: IndentAssist::Default,
             label: None,
@@ -137,12 +158,14 @@ impl Item {
 
     pub(super) fn to_toml(&self) -> String {
         let mut d = self.toml.clone();
-        d["id"] = value(&self.id);
-        d["kind"] = value(self.kind.as_str());
+        d["id"] = value(self.id.as_str());
+        d["kind"] = value(util::name_of(&self.kind));
         d["title"] = value(&self.title);
-        set_opt(&mut d, "parent", self.parent.as_deref());
+        set_opt(&mut d, "parent", self.parent.as_ref().map(ItemId::as_str));
         d["order"] = value(&self.order);
-        d["created"] = datetime_value(&self.created);
+        if let Some(t) = self.created {
+            d["created"] = t.to_toml();
+        }
         d["include_in_export"] = value(self.include_in_export);
         set_opt(&mut d, "label", self.label.as_deref());
         set_opt(&mut d, "status", self.status.as_deref());
@@ -152,14 +175,17 @@ impl Item {
             d["keywords"] = value(self.keywords.iter().map(String::as_str).collect::<toml_edit::Array>());
         }
         if self.kind.has_text() {
-            d["indent_assist"] = value(self.indent_assist.as_str());
+            d["indent_assist"] = value(util::name_of(&self.indent_assist));
         }
         match &self.trash {
             Some(t) => {
-                let mut tbl = Table::new();
-                tbl["from_parent"] = value(&t.from_parent);
+                // The table as read, inline or not, so that its unknown keys survive (PF-8).
+                let mut tbl = d.get("trash").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
+                tbl["from_parent"] = value(t.from_parent.as_str());
                 tbl["from_order"] = value(&t.from_order);
-                tbl["deleted"] = datetime_value(&t.deleted);
+                if let Some(at) = t.deleted {
+                    tbl["deleted"] = at.to_toml();
+                }
                 d["trash"] = TItem::Table(tbl);
             }
             None => {
@@ -169,15 +195,20 @@ impl Item {
         d.to_string()
     }
 
-    pub(super) fn from_toml(folder_id: &str, s: &str) -> Result<Item, String> {
+    /// Reads `item.toml` of the folder `id` (PF-16: the folder names the item).
+    pub(super) fn from_toml(id: ItemId, s: &str) -> Result<Item, String> {
         let d = DocumentMut::from_str(s).map_err(|e| e.to_string())?;
-        let kind = d.get("kind").and_then(|v| v.as_str()).and_then(ItemKind::parse).ok_or("missing or unknown kind")?;
+        let kind = d
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .and_then(util::from_name::<ItemKind>)
+            .ok_or("missing or unknown kind")?;
         let str_of = |k: &str| d.get(k).and_then(|v| v.as_str()).map(str::to_string);
         let trash = d.get("trash").and_then(|t| t.as_table_like()).and_then(|t| {
             Some(TrashInfo {
-                from_parent: t.get("from_parent")?.as_str()?.to_string(),
+                from_parent: ItemId::parse(t.get("from_parent")?.as_str()?)?,
                 from_order: t.get("from_order").and_then(|v| v.as_str()).unwrap_or("V").to_string(),
-                deleted: datetime_of(t.get("deleted")).unwrap_or_default(),
+                deleted: Timestamp::from_toml(t.get("deleted")),
             })
         });
         let order = str_of("order").filter(|o| order::is_valid(o)).unwrap_or_else(|| "V".to_string());
@@ -187,15 +218,15 @@ impl Item {
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
         Ok(Item {
-            // PF-16: an item is loaded under its folder name.
-            id: folder_id.to_string(),
+            id,
             kind,
             title: str_of("title").unwrap_or_default(),
-            parent: str_of("parent"),
+            // A parent that cannot be an ID is missing (PF-16).
+            parent: str_of("parent").as_deref().and_then(ItemId::parse),
             order,
-            created: datetime_of(d.get("created")).unwrap_or_else(util::now_rfc3339),
+            created: Timestamp::from_toml(d.get("created")),
             include_in_export: d.get("include_in_export").and_then(|v| v.as_bool()).unwrap_or(true),
-            indent_assist: IndentAssist::parse(str_of("indent_assist").as_deref().unwrap_or("")),
+            indent_assist: str_of("indent_assist").as_deref().and_then(util::from_name).unwrap_or_default(),
             label: str_of("label"),
             status: str_of("status"),
             keywords,
@@ -207,8 +238,8 @@ impl Item {
 }
 
 /// The title to show; an empty title falls back to a placeholder (TR-2).
-pub fn display_title(it: &Item) -> String {
-    if it.title.trim().is_empty() { i18n::t("item.untitled") } else { it.title.clone() }
+pub fn display_title(it: &Item, lang: Lang) -> String {
+    if it.title.trim().is_empty() { lang.t("item.untitled") } else { it.title.clone() }
 }
 
 fn set_opt(d: &mut DocumentMut, key: &str, v: Option<&str>) {
@@ -218,17 +249,4 @@ fn set_opt(d: &mut DocumentMut, key: &str, v: Option<&str>) {
             d.remove(key);
         }
     }
-}
-
-/// A TOML date-time where `s` is one, a string otherwise.
-pub(super) fn datetime_value(s: &str) -> TItem {
-    match toml_edit::Datetime::from_str(s) {
-        Ok(dt) => value(dt),
-        Err(_) => value(s),
-    }
-}
-
-pub(super) fn datetime_of(item: Option<&TItem>) -> Option<String> {
-    let v = item?;
-    v.as_datetime().map(|x| x.to_string()).or_else(|| v.as_str().map(str::to_string))
 }

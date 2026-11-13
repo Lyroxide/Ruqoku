@@ -5,6 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::timestamp::Timestamp;
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LockInfo {
     pub host: String,
@@ -12,29 +14,24 @@ pub struct LockInfo {
     /// Process start time where the platform provides it, to survive PID reuse.
     #[serde(default)]
     pub start: Option<u64>,
-    pub time: String,
+    /// When the lock was taken.
+    pub time: Timestamp,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum LockError {
     /// Another running instance on this host holds the project.
+    #[error("project is open in another Ruqoku (pid {} on {})", .0.pid, .0.host)]
     HeldHere(LockInfo),
     /// A lock from another computer; "Open anyway" is possible.
+    #[error("project is locked by {} (pid {})", .0.host, .0.pid)]
     OtherHost(LockInfo),
-    Io(io::Error),
+    /// The lock file kept changing under us until the deadline passed.
+    #[error("the lock could not be taken in time")]
+    Busy,
+    #[error(transparent)]
+    Io(#[from] io::Error),
 }
-
-impl std::fmt::Display for LockError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LockError::HeldHere(i) => write!(f, "project is open in another Ruqoku (pid {} on {})", i.pid, i.host),
-            LockError::OtherHost(i) => write!(f, "project is locked by {} (pid {})", i.host, i.pid),
-            LockError::Io(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for LockError {}
 
 /// A held lock; removed on drop.
 #[derive(Debug)]
@@ -125,7 +122,7 @@ fn holder_alive(info: &LockInfo) -> bool {
 
 fn my_info() -> LockInfo {
     let pid = std::process::id();
-    LockInfo { host: hostname(), pid, start: process_start(pid), time: crate::util::now_rfc3339() }
+    LockInfo { host: hostname(), pid, start: process_start(pid), time: Timestamp::now() }
 }
 
 /// Acquires the lock at `path` (`.ruqoku/lock`). `force` replaces a lock from
@@ -147,7 +144,7 @@ fn acquire_as(
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if Instant::now() > deadline {
-            return Err(LockError::Io(io::Error::other("could not acquire lock")));
+            return Err(LockError::Busy);
         }
         if publish(path, body.as_bytes()).map_err(LockError::Io)? {
             return Ok(ProjectLock { path: path.to_path_buf(), info });
@@ -238,7 +235,7 @@ mod tests {
         const STALE: u32 = 1;
         for round in 0..40 {
             if round % 2 == 0 {
-                let stale = LockInfo { host: hostname(), pid: STALE, start: None, time: String::new() };
+                let stale = LockInfo { host: hostname(), pid: STALE, start: None, time: Timestamp::now() };
                 fs::write(&p, serde_json::to_string(&stale).unwrap()).unwrap();
             }
             let barrier = Arc::new(Barrier::new(8));
@@ -246,7 +243,7 @@ mod tests {
                 .map(|i| {
                     let (p, barrier) = (p.clone(), barrier.clone());
                     std::thread::spawn(move || {
-                        let info = LockInfo { host: hostname(), pid: 1000 + i, start: None, time: String::new() };
+                        let info = LockInfo { host: hostname(), pid: 1000 + i, start: None, time: Timestamp::now() };
                         barrier.wait();
                         acquire_as(&p, false, info, |o| o.pid != STALE).ok()
                     })

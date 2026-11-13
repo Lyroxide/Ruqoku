@@ -42,19 +42,6 @@ pub enum Site {
 }
 
 impl Site {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Site::Kakuyomu => "kakuyomu",
-            Site::Narou => "narou",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Site> {
-        match s {
-            "kakuyomu" => Some(Site::Kakuyomu),
-            "narou" => Some(Site::Narou),
-            _ => None,
-        }
-    }
     pub fn profile(self) -> Profile {
         match self {
             Site::Kakuyomu => Profile::Kakuyomu,

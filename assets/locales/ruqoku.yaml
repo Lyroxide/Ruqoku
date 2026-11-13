@@ -81,6 +81,7 @@ status.done: {en: "Done", ja: "完成"}
 # Load repairs
 repair.unreadable: {en: "Unreadable item information; the text was kept in Recovered", ja: "項目情報を読めませんでした。本文は「復旧」に保護しました"}
 repair.redirection: {en: "A linked folder was skipped", ja: "リンクされたフォルダを読み飛ばしました"}
+repair.invalid_name: {en: "A folder whose name cannot be an item ID was skipped", ja: "項目IDにできない名前のフォルダを読み飛ばしました"}
 repair.parent_missing: {en: "An item whose folder was missing was moved to Recovered", ja: "親が見つからない項目を「復旧」に移しました"}
 repair.parent_cannot_hold: {en: "An item in a place it cannot be was moved to Recovered", ja: "置けない場所にあった項目を「復旧」に移しました"}
 repair.cycle: {en: "A loop in the tree was broken", ja: "ツリーの循環を解消しました"}
@@ -143,6 +144,8 @@ open.locked_other: {en: "This project appears to be open on another computer, {h
 open.locked_other_detail: {en: "Opening it here while it is open there can overwrite changes made on the other computer.", ja: "向こうで開いたままここで開くと、別のコンピューターでの変更を上書きするおそれがあります。"}
 open.anyway: {en: "Open anyway", ja: "それでも開く"}
 open.failed: {en: "Could not open the project: {error}", ja: "プロジェクトを開けませんでした：{error}"}
+open.corrupt: {en: "The project file could not be read", ja: "プロジェクトファイルを読み込めませんでした"}
+open.lock_busy: {en: "The project could not be locked for editing. Try again in a moment.", ja: "編集用にプロジェクトをロックできませんでした。少し待ってからもう一度お試しください。"}
 load.repaired: {en: "Some problems were found and repaired while opening. Nothing has been written to disk yet.", ja: "開く際に問題が見つかり、修復しました。まだディスクには書き込まれていません。"}
 project.close: {en: "Close project", ja: "プロジェクトを閉じる"}
 quit.failing: {en: "Some changes could not be saved", ja: "保存できていない変更があります"}
@@ -153,6 +156,9 @@ quit.discard: {en: "Close without saving", ja: "保存せずに閉じる"}
 save.saved: {en: "Saved", ja: "保存済み"}
 save.saving: {en: "Saving…", ja: "保存中…"}
 save.failed: {en: "Not saved: {error}", ja: "保存できません：{error}"}
+io.redirected: {en: "the folder is a link, which is not followed", ja: "フォルダがリンクのため、たどりません"}
+io.folder_removed: {en: "its folder was removed", ja: "フォルダが削除されています"}
+io.timed_out: {en: "the write did not finish in time", ja: "書き込みが時間内に終わりませんでした"}
 save.copy_elsewhere: {en: "Save a copy elsewhere…", ja: "別の場所にコピーを保存…"}
 save.copy_saved: {en: "A copy was saved to {path}", ja: "コピーを{path}に保存しました"}
 save.copy_failed: {en: "Could not save the copy: {error}", ja: "コピーを保存できませんでした：{error}"}
@@ -186,7 +192,6 @@ tree.error.manuscript_kind: {en: "Only documents and folders can go in the Manus
 tree.error.in_trash: {en: "Items in the trash must be restored first", ja: "ごみ箱の中の項目は、先に元に戻してください"}
 tree.error.bad_place: {en: "Items cannot be placed there", ja: "その位置には置けません"}
 tree.error.unknown_value: {en: "That label, status or keyword no longer exists", ja: "そのラベル・ステータス・キーワードはもうありません"}
-tree.error.invalid_id: {en: "This item's folder has a name that cannot be written to", ja: "この項目のフォルダ名には書き込めません"}
 tree.error.changed: {en: "The item has changed since, so this step cannot be undone", ja: "その後に項目が変更されたため、この操作は取り消せません"}
 
 # Copy for posting and export

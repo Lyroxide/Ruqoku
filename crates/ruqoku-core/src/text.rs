@@ -6,7 +6,7 @@
 
 use icu_properties::props::{BinaryProperty, Emoji, EmojiPresentation, Script};
 use icu_properties::{CodePointMapData, CodePointSetData};
-use icu_segmenter::GraphemeClusterSegmenter;
+use icu_segmenter::{GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed};
 
 /// U+3000 IDEOGRAPHIC SPACE, the paragraph indent.
 pub const FULLWIDTH_SPACE: char = '\u{3000}';
@@ -23,67 +23,61 @@ pub fn is_bar(c: char) -> bool {
     c == BAR || c == HALF_BAR
 }
 
+/// Grapheme segmentation from compiled data; built at compile time.
+const GRAPHEMES: GraphemeClusterSegmenterBorrowed<'static> = GraphemeClusterSegmenter::new();
+
+/// The grapheme-cluster boundaries of `s` after 0, in order, ending with
+/// `s.len()`; none for the empty string. Lazy, so that a question about one
+/// offset reads only as far as it needs and allocates nothing.
+fn boundaries_after_start(s: &str) -> impl Iterator<Item = usize> + '_ {
+    GRAPHEMES.segment_str(s).filter(|&b| b > 0)
+}
+
 /// Byte offsets of every grapheme-cluster boundary in `s`, including 0 and `s.len()`.
 pub fn grapheme_boundaries(s: &str) -> Vec<usize> {
-    if s.is_empty() {
-        return vec![0];
-    }
-    GraphemeClusterSegmenter::new().segment_str(s).collect()
+    std::iter::once(0).chain(boundaries_after_start(s)).collect()
 }
 
 /// Iterates over the grapheme clusters of `s` as `(start, cluster)`.
 pub fn graphemes(s: &str) -> impl Iterator<Item = (usize, &str)> + '_ {
-    let b = grapheme_boundaries(s);
-    (0..b.len().saturating_sub(1)).map(move |i| (b[i], &s[b[i]..b[i + 1]]))
+    let mut start = 0;
+    boundaries_after_start(s).map(move |end| {
+        let g = (start, &s[start..end]);
+        start = end;
+        g
+    })
 }
 
 pub fn grapheme_count(s: &str) -> usize {
-    grapheme_boundaries(s).len() - 1
+    boundaries_after_start(s).count()
 }
 
-/// The boundary at or before `off`.
+/// The boundary before `off` (0 at the start; the end of `s` past it).
 pub fn prev_boundary(s: &str, off: usize) -> usize {
-    if off == 0 {
-        return 0;
-    }
-    let b = grapheme_boundaries(s);
-    match b.binary_search(&off) {
-        Ok(i) => b[i.saturating_sub(1)],
-        Err(i) => b[i.saturating_sub(1)],
-    }
+    boundaries_after_start(s).take_while(|&b| b < off).last().unwrap_or(0)
 }
 
 /// The boundary strictly after `off` (or `s.len()`).
 pub fn next_boundary(s: &str, off: usize) -> usize {
-    let b = grapheme_boundaries(s);
-    match b.binary_search(&off) {
-        Ok(i) => b.get(i + 1).copied().unwrap_or(s.len()),
-        Err(i) => b.get(i).copied().unwrap_or(s.len()),
-    }
+    boundaries_after_start(s).find(|&b| b > off).unwrap_or(s.len())
 }
 
 /// Rounds `off` down to a grapheme boundary.
 pub fn floor_boundary(s: &str, off: usize) -> usize {
-    let off = off.min(s.len());
-    let b = grapheme_boundaries(s);
-    match b.binary_search(&off) {
-        Ok(_) => off,
-        Err(i) => b[i - 1],
-    }
+    boundaries_after_start(s).take_while(|&b| b <= off).last().unwrap_or(0)
 }
 
 /// Rounds `off` up to a grapheme boundary.
 pub fn ceil_boundary(s: &str, off: usize) -> usize {
     let off = off.min(s.len());
-    let b = grapheme_boundaries(s);
-    match b.binary_search(&off) {
-        Ok(_) => off,
-        Err(i) => b[i],
+    if off == 0 {
+        return 0;
     }
+    boundaries_after_start(s).find(|&b| b >= off).unwrap_or(s.len())
 }
 
 pub fn is_boundary(s: &str, off: usize) -> bool {
-    grapheme_boundaries(s).binary_search(&off).is_ok()
+    off == 0 || boundaries_after_start(s).take_while(|&b| b <= off).any(|b| b == off)
 }
 
 /// Appendix A, class *Kanji*: script Han, plus 〆 and ヶ.
@@ -290,6 +284,37 @@ mod tests {
         let b = grapheme_boundaries(s);
         assert_eq!(b.len() - 1, 3);
         assert_eq!(grapheme_count("葛\u{E0100}"), 1);
+    }
+
+    /// The single-offset helpers agree with the full list of boundaries.
+    #[test]
+    fn boundary_helpers() {
+        for s in ["", "a", "a\u{0301}字👍🏽", "葛\u{E0100}x"] {
+            let b = grapheme_boundaries(s);
+            assert_eq!(b.first(), Some(&0));
+            assert_eq!(b.last(), Some(&s.len()));
+            assert_eq!(grapheme_count(s), b.len() - 1);
+            let clusters: Vec<usize> = graphemes(s).map(|(start, _)| start).collect();
+            assert_eq!(clusters, b[..b.len() - 1]);
+            for off in 0..=s.len() + 1 {
+                let at = |o: usize| b.binary_search(&o);
+                let floor = match at(off.min(s.len())) {
+                    Ok(_) => off.min(s.len()),
+                    Err(i) => b[i - 1],
+                };
+                let ceil = match at(off.min(s.len())) {
+                    Ok(_) => off.min(s.len()),
+                    Err(i) => b[i],
+                };
+                assert_eq!(floor_boundary(s, off), floor, "{s:?} {off}");
+                assert_eq!(ceil_boundary(s, off), ceil, "{s:?} {off}");
+                assert_eq!(is_boundary(s, off), at(off).is_ok(), "{s:?} {off}");
+                let prev = b.iter().copied().filter(|&x| x < off).last().unwrap_or(0);
+                let next = b.iter().copied().find(|&x| x > off).unwrap_or(s.len());
+                assert_eq!(prev_boundary(s, off), prev, "{s:?} {off}");
+                assert_eq!(next_boundary(s, off), next, "{s:?} {off}");
+            }
+        }
     }
 
     #[test]

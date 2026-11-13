@@ -22,12 +22,19 @@ impl EditorView {
         self.composing.as_ref().map_or(self.sel.head.src, |c| c.src)
     }
 
-    fn ensure_lens16(&mut self, src: usize, cx: &App) {
+    /// The cached UTF-16 paragraph lengths, when they are current for `src`.
+    fn fresh_lens16(&self, src: usize, cx: &App) -> Option<&[usize]> {
         let m = self.model(src).read(cx);
-        let v = m.buffer.version;
-        let fresh = matches!(&self.lens16, Some((s, ver, l)) if *s == src && *ver == v && l.len() == m.doc().len());
-        if !fresh {
-            self.lens16 = Some((src, v, ime::paragraph_lengths(m.doc())));
+        match &self.lens16 {
+            Some((s, v, l)) if *s == src && *v == m.buffer().version() && l.len() == m.doc().len() => Some(l),
+            _ => None,
+        }
+    }
+
+    fn ensure_lens16(&mut self, src: usize, cx: &App) {
+        if self.fresh_lens16(src, cx).is_none() {
+            let m = self.model(src).read(cx);
+            self.lens16 = Some((src, m.buffer().version(), ime::paragraph_lengths(m.doc())));
         }
     }
 
@@ -96,8 +103,16 @@ impl EntityInputHandler for EditorView {
     fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
         let c = self.composing.as_ref()?;
         let doc = self.doc(c.src, cx);
-        let lens = ime::paragraph_lengths(doc);
-        let m = Utf16Map::new(doc, &lens, Some(&c.comp));
+        // This query cannot fill the cache, so it counts afresh only when the cache is stale.
+        let counted;
+        let lens = match self.fresh_lens16(c.src, cx) {
+            Some(l) => l,
+            None => {
+                counted = ime::paragraph_lengths(doc);
+                &counted
+            }
+        };
+        let m = Utf16Map::new(doc, lens, Some(&c.comp));
         Some(m.marked_to_u16(0)..m.marked_to_u16(c.comp.text.len()))
     }
 

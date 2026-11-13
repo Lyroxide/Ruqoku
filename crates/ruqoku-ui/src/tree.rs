@@ -18,8 +18,8 @@ use gpui_kit::{
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
-use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, ItemKind, Nudge, Outcome, Place, Project, StoreError, display_title};
+use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::TREE;
 
 use crate::actions::*;
@@ -142,8 +142,8 @@ impl TreeView {
     fn rows(&mut self, cx: &App) -> &[(ItemId, usize)] {
         let p = self.project.read(cx).project();
         if self.rows_at != Some(p.revision()) {
-            fn walk(p: &Project, exp: &HashSet<ItemId>, id: &str, depth: usize, out: &mut Vec<(ItemId, usize)>) {
-                out.push((id.to_string(), depth));
+            fn walk(p: &Project, exp: &HashSet<ItemId>, id: &ItemId, depth: usize, out: &mut Vec<(ItemId, usize)>) {
+                out.push((id.clone(), depth));
                 if exp.contains(id) {
                     for c in p.children(id) {
                         walk(p, exp, c, depth + 1, out);
@@ -174,20 +174,20 @@ impl TreeView {
 
     /// A command the store refused, with the reason (§3.3).
     fn refused(&mut self, e: StoreError, cx: &mut Context<Self>) {
-        self.notices.update(cx, |n, cx| n.text(i18n::t(e.key()), cx));
+        self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
     }
 
     /// Selects an item; a document is also shown in the active pane (TR-1).
-    fn select(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.selected = Some(id.to_string());
+    fn select(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        self.selected = Some(id.clone());
         if self.project.read(cx).project().is_document(id) {
-            cx.emit(TreeEvent::Open { item: id.to_string(), focus: false });
+            cx.emit(TreeEvent::Open { item: id.clone(), focus: false });
         }
         cx.notify();
     }
 
     /// Expands every ancestor of an item.
-    fn reveal(&mut self, id: &str, cx: &App) {
+    fn reveal(&mut self, id: &ItemId, cx: &App) {
         let p = self.project.read(cx).project();
         let mut cur = p.item(id).and_then(|i| i.parent.clone());
         while let Some(a) = cur {
@@ -237,13 +237,14 @@ impl TreeView {
 
     // ------------------------------------------------------------ renaming (TR-2)
 
-    fn start_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_rename(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         if p.is_fixed_root(id) || p.in_trash(id) && p.item(id).is_some_and(|i| i.kind == ItemKind::Root) {
             return;
         }
         let Some(title) = p.item(id).map(|it| it.title.clone()) else { return };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::t("item.untitled")).default_value(title));
+        let placeholder = cx.t("item.untitled");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_rename(true, window, cx),
             InputEvent::Blur => this.commit_rename(false, window, cx),
@@ -253,7 +254,7 @@ impl TreeView {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        self.renaming = Some(Renaming { item: id.to_string(), input, _subs: subs });
+        self.renaming = Some(Renaming { item: id.clone(), input, _subs: subs });
         cx.notify();
     }
 
@@ -286,30 +287,30 @@ impl TreeView {
 
     // ------------------------------------------------------------ trash (TR-10)
 
-    fn trash(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn trash(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         if p.item(id).is_none_or(|i| i.kind == ItemKind::Root) || p.in_trash(id) {
             return;
         }
         // Select a neighbour so the keyboard keeps working.
         let idx = self.rows(cx).iter().position(|(r, _)| r == id);
-        match self.command(cx, |s| s.move_to_trash(&[id.to_string()])) {
+        match self.command(cx, |s| s.move_to_trash(std::slice::from_ref(id))) {
             Ok(()) => {
                 let rows = self.rows(cx);
                 let next = idx.and_then(|i| rows.get(i.min(rows.len().saturating_sub(1)))).map(|r| r.0.clone());
                 self.selected = next;
-                self.notices.update(cx, |n, cx| n.text(i18n::t("tree.trashed"), cx));
+                self.notices.update(cx, |n, cx| n.text(cx.t("tree.trashed"), cx));
             }
             Err(e) => self.refused(e, cx),
         }
         cx.notify();
     }
 
-    fn restore(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn restore(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         match self.command(cx, |s| s.restore_from_trash(id)) {
             Ok(()) => {
                 self.reveal(id, cx);
-                self.selected = Some(id.to_string());
+                self.selected = Some(id.clone());
                 self.scroll_to_selected(cx);
             }
             Err(e) => self.refused(e, cx),
@@ -417,14 +418,14 @@ impl TreeView {
         }
     }
 
-    fn toggle_expanded(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn toggle_expanded(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         if !self.expanded.remove(id) {
-            self.expanded.insert(id.to_string());
+            self.expanded.insert(id.clone());
         }
         self.expansion_changed(cx);
     }
 
-    fn on_selected(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &str, &mut Context<Self>)) {
+    fn on_selected(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &ItemId, &mut Context<Self>)) {
         if let Some(s) = self.selected.clone() {
             f(self, &s, cx);
         }
@@ -433,6 +434,7 @@ impl TreeView {
     // ------------------------------------------------------------ rendering
 
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let lang = cx.lang();
         let c = chrome(cx);
         let rows: Vec<(ItemId, usize)> = self.rows(cx).get(range).unwrap_or_default().to_vec();
         let p = self.project.read(cx).project();
@@ -444,7 +446,7 @@ impl TreeView {
             let expanded = self.expanded.contains(&id);
             let selected = self.selected.as_ref() == Some(&id);
             let current = self.current.as_ref() == Some(&id);
-            let in_trash_top = it.parent.as_deref() == Some(trash.as_str());
+            let in_trash_top = it.parent.as_ref() == Some(&trash);
             let icon = match it.kind {
                 ItemKind::Text => IconName::FileText,
                 ItemKind::Root if id == trash => IconName::Delete,
@@ -485,7 +487,7 @@ impl TreeView {
                         .truncate()
                         .when(empty, |d| d.text_color(c.muted))
                         .when(current, |d| d.font_weight(gpui_kit::FontWeight::MEDIUM))
-                        .child(display_title(it))
+                        .child(display_title(it, lang))
                         .into_any_element()
                 }
             };
@@ -522,7 +524,7 @@ impl TreeView {
                         .ghost()
                         .xsmall()
                         .icon(IconName::Undo2)
-                        .tooltip(i18n::t("tree.restore"))
+                        .tooltip(lang.t("tree.restore"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.restore(&id_r, cx)
@@ -537,6 +539,7 @@ impl TreeView {
 
 impl Render for TreeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = cx.lang();
         let c = chrome(cx);
         let count = self.rows(cx).len();
         let list = uniform_list(
@@ -556,7 +559,7 @@ impl Render for TreeView {
             .justify_between()
             .border_b_1()
             .border_color(c.border)
-            .child(div().text_xs().text_color(c.muted).child(i18n::t("tree.title")))
+            .child(div().text_xs().text_color(c.muted).child(lang.t("tree.title")))
             .child(
                 div()
                     .flex()
@@ -566,7 +569,7 @@ impl Render for TreeView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Plus)
-                            .tooltip(i18n::t("item.new_document"))
+                            .tooltip(lang.t("item.new_document"))
                             .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx))),
                     )
                     .child(
@@ -574,7 +577,7 @@ impl Render for TreeView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Folder)
-                            .tooltip(i18n::t("item.new_folder"))
+                            .tooltip(lang.t("item.new_folder"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)),
                             ),

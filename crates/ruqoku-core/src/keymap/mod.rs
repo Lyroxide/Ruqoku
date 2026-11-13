@@ -16,7 +16,6 @@ mod overrides;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 pub use commands::{COMMANDS, Command, command};
 pub use keys::{BadKeys, Keys, Keystroke};
@@ -136,38 +135,27 @@ impl Binding {
 
 /// Something in `keymap.toml`, or in the application's own table, that was
 /// not applied. None of them removes a default (AR-18).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Problem {
     /// The file could not be read or is not TOML, so none of it applies.
+    #[error("keymap.toml could not be read: {0}")]
     Unreadable(String),
     /// A table whose name is not a scope.
+    #[error("[{0}] is not a scope")]
     UnknownScope(String),
     /// A scope given a value that is not a table of commands.
+    #[error("{} should be a table of commands", .0.id())]
     NotATable(Scope),
     /// An entry naming no command.
+    #[error("[{}] {command} is not a command", scope.id())]
     UnknownCommand { scope: Scope, command: String },
     /// An entry that is not a list of keys, or has keys that do not parse.
     /// The command keeps its defaults in that scope.
+    #[error("[{}] {command}: {keys} are not keys", scope.id())]
     BadKeys { scope: Scope, command: String, keys: String },
     /// A command the application has no action for. This is a bug.
+    #[error("{0} has no action")]
     NoAction(&'static str),
-}
-
-impl fmt::Display for Problem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Problem::Unreadable(e) => write!(f, "keymap.toml could not be read: {e}"),
-            Problem::UnknownScope(s) => write!(f, "[{s}] is not a scope"),
-            Problem::NotATable(s) => write!(f, "{} should be a table of commands", s.id()),
-            Problem::UnknownCommand { scope, command } => {
-                write!(f, "[{}] {command} is not a command", scope.id())
-            }
-            Problem::BadKeys { scope, command, keys } => {
-                write!(f, "[{}] {command}: {keys} are not keys", scope.id())
-            }
-            Problem::NoAction(id) => write!(f, "{id} has no action"),
-        }
-    }
 }
 
 /// The defaults with the user's overrides applied: every binding the UI

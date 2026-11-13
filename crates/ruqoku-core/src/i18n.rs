@@ -1,8 +1,15 @@
 //! The translation catalogue (§17). One YAML file holds every key with all
 //! languages side by side (IN-6); further languages need no code change (IN-8).
+//!
+//! Nothing here holds a current language: whoever shows text says which
+//! language it is in. The interface takes it from the application settings
+//! (IN-2), and a project names what it creates in the language it is given
+//! (IN-7).
 
 use std::collections::BTreeMap;
-use std::sync::{OnceLock, RwLock};
+use std::sync::OnceLock;
+
+use crate::timestamp::Timestamp;
 
 const CATALOGUE: &str = include_str!("../../../assets/locales/ruqoku.yaml");
 
@@ -30,6 +37,59 @@ impl Lang {
             Lang::Ja => "日本語",
         }
     }
+
+    /// Looks up `key`, falling back to English, then to the key itself.
+    pub fn t(self, key: &str) -> String {
+        match catalogue().get(key) {
+            Some(m) => m.get(self.code()).or_else(|| m.get("en")).cloned().unwrap_or_else(|| key.to_string()),
+            None => key.to_string(),
+        }
+    }
+
+    /// Looks up `key` and substitutes `{name}` placeholders.
+    pub fn t_args(self, key: &str, args: &[(&str, &str)]) -> String {
+        let mut s = self.t(key);
+        for (k, v) in args {
+            s = s.replace(&format!("{{{k}}}"), v);
+        }
+        s
+    }
+
+    /// "48,220字" / "48,220 chars" (IN-4).
+    pub fn format_chars(self, n: usize) -> String {
+        self.t_args("unit.chars", &[("n", &format_int(n))])
+    }
+
+    /// A date (IN-4).
+    pub fn format_date(self, year: i32, month: u8, day: u8) -> String {
+        match self {
+            Lang::Ja => format!("{year}年{month}月{day}日"),
+            Lang::En => {
+                const M: [&str; 12] = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ];
+                format!("{} {day}, {year}", M[(month as usize).saturating_sub(1).min(11)])
+            }
+        }
+    }
+
+    /// A moment as a local date and time.
+    pub fn format_timestamp(self, t: Timestamp) -> String {
+        let t = t.datetime();
+        let t = time::UtcOffset::current_local_offset().map(|o| t.to_offset(o)).unwrap_or(t);
+        format!("{} {:02}:{:02}", self.format_date(t.year(), t.month() as u8, t.day()), t.hour(), t.minute())
+    }
 }
 
 type Catalogue = BTreeMap<String, BTreeMap<String, String>>;
@@ -37,16 +97,6 @@ type Catalogue = BTreeMap<String, BTreeMap<String, String>>;
 fn catalogue() -> &'static Catalogue {
     static C: OnceLock<Catalogue> = OnceLock::new();
     C.get_or_init(|| serde_norway::from_str(CATALOGUE).expect("translation catalogue is valid YAML"))
-}
-
-static CURRENT: RwLock<Lang> = RwLock::new(Lang::En);
-
-pub fn set_lang(l: Lang) {
-    *CURRENT.write().unwrap() = l;
-}
-
-pub fn lang() -> Lang {
-    *CURRENT.read().unwrap()
 }
 
 /// The initial language: Japanese when the system prefers it (IN-2).
@@ -87,29 +137,6 @@ fn sys_locale() -> Option<String> {
         .map(str::to_string)
 }
 
-/// Looks up `key` in `lang`, falling back to English, then to the key itself.
-pub fn tr_in(lang: Lang, key: &str) -> String {
-    let c = catalogue();
-    match c.get(key) {
-        Some(m) => m.get(lang.code()).or_else(|| m.get("en")).cloned().unwrap_or_else(|| key.to_string()),
-        None => key.to_string(),
-    }
-}
-
-/// Looks up `key` in the current language.
-pub fn t(key: &str) -> String {
-    tr_in(lang(), key)
-}
-
-/// Looks up `key` and substitutes `{name}` placeholders.
-pub fn t_args(key: &str, args: &[(&str, &str)]) -> String {
-    let mut s = t(key);
-    for (k, v) in args {
-        s = s.replace(&format!("{{{k}}}"), v);
-    }
-    s
-}
-
 /// All keys, for tests and the command palette.
 pub fn keys() -> impl Iterator<Item = &'static String> {
     catalogue().keys()
@@ -126,43 +153,6 @@ pub fn format_int(n: usize) -> String {
         out.push(c);
     }
     out
-}
-
-/// "48,220字" / "48,220 chars" (IN-4).
-pub fn format_chars(n: usize) -> String {
-    t_args("unit.chars", &[("n", &format_int(n))])
-}
-
-/// Formats a date for the interface language (IN-4).
-pub fn format_date(year: i32, month: u8, day: u8) -> String {
-    match lang() {
-        Lang::Ja => format!("{year}年{month}月{day}日"),
-        Lang::En => {
-            const M: [&str; 12] = [
-                "January",
-                "February",
-                "March",
-                "April",
-                "May",
-                "June",
-                "July",
-                "August",
-                "September",
-                "October",
-                "November",
-                "December",
-            ];
-            format!("{} {day}, {year}", M[(month as usize).saturating_sub(1).min(11)])
-        }
-    }
-}
-
-/// Formats an RFC 3339 timestamp as a local date and time.
-pub fn format_timestamp(rfc3339: &str) -> String {
-    use time::format_description::well_known::Rfc3339;
-    let Ok(t) = time::OffsetDateTime::parse(rfc3339, &Rfc3339) else { return rfc3339.to_string() };
-    let t = time::UtcOffset::current_local_offset().map(|o| t.to_offset(o)).unwrap_or(t);
-    format!("{} {:02}:{:02}", format_date(t.year(), t.month() as u8, t.day()), t.hour(), t.minute())
 }
 
 #[cfg(test)]
@@ -207,7 +197,10 @@ mod tests {
         assert_eq!(format_int(48220), "48,220");
         assert_eq!(format_int(100), "100");
         assert_eq!(format_int(1_000_000), "1,000,000");
-        assert_eq!(tr_in(Lang::Ja, "unit.chars").replace("{n}", "48,220"), "48,220字");
-        assert_eq!(tr_in(Lang::En, "unit.chars").replace("{n}", "48,220"), "48,220 chars");
+        assert_eq!(Lang::Ja.format_chars(48220), "48,220字");
+        assert_eq!(Lang::En.format_chars(48220), "48,220 chars");
+        assert_eq!(Lang::En.t("no.such.key"), "no.such.key");
+        assert_eq!(Lang::Ja.format_date(2026, 11, 13), "2026年11月13日");
+        assert_eq!(Lang::En.format_date(2026, 11, 13), "November 13, 2026");
     }
 }

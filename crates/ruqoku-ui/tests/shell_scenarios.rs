@@ -19,7 +19,7 @@ use ruqoku_core::notation;
 use ruqoku_core::project::{ItemId, ItemKind, Place, Project, Template, WritingMode};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
-use ruqoku_editor::{DocModel, EditorConfig};
+use ruqoku_editor::{DocModel, EditorConfig, Translate};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::notices::{Jump, NoticeEvent};
 use ruqoku_ui::pane::Pane;
@@ -46,7 +46,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let dir = tempfile::TempDir::new().unwrap();
     let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
-    let mut p = Project::open_unlocked(&root).unwrap();
+    let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
     let ms = p.manifest().manuscript.clone();
     let a = p.create_item(ItemKind::Text, "A", Place::LastIn(ms.clone())).unwrap();
     let b = p.create_item(ItemKind::Text, "B", Place::LastIn(ms)).unwrap();
@@ -67,7 +67,7 @@ struct Win {
 }
 
 fn open(cx: &mut TestAppContext, root: &Path) -> Win {
-    let project = Project::open_unlocked(root).unwrap();
+    let project = Project::open_unlocked(root, Lang::En).unwrap();
     let handle = cx.open_window(size(px(1280.0), px(820.0)), move |window, cx| Workspace::new(project, window, cx));
     let ws = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
     let win = Win { window: handle.into(), ws };
@@ -191,7 +191,7 @@ fn text(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
 }
 
 fn title(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
-    m.read_with(cx, |m, _| m.title.clone())
+    m.read_with(cx, |m, _| m.title().to_string())
 }
 
 /// TR-1, TR-6, PN-4: the tree opens documents in the active pane, and the
@@ -351,7 +351,7 @@ fn documents_are_made_and_moved_from_the_keyboard(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-z");
     assert_eq!(titles(cx), ["A", "幕間", "B"]);
     win.close(cx);
-    assert_eq!(manuscript_titles(&Project::open_unlocked(&f.root).unwrap()), ["A", "幕間", "B"]);
+    assert_eq!(manuscript_titles(&Project::open_unlocked(&f.root, Lang::En).unwrap()), ["A", "幕間", "B"]);
 }
 
 fn manuscript_titles(p: &Project) -> Vec<String> {
@@ -367,7 +367,7 @@ fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     let doc = win.doc(cx, 0);
-    let assist = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.assist.clone());
+    let assist = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.config().assist.clone());
     assert!(assist(cx).indent, "indentation is on in the manuscript");
 
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
@@ -378,15 +378,12 @@ fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
     });
     assert!(!assist(cx).indent, "and off elsewhere");
 
-    cx.update(|cx| {
-        let cfg = cx.global_mut::<EditorConfig>();
-        cfg.settings.assists.bracket_pairing = false;
-        cfg.generation += 1;
-    });
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.assists.bracket_pairing = false));
     assert!(!assist(cx).bracket_pairing);
 
     project.update(cx, |p, cx| p.update_manifest(cx, |m| m.sites = vec![Site::Kakuyomu]));
-    assert_eq!(cx.read_global::<EditorConfig, _>(|c, _| c.sites.clone()), [Site::Kakuyomu]);
+    // RB-5: the ruby advisory of an open document follows the project's sites.
+    assert_eq!(doc.read_with(cx, |m, _| m.config().sites.clone()), [Site::Kakuyomu]);
     win.close(cx);
 }
 
@@ -410,7 +407,7 @@ fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
     let c = {
-        let mut p = Project::open_unlocked(&f.root).unwrap();
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         let research = p.manifest().research.clone();
         let c = p.create_item(ItemKind::Text, "C", Place::LastIn(research)).unwrap();
         p.save_text(&c, notation::read_document("六七八"), Vec::new());
@@ -450,8 +447,8 @@ fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
     let win = open(cx, &f.root);
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
-    let reported = notices.read_with(cx, |n, _| {
-        let want = ruqoku_core::i18n::t("repair.invalid_utf8");
+    let reported = notices.read_with(cx, |n, cx| {
+        let want = cx.t("repair.invalid_utf8");
         n.list().iter().any(|n| n.detail.iter().any(|(t, _)| *t == want))
     });
     assert!(reported, "the load report names the invalid text");

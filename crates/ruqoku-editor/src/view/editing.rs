@@ -16,7 +16,7 @@ use ruqoku_text::Affinity;
 
 use super::{DocPos, EditorEvent, EditorView, ViewSelection};
 use crate::actions::*;
-use crate::config::EditorConfig;
+use crate::config::{EditorConfig, Translate};
 use crate::ruby::{RubyPopover, RubyPopoverEvent};
 
 impl EditorView {
@@ -78,12 +78,12 @@ impl EditorView {
         // A selection crossing documents is replaced, never wrapped (CV-4).
         let unwrapped;
         let cfg = if crossed {
-            unwrapped = assists::AssistConfig { wrap_selection: false, ..m.assist.clone() };
+            unwrapped = assists::AssistConfig { wrap_selection: false, ..m.config().assist.clone() };
             &unwrapped
         } else {
-            &m.assist
+            &m.config().assist
         };
-        let plan = f(m.doc(), sel, &m.buffer.assist, cfg);
+        let plan = f(m.doc(), sel, m.buffer().assist_state(), cfg);
         self.run_plan(src, sel, plan, cx);
     }
 
@@ -155,7 +155,7 @@ impl EditorView {
     }
 
     pub(super) fn insert_tab(&mut self, _: &InsertTab, _: &mut Window, cx: &mut Context<Self>) {
-        match cx.global::<EditorConfig>().settings.assists.tab_inserts {
+        match cx.global::<EditorConfig>().settings().assists.tab_inserts {
             TabInserts::FullWidthSpace => self.insert_text("\u{3000}", false, cx),
             TabInserts::Tab => self.insert_text("\t", false, cx),
             TabInserts::Nothing => {}
@@ -170,7 +170,7 @@ impl EditorView {
     /// undone in its turn.
     fn history_turn(&self, redo: bool, cx: &App) -> Option<usize> {
         let seqs = (0..self.sources.len()).filter_map(|src| {
-            let h = &self.model(src).read(cx).buffer.history;
+            let h = self.model(src).read(cx).buffer().history();
             if redo { h.next_redo_seq() } else { h.latest_seq() }.map(|q| (q, src))
         });
         if redo { seqs.min() } else { seqs.max() }.map(|(_, src)| src)
@@ -262,9 +262,9 @@ impl EditorView {
             return;
         };
         // TA-12: optionally indent pasted paragraphs.
-        if count > 1 && self.model(src).read(cx).indent_pasted {
+        if count > 1 && self.model(src).read(cx).config().indent_pasted {
             let start_para = before.start().para;
-            let sup = self.model(src).read(cx).assist.indent_suppressing.clone();
+            let sup = self.model(src).read(cx).config().assist.indent_suppressing.clone();
             let Some((_, at)) = self.sel.in_one() else { return };
             // The step records the caret mapped through the indentation, so redo restores a valid one.
             let after = self.edit_doc(src, cx, |b| {
@@ -328,7 +328,7 @@ impl EditorView {
             Selection::new(Pos::new(target.para, target.range.start), Pos::new(target.para, target.range.end)),
         );
         let base = self.doc(src, cx).para(target.para).text[target.range.clone()].to_string();
-        let sites = cx.global::<EditorConfig>().sites.clone();
+        let sites = self.model(src).read(cx).config().sites.clone();
         let anchor = self.anchor_for(DocPos::new(src, Pos::new(target.para, target.range.end)), cx);
         let vertical = self.mode == ruqoku_core::project::WritingMode::Vertical;
         let model = self.model(src).clone();
@@ -416,11 +416,11 @@ impl EditorView {
     pub(super) fn quick_fix(&mut self, _: &QuickFix, _: &mut Window, cx: &mut Context<Self>) {
         let h = self.sel.head;
         let m = self.model(h.src).read(cx);
-        if m.warn_closing.is_empty() {
+        if m.config().warn_closing.is_empty() {
             return;
         }
         let mut ws = Vec::new();
-        warnings::paragraph_warnings(&m.doc().para(h.pos.para).text, h.pos.para, &m.warn_closing, &mut ws);
+        warnings::paragraph_warnings(&m.doc().para(h.pos.para).text, h.pos.para, &m.config().warn_closing, &mut ws);
         let Some(w) = ws.into_iter().find(|w| h.pos.off >= w.start && h.pos.off <= w.end + 3) else {
             self.hint("warning.none_at_caret", cx);
             return;
@@ -436,7 +436,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         for src in 0..self.sources.len() {
-            let closing = self.model(src).read(cx).warn_closing.clone();
+            let closing = self.model(src).read(cx).config().warn_closing.clone();
             if closing.is_empty() {
                 continue;
             }
@@ -464,7 +464,7 @@ impl EditorView {
         for k in 0..=n {
             let src = (h.src + k) % n;
             let m = self.model(src).read(cx);
-            let ws = warnings::document_warnings(m.doc(), &m.warn_closing);
+            let ws = warnings::document_warnings(m.doc(), &m.config().warn_closing);
             let found = if k == 0 {
                 ws.iter().find(|w| w.pos() > h.pos).copied()
             } else if k == n {
@@ -488,7 +488,7 @@ impl EditorView {
         };
         let mut total = None;
         for (src, range) in parts {
-            let sup = self.model(src).read(cx).assist.indent_suppressing.clone();
+            let sup = self.model(src).read(cx).config().assist.indent_suppressing.clone();
             let before = self.sel.in_one().filter(|(s, _)| *s == src).map_or_else(Selection::default, |(_, sel)| sel);
             let r = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Command, before, |d| {
@@ -504,7 +504,7 @@ impl EditorView {
             }
         }
         if let Some(n) = total {
-            cx.emit(EditorEvent::Hint(i18n::t_args("format.indent_done", &[("n", &i18n::format_int(n))])));
+            cx.emit(EditorEvent::Hint(cx.t_args("format.indent_done", &[("n", &i18n::format_int(n))])));
         }
         self.touch(cx);
     }

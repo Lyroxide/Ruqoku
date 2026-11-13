@@ -32,6 +32,7 @@ mod rows;
 pub use pos::{DocPos, ViewSelection};
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,14 +45,13 @@ use ruqoku_core::assists;
 use ruqoku_core::buffer::Delta;
 use ruqoku_core::doc::{Document, ExplicitMark, Mark, Pos};
 use ruqoku_core::history::Selection;
-use ruqoku_core::i18n;
 use ruqoku_core::notation;
 use ruqoku_core::project::WritingMode;
 use ruqoku_text::Affinity;
 use ruqoku_text::layout::ParagraphLayout;
 
 use crate::actions::*;
-use crate::config::EditorConfig;
+use crate::config::{EditorConfig, Translate};
 use crate::ime::Composition;
 use crate::keymap::context;
 use crate::model::{DocEvent, DocModel};
@@ -106,8 +106,8 @@ pub struct EditorView {
     sel: ViewSelection,
     aff: Affinity,
     goal: Option<f32>,
-    pub mode: WritingMode,
-    pub zoom: f32,
+    mode: WritingMode,
+    zoom: f32,
     scroll: f32,
     autoscroll: bool,
     composing: Option<Composing>,
@@ -119,7 +119,8 @@ pub struct EditorView {
     layout_key: u64,
     /// Where idle layout resumes (AR-7).
     idle_row: usize,
-    geom: Option<Geom>,
+    /// Shared so events can hold it while they borrow the view.
+    geom: Option<Rc<Geom>>,
     /// UTF-16 paragraph lengths of one source at one version (AR-15).
     lens16: Option<(usize, u64, Vec<usize>)>,
     blink_on: bool,
@@ -163,7 +164,7 @@ impl EditorView {
         let focus = cx.focus_handle();
         let mut subs = Vec::new();
         subs.push(cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
-            let g = cx.global::<EditorConfig>().generation;
+            let g = cx.global::<EditorConfig>().generation();
             if g != this.cfg_gen {
                 this.cfg_gen = g;
                 this.autoscroll = true;
@@ -198,7 +199,7 @@ impl EditorView {
             selecting: None,
             drag_origin: None,
             ruby: None,
-            cfg_gen: cx.global::<EditorConfig>().generation,
+            cfg_gen: cx.global::<EditorConfig>().generation(),
             source_subs: Vec::new(),
             _subs: subs,
         };
@@ -251,13 +252,13 @@ impl EditorView {
         self.sources = docs
             .into_iter()
             .map(|model| {
-                let version = model.read(cx).buffer.version;
+                let version = model.read(cx).buffer().version();
                 Source { model, version, mapped: version }
             })
             .collect();
         let models: Vec<&DocModel> = self.sources.iter().map(|s| s.model.read(cx)).collect();
         // Estimated for now; the first frame knows the style and re-estimates.
-        self.rows = Rows::new(models.iter().map(|m| (m.title.as_str(), m.doc())), Estimate::default());
+        self.rows = Rows::new(models.iter().map(|m| (m.title(), m.doc())), Estimate::default());
         self.layout_key = 0;
         self.idle_row = 0;
         self.comp_layout = None;
@@ -270,7 +271,7 @@ impl EditorView {
             loop {
                 cx.background_executor().timer(BLINK).await;
                 let Ok(keep) = this.update(cx, |v: &mut EditorView, cx| {
-                    let blink = cx.global::<EditorConfig>().settings.caret_blink;
+                    let blink = cx.global::<EditorConfig>().settings().caret_blink;
                     if v.last_input.elapsed() < BLINK || !blink {
                         if !v.blink_on {
                             v.blink_on = true;
@@ -316,7 +317,7 @@ impl EditorView {
     }
 
     fn read_only(&self, src: usize, cx: &App) -> bool {
-        self.sources[src].model.read(cx).buffer.read_only
+        self.sources[src].model.read(cx).buffer().is_read_only()
     }
 
     /// Moves this view's positions in one document through an edit made to
@@ -339,7 +340,7 @@ impl EditorView {
         // then its indentation) still maps them. After a missed edit they
         // are only kept inside the text.
         let m = self.sources[src].model.read(cx);
-        if m.buffer.version == delta.to {
+        if m.buffer().version() == delta.to {
             let doc = m.doc();
             for p in self.positions_in(src) {
                 *p = doc.clamp(*p);
@@ -365,11 +366,11 @@ impl EditorView {
     fn sync(&mut self, cx: &App) {
         for src in 0..self.sources.len() {
             let m = self.sources[src].model.read(cx);
-            let (version, doc) = (m.buffer.version, m.doc());
+            let (version, doc) = (m.buffer().version(), m.doc());
             let heading = self.rows.heading_row(src);
-            if self.rows.row(heading).para.text != m.title {
+            if self.rows.row(heading).para.text != m.title() {
                 self.anchor_change(heading, 1, |r| {
-                    r.set_title(src, &m.title);
+                    r.set_title(src, m.title());
                 });
             }
             if version == self.sources[src].version {
@@ -457,6 +458,24 @@ impl EditorView {
         self.autoscroll = false;
     }
 
+    /// The zoom a new view starts at, before anyone listens for changes.
+    pub fn with_zoom(mut self, z: f32) -> Self {
+        self.zoom = Self::clamp_zoom(z);
+        self
+    }
+
+    fn clamp_zoom(z: f32) -> f32 {
+        ((z * 10.0).round() / 10.0).clamp(0.5, 3.0)
+    }
+
+    pub fn mode(&self) -> WritingMode {
+        self.mode
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
     pub fn set_mode(&mut self, mode: WritingMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
@@ -468,8 +487,7 @@ impl EditorView {
     }
 
     pub fn set_zoom(&mut self, z: f32, cx: &mut Context<Self>) {
-        let z = (z * 10.0).round() / 10.0;
-        self.zoom = z.clamp(0.5, 3.0);
+        self.zoom = Self::clamp_zoom(z);
         self.autoscroll = true;
         cx.emit(EditorEvent::ZoomChanged(self.zoom));
         cx.notify();
@@ -503,7 +521,7 @@ impl EditorView {
         let h = self.sel.head;
         self.caret_leave(h.src, h.pos.para, cx);
         self.model(h.src).update(cx, |m, cx| {
-            m.buffer.history.close_group();
+            m.close_group();
             cx.emit(DocEvent::Flush);
         });
         cx.emit(EditorEvent::Blurred);
@@ -522,7 +540,7 @@ impl EditorView {
         let old = self.sel.head;
         self.sel = sel;
         self.aff = aff;
-        self.model(old.src).update(cx, |m, _| m.buffer.history.close_group());
+        self.model(old.src).update(cx, |m, _| m.close_group());
         if (sel.head.src, sel.head.pos.para) != (old.src, old.pos.para) {
             self.caret_leave(old.src, old.pos.para, cx);
         }
@@ -540,7 +558,7 @@ impl EditorView {
             return;
         }
         let m = self.model(src).read(cx);
-        if m.buffer.read_only || para >= m.doc().len() {
+        if m.buffer().is_read_only() || para >= m.doc().len() {
             return;
         }
         // The plan maps the selection through its change; one in another document is unaffected.
@@ -548,16 +566,13 @@ impl EditorView {
             Some((s, sel)) if s == src => sel,
             _ => Selection::caret(Pos::new(para, 0)),
         };
-        let plan = assists::on_caret_leave(m.doc(), para, local, &m.buffer.assist, &m.assist);
-        if plan.event.is_empty() && plan.assists.is_empty() {
-            self.model(src).update(cx, |m, _| m.buffer.assist = plan.state);
-            return;
-        }
+        let plan = assists::on_caret_leave(m.doc(), para, local, m.buffer().assist_state(), &m.config().assist);
+        // A plan that changes no text only moves the assist state on.
         self.edit_doc(src, cx, |b| b.run(plan, local));
     }
 
     fn hint(&mut self, key: &str, cx: &mut Context<Self>) {
-        cx.emit(EditorEvent::Hint(i18n::t(key)));
+        cx.emit(EditorEvent::Hint(cx.t(key)));
     }
 }
 
@@ -572,8 +587,8 @@ impl Render for EditorView {
         if self.composing.is_some() {
             ctx.add(context::COMPOSING);
         }
-        let dark = cx.global::<EditorConfig>().dark;
-        let s = &cx.global::<EditorConfig>().settings;
+        let dark = cx.global::<EditorConfig>().dark();
+        let s = cx.global::<EditorConfig>().settings();
         let (bg, _, _) = (if dark { s.palette_dark } else { s.palette_light }).colors();
         let mut root = div()
             .id("rq-editor")

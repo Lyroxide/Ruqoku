@@ -14,7 +14,7 @@ fn is_dark_appearance(a: WindowAppearance) -> bool {
 /// the editor should use its dark palette.
 pub fn apply(window: Option<&Window>, cx: &mut App) {
     let (choice, accent) = {
-        let s = &cx.global::<EditorConfig>().settings;
+        let s = cx.global::<EditorConfig>().settings();
         (s.theme, s.accent.rgb())
     };
     let dark = match choice {
@@ -39,9 +39,7 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
         t.colors.switch = a;
         t.radius = gpui_kit::px(6.0);
     });
-    let cfg = cx.global_mut::<EditorConfig>();
-    cfg.dark = dark;
-    cfg.generation += 1;
+    cx.global_mut::<EditorConfig>().set_dark(dark);
     cx.refresh_windows();
 }
 

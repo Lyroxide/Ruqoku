@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,10 +23,10 @@ use crate::config::{self, EditorConfig};
 
 impl EditorView {
     fn compute_style(&self, cfg: &EditorConfig, bounds: Bounds<Pixels>) -> (Style, f32) {
-        let s = &cfg.settings;
+        let s = cfg.settings();
         let ap = s.appearance(self.mode);
         let size = (ap.size * self.zoom).round().max(4.0);
-        let chain = cfg.engine.fonts.chain(&ap.font, self.mode, 400);
+        let chain = cfg.engine().fonts.chain(&ap.font, self.mode, 400);
         let margin = (size * 2.0).max(24.0);
         let avail = match self.mode {
             WritingMode::Horizontal => bounds.size.width.as_f32() - 2.0 * margin,
@@ -137,7 +138,7 @@ impl EditorView {
         if src >= self.sources.len() || para >= self.rows.paras(src) {
             return None;
         }
-        let engine = cx.global::<EditorConfig>().engine.clone();
+        let engine = cx.global::<EditorConfig>().engine().clone();
         self.layout_row(self.rows.para_row(src, para), &g, &engine, cx)
     }
 
@@ -225,10 +226,11 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Frame {
         let cfg = cx.global::<EditorConfig>();
-        let engine = cfg.engine.clone();
+        let engine = cfg.engine().clone();
         let (style, margin) = self.compute_style(cfg, bounds);
-        let settings = cfg.settings.clone();
-        let palette = if cfg.dark { settings.palette_dark } else { settings.palette_light };
+        let settings = cfg.settings();
+        let palette = if cfg.dark() { settings.palette_dark } else { settings.palette_light };
+        let (show_title, caret_width) = (settings.show_title, settings.caret_width);
         let (bg, ink, secondary) = palette.colors();
         let accent = settings.accent.rgb();
         let multi = self.sources.len() > 1;
@@ -242,17 +244,17 @@ impl EditorView {
                 (bounds.top().as_f32() + margin, bounds.right().as_f32() - margin * 0.5, bounds.size.width.as_f32())
             }
         };
-        let g = Geom {
+        let g = Rc::new(Geom {
             mode: self.mode,
             title_style: Self::title_style(&style),
             band: if multi { style.pitch } else { 0.0 },
             style,
-            show_title: settings.show_title,
+            show_title,
             origin_inline,
             origin_block,
             viewport,
             margin,
-        };
+        });
         let key = {
             let mut h = DefaultHasher::new();
             (g.style.key(), g.title_style.key(), g.show_title, g.band.to_bits()).hash(&mut h);
@@ -272,7 +274,7 @@ impl EditorView {
         }
         config::register_pending_fonts(cx);
         self.sync(cx);
-        self.geom = Some(g.clone());
+        self.geom = Some(Rc::clone(&g));
         self.apply_comp_rows(&g, &engine, cx);
 
         // The caret's paragraph is always laid out (ED-20).
@@ -347,8 +349,8 @@ impl EditorView {
             g.style
                 .chain
                 .iter()
-                .chain(cfg.engine.fonts.faces().iter().map(|f| &f.id))
-                .filter_map(|&id| cfg.fonts.font_id(id).map(|fid| (id, fid)))
+                .chain(cfg.engine().fonts.faces().iter().map(|f| &f.id))
+                .filter_map(|&id| cfg.fonts().font_id(id).map(|fid| (id, fid)))
                 .collect()
         };
         let scroll = self.scroll;
@@ -416,7 +418,7 @@ impl EditorView {
                 }
             } else {
                 // Convention warnings (TA-13), wavy, on the em-box end side.
-                let closing = &self.model(src).read(cx).warn_closing;
+                let closing = &self.model(src).read(cx).config().warn_closing;
                 if !closing.is_empty() {
                     let mut ws = Vec::new();
                     warnings::paragraph_warnings(&self.rows.row(row).para.text, i, closing, &mut ws);
@@ -436,7 +438,7 @@ impl EditorView {
             && let Some(c) = caret
         {
             let pb = self.rows.start(caret_row);
-            let w = settings.caret_width;
+            let w = caret_width;
             let r = match c.in_cell {
                 Some((b, i0, i1)) => g.rect(i0, i1, pb + b - w / 2.0, pb + b + w / 2.0, scroll),
                 None => g.rect(c.inline - w / 2.0, c.inline + w / 2.0, pb + c.block0, pb + c.block1, scroll),

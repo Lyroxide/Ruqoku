@@ -21,6 +21,7 @@ pub mod recent;
 pub mod save_queue;
 pub mod settings;
 pub mod text;
+pub mod timestamp;
 pub mod util;
 pub mod warnings;
 pub mod workspace;
