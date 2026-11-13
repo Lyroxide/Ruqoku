@@ -139,8 +139,8 @@ fn robustness_on_load() {
     let body = p.read_body(&b).unwrap();
     assert_eq!(body.doc.plain_text(), "a\u{FFFD}b");
     assert!(body.invalid_utf8);
-    p.body_loaded(&b, &body);
-    p.body_loaded(&b, &body);
+    p.body_loaded(&b, body.invalid_utf8);
+    p.body_loaded(&b, body.invalid_utf8);
     assert_eq!(p.repairs().iter().filter(|r| r.kind == RepairKind::InvalidUtf8).count(), 1);
     // Editing a recovered item writes the Recovered folder first.
     p.rename(&orphan, "O2").unwrap();

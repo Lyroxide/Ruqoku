@@ -641,11 +641,12 @@ impl Project {
         self.body_file(id)?.read()
     }
 
-    /// Notes a body that was read: one that is not valid UTF-8 is reported
-    /// once (PF-14, PF-15).
-    pub fn body_loaded(&mut self, id: &str, body: &Body) {
+    /// Notes a body that was read, here or on a background thread: one that
+    /// is not valid UTF-8 ([`Body::invalid_utf8`]) is reported once (PF-14,
+    /// PF-15).
+    pub fn body_loaded(&mut self, id: &str, invalid_utf8: bool) {
         let r = Repair { item: id.to_string(), kind: RepairKind::InvalidUtf8 };
-        if body.invalid_utf8 && !self.repairs.contains(&r) {
+        if invalid_utf8 && !self.repairs.contains(&r) {
             self.repairs.push(r);
         }
     }

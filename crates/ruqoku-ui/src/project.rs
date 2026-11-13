@@ -7,18 +7,21 @@
 //! tree, pane headers and the title follow a rename, a move or an undo without
 //! being told. Text changes are reported by [`ProjectEvent::TextChanged`]
 //! instead, so that views showing only the tree are not woken by typing.
+//!
+//! Counting stays off the UI thread (AR-21, AR-22): documents that are not
+//! open are read and counted on the background executor, and the manuscript
+//! total is summed again only when something it depends on changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription};
 
 use ruqoku_core::assists::AssistConfig;
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, Paragraph};
-use ruqoku_core::project::{ItemId, Manifest, Project, display_title};
+use ruqoku_core::project::{BodyFile, ItemId, Manifest, Project, display_title};
 use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::warnings;
 use ruqoku_editor::{DocEvent, DocModel, EditorConfig};
@@ -27,6 +30,11 @@ use ruqoku_editor::{DocEvent, DocModel, EditorConfig};
 pub enum ProjectEvent {
     /// A document's text changed (and is queued for saving).
     TextChanged(ItemId),
+    /// Counts of documents read in the background arrived (AR-22).
+    Counted,
+    /// Reading documents in the background found something to repair, for
+    /// the load report (PF-15).
+    Repaired,
 }
 
 pub struct ProjectModel {
@@ -61,7 +69,7 @@ impl ProjectModel {
             _subs: subs,
         };
         m.publish_sites(cx);
-        m.count_manuscript_on_disk();
+        m.count_on_disk(cx);
         m
     }
 
@@ -82,6 +90,9 @@ impl ProjectModel {
         let r = f(&mut self.project);
         if self.project.revision() != before {
             self.sync_docs(cx);
+            // Documents may have entered or left the manuscript.
+            self.counts.manuscript = None;
+            self.count_on_disk(cx);
             cx.notify();
         }
         r
@@ -90,6 +101,8 @@ impl ProjectModel {
     /// Changes project settings (§15) and queues the manifest.
     pub fn update_manifest(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Manifest)) {
         self.project.update_manifest(f);
+        // The primary basis may have changed (TG-4).
+        self.counts.manuscript = None;
         self.publish_sites(cx);
         self.sync_docs(cx);
         cx.notify();
@@ -112,7 +125,7 @@ impl ProjectModel {
             return Ok(m.clone());
         }
         let body = self.project.read_body(id)?;
-        self.project.body_loaded(id, &body);
+        self.project.body_loaded(id, body.invalid_utf8);
         let (assist, closing, pasted) = self.assist_for(id, cx);
         let title = self.project.item(id).map(display_title).unwrap_or_default();
         let model = cx.new(|_| {
@@ -125,12 +138,11 @@ impl ProjectModel {
         self.doc_subs.push(cx.subscribe(&model, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
             DocEvent::Edited(_) => {
                 this.queue_text(&item, cx);
+                this.counts.manuscript = None;
                 cx.emit(ProjectEvent::TextChanged(item.clone()));
             }
             // AS-2: flush on focus loss without blocking the interface.
-            DocEvent::Flush => {
-                let _ = this.project.queue().flush(Duration::ZERO);
-            }
+            DocEvent::Flush => this.project.queue().flush_soon(),
         }));
         self.docs.insert(id.to_string(), model.clone());
         Ok(model)
@@ -192,18 +204,71 @@ impl ProjectModel {
 
     // ------------------------------------------------------------ counts (§10.1)
 
-    fn count_manuscript_on_disk(&mut self) {
+    /// Reads and counts, on the background executor, the manuscript
+    /// documents whose counts are not known yet (AR-21, AR-22). Open documents
+    /// are counted from their buffers instead.
+    fn count_on_disk(&mut self, cx: &mut Context<Self>) {
+        let mut files: Vec<(ItemId, BodyFile)> = Vec::new();
         for id in self.project.manuscript_documents() {
-            if let Ok(b) = self.project.read_body(&id) {
-                self.project.body_loaded(&id, &b);
-                self.counts.disk.insert(id, count::count_document(&b.doc));
+            if self.docs.contains_key(&id) || self.counts.disk.contains_key(&id) || self.counts.reading.contains(&id) {
+                continue;
+            }
+            match self.project.body_file(&id) {
+                Ok(f) => files.push((id, f)),
+                // An item whose ID cannot name a file counts as empty.
+                Err(_) => {
+                    self.counts.disk.insert(id, Counts::default());
+                }
             }
         }
+        if files.is_empty() {
+            return;
+        }
+        self.counts.reading.extend(files.iter().map(|(id, _)| id.clone()));
+        let read = cx.background_spawn(async move {
+            files
+                .into_iter()
+                .map(|(id, f)| {
+                    let r = f.read().map(|b| (count::count_document(&b.doc), b.invalid_utf8));
+                    (id, r)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let counted = read.await;
+            let _ = this.update(cx, |this, cx| this.counted(counted, cx));
+        })
+        .detach();
+    }
+
+    fn counted(&mut self, counted: Vec<(ItemId, io::Result<(Counts, bool)>)>, cx: &mut Context<Self>) {
+        let repairs = self.project.repairs().len();
+        for (id, r) in counted {
+            self.counts.reading.remove(&id);
+            let c = match r {
+                Ok((c, invalid_utf8)) => {
+                    self.project.body_loaded(&id, invalid_utf8);
+                    c
+                }
+                // Unreadable now; opening it reports why.
+                Err(e) => {
+                    tracing::warn!(item = %id, error = %e, "could not read a document to count it");
+                    Counts::default()
+                }
+            };
+            self.counts.disk.insert(id, c);
+        }
+        self.counts.manuscript = None;
+        if self.project.repairs().len() != repairs {
+            cx.emit(ProjectEvent::Repaired);
+        }
+        cx.emit(ProjectEvent::Counted);
     }
 
     /// A document's counts: an open one's as it is now, recounting only
-    /// paragraphs that changed; another from its file, counted once.
-    pub fn counts(&mut self, id: &str, cx: &App) -> Counts {
+    /// paragraphs that changed; another's from its file once the background
+    /// count has it (None until then).
+    pub fn counts(&mut self, id: &str, cx: &App) -> Option<Counts> {
         if let Some(m) = self.docs.get(id) {
             let b = &m.read(cx).buffer;
             let slot = self.counts.open.entry(id.to_string()).or_default();
@@ -211,14 +276,9 @@ impl ProjectModel {
                 slot.recount(b.doc());
                 slot.version = Some(b.version);
             }
-            return slot.total;
+            return Some(slot.total);
         }
-        if let Some(c) = self.counts.disk.get(id) {
-            return *c;
-        }
-        let c = self.project.read_body(id).map(|b| count::count_document(&b.doc)).unwrap_or_default();
-        self.counts.disk.insert(id.to_string(), c);
-        c
+        self.counts.disk.get(id).copied()
     }
 
     /// The convention warnings in an open document (TA-13).
@@ -239,10 +299,31 @@ impl ProjectModel {
         n
     }
 
-    /// The manuscript's count on the project's primary basis (TG-4).
-    pub fn manuscript_count(&mut self, cx: &App) -> usize {
+    /// The manuscript's count on the project's primary basis (TG-4). It is
+    /// summed again only after an edit, a change to the tree or the project
+    /// settings, or the arrival of background counts. While documents are
+    /// still being counted it is the last complete total, or None before
+    /// there is one.
+    pub fn manuscript_count(&mut self, cx: &App) -> Option<usize> {
+        if let Some(n) = self.counts.manuscript {
+            return Some(n);
+        }
         let basis = self.project.manifest().primary_count;
-        self.project.manuscript_documents().iter().map(|id| self.counts(id, cx).primary(basis)).sum()
+        let mut total = Some(0);
+        for id in self.project.manuscript_documents() {
+            match self.counts(&id, cx) {
+                Some(c) => total = total.map(|t| t + c.primary(basis)),
+                None => {
+                    total = None;
+                    break;
+                }
+            }
+        }
+        if total.is_some() {
+            self.counts.manuscript = total;
+            self.counts.last_manuscript = total;
+        }
+        total.or(self.counts.last_manuscript)
     }
 
     // ------------------------------------------------------------ export
@@ -289,7 +370,13 @@ impl ProjectModel {
 struct CountCache {
     /// Documents not open, from their files.
     disk: HashMap<ItemId, Counts>,
+    /// Documents being read for `disk` on the background executor.
+    reading: HashSet<ItemId>,
     open: HashMap<ItemId, OpenCounts>,
+    /// The manuscript total; None when it must be summed again.
+    manuscript: Option<usize>,
+    /// The last complete manuscript total, shown while one is being counted.
+    last_manuscript: Option<usize>,
     /// Warnings by (buffer version, closing brackets watched).
     warnings: HashMap<ItemId, ((u64, Vec<char>), usize)>,
 }

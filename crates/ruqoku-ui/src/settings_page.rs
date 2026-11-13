@@ -1,11 +1,14 @@
-//! The settings page (§15). Changes apply immediately and are saved at once.
+//! The settings page (§15). Changes apply immediately and are saved at once,
+//! through the application's save queue (AR-21, AR-23).
+
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
     prelude::*, px, rgb,
 };
@@ -15,6 +18,7 @@ use ruqoku_core::doc::ExplicitMark;
 use ruqoku_core::export::Site;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::WritingMode;
+use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{Accent, AppSettings, Palette, TabInserts, Tcy, ThemeChoice};
 use ruqoku_core::text::Strictness;
 use ruqoku_editor::EditorConfig;
@@ -72,14 +76,23 @@ impl Focusable for SettingsPage {
     }
 }
 
-/// Changes the application settings, saves them and tells views (AS-1).
+/// The queue the application's own files are written through, so that the
+/// UI thread never waits for a write (AR-21, AR-23). It is flushed when the
+/// application quits.
+pub struct AppFiles(pub Arc<SaveQueue>);
+
+impl Global for AppFiles {}
+
+/// Changes the application settings, queues them for saving and tells views
+/// (AS-1).
 pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
     let cfg = cx.global_mut::<EditorConfig>();
     f(&mut cfg.settings);
     cfg.settings = cfg.settings.clone().sanitized();
     cfg.generation += 1;
-    if let Err(e) = cfg.settings.save() {
-        tracing::error!(error = %e, "could not save settings");
+    match cfg.settings.to_toml() {
+        Ok(s) => cx.global::<AppFiles>().0.write_now(&AppSettings::path(), Folder::Create, s.into_bytes()),
+        Err(e) => tracing::error!(error = %e, "could not save settings"),
     }
     cx.refresh_windows();
 }

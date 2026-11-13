@@ -16,7 +16,7 @@ use gpui_kit::component::{IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::export::Profile;
@@ -62,6 +62,8 @@ pub struct Workspace {
     notices: Entity<Notices>,
     chooser: Option<(Entity<Chooser>, Subscription)>,
     save_seen: u64,
+    /// Repair kinds the load report has shown (PF-15).
+    reported: HashSet<&'static str>,
     /// Failing files saved elsewhere, with a hash of the content saved (AS-6).
     rescued: HashMap<PathBuf, u64>,
     _subs: Vec<Subscription>,
@@ -88,7 +90,10 @@ impl Workspace {
             }),
             // The title bar shows the project title, the status bar the manuscript count.
             cx.observe(&project, |_, _, cx| cx.notify()),
-            cx.subscribe(&project, |_, _, _: &ProjectEvent, cx| cx.notify()),
+            cx.subscribe(&project, |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
+                ProjectEvent::Repaired => ws.load_report(cx),
+                ProjectEvent::TextChanged(_) | ProjectEvent::Counted => cx.notify(),
+            }),
         ];
         let mut ws = Workspace {
             project,
@@ -100,10 +105,10 @@ impl Workspace {
             notices,
             chooser: None,
             save_seen: u64::MAX,
+            reported: HashSet::new(),
             rescued: HashMap::new(),
             _subs: subs,
         };
-        ws.load_report(cx);
         ws.poll_save_state(cx);
         // SH-4: the panes as they were, each with its document.
         let mut layout = ws.state.panes.clone();
@@ -123,19 +128,23 @@ impl Workspace {
         }
         ws.activated(cx);
         ws.restore_focus(window, cx);
+        // After the panes, so that the documents they read are in it too.
+        ws.load_report(cx);
         ws
     }
 
-    /// The load report (§19.8): repairs exist in memory only (AS-20).
+    /// The load report (§19.8): repairs exist in memory only (AS-20). It
+    /// is posted at open, and again for kinds found later, when documents
+    /// read in the background turn out to need them.
     fn load_report(&mut self, cx: &mut Context<Self>) {
-        let mut seen = HashSet::new();
+        let reported = &mut self.reported;
         let detail: Vec<(String, Option<Jump>)> = self
             .project
             .read(cx)
             .project()
             .repairs()
             .iter()
-            .filter(|r| seen.insert(r.kind.key()))
+            .filter(|r| reported.insert(r.kind.key()))
             .map(|r| (i18n::t(r.kind.key()), None))
             .collect();
         if !detail.is_empty() {
@@ -199,7 +208,8 @@ impl Workspace {
         self.project.read(cx).queue().clone()
     }
 
-    pub fn manuscript_chars(&mut self, cx: &mut App) -> usize {
+    /// The manuscript count; None while the first count is still running.
+    pub fn manuscript_chars(&mut self, cx: &mut App) -> Option<usize> {
         self.project.update(cx, |p, cx| p.manuscript_count(cx))
     }
 
@@ -296,7 +306,7 @@ impl Workspace {
         self.save_state(cx);
     }
 
-    fn commit_compositions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn commit_compositions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for s in &self.panes {
             s.pane.update(cx, |p, cx| p.commit_composition(window, cx));
         }
@@ -368,22 +378,36 @@ impl Workspace {
 
     // ------------------------------------------------------------ saving and closing
 
-    /// AS-5: flush now and show "Saved".
+    /// Writes everything pending and waits for the writes on the background
+    /// executor, never on the UI thread (AS-5, AR-21).
+    fn flush(&self, timeout: Duration, cx: &App) -> Task<Result<(), Vec<Failure>>> {
+        let queue = self.queue(cx);
+        cx.background_spawn(async move { queue.flush(timeout) })
+    }
+
+    /// AS-5: flush now and show "Saved" once the writes are done.
     fn save_now(&mut self, _: &SaveNow, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
         self.save_state(cx);
-        let r = self.project.read(cx).queue().flush(Duration::from_secs(3));
-        self.notices.update(cx, |n, cx| match r {
-            Ok(()) => n.text(i18n::t("save.saved"), cx),
-            Err(f) => n.error(failure_text(&f), cx),
-        });
+        let flush = self.flush(Duration::from_secs(3), cx);
+        cx.spawn(async move |this, cx| {
+            let r = flush.await;
+            let _ = this.update(cx, |ws: &mut Workspace, cx| {
+                ws.notices.update(cx, |n, cx| match r {
+                    Ok(()) => n.text(i18n::t("save.saved"), cx),
+                    Err(f) => n.error(failure_text(&f), cx),
+                })
+            });
+        })
+        .detach();
     }
 
     /// Commits compositions and flushes every pending write (AS-2, AS-8).
-    pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), Vec<Failure>> {
+    /// The task finishes once each write has been attempted.
+    pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<(), Vec<Failure>>> {
         self.commit_compositions(window, cx);
         self.save_state(cx);
-        self.project.read(cx).queue().flush(Duration::from_secs(5))
+        self.flush(Duration::from_secs(5), cx)
     }
 
     /// AS-6: "Save a copy elsewhere…" for a failing file: documents first,
@@ -488,10 +512,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // AS-2: flush before copy and export.
+        // AS-2: flush before copy and export. Open documents are converted
+        // as they are in memory, so nothing here waits for the writes.
         self.commit_compositions(window, cx);
         let model = self.project.read(cx);
-        let _ = model.queue().flush(Duration::from_secs(2));
+        model.queue().flush_soon();
         let converted = match model.documents_of(&subject, cx) {
             Ok(docs) => posting::convert(&docs, profile, purpose, model.project().manifest()),
             Err((id, e)) => {
@@ -607,7 +632,10 @@ impl Workspace {
             SaveStatus::Saving => (i18n::t("save.saving"), c.muted, false),
             SaveStatus::Failed(f) => (i18n::t_args("save.failed", &[("error", &f.error)]), c.danger, true),
         };
-        let manuscript = self.manuscript_chars(cx);
+        let manuscript = match self.manuscript_chars(cx) {
+            Some(n) => i18n::t_args("status.manuscript", &[("n", &i18n::format_chars(n))]),
+            None => i18n::t("status.counting"),
+        };
         let pane = self.active_pane().clone();
         let (item, mode) = {
             let p = pane.read(cx);
@@ -625,7 +653,7 @@ impl Workspace {
                     .on_click(cx.listener(|ws, _, window, cx| ws.save_copy_elsewhere(window, cx))),
             );
         }
-        left = left.child(div().child(i18n::t_args("status.manuscript", &[("n", &i18n::format_chars(manuscript))])));
+        left = left.child(div().child(manuscript));
         if warnings > 0 {
             left = left.child(
                 div()

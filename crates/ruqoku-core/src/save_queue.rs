@@ -197,17 +197,32 @@ impl SaveQueue {
         self.submit(path, folder, Content::Bytes(Arc::new(bytes)), true);
     }
 
-    /// Writes everything pending now and waits until each write has been
-    /// attempted (AS-2 flush triggers, AS-5). Returns the failures.
-    pub fn flush(&self, timeout: Duration) -> Result<(), Vec<Failure>> {
-        let deadline = Instant::now() + timeout;
+    /// Writes everything pending now, without waiting for the writes (the AS-2
+    /// flush triggers). Safe to call on the UI thread.
+    pub fn flush_soon(&self) {
         let mut st = self.shared.state.lock().unwrap();
+        Self::kick(&mut st);
+        drop(st);
+        self.shared.cv.notify_all();
+    }
+
+    fn kick(st: &mut State) {
         for j in st.jobs.values_mut() {
             j.immediate = true;
             j.retry_at = None;
         }
         st.kick = true;
         st.version += 1;
+    }
+
+    /// Writes everything pending now and waits until each write has been
+    /// attempted (AS-5, AS-7). Returns the failures. It blocks for as long as
+    /// the writes take, up to `timeout`: the UI thread calls it only through
+    /// the background executor (AR-21), or [`Self::flush_soon`] instead.
+    pub fn flush(&self, timeout: Duration) -> Result<(), Vec<Failure>> {
+        let deadline = Instant::now() + timeout;
+        let mut st = self.shared.state.lock().unwrap();
+        Self::kick(&mut st);
         self.shared.cv.notify_all();
         loop {
             let waiting = st.jobs.values().any(|j| j.retry_at.is_none());
@@ -446,6 +461,25 @@ mod tests {
             }
         }
         assert!(p.exists(), "a write must happen during continuous typing");
+    }
+
+    /// `flush_soon` returns at once and the write still lands without the
+    /// idle delay.
+    #[test]
+    fn flush_soon_writes_without_waiting() {
+        let d = dir("soon");
+        let p = d.join("text.txt");
+        let slow =
+            Timing { idle: Duration::from_secs(60), max: Duration::from_secs(60), retry: Duration::from_secs(60) };
+        let q = SaveQueue::with(slow, Box::new(fsx::Real));
+        q.text_changed(&p, Folder::Existing, notation::read_document("今"), vec![]);
+        q.flush_soon();
+        let t = Instant::now();
+        while q.status() != SaveStatus::Saved {
+            assert!(t.elapsed() < Duration::from_secs(5), "the write never landed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "今\n");
     }
 
     #[test]

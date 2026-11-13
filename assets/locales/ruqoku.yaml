@@ -171,6 +171,7 @@ mode.toggle_h: {en: "横", ja: "横"}
 mode.toggle: {en: "Toggle vertical / horizontal", ja: "縦書き／横書きを切り替え"}
 count.selection_of: {en: "{n} selected", ja: "選択中 {n}"}
 status.manuscript: {en: "Manuscript {n}", ja: "原稿 {n}"}
+status.counting: {en: "Manuscript: counting…", ja: "原稿：集計中…"}
 status.warnings: {en: "{n} warnings", ja: "警告 {n}件"}
 notice.show: {en: "Show", ja: "表示"}
 tree.title: {en: "Tree", ja: "ツリー"}

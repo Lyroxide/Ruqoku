@@ -189,7 +189,8 @@ impl Win {
     /// Flushes and closes the window, so that nothing is written once the
     /// project folder is gone.
     fn close(self, cx: &mut TestAppContext) {
-        self.ws(cx, |ws, w, cx| ws.prepare_close(w, cx)).unwrap();
+        let flush = self.ws(cx, |ws, w, cx| ws.prepare_close(w, cx));
+        cx.foreground_executor().block_test(flush).unwrap();
         self.with(cx, |w, _| w.remove_window());
         drop(self.ws);
         cx.run_until_parked();
@@ -372,10 +373,65 @@ fn manuscript_count_follows_typing(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture("count");
     let win = open(cx, &f.root);
-    assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), 5);
+    assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), Some(5));
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
     win.type_text(cx, "甲乙");
-    assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), 7);
+    assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), Some(7));
+    win.close(cx);
+}
+
+/// AR-21, AR-22: documents that are not open are counted in the background,
+/// also when they join the manuscript after the project opened.
+#[gpui::test]
+fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("count-tree");
+    let c = {
+        let mut p = Project::open_unlocked(&f.root).unwrap();
+        let research = p.manifest().research.clone();
+        let c = p.create_item(ItemKind::Text, "C", Place::LastIn(research)).unwrap();
+        p.save_text(&c, notation::read_document("六七八"), Vec::new());
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        c
+    };
+    let win = open(cx, &f.root);
+    let count = |cx: &mut TestAppContext| win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx));
+    assert_eq!(count(cx), Some(5), "C is not in the manuscript");
+
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let (ms, research) = project.read_with(cx, |p, _| {
+        let m = p.project().manifest();
+        (m.manuscript.clone(), m.research.clone())
+    });
+    project.update(cx, |p, cx| p.command(cx, |s| s.move_items(&[c], Place::LastIn(ms))).unwrap());
+    cx.run_until_parked();
+    assert_eq!(count(cx), Some(8), "C was read and counted when it joined");
+
+    let b = f.b.clone();
+    project.update(cx, |p, cx| p.command(cx, |s| s.move_items(&[b], Place::LastIn(research))).unwrap());
+    assert_eq!(count(cx), Some(6), "B left");
+    win.close(cx);
+}
+
+/// PF-14, PF-15: a document that is not valid UTF-8 is in the load report,
+/// also when a pane shows it as the project opens.
+#[gpui::test]
+fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("invalid-utf8");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.close(cx);
+    fs::write(f.root.join("items").join(&f.a).join("text.txt"), b"a\xffb").unwrap();
+
+    let win = open(cx, &f.root);
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let reported = notices.read_with(cx, |n, _| {
+        let want = ruqoku_core::i18n::t("repair.invalid_utf8");
+        n.list().iter().any(|n| n.detail.iter().any(|(t, _)| *t == want))
+    });
+    assert!(reported, "the load report names the invalid text");
     win.close(cx);
 }
 

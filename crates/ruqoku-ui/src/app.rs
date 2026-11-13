@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
@@ -14,13 +15,14 @@ use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
 use ruqoku_core::project::{OpenError, Project};
 use ruqoku_core::recent::RecentList;
+use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::EditorConfig;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_text::FontRegistry;
 
 use crate::actions::*;
-use crate::settings_page::{SettingsEvent, SettingsPage, update_settings};
+use crate::settings_page::{AppFiles, SettingsEvent, SettingsPage, update_settings};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
 use crate::workspace::{Workspace, WorkspaceEvent};
@@ -30,12 +32,17 @@ enum Screen {
     Project(Entity<Workspace>),
 }
 
+/// What to do once the open project's writes are flushed.
+type Then = Box<dyn FnOnce(&mut RuqokuApp, &mut Window, &mut Context<RuqokuApp>)>;
+
 pub struct RuqokuApp {
     screen: Screen,
     settings: Option<Entity<SettingsPage>>,
     focus: FocusHandle,
     /// The writer chose to quit without the failing writes (AS-7).
     discard_ok: bool,
+    /// A flush is under way; this runs when it succeeds.
+    after_flush: Option<Then>,
     _subs: Vec<Subscription>,
     screen_subs: Vec<Subscription>,
 }
@@ -59,6 +66,7 @@ impl RuqokuApp {
             settings: None,
             focus: cx.focus_handle(),
             discard_ok: false,
+            after_flush: None,
             _subs: Vec::new(),
             screen_subs: Vec::new(),
         };
@@ -123,14 +131,22 @@ impl RuqokuApp {
             if ws.read(cx).root(cx) == root {
                 return;
             }
-            if !self.close_project_inner(window, cx) {
-                return;
-            }
+            // The project open now is closed first, once its writes are flushed.
+            self.flush_then(
+                move |app, window, cx| {
+                    app.show_start(window, cx);
+                    app.open_path(&root, force, window, cx);
+                },
+                window,
+                cx,
+            );
+            return;
         }
         match Project::open(&root, force) {
             Ok(project) => {
                 let title = project.manifest().title.clone();
                 let ws = cx.new(|cx| Workspace::new(project, window, cx));
+                // Not known yet: the manuscript is counted in the background (AR-22).
                 let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
                 let mut recent = RecentList::load();
                 recent.touch(&root, &title, chars);
@@ -216,54 +232,84 @@ impl RuqokuApp {
 
     // ------------------------------------------------------------ closing (AS-7, AS-8)
 
-    /// Flushes the open project; returns false (and asks) when writes fail.
-    fn try_flush(&mut self, then: AfterClose, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(ws) = self.workspace().cloned() else { return true };
+    /// Flushes the open project on the background executor (AR-21), then
+    /// runs `then`; with no project open, runs it at once. While writes fail
+    /// it asks first (AS-7): save a copy elsewhere, discard them and go on, or
+    /// stay. A request made while a flush is under way replaces that flush's
+    /// `then`, so the latest one wins.
+    fn flush_then(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspace().cloned() else { return then(self, window, cx) };
         if self.discard_ok {
-            return true;
+            return then(self, window, cx);
         }
-        match ws.update(cx, |w, cx| w.prepare_close(window, cx)) {
-            Ok(()) => true,
-            Err(failures) => {
-                let msg = i18n::t("quit.failing");
-                let detail = failures
-                    .iter()
-                    .map(|f| format!("{}: {}", f.path.display(), f.error))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let answers = [i18n::t("quit.save_copy"), i18n::t("quit.discard"), i18n::t("common.cancel")];
-                let answers: Vec<&str> = answers.iter().map(|s| s.as_str()).collect();
-                let rx = window.prompt(PromptLevel::Critical, &msg, Some(&detail), &answers, cx);
-                let ws2 = ws.clone();
-                cx.spawn_in(window, async move |this, cx| match rx.await {
-                    Ok(0) => {
-                        let _ = ws2.update_in(cx, |w, window, cx| w.save_copy_elsewhere(window, cx));
-                    }
-                    Ok(1) => {
-                        let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| {
-                            ws2.read(cx).queue(cx).discard_failing();
-                            app.discard_ok = true;
-                            match then {
-                                AfterClose::Quit => cx.quit(),
-                                AfterClose::CloseWindow => window.remove_window(),
-                                AfterClose::StartScreen => {
-                                    app.close_project_inner(window, cx);
-                                }
-                            }
-                        });
-                    }
-                    _ => {}
-                })
-                .detach();
-                false
-            }
+        if self.after_flush.replace(Box::new(then)).is_some() {
+            return;
+        }
+        let flush = ws.update(cx, |w, cx| w.prepare_close(window, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let r = flush.await;
+            let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| app.flushed(&ws, r, window, cx));
+        })
+        .detach();
+    }
+
+    fn flushed(
+        &mut self,
+        ws: &Entity<Workspace>,
+        r: Result<(), Vec<Failure>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(then) = self.after_flush.take() else { return };
+        // A composition started while the flush ran is committed and queued too (AS-8).
+        ws.update(cx, |w, cx| w.commit_compositions(window, cx));
+        match r {
+            // Typing went on during the flush: flush that too before going on.
+            Ok(()) if ws.read(cx).queue(cx).status() != SaveStatus::Saved => self.flush_then(then, window, cx),
+            Ok(()) => then(self, window, cx),
+            Err(failures) => self.ask_failing(ws, &failures, then, window, cx),
         }
     }
 
-    fn close_project_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.try_flush(AfterClose::StartScreen, window, cx) {
-            return false;
-        }
+    fn ask_failing(
+        &mut self,
+        ws: &Entity<Workspace>,
+        failures: &[Failure],
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let msg = i18n::t("quit.failing");
+        let detail =
+            failures.iter().map(|f| format!("{}: {}", f.path.display(), f.error)).collect::<Vec<_>>().join("\n");
+        let answers = [i18n::t("quit.save_copy"), i18n::t("quit.discard"), i18n::t("common.cancel")];
+        let answers: Vec<&str> = answers.iter().map(|s| s.as_str()).collect();
+        let rx = window.prompt(PromptLevel::Critical, &msg, Some(&detail), &answers, cx);
+        let ws = ws.clone();
+        cx.spawn_in(window, async move |this, cx| match rx.await {
+            Ok(0) => {
+                let _ = ws.update_in(cx, |w, window, cx| w.save_copy_elsewhere(window, cx));
+            }
+            Ok(1) => {
+                let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| {
+                    ws.read(cx).queue(cx).discard_failing();
+                    app.discard_ok = true;
+                    then(app, window, cx);
+                });
+            }
+            _ => {}
+        })
+        .detach();
+    }
+
+    /// The start screen in place of the project. Dropping the project
+    /// releases its lock; its writes were flushed before.
+    fn show_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspace().cloned() {
             let (root, title, chars) = ws.update(cx, |w, cx| (w.root(cx), w.title(cx), w.manuscript_chars(cx)));
             let mut recent = RecentList::load();
@@ -277,31 +323,41 @@ impl RuqokuApp {
         self.settings = None;
         window.set_window_title(&i18n::t("app.name"));
         cx.notify();
-        true
     }
 
     fn close_project(&mut self, _: &CloseProject, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_project_inner(window, cx);
+        if self.workspace().is_some() {
+            self.flush_then(|app, window, cx| app.show_start(window, cx), window, cx);
+        }
     }
 
     fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.try_flush(AfterClose::Quit, window, cx) {
-            cx.quit();
-        }
+        self.flush_then(|_, _, cx| cx.quit(), window, cx);
     }
 
-    /// Window close request: flush first, refuse while writes fail (AS-7).
+    /// Window close request: refused until the writes are flushed, after
+    /// which the window closes itself (AS-7).
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.try_flush(AfterClose::CloseWindow, window, cx)
+        if self.workspace().is_none() || self.discard_ok {
+            return true;
+        }
+        self.flush_then(|_, window, _| window.remove_window(), window, cx);
+        false
     }
 
     fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace().is_some() && !self.close_project_inner(window, cx) {
-            return;
-        }
-        if let Screen::Start(s) = &self.screen {
-            s.update(cx, |s, cx| s.show_new_form(window, cx));
-        }
+        self.flush_then(
+            |app, window, cx| {
+                if app.workspace().is_some() {
+                    app.show_start(window, cx);
+                }
+                if let Screen::Start(s) = &app.screen {
+                    s.update(cx, |s, cx| s.show_new_form(window, cx));
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     // ------------------------------------------------------------ settings
@@ -337,13 +393,6 @@ impl RuqokuApp {
             cx.notify();
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum AfterClose {
-    Quit,
-    CloseWindow,
-    StartScreen,
 }
 
 impl Focusable for RuqokuApp {
@@ -415,6 +464,17 @@ pub fn run() {
             }
         };
         cx.set_global(EditorConfig::new(settings, registry));
+        cx.set_global(AppFiles(Arc::new(SaveQueue::new())));
+        // Settings changed just before quitting are written before the process
+        // ends. GPUI waits only briefly for a quit hook's future, so the flush
+        // blocks here, as the application exits.
+        cx.on_app_quit(|cx| {
+            if let Err(f) = cx.global::<AppFiles>().0.flush(Duration::from_secs(5)) {
+                tracing::error!(failures = ?f, "application files not saved");
+            }
+            async {}
+        })
+        .detach();
         cx.set_global(UiFont(gpui_kit::component::ActiveTheme::theme(cx).font_family.clone()));
         install_keymap(cx);
         theme::apply(None, cx);

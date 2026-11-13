@@ -381,16 +381,16 @@ impl AppSettings {
         Self::load_from(&Self::path())
     }
 
+    /// The file's content, for a save queue (AR-21, AR-23).
+    pub fn to_toml(&self) -> std::io::Result<String> {
+        toml::to_string_pretty(self).map_err(std::io::Error::other)
+    }
+
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let s = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fsx::write_atomic(path, s.as_bytes())
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        self.save_to(&Self::path())
+        fsx::write_atomic(path, self.to_toml()?.as_bytes())
     }
 
     pub fn sanitized(mut self) -> Self {

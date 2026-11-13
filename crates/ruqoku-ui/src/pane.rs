@@ -4,7 +4,6 @@
 //! in the other at once while each keeps its own caret.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, IconName, Sizable};
@@ -142,7 +141,7 @@ impl Pane {
         self.carets.extend(here);
         let caret = self.carets.get(id).copied();
         let model = match self.project.update(cx, |p, cx| {
-            let _ = p.queue().flush(Duration::ZERO);
+            p.queue().flush_soon();
             p.doc(id, cx)
         }) {
             Ok(m) => m,
@@ -253,7 +252,7 @@ impl Pane {
         let (Some(id), Some(editor)) = (self.item.clone(), self.editor.clone()) else { return String::new() };
         let basis = self.project.read(cx).project().manifest().primary_count;
         if editor.read(cx).selection().is_empty() {
-            let c = self.project.update(cx, |p, cx| p.counts(&id, cx));
+            let c = self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default();
             return i18n::format_chars(c.primary(basis));
         }
         let e = editor.read(cx);

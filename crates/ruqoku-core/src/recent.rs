@@ -48,8 +48,11 @@ impl RecentList {
         self.save_to(&Self::path())
     }
 
-    /// Moves a project to the top of the list, updating its details.
-    pub fn touch(&mut self, path: &Path, title: &str, chars: usize) {
+    /// Moves a project to the top of the list, updating its details. A count
+    /// not known yet keeps the one listed.
+    pub fn touch(&mut self, path: &Path, title: &str, chars: Option<usize>) {
+        let known = self.projects.iter().find(|p| p.path == path).map(|p| p.manuscript_chars);
+        let chars = chars.or(known).unwrap_or(0);
         self.projects.retain(|p| p.path != path);
         self.projects.insert(
             0,
@@ -63,9 +66,10 @@ impl RecentList {
         self.projects.truncate(MAX_RECENT);
     }
 
-    pub fn update_count(&mut self, path: &Path, title: &str, chars: usize) {
+    /// Updates a project's details. A count not known yet keeps the one listed.
+    pub fn update_count(&mut self, path: &Path, title: &str, chars: Option<usize>) {
         if let Some(p) = self.projects.iter_mut().find(|p| p.path == path) {
-            p.manuscript_chars = chars;
+            p.manuscript_chars = chars.unwrap_or(p.manuscript_chars);
             p.title = title.to_string();
         }
     }
@@ -88,12 +92,15 @@ mod tests {
     fn touch_orders_and_truncates() {
         let mut r = RecentList::default();
         for i in 0..25 {
-            r.touch(Path::new(&format!("/p/{i}")), &i.to_string(), i);
+            r.touch(Path::new(&format!("/p/{i}")), &i.to_string(), Some(i));
         }
         assert_eq!(r.projects.len(), MAX_RECENT);
         assert_eq!(r.projects[0].title, "24");
-        r.touch(Path::new("/p/10"), "ten", 1);
+        r.touch(Path::new("/p/10"), "ten", None);
         assert_eq!(r.projects[0].title, "ten");
+        assert_eq!(r.projects[0].manuscript_chars, 10, "an unknown count keeps the one listed");
+        r.update_count(Path::new("/p/10"), "ten", Some(1));
+        assert_eq!(r.projects[0].manuscript_chars, 1);
         assert_eq!(r.projects.iter().filter(|p| p.path == Path::new("/p/10")).count(), 1);
         let d = std::env::temp_dir().join(format!("ruqoku-recent-{}", std::process::id()));
         let path = d.join("recent.json");
