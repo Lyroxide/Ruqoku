@@ -1101,6 +1101,7 @@ impl ParagraphLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruqoku_core::font::FamilyId;
     use ruqoku_core::notation;
 
     fn engine() -> Engine {
@@ -1108,7 +1109,7 @@ mod tests {
     }
 
     fn style(e: &Engine, mode: WritingMode, chars: f32) -> Style {
-        let chain = e.fonts.chain("noto-serif-jp", 400);
+        let chain = e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), mode, 400);
         Style {
             mode,
             chain,
@@ -1322,7 +1323,7 @@ mod tests {
     fn ligature_carets_divide_evenly() {
         let e = engine();
         let mut st = style(&e, WritingMode::Horizontal, 40.0);
-        st.chain = e.fonts.chain("noto-sans-jp", 400);
+        st.chain = e.fonts.chain(&FamilyId::Bundled("noto-sans-jp".into()), WritingMode::Horizontal, 400);
         let l = e.layout(&Paragraph::new("fi"), &st);
         assert_eq!(l.clusters.len(), 2);
         assert!(l.clusters[1].inline0 > l.clusters[0].inline0);

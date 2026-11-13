@@ -25,7 +25,7 @@ impl EditorView {
         let s = &cfg.settings;
         let ap = s.appearance(self.mode);
         let size = (ap.size * self.zoom).round().max(4.0);
-        let chain = cfg.engine.fonts.chain(&ap.font, 400);
+        let chain = cfg.engine.fonts.chain(&ap.font, self.mode, 400);
         let margin = (size * 2.0).max(24.0);
         let avail = match self.mode {
             WritingMode::Horizontal => bounds.size.width.as_f32() - 2.0 * margin,

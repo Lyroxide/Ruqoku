@@ -13,13 +13,15 @@ use gpui_kit::{
 };
 
 use ruqoku_core::assists::AssistConfig;
+use ruqoku_core::font::FamilyId;
 use ruqoku_core::keymap::{Keymap, Overrides, Problem, command};
 use ruqoku_core::notation;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{DocModel, DocPos, EditorConfig, EditorView, ViewSelection};
-use ruqoku_text::FontRegistry;
+use ruqoku_text::fonts::FontClass;
+use ruqoku_text::{FaceSource, Family, FontRegistry};
 
 fn fonts_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"))
@@ -796,4 +798,41 @@ fn editor_commands_and_actions_agree(cx: &mut TestAppContext) {
             .collect();
         assert!(unlisted.is_empty(), "actions missing from the command table: {unlisted:?}");
     });
+}
+
+/// §18.3, FN-5: a family added while the editor runs is used at once and
+/// given to the framework (AR-10); removing it mid-edit falls back without
+/// disturbing the text, sideways Latin included.
+#[gpui::test]
+fn fonts_added_and_removed_while_editing(cx: &mut TestAppContext) {
+    setup(cx);
+    let mine = Family {
+        id: FamilyId::Imported("Mine".into()),
+        name: "Mine".into(),
+        class: FontClass::Sans,
+        faces: vec![FaceSource {
+            path: fonts_dir().join("biz-udgothic/BIZUDGothic-Regular.ttf"),
+            index: 0,
+            weight: 400,
+        }],
+    };
+    cx.update(|cx| {
+        let cfg = cx.global_mut::<EditorConfig>();
+        cfg.engine.fonts.add_family(mine.clone()).unwrap();
+        cfg.settings.vertical.font = mine.id.clone();
+    });
+    let m = model(cx, "縦書きabc", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    cx.update(|cx| {
+        let fonts = &cx.global::<EditorConfig>().engine.fonts;
+        // Faces load only for a chain that needs them (FN-17).
+        assert!(fonts.faces().iter().any(|f| f.family == mine.id), "the view did not use the family");
+        assert!(fonts.take_unregistered().is_empty(), "the view did not register the face");
+    });
+    ed.press(cx, "ctrl-end");
+    cx.update(|cx| cx.global::<EditorConfig>().engine.fonts.remove_family(&mine.id).unwrap());
+    ed.type_text(cx, "xyz");
+    ed.press(cx, "up backspace");
+    assert_eq!(text(cx, &m), "縦書きabcxz");
+    assert_eq!(ed.caret(cx), (0, "縦書きabcx".len()));
 }

@@ -19,7 +19,6 @@ use ruqoku_core::settings::{Accent, AppSettings, Palette, TabInserts, Tcy, Theme
 use ruqoku_core::text::Strictness;
 use ruqoku_editor::EditorConfig;
 use ruqoku_editor::keymap::context::SETTINGS;
-use ruqoku_text::fonts::BUNDLED;
 
 use crate::actions::*;
 use crate::project::ProjectModel;
@@ -318,8 +317,12 @@ impl SettingsPage {
             (WritingMode::Vertical, i18n::t("mode.vertical")),
             (WritingMode::Horizontal, i18n::t("mode.horizontal")),
         ];
-        let fonts: Vec<(&'static str, String)> = BUNDLED.iter().map(|f| (f.id, f.name.to_string())).collect();
-        let font_cur: &'static str = BUNDLED.iter().find(|f| f.id == ap.font).map(|f| f.id).unwrap_or(BUNDLED[0].id);
+        // Every family the registry has; a stored family it lacks selects none (FN-16).
+        let families = cx.global::<EditorConfig>().engine.fonts.families();
+        let fonts: Vec<(Option<usize>, String)> =
+            families.iter().enumerate().map(|(i, f)| (Some(i), f.name.clone())).collect();
+        let font_cur = families.iter().position(|f| f.id == ap.font);
+        let font_ids: std::rc::Rc<[_]> = families.into_iter().map(|f| f.id).collect();
         let palettes = |cur: Palette| -> Vec<(Palette, String)> {
             let _ = cur;
             [Palette::White, Palette::Paper, Palette::Sepia, Palette::Dark, Palette::Black]
@@ -339,8 +342,10 @@ impl SettingsPage {
             Self::row(
                 c,
                 i18n::t("settings.font"),
-                self.choice("font", fonts, font_cur, cx, move |this, f, cx| {
-                    this.set(cx, |s| s.appearance_mut(mode).font = f.to_string())
+                self.choice("font", fonts, font_cur, cx, move |this, i, cx| {
+                    if let Some(id) = i.and_then(|i| font_ids.get(i)).cloned() {
+                        this.set(cx, |s| s.appearance_mut(mode).font = id)
+                    }
                 }),
             ),
             Self::row(

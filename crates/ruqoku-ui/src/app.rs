@@ -402,15 +402,13 @@ pub fn run() {
         }
         i18n::set_lang(settings.effective_lang());
         let registry = match FontRegistry::bundled() {
-            Ok(r) => Arc::new(r),
-            Err(e) => {
+            Some(r) => Arc::new(r),
+            None => {
                 // FN-1: the bundled fonts are part of the application; without them nothing can be typeset.
-                tracing::error!(error = %e, "bundled fonts are missing");
+                tracing::error!("the asset folder with the bundled fonts was not found");
                 #[allow(clippy::print_stderr, reason = "the app quits next; stderr is all a terminal user sees")]
                 {
-                    eprintln!(
-                        "Ruqoku: the bundled fonts could not be found ({e}). Set RUQOKU_ASSETS to the assets folder."
-                    );
+                    eprintln!("Ruqoku: the bundled fonts could not be found. Set RUQOKU_ASSETS to the assets folder.");
                 }
                 cx.quit();
                 return;

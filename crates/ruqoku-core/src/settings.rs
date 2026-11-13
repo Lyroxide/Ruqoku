@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::assists::AssistConfig;
 use crate::doc::ExplicitMark;
+use crate::font::FamilyId;
 use crate::fsx;
 use crate::i18n::Lang;
 use crate::project::WritingMode;
@@ -187,8 +188,8 @@ pub enum TabInserts {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModeAppearance {
-    /// Font family id (a bundled family's id, §18.2).
-    pub font: String,
+    /// The font family (§18.1).
+    pub font: FamilyId,
     pub size: f32,
     pub line_spacing: f32,
     pub letter_spacing: f32,
@@ -201,7 +202,7 @@ impl ModeAppearance {
     pub fn default_for(mode: WritingMode) -> Self {
         match mode {
             WritingMode::Vertical => ModeAppearance {
-                font: "noto-serif-jp".into(),
+                font: FamilyId::default_for(mode),
                 size: 18.0,
                 line_spacing: 1.8,
                 letter_spacing: 0.0,
@@ -209,7 +210,7 @@ impl ModeAppearance {
                 line_length: 40,
             },
             WritingMode::Horizontal => ModeAppearance {
-                font: "noto-sans-jp".into(),
+                font: FamilyId::default_for(mode),
                 size: 16.0,
                 line_spacing: 1.8,
                 letter_spacing: 0.0,
@@ -443,15 +444,20 @@ mod tests {
         s2.language = Some(Lang::Ja);
         s2.vertical.size = 22.0;
         s2.standard_mark_vertical = ExplicitMark::CircleOpen;
+        s2.horizontal.font = FamilyId::System("ヒラギノ角ゴシック".into());
         s2.save_to(&p).unwrap();
         let (s3, err) = AppSettings::load_from(&p);
         assert!(err.is_none());
         assert_eq!(s3, s2);
+        // A family is one string: a bundled id, or its origin and name.
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("font = \"noto-serif-jp\""), "{text}");
+        assert!(text.contains("font = \"system:ヒラギノ角ゴシック\""), "{text}");
         // Partial files fill in defaults; out-of-range values are clamped.
         std::fs::write(&p, "[vertical]\nsize = 200.0\n").unwrap();
         let (s4, _) = AppSettings::load_from(&p);
         assert_eq!(s4.vertical.size, 48.0);
-        assert_eq!(s4.vertical.font, "noto-serif-jp");
+        assert_eq!(s4.vertical.font, FamilyId::Bundled("noto-serif-jp".into()));
         assert!(s4.reopen_last);
         // Garbage gives defaults and an error.
         std::fs::write(&p, "this = = no").unwrap();

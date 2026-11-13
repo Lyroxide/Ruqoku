@@ -20,5 +20,5 @@ icu_segmenter.workspace = true
 icu_properties.workspace = true
 unicode-segmentation.workspace = true
 blake3.workspace = true
-anyhow.workspace = true
+thiserror.workspace = true
 tracing.workspace = true

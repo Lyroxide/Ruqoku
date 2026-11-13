@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use harfrust::{Buffer, Direction, Feature, Language, ShapeOptions, ShaperFont, Tag};
 
-use crate::fonts::Face;
+use crate::fonts::{Face, FaceId};
 
 /// One shaped glyph in font units. `cluster` is a byte offset into the run text.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,7 +32,7 @@ pub enum Dir {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
-    face: u16,
+    face: FaceId,
     dir: Dir,
     text: Box<str>,
 }
@@ -58,7 +58,7 @@ impl ShapeCache {
     }
 
     pub fn shape(&mut self, face: &Face, dir: Dir, text: &str) -> Arc<[SGlyph]> {
-        let key = Key { face: face.id.0, dir, text: text.into() };
+        let key = Key { face: face.id, dir, text: text.into() };
         if let Some(v) = self.young.get(&key) {
             self.hits += 1;
             return v.clone();
@@ -152,11 +152,12 @@ pub fn shape(face: &Face, dir: Dir, text: &str) -> Vec<SGlyph> {
 mod tests {
     use super::*;
     use crate::fonts::FontRegistry;
+    use ruqoku_core::font::FamilyId;
 
     #[test]
     fn vertical_alternates_are_applied() {
         let r = FontRegistry::bundled().unwrap();
-        let f = r.face(r.load("noto-serif-jp", 400).unwrap());
+        let f = r.face(r.load(&FamilyId::Bundled("noto-serif-jp".into()), 400).unwrap());
         for c in ['、', '。', '「', 'ー', '…'] {
             let nominal = f.glyph_for(c).unwrap();
             let v = shape(&f, Dir::Ttb, &c.to_string());
@@ -171,7 +172,7 @@ mod tests {
     #[test]
     fn cache_reuses() {
         let r = FontRegistry::bundled().unwrap();
-        let f = r.face(r.load("noto-sans-jp", 400).unwrap());
+        let f = r.face(r.load(&FamilyId::Bundled("noto-sans-jp".into()), 400).unwrap());
         let mut c = ShapeCache::with_capacity(2);
         let a = c.shape(&f, Dir::Ltr, "abc");
         let b = c.shape(&f, Dir::Ltr, "abc");

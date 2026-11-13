@@ -10,13 +10,14 @@ use gpui_kit::{App, Font, FontFeatures, FontId, FontStyle, FontWeight, Global, S
 use read_fonts::model::glyph::outline::{DrawOptions, PathSink};
 
 use ruqoku_core::export::Site;
+use ruqoku_core::font::FamilyId;
 use ruqoku_core::settings::AppSettings;
-use ruqoku_text::{Engine, FaceId, FontRegistry};
+use ruqoku_text::{Engine, Face, FaceId, FontRegistry};
 
 /// A face that failed registration or verification.
 #[derive(Clone, Debug)]
 pub struct FontProblem {
-    pub family: String,
+    pub family: FamilyId,
     pub reason: String,
 }
 
@@ -75,6 +76,16 @@ impl EditorConfig {
     }
 }
 
+/// A face's bytes for the framework's text system. The framework keeps every
+/// font it is given until the process ends and has no call to release one,
+/// so it borrows the face's shared buffer for that long: one reference to it
+/// is never dropped. The registry hands out each face once, so this happens
+/// once per face, however often its family is removed and added again.
+fn bytes_for_framework(face: &Face) -> &'static [u8] {
+    let kept: &'static Arc<Vec<u8>> = Box::leak(Box::new(face.data.clone()));
+    kept.as_slice()
+}
+
 /// Registers faces the engine has loaded with the framework under their
 /// private names and verifies that the framework resolves exactly those
 /// files (AR-10).
@@ -83,7 +94,7 @@ pub fn register_pending_fonts(cx: &mut App) {
     if pending.is_empty() {
         return;
     }
-    let data: Vec<Cow<'static, [u8]>> = pending.iter().map(|f| Cow::Borrowed(f.data)).collect();
+    let data: Vec<Cow<'static, [u8]>> = pending.iter().map(|f| Cow::Borrowed(bytes_for_framework(f))).collect();
     if let Err(e) = cx.text_system().add_fonts(data) {
         tracing::error!(error = %e, "font registration failed");
     }
@@ -123,8 +134,8 @@ pub fn register_pending_fonts(cx: &mut App) {
             face.verified.store(true, std::sync::atomic::Ordering::Relaxed);
             cfg.fonts.ids.insert(face.id, id);
         } else {
-            tracing::error!(family = face.family, %reason, "font failed verification");
-            cfg.fonts.problems.push(FontProblem { family: face.family.to_string(), reason });
+            tracing::error!(family = %face.family, %reason, "font failed verification");
+            cfg.fonts.problems.push(FontProblem { family: face.family.clone(), reason });
         }
     }
 }
