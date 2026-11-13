@@ -44,10 +44,16 @@ impl EditorView {
             for src in (start.src + 1..=end.src).rev() {
                 let range = self.range_in(src, cx);
                 let before = Selection::new(range.start, range.end);
-                self.edit_doc(src, cx, |b| b.replace(StepKind::Delete, range, &[Paragraph::default()], InsertMode::Typed, before));
+                self.edit_doc(src, cx, |b| {
+                    b.replace(StepKind::Delete, range, &[Paragraph::default()], InsertMode::Typed, before)
+                });
             }
             let first_end = DocPos::new(start.src, self.doc(start.src, cx).end());
-            self.sel = if self.sel.anchor <= self.sel.head { ViewSelection::new(start, first_end) } else { ViewSelection::new(first_end, start) };
+            self.sel = if self.sel.anchor <= self.sel.head {
+                ViewSelection::new(start, first_end)
+            } else {
+                ViewSelection::new(first_end, start)
+            };
         }
         self.sel.in_one()
     }
@@ -61,7 +67,11 @@ impl EditorView {
     }
 
     /// Runs the assists' plan for an event at the selection.
-    fn assisted(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&ruqoku_core::doc::Document, Selection, &assists::AssistState, &assists::AssistConfig) -> Plan) {
+    fn assisted(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&ruqoku_core::doc::Document, Selection, &assists::AssistState, &assists::AssistConfig) -> Plan,
+    ) {
         let crossed = self.sel.in_one().is_none();
         let Some((src, sel)) = self.begin_edit(cx) else { return };
         let m = self.model(src).read(cx);
@@ -83,7 +93,13 @@ impl EditorView {
     }
 
     /// Replaces the selection with a fragment, without assists.
-    fn replace_selection(&mut self, kind: StepKind, frag: &[Paragraph], mode: InsertMode, cx: &mut Context<Self>) -> Option<(usize, Selection, Edit)> {
+    fn replace_selection(
+        &mut self,
+        kind: StepKind,
+        frag: &[Paragraph],
+        mode: InsertMode,
+        cx: &mut Context<Self>,
+    ) -> Option<(usize, Selection, Edit)> {
         let (src, before) = self.begin_edit(cx)?;
         let e = self.edit_doc(src, cx, |b| b.replace(kind, before.range(), frag, mode, before))?;
         self.sel = ViewSelection::caret(DocPos::new(src, e.inserted_end));
@@ -196,7 +212,10 @@ impl EditorView {
         }
         let s = notation::write_fragment(&self.selected_fragment(cx));
         // ED-24: plain text in canonical notation plus the private format.
-        Some(ClipboardItem::new_string_with_json_metadata(s.clone(), serde_json::json!({ "format": "ruqoku/1", "notation": s })))
+        Some(ClipboardItem::new_string_with_json_metadata(
+            s.clone(),
+            serde_json::json!({ "format": "ruqoku/1", "notation": s }),
+        ))
     }
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -240,7 +259,9 @@ impl EditorView {
     pub(super) fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
         let Some(frag) = Self::fragment_from(&item) else { return };
         let count = frag.len();
-        let Some((src, before, _)) = self.replace_selection(StepKind::Paste, &frag, InsertMode::Paste, cx) else { return };
+        let Some((src, before, _)) = self.replace_selection(StepKind::Paste, &frag, InsertMode::Paste, cx) else {
+            return;
+        };
         // TA-12: optionally indent pasted paragraphs.
         if count > 1 && self.model(src).read(cx).indent_pasted {
             let start_para = before.start().para;
@@ -295,9 +316,18 @@ impl EditorView {
         }
     }
 
-    pub(super) fn open_ruby_popover(&mut self, src: usize, target: RubyTarget, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_ruby_popover(
+        &mut self,
+        src: usize,
+        target: RubyTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Select the target so it is visible while editing.
-        self.sel = ViewSelection::local(src, Selection::new(Pos::new(target.para, target.range.start), Pos::new(target.para, target.range.end)));
+        self.sel = ViewSelection::local(
+            src,
+            Selection::new(Pos::new(target.para, target.range.start), Pos::new(target.para, target.range.end)),
+        );
         let base = self.doc(src, cx).para(target.para).text[target.range.clone()].to_string();
         let sites = cx.global::<EditorConfig>().sites.clone();
         let anchor = self.anchor_for(DocPos::new(src, Pos::new(target.para, target.range.end)), cx);
@@ -400,7 +430,12 @@ impl EditorView {
         self.delete_selection(StepKind::Command, cx);
     }
 
-    pub(super) fn remove_all_period_warnings(&mut self, _: &RemoveAllPeriodWarnings, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_all_period_warnings(
+        &mut self,
+        _: &RemoveAllPeriodWarnings,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for src in 0..self.sources.len() {
             let closing = self.model(src).read(cx).warn_closing.clone();
             if closing.is_empty() {
@@ -490,7 +525,12 @@ impl EditorView {
         let m = self.mode.toggled();
         self.set_mode(m, cx);
     }
-    pub(super) fn show_character_palette(&mut self, _: &ShowCharacterPalette, window: &mut Window, _: &mut Context<Self>) {
+    pub(super) fn show_character_palette(
+        &mut self,
+        _: &ShowCharacterPalette,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
         window.show_character_palette();
     }
 }

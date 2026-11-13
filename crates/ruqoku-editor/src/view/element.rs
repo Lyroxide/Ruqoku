@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, FontId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, PathBuilder, Pixels, Point, SharedString, Style as GStyle, TextAlign, TextRun, Window, fill, font, outline, point, px,
-    relative,
+    App, Bounds, Element, ElementId, ElementInputHandler, Entity, FontId, GlobalElementId, Hitbox, HitboxBehavior,
+    Hsla, InspectorElementId, IntoElement, LayoutId, PathBuilder, Pixels, Point, SharedString, Style as GStyle,
+    TextAlign, TextRun, Window, fill, font, outline, point, px, relative,
 };
 
 use ruqoku_text::GlyphKind;
@@ -82,7 +82,11 @@ pub(super) fn emit_glyphs(f: &mut Frame, l: &ParagraphLayout, pb: f32, color: Hs
                 if !c.cull.intersects(&b) {
                     continue;
                 }
-                f.draws.push(Draw::EmojiText { bounds: b, size: g.size, text: SharedString::from(cluster.to_string()) });
+                f.draws.push(Draw::EmojiText {
+                    bounds: b,
+                    size: g.size,
+                    text: SharedString::from(cluster.to_string()),
+                });
             }
             GlyphKind::Tofu(ch) => {
                 let b = geom.rect(
@@ -121,7 +125,13 @@ impl Element for EditorElement {
         None
     }
 
-    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
         let mut style = GStyle::default();
         style.size.width = relative(1.).into();
         style.size.height = relative(1.).into();
@@ -158,7 +168,10 @@ impl Element for EditorElement {
         let (f, hitbox) = state;
         let focus = self.view.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
-        window.set_cursor_style(if f.vertical { gpui_kit::CursorStyle::IBeamCursorForVerticalLayout } else { gpui_kit::CursorStyle::IBeam }, hitbox);
+        window.set_cursor_style(
+            if f.vertical { gpui_kit::CursorStyle::IBeamCursorForVerticalLayout } else { gpui_kit::CursorStyle::IBeam },
+            hitbox,
+        );
         window.paint_quad(fill(bounds, f.bg));
         window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
             for (b, c) in &f.quads {
@@ -170,7 +183,14 @@ impl Element for EditorElement {
                         let _ = window.paint_glyph(*origin, *font, gpui_kit::GlyphId(*glyph), px(*size), *color);
                     }
                     Draw::Svg { bounds, key, data, color } => {
-                        let _ = window.paint_svg(*bounds, key.clone(), Some(data), gpui_kit::TransformationMatrix::unit(), *color, cx);
+                        let _ = window.paint_svg(
+                            *bounds,
+                            key.clone(),
+                            Some(data),
+                            gpui_kit::TransformationMatrix::unit(),
+                            *color,
+                            cx,
+                        );
                     }
                     Draw::EmojiText { bounds, size, text } => {
                         let run = TextRun {
@@ -199,7 +219,10 @@ impl Element for EditorElement {
                             strikethrough: None,
                         };
                         let line = window.text_system().shape_line(hex, px(fs), &[run], None);
-                        let origin = point(bounds.left() + (bounds.size.width - line.width) / 2.0, bounds.top() + (bounds.size.height - px(fs * 1.2)) / 2.0);
+                        let origin = point(
+                            bounds.left() + (bounds.size.width - line.width) / 2.0,
+                            bounds.top() + (bounds.size.height - px(fs * 1.2)) / 2.0,
+                        );
                         let _ = line.paint(origin, px(fs * 1.2), TextAlign::Left, None, window, cx);
                     }
                 }
@@ -214,7 +237,15 @@ impl Element for EditorElement {
     }
 }
 
-fn paint_line(window: &mut Window, a: Point<Pixels>, b: Point<Pixels>, t: f32, color: Hsla, wavy: bool, vertical: bool) {
+fn paint_line(
+    window: &mut Window,
+    a: Point<Pixels>,
+    b: Point<Pixels>,
+    t: f32,
+    color: Hsla,
+    wavy: bool,
+    vertical: bool,
+) {
     if !wavy {
         let r = if vertical {
             Bounds::from_corners(point(a.x - px(t / 2.0), a.y.min(b.y)), point(a.x + px(t / 2.0), a.y.max(b.y)))
@@ -232,7 +263,11 @@ fn paint_line(window: &mut Window, a: Point<Pixels>, b: Point<Pixels>, t: f32, c
     for k in 0..=n {
         let d = k as f32 * step;
         let off = if k % 2 == 0 { -1.2 } else { 1.2 };
-        let p = if vertical { point(a.x + px(off), a.y.min(b.y) + px(d)) } else { point(a.x.min(b.x) + px(d), a.y + px(off)) };
+        let p = if vertical {
+            point(a.x + px(off), a.y.min(b.y) + px(d))
+        } else {
+            point(a.x.min(b.x) + px(d), a.y + px(off))
+        };
         if k == 0 {
             pb.move_to(p);
         } else {

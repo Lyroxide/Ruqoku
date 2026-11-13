@@ -76,7 +76,6 @@ gpui_kit::actions!(
     ]
 );
 
-
 /// A key binding whose `secondary-` modifier means Cmd on macOS and Ctrl
 /// elsewhere (§16.1). The framework's static constructor does not resolve it.
 pub fn kb<A: gpui_kit::Action>(keys: &'static str, action: A, context: Option<&str>) -> KeyBinding {

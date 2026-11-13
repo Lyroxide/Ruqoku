@@ -72,7 +72,9 @@ impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             OpenError::NotAProject => write!(f, "not a Ruqoku project"),
-            OpenError::NewerFormat { format, written_by } => write!(f, "format {format} written by Ruqoku {written_by}"),
+            OpenError::NewerFormat { format, written_by } => {
+                write!(f, "format {format} written by Ruqoku {written_by}")
+            }
             OpenError::Corrupt(e) => write!(f, "{e}"),
             OpenError::Locked(e) => write!(f, "{e}"),
             OpenError::Io(e) => write!(f, "{e}"),
@@ -157,7 +159,9 @@ impl BodyFile {
         match fs::read(&self.path) {
             Ok(bytes) => Ok(match String::from_utf8(bytes) {
                 Ok(s) => Body { doc: notation::read_document(&s), invalid_utf8: false },
-                Err(e) => Body { doc: notation::read_document(&String::from_utf8_lossy(e.as_bytes())), invalid_utf8: true },
+                Err(e) => {
+                    Body { doc: notation::read_document(&String::from_utf8_lossy(e.as_bytes())), invalid_utf8: true }
+                }
             }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Body { doc: Document::new(), invalid_utf8: false }),
             Err(e) => Err(e),
@@ -196,7 +200,13 @@ fn root_title(key: &str, lang: Lang) -> String {
 
 impl Project {
     /// Creates a project folder `<parent>/<title>/` (SH-15, SH-16).
-    pub fn create(parent: &Path, title: &str, template: Template, mode: WritingMode, lang: Lang) -> io::Result<PathBuf> {
+    pub fn create(
+        parent: &Path,
+        title: &str,
+        template: Template,
+        mode: WritingMode,
+        lang: Lang,
+    ) -> io::Result<PathBuf> {
         let dir = parent.join(crate::util::sanitize_folder_name(title));
         if dir.exists() && fs::read_dir(&dir)?.next().is_some() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "folder exists and is not empty"));
@@ -220,7 +230,12 @@ impl Project {
         let trash = root_item("root.trash", 7);
         if template == Template::WebNovel {
             let first = order::spread(1).remove(0);
-            let ch = Item::new(ItemKind::Folder, &i18n::tr_in(lang, "template.chapter1"), Some(manuscript.clone()), first.clone());
+            let ch = Item::new(
+                ItemKind::Folder,
+                &i18n::tr_in(lang, "template.chapter1"),
+                Some(manuscript.clone()),
+                first.clone(),
+            );
             let ep = Item::new(ItemKind::Text, &i18n::tr_in(lang, "template.episode1"), Some(ch.id.clone()), first);
             items.push(ch);
             items.push(ep);
@@ -238,7 +253,11 @@ impl Project {
 
     /// Resolves a folder or manifest path to the project folder (SH-17, PF-1).
     pub fn resolve(path: &Path) -> Option<PathBuf> {
-        let dir = if path.file_name().is_some_and(|n| n == MANIFEST) { path.parent()?.to_path_buf() } else { path.to_path_buf() };
+        let dir = if path.file_name().is_some_and(|n| n == MANIFEST) {
+            path.parent()?.to_path_buf()
+        } else {
+            path.to_path_buf()
+        };
         dir.join(MANIFEST).is_file().then_some(dir)
     }
 
@@ -300,7 +319,10 @@ impl Project {
                         items.insert(name, it);
                     }
                     Err(_) => {
-                        if path.join("text.txt").is_file() || path.join("notes.txt").is_file() || path.join("synopsis.txt").is_file() {
+                        if path.join("text.txt").is_file()
+                            || path.join("notes.txt").is_file()
+                            || path.join("synopsis.txt").is_file()
+                        {
                             unreadable.push(name.clone());
                         }
                         repairs.push(Repair { item: name, kind: RepairKind::UnreadableMetadata });
@@ -345,8 +367,12 @@ impl Project {
         }
         // Roots have no parent. Clear any first, so that no chain repaired below
         // (into Recovered, under Research) can lead back into a root.
-        let mut parented: Vec<ItemId> =
-            self.items.values().filter(|i| i.kind == ItemKind::Root && i.parent.is_some()).map(|i| i.id.clone()).collect();
+        let mut parented: Vec<ItemId> = self
+            .items
+            .values()
+            .filter(|i| i.kind == ItemKind::Root && i.parent.is_some())
+            .map(|i| i.id.clone())
+            .collect();
         parented.sort();
         for id in parented {
             let it = self.items.get_mut(&id).unwrap();
@@ -431,7 +457,8 @@ impl Project {
         if let Some(r) = &self.recovered {
             return r.clone();
         }
-        let it = Item::new(ItemKind::Folder, &i18n::t("root.recovered"), Some(self.manifest.research.clone()), "zz".into());
+        let it =
+            Item::new(ItemKind::Folder, &i18n::t("root.recovered"), Some(self.manifest.research.clone()), "zz".into());
         let id = it.id.clone();
         self.items.insert(id.clone(), it);
         self.recovered = Some(id.clone());

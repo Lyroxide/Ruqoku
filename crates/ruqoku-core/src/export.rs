@@ -256,7 +256,8 @@ pub fn check_document(doc_index: usize, d: &Document, profile: Profile) -> Vec<P
     for (pi, p) in d.paragraphs().iter().enumerate() {
         for (si, s) in p.spans.iter().enumerate() {
             let base = &p.text[s.start..s.end];
-            let push = |out: &mut Vec<Problem>, kind| out.push(Problem { doc: doc_index, para: pi, off: s.start, kind });
+            let push =
+                |out: &mut Vec<Problem>, kind| out.push(Problem { doc: doc_index, para: pi, off: s.start, kind });
             if let SpanKind::Ruby(r) = &s.kind {
                 let bl = text::grapheme_count(base);
                 let rl = text::grapheme_count(r);
@@ -337,7 +338,10 @@ mod tests {
     #[test]
     fn kakuyomu() {
         let o = ExportOptions::default();
-        assert_eq!(conv("｜鏤刻《るこく》と《《強調》》、｜点《●》と｜《注》", Profile::Kakuyomu, &o), "｜鏤刻《るこく》と《《強調》》、《《点》》と｜《注》");
+        assert_eq!(
+            conv("｜鏤刻《るこく》と《《強調》》、｜点《●》と｜《注》", Profile::Kakuyomu, &o),
+            "｜鏤刻《るこく》と《《強調》》、《《点》》と｜《注》"
+        );
         let o = ExportOptions { keep_explicit_marks: true, ..Default::default() };
         assert_eq!(conv("｜強調《●》", Profile::Kakuyomu, &o), "｜強《●》｜調《●》");
     }

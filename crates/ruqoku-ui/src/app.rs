@@ -65,7 +65,9 @@ impl RuqokuApp {
         // SH-18: reopen the last project.
         let reopen = cx.global::<EditorConfig>().settings.reopen_last;
         if reopen {
-            if let Some(p) = RecentList::load().projects.first().filter(|p| RecentList::exists(p)).map(|p| p.path.clone()) {
+            if let Some(p) =
+                RecentList::load().projects.first().filter(|p| RecentList::exists(p)).map(|p| p.path.clone())
+            {
                 app.open_path(&p, false, window, cx);
             }
         }
@@ -74,10 +76,14 @@ impl RuqokuApp {
 
     fn watch_start(&mut self, start: &Entity<StartScreen>, window: &mut Window, cx: &mut Context<Self>) {
         self.screen_subs.clear();
-        self.screen_subs.push(cx.subscribe_in(start, window, |this: &mut Self, _, ev: &StartEvent, window, cx| match ev {
-            StartEvent::Open(p) => this.open_path(&p.clone(), false, window, cx),
-            StartEvent::OpenDialog => this.open_project(&OpenProject, window, cx),
-        }));
+        self.screen_subs.push(cx.subscribe_in(
+            start,
+            window,
+            |this: &mut Self, _, ev: &StartEvent, window, cx| match ev {
+                StartEvent::Open(p) => this.open_path(&p.clone(), false, window, cx),
+                StartEvent::OpenDialog => this.open_project(&OpenProject, window, cx),
+            },
+        ));
     }
 
     fn workspace(&self) -> Option<&Entity<Workspace>> {
@@ -91,7 +97,12 @@ impl RuqokuApp {
 
     fn open_project(&mut self, _: &OpenProject, window: &mut Window, cx: &mut Context<Self>) {
         // SH-17: a project folder or its manifest file.
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: false, prompt: Some(i18n::t("start.open").into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some(i18n::t("start.open").into()),
+        });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(mut v))) = rx.await {
                 if let Some(p) = v.pop() {
@@ -124,10 +135,14 @@ impl RuqokuApp {
                 recent.touch(&root, &title, chars);
                 let _ = recent.save();
                 self.screen_subs.clear();
-                self.screen_subs.push(cx.subscribe_in(&ws, window, |this: &mut Self, _, ev: &WorkspaceEvent, window, cx| match ev {
-                    WorkspaceEvent::OpenSettings => this.open_settings(&OpenSettings, window, cx),
-                    WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
-                }));
+                self.screen_subs.push(cx.subscribe_in(
+                    &ws,
+                    window,
+                    |this: &mut Self, _, ev: &WorkspaceEvent, window, cx| match ev {
+                        WorkspaceEvent::OpenSettings => this.open_settings(&OpenSettings, window, cx),
+                        WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
+                    },
+                ));
                 window.set_window_title(&format!("{title} — {}", i18n::t("app.name")));
                 self.screen = Screen::Project(ws);
                 self.settings = None;
@@ -135,14 +150,19 @@ impl RuqokuApp {
             }
             Err(OpenError::Locked(LockError::OtherHost(info))) => {
                 // AS-14: another computer's lock; "Open anyway" after a warning.
-                let msg = i18n::t_args("open.locked_other", &[("host", &info.host), ("time", &i18n::format_timestamp(&info.time))]);
+                let msg = i18n::t_args(
+                    "open.locked_other",
+                    &[("host", &info.host), ("time", &i18n::format_timestamp(&info.time))],
+                );
                 let answers = [i18n::t("open.anyway"), i18n::t("common.cancel")];
                 let answers: Vec<&str> = answers.iter().map(|s| s.as_str()).collect();
-                let rx = window.prompt(PromptLevel::Warning, &msg, Some(&i18n::t("open.locked_other_detail")), &answers, cx);
+                let rx =
+                    window.prompt(PromptLevel::Warning, &msg, Some(&i18n::t("open.locked_other_detail")), &answers, cx);
                 let root = root.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     if rx.await == Ok(0) {
-                        let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| app.open_path(&root, true, window, cx));
+                        let _ = this
+                            .update_in(cx, |app: &mut RuqokuApp, window, cx| app.open_path(&root, true, window, cx));
                     }
                 })
                 .detach();
@@ -151,19 +171,44 @@ impl RuqokuApp {
                 // SH-19: refused, naming the lock holder.
                 let msg = i18n::t_args(
                     "open.locked",
-                    &[("host", &info.host), ("pid", &info.pid.to_string()), ("time", &i18n::format_timestamp(&info.time))],
+                    &[
+                        ("host", &info.host),
+                        ("pid", &info.pid.to_string()),
+                        ("time", &i18n::format_timestamp(&info.time)),
+                    ],
                 );
                 self.show_message(PromptLevel::Warning, msg, None, window, cx);
             }
             Err(OpenError::NewerFormat { written_by, .. }) => {
-                self.show_message(PromptLevel::Warning, i18n::t_args("open.newer", &[("version", &written_by)]), None, window, cx);
+                self.show_message(
+                    PromptLevel::Warning,
+                    i18n::t_args("open.newer", &[("version", &written_by)]),
+                    None,
+                    window,
+                    cx,
+                );
             }
-            Err(OpenError::NotAProject) => self.show_message(PromptLevel::Warning, i18n::t("open.not_a_project"), None, window, cx),
-            Err(e) => self.show_message(PromptLevel::Critical, i18n::t_args("open.failed", &[("error", &e.to_string())]), None, window, cx),
+            Err(OpenError::NotAProject) => {
+                self.show_message(PromptLevel::Warning, i18n::t("open.not_a_project"), None, window, cx)
+            }
+            Err(e) => self.show_message(
+                PromptLevel::Critical,
+                i18n::t_args("open.failed", &[("error", &e.to_string())]),
+                None,
+                window,
+                cx,
+            ),
         }
     }
 
-    fn show_message(&mut self, level: PromptLevel, msg: String, detail: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_message(
+        &mut self,
+        level: PromptLevel,
+        msg: String,
+        detail: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let ok = i18n::t("common.ok");
         drop(window.prompt(level, &msg, detail.as_deref(), &[ok.as_str()], cx));
     }
@@ -180,31 +225,33 @@ impl RuqokuApp {
             Ok(()) => true,
             Err(failures) => {
                 let msg = i18n::t("quit.failing");
-                let detail = failures.iter().map(|f| format!("{}: {}", f.path.display(), f.error)).collect::<Vec<_>>().join("\n");
+                let detail = failures
+                    .iter()
+                    .map(|f| format!("{}: {}", f.path.display(), f.error))
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 let answers = [i18n::t("quit.save_copy"), i18n::t("quit.discard"), i18n::t("common.cancel")];
                 let answers: Vec<&str> = answers.iter().map(|s| s.as_str()).collect();
                 let rx = window.prompt(PromptLevel::Critical, &msg, Some(&detail), &answers, cx);
                 let ws2 = ws.clone();
-                cx.spawn_in(window, async move |this, cx| {
-                    match rx.await {
-                        Ok(0) => {
-                            let _ = ws2.update_in(cx, |w, window, cx| w.save_copy_elsewhere(window, cx));
-                        }
-                        Ok(1) => {
-                            let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| {
-                                ws2.read(cx).queue(cx).discard_failing();
-                                app.discard_ok = true;
-                                match then {
-                                    AfterClose::Quit => cx.quit(),
-                                    AfterClose::CloseWindow => window.remove_window(),
-                                    AfterClose::StartScreen => {
-                                        app.close_project_inner(window, cx);
-                                    }
-                                }
-                            });
-                        }
-                        _ => {}
+                cx.spawn_in(window, async move |this, cx| match rx.await {
+                    Ok(0) => {
+                        let _ = ws2.update_in(cx, |w, window, cx| w.save_copy_elsewhere(window, cx));
                     }
+                    Ok(1) => {
+                        let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| {
+                            ws2.read(cx).queue(cx).discard_failing();
+                            app.discard_ok = true;
+                            match then {
+                                AfterClose::Quit => cx.quit(),
+                                AfterClose::CloseWindow => window.remove_window(),
+                                AfterClose::StartScreen => {
+                                    app.close_project_inner(window, cx);
+                                }
+                            }
+                        });
+                    }
+                    _ => {}
                 })
                 .detach();
                 false
@@ -264,14 +311,18 @@ impl RuqokuApp {
         }
         let project = self.workspace().map(|w| w.read(cx).project().downgrade());
         let page = cx.new(|cx| SettingsPage::new(project, window, cx));
-        self._subs.push(cx.subscribe_in(&page, window, |this: &mut Self, _, ev: &SettingsEvent, window, cx| match ev {
-            SettingsEvent::Close => this.close_settings(&CloseSettings, window, cx),
-            // Open documents follow the settings through the project (AR-20).
-            SettingsEvent::Changed => {
-                theme::apply(Some(window), cx);
-                cx.notify();
-            }
-        }));
+        self._subs.push(cx.subscribe_in(
+            &page,
+            window,
+            |this: &mut Self, _, ev: &SettingsEvent, window, cx| match ev {
+                SettingsEvent::Close => this.close_settings(&CloseSettings, window, cx),
+                // Open documents follow the settings through the project (AR-20).
+                SettingsEvent::Changed => {
+                    theme::apply(Some(window), cx);
+                    cx.notify();
+                }
+            },
+        ));
         page.read(cx).focus_handle(cx).focus(window, cx);
         self.settings = Some(page);
         cx.notify();
@@ -340,7 +391,9 @@ pub fn run() {
             Err(e) => {
                 // FN-1: the bundled fonts are part of the application; without them nothing can be typeset.
                 tracing::error!(error = %e, "bundled fonts are missing");
-                eprintln!("Ruqoku: the bundled fonts could not be found ({e}). Set RUQOKU_ASSETS to the assets folder.");
+                eprintln!(
+                    "Ruqoku: the bundled fonts could not be found ({e}). Set RUQOKU_ASSETS to the assets folder."
+                );
                 cx.quit();
                 return;
             }

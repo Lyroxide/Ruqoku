@@ -31,7 +31,13 @@ pub enum DocEvent {
 impl EventEmitter<DocEvent> for DocModel {}
 
 impl DocModel {
-    pub fn new(item: impl Into<String>, title: impl Into<String>, doc: Document, read_only: bool, assist: AssistConfig) -> Self {
+    pub fn new(
+        item: impl Into<String>,
+        title: impl Into<String>,
+        doc: Document,
+        read_only: bool,
+        assist: AssistConfig,
+    ) -> Self {
         let item = item.into();
         DocModel {
             buffer: Buffer::new(item.clone(), doc, read_only),

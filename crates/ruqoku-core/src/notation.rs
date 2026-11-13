@@ -63,7 +63,11 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
     };
 
     let mut spans: Vec<(Span, std::ops::Range<usize>)> = Vec::new();
-    let push_span = |spans: &mut Vec<(Span, std::ops::Range<usize>)>, start: usize, end: usize, ruby: &str, src: std::ops::Range<usize>| {
+    let push_span = |spans: &mut Vec<(Span, std::ops::Range<usize>)>,
+                     start: usize,
+                     end: usize,
+                     ruby: &str,
+                     src: std::ops::Range<usize>| {
         let kind = match ExplicitMark::from_ruby_text(ruby) {
             Some(m) => SpanKind::Emphasis(Mark::Explicit(m)),
             None => SpanKind::Ruby(ruby.to_string()),

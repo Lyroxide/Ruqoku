@@ -127,8 +127,16 @@ pub enum Accent {
 }
 
 impl Accent {
-    pub const ALL: [Accent; 8] =
-        [Accent::Blue, Accent::Indigo, Accent::Purple, Accent::Pink, Accent::Red, Accent::Orange, Accent::Green, Accent::Teal];
+    pub const ALL: [Accent; 8] = [
+        Accent::Blue,
+        Accent::Indigo,
+        Accent::Purple,
+        Accent::Pink,
+        Accent::Red,
+        Accent::Orange,
+        Accent::Green,
+        Accent::Teal,
+    ];
     pub fn rgb(self) -> u32 {
         match self {
             Accent::Blue => 0x3B7DD8,

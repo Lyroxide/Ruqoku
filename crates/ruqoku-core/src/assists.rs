@@ -190,7 +190,14 @@ fn retain_containing(pending: &mut Vec<Pending>, range: &Range<Pos>) {
 }
 
 /// Event: an insertion — a typed character or an IME commit.
-pub fn on_insert(doc: &Document, sel: Selection, input: &str, from_ime: bool, state: &AssistState, cfg: &AssistConfig) -> Plan {
+pub fn on_insert(
+    doc: &Document,
+    sel: Selection,
+    input: &str,
+    from_ime: bool,
+    state: &AssistState,
+    cfg: &AssistConfig,
+) -> Plan {
     if input.is_empty() {
         return Plan::none(sel, state);
     }
@@ -212,7 +219,11 @@ pub fn on_insert(doc: &Document, sel: Selection, input: &str, from_ime: bool, st
             w.ops.clear();
             let open_at = Pos::new(s.para, s.off - first.len_utf8());
             let mut open_at_m = open_at;
-            w.apply(Op::insert(e, &close.to_string()), &mut [(&mut s, false), (&mut e, false), (&mut open_at_m, false)], &mut st.pending);
+            w.apply(
+                Op::insert(e, &close.to_string()),
+                &mut [(&mut s, false), (&mut e, false), (&mut open_at_m, false)],
+                &mut st.pending,
+            );
             if cfg.indent && cfg.is_suppressing(first) {
                 erase_indent(&mut w, open_at_m, first.len_utf8(), &mut [&mut s, &mut e], &mut st.pending);
             }
@@ -278,7 +289,9 @@ pub fn on_insert(doc: &Document, sel: Selection, input: &str, from_ime: bool, st
             let next = p.text[caret.off..].chars().next();
             let ok = match next {
                 None => true,
-                Some(c) => c.is_whitespace() || text::is_closing_bracket(c) || matches!(c, '、' | '。' | '！' | '？' | '…'),
+                Some(c) => {
+                    c.is_whitespace() || text::is_closing_bracket(c) || matches!(c, '、' | '。' | '！' | '？' | '…')
+                }
             };
             if ok {
                 let open = Pos::new(caret.para, caret.off - last.len_utf8());
@@ -295,7 +308,11 @@ pub fn on_insert(doc: &Document, sel: Selection, input: &str, from_ime: bool, st
         if let Some((range, frag)) = find_construct(w.para(caret.para), caret.off) {
             let r = Pos::new(caret.para, range.start)..Pos::new(caret.para, range.end);
             let new_end = Pos::new(caret.para, range.start + frag.text.len());
-            w.apply(Op { range: r, frag: vec![frag], mode: InsertMode::Paste }, &mut [(&mut caret, true)], &mut st.pending);
+            w.apply(
+                Op { range: r, frag: vec![frag], mode: InsertMode::Paste },
+                &mut [(&mut caret, true)],
+                &mut st.pending,
+            );
             caret = new_end;
         }
     }
@@ -528,7 +545,11 @@ pub fn on_caret_leave(doc: &Document, left: usize, sel: Selection, state: &Assis
     let mut w = Work::new(doc);
     let (mut a, mut h) = (sel.anchor, sel.head);
     if cfg.indent && st.provisional == Some(left) && left < doc.len() && doc.para(left).text == "\u{3000}" {
-        w.apply(Op::delete(Pos::new(left, 0)..Pos::new(left, 3)), &mut [(&mut a, true), (&mut h, true)], &mut st.pending);
+        w.apply(
+            Op::delete(Pos::new(left, 0)..Pos::new(left, 3)),
+            &mut [(&mut a, true), (&mut h, true)],
+            &mut st.pending,
+        );
     }
     if st.provisional == Some(left) {
         st.provisional = None;
@@ -589,7 +610,13 @@ mod tests {
     impl Ed {
         fn new(s: &str) -> Self {
             let (doc, caret) = fixture(s);
-            Ed { doc, sel: Selection::caret(caret), st: AssistState::default(), cfg: AssistConfig::default(), undo: Vec::new() }
+            Ed {
+                doc,
+                sel: Selection::caret(caret),
+                st: AssistState::default(),
+                cfg: AssistConfig::default(),
+                undo: Vec::new(),
+            }
         }
         fn run(&mut self, plan: Plan) {
             let before = self.sel;

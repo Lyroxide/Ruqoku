@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{AnyWindowHandle, App, AppContext, Context, Entity, Focusable, Keystroke, TestAppContext, Window, px, size};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Context, Entity, Focusable, Keystroke, TestAppContext, Window, px, size,
+};
 
 use ruqoku_core::doc::Pos;
 use ruqoku_core::export::Site;
@@ -91,7 +93,11 @@ impl Win {
         cx.update_window(self.window, |_, window, cx| f(window, cx)).unwrap()
     }
 
-    fn ws<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R) -> R {
+    fn ws<R>(
+        &self,
+        cx: &mut TestAppContext,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> R {
         let ws = self.ws.clone();
         let r = self.with(cx, move |w, cx| ws.update(cx, |ws, cx| f(ws, w, cx)));
         self.with(cx, frame);
@@ -114,7 +120,9 @@ impl Win {
         for c in text.chars() {
             let s = c.to_string();
             self.with(cx, |w, cx| {
-                let Ok(mut key) = Keystroke::parse_with_os(&s, cx.platform_info().os) else { panic!("bad keystroke {s}") };
+                let Ok(mut key) = Keystroke::parse_with_os(&s, cx.platform_info().os) else {
+                    panic!("bad keystroke {s}")
+                };
                 key.key_char = Some(s);
                 frame(w, cx);
                 w.dispatch_keystroke(key, cx);

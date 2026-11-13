@@ -111,7 +111,11 @@ fn robustness_on_load() {
     // Orphan.
     let orphan = util::new_ulid();
     fs::create_dir_all(dir.join("items").join(&orphan)).unwrap();
-    fs::write(dir.join("items").join(&orphan).join("item.toml"), format!("kind = \"text\"\ntitle = \"O\"\nparent = \"{}\"\norder = \"V\"\n", util::new_ulid())).unwrap();
+    fs::write(
+        dir.join("items").join(&orphan).join("item.toml"),
+        format!("kind = \"text\"\ntitle = \"O\"\nparent = \"{}\"\norder = \"V\"\n", util::new_ulid()),
+    )
+    .unwrap();
     // Invalid UTF-8.
     fs::write(dir.join("items").join(&b).join("text.txt"), [0x61, 0xff, 0x62]).unwrap();
     // Symlinked item folder.
@@ -289,7 +293,10 @@ fn undo_and_redo_every_command() {
     let steps: [(CommandKind, Box<dyn Fn(&Project) + '_>); 7] = [
         (CommandKind::Restore, Box::new(|p: &Project| assert!(p.in_trash(&a)))),
         (CommandKind::Trash, Box::new(|p: &Project| assert!(!p.in_trash(&a) && p.item(&a).unwrap().trash.is_none()))),
-        (CommandKind::Metadata, Box::new(|p: &Project| assert!(p.item(&a).unwrap().label.is_none() && p.item(&b).unwrap().label.is_none()))),
+        (
+            CommandKind::Metadata,
+            Box::new(|p: &Project| assert!(p.item(&a).unwrap().label.is_none() && p.item(&b).unwrap().label.is_none())),
+        ),
         (CommandKind::Move, Box::new(|p: &Project| assert_eq!(titles(p, &ms), ["A", "B2"]))),
         (CommandKind::Rename, Box::new(|p: &Project| assert_eq!(titles(p, &ms), ["A", "B"]))),
         // Undoing a creation moves the new item to the trash, never deletes it.
@@ -490,7 +497,8 @@ fn moves() {
     let (_dir, mut p) = new_project("moves", Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let rs = p.manifest().research.clone();
-    let ids: Vec<ItemId> = ["A", "B", "C", "D"].iter().map(|t| text(&mut p, ItemKind::Text, t, Place::LastIn(ms.clone()))).collect();
+    let ids: Vec<ItemId> =
+        ["A", "B", "C", "D"].iter().map(|t| text(&mut p, ItemKind::Text, t, Place::LastIn(ms.clone()))).collect();
     let (a, b, c, d) = (&ids[0], &ids[1], &ids[2], &ids[3]);
     let child = text(&mut p, ItemKind::Text, "c1", Place::LastIn(c.clone()));
     // Several items keep their tree order wherever they are dropped; an item
@@ -518,7 +526,8 @@ fn moves() {
 fn nudges() {
     let (_dir, mut p) = new_project("nudge", Template::Blank);
     let ms = p.manifest().manuscript.clone();
-    let ids: Vec<ItemId> = ["A", "B", "C"].iter().map(|t| text(&mut p, ItemKind::Text, t, Place::LastIn(ms.clone()))).collect();
+    let ids: Vec<ItemId> =
+        ["A", "B", "C"].iter().map(|t| text(&mut p, ItemKind::Text, t, Place::LastIn(ms.clone()))).collect();
     let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
     let nudge = |p: &mut Project, id: &ItemId, n: Nudge| {
         let place = p.nudge_place(id, n).unwrap();
@@ -555,7 +564,8 @@ fn metadata_is_typed_and_written() {
         m.trash = "elsewhere".into();
     });
     p.set_meta(std::slice::from_ref(&a), MetaChange::Status(Some("st-02".into()))).unwrap();
-    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec!["kw-02".into(), "kw-01".into(), "kw-02".into()])).unwrap();
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec!["kw-02".into(), "kw-01".into(), "kw-02".into()]))
+        .unwrap();
     // "Exclude with descendants" (MD-9) is one command over the subtree.
     p.set_meta(&p.subtree(&a), MetaChange::IncludeInExport(false)).unwrap();
     p.set_meta(std::slice::from_ref(&b), MetaChange::IndentAssist(IndentAssist::Off)).unwrap();
@@ -629,7 +639,8 @@ fn writes_go_through_the_queue() {
         }
         let (dir, p) = new_project(&format!("inject-{step:?}"), Template::Blank);
         drop(p);
-        let timing = Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
+        let timing =
+            Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
         let mut p = Project::open_unlocked_with(&dir, SaveQueue::with(timing, Box::new(fsx::FailAt(step)))).unwrap();
         let ms = p.manifest().manuscript.clone();
         assert_eq!(p.rename(&ms, "x"), Err(StoreError::FixedRoot));

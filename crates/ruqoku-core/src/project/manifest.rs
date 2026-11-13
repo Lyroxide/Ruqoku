@@ -100,7 +100,11 @@ impl Manifest {
             labels: LABELS
                 .iter()
                 .enumerate()
-                .map(|(i, (k, c))| Label { id: format!("lbl-{:02}", i + 1), name: i18n::tr_in(lang, k), color: c.to_string() })
+                .map(|(i, (k, c))| Label {
+                    id: format!("lbl-{:02}", i + 1),
+                    name: i18n::tr_in(lang, k),
+                    color: c.to_string(),
+                })
                 .collect(),
             statuses: STATUSES
                 .iter()
@@ -167,7 +171,11 @@ impl Manifest {
         d["fields"]["status_title"] = value(&self.status_title);
         write_rows(&mut d, "labels", self.labels.iter().map(|l| (&l.id, vec![("name", &l.name), ("color", &l.color)])));
         write_rows(&mut d, "statuses", self.statuses.iter().map(|s| (&s.id, vec![("name", &s.name)])));
-        write_rows(&mut d, "keywords", self.keywords.iter().map(|k| (&k.id, vec![("name", &k.name), ("color", &k.color)])));
+        write_rows(
+            &mut d,
+            "keywords",
+            self.keywords.iter().map(|k| (&k.id, vec![("name", &k.name), ("color", &k.color)])),
+        );
         tbl(&mut d, "roots");
         d["roots"]["manuscript"] = value(&self.manuscript);
         d["roots"]["research"] = value(&self.research);
@@ -177,7 +185,8 @@ impl Manifest {
 
     pub(super) fn from_toml(s: &str) -> Result<Manifest, OpenError> {
         let d = DocumentMut::from_str(s).map_err(|e| OpenError::Corrupt(e.to_string()))?;
-        let format = d.get("format").and_then(|v| v.as_integer()).ok_or_else(|| OpenError::Corrupt("missing format".into()))?;
+        let format =
+            d.get("format").and_then(|v| v.as_integer()).ok_or_else(|| OpenError::Corrupt("missing format".into()))?;
         if format > FORMAT {
             let by = d.get("app_version").and_then(|v| v.as_str()).unwrap_or("?").to_string();
             return Err(OpenError::NewerFormat { format, written_by: by });
@@ -210,8 +219,10 @@ impl Manifest {
                 .unwrap_or_default(),
             keep_explicit_marks: get("posting", "keep_explicit_marks").and_then(|v| v.as_bool()).unwrap_or(false),
             narou_emphasis: s_of(get("posting", "narou_emphasis")).and_then(|s| s.chars().next()).unwrap_or('・'),
-            separator_blank_lines: get("export", "separator_blank_lines").and_then(|v| v.as_integer()).unwrap_or(1).clamp(0, 20)
-                as usize,
+            separator_blank_lines: get("export", "separator_blank_lines")
+                .and_then(|v| v.as_integer())
+                .unwrap_or(1)
+                .clamp(0, 20) as usize,
             separator_line: s_of(get("export", "separator_line")).unwrap_or_default(),
             warn_period: get("assists", "warn_period_before_bracket").and_then(|v| v.as_bool()).unwrap_or(true),
             manuscript: root("manuscript")?,
@@ -219,9 +230,13 @@ impl Manifest {
             trash: root("trash")?,
             label_title: s_of(get("fields", "label_title")).unwrap_or_else(|| i18n::t("field.label")),
             status_title: s_of(get("fields", "status_title")).unwrap_or_else(|| i18n::t("field.status")),
-            labels: rows(&d, "labels").map(|(id, t)| Label { id, name: row(t, "name"), color: row(t, "color") }).collect(),
+            labels: rows(&d, "labels")
+                .map(|(id, t)| Label { id, name: row(t, "name"), color: row(t, "color") })
+                .collect(),
             statuses: rows(&d, "statuses").map(|(id, t)| Status { id, name: row(t, "name") }).collect(),
-            keywords: rows(&d, "keywords").map(|(id, t)| Keyword { id, name: row(t, "name"), color: row(t, "color") }).collect(),
+            keywords: rows(&d, "keywords")
+                .map(|(id, t)| Keyword { id, name: row(t, "name"), color: row(t, "color") })
+                .collect(),
             toml: d,
         })
     }
@@ -243,7 +258,11 @@ fn rows<'a>(d: &'a DocumentMut, key: &str) -> impl Iterator<Item = (String, &'a 
 
 /// Writes the array of tables `key`, one row per entry, keeping the unknown
 /// keys of rows that already existed (PF-8). An empty list removes the key.
-fn write_rows<'a>(d: &mut DocumentMut, key: &str, entries: impl Iterator<Item = (&'a String, Vec<(&'static str, &'a String)>)>) {
+fn write_rows<'a>(
+    d: &mut DocumentMut,
+    key: &str,
+    entries: impl Iterator<Item = (&'a String, Vec<(&'static str, &'a String)>)>,
+) {
     let old: Vec<(String, Table)> = rows(d, key).map(|(id, t)| (id, t.clone())).collect();
     let mut out = ArrayOfTables::new();
     for (id, fields) in entries {

@@ -21,8 +21,8 @@ use ruqoku_editor::EditorConfig;
 use ruqoku_text::fonts::BUNDLED;
 
 use crate::actions::*;
-use crate::theme::{Chrome, chrome};
 use crate::project::ProjectModel;
+use crate::theme::{Chrome, chrome};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
@@ -112,7 +112,8 @@ impl SettingsPage {
             let m = p.read(cx).project().manifest().clone();
             let t = cx.new(|cx| InputState::new(window, cx).default_value(m.title.clone()));
             let a = cx.new(|cx| InputState::new(window, cx).default_value(m.author.clone()));
-            let sep = cx.new(|cx| InputState::new(window, cx).placeholder("＊＊＊").default_value(m.separator_line.clone()));
+            let sep =
+                cx.new(|cx| InputState::new(window, cx).placeholder("＊＊＊").default_value(m.separator_line.clone()));
             for (input, field) in [(&t, 0u8), (&a, 1u8), (&sep, 2u8)] {
                 subs.push(cx.subscribe(input, move |this: &mut Self, i, ev: &InputEvent, cx| {
                     if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
@@ -208,7 +209,13 @@ impl SettingsPage {
         d.into_any_element()
     }
 
-    fn toggle(&self, id: &str, checked: bool, cx: &mut Context<Self>, on: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static) -> AnyElement {
+    fn toggle(
+        &self,
+        id: &str,
+        checked: bool,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
         let entity = cx.entity().downgrade();
         Switch::new(SharedString::from(id.to_string()))
             .checked(checked)
@@ -288,9 +295,17 @@ impl SettingsPage {
                     cx.refresh_windows();
                 }),
             ),
-            Self::row(c, i18n::t("settings.reopen_last"), self.toggle("reopen", s.reopen_last, cx, |this, v, cx| this.set(cx, |s| s.reopen_last = v))),
+            Self::row(
+                c,
+                i18n::t("settings.reopen_last"),
+                self.toggle("reopen", s.reopen_last, cx, |this, v, cx| this.set(cx, |s| s.reopen_last = v)),
+            ),
             Self::row(c, i18n::t("settings.accent"), accents),
-            Self::row(c, i18n::t("settings.theme"), self.choice("theme", themes, s.theme, cx, |this, v, cx| this.set(cx, |s| s.theme = v))),
+            Self::row(
+                c,
+                i18n::t("settings.theme"),
+                self.choice("theme", themes, s.theme, cx, |this, v, cx| this.set(cx, |s| s.theme = v)),
+            ),
         ]
     }
 
@@ -298,23 +313,41 @@ impl SettingsPage {
         let s = cx.global::<EditorConfig>().settings.clone();
         let mode = self.mode;
         let ap = s.appearance(mode).clone();
-        let modes = vec![(WritingMode::Vertical, i18n::t("mode.vertical")), (WritingMode::Horizontal, i18n::t("mode.horizontal"))];
+        let modes = vec![
+            (WritingMode::Vertical, i18n::t("mode.vertical")),
+            (WritingMode::Horizontal, i18n::t("mode.horizontal")),
+        ];
         let fonts: Vec<(&'static str, String)> = BUNDLED.iter().map(|f| (f.id, f.name.to_string())).collect();
         let font_cur: &'static str = BUNDLED.iter().find(|f| f.id == ap.font).map(|f| f.id).unwrap_or(BUNDLED[0].id);
         let palettes = |cur: Palette| -> Vec<(Palette, String)> {
             let _ = cur;
-            [Palette::White, Palette::Paper, Palette::Sepia, Palette::Dark, Palette::Black].iter().map(|p| (*p, i18n::t(p.key()))).collect()
+            [Palette::White, Palette::Paper, Palette::Sepia, Palette::Dark, Palette::Black]
+                .iter()
+                .map(|p| (*p, i18n::t(p.key())))
+                .collect()
         };
         let mut out = vec![
-            Self::row(c, i18n::t("settings.mode_for"), self.choice("emode", modes, mode, cx, |this, m, cx| {
-                this.mode = m;
-                cx.notify();
-            })),
-            Self::row(c, i18n::t("settings.font"), self.choice("font", fonts, font_cur, cx, move |this, f, cx| this.set(cx, |s| s.appearance_mut(mode).font = f.to_string()))),
+            Self::row(
+                c,
+                i18n::t("settings.mode_for"),
+                self.choice("emode", modes, mode, cx, |this, m, cx| {
+                    this.mode = m;
+                    cx.notify();
+                }),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.font"),
+                self.choice("font", fonts, font_cur, cx, move |this, f, cx| {
+                    this.set(cx, |s| s.appearance_mut(mode).font = f.to_string())
+                }),
+            ),
             Self::row(
                 c,
                 i18n::t("settings.size"),
-                self.stepper("size", format!("{}px", ap.size), cx, move |this, d, cx| this.set(cx, |s| s.appearance_mut(mode).size += d as f32)),
+                self.stepper("size", format!("{}px", ap.size), cx, move |this, d, cx| {
+                    this.set(cx, |s| s.appearance_mut(mode).size += d as f32)
+                }),
             ),
             Self::row(
                 c,
@@ -339,34 +372,57 @@ impl SettingsPage {
             Self::row(
                 c,
                 i18n::t("settings.line_length"),
-                self.stepper("llen", i18n::t_args("settings.chars_n", &[("n", &ap.line_length.to_string())]), cx, move |this, d, cx| {
-                    this.set(cx, |s| {
-                        let a = s.appearance_mut(mode);
-                        a.line_length = (a.line_length as i32 + d).max(1) as u32;
-                    })
-                }),
+                self.stepper(
+                    "llen",
+                    i18n::t_args("settings.chars_n", &[("n", &ap.line_length.to_string())]),
+                    cx,
+                    move |this, d, cx| {
+                        this.set(cx, |s| {
+                            let a = s.appearance_mut(mode);
+                            a.line_length = (a.line_length as i32 + d).max(1) as u32;
+                        })
+                    },
+                ),
             ),
-            Self::row(c, i18n::t("settings.fit"), self.toggle("fit", ap.fit, cx, move |this, v, cx| this.set(cx, |s| s.appearance_mut(mode).fit = v))),
+            Self::row(
+                c,
+                i18n::t("settings.fit"),
+                self.toggle("fit", ap.fit, cx, move |this, v, cx| this.set(cx, |s| s.appearance_mut(mode).fit = v)),
+            ),
             Self::heading(c, i18n::t("settings.palette")),
         ];
         out.push(Self::row(
             c,
             i18n::t("settings.palette_light"),
-            self.choice("pal-l", palettes(s.palette_light), s.palette_light, cx, |this, p, cx| this.set(cx, |s| s.palette_light = p)),
+            self.choice("pal-l", palettes(s.palette_light), s.palette_light, cx, |this, p, cx| {
+                this.set(cx, |s| s.palette_light = p)
+            }),
         ));
         out.push(Self::row(
             c,
             i18n::t("settings.palette_dark"),
-            self.choice("pal-d", palettes(s.palette_dark), s.palette_dark, cx, |this, p, cx| this.set(cx, |s| s.palette_dark = p)),
+            self.choice("pal-d", palettes(s.palette_dark), s.palette_dark, cx, |this, p, cx| {
+                this.set(cx, |s| s.palette_dark = p)
+            }),
         ));
         out.push(Self::heading(c, i18n::t("settings.caret")));
-        out.push(Self::row(c, i18n::t("settings.caret_blink"), self.toggle("blink", s.caret_blink, cx, |this, v, cx| this.set(cx, |s| s.caret_blink = v))));
+        out.push(Self::row(
+            c,
+            i18n::t("settings.caret_blink"),
+            self.toggle("blink", s.caret_blink, cx, |this, v, cx| this.set(cx, |s| s.caret_blink = v)),
+        ));
         out.push(Self::row(
             c,
             i18n::t("settings.caret_width"),
-            self.stepper("cw", format!("{}px", s.caret_width), cx, |this, d, cx| this.set(cx, |s| s.caret_width = (s.caret_width + d as f32).clamp(1.0, 4.0))),
+            self.stepper("cw", format!("{}px", s.caret_width), cx, |this, d, cx| {
+                this.set(cx, |s| s.caret_width = (s.caret_width + d as f32).clamp(1.0, 4.0))
+            }),
         ));
-        out.push(Self::row(c, i18n::t("settings.show_title"), self.toggle("stitle", s.show_title, cx, |this, v, cx| this.set(cx, |s| s.show_title = v))));
+        out.push(Self::row(
+            c,
+            i18n::t("settings.show_title"),
+            self.toggle("stitle", s.show_title, cx, |this, v, cx| this.set(cx, |s| s.show_title = v)),
+        ));
         out
     }
 
@@ -377,21 +433,41 @@ impl SettingsPage {
             (Strictness::Normal, i18n::t("settings.normal")),
             (Strictness::Loose, i18n::t("settings.loose")),
         ];
-        let tcy = vec![(Tcy::Off, i18n::t("settings.tcy_off")), (Tcy::TwoDigits, i18n::t("settings.tcy_2")), (Tcy::UpToThreeDigits, i18n::t("settings.tcy_3"))];
+        let tcy = vec![
+            (Tcy::Off, i18n::t("settings.tcy_off")),
+            (Tcy::TwoDigits, i18n::t("settings.tcy_2")),
+            (Tcy::UpToThreeDigits, i18n::t("settings.tcy_3")),
+        ];
         let marks: Vec<(ExplicitMark, String)> = ExplicitMark::ALL.iter().map(|m| (*m, m.char().to_string())).collect();
         vec![
-            Self::row(c, i18n::t("settings.strictness"), self.choice("strict", strict, s.strictness, cx, |this, v, cx| this.set(cx, |s| s.strictness = v))),
-            Self::row(c, i18n::t("settings.hanging"), self.toggle("hang", s.hanging, cx, |this, v, cx| this.set(cx, |s| s.hanging = v))),
-            Self::row(c, i18n::t("settings.tcy"), self.choice("tcy", tcy, s.tcy, cx, |this, v, cx| this.set(cx, |s| s.tcy = v))),
+            Self::row(
+                c,
+                i18n::t("settings.strictness"),
+                self.choice("strict", strict, s.strictness, cx, |this, v, cx| this.set(cx, |s| s.strictness = v)),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.hanging"),
+                self.toggle("hang", s.hanging, cx, |this, v, cx| this.set(cx, |s| s.hanging = v)),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.tcy"),
+                self.choice("tcy", tcy, s.tcy, cx, |this, v, cx| this.set(cx, |s| s.tcy = v)),
+            ),
             Self::row(
                 c,
                 i18n::t("settings.mark_vertical"),
-                self.choice("mv", marks.clone(), s.standard_mark_vertical, cx, |this, v, cx| this.set(cx, |s| s.standard_mark_vertical = v)),
+                self.choice("mv", marks.clone(), s.standard_mark_vertical, cx, |this, v, cx| {
+                    this.set(cx, |s| s.standard_mark_vertical = v)
+                }),
             ),
             Self::row(
                 c,
                 i18n::t("settings.mark_horizontal"),
-                self.choice("mh", marks, s.standard_mark_horizontal, cx, |this, v, cx| this.set(cx, |s| s.standard_mark_horizontal = v)),
+                self.choice("mh", marks, s.standard_mark_horizontal, cx, |this, v, cx| {
+                    this.set(cx, |s| s.standard_mark_horizontal = v)
+                }),
             ),
         ]
     }
@@ -404,26 +480,76 @@ impl SettingsPage {
             (TabInserts::Nothing, i18n::t("settings.tab_nothing")),
         ];
         vec![
-            Self::row(c, i18n::t("settings.bracket_pairing"), self.toggle("pairing", a.bracket_pairing, cx, |this, v, cx| this.set(cx, |s| s.assists.bracket_pairing = v))),
+            Self::row(
+                c,
+                i18n::t("settings.bracket_pairing"),
+                self.toggle("pairing", a.bracket_pairing, cx, |this, v, cx| {
+                    this.set(cx, |s| s.assists.bracket_pairing = v)
+                }),
+            ),
             Self::row(c, i18n::t("settings.pairs"), div().w(px(200.0)).child(Input::new(&self.pairs).xsmall())),
-            Self::row(c, i18n::t("settings.wrap_selection"), self.toggle("wrap", a.wrap_selection, cx, |this, v, cx| this.set(cx, |s| s.assists.wrap_selection = v))),
-            Self::row(c, i18n::t("settings.convert_notation"), self.toggle("conv", a.convert_notation, cx, |this, v, cx| this.set(cx, |s| s.assists.convert_notation = v))),
-            Self::row(c, i18n::t("settings.indent_manuscript"), self.toggle("indm", a.indent_manuscript, cx, |this, v, cx| this.set(cx, |s| s.assists.indent_manuscript = v))),
-            Self::row(c, i18n::t("settings.indent_elsewhere"), self.toggle("inde", a.indent_elsewhere, cx, |this, v, cx| this.set(cx, |s| s.assists.indent_elsewhere = v))),
-            Self::row(c, i18n::t("settings.indent_pasted"), self.toggle("indp", a.indent_pasted, cx, |this, v, cx| this.set(cx, |s| s.assists.indent_pasted = v))),
-            Self::row(c, i18n::t("settings.warn_period"), self.toggle("warn", a.warn_period, cx, |this, v, cx| this.set(cx, |s| s.assists.warn_period = v))),
-            Self::row(c, i18n::t("settings.warn_closing"), div().w(px(200.0)).child(Input::new(&self.closing).xsmall())),
-            Self::row(c, i18n::t("settings.tab_inserts"), self.choice("tab", tabs, a.tab_inserts, cx, |this, v, cx| this.set(cx, |s| s.assists.tab_inserts = v))),
+            Self::row(
+                c,
+                i18n::t("settings.wrap_selection"),
+                self.toggle("wrap", a.wrap_selection, cx, |this, v, cx| this.set(cx, |s| s.assists.wrap_selection = v)),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.convert_notation"),
+                self.toggle("conv", a.convert_notation, cx, |this, v, cx| {
+                    this.set(cx, |s| s.assists.convert_notation = v)
+                }),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.indent_manuscript"),
+                self.toggle("indm", a.indent_manuscript, cx, |this, v, cx| {
+                    this.set(cx, |s| s.assists.indent_manuscript = v)
+                }),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.indent_elsewhere"),
+                self.toggle("inde", a.indent_elsewhere, cx, |this, v, cx| {
+                    this.set(cx, |s| s.assists.indent_elsewhere = v)
+                }),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.indent_pasted"),
+                self.toggle("indp", a.indent_pasted, cx, |this, v, cx| this.set(cx, |s| s.assists.indent_pasted = v)),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.warn_period"),
+                self.toggle("warn", a.warn_period, cx, |this, v, cx| this.set(cx, |s| s.assists.warn_period = v)),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.warn_closing"),
+                div().w(px(200.0)).child(Input::new(&self.closing).xsmall()),
+            ),
+            Self::row(
+                c,
+                i18n::t("settings.tab_inserts"),
+                self.choice("tab", tabs, a.tab_inserts, cx, |this, v, cx| this.set(cx, |s| s.assists.tab_inserts = v)),
+            ),
         ]
     }
 
     fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
-            return vec![div().py_4().text_sm().text_color(c.muted).child(i18n::t("settings.no_project")).into_any_element()];
+            return vec![
+                div().py_4().text_sm().text_color(c.muted).child(i18n::t("settings.no_project")).into_any_element(),
+            ];
         };
         let m = p.read(cx).project().manifest().clone();
-        let modes = vec![(WritingMode::Vertical, i18n::t("mode.vertical")), (WritingMode::Horizontal, i18n::t("mode.horizontal"))];
-        let bases = vec![(CountBasis::NoWhitespace, i18n::t("count.no_whitespace")), (CountBasis::All, i18n::t("count.all"))];
+        let modes = vec![
+            (WritingMode::Vertical, i18n::t("mode.vertical")),
+            (WritingMode::Horizontal, i18n::t("mode.horizontal")),
+        ];
+        let bases =
+            vec![(CountBasis::NoWhitespace, i18n::t("count.no_whitespace")), (CountBasis::All, i18n::t("count.all"))];
         let mut narou: Vec<(char, String)> = vec![('・', "・".to_string())];
         narou.extend(ExplicitMark::ALL.iter().map(|x| (x.char(), x.char().to_string())));
         let mut out = Vec::new();
@@ -433,8 +559,20 @@ impl SettingsPage {
         if let Some(a) = &self.author {
             out.push(Self::row(c, i18n::t("settings.author"), div().w(px(260.0)).child(Input::new(a).xsmall())));
         }
-        out.push(Self::row(c, i18n::t("settings.default_mode"), self.choice("pmode", modes, m.default_mode, cx, |this, v, cx| this.update_project(cx, |m| m.default_mode = v))));
-        out.push(Self::row(c, i18n::t("settings.primary_count"), self.choice("pcount", bases, m.primary_count, cx, |this, v, cx| this.update_project(cx, |m| m.primary_count = v))));
+        out.push(Self::row(
+            c,
+            i18n::t("settings.default_mode"),
+            self.choice("pmode", modes, m.default_mode, cx, |this, v, cx| {
+                this.update_project(cx, |m| m.default_mode = v)
+            }),
+        ));
+        out.push(Self::row(
+            c,
+            i18n::t("settings.primary_count"),
+            self.choice("pcount", bases, m.primary_count, cx, |this, v, cx| {
+                this.update_project(cx, |m| m.primary_count = v)
+            }),
+        ));
         for site in [Site::Kakuyomu, Site::Narou] {
             let on = m.sites.contains(&site);
             out.push(Self::row(
@@ -450,17 +588,35 @@ impl SettingsPage {
                 }),
             ));
         }
-        out.push(Self::row(c, i18n::t("settings.keep_marks"), self.toggle("keep", m.keep_explicit_marks, cx, |this, v, cx| this.update_project(cx, |m| m.keep_explicit_marks = v))));
-        out.push(Self::row(c, i18n::t("settings.narou_emphasis"), self.choice("narou", narou, m.narou_emphasis, cx, |this, v, cx| this.update_project(cx, |m| m.narou_emphasis = v))));
+        out.push(Self::row(
+            c,
+            i18n::t("settings.keep_marks"),
+            self.toggle("keep", m.keep_explicit_marks, cx, |this, v, cx| {
+                this.update_project(cx, |m| m.keep_explicit_marks = v)
+            }),
+        ));
+        out.push(Self::row(
+            c,
+            i18n::t("settings.narou_emphasis"),
+            self.choice("narou", narou, m.narou_emphasis, cx, |this, v, cx| {
+                this.update_project(cx, |m| m.narou_emphasis = v)
+            }),
+        ));
         out.push(Self::row(
             c,
             i18n::t("settings.separator_blank"),
             self.stepper("sep", m.separator_blank_lines.to_string(), cx, |this, d, cx| {
-                this.update_project(cx, |m| m.separator_blank_lines = (m.separator_blank_lines as i32 + d).clamp(0, 5) as usize)
+                this.update_project(cx, |m| {
+                    m.separator_blank_lines = (m.separator_blank_lines as i32 + d).clamp(0, 5) as usize
+                })
             }),
         ));
         if let Some(s) = &self.separator {
-            out.push(Self::row(c, i18n::t("settings.separator_line"), div().w(px(200.0)).child(Input::new(s).xsmall())));
+            out.push(Self::row(
+                c,
+                i18n::t("settings.separator_line"),
+                div().w(px(200.0)).child(Input::new(s).xsmall()),
+            ));
         }
         out
     }
@@ -470,7 +626,16 @@ impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let cats = [Category::General, Category::Editor, Category::Typesetting, Category::Assists, Category::Project];
-        let mut nav = div().w(px(200.0)).flex_none().p_2().flex().flex_col().gap_1().border_r_1().border_color(c.border).bg(c.sidebar);
+        let mut nav = div()
+            .w(px(200.0))
+            .flex_none()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_r_1()
+            .border_color(c.border)
+            .bg(c.sidebar);
         for (i, k) in cats.iter().enumerate() {
             let k = *k;
             let sel = self.category == k;

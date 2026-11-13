@@ -341,7 +341,15 @@ impl Engine {
                 CK::Tofu => {
                     adv[i] = em;
                     let c = s[bounds[i]..].chars().next().unwrap();
-                    glyphs.push(RelGlyph { cluster: i as u32, kind: GlyphKind::Tofu(c), face: faces[0].id, glyph: 0, size: em, d_inline: 0.0, d_block: 0.0 });
+                    glyphs.push(RelGlyph {
+                        cluster: i as u32,
+                        kind: GlyphKind::Tofu(c),
+                        face: faces[0].id,
+                        glyph: 0,
+                        size: em,
+                        d_inline: 0.0,
+                        d_block: 0.0,
+                    });
                     i += 1;
                 }
                 CK::Tcy { group } => {
@@ -417,7 +425,9 @@ fn safe_cut(s: &str, bounds: &[usize], j: usize) -> bool {
     let prev = s[..bounds[j]].chars().next_back();
     let next = s[bounds[j]..].chars().next();
     match (prev, next) {
-        (Some(a), Some(b)) => !a.is_ascii_alphanumeric() && !b.is_ascii_alphanumeric() && (a as u32) >= 0x3000 && (b as u32) >= 0x3000,
+        (Some(a), Some(b)) => {
+            !a.is_ascii_alphanumeric() && !b.is_ascii_alphanumeric() && (a as u32) >= 0x3000 && (b as u32) >= 0x3000
+        }
         _ => false,
     }
 }
@@ -763,7 +773,8 @@ fn position(
     let n = base.n();
     let ls = style.letter_spacing * style.size;
     let gap = style.gap();
-    let mut out = ParagraphLayout { text_len: para.text.len(), pitch: style.pitch, size: style.size, ..Default::default() };
+    let mut out =
+        ParagraphLayout { text_len: para.text.len(), pitch: style.pitch, size: style.size, ..Default::default() };
     let mut boxes: Vec<ClusterBox> = Vec::with_capacity(n);
     let mut ruby_glyphs: Vec<PGlyph> = Vec::new();
     let mut ustart = 0;
@@ -912,7 +923,15 @@ fn position(
             } else {
                 (p_inline - icx * s, p_block + icy * s)
             };
-            glyphs.push(PGlyph { kind: GlyphKind::Upright, layer: Layer::Mark, face: face.id, glyph: gid, size: ruby_size, inline, block });
+            glyphs.push(PGlyph {
+                kind: GlyphKind::Upright,
+                layer: Layer::Mark,
+                face: face.id,
+                glyph: gid,
+                size: ruby_size,
+                inline,
+                block,
+            });
         }
     }
     out.clusters = boxes;
@@ -921,7 +940,14 @@ fn position(
 }
 
 fn cbox(base: &Shaped, c: usize, line: usize, i0: f32, i1: f32) -> ClusterBox {
-    ClusterBox { start: base.bounds[c] as u32, end: base.bounds[c + 1] as u32, line: line as u32, inline0: i0, inline1: i1, tcy: None }
+    ClusterBox {
+        start: base.bounds[c] as u32,
+        end: base.bounds[c + 1] as u32,
+        line: line as u32,
+        inline0: i0,
+        inline1: i1,
+        tcy: None,
+    }
 }
 
 // ---------------------------------------------------------------- queries
@@ -1008,7 +1034,11 @@ impl ParagraphLayout {
                     // Inside a horizontal-in-vertical cell: nearer gap by block.
                     let _ = a;
                     let mid = (a + b) / 2.0;
-                    return if bl > mid { (c.start as usize, Affinity::Downstream) } else { (c.end as usize, Affinity::Downstream) };
+                    return if bl > mid {
+                        (c.start as usize, Affinity::Downstream)
+                    } else {
+                        (c.end as usize, Affinity::Downstream)
+                    };
                 }
                 let mid = (c.inline0 + c.inline1) / 2.0;
                 if inline < mid {
@@ -1026,7 +1056,10 @@ impl ParagraphLayout {
 
     /// The ruby box under a point, if any (ED-15).
     pub fn ruby_at(&self, inline: f32, block: f32) -> Option<usize> {
-        self.rubies.iter().find(|r| inline >= r.inline0 && inline <= r.inline1 && block >= r.block0 && block <= r.block1).map(|r| r.span)
+        self.rubies
+            .iter()
+            .find(|r| inline >= r.inline0 && inline <= r.inline1 && block >= r.block0 && block <= r.block1)
+            .map(|r| r.span)
     }
 
     /// Inline extents per line of a byte range (selection and highlights).
@@ -1300,5 +1333,4 @@ mod tests {
         assert!(l.lines.len() > 500);
         eprintln!("20k-char paragraph: cold {first:?}, warm {second:?}");
     }
-
 }

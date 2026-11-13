@@ -42,11 +42,36 @@ pub const BUNDLED: &[Family] = &[
         class: FontClass::Sans,
         files: &[(400, "NotoSansJP-Regular.otf"), (700, "NotoSansJP-Bold.otf")],
     },
-    Family { id: "shippori-mincho", name: "Shippori Mincho", class: FontClass::Serif, files: &[(400, "ShipporiMincho-Regular.ttf")] },
-    Family { id: "zen-old-mincho", name: "Zen Old Mincho", class: FontClass::Serif, files: &[(400, "ZenOldMincho-Regular.ttf")] },
-    Family { id: "biz-udmincho", name: "BIZ UDMincho", class: FontClass::Serif, files: &[(400, "BIZUDMincho-Regular.ttf")] },
-    Family { id: "biz-udgothic", name: "BIZ UDGothic", class: FontClass::Sans, files: &[(400, "BIZUDGothic-Regular.ttf")] },
-    Family { id: "zen-maru-gothic", name: "Zen Maru Gothic", class: FontClass::Sans, files: &[(400, "ZenMaruGothic-Regular.ttf")] },
+    Family {
+        id: "shippori-mincho",
+        name: "Shippori Mincho",
+        class: FontClass::Serif,
+        files: &[(400, "ShipporiMincho-Regular.ttf")],
+    },
+    Family {
+        id: "zen-old-mincho",
+        name: "Zen Old Mincho",
+        class: FontClass::Serif,
+        files: &[(400, "ZenOldMincho-Regular.ttf")],
+    },
+    Family {
+        id: "biz-udmincho",
+        name: "BIZ UDMincho",
+        class: FontClass::Serif,
+        files: &[(400, "BIZUDMincho-Regular.ttf")],
+    },
+    Family {
+        id: "biz-udgothic",
+        name: "BIZ UDGothic",
+        class: FontClass::Sans,
+        files: &[(400, "BIZUDGothic-Regular.ttf")],
+    },
+    Family {
+        id: "zen-maru-gothic",
+        name: "Zen Maru Gothic",
+        class: FontClass::Sans,
+        files: &[(400, "ZenMaruGothic-Regular.ttf")],
+    },
     Family { id: "klee-one", name: "Klee One", class: FontClass::Serif, files: &[(400, "KleeOne-Regular.ttf")] },
 ];
 
@@ -99,7 +124,11 @@ pub struct Face {
 
 impl std::fmt::Debug for Face {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Face").field("id", &self.id).field("family", &self.family).field("weight", &self.weight).finish()
+        f.debug_struct("Face")
+            .field("id", &self.id)
+            .field("family", &self.family)
+            .field("weight", &self.weight)
+            .finish()
     }
 }
 
@@ -343,8 +372,11 @@ mod tests {
         let r = registry();
         for fam in ["noto-serif-jp", "noto-sans-jp"] {
             let f = r.face(r.load(fam, 400).unwrap());
-            let missing: Vec<char> =
-                ruqoku_core::doc::ExplicitMark::ALL.iter().map(|m| m.char()).filter(|&c| f.glyph_for(c).is_none()).collect();
+            let missing: Vec<char> = ruqoku_core::doc::ExplicitMark::ALL
+                .iter()
+                .map(|m| m.char())
+                .filter(|&c| f.glyph_for(c).is_none())
+                .collect();
             // Recorded rather than required: missing marks are drawn geometrically.
             if !missing.is_empty() {
                 eprintln!("{fam} lacks marks {missing:?}; geometric fallback is used");

@@ -69,7 +69,10 @@ impl Folder {
 pub enum Content {
     Bytes(Arc<Vec<u8>>),
     /// A document body; `blank` lists paragraphs written as blank (TA-9).
-    Text { doc: Document, blank: Vec<usize> },
+    Text {
+        doc: Document,
+        blank: Vec<usize>,
+    },
 }
 
 impl Content {
@@ -155,7 +158,8 @@ impl SaveQueue {
             committer,
         });
         let s = shared.clone();
-        let worker = std::thread::Builder::new().name("ruqoku-save".into()).spawn(move || worker(s)).expect("spawn save thread");
+        let worker =
+            std::thread::Builder::new().name("ruqoku-save".into()).spawn(move || worker(s)).expect("spawn save thread");
         SaveQueue { shared, worker: Some(worker) }
     }
 
@@ -219,7 +223,8 @@ impl SaveQueue {
         if st.failures.is_empty() && st.jobs.is_empty() && st.in_flight.is_empty() {
             Ok(())
         } else {
-            let mut f: Vec<Failure> = st.failures.iter().map(|(p, e)| Failure { path: p.clone(), error: e.clone() }).collect();
+            let mut f: Vec<Failure> =
+                st.failures.iter().map(|(p, e)| Failure { path: p.clone(), error: e.clone() }).collect();
             for p in st.jobs.keys().chain(st.in_flight.iter()) {
                 if !st.failures.contains_key(p) && !f.iter().any(|x| &x.path == p) {
                     f.push(Failure { path: p.clone(), error: "timed out".into() });
@@ -359,7 +364,15 @@ fn worker(s: Arc<Shared>) {
                         }
                         _ => {
                             let now = Instant::now();
-                            let job = Job { content: c, folder, first: now, last: now, immediate: true, retry_at: Some(retry_at), generation };
+                            let job = Job {
+                                content: c,
+                                folder,
+                                first: now,
+                                last: now,
+                                immediate: true,
+                                retry_at: Some(retry_at),
+                                generation,
+                            };
                             st.jobs.insert(p, job);
                         }
                     }

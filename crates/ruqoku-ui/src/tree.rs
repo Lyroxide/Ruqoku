@@ -13,9 +13,9 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
-    div, prelude::*, px, uniform_list,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::i18n;
@@ -69,7 +69,12 @@ impl Focusable for TreeView {
 impl TreeView {
     /// `expanded` is the saved expansion. When it is empty the tree opens
     /// with the manuscript and the custom roots expanded.
-    pub fn new(project: Entity<ProjectModel>, notices: Entity<Notices>, expanded: &[ItemId], cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        project: Entity<ProjectModel>,
+        notices: Entity<Notices>,
+        expanded: &[ItemId],
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut open: HashSet<ItemId> = expanded.iter().cloned().collect();
         if open.is_empty() {
             let p = project.read(cx).project();
@@ -453,7 +458,11 @@ impl TreeView {
                     .flex()
                     .justify_center()
                     .cursor_pointer()
-                    .child(Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(c.muted))
+                    .child(
+                        Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                            .xsmall()
+                            .text_color(c.muted),
+                    )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.toggle_expanded(&id2, cx)
@@ -529,11 +538,15 @@ impl Render for TreeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let count = self.rows(cx).len();
-        let list = uniform_list("tree-rows", count, cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)))
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .min_h_0()
-            .py_1();
+        let list = uniform_list(
+            "tree-rows",
+            count,
+            cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+        )
+        .track_scroll(&self.scroll)
+        .flex_1()
+        .min_h_0()
+        .py_1();
         let toolbar = div()
             .h(px(34.0))
             .px_2()
@@ -561,7 +574,9 @@ impl Render for TreeView {
                             .xsmall()
                             .icon(IconName::Folder)
                             .tooltip(i18n::t("item.new_folder"))
-                            .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)),
+                            ),
                     ),
             );
         div()
@@ -572,9 +587,13 @@ impl Render for TreeView {
             .on_action(cx.listener(Self::expand))
             .on_action(cx.listener(Self::collapse))
             .on_action(cx.listener(Self::open))
-            .on_action(cx.listener(|this, _: &TreeRename, window, cx| this.on_selected(cx, |this, s, cx| this.start_rename(s, window, cx))))
+            .on_action(cx.listener(|this, _: &TreeRename, window, cx| {
+                this.on_selected(cx, |this, s, cx| this.start_rename(s, window, cx))
+            }))
             .on_action(cx.listener(|this, _: &TreeTrash, _, cx| this.on_selected(cx, |this, s, cx| this.trash(s, cx))))
-            .on_action(cx.listener(|this, _: &TreeRestore, _, cx| this.on_selected(cx, |this, s, cx| this.restore(s, cx))))
+            .on_action(
+                cx.listener(|this, _: &TreeRestore, _, cx| this.on_selected(cx, |this, s, cx| this.restore(s, cx))),
+            )
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(|this, _: &TreeMoveUp, _, cx| this.nudge(Nudge::Up, cx)))

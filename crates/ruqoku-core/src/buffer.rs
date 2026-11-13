@@ -152,7 +152,14 @@ impl Buffer {
 
     /// A direct edit with no assists (paste without assists, cut, delete of a
     /// selection, programmatic changes).
-    pub fn replace(&mut self, kind: StepKind, range: Range<Pos>, frag: &[Paragraph], mode: InsertMode, before: Selection) -> Option<Edit> {
+    pub fn replace(
+        &mut self,
+        kind: StepKind,
+        range: Range<Pos>,
+        frag: &[Paragraph],
+        mode: InsertMode,
+        before: Selection,
+    ) -> Option<Edit> {
         if self.read_only {
             return None;
         }
@@ -170,7 +177,12 @@ impl Buffer {
 
     /// Runs a command that edits the document and returns its changes (span
     /// commands, format indentation) and records them as one step.
-    pub fn command<T>(&mut self, kind: StepKind, before: Selection, f: impl FnOnce(&mut Document) -> (Vec<Change>, Selection, T)) -> Option<T> {
+    pub fn command<T>(
+        &mut self,
+        kind: StepKind,
+        before: Selection,
+        f: impl FnOnce(&mut Document) -> (Vec<Change>, Selection, T),
+    ) -> Option<T> {
         if self.read_only {
             return None;
         }
@@ -312,7 +324,10 @@ mod tests {
         // The typed text and the indent assist after it (TA-14), each with its step.
         let causes: Vec<Cause> = d.applied.iter().map(|a| a.cause).collect();
         let seq = b.history.latest_seq().unwrap();
-        assert!(matches!(causes[..], [Cause::Edit { kind: StepKind::Ime, seq: s0 }, Cause::Edit { kind: StepKind::Assist, seq: s1 }] if s0 < s1 && s1 == seq), "{causes:?}");
+        assert!(
+            matches!(causes[..], [Cause::Edit { kind: StepKind::Ime, seq: s0 }, Cause::Edit { kind: StepKind::Assist, seq: s1 }] if s0 < s1 && s1 == seq),
+            "{causes:?}"
+        );
         assert_eq!(b.take_delta(), None);
         b.undo();
         let d = b.take_delta().unwrap();
@@ -339,7 +354,13 @@ mod tests {
     fn positions_follow_their_text_through_a_delta() {
         let mut b = Buffer::new("x", notation::read_document("一二三\n四五六"), false);
         let caret = Selection::caret(Pos::new(0, 3));
-        b.replace(StepKind::Paste, caret.range(), &[Paragraph::new("あ"), Paragraph::new("い")], InsertMode::Paste, caret);
+        b.replace(
+            StepKind::Paste,
+            caret.range(),
+            &[Paragraph::new("あ"), Paragraph::new("い")],
+            InsertMode::Paste,
+            caret,
+        );
         let at = Selection::caret(Pos::new(1, 3));
         b.replace(StepKind::Delete, Pos::new(1, 3)..Pos::new(1, 6), &[Paragraph::default()], InsertMode::Typed, at);
         let d = b.take_delta().unwrap();

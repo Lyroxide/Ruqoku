@@ -3,8 +3,8 @@
 //! is the workspace's.
 
 use gpui_kit::{
-    Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::*, px,
+    Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
 use ruqoku_core::count;
@@ -50,7 +50,14 @@ impl Focusable for Chooser {
 }
 
 impl Chooser {
-    pub fn new(purpose: Purpose, subject: Vec<ItemId>, manifest: &Manifest, last: Option<&str>, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        purpose: Purpose,
+        subject: Vec<ItemId>,
+        manifest: &Manifest,
+        last: Option<&str>,
+        anchor: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let profiles = ordered_profiles(manifest);
         let last = last.and_then(|k| Profile::ALL.into_iter().find(|p| p.key() == k));
         let index = last.and_then(|l| profiles.iter().position(|p| *p == l)).unwrap_or(0);
@@ -132,11 +139,9 @@ impl Render for Chooser {
             .absolute()
             .inset_0()
             .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(ChooserEvent::Dismissed)));
-        div()
-            .absolute()
-            .inset_0()
-            .child(backdrop)
-            .child(deferred(anchored().position(anchor).snap_to_window_with_margin(px(8.0)).child(list)).with_priority(2))
+        div().absolute().inset_0().child(backdrop).child(
+            deferred(anchored().position(anchor).snap_to_window_with_margin(px(8.0)).child(list)).with_priority(2),
+        )
     }
 }
 
@@ -177,9 +182,9 @@ pub fn convert(docs: &[(ItemId, Document)], profile: Profile, purpose: Purpose, 
 
 fn problem_text(k: &ProblemKind) -> String {
     match k {
-        ProblemKind::RubyBaseTooLong { max, .. } | ProblemKind::RubyTextTooLong { max, .. } | ProblemKind::TooLong { max, .. } => {
-            i18n::t_args(k.key(), &[("max", &i18n::format_int(*max))])
-        }
+        ProblemKind::RubyBaseTooLong { max, .. }
+        | ProblemKind::RubyTextTooLong { max, .. }
+        | ProblemKind::TooLong { max, .. } => i18n::t_args(k.key(), &[("max", &i18n::format_int(*max))]),
         ProblemKind::TooShort { min, .. } => i18n::t_args(k.key(), &[("min", &i18n::format_int(*min))]),
         _ => i18n::t(k.key()),
     }

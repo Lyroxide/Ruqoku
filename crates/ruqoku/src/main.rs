@@ -12,7 +12,9 @@ use tracing_subscriber::prelude::*;
 fn init_logging() {
     let filter = EnvFilter::try_from_env("RUQOKU_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     let dir = ruqoku_core::settings::paths::log_dir();
-    let file = std::fs::create_dir_all(&dir).ok().and_then(|_| OpenOptions::new().create(true).append(true).open(dir.join("ruqoku.log")).ok());
+    let file = std::fs::create_dir_all(&dir)
+        .ok()
+        .and_then(|_| OpenOptions::new().create(true).append(true).open(dir.join("ruqoku.log")).ok());
     let stderr = fmt::layer().with_writer(std::io::stderr).with_target(false);
     let registry = tracing_subscriber::registry().with(filter).with(stderr);
     match file {

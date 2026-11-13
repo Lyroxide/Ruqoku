@@ -160,7 +160,8 @@ impl ProjectModel {
     fn assist_for(&self, id: &str, cx: &App) -> (AssistConfig, Vec<char>, bool) {
         let s = &cx.global::<EditorConfig>().settings.assists;
         let indent = self.project.indent_enabled(id, s.indent_manuscript, s.indent_elsewhere);
-        let closing = if s.warn_period && self.project.manifest().warn_period { s.closing_watched() } else { Vec::new() };
+        let closing =
+            if s.warn_period && self.project.manifest().warn_period { s.closing_watched() } else { Vec::new() };
         (s.config(indent), closing, s.indent_pasted)
     }
 

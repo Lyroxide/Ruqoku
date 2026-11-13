@@ -14,8 +14,9 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, StyleRefinement, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::export::Profile;
@@ -395,10 +396,15 @@ impl Workspace {
             let is_doc = |path: &PathBuf| docs.iter().any(|(t, _)| t == path);
             let failing = queue.failing_paths();
             let ordered = failing.iter().filter(|p| is_doc(p)).chain(failing.iter().filter(|p| !is_doc(p)));
-            let candidates: Vec<(PathBuf, Vec<u8>)> = ordered.filter_map(|p| queue.pending_bytes(p).map(|b| (p.clone(), b))).collect();
+            let candidates: Vec<(PathBuf, Vec<u8>)> =
+                ordered.filter_map(|p| queue.pending_bytes(p).map(|b| (p.clone(), b))).collect();
             let pick = candidates.iter().position(|(p, b)| self.rescued.get(p) != Some(&hash(b))).unwrap_or(0);
             let Some((path, bytes)) = candidates.into_iter().nth(pick) else { return };
-            let name = docs.iter().find(|(t, _)| *t == path).and_then(|(_, id)| p.item(id).map(display_title)).unwrap_or_else(|| "text".into());
+            let name = docs
+                .iter()
+                .find(|(t, _)| *t == path)
+                .and_then(|(_, id)| p.item(id).map(display_title))
+                .unwrap_or_else(|| "text".into());
             (path, bytes, name)
         };
         let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
@@ -473,7 +479,14 @@ impl Workspace {
         self.run_profile(profile, Purpose::Copy, subject, window, cx);
     }
 
-    fn run_profile(&mut self, profile: Profile, purpose: Purpose, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_profile(
+        &mut self,
+        profile: Profile,
+        purpose: Purpose,
+        subject: Vec<ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // AS-2: flush before copy and export.
         self.commit_compositions(window, cx);
         let model = self.project.read(cx);
@@ -495,7 +508,8 @@ impl Workspace {
         match purpose {
             Purpose::Copy => {
                 cx.write_to_clipboard(ClipboardItem::new_string(converted.text));
-                let msg = i18n::t_args("copy.done", &[("n", &i18n::format_chars(converted.chars)), ("profile", &pname)]);
+                let msg =
+                    i18n::t_args("copy.done", &[("n", &i18n::format_chars(converted.chars)), ("profile", &pname)]);
                 self.notices.update(cx, |n, cx| n.post(msg, converted.detail, false, sticky, cx));
             }
             Purpose::Export => {
@@ -510,7 +524,10 @@ impl Workspace {
                         let _ = this.update(cx, |ws: &mut Workspace, cx| {
                             ws.notices.update(cx, |n, cx| match r {
                                 Ok(()) => {
-                                    let msg = i18n::t_args("export.done", &[("path", &path.display().to_string()), ("profile", &pname)]);
+                                    let msg = i18n::t_args(
+                                        "export.done",
+                                        &[("path", &path.display().to_string()), ("profile", &pname)],
+                                    );
                                     n.post(msg, detail, false, sticky, cx)
                                 }
                                 Err(e) => n.error(i18n::t_args("export.failed", &[("error", &e.to_string())]), cx),
@@ -667,7 +684,10 @@ impl Render for Workspace {
         let title_bar = self.render_title_bar(&c, cx);
         let width = self.state.tree_width.clamp(160.0, 480.0);
         // The tree re-renders only when it is notified, not on every frame of the text.
-        let tree = self.state.tree_visible.then(|| self.tree.clone().cached(StyleRefinement::default().w(px(width)).flex_none().h_full()));
+        let tree = self
+            .state
+            .tree_visible
+            .then(|| self.tree.clone().cached(StyleRefinement::default().w(px(width)).flex_none().h_full()));
         let panes = self.render_panes(&c);
         let status = self.render_status_bar(&c, cx);
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
@@ -684,7 +704,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_warning))
             .on_action(cx.listener(|ws, _: &CopyKakuyomu, window, cx| ws.copy_direct(Profile::Kakuyomu, window, cx)))
             .on_action(cx.listener(|ws, _: &CopyNarou, window, cx| ws.copy_direct(Profile::Narou, window, cx)))
-            .on_action(cx.listener(|ws, _: &CopyPlainReadings, window, cx| ws.copy_direct(Profile::PlainReadings, window, cx)))
+            .on_action(
+                cx.listener(|ws, _: &CopyPlainReadings, window, cx| ws.copy_direct(Profile::PlainReadings, window, cx)),
+            )
             .on_action(cx.listener(|ws, _: &CopyPlainText, window, cx| ws.copy_direct(Profile::PlainText, window, cx)))
             .on_action(cx.listener(|ws, _: &NewDocument, window, cx| ws.create(ItemKind::Text, window, cx)))
             .on_action(cx.listener(|ws, _: &NewFolder, window, cx| ws.create(ItemKind::Folder, window, cx)))

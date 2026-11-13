@@ -99,7 +99,9 @@ pub fn is_hiragana(c: char) -> bool {
 }
 
 pub fn is_katakana(c: char) -> bool {
-    ('\u{30A0}'..='\u{30FF}').contains(&c) || ('\u{31F0}'..='\u{31FF}').contains(&c) || ('\u{FF66}'..='\u{FF9F}').contains(&c)
+    ('\u{30A0}'..='\u{30FF}').contains(&c)
+        || ('\u{31F0}'..='\u{31FF}').contains(&c)
+        || ('\u{FF66}'..='\u{FF9F}').contains(&c)
 }
 
 pub fn is_kana(c: char) -> bool {
@@ -150,13 +152,11 @@ pub fn is_punctuation(c: char) -> bool {
 }
 
 /// Appendix A: closing brackets (line-start prohibited).
-pub const CLOSING_BRACKETS: &[char] = &[
-    '）', '〕', '］', '｝', '〉', '》', '」', '』', '】', '〙', '〗', '〟', '’', '”', '｠', '»', ')', ']', '}',
-];
+pub const CLOSING_BRACKETS: &[char] =
+    &['）', '〕', '］', '｝', '〉', '》', '」', '』', '】', '〙', '〗', '〟', '’', '”', '｠', '»', ')', ']', '}'];
 /// Appendix A: opening brackets (line-end prohibited).
-pub const OPENING_BRACKETS: &[char] = &[
-    '（', '〔', '［', '｛', '〈', '《', '「', '『', '【', '〘', '〖', '〝', '‘', '“', '｟', '«', '(', '[', '{',
-];
+pub const OPENING_BRACKETS: &[char] =
+    &['（', '〔', '［', '｛', '〈', '《', '「', '『', '【', '〘', '〖', '〝', '‘', '“', '｟', '«', '(', '[', '{'];
 
 pub fn is_closing_bracket(c: char) -> bool {
     CLOSING_BRACKETS.contains(&c)
@@ -181,8 +181,27 @@ pub fn is_line_start_prohibited(c: char, strictness: Strictness) -> bool {
     if is_closing_bracket(c) {
         return true;
     }
-    if matches!(c, '、' | '。' | '，' | '．' | ',' | '.' | '・' | '：' | '；' | ':' | ';' | '！' | '？' | '‼' | '⁇' | '⁈' | '⁉' | '!' | '?')
-    {
+    if matches!(
+        c,
+        '、' | '。'
+            | '，'
+            | '．'
+            | ','
+            | '.'
+            | '・'
+            | '：'
+            | '；'
+            | ':'
+            | ';'
+            | '！'
+            | '？'
+            | '‼'
+            | '⁇'
+            | '⁈'
+            | '⁉'
+            | '!'
+            | '?'
+    ) {
         return true;
     }
     if matches!(c, '々' | '〻' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ') {
@@ -194,8 +213,29 @@ pub fn is_line_start_prohibited(c: char, strictness: Strictness) -> bool {
         }
         if matches!(
             c,
-            'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' | 'ゕ' | 'ゖ' | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ'
-                | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+            'ぁ' | 'ぃ'
+                | 'ぅ'
+                | 'ぇ'
+                | 'ぉ'
+                | 'っ'
+                | 'ゃ'
+                | 'ゅ'
+                | 'ょ'
+                | 'ゎ'
+                | 'ゕ'
+                | 'ゖ'
+                | 'ァ'
+                | 'ィ'
+                | 'ゥ'
+                | 'ェ'
+                | 'ォ'
+                | 'ッ'
+                | 'ャ'
+                | 'ュ'
+                | 'ョ'
+                | 'ヮ'
+                | 'ヵ'
+                | 'ヶ'
         ) || ('\u{31F0}'..='\u{31FF}').contains(&c)
         {
             return true;

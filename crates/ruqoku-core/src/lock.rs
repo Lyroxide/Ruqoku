@@ -127,7 +127,12 @@ pub fn acquire(path: &Path, force: bool) -> Result<ProjectLock, LockError> {
     acquire_as(path, force, my_info(), holder_alive)
 }
 
-fn acquire_as(path: &Path, force: bool, info: LockInfo, alive: impl Fn(&LockInfo) -> bool) -> Result<ProjectLock, LockError> {
+fn acquire_as(
+    path: &Path,
+    force: bool,
+    info: LockInfo,
+    alive: impl Fn(&LockInfo) -> bool,
+) -> Result<ProjectLock, LockError> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(LockError::Io)?;
     }
@@ -200,7 +205,10 @@ fn publish(path: &Path, body: &[u8]) -> io::Result<bool> {
 /// process dies, and a lock is only ever created where none exists, so a lock
 /// still holding `seen` under the guard is the one judged stale.
 fn reclaim(path: &Path, seen: &[u8]) {
-    let Ok(guard) = OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("reclaim")) else { return };
+    let Ok(guard) = OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("reclaim"))
+    else {
+        return;
+    };
     if guard.lock().is_ok() && fs::read(path).ok().as_deref() == Some(seen) {
         let _ = fs::remove_file(path);
     }

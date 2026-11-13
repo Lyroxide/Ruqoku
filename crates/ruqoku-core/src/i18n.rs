@@ -80,7 +80,9 @@ fn sys_locale() -> Option<String> {
 fn sys_locale() -> Option<String> {
     let out = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
-    s.split(['"', ',', '(', ')', '\n', ' ']).find(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(str::to_string)
+    s.split(['"', ',', '(', ')', '\n', ' '])
+        .find(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .map(str::to_string)
 }
 
 /// Looks up `key` in `lang`, falling back to English, then to the key itself.
@@ -134,8 +136,20 @@ pub fn format_date(year: i32, month: u8, day: u8) -> String {
     match lang() {
         Lang::Ja => format!("{year}年{month}月{day}日"),
         Lang::En => {
-            const M: [&str; 12] =
-                ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+            const M: [&str; 12] = [
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
+            ];
             format!("{} {day}, {year}", M[(month as usize).saturating_sub(1).min(11)])
         }
     }

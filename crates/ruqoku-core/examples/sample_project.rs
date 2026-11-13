@@ -25,11 +25,8 @@ fn main() {
     std::fs::create_dir_all(&parent).unwrap();
     let root = Project::create(&parent, "サンプル", Template::WebNovel, WritingMode::Vertical, Lang::Ja).unwrap();
     let mut p = Project::open(&root, false).unwrap();
-    let episode = p
-        .manuscript_documents()
-        .into_iter()
-        .find(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Text))
-        .unwrap();
+    let episode =
+        p.manuscript_documents().into_iter().find(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Text)).unwrap();
     p.save_text(&episode, notation::read_document(PASSAGE), Vec::new());
     if chars > 0 {
         let id = p.create_item(ItemKind::Text, "長編", Place::After(episode.clone())).unwrap();

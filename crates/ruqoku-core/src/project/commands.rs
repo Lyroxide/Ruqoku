@@ -194,7 +194,10 @@ impl Project {
     /// Runs `f` as one transaction. On success every changed item is queued
     /// for writing (AS-3) and the states before are returned; on failure they
     /// are put back.
-    pub(super) fn run<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, StoreError>) -> Result<(R, Touched), StoreError> {
+    pub(super) fn run<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<R, StoreError>,
+    ) -> Result<(R, Touched), StoreError> {
         assert!(self.tx.is_none(), "nested transaction");
         self.tx = Some(Vec::new());
         let r = f(self);
@@ -206,7 +209,10 @@ impl Project {
                 _ => true,
             })
             .collect();
-        let r = r.and_then(|v| if changed.iter().all(|(id, _)| is_valid_id(id)) { Ok(v) } else { Err(StoreError::InvalidId) });
+        let r =
+            r.and_then(
+                |v| if changed.iter().all(|(id, _)| is_valid_id(id)) { Ok(v) } else { Err(StoreError::InvalidId) },
+            );
         match r {
             Ok(v) => {
                 for (id, _) in &changed {
@@ -288,13 +294,18 @@ impl Project {
                 }
             }
             p.rebuild_children();
-            let trash: Vec<ItemId> = e.restores.iter().filter(|r| matches!(r.target, Target::Trash)).map(|r| r.id.clone()).collect();
+            let trash: Vec<ItemId> =
+                e.restores.iter().filter(|r| matches!(r.target, Target::Trash)).map(|r| r.id.clone()).collect();
             if !trash.is_empty() {
                 p.trash_in(&trash)?;
             }
             Ok(())
         })?;
-        let outcome = Outcome { kind: e.kind, subject: e.subject.clone(), items: e.restores.iter().map(|r| r.id.clone()).collect() };
+        let outcome = Outcome {
+            kind: e.kind,
+            subject: e.subject.clone(),
+            items: e.restores.iter().map(|r| r.id.clone()).collect(),
+        };
         Ok((self.entry(e.kind, e.subject, changed), outcome))
     }
 
@@ -501,7 +512,8 @@ impl Project {
                 return Err(StoreError::IntoItself);
             }
         }
-        let kinds: Vec<ItemKind> = moving.iter().flat_map(|id| self.subtree(id)).filter_map(|d| self.items.get(&d).map(|i| i.kind)).collect();
+        let kinds: Vec<ItemKind> =
+            moving.iter().flat_map(|id| self.subtree(id)).filter_map(|d| self.items.get(&d).map(|i| i.kind)).collect();
         self.check_container(&parent, kinds)?;
         let mut after = self.siblings(&parent, &moving);
         after.splice(idx..idx, moving.iter().cloned());
@@ -556,7 +568,11 @@ impl Project {
         let deleted = util::now_rfc3339();
         for (id, key) in moving.iter().zip(keys) {
             let it = self.item_mut(id).unwrap();
-            it.trash = Some(TrashInfo { from_parent: it.parent.clone().unwrap_or_default(), from_order: it.order.clone(), deleted: deleted.clone() });
+            it.trash = Some(TrashInfo {
+                from_parent: it.parent.clone().unwrap_or_default(),
+                from_order: it.order.clone(),
+                deleted: deleted.clone(),
+            });
             it.parent = Some(trash.clone());
             it.order = key;
         }
@@ -577,7 +593,8 @@ impl Project {
         let it = self.items.get(id).ok_or(StoreError::NoSuchItem)?;
         let Some(info) = it.trash.clone() else { return Ok(()) };
         let kinds: Vec<ItemKind> = self.subtree(id).iter().filter_map(|d| self.items.get(d).map(|i| i.kind)).collect();
-        let parent = if self.check_container(&info.from_parent, kinds).is_ok() && !self.is_within(&info.from_parent, id) {
+        let parent = if self.check_container(&info.from_parent, kinds).is_ok() && !self.is_within(&info.from_parent, id)
+        {
             info.from_parent.clone()
         } else {
             self.manifest.research.clone()

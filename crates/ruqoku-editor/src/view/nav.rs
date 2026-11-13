@@ -173,7 +173,8 @@ impl EditorView {
         let c = l.caret(p.pos.off, self.aff);
         let page = dir * (g.viewport - g.style.pitch * 2.0);
         let start = self.rows.start(self.rows.para_row(p.src, p.pos.para));
-        let block = (start + c.line as f32 * g.style.pitch + g.style.pitch / 2.0 + page).clamp(0.0, self.rows.total() - 1.0);
+        let block =
+            (start + c.line as f32 * g.style.pitch + g.style.pitch / 2.0 + page).clamp(0.0, self.rows.total() - 1.0);
         self.scroll = (self.scroll + page).max(0.0);
         let goal = *self.goal.get_or_insert(c.inline);
         let (s, i) = self.para_at_block(block);
@@ -199,7 +200,11 @@ impl EditorView {
     }
 
     /// The ruby span under a screen point: (source, paragraph, span index).
-    pub(super) fn ruby_at_point(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(usize, usize, usize)> {
+    pub(super) fn ruby_at_point(
+        &mut self,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<(usize, usize, usize)> {
         let g = self.geom.clone()?;
         let (inline, block) = g.unmap(pos, self.scroll);
         let row = self.rows.at(block);
@@ -222,7 +227,13 @@ impl EditorView {
 
     // ------------------------------------------------------------ movement actions
 
-    fn mv(&mut self, extend: bool, f: impl FnOnce(&mut Self, DocPos, &mut Context<Self>) -> (DocPos, Affinity), keep_goal: bool, cx: &mut Context<Self>) {
+    fn mv(
+        &mut self,
+        extend: bool,
+        f: impl FnOnce(&mut Self, DocPos, &mut Context<Self>) -> (DocPos, Affinity),
+        keep_goal: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.composing.is_some() {
             return;
         }
@@ -243,7 +254,12 @@ impl EditorView {
             self.change_selection(ViewSelection::caret(p), Affinity::Downstream, cx);
             return;
         }
-        self.mv(extend, |v, p, cx| (if forward { v.next_char(p, cx) } else { v.prev_char(p, cx) }, Affinity::Downstream), false, cx);
+        self.mv(
+            extend,
+            |v, p, cx| (if forward { v.next_char(p, cx) } else { v.prev_char(p, cx) }, Affinity::Downstream),
+            false,
+            cx,
+        );
     }
 
     fn para_step(&self, p: DocPos, forward: bool, cx: &App) -> DocPos {

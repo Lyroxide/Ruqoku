@@ -18,7 +18,8 @@ pub enum Step {
     FlushDir,
 }
 
-pub const STEPS: [Step; 6] = [Step::CreateTemp, Step::WriteTemp, Step::CopyPermissions, Step::FlushTemp, Step::Rename, Step::FlushDir];
+pub const STEPS: [Step; 6] =
+    [Step::CreateTemp, Step::WriteTemp, Step::CopyPermissions, Step::FlushTemp, Step::Rename, Step::FlushDir];
 
 /// A hook consulted before each step; returning an error aborts the write
 /// there (failure injection).

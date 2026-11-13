@@ -62,7 +62,13 @@ impl EditorView {
 }
 
 impl EntityInputHandler for EditorView {
-    fn text_for_range(&mut self, range: Range<usize>, adjusted: &mut Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         let src = self.ime_src();
         self.ensure_lens16(src, cx);
         let m = self.utf16(src, true, cx);
@@ -81,7 +87,10 @@ impl EntityInputHandler for EditorView {
         }
         // A selection crossing documents is seen in part, within this one.
         let r = self.range_in(src, cx);
-        Some(UTF16Selection { range: m.pos_to_u16(r.start)..m.pos_to_u16(r.end), reversed: self.sel.head < self.sel.anchor })
+        Some(UTF16Selection {
+            range: m.pos_to_u16(r.start)..m.pos_to_u16(r.end),
+            reversed: self.sel.head < self.sel.anchor,
+        })
     }
 
     fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
@@ -98,7 +107,13 @@ impl EntityInputHandler for EditorView {
         window.notify_text_input_changed(&self.focus);
     }
 
-    fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(c) = self.composing.take() {
             // IM-4: committing is an insertion like any other.
             self.sel = Self::comp_target(&c);
@@ -180,7 +195,13 @@ impl EntityInputHandler for EditorView {
         window.notify_text_input_changed(&self.focus);
     }
 
-    fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
         let src = self.ime_src();
         self.ensure_lens16(src, cx);
         let comp = self.composing.as_ref().filter(|c| c.src == src).map(|c| c.comp.clone());
@@ -218,8 +239,12 @@ impl EntityInputHandler for EditorView {
                 };
                 if same_line {
                     return Some(match g.mode {
-                        WritingMode::Horizontal => Bounds::from_corners(a.origin, point(b.left().max(a.right()), a.bottom())),
-                        WritingMode::Vertical => Bounds::from_corners(a.origin, point(a.right(), b.top().max(a.bottom()))),
+                        WritingMode::Horizontal => {
+                            Bounds::from_corners(a.origin, point(b.left().max(a.right()), a.bottom()))
+                        }
+                        WritingMode::Vertical => {
+                            Bounds::from_corners(a.origin, point(a.right(), b.top().max(a.bottom())))
+                        }
                     });
                 }
             }

@@ -7,8 +7,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::*, px,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*,
+    px,
 };
 
 use ruqoku_core::i18n;
@@ -61,7 +61,14 @@ impl StartScreen {
             }
         })];
         title.update(cx, |s, cx| s.focus(window, cx));
-        self.form = Some(NewForm { title, parent: default_parent(), template: Template::WebNovel, mode: WritingMode::Vertical, error: None, _subs: subs });
+        self.form = Some(NewForm {
+            title,
+            parent: default_parent(),
+            template: Template::WebNovel,
+            mode: WritingMode::Vertical,
+            error: None,
+            _subs: subs,
+        });
         cx.notify();
     }
 
@@ -113,7 +120,9 @@ impl StartScreen {
     fn render_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = chrome(cx);
         let f = self.form.as_ref().unwrap();
-        let seg = |id: &'static str, label: String, on: bool| Button::new(id).small().label(label).selected(on).when(!on, |b| b.ghost());
+        let seg = |id: &'static str, label: String, on: bool| {
+            Button::new(id).small().label(label).selected(on).when(!on, |b| b.ghost())
+        };
         let field = |label: String, body: AnyElement| {
             div().flex().flex_col().gap_1().child(div().text_xs().text_color(c.muted).child(label)).child(body)
         };
@@ -152,18 +161,22 @@ impl StartScreen {
                 div()
                     .flex()
                     .gap_1()
-                    .child(seg("tpl-web", i18n::t("template.web_novel"), f.template == Template::WebNovel).on_click(cx.listener(|s, _, _, cx| {
-                        if let Some(f) = &mut s.form {
-                            f.template = Template::WebNovel;
-                        }
-                        cx.notify();
-                    })))
-                    .child(seg("tpl-blank", i18n::t("template.blank"), f.template == Template::Blank).on_click(cx.listener(|s, _, _, cx| {
-                        if let Some(f) = &mut s.form {
-                            f.template = Template::Blank;
-                        }
-                        cx.notify();
-                    })))
+                    .child(seg("tpl-web", i18n::t("template.web_novel"), f.template == Template::WebNovel).on_click(
+                        cx.listener(|s, _, _, cx| {
+                            if let Some(f) = &mut s.form {
+                                f.template = Template::WebNovel;
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(seg("tpl-blank", i18n::t("template.blank"), f.template == Template::Blank).on_click(
+                        cx.listener(|s, _, _, cx| {
+                            if let Some(f) = &mut s.form {
+                                f.template = Template::Blank;
+                            }
+                            cx.notify();
+                        }),
+                    ))
                     .into_any_element(),
             ))
             .child(field(
@@ -171,18 +184,22 @@ impl StartScreen {
                 div()
                     .flex()
                     .gap_1()
-                    .child(seg("mode-v", i18n::t("mode.vertical"), f.mode == WritingMode::Vertical).on_click(cx.listener(|s, _, _, cx| {
-                        if let Some(f) = &mut s.form {
-                            f.mode = WritingMode::Vertical;
-                        }
-                        cx.notify();
-                    })))
-                    .child(seg("mode-h", i18n::t("mode.horizontal"), f.mode == WritingMode::Horizontal).on_click(cx.listener(|s, _, _, cx| {
-                        if let Some(f) = &mut s.form {
-                            f.mode = WritingMode::Horizontal;
-                        }
-                        cx.notify();
-                    })))
+                    .child(seg("mode-v", i18n::t("mode.vertical"), f.mode == WritingMode::Vertical).on_click(
+                        cx.listener(|s, _, _, cx| {
+                            if let Some(f) = &mut s.form {
+                                f.mode = WritingMode::Vertical;
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(seg("mode-h", i18n::t("mode.horizontal"), f.mode == WritingMode::Horizontal).on_click(
+                        cx.listener(|s, _, _, cx| {
+                            if let Some(f) = &mut s.form {
+                                f.mode = WritingMode::Horizontal;
+                            }
+                            cx.notify();
+                        }),
+                    ))
                     .into_any_element(),
             ))
             .when_some(f.error.clone(), |d, e| d.child(div().text_sm().text_color(c.danger).child(e)))
@@ -191,10 +208,12 @@ impl StartScreen {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(Button::new("new-cancel").ghost().label(i18n::t("common.cancel")).on_click(cx.listener(|s, _, _, cx| {
-                        s.form = None;
-                        cx.notify();
-                    })))
+                    .child(Button::new("new-cancel").ghost().label(i18n::t("common.cancel")).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.form = None;
+                            cx.notify();
+                        },
+                    )))
                     .child(
                         Button::new("new-create")
                             .primary()
@@ -234,7 +253,9 @@ impl Render for StartScreen {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).truncate().child(p.title.clone()))
+                        .child(
+                            div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).truncate().child(p.title.clone()),
+                        )
                         .child(div().text_xs().text_color(c.muted).truncate().child(p.path.display().to_string())),
                 )
                 .child(
@@ -250,13 +271,17 @@ impl Render for StartScreen {
             if exists {
                 row = row.on_click(cx.listener(move |_, _, _, cx| cx.emit(StartEvent::Open(path.clone()))));
             } else {
-                row = row.child(Button::new(SharedString::from(format!("recent-rm-{i}"))).xsmall().ghost().label(i18n::t("start.remove")).on_click(
-                    cx.listener(move |s, _, _, cx| {
-                        s.recent.remove(&path2);
-                        let _ = s.recent.save();
-                        cx.notify();
-                    }),
-                ));
+                row = row.child(
+                    Button::new(SharedString::from(format!("recent-rm-{i}")))
+                        .xsmall()
+                        .ghost()
+                        .label(i18n::t("start.remove"))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.recent.remove(&path2);
+                            let _ = s.recent.save();
+                            cx.notify();
+                        })),
+                );
             }
             list = list.child(row);
         }
@@ -312,7 +337,16 @@ impl Render for StartScreen {
             .text_color(c.fg)
             .child(main)
             .when_some(form, |d, f| {
-                d.child(div().absolute().inset_0().flex().items_center().justify_center().bg(gpui_kit::hsla(0.0, 0.0, 0.0, 0.25)).child(f))
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui_kit::hsla(0.0, 0.0, 0.0, 0.25))
+                        .child(f),
+                )
             })
     }
 }

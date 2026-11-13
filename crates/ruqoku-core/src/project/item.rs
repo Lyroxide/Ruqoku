@@ -14,7 +14,10 @@ pub type ItemId = String;
 /// loader would read back (SP-6). IDs are ULIDs (PF-4), but an item loads under
 /// whatever its folder is called (PF-16), so only confinement is checked here.
 pub fn is_valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 255 && !id.starts_with('.') && !id.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
+    !id.is_empty()
+        && id.len() <= 255
+        && !id.starts_with('.')
+        && !id.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

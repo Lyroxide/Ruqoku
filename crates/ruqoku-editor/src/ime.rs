@@ -178,7 +178,9 @@ impl<'a> Utf16Map<'a> {
                 // the last paragraph to after the marked text.
                 let start = self.marked_to_u16(0);
                 match c.through {
-                    Some(e) if p.para == e.para && off >= e.off => start + utf16_len(&c.text) + utf16_len(&t[e.off.min(off)..off]),
+                    Some(e) if p.para == e.para && off >= e.off => {
+                        start + utf16_len(&c.text) + utf16_len(&t[e.off.min(off)..off])
+                    }
                     _ => start,
                 }
             }
@@ -219,7 +221,10 @@ impl<'a> Utf16Map<'a> {
                     Target::Marked(utf16_to_byte(&c.text, local - la))
                 } else if let Some(e) = c.through {
                     let tail = c.tail(self.doc);
-                    Target::Doc(Pos::new(e.para, e.off.min(self.doc.para(e.para).text.len()) + utf16_to_byte(tail, local - la - lm)))
+                    Target::Doc(Pos::new(
+                        e.para,
+                        e.off.min(self.doc.para(e.para).text.len()) + utf16_to_byte(tail, local - la - lm),
+                    ))
                 } else {
                     Target::Doc(Pos::new(p, b + utf16_to_byte(&t[b..], local - la - lm)))
                 }

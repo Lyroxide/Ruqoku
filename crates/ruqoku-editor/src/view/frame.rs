@@ -67,7 +67,13 @@ impl EditorView {
     /// with, and returns the layout shown: the composed paragraph for the
     /// composition's row (AR-16), none for a hidden row or a heading without
     /// a title.
-    pub(super) fn layout_row(&mut self, row: usize, g: &Geom, engine: &Engine, cx: &App) -> Option<Arc<ParagraphLayout>> {
+    pub(super) fn layout_row(
+        &mut self,
+        row: usize,
+        g: &Geom,
+        engine: &Engine,
+        cx: &App,
+    ) -> Option<Arc<ParagraphLayout>> {
         match self.rows.locate(row) {
             RowRef::Heading(_) => {
                 let title = self.rows.row(row).para.clone();
@@ -199,7 +205,11 @@ impl EditorView {
         let m2 = (pitch * 2.0).min(g.viewport / 3.0);
         // On a document's first line, its heading comes into view with it.
         let h = self.sel.head;
-        let top = if h.pos.para == 0 && line == 0 { (cb0 - m2).min(self.rows.start(self.rows.heading_row(h.src))) } else { cb0 - m2 };
+        let top = if h.pos.para == 0 && line == 0 {
+            (cb0 - m2).min(self.rows.start(self.rows.heading_row(h.src)))
+        } else {
+            cb0 - m2
+        };
         if top < self.scroll {
             self.scroll = top;
         } else if cb1 + m2 > self.scroll + g.viewport - g.margin {
@@ -207,7 +217,12 @@ impl EditorView {
         }
     }
 
-    pub(super) fn prepare_frame(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Frame {
+    pub(super) fn prepare_frame(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Frame {
         let cfg = cx.global::<EditorConfig>();
         let engine = cfg.engine.clone();
         let (style, margin) = self.compute_style(cfg, bounds);
@@ -217,10 +232,14 @@ impl EditorView {
         let accent = settings.accent.rgb();
         let multi = self.sources.len() > 1;
         let (origin_inline, origin_block, viewport) = match self.mode {
-            WritingMode::Horizontal => {
-                (bounds.left().as_f32() + (bounds.size.width.as_f32() - style.line_length) / 2.0, bounds.top().as_f32() + margin * 0.5, bounds.size.height.as_f32())
+            WritingMode::Horizontal => (
+                bounds.left().as_f32() + (bounds.size.width.as_f32() - style.line_length) / 2.0,
+                bounds.top().as_f32() + margin * 0.5,
+                bounds.size.height.as_f32(),
+            ),
+            WritingMode::Vertical => {
+                (bounds.top().as_f32() + margin, bounds.right().as_f32() - margin * 0.5, bounds.size.width.as_f32())
             }
-            WritingMode::Vertical => (bounds.top().as_f32() + margin, bounds.right().as_f32() - margin * 0.5, bounds.size.width.as_f32()),
         };
         let g = Geom {
             mode: self.mode,
@@ -324,7 +343,12 @@ impl EditorView {
         );
         let fonts: HashMap<FaceId, FontId> = {
             let cfg = cx.global::<EditorConfig>();
-            g.style.chain.iter().chain(cfg.engine.fonts.faces().iter().map(|f| &f.id)).filter_map(|&id| cfg.fonts.font_id(id).map(|fid| (id, fid))).collect()
+            g.style
+                .chain
+                .iter()
+                .chain(cfg.engine.fonts.faces().iter().map(|f| &f.id))
+                .filter_map(|&id| cfg.fonts.font_id(id).map(|fid| (id, fid)))
+                .collect()
         };
         let scroll = self.scroll;
         let ctx = GlyphCtx { geom: &g, cull, fonts: &fonts, scroll };
@@ -336,7 +360,13 @@ impl EditorView {
                     if multi {
                         // CV-2: a boundary is a hairline across the line, in the secondary ink.
                         let b = pb + g.band / 2.0;
-                        f.lines.push((g.point(0.0, b, scroll), g.point(g.style.line_length, b, scroll), 1.0, secondary_c, false));
+                        f.lines.push((
+                            g.point(0.0, b, scroll),
+                            g.point(g.style.line_length, b, scroll),
+                            1.0,
+                            secondary_c,
+                            false,
+                        ));
                     }
                     if let Some(l) = self.layout_row(row, &g, &engine, cx) {
                         emit_glyphs(&mut f, &l, pb + g.band, if multi { secondary_c } else { ink_c }, &ctx, cx);

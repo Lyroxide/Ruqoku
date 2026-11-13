@@ -1,6 +1,8 @@
 //! Pointer and wheel (§5.5, §5.6).
 
-use gpui_kit::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Window, px};
+use gpui_kit::{
+    Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Window, px,
+};
 
 use ruqoku_core::doc::Pos;
 use ruqoku_core::edit;
@@ -45,7 +47,8 @@ impl EditorView {
         self.goal = None;
         match ev.click_count {
             1 => {
-                let sel = if ev.modifiers.shift { ViewSelection::new(self.sel.anchor, p) } else { ViewSelection::caret(p) };
+                let sel =
+                    if ev.modifiers.shift { ViewSelection::new(self.sel.anchor, p) } else { ViewSelection::caret(p) };
                 self.selecting = Some(Granularity::Char);
                 self.drag_origin = Some(p..p);
                 self.change_selection(sel, aff, cx);
@@ -77,11 +80,19 @@ impl EditorView {
             Granularity::Char => ViewSelection::new(origin.start, p),
             Granularity::Word => {
                 let w = self.word_at(p, cx);
-                if p < origin.start { ViewSelection::new(origin.end, w.start) } else { ViewSelection::new(origin.start, w.end) }
+                if p < origin.start {
+                    ViewSelection::new(origin.end, w.start)
+                } else {
+                    ViewSelection::new(origin.start, w.end)
+                }
             }
             Granularity::Para => {
                 let r = self.para_range(p, cx);
-                if p < origin.start { ViewSelection::new(origin.end, r.start) } else { ViewSelection::new(origin.start, r.end) }
+                if p < origin.start {
+                    ViewSelection::new(origin.end, r.start)
+                } else {
+                    ViewSelection::new(origin.start, r.end)
+                }
             }
         };
         if sel != self.sel {

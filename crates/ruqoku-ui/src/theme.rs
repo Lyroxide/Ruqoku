@@ -20,7 +20,9 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     let dark = match choice {
         ThemeChoice::Light => false,
         ThemeChoice::Dark => true,
-        ThemeChoice::System => is_dark_appearance(window.map(|w| w.appearance()).unwrap_or_else(|| cx.window_appearance())),
+        ThemeChoice::System => {
+            is_dark_appearance(window.map(|w| w.appearance()).unwrap_or_else(|| cx.window_appearance()))
+        }
     };
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     let a: Hsla = rgb(accent).into();

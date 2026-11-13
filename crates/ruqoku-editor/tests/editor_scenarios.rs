@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, ElementInputHandler, Entity, Focusable, InputEvent, InputHandler, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, UTF16Selection, Window, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, ElementInputHandler, Entity, Focusable, InputEvent, InputHandler,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, UTF16Selection,
+    Window, px, size,
 };
 
 use ruqoku_core::assists::AssistConfig;
@@ -32,7 +33,13 @@ fn setup(cx: &mut TestAppContext) {
 
 /// Assists off, so typed text is inserted literally.
 fn plain_assists() -> AssistConfig {
-    AssistConfig { bracket_pairing: false, wrap_selection: false, convert_notation: false, indent: false, ..AssistConfig::default() }
+    AssistConfig {
+        bracket_pairing: false,
+        wrap_selection: false,
+        convert_notation: false,
+        indent: false,
+        ..AssistConfig::default()
+    }
 }
 
 fn model(cx: &mut TestAppContext, text: &str, assist: AssistConfig) -> Entity<DocModel> {
@@ -80,7 +87,8 @@ struct Ed {
 
 fn open(cx: &mut TestAppContext, docs: &[Entity<DocModel>], mode: WritingMode) -> Ed {
     let docs = docs.to_vec();
-    let handle = cx.open_window(size(px(SIZE.0), px(SIZE.1)), move |window, cx| EditorView::with_sources(docs, mode, window, cx));
+    let handle = cx
+        .open_window(size(px(SIZE.0), px(SIZE.1)), move |window, cx| EditorView::with_sources(docs, mode, window, cx));
     let view = handle.update(cx, |_, _, cx| cx.entity()).expect("window");
     let ed = Ed { window: handle.into(), view };
     let v = ed.view.clone();
@@ -112,7 +120,9 @@ impl Ed {
         for c in text.chars() {
             let s = c.to_string();
             self.with(cx, |w, cx| {
-                let Ok(mut key) = Keystroke::parse_with_os(&s, cx.platform_info().os) else { panic!("bad keystroke {s}") };
+                let Ok(mut key) = Keystroke::parse_with_os(&s, cx.platform_info().os) else {
+                    panic!("bad keystroke {s}")
+                };
                 key.key_char = Some(s);
                 w.dispatch_keystroke(key, cx);
                 frame(w, cx);
@@ -132,9 +142,16 @@ impl Ed {
     fn click(&self, cx: &mut TestAppContext, position: Point<Pixels>) {
         self.with(cx, |w, cx| {
             let modifiers = Modifiers::default();
-            w.dispatch_event(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }.to_platform_input(), cx);
+            w.dispatch_event(
+                MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }
+                    .to_platform_input(),
+                cx,
+            );
             frame(w, cx);
-            w.dispatch_event(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+            w.dispatch_event(
+                MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }.to_platform_input(),
+                cx,
+            );
             frame(w, cx);
         });
     }
@@ -668,7 +685,8 @@ fn another_view_editing_above_keeps_this_view_still(cx: &mut TestAppContext) {
 #[gpui::test]
 fn two_thousand_documents_open_and_scroll(cx: &mut TestAppContext) {
     setup(cx);
-    let docs: Vec<Entity<DocModel>> = (0..2000).map(|i| titled(cx, &format!("{i}"), "　雨が降っていた。\n「傘、忘れたの？」\n")).collect();
+    let docs: Vec<Entity<DocModel>> =
+        (0..2000).map(|i| titled(cx, &format!("{i}"), "　雨が降っていた。\n「傘、忘れたの？」\n")).collect();
     let ed = open(cx, &docs, WritingMode::Vertical);
     ed.press(cx, "ctrl-end");
     assert_eq!(ed.dsel(cx).1, (1999, 1, 27));

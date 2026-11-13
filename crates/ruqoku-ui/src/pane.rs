@@ -9,8 +9,9 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*,
+    px,
 };
 
 use ruqoku_core::count::{self, Counts};
@@ -69,7 +70,13 @@ impl Focusable for Pane {
 impl Pane {
     /// An empty pane with the writing mode and zoom of `state`. What it shows
     /// is given by [`Self::open`].
-    pub fn new(project: Entity<ProjectModel>, notices: Entity<Notices>, state: &PaneState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        project: Entity<ProjectModel>,
+        notices: Entity<Notices>,
+        state: &PaneState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         let subs = vec![
             cx.on_focus_in(&focus, window, |_, _, cx| cx.emit(PaneEvent::Activated)),
@@ -140,7 +147,8 @@ impl Pane {
         }) {
             Ok(m) => m,
             Err(e) => {
-                self.notices.update(cx, |n, cx| n.error(i18n::t_args("doc.read_failed", &[("error", &e.to_string())]), cx));
+                self.notices
+                    .update(cx, |n, cx| n.error(i18n::t_args("doc.read_failed", &[("error", &e.to_string())]), cx));
                 return false;
             }
         };
@@ -260,13 +268,7 @@ impl Pane {
 impl Render for Pane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
-        let root = div()
-            .track_focus(&self.focus)
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col();
+        let root = div().track_focus(&self.focus).flex_1().min_w_0().h_full().flex().flex_col();
         let split = Button::new("pane-split")
             .ghost()
             .xsmall()
@@ -326,7 +328,9 @@ impl Render for Pane {
                     .gap_2()
                     .min_w_0()
                     .child(div().text_sm().text_color(c.muted).truncate().child(crumbs))
-                    .when(read_only, |d| d.child(div().text_xs().text_color(c.warning).child(i18n::t("doc.read_only")))),
+                    .when(read_only, |d| {
+                        d.child(div().text_xs().text_color(c.warning).child(i18n::t("doc.read_only")))
+                    }),
             )
             .child(
                 div()
@@ -361,15 +365,13 @@ impl Render for Pane {
             .text_color(c.muted)
             .child(div().child(self.footer_count(cx)))
             .child(
-                div()
-                    .id("pane-zoom")
-                    .cursor_pointer()
-                    .child(format!("{}%", (zoom * 100.0).round() as i32))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                div().id("pane-zoom").cursor_pointer().child(format!("{}%", (zoom * 100.0).round() as i32)).on_click(
+                    cx.listener(|this, _, _, cx| {
                         if let Some(e) = &this.editor {
                             e.update(cx, |e, cx| e.set_zoom(1.0, cx));
                         }
-                    })),
+                    }),
+                ),
             );
         root.child(header).child(div().flex_1().min_h_0().child(editor)).child(footer)
     }

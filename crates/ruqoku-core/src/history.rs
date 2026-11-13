@@ -123,7 +123,14 @@ impl History {
 
     /// Records a step. Consecutive `Typing` steps merge while the group is open,
     /// within the pause and contiguous (ED-29).
-    pub fn record(&mut self, kind: StepKind, changes: Vec<Change>, before: Selection, after: Selection, assist: AssistUndoInfo) -> u64 {
+    pub fn record(
+        &mut self,
+        kind: StepKind,
+        changes: Vec<Change>,
+        before: Selection,
+        after: Selection,
+        assist: AssistUndoInfo,
+    ) -> u64 {
         self.record_at(kind, changes, before, after, assist, Instant::now())
     }
 
@@ -222,13 +229,27 @@ mod tests {
         for (i, ch) in ["あ", "い", "う"].iter().enumerate() {
             let e = insert_text(&mut d, caret..caret, ch);
             let after = e.inserted_end;
-            h.record_at(StepKind::Typing, vec![e.change], Selection::caret(caret), Selection::caret(after), Default::default(), t0 + Duration::from_millis(100 * i as u64));
+            h.record_at(
+                StepKind::Typing,
+                vec![e.change],
+                Selection::caret(caret),
+                Selection::caret(after),
+                Default::default(),
+                t0 + Duration::from_millis(100 * i as u64),
+            );
             caret = after;
         }
         assert_eq!(h.undo_len(), 1);
         // A pause starts a new step.
         let e = insert_text(&mut d, caret..caret, "え");
-        h.record_at(StepKind::Typing, vec![e.change], Selection::caret(caret), Selection::caret(e.inserted_end), Default::default(), t0 + Duration::from_secs(5));
+        h.record_at(
+            StepKind::Typing,
+            vec![e.change],
+            Selection::caret(caret),
+            Selection::caret(e.inserted_end),
+            Default::default(),
+            t0 + Duration::from_secs(5),
+        );
         assert_eq!(h.undo_len(), 2);
         h.undo(&mut d);
         assert_eq!(d.plain_text(), "あいう");
@@ -245,10 +266,24 @@ mod tests {
         let mut h = History::new();
         let now = Instant::now();
         let e = insert_text(&mut d, Pos::new(0, 0)..Pos::new(0, 0), "漢字");
-        h.record_at(StepKind::Ime, vec![e.change], Selection::default(), Selection::caret(e.inserted_end), Default::default(), now);
+        h.record_at(
+            StepKind::Ime,
+            vec![e.change],
+            Selection::default(),
+            Selection::caret(e.inserted_end),
+            Default::default(),
+            now,
+        );
         let c = e.inserted_end;
         let e = insert_text(&mut d, c..c, "a");
-        h.record_at(StepKind::Typing, vec![e.change], Selection::caret(c), Selection::caret(e.inserted_end), Default::default(), now);
+        h.record_at(
+            StepKind::Typing,
+            vec![e.change],
+            Selection::caret(c),
+            Selection::caret(e.inserted_end),
+            Default::default(),
+            now,
+        );
         assert_eq!(h.undo_len(), 2);
     }
 }

@@ -300,7 +300,13 @@ impl Rows {
         let new = doc.paragraphs();
         let prefix = old.iter().zip(new).take_while(|(r, p)| Arc::ptr_eq(&r.para, p)).count();
         let max_suffix = old.len().min(new.len()) - prefix;
-        let suffix = old.iter().rev().zip(new.iter().rev()).take(max_suffix).take_while(|(r, p)| Arc::ptr_eq(&r.para, p)).count();
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take(max_suffix)
+            .take_while(|(r, p)| Arc::ptr_eq(&r.para, p))
+            .count();
         let removed = old.len() - prefix - suffix;
         let inserted = new.len() - prefix - suffix;
         if removed == 0 && inserted == 0 {

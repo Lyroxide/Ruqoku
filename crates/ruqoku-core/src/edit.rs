@@ -83,7 +83,10 @@ impl Change {
         // Whole paragraphs inserted or removed; the engine does not make these.
         if old.is_empty() || new.is_empty() {
             let at = Pos::new(start, 0);
-            return Replacement { range: at..Pos::new(start + old.len(), 0), inserted_end: Pos::new(start + new.len(), 0) };
+            return Replacement {
+                range: at..Pos::new(start + old.len(), 0),
+                inserted_end: Pos::new(start + new.len(), 0),
+            };
         }
         // The texts are read as old and new paragraphs joined by line feeds;
         // the difference lies between their common prefix and suffix.
@@ -91,7 +94,8 @@ impl Change {
         while i + 1 < old.len() && i + 1 < new.len() && old[i].text == new[i].text {
             i += 1;
         }
-        let prefix = old[..i].iter().map(|p| p.text.len() + 1).sum::<usize>() + common_prefix(&old[i].text, &new[i].text);
+        let prefix =
+            old[..i].iter().map(|p| p.text.len() + 1).sum::<usize>() + common_prefix(&old[i].text, &new[i].text);
         let mut suffix = 0;
         let (mut io, mut inn) = (old.len(), new.len());
         loop {
@@ -476,12 +480,8 @@ pub fn apply_ruby(doc: &mut Document, target: &RubyTarget, ruby: &str) -> Result
     }
     let ruby = ruby.trim_matches(['\n', '\r']);
     // Remove fully contained rubies (replaced by the new one) and emphasis on the range.
-    let mut spans: Vec<Span> = p
-        .spans
-        .iter()
-        .filter(|s| !(s.kind.is_ruby() && r.start <= s.start && s.end <= r.end))
-        .cloned()
-        .collect();
+    let mut spans: Vec<Span> =
+        p.spans.iter().filter(|s| !(s.kind.is_ruby() && r.start <= s.start && s.end <= r.end)).cloned().collect();
     if ruby.is_empty() {
         let c = set_spans(doc, target.para, spans);
         return Ok(c);
@@ -518,7 +518,9 @@ fn non_ruby_clusters(p: &Paragraph, range: Range<usize>) -> Vec<Range<usize>> {
 pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
     let (a, b) = (sel.start.min(sel.end), sel.start.max(sel.end));
     let mut out = EmphasisOutcome::default();
-    let emphasised = |p: &Paragraph, g: &Range<usize>| p.spans.iter().any(|s| !s.kind.is_ruby() && s.start <= g.start && g.end <= s.end);
+    let emphasised = |p: &Paragraph, g: &Range<usize>| {
+        p.spans.iter().any(|s| !s.kind.is_ruby() && s.start <= g.start && g.end <= s.end)
+    };
     let mut parts = Vec::new();
     for para in a.para..=b.para {
         let p = doc.para(para);
@@ -557,11 +559,7 @@ pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
 
 /// The emphasis span containing or touching the caret (RB-9, RB-11).
 pub fn emphasis_at(doc: &Document, caret: Pos) -> Option<Span> {
-    doc.para(caret.para)
-        .spans
-        .iter()
-        .find(|s| !s.kind.is_ruby() && s.start <= caret.off && caret.off <= s.end)
-        .cloned()
+    doc.para(caret.para).spans.iter().find(|s| !s.kind.is_ruby() && s.start <= caret.off && caret.off <= s.end).cloned()
 }
 
 /// Removes the emphasis span containing the caret (RB-9).
@@ -619,7 +617,12 @@ pub fn current_mark(doc: &Document, caret: Pos) -> Option<Mark> {
 /// Format paragraph indentation (TA-11) over paragraphs `paras`.
 /// Returns the changes, the number of paragraphs changed and `sel` mapped
 /// through them (a selection keeps an indent added at its edges inside it).
-pub fn format_indentation(doc: &mut Document, paras: Range<usize>, suppressing: &[char], sel: Selection) -> (Vec<Change>, usize, Selection) {
+pub fn format_indentation(
+    doc: &mut Document,
+    paras: Range<usize>,
+    suppressing: &[char],
+    sel: Selection,
+) -> (Vec<Change>, usize, Selection) {
     let mut changes = Vec::new();
     let mut count = 0;
     let (mut a, mut b) = (sel.start(), sel.end());
@@ -970,7 +973,8 @@ mod proptests {
     use proptest::prelude::*;
 
     fn text() -> impl Strategy<Value = String> {
-        prop::collection::vec(prop_oneof![Just("a"), Just("あ"), Just("\n"), Just("e\u{301}")], 0..10).prop_map(|v| v.concat())
+        prop::collection::vec(prop_oneof![Just("a"), Just("あ"), Just("\n"), Just("e\u{301}")], 0..10)
+            .prop_map(|v| v.concat())
     }
 
     /// The position at byte `x` of a document's text joined by line feeds, and back.

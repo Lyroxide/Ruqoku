@@ -36,8 +36,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render, Subscription,
-    Window, div, prelude::*, rgb,
+    App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
+    Render, Subscription, Window, div, prelude::*, rgb,
 };
 
 use ruqoku_core::assists;
@@ -152,7 +152,12 @@ impl EditorView {
     /// # Panics
     /// If `docs` is empty: a view shows at least one document (CV-1 leaves an
     /// empty subject to the shell).
-    pub fn with_sources(docs: Vec<Entity<DocModel>>, mode: WritingMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn with_sources(
+        docs: Vec<Entity<DocModel>>,
+        mode: WritingMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         assert!(!docs.is_empty(), "a view shows at least one document");
         let focus = cx.focus_handle();
         let mut subs = Vec::new();
@@ -621,16 +626,40 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::ruby))
             .on_action(cx.listener(Self::emphasis))
             .on_action(cx.listener(|v, _: &MarkStandard, _, cx| v.set_mark(Mark::Standard, cx)))
-            .on_action(cx.listener(|v, _: &MarkSesameFilled, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::SesameFilled), cx)))
-            .on_action(cx.listener(|v, _: &MarkSesameOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::SesameOpen), cx)))
-            .on_action(cx.listener(|v, _: &MarkDotFilled, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::DotFilled), cx)))
+            .on_action(
+                cx.listener(|v, _: &MarkSesameFilled, _, cx| {
+                    v.set_mark(Mark::Explicit(ExplicitMark::SesameFilled), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|v, _: &MarkSesameOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::SesameOpen), cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &MarkDotFilled, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::DotFilled), cx)),
+            )
             .on_action(cx.listener(|v, _: &MarkDotOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::DotOpen), cx)))
-            .on_action(cx.listener(|v, _: &MarkCircleFilled, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::CircleFilled), cx)))
-            .on_action(cx.listener(|v, _: &MarkCircleOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::CircleOpen), cx)))
-            .on_action(cx.listener(|v, _: &MarkDoubleCircleFilled, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::DoubleCircleFilled), cx)))
-            .on_action(cx.listener(|v, _: &MarkDoubleCircleOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::DoubleCircleOpen), cx)))
-            .on_action(cx.listener(|v, _: &MarkTriangleFilled, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::TriangleFilled), cx)))
-            .on_action(cx.listener(|v, _: &MarkTriangleOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::TriangleOpen), cx)))
+            .on_action(
+                cx.listener(|v, _: &MarkCircleFilled, _, cx| {
+                    v.set_mark(Mark::Explicit(ExplicitMark::CircleFilled), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|v, _: &MarkCircleOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::CircleOpen), cx)),
+            )
+            .on_action(cx.listener(|v, _: &MarkDoubleCircleFilled, _, cx| {
+                v.set_mark(Mark::Explicit(ExplicitMark::DoubleCircleFilled), cx)
+            }))
+            .on_action(cx.listener(|v, _: &MarkDoubleCircleOpen, _, cx| {
+                v.set_mark(Mark::Explicit(ExplicitMark::DoubleCircleOpen), cx)
+            }))
+            .on_action(cx.listener(|v, _: &MarkTriangleFilled, _, cx| {
+                v.set_mark(Mark::Explicit(ExplicitMark::TriangleFilled), cx)
+            }))
+            .on_action(
+                cx.listener(|v, _: &MarkTriangleOpen, _, cx| {
+                    v.set_mark(Mark::Explicit(ExplicitMark::TriangleOpen), cx)
+                }),
+            )
             .on_action(cx.listener(Self::quick_fix))
             .on_action(cx.listener(Self::remove_all_period_warnings))
             .on_action(cx.listener(Self::format_indentation))

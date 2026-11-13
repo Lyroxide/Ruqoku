@@ -96,8 +96,11 @@ impl Render for RubyPopover {
         let ruby = self.input.read(cx).value().trim().to_string();
         let cfg = cx.global::<EditorConfig>();
         let dark = cfg.dark;
-        let (bg, fg, border, muted, warn) =
-            if dark { (0x2A2A2E, 0xE8E8EA, 0x46464C, 0xA0A0A8, 0xE0A040) } else { (0xFFFFFF, 0x1E1E22, 0xD0D0D6, 0x6A6A72, 0xA05A10) };
+        let (bg, fg, border, muted, warn) = if dark {
+            (0x2A2A2E, 0xE8E8EA, 0x46464C, 0xA0A0A8, 0xE0A040)
+        } else {
+            (0xFFFFFF, 0x1E1E22, 0xD0D0D6, 0x6A6A72, 0xA05A10)
+        };
         let advisory = if ruby.is_empty() { Vec::new() } else { export::ruby_advisory(&self.sites, &self.base, &ruby) };
         let mut panel = div()
             .key_context("RqRubyPopover")
@@ -129,7 +132,10 @@ impl Render for RubyPopover {
         if !advisory.is_empty() {
             let names: Vec<String> = advisory.iter().map(|s| i18n::t(s.key())).collect();
             panel = panel.child(
-                div().text_xs().text_color(rgb(warn)).child(i18n::t_args("ruby.advisory", &[("sites", &names.join("、"))])),
+                div()
+                    .text_xs()
+                    .text_color(rgb(warn))
+                    .child(i18n::t_args("ruby.advisory", &[("sites", &names.join("、"))])),
             );
         }
         if self.target.existing.is_some() {

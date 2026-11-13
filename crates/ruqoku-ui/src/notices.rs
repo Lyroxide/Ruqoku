@@ -6,8 +6,8 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::{
-    Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use ruqoku_core::doc::Pos;
@@ -60,7 +60,14 @@ impl Notices {
         self.post(text.into(), Vec::new(), true, true, cx);
     }
 
-    pub fn post(&mut self, text: String, detail: Vec<(String, Option<Jump>)>, error: bool, sticky: bool, cx: &mut Context<Self>) {
+    pub fn post(
+        &mut self,
+        text: String,
+        detail: Vec<(String, Option<Jump>)>,
+        error: bool,
+        sticky: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.next += 1;
         let id = self.next;
         self.list.push(Notice { id, text, detail, error, sticky });
@@ -125,7 +132,8 @@ impl Render for Notices {
                         ),
                 );
             for (k, (text, jump)) in n.detail.iter().enumerate() {
-                let mut row = div().flex().gap_2().text_xs().text_color(c.muted).child(div().flex_1().child(text.clone()));
+                let mut row =
+                    div().flex().gap_2().text_xs().text_color(c.muted).child(div().flex_1().child(text.clone()));
                 if let Some(j) = jump.clone() {
                     row = row.child(
                         div()
