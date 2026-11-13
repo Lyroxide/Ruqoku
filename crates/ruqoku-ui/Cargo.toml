@@ -19,3 +19,4 @@ tracing.workspace = true
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+tempfile.workspace = true

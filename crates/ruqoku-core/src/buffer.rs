@@ -8,7 +8,7 @@ use crate::doc::{Document, Paragraph, Pos};
 use crate::edit::{self, Change, Edit, InsertMode, Replacement};
 use crate::history::{AssistUndoInfo, History, Selection, StepKind};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Buffer {
     pub item: String,
     doc: Document,

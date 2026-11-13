@@ -10,7 +10,6 @@ count.all: {en: "All characters", ja: "空白を含む"}
 count.paragraphs: {en: "Paragraphs", ja: "段落"}
 count.paper: {en: "400-character pages", ja: "原稿用紙換算"}
 count.reading: {en: "Reading time", ja: "読了時間"}
-count.selection: {en: "{n} selected", ja: "選択 {n}"}
 
 # Emphasis marks
 mark.standard: {en: "Standard (sesame)", ja: "標準（ゴマ）"}

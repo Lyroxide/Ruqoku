@@ -34,29 +34,18 @@ fn setup(cx: &mut TestAppContext) {
     });
 }
 
-/// A folder removed when the test ends.
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A project whose manuscript holds documents A (一二三) and B (四五).
+/// A project whose manuscript holds documents A (一二三) and B (四五), in a
+/// folder removed when the test ends.
 struct Fixture {
-    _dir: TempDir,
+    _dir: tempfile::TempDir,
     root: PathBuf,
     a: ItemId,
     b: ItemId,
 }
 
-fn fixture(name: &str) -> Fixture {
-    let base = std::env::temp_dir().join(format!("ruqoku-shell-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    fs::create_dir_all(&base).unwrap();
-    let dir = TempDir(base.clone());
-    let root = Project::create(&base, "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+fn fixture() -> Fixture {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
     let mut p = Project::open_unlocked(&root).unwrap();
     let ms = p.manifest().manuscript.clone();
     let a = p.create_item(ItemKind::Text, "A", Place::LastIn(ms.clone())).unwrap();
@@ -210,7 +199,7 @@ fn title(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
 #[gpui::test]
 fn tree_opens_documents_in_the_active_pane(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("tree-opens");
+    let f = fixture();
     let win = open(cx, &f.root);
     assert_eq!(win.items(cx), [None]);
     // Rows: Manuscript, A, B, Research, Trash.
@@ -241,7 +230,7 @@ fn tree_opens_documents_in_the_active_pane(cx: &mut TestAppContext) {
 #[gpui::test]
 fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("share");
+    let f = fixture();
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "end ctrl-\\");
@@ -262,7 +251,7 @@ fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
 #[gpui::test]
 fn split_and_close_panes(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("split");
+    let f = fixture();
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.focus_tree(cx);
@@ -292,7 +281,7 @@ fn split_and_close_panes(cx: &mut TestAppContext) {
 #[gpui::test]
 fn layout_comes_back(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("layout");
+    let f = fixture();
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "end ctrl-\\ home");
@@ -314,7 +303,7 @@ fn layout_comes_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn renames_reach_open_documents(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("rename");
+    let f = fixture();
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     let doc = win.doc(cx, 0);
@@ -335,12 +324,46 @@ fn renames_reach_open_documents(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// TR-3, TR-6: Mod+N makes a document after the one being edited, names it
+/// in place and opens it; the move keys and undo act on the tree, and what
+/// they did is on disk.
+#[gpui::test]
+fn documents_are_made_and_moved_from_the_keyboard(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "ctrl-n");
+    win.type_text(cx, "幕間");
+    win.press(cx, "enter");
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let titles = |cx: &mut TestAppContext| project.read_with(cx, |p, _| manuscript_titles(p.project()));
+    assert_eq!(titles(cx), ["A", "幕間", "B"]);
+    let new = win.items(cx)[0].clone().expect("a document");
+    assert!(new != f.a && new != f.b, "the new document is open");
+    assert!(win.editor_focused(cx, 0), "Enter goes on to its text");
+
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-up");
+    assert_eq!(titles(cx), ["幕間", "A", "B"]);
+    win.press(cx, "ctrl-down ctrl-down");
+    assert_eq!(titles(cx), ["A", "B", "幕間"]);
+    win.press(cx, "ctrl-z");
+    assert_eq!(titles(cx), ["A", "幕間", "B"]);
+    win.close(cx);
+    assert_eq!(manuscript_titles(&Project::open_unlocked(&f.root).unwrap()), ["A", "幕間", "B"]);
+}
+
+fn manuscript_titles(p: &Project) -> Vec<String> {
+    p.children(&p.manifest().manuscript).iter().map(|c| p.item(c).unwrap().title.clone()).collect()
+}
+
 /// §5.8.2, AR-20: assists follow the document's place, the settings and the
 /// project settings.
 #[gpui::test]
 fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("assists");
+    let f = fixture();
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     let doc = win.doc(cx, 0);
@@ -371,7 +394,7 @@ fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
 #[gpui::test]
 fn manuscript_count_follows_typing(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("count");
+    let f = fixture();
     let win = open(cx, &f.root);
     assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), Some(5));
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
@@ -385,7 +408,7 @@ fn manuscript_count_follows_typing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("count-tree");
+    let f = fixture();
     let c = {
         let mut p = Project::open_unlocked(&f.root).unwrap();
         let research = p.manifest().research.clone();
@@ -418,7 +441,7 @@ fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
 #[gpui::test]
 fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("invalid-utf8");
+    let f = fixture();
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.close(cx);
@@ -439,7 +462,7 @@ fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
 #[gpui::test]
 fn show_links_jump_to_the_place(cx: &mut TestAppContext) {
     setup(cx);
-    let f = fixture("jump");
+    let f = fixture();
     let win = open(cx, &f.root);
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let jump = Jump { item: f.b.clone(), pos: Pos::new(0, 3) };
@@ -469,7 +492,7 @@ fn user_keys_replace_the_defaults(cx: &mut TestAppContext) {
     });
     assert_eq!((all(cx), theirs(cx)), (count, kit));
 
-    let f = fixture("user-keys");
+    let f = fixture();
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "ctrl-\\");

@@ -226,20 +226,15 @@ fn reclaim(path: &Path, seen: &[u8]) {
 mod tests {
     use super::*;
 
-    fn dir(n: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("ruqoku-lock-{n}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use tempfile::TempDir;
 
     /// Instances starting at the same moment, with or without a stale lock,
     /// never both succeed (AS-14).
     #[test]
     fn simultaneous_acquire_has_one_winner() {
         use std::sync::{Arc, Barrier};
-        let d = dir("race");
-        let p = d.join("lock");
+        let d = TempDir::new().unwrap();
+        let p = d.path().join("lock");
         const STALE: u32 = 1;
         for round in 0..40 {
             if round % 2 == 0 {
@@ -266,8 +261,8 @@ mod tests {
 
     #[test]
     fn exclusive_and_stale() {
-        let d = dir("a");
-        let p = d.join("lock");
+        let d = TempDir::new().unwrap();
+        let p = d.path().join("lock");
         let l = acquire(&p, false).unwrap();
         // A lock held by a live process on this host refuses a second holder.
         let mut info: LockInfo = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();

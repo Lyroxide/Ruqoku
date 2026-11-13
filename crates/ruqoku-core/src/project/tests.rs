@@ -5,18 +5,36 @@ use crate::fsx;
 use crate::save_queue::Timing;
 use crate::util;
 
-fn tmp(n: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("ruqoku-proj-{n}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
+/// A folder in a temporary folder that is removed when this drops.
+struct Dir {
+    path: PathBuf,
+    _tmp: tempfile::TempDir,
 }
 
-fn new_project(n: &str, template: Template) -> (PathBuf, Project) {
-    let base = tmp(n);
-    let dir = Project::create(&base, "t", template, WritingMode::Vertical, Lang::En).unwrap();
-    let p = Project::open_unlocked(&dir).unwrap();
-    (dir, p)
+impl std::ops::Deref for Dir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Dir {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn tmp() -> Dir {
+    let t = tempfile::TempDir::new().unwrap();
+    Dir { path: t.path().to_path_buf(), _tmp: t }
+}
+
+/// A new project; the folder goes when both are dropped.
+fn new_project(template: Template) -> (Dir, Project) {
+    let Dir { path, _tmp } = tmp();
+    let path = Project::create(&path, "t", template, WritingMode::Vertical, Lang::En).unwrap();
+    let p = Project::open_unlocked(&path).unwrap();
+    (Dir { path, _tmp }, p)
 }
 
 fn flush(p: &Project) {
@@ -39,7 +57,7 @@ fn text(p: &mut Project, kind: ItemKind, title: &str, place: Place) -> ItemId {
 
 #[test]
 fn create_and_open_web_novel() {
-    let base = tmp("create");
+    let base = tmp();
     let dir = Project::create(&base, "鏤刻の街", Template::WebNovel, WritingMode::Vertical, Lang::Ja).unwrap();
     assert_eq!(dir.file_name().unwrap(), "鏤刻の街");
     assert_eq!(fs::read_to_string(dir.join(".gitignore")).unwrap(), ".ruqoku/\n");
@@ -63,7 +81,7 @@ fn create_and_open_web_novel() {
 
 #[test]
 fn unknown_keys_preserved() {
-    let (dir, mut p) = new_project("unknown", Template::Blank);
+    let (dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let id = text(&mut p, ItemKind::Text, "Scene", Place::LastIn(ms));
     flush(&p);
@@ -94,7 +112,7 @@ fn unknown_keys_preserved() {
 
 #[test]
 fn robustness_on_load() {
-    let (dir, mut p) = new_project("robust", Template::Blank);
+    let (dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
     let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(a.clone()));
@@ -152,7 +170,7 @@ fn robustness_on_load() {
 
 #[test]
 fn trash_and_restore() {
-    let (_dir, mut p) = new_project("trash", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
     let b = text(&mut p, ItemKind::Text, "B", Place::After(a.clone()));
@@ -170,7 +188,7 @@ fn trash_and_restore() {
 
 #[test]
 fn invalid_root_ids_refused() {
-    let base = tmp("rootids");
+    let base = tmp();
     let dir = Project::create(&base, "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
     let path = dir.join(MANIFEST);
     let good = fs::read_to_string(&path).unwrap();
@@ -190,7 +208,7 @@ fn invalid_root_ids_refused() {
 
 #[test]
 fn root_inside_its_own_subtree() {
-    let (dir, mut p) = new_project("rootcycle", Template::Blank);
+    let (dir, mut p) = new_project(Template::Blank);
     let rs = p.manifest().research.clone();
     let child = text(&mut p, ItemKind::Folder, "F", Place::LastIn(rs.clone()));
     drop(p);
@@ -215,7 +233,7 @@ fn root_inside_its_own_subtree() {
 #[test]
 fn failed_write_is_kept_and_retried() {
     use std::os::unix::fs::PermissionsExt;
-    let (dir, mut p) = new_project("restorefail", Template::Blank);
+    let (dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
     p.move_to_trash(std::slice::from_ref(&a)).unwrap();
@@ -240,7 +258,7 @@ fn failed_write_is_kept_and_retried() {
 
 #[test]
 fn many_inserts_rebalance() {
-    let (_dir, mut p) = new_project("rebalance", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let first = text(&mut p, ItemKind::Text, "0", Place::LastIn(ms.clone()));
     let last = text(&mut p, ItemKind::Text, "end", Place::LastIn(ms.clone()));
@@ -258,7 +276,7 @@ fn many_inserts_rebalance() {
 
 #[test]
 fn newer_format_refused() {
-    let base = tmp("newer");
+    let base = tmp();
     let dir = Project::create(&base, "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
     let path = dir.join(MANIFEST);
     let s = fs::read_to_string(&path).unwrap().replace("format = 1", "format = 9");
@@ -272,7 +290,7 @@ fn newer_format_refused() {
 /// Every command undoes and redoes, in memory and on disk (TR-11).
 #[test]
 fn undo_and_redo_every_command() {
-    let (_dir, mut p) = new_project("undo", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let rs = p.manifest().research.clone();
     let a = text(&mut p, ItemKind::Folder, "A", Place::LastIn(ms.clone()));
@@ -325,7 +343,7 @@ fn undo_and_redo_every_command() {
 
 #[test]
 fn undo_reports_its_subject() {
-    let (_dir, mut p) = new_project("subject", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms));
     p.rename(&a, "A2").unwrap();
@@ -337,7 +355,7 @@ fn undo_reports_its_subject() {
 /// showing the tree compare it to know they are current.
 #[test]
 fn revision_follows_item_changes() {
-    let (_dir, mut p) = new_project("revision", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let r0 = p.revision();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
@@ -360,7 +378,7 @@ fn revision_follows_item_changes() {
 /// same change again.
 #[test]
 fn undo_restores_rebalanced_keys() {
-    let (dir, mut p) = new_project("rebal-undo", Template::Blank);
+    let (dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
     let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
@@ -391,7 +409,7 @@ fn undo_restores_rebalanced_keys() {
 /// An entry whose items changed since no longer applies (TR-11).
 #[test]
 fn stale_undo_refused() {
-    let (_dir, mut p) = new_project("stale", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms));
     p.rename(&a, "A2").unwrap();
@@ -407,7 +425,7 @@ fn stale_undo_refused() {
 
 #[test]
 fn history_depth() {
-    let (_dir, mut p) = new_project("depth", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms));
     for i in 0..250 {
@@ -425,7 +443,7 @@ fn history_depth() {
 
 #[test]
 fn refused_commands_change_nothing() {
-    let (dir, mut p) = new_project("refused", Template::Blank);
+    let (dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let rs = p.manifest().research.clone();
     let trash = p.manifest().trash.clone();
@@ -470,7 +488,7 @@ fn refused_commands_change_nothing() {
 /// and merge will (ED-43 to ED-45), and undo as one command.
 #[test]
 fn compound_steps_see_each_other() {
-    let (_dir, mut p) = new_project("compound", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let rs = p.manifest().research.clone();
     let x = text(&mut p, ItemKind::Text, "X", Place::LastIn(rs.clone()));
@@ -495,7 +513,7 @@ fn compound_steps_see_each_other() {
 
 #[test]
 fn moves() {
-    let (_dir, mut p) = new_project("moves", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let rs = p.manifest().research.clone();
     let ids: Vec<ItemId> =
@@ -525,7 +543,7 @@ fn moves() {
 
 #[test]
 fn nudges() {
-    let (_dir, mut p) = new_project("nudge", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let ids: Vec<ItemId> =
         ["A", "B", "C"].iter().map(|t| text(&mut p, ItemKind::Text, t, Place::LastIn(ms.clone()))).collect();
@@ -553,7 +571,7 @@ fn nudges() {
 
 #[test]
 fn metadata_is_typed_and_written() {
-    let (_dir, mut p) = new_project("meta", Template::Blank);
+    let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
     let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(a.clone()));
@@ -595,7 +613,7 @@ fn metadata_is_typed_and_written() {
 /// yet is created with its folder (AS-3).
 #[test]
 fn new_items_are_written() {
-    let (dir, mut p) = new_project("written", Template::Blank);
+    let (dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms));
     assert!(!p.item(&a).unwrap().memory_only);
@@ -614,7 +632,7 @@ fn bodies_read_on_any_thread() {
     fn send<T: Send + 'static>() {}
     send::<Project>();
     send::<BodyFile>();
-    let (_dir, mut p) = new_project("thread", Template::WebNovel);
+    let (_dir, mut p) = new_project(Template::WebNovel);
     let ep = p.manuscript_documents()[1].clone();
     p.save_text(&ep, notation::read_document("遠く"), vec![]);
     flush(&p);
@@ -638,7 +656,7 @@ fn writes_go_through_the_queue() {
         if step == fsx::Step::FlushDir {
             continue;
         }
-        let (dir, p) = new_project(&format!("inject-{step:?}"), Template::Blank);
+        let (dir, p) = new_project(Template::Blank);
         drop(p);
         let timing =
             Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };

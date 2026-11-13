@@ -22,3 +22,11 @@ unicode-segmentation.workspace = true
 blake3.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# §20.11 budgets: `cargo bench -p ruqoku-text --bench budgets`.
+[[bench]]
+name = "budgets"
+harness = false

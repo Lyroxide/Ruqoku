@@ -568,6 +568,7 @@ pub fn on_caret_leave(doc: &Document, left: usize, sel: Selection, state: &Assis
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::Buffer;
 
     /// Parses a test fixture: `▮` marks the caret, `␣` a full-width space,
     /// `↵` a paragraph break.
@@ -599,75 +600,56 @@ mod tests {
         out.join("↵")
     }
 
+    /// A document driven as the editor drives it: each event's plan runs
+    /// through [`Buffer::run`], whose history records the event and its
+    /// assists as separate steps (TA-14).
     struct Ed {
-        doc: Document,
+        buf: Buffer,
         sel: Selection,
-        st: AssistState,
         cfg: AssistConfig,
-        undo: Vec<(Vec<edit::Change>, Selection)>,
     }
 
     impl Ed {
         fn new(s: &str) -> Self {
             let (doc, caret) = fixture(s);
-            Ed {
-                doc,
-                sel: Selection::caret(caret),
-                st: AssistState::default(),
-                cfg: AssistConfig::default(),
-                undo: Vec::new(),
-            }
+            Ed { buf: Buffer::new("test", doc, false), sel: Selection::caret(caret), cfg: AssistConfig::default() }
         }
-        fn run(&mut self, plan: Plan) {
-            let before = self.sel;
-            let mut ch = Vec::new();
-            for op in &plan.event {
-                ch.push(edit::replace(&mut self.doc, op.range.clone(), &op.frag, op.mode).change);
-            }
-            if !ch.is_empty() {
-                self.undo.push((ch, before));
-            }
-            let mut ch = Vec::new();
-            for op in &plan.assists {
-                ch.push(edit::replace(&mut self.doc, op.range.clone(), &op.frag, op.mode).change);
-            }
-            if !ch.is_empty() {
-                self.undo.push((ch, plan.after_event));
-            }
-            self.sel = plan.after;
-            self.st = plan.state;
+        fn doc(&self) -> &Document {
+            self.buf.doc()
+        }
+        fn run(&mut self, plan: Plan) -> &mut Self {
+            self.sel = self.buf.run(plan, self.sel);
+            self
         }
         fn ty(&mut self, s: &str) -> &mut Self {
-            let p = on_insert(&self.doc, self.sel, s, false, &self.st, &self.cfg);
-            self.run(p);
-            self
+            let p = on_insert(self.buf.doc(), self.sel, s, false, &self.buf.assist, &self.cfg);
+            self.run(p)
         }
         fn ime(&mut self, s: &str) -> &mut Self {
-            let p = on_insert(&self.doc, self.sel, s, true, &self.st, &self.cfg);
-            self.run(p);
-            self
+            let p = on_insert(self.buf.doc(), self.sel, s, true, &self.buf.assist, &self.cfg);
+            self.run(p)
         }
         fn enter(&mut self) -> &mut Self {
-            let p = on_paragraph_break(&self.doc, self.sel, &self.st, &self.cfg);
-            self.run(p);
-            self
+            let p = on_paragraph_break(self.buf.doc(), self.sel, &self.buf.assist, &self.cfg);
+            self.run(p)
         }
         fn bs(&mut self) -> &mut Self {
-            let p = on_backspace(&self.doc, self.sel, &self.st, &self.cfg);
-            self.run(p);
-            self
+            let p = on_backspace(self.buf.doc(), self.sel, &self.buf.assist, &self.cfg);
+            self.run(p)
+        }
+        /// Moves the caret, leaving its paragraph as a click does (TA-9).
+        fn click(&mut self, at: Pos) -> &mut Self {
+            let left = self.sel.head.para;
+            self.sel = Selection::caret(at);
+            let p = on_caret_leave(self.buf.doc(), left, self.sel, &self.buf.assist, &self.cfg);
+            self.run(p)
         }
         fn undo_once(&mut self) -> &mut Self {
-            let (ch, sel) = self.undo.pop().unwrap();
-            for c in ch.iter().rev() {
-                c.revert(&mut self.doc);
-            }
-            self.sel = sel;
-            self.st.pending.clear();
+            self.sel = self.buf.undo().expect("a step to undo");
             self
         }
         fn show(&self) -> String {
-            render(&self.doc, self.sel.head)
+            render(self.buf.doc(), self.sel.head)
         }
     }
 
@@ -692,7 +674,7 @@ mod tests {
         let mut e = Ed::new("彼はこんにちはと言った");
         e.sel = Selection::new(Pos::new(0, 6), Pos::new(0, 21));
         e.ty("「");
-        assert_eq!(e.doc.para(0).text, "彼は「こんにちは」と言った");
+        assert_eq!(e.doc().para(0).text, "彼は「こんにちは」と言った");
         assert_eq!(e.sel, Selection::new(Pos::new(0, 9), Pos::new(0, 24)));
     }
 
@@ -728,16 +710,13 @@ mod tests {
     #[test]
     fn caret_leave_removes_lone_space() {
         let mut e = Ed::new("␣雨。▮");
-        e.enter();
-        let sel = Selection::caret(Pos::new(0, 3));
-        let p = on_caret_leave(&e.doc, 1, sel, &e.st, &e.cfg);
-        e.run(p);
-        assert_eq!(e.doc.para(1).text, "");
-        assert_eq!(e.st.blank_on_save(&e.doc), Vec::<usize>::new());
+        e.enter().click(Pos::new(0, 3));
+        assert_eq!(e.doc().para(1).text, "");
+        assert_eq!(e.buf.blank_on_save(), Vec::<usize>::new());
         // Saved while still in the paragraph: written blank.
         let mut e = Ed::new("␣雨。▮");
         e.enter();
-        assert_eq!(e.st.blank_on_save(&e.doc), vec![1]);
+        assert_eq!(e.buf.blank_on_save(), vec![1]);
     }
 
     #[test]
@@ -752,6 +731,8 @@ mod tests {
         e.ty("雨");
         e.undo_once();
         assert_eq!(e.show(), "雨▮");
+        // TA-14: the indent undone is declined, so typing on does not bring it back.
+        assert_eq!(e.ty("が").show(), "雨が▮");
         let mut e = Ed::new("␣▮");
         e.ty("「");
         e.undo_once();
@@ -763,32 +744,32 @@ mod tests {
         let mut e = Ed::new("▮");
         e.cfg.indent = false;
         e.ime("｜鏤刻《るこく》");
-        assert_eq!(notation::write_paragraph(e.doc.para(0)), "｜鏤刻《るこく》");
-        assert_eq!(e.doc.para(0).text, "鏤刻");
+        assert_eq!(notation::write_paragraph(e.doc().para(0)), "｜鏤刻《るこく》");
+        assert_eq!(e.doc().para(0).text, "鏤刻");
         assert_eq!(e.sel.head, Pos::new(0, 6));
         e.undo_once();
-        assert_eq!(e.doc.para(0).text, "｜鏤刻《るこく》");
+        assert_eq!(e.doc().para(0).text, "｜鏤刻《るこく》");
 
         let mut e = Ed::new("鏤刻▮");
         e.cfg.indent = false;
         for c in ["《", "る", "こ", "く", "》"] {
             e.ty(c);
         }
-        assert_eq!(e.doc.para(0).text, "鏤刻");
-        assert_eq!(e.doc.para(0).spans.len(), 1);
+        assert_eq!(e.doc().para(0).text, "鏤刻");
+        assert_eq!(e.doc().para(0).spans.len(), 1);
 
         let mut e = Ed::new("▮");
         e.cfg.indent = false;
         e.ime("《《強調》》");
-        assert_eq!(notation::write_paragraph(e.doc.para(0)), "《《強調》》");
+        assert_eq!(notation::write_paragraph(e.doc().para(0)), "《《強調》》");
 
         // Type-over of a pending 》 is not an insertion: brackets stay literal.
         let mut e = Ed::new("魔法▮");
         e.cfg.indent = false;
         e.cfg.pairs.push(('《', '》'));
         e.ty("《").ty("ファイアボール").ty("》");
-        assert_eq!(e.doc.para(0).text, "魔法《ファイアボール》");
-        assert!(e.doc.para(0).spans.is_empty());
+        assert_eq!(e.doc().para(0).text, "魔法《ファイアボール》");
+        assert!(e.doc().para(0).spans.is_empty());
     }
 
     #[test]
@@ -813,7 +794,165 @@ mod tests {
                 Some(s) => e.ime(s),
                 None => e.bs(),
             };
-            assert_eq!(e.doc.plain_text(), want);
+            assert_eq!(e.doc().plain_text(), want);
+        }
+    }
+}
+
+/// §20.10 "Typing assists": property tests that each event, assists
+/// included, is undone exactly.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use crate::buffer::Buffer;
+    use proptest::prelude::*;
+
+    /// Pieces of text that trigger every assist: brackets of each default
+    /// pair and the notation brackets, full-width and other spaces,
+    /// kanji for ruby bases, and a grapheme of two characters.
+    const PIECES: [&str; 18] = [
+        "あ", "雨", "字", "a", " ", "\u{3000}", "「", "」", "『", "』", "（", "）", "《", "》", "｜", "、", "。",
+        "e\u{301}",
+    ];
+
+    fn piece() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(&PIECES[..])
+    }
+
+    fn text(max: usize) -> impl Strategy<Value = String> {
+        prop::collection::vec(piece(), 0..max).prop_map(|v| v.concat())
+    }
+
+    #[derive(Clone, Debug)]
+    enum Event {
+        /// One key.
+        Type(&'static str),
+        /// An IME commit.
+        Commit(String),
+        Backspace,
+        Delete,
+        Break,
+        /// A new selection, as (paragraph, boundary) choices for anchor and head.
+        Select(usize, usize, usize, usize),
+    }
+
+    fn event() -> impl Strategy<Value = Event> {
+        prop_oneof![
+            4 => piece().prop_map(Event::Type),
+            2 => prop::collection::vec(piece(), 1..5).prop_map(|v| Event::Commit(v.concat())),
+            2 => Just(Event::Backspace),
+            1 => Just(Event::Delete),
+            2 => Just(Event::Break),
+            2 => any::<(usize, usize, usize, usize)>().prop_map(|(a, b, c, d)| Event::Select(a, b, c, d)),
+        ]
+    }
+
+    fn config() -> impl Strategy<Value = AssistConfig> {
+        any::<(bool, bool, bool, bool, bool)>().prop_map(|(pairing, wrap, convert, indent, angle)| {
+            let mut c = AssistConfig {
+                bracket_pairing: pairing,
+                wrap_selection: wrap,
+                convert_notation: convert,
+                indent,
+                ..AssistConfig::default()
+            };
+            if angle {
+                c.pairs.push(('《', '》'));
+            }
+            c
+        })
+    }
+
+    /// The `off`-th grapheme boundary of paragraph `para`, both taken modulo.
+    fn pos(doc: &Document, para: usize, off: usize) -> Pos {
+        let para = para % doc.len();
+        let b = text::grapheme_boundaries(&doc.para(para).text);
+        Pos::new(para, b[off % b.len()])
+    }
+
+    fn valid(doc: &Document, s: Selection) -> bool {
+        [s.anchor, s.head].iter().all(|&p| p.para < doc.len() && doc.clamp(p) == p)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1500))]
+
+        /// TA-14: an event's own edit and its assists are separate steps.
+        /// Undoing the assists returns to the event's result; undoing the
+        /// event too returns to the text and selection before it; redoing
+        /// both returns to where the event left off.
+        #[test]
+        fn assists_undo_to_the_state_before(
+            paras in prop::collection::vec(text(8), 1..4),
+            cfg in config(),
+            events in prop::collection::vec(event(), 1..16),
+        ) {
+            let mut buf = Buffer::new("p", notation::read_document(&paras.join("\n")), false);
+            let mut sel = Selection::default();
+            for ev in events {
+                let plan = match ev {
+                    Event::Select(a, b, c, d) => {
+                        let left = sel.head.para;
+                        sel = Selection::new(pos(buf.doc(), a, b), pos(buf.doc(), c, d));
+                        // The editor runs TA-9 only when the caret changes paragraph.
+                        if sel.head.para == left {
+                            continue;
+                        }
+                        on_caret_leave(buf.doc(), left, sel, &buf.assist, &cfg)
+                    }
+                    Event::Type(s) => on_insert(buf.doc(), sel, s, false, &buf.assist, &cfg),
+                    Event::Commit(ref s) => on_insert(buf.doc(), sel, s, true, &buf.assist, &cfg),
+                    Event::Backspace => on_backspace(buf.doc(), sel, &buf.assist, &cfg),
+                    Event::Delete => on_delete(buf.doc(), sel, &buf.assist, &cfg),
+                    Event::Break => on_paragraph_break(buf.doc(), sel, &buf.assist, &cfg),
+                };
+                let before = (buf.doc().clone(), sel);
+                // What the event and the assists change, each applied on its own.
+                let changes = |doc: &mut Document, ops: &[Op]| {
+                    let mut any = false;
+                    for op in ops {
+                        any |= !edit::replace(doc, op.range.clone(), &op.frag, op.mode).change.is_noop();
+                    }
+                    any
+                };
+                let mut evented = before.0.clone();
+                let event_changes = changes(&mut evented, &plan.event);
+                let assists_change = changes(&mut evented.clone(), &plan.assists);
+                let after_event = plan.after_event;
+                prop_assert!(valid(&evented, after_event), "{ev:?}: {after_event:?} in {evented:?}");
+
+                // Each event starts a step of its own, as after a caret move.
+                buf.history.close_group();
+                let n = buf.history.undo_len();
+                sel = buf.run(plan, sel);
+                let after = (buf.doc().clone(), sel);
+                prop_assert!(valid(&after.0, sel), "{ev:?}: {sel:?} in {:?}", after.0);
+                let steps = buf.history.undo_len() - n;
+                // One step for the event and one for the assists, each when it changes something.
+                prop_assert_eq!(steps, usize::from(event_changes) + usize::from(assists_change), "{:?}", ev);
+                if steps == 0 {
+                    prop_assert_eq!(&after.0, &before.0, "{:?}: a change without a step", ev);
+                    continue;
+                }
+
+                let mut probe = buf.clone();
+                if steps == 2 {
+                    let s = probe.undo().unwrap();
+                    prop_assert_eq!(probe.doc(), &evented, "{:?}: undoing the assists", ev);
+                    prop_assert_eq!(s, after_event, "{:?}", ev);
+                }
+                let s = probe.undo().unwrap();
+                prop_assert_eq!(probe.doc(), &before.0, "{:?}: undoing the event", ev);
+                // A step of assists alone goes back to the event's selection.
+                let want = if event_changes { before.1 } else { after_event };
+                prop_assert_eq!(s, want, "{:?}", ev);
+                let mut s = s;
+                for _ in 0..steps {
+                    s = probe.redo().unwrap();
+                }
+                prop_assert_eq!(probe.doc(), &after.0, "{:?}: redo", ev);
+                prop_assert_eq!(s, after.1, "{:?}: redo", ev);
+            }
         }
     }
 }

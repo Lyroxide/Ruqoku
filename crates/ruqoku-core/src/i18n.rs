@@ -183,6 +183,25 @@ mod tests {
         assert!(missing.is_empty(), "missing translations: {missing:?}");
     }
 
+    /// A translation names the same placeholders as the others, so that
+    /// `t_args` fills in every language alike.
+    #[test]
+    fn placeholders_agree_between_languages() {
+        fn placeholders(s: &str) -> std::collections::BTreeSet<&str> {
+            s.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(name, _)| name)).collect()
+        }
+        let mut differ = Vec::new();
+        for (k, m) in catalogue() {
+            let en = placeholders(&m["en"]);
+            for (lang, s) in m {
+                if placeholders(s) != en {
+                    differ.push(format!("{k} ({lang}): {:?} against {en:?}", placeholders(s)));
+                }
+            }
+        }
+        assert!(differ.is_empty(), "{differ:#?}");
+    }
+
     #[test]
     fn formatting() {
         assert_eq!(format_int(48220), "48,220");

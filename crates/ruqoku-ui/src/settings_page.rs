@@ -1,6 +1,7 @@
 //! The settings page (§15). Changes apply immediately and are saved at once,
 //! through the application's save queue (AR-21, AR-23).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -76,10 +77,27 @@ impl Focusable for SettingsPage {
     }
 }
 
-/// The queue the application's own files are written through, so that the
-/// UI thread never waits for a write (AR-21, AR-23). It is flushed when the
-/// application quits.
-pub struct AppFiles(pub Arc<SaveQueue>);
+/// The application's own files: the queue they are written through, so that
+/// the UI thread never waits for a write (AR-21, AR-23), and where they go.
+/// The queue is flushed when the application quits.
+pub struct AppFiles {
+    pub queue: Arc<SaveQueue>,
+    /// Where the settings are written (§15).
+    pub settings: PathBuf,
+}
+
+impl AppFiles {
+    /// The files in the application folders (§19.9).
+    pub fn new() -> Self {
+        AppFiles { queue: Arc::new(SaveQueue::new()), settings: AppSettings::path() }
+    }
+}
+
+impl Default for AppFiles {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Global for AppFiles {}
 
@@ -91,7 +109,10 @@ pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
     cfg.settings = cfg.settings.clone().sanitized();
     cfg.generation += 1;
     match cfg.settings.to_toml() {
-        Ok(s) => cx.global::<AppFiles>().0.write_now(&AppSettings::path(), Folder::Create, s.into_bytes()),
+        Ok(s) => {
+            let files = cx.global::<AppFiles>();
+            files.queue.write_now(&files.settings, Folder::Create, s.into_bytes());
+        }
         Err(e) => tracing::error!(error = %e, "could not save settings"),
     }
     cx.refresh_windows();

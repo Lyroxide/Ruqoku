@@ -15,7 +15,7 @@ use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
 use ruqoku_core::project::{OpenError, Project};
 use ruqoku_core::recent::RecentList;
-use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
+use ruqoku_core::save_queue::{Failure, SaveStatus};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::EditorConfig;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
@@ -464,12 +464,12 @@ pub fn run() {
             }
         };
         cx.set_global(EditorConfig::new(settings, registry));
-        cx.set_global(AppFiles(Arc::new(SaveQueue::new())));
+        cx.set_global(AppFiles::new());
         // Settings changed just before quitting are written before the process
         // ends. GPUI waits only briefly for a quit hook's future, so the flush
         // blocks here, as the application exits.
         cx.on_app_quit(|cx| {
-            if let Err(f) = cx.global::<AppFiles>().0.flush(Duration::from_secs(5)) {
+            if let Err(f) = cx.global::<AppFiles>().queue.flush(Duration::from_secs(5)) {
                 tracing::error!(failures = ?f, "application files not saved");
             }
             async {}

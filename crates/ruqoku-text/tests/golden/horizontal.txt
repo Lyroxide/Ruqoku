@@ -1,0 +1,673 @@
+# Golden layout of the corpus in tests/golden.rs, horizontal writing.
+# Store new results with RUQOKU_BLESS=1 once a difference is checked.
+face 0: noto-serif-jp Rq68b1df2268cbfb6ai0
+face 1: noto-sans-jp Rq5351bc335280b664i0
+size 20.00 pitch 36.00 line 160.00
+
+## plain text across lines
+あいうえおかきくけこさしすせそたちつてと
+line 0 0..24 "あいうえおかきく" extent 160.00
+line 1 24..48 "けこさしすせそた" extent 160.00
+line 2 48..60 "ちつてと" extent 79.80
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..15 line 0 inline 80.00..100.00
+cluster 15..18 line 0 inline 100.00..120.00
+cluster 18..21 line 0 inline 120.00..140.00
+cluster 21..24 line 0 inline 140.00..160.00
+cluster 24..27 line 1 inline 0.00..20.00
+cluster 27..30 line 1 inline 20.00..40.00
+cluster 30..33 line 1 inline 40.00..60.00
+cluster 33..36 line 1 inline 60.00..80.00
+cluster 36..39 line 1 inline 80.00..100.00
+cluster 39..42 line 1 inline 100.00..120.00
+cluster 42..45 line 1 inline 120.00..140.00
+cluster 45..48 line 1 inline 140.00..160.00
+cluster 48..51 line 2 inline 0.00..19.80
+cluster 51..54 line 2 inline 19.80..39.80
+cluster 54..57 line 2 inline 39.80..59.80
+cluster 57..60 line 2 inline 59.80..79.80
+glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
+glyph base upright face 0 #1210 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1212 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1214 size 20.00 at 60.00 33.60
+glyph base upright face 0 #1216 size 20.00 at 80.00 33.60
+glyph base upright face 0 #1217 size 20.00 at 100.00 33.60
+glyph base upright face 0 #1219 size 20.00 at 120.00 33.60
+glyph base upright face 0 #1221 size 20.00 at 140.00 33.60
+glyph base upright face 0 #1223 size 20.00 at 0.00 69.60
+glyph base upright face 0 #1225 size 20.00 at 20.00 69.60
+glyph base upright face 0 #1227 size 20.00 at 40.00 69.60
+glyph base upright face 0 #1229 size 20.00 at 60.00 69.60
+glyph base upright face 0 #1231 size 20.00 at 80.00 69.60
+glyph base upright face 0 #1233 size 20.00 at 100.00 69.60
+glyph base upright face 0 #1235 size 20.00 at 120.00 69.60
+glyph base upright face 0 #1237 size 20.00 at 140.00 69.60
+glyph base upright face 0 #1239 size 20.00 at 0.00 105.60
+glyph base upright face 0 #1242 size 20.00 at 19.80 105.60
+glyph base upright face 0 #1244 size 20.00 at 39.80 105.60
+glyph base upright face 0 #1246 size 20.00 at 59.80 105.60
+
+## full stop hangs at the line end
+あいうえおかきく。けこ
+line 0 0..27 "あいうえおかきく。" extent 179.60
+line 1 27..33 "けこ" extent 40.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..15 line 0 inline 80.00..100.00
+cluster 15..18 line 0 inline 100.00..120.00
+cluster 18..21 line 0 inline 120.00..140.00
+cluster 21..24 line 0 inline 140.00..159.60
+cluster 24..27 line 0 inline 159.60..179.60
+cluster 27..30 line 1 inline 0.00..20.00
+cluster 30..33 line 1 inline 20.00..40.00
+glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
+glyph base upright face 0 #1210 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1212 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1214 size 20.00 at 60.00 33.60
+glyph base upright face 0 #1216 size 20.00 at 80.00 33.60
+glyph base upright face 0 #1217 size 20.00 at 100.00 33.60
+glyph base upright face 0 #1219 size 20.00 at 120.00 33.60
+glyph base upright face 0 #1221 size 20.00 at 140.00 33.60
+glyph base upright face 0 #1145 size 20.00 at 159.60 33.60
+glyph base upright face 0 #1223 size 20.00 at 0.00 69.60
+glyph base upright face 0 #1225 size 20.00 at 20.00 69.60
+
+## closing bracket pushed out of the line start
+あいうえおかきく」けこ
+line 0 0..21 "あいうえおかき" extent 140.00
+line 1 21..33 "く」けこ" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..15 line 0 inline 80.00..100.00
+cluster 15..18 line 0 inline 100.00..120.00
+cluster 18..21 line 0 inline 120.00..140.00
+cluster 21..24 line 1 inline 0.00..20.00
+cluster 24..27 line 1 inline 20.00..40.00
+cluster 27..30 line 1 inline 40.00..60.00
+cluster 30..33 line 1 inline 60.00..80.00
+glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
+glyph base upright face 0 #1210 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1212 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1214 size 20.00 at 60.00 33.60
+glyph base upright face 0 #1216 size 20.00 at 80.00 33.60
+glyph base upright face 0 #1217 size 20.00 at 100.00 33.60
+glyph base upright face 0 #1219 size 20.00 at 120.00 33.60
+glyph base upright face 0 #1221 size 20.00 at 0.00 69.60
+glyph base upright face 0 #1156 size 20.00 at 20.00 69.60
+glyph base upright face 0 #1223 size 20.00 at 40.00 69.60
+glyph base upright face 0 #1225 size 20.00 at 60.00 69.60
+
+## opening bracket kept off the line end
+あいうえおかき「くけこ」
+line 0 0..21 "あいうえおかき" extent 140.00
+line 1 21..36 "「くけこ」" extent 100.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..15 line 0 inline 80.00..100.00
+cluster 15..18 line 0 inline 100.00..120.00
+cluster 18..21 line 0 inline 120.00..140.00
+cluster 21..24 line 1 inline 0.00..20.00
+cluster 24..27 line 1 inline 20.00..40.00
+cluster 27..30 line 1 inline 40.00..60.00
+cluster 30..33 line 1 inline 60.00..80.00
+cluster 33..36 line 1 inline 80.00..100.00
+glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
+glyph base upright face 0 #1210 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1212 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1214 size 20.00 at 60.00 33.60
+glyph base upright face 0 #1216 size 20.00 at 80.00 33.60
+glyph base upright face 0 #1217 size 20.00 at 100.00 33.60
+glyph base upright face 0 #1219 size 20.00 at 120.00 33.60
+glyph base upright face 0 #1155 size 20.00 at 0.00 69.60
+glyph base upright face 0 #1221 size 20.00 at 20.00 69.60
+glyph base upright face 0 #1223 size 20.00 at 40.00 69.60
+glyph base upright face 0 #1225 size 20.00 at 60.00 69.60
+glyph base upright face 0 #1156 size 20.00 at 80.00 69.60
+
+## small kana kept off the line start
+あいうえおかきくっけこ
+line 0 0..21 "あいうえおかき" extent 140.00
+line 1 21..33 "くっけこ" extent 79.60
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..15 line 0 inline 80.00..100.00
+cluster 15..18 line 0 inline 100.00..120.00
+cluster 18..21 line 0 inline 120.00..140.00
+cluster 21..24 line 1 inline 0.00..19.60
+cluster 24..27 line 1 inline 19.60..39.60
+cluster 27..30 line 1 inline 39.60..59.60
+cluster 30..33 line 1 inline 59.60..79.60
+glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
+glyph base upright face 0 #1210 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1212 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1214 size 20.00 at 60.00 33.60
+glyph base upright face 0 #1216 size 20.00 at 80.00 33.60
+glyph base upright face 0 #1217 size 20.00 at 100.00 33.60
+glyph base upright face 0 #1219 size 20.00 at 120.00 33.60
+glyph base upright face 0 #1221 size 20.00 at 0.00 69.60
+glyph base upright face 0 #1241 size 20.00 at 19.60 69.60
+glyph base upright face 0 #1223 size 20.00 at 39.60 69.60
+glyph base upright face 0 #1225 size 20.00 at 59.60 69.60
+
+## run of brackets longer than a line
+「「「「「「「「「「「「
+line 0 0..24 "「「「「「「「「" extent 160.00
+line 1 24..36 "「「「「" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..15 line 0 inline 80.00..100.00
+cluster 15..18 line 0 inline 100.00..120.00
+cluster 18..21 line 0 inline 120.00..140.00
+cluster 21..24 line 0 inline 140.00..160.00
+cluster 24..27 line 1 inline 0.00..20.00
+cluster 27..30 line 1 inline 20.00..40.00
+cluster 30..33 line 1 inline 40.00..60.00
+cluster 33..36 line 1 inline 60.00..80.00
+glyph base upright face 0 #1155 size 20.00 at 0.00 33.60
+glyph base upright face 0 #1155 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1155 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1155 size 20.00 at 60.00 33.60
+glyph base upright face 0 #1155 size 20.00 at 80.00 33.60
+glyph base upright face 0 #1155 size 20.00 at 100.00 33.60
+glyph base upright face 0 #1155 size 20.00 at 120.00 33.60
+glyph base upright face 0 #1155 size 20.00 at 140.00 33.60
+glyph base upright face 0 #1155 size 20.00 at 0.00 69.60
+glyph base upright face 0 #1155 size 20.00 at 20.00 69.60
+glyph base upright face 0 #1155 size 20.00 at 40.00 69.60
+glyph base upright face 0 #1155 size 20.00 at 60.00 69.60
+
+## ruby shorter than its base
+｜東京都《とうきょうと》に住む
+line 0 0..18 "東京都に住む" extent 120.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..15 line 0 inline 80.00..100.00
+cluster 15..18 line 0 inline 100.00..120.00
+glyph base upright face 0 #6658 size 20.00 at 0.00 33.60
+glyph base upright face 0 #2500 size 20.00 at 20.00 33.60
+glyph base upright face 0 #13102 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1249 size 20.00 at 60.00 33.60
+glyph base upright face 0 #2609 size 20.00 at 80.00 33.60
+glyph base upright face 0 #1270 size 20.00 at 100.00 33.60
+glyph ruby upright face 0 #1246 size 10.00 at 0.00 14.80
+glyph ruby upright face 0 #1212 size 10.00 at 10.00 14.80
+glyph ruby upright face 0 #1219 size 10.00 at 20.00 14.80
+glyph ruby upright face 0 #1277 size 10.00 at 30.00 14.80
+glyph ruby upright face 0 #1212 size 10.00 at 40.00 14.80
+glyph ruby upright face 0 #1246 size 10.00 at 50.00 14.80
+ruby span 0 line 0 inline 0.00..60.00 block 6.00..16.00
+
+## ruby longer than its base
+あ｜字《ながいよみがな》あ
+line 0 0..9 "あ字あ" extent 110.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 45.00..65.00
+cluster 6..9 line 0 inline 90.00..110.00
+glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
+glyph base upright face 0 #4602 size 20.00 at 45.00 33.60
+glyph base upright face 0 #1208 size 20.00 at 90.00 33.60
+glyph ruby upright face 0 #1248 size 10.00 at 20.00 14.80
+glyph ruby upright face 0 #1218 size 10.00 at 30.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 40.00 14.80
+glyph ruby upright face 0 #1278 size 10.00 at 50.00 14.80
+glyph ruby upright face 0 #1269 size 10.00 at 60.00 14.80
+glyph ruby upright face 0 #1218 size 10.00 at 70.00 14.80
+glyph ruby upright face 0 #1248 size 10.00 at 80.00 14.80
+ruby span 0 line 0 inline 20.00..90.00 block 6.00..16.00
+
+## ruby divided across lines
+あいう｜一二三四五六七八九十《いちにさんしごろくしちはちきゅうじゅう》え
+line 0 0..24 "あいう一二三四五" extent 160.00
+line 1 24..42 "六七八九十え" extent 120.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..15 line 0 inline 80.00..100.00
+cluster 15..18 line 0 inline 100.00..120.00
+cluster 18..21 line 0 inline 120.00..140.00
+cluster 21..24 line 0 inline 140.00..160.00
+cluster 24..27 line 1 inline 0.00..20.00
+cluster 27..30 line 1 inline 20.00..40.00
+cluster 30..33 line 1 inline 40.00..60.00
+cluster 33..36 line 1 inline 60.00..80.00
+cluster 36..39 line 1 inline 80.00..100.00
+cluster 39..42 line 1 inline 100.00..120.00
+glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
+glyph base upright face 0 #1210 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1212 size 20.00 at 40.00 33.60
+glyph base upright face 0 #2384 size 20.00 at 60.00 33.60
+glyph base upright face 0 #2476 size 20.00 at 80.00 33.60
+glyph base upright face 0 #2392 size 20.00 at 100.00 33.60
+glyph base upright face 0 #3942 size 20.00 at 120.00 33.60
+glyph base upright face 0 #2481 size 20.00 at 140.00 33.60
+glyph base upright face 0 #3010 size 20.00 at 0.00 69.60
+glyph base upright face 0 #2387 size 20.00 at 20.00 69.60
+glyph base upright face 0 #3008 size 20.00 at 40.00 69.60
+glyph base upright face 0 #2454 size 20.00 at 60.00 69.60
+glyph base upright face 0 #3364 size 20.00 at 80.00 69.60
+glyph base upright face 0 #1214 size 20.00 at 100.00 69.60
+glyph ruby upright face 0 #1210 size 10.00 at 65.00 14.80
+glyph ruby upright face 0 #1239 size 10.00 at 75.00 14.80
+glyph ruby upright face 0 #1249 size 10.00 at 85.00 14.80
+glyph ruby upright face 0 #1227 size 10.00 at 95.00 14.80
+glyph ruby upright face 0 #1289 size 10.00 at 105.00 14.80
+glyph ruby upright face 0 #1229 size 10.00 at 115.00 14.80
+glyph ruby upright face 0 #1226 size 10.00 at 125.00 14.80
+glyph ruby upright face 0 #1283 size 10.00 at 135.00 14.80
+glyph ruby upright face 0 #1221 size 10.00 at 145.00 14.80
+glyph ruby upright face 0 #1229 size 10.00 at 0.00 50.80
+glyph ruby upright face 0 #1239 size 10.00 at 10.00 50.80
+glyph ruby upright face 0 #1253 size 10.00 at 20.00 50.80
+glyph ruby upright face 0 #1239 size 10.00 at 30.00 50.80
+glyph ruby upright face 0 #1219 size 10.00 at 40.00 50.80
+glyph ruby upright face 0 #1275 size 10.00 at 50.00 50.80
+glyph ruby upright face 0 #1212 size 10.00 at 60.00 50.80
+glyph ruby upright face 0 #1230 size 10.00 at 70.00 50.80
+glyph ruby upright face 0 #1275 size 10.00 at 80.00 50.80
+glyph ruby upright face 0 #1212 size 10.00 at 90.00 50.80
+ruby span 0 line 0 inline 65.00..155.00 block 6.00..16.00
+ruby span 0 line 1 inline 0.00..100.00 block 42.00..52.00
+
+## ruby too long to divide
+｜一二《いいいいいいいいいいいいいいいいいいいいいいいい》
+line 0 0..3 "一" extent 120.00
+line 1 3..6 "二" extent 120.00
+cluster 0..3 line 0 inline 50.00..70.00
+cluster 3..6 line 1 inline 50.00..70.00
+glyph base upright face 0 #2384 size 20.00 at 50.00 33.60
+glyph base upright face 0 #2476 size 20.00 at 50.00 69.60
+glyph ruby upright face 0 #1210 size 10.00 at 0.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 10.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 20.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 30.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 40.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 50.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 60.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 70.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 80.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 90.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 100.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 110.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 0.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 10.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 20.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 30.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 40.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 50.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 60.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 70.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 80.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 90.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 100.00 50.80
+glyph ruby upright face 0 #1210 size 10.00 at 110.00 50.80
+ruby span 0 line 0 inline 0.00..120.00 block 6.00..16.00
+ruby span 0 line 1 inline 0.00..120.00 block 42.00..52.00
+
+## emoji in ruby
+｜漢字《😀》です
+line 0 0..12 "漢字です" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #7910 size 20.00 at 0.00 33.60
+glyph base upright face 0 #4602 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1245 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 60.00 33.60
+glyph ruby emoji 😀 face 0 #0 size 10.00 at 15.00 6.00
+ruby span 0 line 0 inline 15.00..25.00 block 6.00..16.00
+
+## standard emphasis skips punctuation
+《《強、調》》する
+line 0 0..15 "強、調する" extent 100.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..15 line 0 inline 80.00..100.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #1144 size 20.00 at 20.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 60.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 80.00 33.60
+glyph mark upright face 0 #15302 size 10.00 at 5.02 14.24
+glyph mark upright face 0 #15302 size 10.00 at 45.01 14.24
+
+## mixed Latin
+日本語とEnglish textの混在。Word
+line 0 0..20 "日本語とEnglish " extent 158.28
+line 1 20..36 "textの混在。" extent 116.90
+line 2 36..40 "Word" extent 52.90
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+cluster 12..13 line 0 inline 80.00..93.04
+cluster 13..14 line 0 inline 93.04..106.26
+cluster 14..15 line 0 inline 106.26..117.32
+cluster 15..16 line 0 inline 117.32..124.00
+cluster 16..17 line 0 inline 124.00..130.64
+cluster 17..18 line 0 inline 130.64..139.90
+cluster 18..19 line 0 inline 139.90..153.16
+cluster 19..20 line 0 inline 153.16..158.28
+cluster 20..21 line 1 inline 0.00..7.34
+cluster 21..22 line 1 inline 7.34..18.28
+cluster 22..23 line 1 inline 18.28..29.56
+cluster 23..24 line 1 inline 29.56..36.90
+cluster 24..27 line 1 inline 36.90..56.90
+cluster 27..30 line 1 inline 56.90..76.90
+cluster 30..33 line 1 inline 76.90..96.90
+cluster 33..36 line 1 inline 96.90..116.90
+cluster 36..37 line 2 inline 0.00..19.44
+cluster 37..38 line 2 inline 19.44..31.36
+cluster 38..39 line 2 inline 31.36..40.32
+cluster 39..40 line 2 inline 40.32..52.90
+glyph base upright face 0 #6373 size 20.00 at 0.00 33.60
+glyph base upright face 0 #6609 size 20.00 at 20.00 33.60
+glyph base upright face 0 #12189 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1246 size 20.00 at 60.00 33.60
+glyph base upright face 0 #38 size 20.00 at 80.00 33.60
+glyph base upright face 0 #79 size 20.00 at 93.04 33.60
+glyph base upright face 0 #72 size 20.00 at 106.26 33.60
+glyph base upright face 0 #77 size 20.00 at 117.32 33.60
+glyph base upright face 0 #74 size 20.00 at 124.00 33.60
+glyph base upright face 0 #84 size 20.00 at 130.64 33.60
+glyph base upright face 0 #73 size 20.00 at 139.90 33.60
+glyph base upright face 0 #1 size 20.00 at 153.16 33.60
+glyph base upright face 0 #85 size 20.00 at 0.00 69.60
+glyph base upright face 0 #70 size 20.00 at 7.34 69.60
+glyph base upright face 0 #89 size 20.00 at 18.28 69.60
+glyph base upright face 0 #85 size 20.00 at 29.56 69.60
+glyph base upright face 0 #1252 size 20.00 at 36.90 69.60
+glyph base upright face 0 #7732 size 20.00 at 56.90 69.60
+glyph base upright face 0 #4000 size 20.00 at 76.90 69.60
+glyph base upright face 0 #1145 size 20.00 at 96.90 69.60
+glyph base upright face 0 #56 size 20.00 at 0.00 105.60
+glyph base upright face 0 #80 size 20.00 at 19.44 105.60
+glyph base upright face 0 #83 size 20.00 at 31.36 105.60
+glyph base upright face 0 #69 size 20.00 at 40.32 105.60
+
+## long Latin word
+supercalifragilisticexpialidocious
+line 0 0..17 "supercalifragilis" extent 158.70
+line 1 17..33 "ticexpialidociou" extent 157.18
+line 2 33..34 "s" extent 9.46
+cluster 0..1 line 0 inline 0.00..9.46
+cluster 1..2 line 0 inline 9.46..22.30
+cluster 2..3 line 0 inline 22.30..35.06
+cluster 3..4 line 0 inline 35.06..46.00
+cluster 4..5 line 0 inline 46.00..54.96
+cluster 5..6 line 0 inline 54.96..65.72
+cluster 6..7 line 0 inline 65.72..76.86
+cluster 7..8 line 0 inline 76.86..83.54
+cluster 8..9 line 0 inline 83.54..90.18
+cluster 9..10 line 0 inline 90.18..97.94
+cluster 10..11 line 0 inline 97.94..106.98
+cluster 11..12 line 0 inline 106.98..117.96
+cluster 12..13 line 0 inline 117.96..129.28
+cluster 13..14 line 0 inline 129.28..135.92
+cluster 14..15 line 0 inline 135.92..142.60
+cluster 15..16 line 0 inline 142.60..149.24
+cluster 16..17 line 0 inline 149.24..158.70
+cluster 17..18 line 1 inline 0.00..7.34
+cluster 18..19 line 1 inline 7.34..13.98
+cluster 19..20 line 1 inline 13.98..24.74
+cluster 20..21 line 1 inline 24.74..35.68
+cluster 21..22 line 1 inline 35.68..46.58
+cluster 22..23 line 1 inline 46.58..59.34
+cluster 23..24 line 1 inline 59.34..65.98
+cluster 24..25 line 1 inline 65.98..77.12
+cluster 25..26 line 1 inline 77.12..83.80
+cluster 26..27 line 1 inline 83.80..90.44
+cluster 27..28 line 1 inline 90.44..103.02
+cluster 28..29 line 1 inline 103.02..114.94
+cluster 29..30 line 1 inline 114.94..125.70
+cluster 30..31 line 1 inline 125.70..132.34
+cluster 31..32 line 1 inline 132.34..144.12
+cluster 32..33 line 1 inline 144.12..157.18
+cluster 33..34 line 2 inline 0.00..9.46
+glyph base upright face 0 #84 size 20.00 at 0.00 33.60
+glyph base upright face 0 #86 size 20.00 at 9.46 33.60
+glyph base upright face 0 #81 size 20.00 at 22.30 33.60
+glyph base upright face 0 #70 size 20.00 at 35.06 33.60
+glyph base upright face 0 #83 size 20.00 at 46.00 33.60
+glyph base upright face 0 #68 size 20.00 at 54.96 33.60
+glyph base upright face 0 #66 size 20.00 at 65.72 33.60
+glyph base upright face 0 #77 size 20.00 at 76.86 33.60
+glyph base upright face 0 #74 size 20.00 at 83.54 33.60
+glyph base upright face 0 #71 size 20.00 at 90.18 33.60
+glyph base upright face 0 #83 size 20.00 at 97.94 33.60
+glyph base upright face 0 #66 size 20.00 at 106.98 33.60
+glyph base upright face 0 #72 size 20.00 at 117.96 33.60
+glyph base upright face 0 #74 size 20.00 at 129.28 33.60
+glyph base upright face 0 #77 size 20.00 at 135.92 33.60
+glyph base upright face 0 #74 size 20.00 at 142.60 33.60
+glyph base upright face 0 #84 size 20.00 at 149.24 33.60
+glyph base upright face 0 #85 size 20.00 at 0.00 69.60
+glyph base upright face 0 #74 size 20.00 at 7.34 69.60
+glyph base upright face 0 #68 size 20.00 at 13.98 69.60
+glyph base upright face 0 #70 size 20.00 at 24.74 69.60
+glyph base upright face 0 #89 size 20.00 at 35.68 69.60
+glyph base upright face 0 #81 size 20.00 at 46.58 69.60
+glyph base upright face 0 #74 size 20.00 at 59.34 69.60
+glyph base upright face 0 #66 size 20.00 at 65.98 69.60
+glyph base upright face 0 #77 size 20.00 at 77.12 69.60
+glyph base upright face 0 #74 size 20.00 at 83.80 69.60
+glyph base upright face 0 #69 size 20.00 at 90.44 69.60
+glyph base upright face 0 #80 size 20.00 at 103.02 69.60
+glyph base upright face 0 #68 size 20.00 at 114.94 69.60
+glyph base upright face 0 #74 size 20.00 at 125.70 69.60
+glyph base upright face 0 #80 size 20.00 at 132.34 69.60
+glyph base upright face 0 #86 size 20.00 at 144.12 69.60
+glyph base upright face 0 #84 size 20.00 at 0.00 105.60
+
+## emoji and modifiers
+あ👍🏽い😀う
+line 0 0..21 "あ👍🏽い😀う" extent 100.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..11 line 0 inline 20.00..40.00
+cluster 11..14 line 0 inline 40.00..60.00
+cluster 14..18 line 0 inline 60.00..80.00
+cluster 18..21 line 0 inline 80.00..100.00
+glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
+glyph base emoji 👍🏽 face 0 #0 size 20.00 at 20.00 16.00
+glyph base upright face 0 #1210 size 20.00 at 40.00 33.60
+glyph base emoji 😀 face 0 #0 size 20.00 at 60.00 16.00
+glyph base upright face 0 #1212 size 20.00 at 80.00 33.60
+
+## horizontal-in-vertical digits
+第12話と第123話
+line 0 0..20 "第12話と第123話" extent 152.30
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..4 line 0 inline 20.00..29.42
+cluster 4..5 line 0 inline 29.42..40.58
+cluster 5..8 line 0 inline 40.58..60.58
+cluster 8..11 line 0 inline 60.58..80.58
+cluster 11..14 line 0 inline 80.58..100.58
+cluster 14..15 line 0 inline 100.58..110.00
+cluster 15..16 line 0 inline 110.00..121.16
+cluster 16..17 line 0 inline 121.16..132.30
+cluster 17..20 line 0 inline 132.30..152.30
+glyph base upright face 0 #9747 size 20.00 at 0.00 33.60
+glyph base upright face 0 #18 size 20.00 at 20.00 33.60
+glyph base upright face 0 #19 size 20.00 at 29.42 33.60
+glyph base upright face 0 #12155 size 20.00 at 40.58 33.60
+glyph base upright face 0 #1246 size 20.00 at 60.58 33.60
+glyph base upright face 0 #9747 size 20.00 at 80.58 33.60
+glyph base upright face 0 #18 size 20.00 at 100.58 33.60
+glyph base upright face 0 #19 size 20.00 at 110.00 33.60
+glyph base upright face 0 #20 size 20.00 at 121.16 33.60
+glyph base upright face 0 #12155 size 20.00 at 132.30 33.60
+
+## tab to the next stop
+あ\tい
+line 0 0..7 "あ\tい" extent 100.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..4 line 0 inline 20.00..80.00
+cluster 4..7 line 0 inline 80.00..100.00
+glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
+glyph base upright face 0 #1210 size 20.00 at 80.00 33.60
+
+## missing glyph
+あ
+line 0 0..6 "\u{e000}あ" extent 40.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+glyph base tofu U+E000 face 0 #0 size 20.00 at 0.00 16.00
+glyph base upright face 0 #1208 size 20.00 at 20.00 33.60
+
+## emphasis mark ﹅
+｜強調《﹅》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #15302 size 10.00 at 5.02 14.24
+glyph mark upright face 0 #15302 size 10.00 at 25.01 14.24
+
+## emphasis mark ﹆
+｜強調《﹆》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #15303 size 10.00 at 4.93 14.66
+glyph mark upright face 0 #15303 size 10.00 at 24.93 14.66
+
+## emphasis mark •
+｜強調《•》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #477 size 10.00 at 8.32 14.49
+glyph mark upright face 0 #477 size 10.00 at 28.32 14.49
+
+## emphasis mark ◦
+｜強調《◦》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #1021 size 10.00 at 5.00 14.80
+glyph mark upright face 0 #1021 size 10.00 at 25.00 14.80
+
+## emphasis mark ●
+｜強調《●》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #1012 size 10.00 at 5.00 14.80
+glyph mark upright face 0 #1012 size 10.00 at 25.00 14.80
+
+## emphasis mark ○
+｜強調《○》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #1009 size 10.00 at 5.00 14.80
+glyph mark upright face 0 #1009 size 10.00 at 25.00 14.80
+
+## emphasis mark ◉
+｜強調《◉》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #1007 size 10.00 at 5.00 14.80
+glyph mark upright face 0 #1007 size 10.00 at 25.00 14.80
+
+## emphasis mark ◎
+｜強調《◎》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #1011 size 10.00 at 5.00 14.80
+glyph mark upright face 0 #1011 size 10.00 at 25.00 14.80
+
+## emphasis mark ▲
+｜強調《▲》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #996 size 10.00 at 5.00 15.19
+glyph mark upright face 0 #996 size 10.00 at 25.00 15.19
+
+## emphasis mark △
+｜強調《△》する
+line 0 0..12 "強調する" extent 80.00
+cluster 0..3 line 0 inline 0.00..20.00
+cluster 3..6 line 0 inline 20.00..40.00
+cluster 6..9 line 0 inline 40.00..60.00
+cluster 9..12 line 0 inline 60.00..80.00
+glyph base upright face 0 #5245 size 20.00 at 0.00 33.60
+glyph base upright face 0 #12214 size 20.00 at 20.00 33.60
+glyph base upright face 0 #1231 size 20.00 at 40.00 33.60
+glyph base upright face 0 #1281 size 20.00 at 60.00 33.60
+glyph mark upright face 0 #997 size 10.00 at 5.00 15.19
+glyph mark upright face 0 #997 size 10.00 at 25.00 15.19

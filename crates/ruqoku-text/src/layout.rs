@@ -1329,19 +1329,25 @@ mod tests {
         assert!(l.clusters[1].inline0 > l.clusters[0].inline0);
     }
 
+    /// A 20,000-character paragraph (AR-39) is laid out whole, and laying it
+    /// out again from warm caches gives the same result. Its speed is a
+    /// budget of §20.11, measured by `cargo bench -p ruqoku-text`.
     #[test]
-    fn long_paragraph_is_fast_enough() {
+    fn long_paragraph_lays_out_whole_and_the_same_twice() {
         let e = engine();
         let st = style(&e, WritingMode::Vertical, 40.0);
-        let text: String = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。".repeat(700);
+        let text: String = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。".chars().cycle().take(20_000).collect();
         let p = Paragraph::new(text.clone());
-        let t = std::time::Instant::now();
-        let l = e.layout(&p, &st);
-        let first = t.elapsed();
-        let t = std::time::Instant::now();
-        let _ = e.layout(&p, &st);
-        let second = t.elapsed();
-        assert!(l.lines.len() > 500);
-        eprintln!("20k-char paragraph: cold {first:?}, warm {second:?}");
+        let cold = e.layout(&p, &st);
+        assert_eq!(cold.lines.first().map(|l| l.start), Some(0));
+        assert_eq!(cold.lines.last().map(|l| l.end), Some(text.len()));
+        assert!(cold.lines.windows(2).all(|w| w[0].end == w[1].start), "lines are contiguous");
+        // 40 characters a line, give or take kinsoku.
+        assert!((490..=520).contains(&cold.lines.len()), "{} lines", cold.lines.len());
+        assert_eq!(cold.clusters.len(), 20_000);
+        let warm = e.layout(&p, &st);
+        assert_eq!(warm.lines, cold.lines);
+        assert_eq!(warm.clusters, cold.clusters);
+        assert_eq!(warm.glyphs, cold.glyphs);
     }
 }

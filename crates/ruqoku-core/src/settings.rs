@@ -434,9 +434,9 @@ mod tests {
 
     #[test]
     fn round_trip_and_defaults() {
-        let d = std::env::temp_dir().join(format!("ruqoku-settings-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let p = d.join("settings.toml");
+        let d = tempfile::TempDir::new().unwrap();
+        // A folder that does not exist yet: saving creates it.
+        let p = d.path().join("ruqoku").join("settings.toml");
         let (s, err) = AppSettings::load_from(&p);
         assert!(err.is_none());
         assert_eq!(s, AppSettings::default());

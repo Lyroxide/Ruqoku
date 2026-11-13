@@ -102,8 +102,8 @@ mod tests {
         r.update_count(Path::new("/p/10"), "ten", Some(1));
         assert_eq!(r.projects[0].manuscript_chars, 1);
         assert_eq!(r.projects.iter().filter(|p| p.path == Path::new("/p/10")).count(), 1);
-        let d = std::env::temp_dir().join(format!("ruqoku-recent-{}", std::process::id()));
-        let path = d.join("recent.json");
+        let d = tempfile::TempDir::new().unwrap();
+        let path = d.path().join("state").join("recent.json");
         r.save_to(&path).unwrap();
         assert_eq!(RecentList::load_from(&path), r);
     }

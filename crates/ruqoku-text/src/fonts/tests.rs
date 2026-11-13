@@ -19,26 +19,21 @@ fn bundled_file(id: &str, file: &str) -> Vec<u8> {
 }
 
 /// A folder removed when the test ends.
-struct TempDir(PathBuf);
+struct TempDir(tempfile::TempDir);
 
 impl TempDir {
-    fn new(name: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("ruqoku-fonts-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        TempDir(d)
+    fn new() -> Self {
+        TempDir(tempfile::TempDir::new().unwrap())
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.0.path()
     }
 
     fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
-        let p = self.0.join(name);
+        let p = self.path().join(name);
         std::fs::write(&p, bytes).unwrap();
         p
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -181,7 +176,7 @@ fn missing_family_falls_back_to_the_mode_default() {
 /// standalone font with a private name of its own.
 #[test]
 fn collection_faces_are_extracted() {
-    let dir = TempDir::new("collection");
+    let dir = TempDir::new();
     let regular = bundled_file("noto-sans-jp", "NotoSansJP-Regular.otf");
     let bold = bundled_file("noto-sans-jp", "NotoSansJP-Bold.otf");
     let path = dir.file("NotoSansJP.ttc", &collection(&[&regular, &bold]));
@@ -218,7 +213,7 @@ fn collection_faces_are_extracted() {
 /// are never reused, and unchanged files lead back to the same face.
 #[test]
 fn removed_families_leave_chains_and_keep_their_faces() {
-    let dir = TempDir::new("remove");
+    let dir = TempDir::new();
     let path = dir.file("font.ttf", &bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf"));
     let fam = imported("Mine", &path, &single(&path), FontClass::Sans);
     let r = registry();
@@ -253,7 +248,7 @@ fn removed_families_leave_chains_and_keep_their_faces() {
 /// AR-10: a face is its file's content and index, wherever the file is.
 #[test]
 fn same_bytes_by_two_paths_are_one_face() {
-    let dir = TempDir::new("same");
+    let dir = TempDir::new();
     let bytes = bundled_file("klee-one", "KleeOne-Regular.ttf");
     let (a, b) = (dir.file("a.ttf", &bytes), dir.file("b.ttf", &bytes));
     let r = registry();
@@ -282,7 +277,7 @@ fn bundled_families_are_fixed() {
 /// FN-7, FN-15: files that cannot be used are reported, and chains fall back.
 #[test]
 fn unusable_files_are_reported() {
-    let dir = TempDir::new("bad");
+    let dir = TempDir::new();
     let r = registry();
     let source = |path: PathBuf, index| FaceSource { path, index, weight: 400 };
     let family = |name: &str, s: FaceSource| Family {
@@ -293,7 +288,7 @@ fn unusable_files_are_reported() {
     };
     let font = dir.file("one.ttf", &bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf"));
     for (name, s, err) in [
-        ("Gone", source(dir.0.join("gone.ttf"), 0), FontError::Unreadable(std::io::ErrorKind::NotFound)),
+        ("Gone", source(dir.path().join("gone.ttf"), 0), FontError::Unreadable(std::io::ErrorKind::NotFound)),
         ("Junk", source(dir.file("junk.ttf", b"not a font at all"), 0), FontError::NotAFont),
         ("Second", source(font, 1), FontError::NotAFont),
     ] {

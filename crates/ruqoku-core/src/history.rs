@@ -78,7 +78,7 @@ pub struct Step {
 }
 
 /// Undo and redo stacks for one document, shared by every view of it (ED-28).
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,

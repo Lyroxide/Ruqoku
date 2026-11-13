@@ -61,6 +61,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rfd = "0.15"
 proptest = "1"
+tempfile = "3"
 libc = "0.2"
 windows-sys = { version = "0.60", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_Globalization"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "local-offset"] }

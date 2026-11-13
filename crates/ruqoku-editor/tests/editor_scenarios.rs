@@ -226,6 +226,86 @@ fn undo_and_redo_restore_text_and_caret(cx: &mut TestAppContext) {
     assert_eq!(ed.caret(cx), (1, 3));
 }
 
+/// ED-29: typed characters are undone a group at a time; moving the caret
+/// ends the group, and each IME commit is a step of its own.
+#[gpui::test]
+fn undo_takes_typing_a_group_at_a_time(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.type_text(cx, "あいう");
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), "", "one step for the run of typing");
+    ed.press(cx, "ctrl-shift-z");
+    assert_eq!(text(cx, &m), "あいう");
+    ed.press(cx, "left right");
+    ed.type_text(cx, "えお");
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), "あいう", "the caret move ended the group");
+    ed.ime(cx, |i, cx| {
+        i.compose_text("かん", None, cx);
+        i.commit_text("漢", cx);
+        i.compose_text("じ", None, cx);
+        i.commit_text("字", cx);
+    });
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), "あいう漢");
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), "あいう");
+}
+
+/// TA-14, TA-20: assists that follow an IME commit are undone before it,
+/// on their own.
+#[gpui::test]
+fn assists_on_commit_are_undone_on_their_own(cx: &mut TestAppContext) {
+    setup(cx);
+    let assists = AssistConfig { convert_notation: true, indent: true, ..plain_assists() };
+    let m = model(cx, "", assists);
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    ed.ime(cx, |i, cx| {
+        i.compose_text("るこく", None, cx);
+        i.commit_text("｜鏤刻《るこく》", cx);
+    });
+    let written = |cx: &mut TestAppContext| m.read_with(cx, |m, _| notation::write_document(m.doc()));
+    assert_eq!(written(cx), "\u{3000}｜鏤刻《るこく》\n");
+    assert_eq!(ed.caret(cx), (0, "\u{3000}鏤刻".len()));
+    // The indent and the conversion go together, leaving the text as committed.
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), "｜鏤刻《るこく》");
+    assert_eq!(ed.caret(cx), (0, "｜鏤刻《るこく》".len()));
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), "");
+    // Redo brings back both steps.
+    ed.press(cx, "ctrl-shift-z ctrl-shift-z");
+    assert_eq!(written(cx), "\u{3000}｜鏤刻《るこく》\n");
+}
+
+/// ED-12: moving to the next or previous line keeps the position along it,
+/// across the soft wraps of one paragraph, in both writing modes.
+#[gpui::test]
+fn line_moves_keep_the_position_in_both_modes(cx: &mut TestAppContext) {
+    setup(cx);
+    let keys = [(WritingMode::Horizontal, "right", "down", "up"), (WritingMode::Vertical, "down", "left", "right")];
+    for (mode, forward, next, prev) in keys {
+        let m = model(cx, &"あ".repeat(120), plain_assists());
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.press(cx, "end");
+        let per_line = ed.caret(cx).1 / 3;
+        assert!((2..120).contains(&per_line), "{mode:?}: the paragraph wraps after {per_line}");
+        ed.press(cx, &format!("home {forward} {forward}"));
+        assert_eq!(ed.caret(cx), (0, 6));
+        ed.press(cx, next);
+        assert_eq!(ed.caret(cx), (0, 3 * (per_line + 2)), "{mode:?}");
+        ed.press(cx, next);
+        assert_eq!(ed.caret(cx), (0, 3 * (2 * per_line + 2)), "{mode:?}");
+        ed.press(cx, &format!("{prev} {prev}"));
+        assert_eq!(ed.caret(cx), (0, 6), "{mode:?}");
+        // Past the last line the caret goes to the end of the text.
+        ed.press(cx, &vec![next; 120 / per_line + 1].join(" "));
+        assert_eq!(ed.caret(cx), (0, 360), "{mode:?}");
+    }
+}
+
 #[gpui::test]
 fn indent_assist_on_typing(cx: &mut TestAppContext) {
     setup(cx);

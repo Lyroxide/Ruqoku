@@ -208,29 +208,24 @@ pub fn is_redirection(p: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn tmpdir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("ruqoku-fsx-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use tempfile::TempDir;
 
     #[test]
     fn writes_and_replaces() {
-        let d = tmpdir("basic");
-        let p = d.join("a.txt");
+        let d = TempDir::new().unwrap();
+        let p = d.path().join("a.txt");
         write_atomic(&p, b"one").unwrap();
         write_atomic(&p, b"two").unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"two");
-        assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
     #[test]
     fn keeps_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let d = tmpdir("perm");
-        let p = d.join("a.txt");
+        let d = TempDir::new().unwrap();
+        let p = d.path().join("a.txt");
         fs::write(&p, b"x").unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
         write_atomic(&p, b"y").unwrap();
@@ -242,8 +237,8 @@ mod tests {
     #[test]
     fn failure_at_every_step() {
         for step in STEPS {
-            let d = tmpdir(&format!("{step:?}"));
-            let p = d.join("a.txt");
+            let d = TempDir::new().unwrap();
+            let p = d.path().join("a.txt");
             write_atomic(&p, b"old content").unwrap();
             let r = write_atomic_with(&p, b"new content", &FailAt(step));
             assert!(r.is_err());
@@ -253,7 +248,7 @@ mod tests {
             } else {
                 assert_eq!(now, b"old content", "{step:?}");
             }
-            let names: Vec<_> = fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+            let names: Vec<_> = fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name()).collect();
             assert_eq!(names.len(), 1, "{step:?}: {names:?}");
         }
     }

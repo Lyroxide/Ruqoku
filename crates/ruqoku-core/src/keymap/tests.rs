@@ -259,8 +259,8 @@ fn overrides_round_trip() {
     o.set(Scope::Tree, undo, &[]);
     o.set(Scope::Tree, ruby, &[keys("f9", pc)]);
 
-    let dir = std::env::temp_dir().join(format!("ruqoku-keymap-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().join("config");
     let path = dir.join("keymap.toml");
     o.save_to(&path).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -290,5 +290,4 @@ fn overrides_round_trip() {
     // A missing file is no overrides and no problem.
     let (none, p) = Overrides::load_from(&dir.join("absent.toml"));
     assert!(none.is_empty() && p.is_none());
-    let _ = std::fs::remove_dir_all(&dir);
 }
