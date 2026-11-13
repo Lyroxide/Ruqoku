@@ -10,11 +10,13 @@ use gpui_kit::{
 };
 
 use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
 use ruqoku_core::project::{OpenError, Project};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::EditorConfig;
+use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_text::FontRegistry;
 
 use crate::actions::*;
@@ -375,6 +377,20 @@ impl Render for RuqokuApp {
 pub struct UiFont(pub gpui_kit::SharedString);
 impl gpui_kit::Global for UiFont {}
 
+/// Installs the default keys with the user's from `keymap.toml` on top
+/// (SH-23). What cannot be applied is logged and kept for Settings (AR-18).
+fn install_keymap(cx: &mut App) {
+    let (overrides, unreadable) = Overrides::load();
+    let mut resolved = Keymap::new(keymap::platform(cx), &overrides);
+    if let Some(p) = unreadable {
+        resolved.report(p);
+    }
+    keymap::install(resolved, cx);
+    for p in cx.global::<ActiveKeymap>().keymap().problems() {
+        tracing::warn!(problem = %p, "a key binding was not applied");
+    }
+}
+
 /// Starts the application.
 pub fn run() {
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
@@ -402,8 +418,7 @@ pub fn run() {
         };
         cx.set_global(EditorConfig::new(settings, registry));
         cx.set_global(UiFont(gpui_kit::component::ActiveTheme::theme(cx).font_family.clone()));
-        ruqoku_editor::actions::bind_keys(cx);
-        crate::actions::bind_keys(cx);
+        install_keymap(cx);
         theme::apply(None, cx);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);

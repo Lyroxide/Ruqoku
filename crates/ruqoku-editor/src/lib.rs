@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod config;
 pub mod ime;
+pub mod keymap;
 pub mod model;
 pub mod ruby;
 pub mod view;

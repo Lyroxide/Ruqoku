@@ -13,9 +13,11 @@ use gpui_kit::{
 };
 
 use ruqoku_core::assists::AssistConfig;
+use ruqoku_core::keymap::{Keymap, Overrides, Problem, command};
 use ruqoku_core::notation;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::AppSettings;
+use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{DocModel, DocPos, EditorConfig, EditorView, ViewSelection};
 use ruqoku_text::FontRegistry;
 
@@ -27,7 +29,7 @@ fn setup(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let registry = Arc::new(FontRegistry::new(fonts_dir()));
         cx.set_global(EditorConfig::new(AppSettings::default(), registry));
-        ruqoku_editor::actions::bind_keys(cx);
+        keymap::install_defaults(cx);
     });
 }
 
@@ -748,4 +750,50 @@ fn reflow_keeps_the_text_at_the_top_of_the_view(cx: &mut TestAppContext) {
     ed.click(cx, gpui_kit::point(px(100.0), px(150.0)));
     let after = ed.caret(cx).0;
     assert!(after.abs_diff(before) <= 1, "{before} -> {after}");
+}
+
+/// SH-23: a user's keys replace a command's defaults in their scope, win
+/// over a later command's default on the same keys (Ruby's), and leave every
+/// other command alone.
+#[gpui::test]
+fn user_keys_replace_the_defaults(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let o = Overrides::parse("[editor]\n\"rq_editor::Undo\" = [\"ctrl-r\"]\n").unwrap();
+        keymap::install(Keymap::new(keymap::platform(cx), &o), cx);
+    });
+    let m = model(cx, "", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.type_text(cx, "雨");
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), "雨", "the default keys no longer undo");
+    ed.press(cx, "ctrl-r");
+    assert_eq!(text(cx, &m), "", "the user's keys undo rather than open ruby");
+    ed.press(cx, "ctrl-shift-z");
+    assert_eq!(text(cx, &m), "雨", "redo keeps its defaults");
+}
+
+/// AR-18: every editor command builds its action by id, and every editor
+/// action is in the command table. Application commands have no actions in
+/// this binary; the shell's tests check those.
+#[gpui::test]
+fn editor_commands_and_actions_agree(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let problems: Vec<&Problem> = cx
+            .global::<ActiveKeymap>()
+            .keymap()
+            .problems()
+            .iter()
+            .filter(|p| !matches!(p, Problem::NoAction(id) if id.starts_with("ruqoku::")))
+            .collect();
+        assert!(problems.is_empty(), "{problems:?}");
+        let unlisted: Vec<&str> = cx
+            .all_action_names()
+            .iter()
+            .copied()
+            .filter(|n| n.starts_with("rq_editor::") && command(n).is_none())
+            .collect();
+        assert!(unlisted.is_empty(), "actions missing from the command table: {unlisted:?}");
+    });
 }

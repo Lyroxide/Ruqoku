@@ -20,6 +20,7 @@ use gpui_kit::{
 
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, ItemKind, Nudge, Outcome, Place, Project, StoreError, display_title};
+use ruqoku_editor::keymap::context::TREE;
 
 use crate::actions::*;
 use crate::notices::Notices;

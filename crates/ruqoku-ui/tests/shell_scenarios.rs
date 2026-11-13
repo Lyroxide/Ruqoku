@@ -14,9 +14,11 @@ use gpui_kit::{
 use ruqoku_core::doc::Pos;
 use ruqoku_core::export::Site;
 use ruqoku_core::i18n::Lang;
+use ruqoku_core::keymap::{Keymap, Overrides, command};
 use ruqoku_core::notation;
 use ruqoku_core::project::{ItemId, ItemKind, Place, Project, Template, WritingMode};
 use ruqoku_core::settings::AppSettings;
+use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{DocModel, EditorConfig};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::notices::{Jump, NoticeEvent};
@@ -28,8 +30,7 @@ fn setup(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
         cx.set_global(EditorConfig::new(AppSettings::default(), Arc::new(FontRegistry::new(fonts))));
-        ruqoku_editor::actions::bind_keys(cx);
-        ruqoku_ui::actions::bind_keys(cx);
+        keymap::install_defaults(cx);
     });
 }
 
@@ -392,4 +393,57 @@ fn show_links_jump_to_the_place(cx: &mut TestAppContext) {
     assert_eq!(win.caret(cx, 0), (0, 3));
     assert!(win.editor_focused(cx, 0));
     win.close(cx);
+}
+
+/// SH-23, SH-24: the user's keys replace the defaults, and installing a
+/// keymap again replaces the bindings rather than adding to them, keeping the
+/// component library's own.
+#[gpui::test]
+fn user_keys_replace_the_defaults(cx: &mut TestAppContext) {
+    setup(cx);
+    let all = |cx: &mut TestAppContext| cx.update(|cx| cx.key_bindings().borrow().bindings().len());
+    let theirs = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.key_bindings().borrow().bindings().filter(|k| command(k.action().name()).is_none()).count())
+    };
+    let (count, kit) = (all(cx), theirs(cx));
+    assert!(kit > 0, "the component library has bindings of its own");
+    cx.update(|cx| {
+        let o = Overrides::parse("[workspace]\n\"ruqoku::SplitRight\" = [\"f7\"]\n").unwrap();
+        keymap::install(Keymap::new(keymap::platform(cx), &o), cx);
+    });
+    assert_eq!((all(cx), theirs(cx)), (count, kit));
+
+    let f = fixture("user-keys");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "ctrl-\\");
+    assert_eq!(win.panes(cx).len(), 1, "the default keys no longer split");
+    win.press(cx, "f7");
+    assert_eq!(win.panes(cx).len(), 2);
+    win.press(cx, "ctrl-w");
+    assert_eq!(win.panes(cx).len(), 1, "other commands keep their defaults");
+
+    cx.update(keymap::install_defaults);
+    assert_eq!((all(cx), theirs(cx)), (count, kit));
+    win.press(cx, "f7 ctrl-\\");
+    assert_eq!(win.panes(cx).len(), 2);
+    win.close(cx);
+}
+
+/// AR-18: every command has an action and every action is a command, so the
+/// palette, menus and shortcut editor list them all.
+#[gpui::test]
+fn commands_and_actions_agree(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let problems = cx.global::<ActiveKeymap>().keymap().problems();
+        assert!(problems.is_empty(), "{problems:?}");
+        let unlisted: Vec<&str> = cx
+            .all_action_names()
+            .iter()
+            .copied()
+            .filter(|n| (n.starts_with("ruqoku::") || n.starts_with("rq_editor::")) && command(n).is_none())
+            .collect();
+        assert!(unlisted.is_empty(), "actions missing from the command table: {unlisted:?}");
+    });
 }

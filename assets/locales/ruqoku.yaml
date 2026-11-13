@@ -263,3 +263,118 @@ settings.keep_marks: {en: "Keep explicit marks when posting", ja: "投稿時に�
 settings.narou_emphasis: {en: "小説家になろう emphasis character", ja: "小説家になろうの傍点文字"}
 settings.separator_blank: {en: "Blank lines between documents", ja: "文書間の空行"}
 settings.separator_line: {en: "Separator line between documents", ja: "文書間の区切り行"}
+
+# Commands (§16): names in the command palette, menus and shortcut editor
+cmd.prev_char: {en: "Previous character", ja: "前の文字へ"}
+cmd.next_char: {en: "Next character", ja: "次の文字へ"}
+cmd.prev_line: {en: "Previous line", ja: "前の行へ"}
+cmd.next_line: {en: "Next line", ja: "次の行へ"}
+cmd.prev_word: {en: "Previous word", ja: "前の単語へ"}
+cmd.next_word: {en: "Next word", ja: "次の単語へ"}
+cmd.prev_para: {en: "Previous paragraph", ja: "前の段落へ"}
+cmd.next_para: {en: "Next paragraph", ja: "次の段落へ"}
+cmd.line_start: {en: "Start of line", ja: "行頭へ"}
+cmd.line_end: {en: "End of line", ja: "行末へ"}
+cmd.doc_start: {en: "Start of document", ja: "文書の先頭へ"}
+cmd.doc_end: {en: "End of document", ja: "文書の末尾へ"}
+cmd.page_back: {en: "Page back", ja: "1画面戻る"}
+cmd.page_forward: {en: "Page forward", ja: "1画面進む"}
+cmd.select_prev_char: {en: "Select to previous character", ja: "前の文字まで選択"}
+cmd.select_next_char: {en: "Select to next character", ja: "次の文字まで選択"}
+cmd.select_prev_line: {en: "Select to previous line", ja: "前の行まで選択"}
+cmd.select_next_line: {en: "Select to next line", ja: "次の行まで選択"}
+cmd.select_prev_word: {en: "Select to previous word", ja: "前の単語まで選択"}
+cmd.select_next_word: {en: "Select to next word", ja: "次の単語まで選択"}
+cmd.select_prev_para: {en: "Select to previous paragraph", ja: "前の段落まで選択"}
+cmd.select_next_para: {en: "Select to next paragraph", ja: "次の段落まで選択"}
+cmd.select_line_start: {en: "Select to start of line", ja: "行頭まで選択"}
+cmd.select_line_end: {en: "Select to end of line", ja: "行末まで選択"}
+cmd.select_doc_start: {en: "Select to start of document", ja: "文書の先頭まで選択"}
+cmd.select_doc_end: {en: "Select to end of document", ja: "文書の末尾まで選択"}
+cmd.select_page_back: {en: "Select a page back", ja: "1画面前まで選択"}
+cmd.select_page_forward: {en: "Select a page forward", ja: "1画面先まで選択"}
+cmd.select_all: {en: "Select all", ja: "すべて選択"}
+cmd.backspace: {en: "Delete previous character", ja: "前の文字を削除"}
+cmd.delete: {en: "Delete next character", ja: "次の文字を削除"}
+cmd.delete_word_back: {en: "Delete previous word", ja: "前の単語を削除"}
+cmd.delete_word_forward: {en: "Delete next word", ja: "次の単語を削除"}
+cmd.new_paragraph: {en: "New paragraph", ja: "改段落"}
+cmd.insert_tab: {en: "Tab key input", ja: "Tabキーの入力"}
+cmd.undo: {en: "Undo", ja: "元に戻す"}
+cmd.redo: {en: "Redo", ja: "やり直す"}
+cmd.copy: {en: "Copy", ja: "コピー"}
+cmd.cut: {en: "Cut", ja: "切り取り"}
+cmd.paste: {en: "Paste", ja: "貼り付け"}
+cmd.paste_without_assists: {en: "Paste without assists", ja: "入力補助なしで貼り付け"}
+cmd.copy_plain_reading: {en: "Copy selection as plain text", ja: "選択範囲をプレーンテキストでコピー"}
+cmd.ruby: {en: "Ruby", ja: "ルビ"}
+cmd.emphasis: {en: "Emphasis dots", ja: "傍点"}
+cmd.mark_standard: {en: "Emphasis: standard", ja: "傍点：標準"}
+cmd.mark_sesame_filled: {en: "Emphasis: filled sesame", ja: "傍点：黒ゴマ"}
+cmd.mark_sesame_open: {en: "Emphasis: open sesame", ja: "傍点：白ゴマ"}
+cmd.mark_dot_filled: {en: "Emphasis: filled dot", ja: "傍点：小黒丸"}
+cmd.mark_dot_open: {en: "Emphasis: open dot", ja: "傍点：小白丸"}
+cmd.mark_circle_filled: {en: "Emphasis: filled circle", ja: "傍点：黒丸"}
+cmd.mark_circle_open: {en: "Emphasis: open circle", ja: "傍点：白丸"}
+cmd.mark_double_circle_filled: {en: "Emphasis: filled double circle", ja: "傍点：蛇の目"}
+cmd.mark_double_circle_open: {en: "Emphasis: open double circle", ja: "傍点：二重丸"}
+cmd.mark_triangle_filled: {en: "Emphasis: filled triangle", ja: "傍点：黒三角"}
+cmd.mark_triangle_open: {en: "Emphasis: open triangle", ja: "傍点：白三角"}
+cmd.cancel_popover: {en: "Close without applying", ja: "適用せずに閉じる"}
+cmd.quick_fix: {en: "Quick fix for warning at caret", ja: "カーソル位置の警告を修正"}
+cmd.remove_all_period_warnings: {en: "Remove every 。 before a closing bracket", ja: "閉じ括弧の前の「。」をすべて削除"}
+cmd.format_indentation: {en: "Format paragraph indentation", ja: "段落の字下げを整える"}
+cmd.zoom_in: {en: "Zoom in", ja: "文字を拡大"}
+cmd.zoom_out: {en: "Zoom out", ja: "文字を縮小"}
+cmd.zoom_reset: {en: "Reset zoom", ja: "文字の拡大率を元に戻す"}
+cmd.toggle_writing_mode: {en: "Toggle vertical / horizontal", ja: "縦書き／横書きを切り替え"}
+cmd.show_character_palette: {en: "Emoji and symbols", ja: "絵文字と記号"}
+cmd.new_project: {en: "New project", ja: "新規プロジェクト"}
+cmd.open_project: {en: "Open project", ja: "プロジェクトを開く"}
+cmd.close_project: {en: "Close project", ja: "プロジェクトを閉じる"}
+cmd.quit: {en: "Quit", ja: "終了"}
+cmd.open_settings: {en: "Settings", ja: "設定"}
+cmd.close_settings: {en: "Close settings", ja: "設定を閉じる"}
+cmd.save_now: {en: "Save now", ja: "今すぐ保存"}
+cmd.new_document: {en: "New document", ja: "新規文書"}
+cmd.new_folder: {en: "New folder", ja: "新規フォルダ"}
+cmd.toggle_tree: {en: "Show or hide the tree", ja: "ツリーの表示を切り替え"}
+cmd.next_warning: {en: "Next warning", ja: "次の警告へ"}
+cmd.dismiss_notices: {en: "Dismiss notices", ja: "通知を閉じる"}
+cmd.copy_for_posting: {en: "Copy for posting…", ja: "投稿用にコピー…"}
+cmd.copy_kakuyomu: {en: "Copy for カクヨム", ja: "カクヨム用にコピー"}
+cmd.copy_narou: {en: "Copy for 小説家になろう", ja: "小説家になろう用にコピー"}
+cmd.copy_plain_readings: {en: "Copy as plain text with readings", ja: "読み付きのプレーンテキストとしてコピー"}
+cmd.copy_plain_text: {en: "Copy as plain text", ja: "プレーンテキストとしてコピー"}
+cmd.export: {en: "Export…", ja: "書き出し…"}
+cmd.split_right: {en: "Split pane right", ja: "ペインを右に分割"}
+cmd.close_pane: {en: "Close pane", ja: "ペインを閉じる"}
+cmd.tree_up: {en: "Previous item", ja: "前の項目へ"}
+cmd.tree_down: {en: "Next item", ja: "次の項目へ"}
+cmd.tree_expand: {en: "Expand", ja: "展開"}
+cmd.tree_collapse: {en: "Collapse", ja: "折りたたむ"}
+cmd.tree_open: {en: "Open item", ja: "項目を開く"}
+cmd.tree_rename: {en: "Rename", ja: "名前を変更"}
+cmd.tree_trash: {en: "Move to trash", ja: "ごみ箱に移動"}
+cmd.tree_restore: {en: "Restore from trash", ja: "ごみ箱から戻す"}
+cmd.tree_undo: {en: "Undo in the tree", ja: "ツリーの操作を元に戻す"}
+cmd.tree_redo: {en: "Redo in the tree", ja: "ツリーの操作をやり直す"}
+cmd.tree_move_up: {en: "Move item up", ja: "項目を上へ移動"}
+cmd.tree_move_down: {en: "Move item down", ja: "項目を下へ移動"}
+cmd.tree_indent: {en: "Indent item", ja: "項目を一段下げる"}
+cmd.tree_outdent: {en: "Outdent item", ja: "項目を一段上げる"}
+cmd.chooser_up: {en: "Previous choice", ja: "前の選択肢へ"}
+cmd.chooser_down: {en: "Next choice", ja: "次の選択肢へ"}
+cmd.chooser_confirm: {en: "Choose", ja: "決定"}
+cmd.chooser_cancel: {en: "Close the list", ja: "一覧を閉じる"}
+
+# Where shortcuts apply (§16.1)
+scope.global: {en: "Everywhere", ja: "全体"}
+scope.workspace: {en: "Project window", ja: "プロジェクト画面"}
+scope.editor: {en: "Editor", ja: "エディタ"}
+scope.editor_horizontal: {en: "Editor, horizontal", ja: "エディタ（横書き）"}
+scope.editor_vertical: {en: "Editor, vertical", ja: "エディタ（縦書き）"}
+scope.tree: {en: "Tree", ja: "ツリー"}
+scope.chooser: {en: "Lists", ja: "一覧"}
+scope.settings: {en: "Settings", ja: "設定"}
+scope.ruby_popover: {en: "Ruby box", ja: "ルビ入力欄"}

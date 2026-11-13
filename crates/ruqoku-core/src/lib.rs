@@ -11,6 +11,7 @@ pub mod export;
 pub mod fsx;
 pub mod history;
 pub mod i18n;
+pub mod keymap;
 pub mod lock;
 pub mod notation;
 pub mod order;

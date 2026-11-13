@@ -18,6 +18,7 @@ use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::{Accent, AppSettings, Palette, TabInserts, Tcy, ThemeChoice};
 use ruqoku_core::text::Strictness;
 use ruqoku_editor::EditorConfig;
+use ruqoku_editor::keymap::context::SETTINGS;
 use ruqoku_text::fonts::BUNDLED;
 
 use crate::actions::*;

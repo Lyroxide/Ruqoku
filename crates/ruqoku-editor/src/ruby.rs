@@ -12,6 +12,7 @@ use ruqoku_core::i18n;
 
 use crate::actions::CancelPopover;
 use crate::config::EditorConfig;
+use crate::keymap::context;
 
 pub enum RubyPopoverEvent {
     /// Apply this ruby text to the target; empty removes the ruby (RB-2).
@@ -103,7 +104,7 @@ impl Render for RubyPopover {
         };
         let advisory = if ruby.is_empty() { Vec::new() } else { export::ruby_advisory(&self.sites, &self.base, &ruby) };
         let mut panel = div()
-            .key_context("RqRubyPopover")
+            .key_context(context::RUBY_POPOVER)
             .on_action(cx.listener(|this, _: &CancelPopover, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.cancel(cx)))
             .w(px(260.0))

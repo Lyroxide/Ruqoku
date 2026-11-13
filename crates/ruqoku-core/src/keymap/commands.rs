@@ -1,0 +1,285 @@
+//! The command table (§16.2): every command, its label and its default keys.
+//!
+//! A command's id is the name of the framework action that runs it, so the
+//! UI builds the action from the id (AR-18). Adding a command means adding
+//! its action, a row here and its label in the catalogue; tests check that
+//! the three agree.
+
+use super::{Platform, Scope};
+
+/// Which platforms a default binding is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum On {
+    Any,
+    Mac,
+    /// Windows and Linux.
+    Pc,
+}
+use On::{Any, Mac, Pc};
+
+impl On {
+    fn includes(self, p: Platform) -> bool {
+        match self {
+            Any => true,
+            Mac => p == Platform::Mac,
+            Pc => p == Platform::Other,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Command {
+    /// The action's name, such as `rq_editor::Ruby`; also the key in `keymap.toml`.
+    pub id: &'static str,
+    /// The catalogue key of its name.
+    pub label: &'static str,
+    /// Where it applies, which the shortcut editor shows and binds in
+    /// (SH-20). Its default keys are in this scope, or for an editor command
+    /// in one of the editor's writing modes.
+    pub scope: Scope,
+    /// Whether the command palette lists it (SH-11). Caret movement and keys
+    /// that only mean something inside one control are left out.
+    pub palette: bool,
+    defaults: Defaults,
+}
+
+impl Command {
+    /// The default keys on `platform`, in each scope, as written in the table.
+    pub fn defaults(&self, platform: Platform) -> impl Iterator<Item = (Scope, &'static str)> + '_ {
+        self.defaults.iter().filter(move |(_, on, _)| on.includes(platform)).map(|&(s, _, k)| (s, k))
+    }
+}
+
+/// Looks a command up by id.
+pub fn command(id: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|c| c.id == id)
+}
+
+type Defaults = &'static [(Scope, On, &'static str)];
+
+const fn shown(id: &'static str, label: &'static str, scope: Scope, defaults: Defaults) -> Command {
+    Command { id, label, scope, palette: true, defaults }
+}
+
+const fn hidden(id: &'static str, label: &'static str, scope: Scope, defaults: Defaults) -> Command {
+    Command { id, label, scope, palette: false, defaults }
+}
+
+const G: Scope = Scope::Global;
+const W: Scope = Scope::Workspace;
+const E: Scope = Scope::Editor;
+const H: Scope = Scope::EditorHorizontal;
+const V: Scope = Scope::EditorVertical;
+const T: Scope = Scope::Tree;
+const C: Scope = Scope::Chooser;
+
+/// Every command. `secondary-` is Cmd on macOS and Ctrl elsewhere.
+pub static COMMANDS: &[Command] = &[
+    // Caret movement (§5.5). Arrow keys are visual: in vertical writing the
+    // same key is a different logical movement, chosen by scope (AR-17).
+    hidden("rq_editor::PrevChar", "cmd.prev_char", E, &[(H, Any, "left"), (V, Any, "up")]),
+    hidden("rq_editor::NextChar", "cmd.next_char", E, &[(H, Any, "right"), (V, Any, "down")]),
+    hidden("rq_editor::PrevLine", "cmd.prev_line", E, &[(H, Any, "up"), (V, Any, "right")]),
+    hidden("rq_editor::NextLine", "cmd.next_line", E, &[(H, Any, "down"), (V, Any, "left")]),
+    // On macOS, Option with the character direction moves by word and with
+    // the line direction by paragraph; Cmd goes to line and document ends.
+    hidden(
+        "rq_editor::PrevWord",
+        "cmd.prev_word",
+        E,
+        &[(H, Mac, "alt-left"), (V, Mac, "alt-up"), (H, Pc, "ctrl-left"), (V, Pc, "ctrl-up")],
+    ),
+    hidden(
+        "rq_editor::NextWord",
+        "cmd.next_word",
+        E,
+        &[(H, Mac, "alt-right"), (V, Mac, "alt-down"), (H, Pc, "ctrl-right"), (V, Pc, "ctrl-down")],
+    ),
+    hidden(
+        "rq_editor::PrevPara",
+        "cmd.prev_para",
+        E,
+        &[(H, Mac, "alt-up"), (V, Mac, "alt-right"), (H, Pc, "ctrl-up"), (V, Pc, "ctrl-right")],
+    ),
+    hidden(
+        "rq_editor::NextPara",
+        "cmd.next_para",
+        E,
+        &[(H, Mac, "alt-down"), (V, Mac, "alt-left"), (H, Pc, "ctrl-down"), (V, Pc, "ctrl-left")],
+    ),
+    hidden("rq_editor::LineStart", "cmd.line_start", E, &[(H, Mac, "cmd-left"), (V, Mac, "cmd-up"), (E, Any, "home")]),
+    hidden("rq_editor::LineEnd", "cmd.line_end", E, &[(H, Mac, "cmd-right"), (V, Mac, "cmd-down"), (E, Any, "end")]),
+    hidden(
+        "rq_editor::DocStart",
+        "cmd.doc_start",
+        E,
+        &[(H, Mac, "cmd-up"), (V, Mac, "cmd-right"), (E, Pc, "ctrl-home")],
+    ),
+    hidden("rq_editor::DocEnd", "cmd.doc_end", E, &[(H, Mac, "cmd-down"), (V, Mac, "cmd-left"), (E, Pc, "ctrl-end")]),
+    hidden("rq_editor::PageBack", "cmd.page_back", E, &[(E, Any, "pageup")]),
+    hidden("rq_editor::PageForward", "cmd.page_forward", E, &[(E, Any, "pagedown")]),
+    // Selection: the same movements with Shift.
+    hidden("rq_editor::SelectPrevChar", "cmd.select_prev_char", E, &[(H, Any, "shift-left"), (V, Any, "shift-up")]),
+    hidden("rq_editor::SelectNextChar", "cmd.select_next_char", E, &[(H, Any, "shift-right"), (V, Any, "shift-down")]),
+    hidden("rq_editor::SelectPrevLine", "cmd.select_prev_line", E, &[(H, Any, "shift-up"), (V, Any, "shift-right")]),
+    hidden("rq_editor::SelectNextLine", "cmd.select_next_line", E, &[(H, Any, "shift-down"), (V, Any, "shift-left")]),
+    hidden(
+        "rq_editor::SelectPrevWord",
+        "cmd.select_prev_word",
+        E,
+        &[(H, Mac, "alt-shift-left"), (V, Mac, "alt-shift-up"), (H, Pc, "ctrl-shift-left"), (V, Pc, "ctrl-shift-up")],
+    ),
+    hidden(
+        "rq_editor::SelectNextWord",
+        "cmd.select_next_word",
+        E,
+        &[
+            (H, Mac, "alt-shift-right"),
+            (V, Mac, "alt-shift-down"),
+            (H, Pc, "ctrl-shift-right"),
+            (V, Pc, "ctrl-shift-down"),
+        ],
+    ),
+    hidden(
+        "rq_editor::SelectPrevPara",
+        "cmd.select_prev_para",
+        E,
+        &[(H, Mac, "alt-shift-up"), (V, Mac, "alt-shift-right"), (H, Pc, "ctrl-shift-up"), (V, Pc, "ctrl-shift-right")],
+    ),
+    hidden(
+        "rq_editor::SelectNextPara",
+        "cmd.select_next_para",
+        E,
+        &[
+            (H, Mac, "alt-shift-down"),
+            (V, Mac, "alt-shift-left"),
+            (H, Pc, "ctrl-shift-down"),
+            (V, Pc, "ctrl-shift-left"),
+        ],
+    ),
+    hidden(
+        "rq_editor::SelectLineStart",
+        "cmd.select_line_start",
+        E,
+        &[(H, Mac, "cmd-shift-left"), (V, Mac, "cmd-shift-up"), (E, Any, "shift-home")],
+    ),
+    hidden(
+        "rq_editor::SelectLineEnd",
+        "cmd.select_line_end",
+        E,
+        &[(H, Mac, "cmd-shift-right"), (V, Mac, "cmd-shift-down"), (E, Any, "shift-end")],
+    ),
+    hidden(
+        "rq_editor::SelectDocStart",
+        "cmd.select_doc_start",
+        E,
+        &[(H, Mac, "cmd-shift-up"), (V, Mac, "cmd-shift-right"), (E, Pc, "ctrl-shift-home")],
+    ),
+    hidden(
+        "rq_editor::SelectDocEnd",
+        "cmd.select_doc_end",
+        E,
+        &[(H, Mac, "cmd-shift-down"), (V, Mac, "cmd-shift-left"), (E, Pc, "ctrl-shift-end")],
+    ),
+    hidden("rq_editor::SelectPageBack", "cmd.select_page_back", E, &[(E, Any, "shift-pageup")]),
+    hidden("rq_editor::SelectPageForward", "cmd.select_page_forward", E, &[(E, Any, "shift-pagedown")]),
+    shown("rq_editor::SelectAll", "cmd.select_all", E, &[(E, Any, "secondary-a")]),
+    // Typing and deleting.
+    hidden("rq_editor::Backspace", "cmd.backspace", E, &[(E, Any, "backspace"), (E, Any, "shift-backspace")]),
+    hidden("rq_editor::Delete", "cmd.delete", E, &[(E, Any, "delete")]),
+    hidden(
+        "rq_editor::DeleteWordBack",
+        "cmd.delete_word_back",
+        E,
+        &[(E, Mac, "alt-backspace"), (E, Pc, "ctrl-backspace")],
+    ),
+    hidden(
+        "rq_editor::DeleteWordForward",
+        "cmd.delete_word_forward",
+        E,
+        &[(E, Mac, "alt-delete"), (E, Pc, "ctrl-delete")],
+    ),
+    hidden("rq_editor::NewParagraph", "cmd.new_paragraph", E, &[(E, Any, "enter"), (E, Any, "shift-enter")]),
+    hidden("rq_editor::InsertTab", "cmd.insert_tab", E, &[(E, Any, "tab")]),
+    // Undo and the clipboard (§5.10, §5.11).
+    shown("rq_editor::Undo", "cmd.undo", E, &[(E, Any, "secondary-z")]),
+    shown("rq_editor::Redo", "cmd.redo", E, &[(E, Any, "secondary-shift-z"), (E, Pc, "ctrl-y")]),
+    shown("rq_editor::Copy", "cmd.copy", E, &[(E, Any, "secondary-c")]),
+    shown("rq_editor::Cut", "cmd.cut", E, &[(E, Any, "secondary-x")]),
+    shown("rq_editor::Paste", "cmd.paste", E, &[(E, Any, "secondary-v")]),
+    shown("rq_editor::PasteWithoutAssists", "cmd.paste_without_assists", E, &[(E, Any, "secondary-shift-v")]),
+    shown("rq_editor::CopyPlainReading", "cmd.copy_plain_reading", E, &[]),
+    // Ruby and emphasis (§5.9). Each mark is a command of its own (RB-11).
+    shown("rq_editor::Ruby", "cmd.ruby", E, &[(E, Any, "secondary-r")]),
+    shown("rq_editor::Emphasis", "cmd.emphasis", E, &[(E, Any, "secondary-shift-r"), (E, Any, "secondary-b")]),
+    shown("rq_editor::MarkStandard", "cmd.mark_standard", E, &[]),
+    shown("rq_editor::MarkSesameFilled", "cmd.mark_sesame_filled", E, &[]),
+    shown("rq_editor::MarkSesameOpen", "cmd.mark_sesame_open", E, &[]),
+    shown("rq_editor::MarkDotFilled", "cmd.mark_dot_filled", E, &[]),
+    shown("rq_editor::MarkDotOpen", "cmd.mark_dot_open", E, &[]),
+    shown("rq_editor::MarkCircleFilled", "cmd.mark_circle_filled", E, &[]),
+    shown("rq_editor::MarkCircleOpen", "cmd.mark_circle_open", E, &[]),
+    shown("rq_editor::MarkDoubleCircleFilled", "cmd.mark_double_circle_filled", E, &[]),
+    shown("rq_editor::MarkDoubleCircleOpen", "cmd.mark_double_circle_open", E, &[]),
+    shown("rq_editor::MarkTriangleFilled", "cmd.mark_triangle_filled", E, &[]),
+    shown("rq_editor::MarkTriangleOpen", "cmd.mark_triangle_open", E, &[]),
+    hidden(
+        "rq_editor::CancelPopover",
+        "cmd.cancel_popover",
+        Scope::RubyPopover,
+        &[(Scope::RubyPopover, Any, "escape")],
+    ),
+    // Warnings and indentation (§5.8).
+    shown("rq_editor::QuickFix", "cmd.quick_fix", E, &[(E, Any, "secondary-.")]),
+    shown("rq_editor::RemoveAllPeriodWarnings", "cmd.remove_all_period_warnings", E, &[]),
+    shown("rq_editor::FormatIndentation", "cmd.format_indentation", E, &[]),
+    // Display.
+    shown("rq_editor::ZoomIn", "cmd.zoom_in", E, &[(E, Any, "secondary-="), (E, Any, "secondary-+")]),
+    shown("rq_editor::ZoomOut", "cmd.zoom_out", E, &[(E, Any, "secondary--")]),
+    shown("rq_editor::ZoomReset", "cmd.zoom_reset", E, &[(E, Any, "secondary-0")]),
+    shown("rq_editor::ToggleWritingMode", "cmd.toggle_writing_mode", E, &[(E, Any, "secondary-shift-t")]),
+    shown("rq_editor::ShowCharacterPalette", "cmd.show_character_palette", E, &[(E, Mac, "ctrl-cmd-space")]),
+    // The application and the project (§4).
+    shown("ruqoku::NewProject", "cmd.new_project", G, &[]),
+    shown("ruqoku::OpenProject", "cmd.open_project", G, &[(G, Any, "secondary-o")]),
+    shown("ruqoku::CloseProject", "cmd.close_project", G, &[]),
+    shown("ruqoku::Quit", "cmd.quit", G, &[(G, Any, "secondary-q")]),
+    shown("ruqoku::OpenSettings", "cmd.open_settings", G, &[(G, Any, "secondary-,")]),
+    hidden("ruqoku::CloseSettings", "cmd.close_settings", Scope::Settings, &[(Scope::Settings, Any, "escape")]),
+    shown("ruqoku::SaveNow", "cmd.save_now", W, &[(W, Any, "secondary-s")]),
+    shown("ruqoku::NewDocument", "cmd.new_document", W, &[(W, Any, "secondary-n")]),
+    shown("ruqoku::NewFolder", "cmd.new_folder", W, &[(W, Any, "secondary-shift-n")]),
+    shown("ruqoku::ToggleTree", "cmd.toggle_tree", W, &[(W, Any, "secondary-shift-l")]),
+    shown("ruqoku::NextWarning", "cmd.next_warning", W, &[]),
+    shown("ruqoku::DismissNotices", "cmd.dismiss_notices", W, &[]),
+    // Copy for posting and export (§13). Each profile is a command (EX-2).
+    shown("ruqoku::CopyForPosting", "cmd.copy_for_posting", W, &[(W, Any, "secondary-shift-c")]),
+    shown("ruqoku::CopyKakuyomu", "cmd.copy_kakuyomu", W, &[]),
+    shown("ruqoku::CopyNarou", "cmd.copy_narou", W, &[]),
+    shown("ruqoku::CopyPlainReadings", "cmd.copy_plain_readings", W, &[]),
+    shown("ruqoku::CopyPlainText", "cmd.copy_plain_text", W, &[]),
+    shown("ruqoku::Export", "cmd.export", W, &[(W, Any, "secondary-shift-e")]),
+    // Panes (§4.4). They act on the active pane wherever focus is.
+    shown("ruqoku::SplitRight", "cmd.split_right", W, &[(W, Any, "secondary-\\")]),
+    shown("ruqoku::ClosePane", "cmd.close_pane", W, &[(W, Any, "secondary-w")]),
+    // The tree (§4.3).
+    hidden("ruqoku::TreeUp", "cmd.tree_up", T, &[(T, Any, "up")]),
+    hidden("ruqoku::TreeDown", "cmd.tree_down", T, &[(T, Any, "down")]),
+    hidden("ruqoku::TreeExpand", "cmd.tree_expand", T, &[(T, Any, "right")]),
+    hidden("ruqoku::TreeCollapse", "cmd.tree_collapse", T, &[(T, Any, "left")]),
+    hidden("ruqoku::TreeOpen", "cmd.tree_open", T, &[(T, Any, "enter")]),
+    shown("ruqoku::TreeRename", "cmd.tree_rename", T, &[(T, Any, "f2")]),
+    shown("ruqoku::TreeTrash", "cmd.tree_trash", T, &[(T, Mac, "cmd-backspace"), (T, Any, "delete")]),
+    shown("ruqoku::TreeRestore", "cmd.tree_restore", T, &[]),
+    shown("ruqoku::TreeUndo", "cmd.tree_undo", T, &[(T, Any, "secondary-z")]),
+    shown("ruqoku::TreeRedo", "cmd.tree_redo", T, &[(T, Any, "secondary-shift-z"), (T, Pc, "ctrl-y")]),
+    shown("ruqoku::TreeMoveUp", "cmd.tree_move_up", T, &[(T, Any, "secondary-up")]),
+    shown("ruqoku::TreeMoveDown", "cmd.tree_move_down", T, &[(T, Any, "secondary-down")]),
+    shown("ruqoku::TreeIndent", "cmd.tree_indent", T, &[(T, Any, "secondary-right")]),
+    shown("ruqoku::TreeOutdent", "cmd.tree_outdent", T, &[(T, Any, "secondary-left")]),
+    // Lists to choose from.
+    hidden("ruqoku::ChooserUp", "cmd.chooser_up", C, &[(C, Any, "up")]),
+    hidden("ruqoku::ChooserDown", "cmd.chooser_down", C, &[(C, Any, "down")]),
+    hidden("ruqoku::ChooserConfirm", "cmd.chooser_confirm", C, &[(C, Any, "enter")]),
+    hidden("ruqoku::ChooserCancel", "cmd.chooser_cancel", C, &[(C, Any, "escape")]),
+];

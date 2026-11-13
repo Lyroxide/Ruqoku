@@ -25,6 +25,7 @@ use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, ItemKind, Project, WritingMode, display_title};
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
 use ruqoku_core::workspace::{PaneState, WorkspaceState};
+use ruqoku_editor::keymap::context::WORKSPACE;
 
 use crate::actions::*;
 use crate::notices::{Jump, NoticeEvent, Notices};

@@ -36,8 +36,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
-    Render, Subscription, Window, div, prelude::*, rgb,
+    App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyContext,
+    MouseButton, Render, Subscription, Window, div, prelude::*, rgb,
 };
 
 use ruqoku_core::assists;
@@ -53,6 +53,7 @@ use ruqoku_text::layout::ParagraphLayout;
 use crate::actions::*;
 use crate::config::EditorConfig;
 use crate::ime::Composition;
+use crate::keymap::context;
 use crate::model::{DocEvent, DocModel};
 use crate::ruby::RubyPopover;
 
@@ -563,12 +564,14 @@ impl EditorView {
 impl Render for EditorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vertical = self.mode == WritingMode::Vertical;
-        let ctx = match (vertical, self.composing.is_some()) {
-            (true, true) => "RqEditor vertical composing",
-            (true, false) => "RqEditor vertical",
-            (false, true) => "RqEditor composing",
-            (false, false) => "RqEditor",
-        };
+        let mut ctx = KeyContext::default();
+        ctx.add(context::EDITOR);
+        if vertical {
+            ctx.add(context::VERTICAL);
+        }
+        if self.composing.is_some() {
+            ctx.add(context::COMPOSING);
+        }
         let dark = cx.global::<EditorConfig>().dark;
         let s = &cx.global::<EditorConfig>().settings;
         let (bg, _, _) = (if dark { s.palette_dark } else { s.palette_light }).colors();

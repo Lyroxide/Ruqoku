@@ -12,6 +12,7 @@ use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::export::{self, Problem, ProblemKind, Profile, Site};
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, Manifest};
+use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::notices::Jump;
