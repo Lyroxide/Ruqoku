@@ -148,23 +148,20 @@ impl History {
             return 0;
         }
         self.redo.clear();
-        if kind == StepKind::Typing {
-            if let Some(last) = self.undo.last_mut() {
-                if last.open
-                    && last.kind == StepKind::Typing
-                    && now.duration_since(last.at) < GROUP_PAUSE
-                    && last.after == before
-                    && last.changes.len() == 1
-                    && changes.len() == 1
-                {
-                    if let Some(c) = last.changes[0].compose(&changes[0]) {
-                        last.changes[0] = c;
-                        last.after = after;
-                        last.at = now;
-                        return last.seq;
-                    }
-                }
-            }
+        if kind == StepKind::Typing
+            && let Some(last) = self.undo.last_mut()
+            && last.open
+            && last.kind == StepKind::Typing
+            && now.duration_since(last.at) < GROUP_PAUSE
+            && last.after == before
+            && last.changes.len() == 1
+            && changes.len() == 1
+            && let Some(c) = last.changes[0].compose(&changes[0])
+        {
+            last.changes[0] = c;
+            last.after = after;
+            last.at = now;
+            return last.seq;
         }
         if let Some(last) = self.undo.last_mut() {
             last.open = false;

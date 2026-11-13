@@ -242,12 +242,11 @@ impl EditorView {
     fn fragment_from(item: &ClipboardItem) -> Option<Vec<Paragraph>> {
         for e in item.entries() {
             if let ClipboardEntry::String(s) = e {
-                if let Some(v) = s.metadata_json::<serde_json::Value>() {
-                    if v.get("format").and_then(|f| f.as_str()) == Some("ruqoku/1") {
-                        if let Some(n) = v.get("notation").and_then(|n| n.as_str()) {
-                            return Some(notation::parse_fragment(n));
-                        }
-                    }
+                if let Some(v) = s.metadata_json::<serde_json::Value>()
+                    && v.get("format").and_then(|f| f.as_str()) == Some("ruqoku/1")
+                    && let Some(n) = v.get("notation").and_then(|n| n.as_str())
+                {
+                    return Some(notation::parse_fragment(n));
                 }
                 // ED-25: plain text from elsewhere is read as canonical notation.
                 return Some(notation::parse_fragment(&notation::normalize_line_endings(s.text())));

@@ -164,10 +164,10 @@ pub fn convert(docs: &[(ItemId, Document)], profile: Profile, purpose: Purpose, 
     let refs: Vec<&Document> = docs.iter().map(|(_, d)| d).collect();
     let (text, mut problems) = export::convert_documents(&refs, profile, &opts);
     let chars: usize = refs.iter().map(|d| count::count_document(d).primary(manifest.primary_count)).sum();
-    if let Some(site) = profile.site() {
-        if let Some(k) = export::length_problems(site, chars) {
-            problems.push(Problem { doc: 0, para: 0, off: 0, kind: k });
-        }
+    if let Some(site) = profile.site()
+        && let Some(k) = export::length_problems(site, chars)
+    {
+        problems.push(Problem { doc: 0, para: 0, off: 0, kind: k });
     }
     let detail = problems
         .iter()

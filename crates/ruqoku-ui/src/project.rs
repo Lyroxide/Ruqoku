@@ -229,10 +229,10 @@ impl ProjectModel {
             return 0;
         }
         let key = (m.buffer.version, m.warn_closing.clone());
-        if let Some((k, n)) = self.counts.warnings.get(id) {
-            if *k == key {
-                return *n;
-            }
+        if let Some((k, n)) = self.counts.warnings.get(id)
+            && *k == key
+        {
+            return *n;
         }
         let n = warnings::document_warnings(m.doc(), &m.warn_closing).len();
         self.counts.warnings.insert(id.to_string(), (key, n));

@@ -163,7 +163,7 @@ impl Work {
         Work { doc: doc.clone(), ops: Vec::new() }
     }
     /// Applies an op and maps `tracked` positions through it (`after` bias per position).
-    fn apply(&mut self, op: Op, tracked: &mut [(&mut Pos, bool)], pending: &mut Vec<Pending>) {
+    fn apply(&mut self, op: Op, tracked: &mut [(&mut Pos, bool)], pending: &mut [Pending]) {
         let e = edit::replace(&mut self.doc, op.range.clone(), &op.frag, op.mode);
         for (p, after) in tracked.iter_mut() {
             **p = e.map(**p, *after);
@@ -208,39 +208,43 @@ pub fn on_insert(
     let single = input.chars().count() == 1;
 
     // TA-5: wrap selection.
-    if cfg.bracket_pairing && cfg.wrap_selection && !sel.is_empty() && sel.start().para == sel.end().para && single {
-        if let Some(close) = cfg.closing_for(first) {
-            let mut w = Work::new(doc);
-            let (mut s, mut e) = (sel.start(), sel.end());
-            retain_containing(&mut st.pending, &(s..e));
-            w.apply(Op::insert(s, input), &mut [(&mut s, true), (&mut e, true)], &mut st.pending);
-            let event = w.ops.clone();
-            let after_event = if sel.anchor <= sel.head { Selection::new(s, e) } else { Selection::new(e, s) };
-            w.ops.clear();
-            let open_at = Pos::new(s.para, s.off - first.len_utf8());
-            let mut open_at_m = open_at;
-            w.apply(
-                Op::insert(e, &close.to_string()),
-                &mut [(&mut s, false), (&mut e, false), (&mut open_at_m, false)],
-                &mut st.pending,
-            );
-            if cfg.indent && cfg.is_suppressing(first) {
-                erase_indent(&mut w, open_at_m, first.len_utf8(), &mut [&mut s, &mut e], &mut st.pending);
-            }
-            let after = if sel.anchor <= sel.head { Selection::new(s, e) } else { Selection::new(e, s) };
-            if st.provisional == Some(s.para) {
-                st.provisional = None;
-            }
-            return Plan {
-                event_kind: kind,
-                event,
-                after_event,
-                assists: w.ops,
-                after,
-                state: st,
-                assist_info: AssistUndoInfo::default(),
-            };
+    if cfg.bracket_pairing
+        && cfg.wrap_selection
+        && !sel.is_empty()
+        && sel.start().para == sel.end().para
+        && single
+        && let Some(close) = cfg.closing_for(first)
+    {
+        let mut w = Work::new(doc);
+        let (mut s, mut e) = (sel.start(), sel.end());
+        retain_containing(&mut st.pending, &(s..e));
+        w.apply(Op::insert(s, input), &mut [(&mut s, true), (&mut e, true)], &mut st.pending);
+        let event = w.ops.clone();
+        let after_event = if sel.anchor <= sel.head { Selection::new(s, e) } else { Selection::new(e, s) };
+        w.ops.clear();
+        let open_at = Pos::new(s.para, s.off - first.len_utf8());
+        let mut open_at_m = open_at;
+        w.apply(
+            Op::insert(e, &close.to_string()),
+            &mut [(&mut s, false), (&mut e, false), (&mut open_at_m, false)],
+            &mut st.pending,
+        );
+        if cfg.indent && cfg.is_suppressing(first) {
+            erase_indent(&mut w, open_at_m, first.len_utf8(), &mut [&mut s, &mut e], &mut st.pending);
         }
+        let after = if sel.anchor <= sel.head { Selection::new(s, e) } else { Selection::new(e, s) };
+        if st.provisional == Some(s.para) {
+            st.provisional = None;
+        }
+        return Plan {
+            event_kind: kind,
+            event,
+            after_event,
+            assists: w.ops,
+            after,
+            state: st,
+            assist_info: AssistUndoInfo::default(),
+        };
     }
 
     // TA-3: type-over a pending closing bracket.
@@ -283,38 +287,34 @@ pub fn on_insert(
     let after_event = Selection::caret(caret);
 
     // TA-1: auto-close.
-    if cfg.bracket_pairing && !both {
-        if let Some(close) = cfg.closing_for(last) {
-            let p = w.para(caret.para);
-            let next = p.text[caret.off..].chars().next();
-            let ok = match next {
-                None => true,
-                Some(c) => {
-                    c.is_whitespace() || text::is_closing_bracket(c) || matches!(c, '、' | '。' | '！' | '？' | '…')
-                }
-            };
-            if ok {
-                let open = Pos::new(caret.para, caret.off - last.len_utf8());
-                let at = caret;
-                w.apply(Op::insert(at, &close.to_string()), &mut [(&mut caret, false)], &mut st.pending);
-                st.pending.push(Pending { open, close: at, open_ch: last, close_ch: close });
-                info.created_pending = true;
-            }
+    if cfg.bracket_pairing
+        && !both
+        && let Some(close) = cfg.closing_for(last)
+    {
+        let p = w.para(caret.para);
+        let next = p.text[caret.off..].chars().next();
+        let ok = match next {
+            None => true,
+            Some(c) => c.is_whitespace() || text::is_closing_bracket(c) || matches!(c, '、' | '。' | '！' | '？' | '…'),
+        };
+        if ok {
+            let open = Pos::new(caret.para, caret.off - last.len_utf8());
+            let at = caret;
+            w.apply(Op::insert(at, &close.to_string()), &mut [(&mut caret, false)], &mut st.pending);
+            st.pending.push(Pending { open, close: at, open_ch: last, close_ch: close });
+            info.created_pending = true;
         }
     }
 
     // TA-20: typed notation becomes a span.
-    if cfg.convert_notation && last == text::CLOSE_RUBY {
-        if let Some((range, frag)) = find_construct(w.para(caret.para), caret.off) {
-            let r = Pos::new(caret.para, range.start)..Pos::new(caret.para, range.end);
-            let new_end = Pos::new(caret.para, range.start + frag.text.len());
-            w.apply(
-                Op { range: r, frag: vec![frag], mode: InsertMode::Paste },
-                &mut [(&mut caret, true)],
-                &mut st.pending,
-            );
-            caret = new_end;
-        }
+    if cfg.convert_notation
+        && last == text::CLOSE_RUBY
+        && let Some((range, frag)) = find_construct(w.para(caret.para), caret.off)
+    {
+        let r = Pos::new(caret.para, range.start)..Pos::new(caret.para, range.end);
+        let new_end = Pos::new(caret.para, range.start + frag.text.len());
+        w.apply(Op { range: r, frag: vec![frag], mode: InsertMode::Paste }, &mut [(&mut caret, true)], &mut st.pending);
+        caret = new_end;
     }
 
     // TA-7: an indent-suppressing character erases the indent.
@@ -348,7 +348,7 @@ pub fn on_insert(
 /// TA-7: removes the leading full-width space when text of `len` bytes
 /// beginning with an indent-suppressing character was inserted at `at` (the
 /// start of the paragraph or directly after its leading space).
-fn erase_indent(w: &mut Work, at: Pos, len: usize, tracked: &mut [&mut Pos], pending: &mut Vec<Pending>) {
+fn erase_indent(w: &mut Work, at: Pos, len: usize, tracked: &mut [&mut Pos], pending: &mut [Pending]) {
     let p = w.para(at.para);
     let range = if at.off == 3 && starts_with_space(p) {
         Some(Pos::new(at.para, 0)..Pos::new(at.para, 3))
@@ -404,28 +404,28 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
         return Plan::none(sel, state);
     }
     // TA-4: pair delete.
-    if cfg.bracket_pairing {
-        if let Some(i) = st.pending.iter().position(|p| p.close == caret && p.inner_start() == caret) {
-            let p = st.pending.remove(i);
-            let mut c = p.open;
-            w.apply(Op::delete(p.open..caret), &mut [], &mut st.pending);
-            let event = std::mem::take(&mut w.ops);
-            let close_at = p.open;
-            w.apply(
-                Op::delete(close_at..Pos::new(close_at.para, close_at.off + p.close_ch.len_utf8())),
-                &mut [(&mut c, false)],
-                &mut st.pending,
-            );
-            return Plan {
-                event_kind: StepKind::Delete,
-                event,
-                after_event: Selection::caret(p.open),
-                assists: w.ops,
-                after: Selection::caret(c),
-                state: st,
-                assist_info: AssistUndoInfo::default(),
-            };
-        }
+    if cfg.bracket_pairing
+        && let Some(i) = st.pending.iter().position(|p| p.close == caret && p.inner_start() == caret)
+    {
+        let p = st.pending.remove(i);
+        let mut c = p.open;
+        w.apply(Op::delete(p.open..caret), &mut [], &mut st.pending);
+        let event = std::mem::take(&mut w.ops);
+        let close_at = p.open;
+        w.apply(
+            Op::delete(close_at..Pos::new(close_at.para, close_at.off + p.close_ch.len_utf8())),
+            &mut [(&mut c, false)],
+            &mut st.pending,
+        );
+        return Plan {
+            event_kind: StepKind::Delete,
+            event,
+            after_event: Selection::caret(p.open),
+            assists: w.ops,
+            after: Selection::caret(c),
+            state: st,
+            assist_info: AssistUndoInfo::default(),
+        };
     }
     let para = doc.para(caret.para);
     // TA-10: deleting the leading space declines the indent.

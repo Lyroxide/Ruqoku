@@ -23,6 +23,9 @@ pub(super) enum Draw {
     Tofu { bounds: Bounds<Pixels>, ch: char },
 }
 
+/// A stroked line: from, to, thickness, colour, and whether it is wavy.
+pub(super) type Stroke = (Point<Pixels>, Point<Pixels>, f32, Hsla, bool);
+
 pub(super) struct Frame {
     pub bg: Hsla,
     pub ink: Hsla,
@@ -31,8 +34,7 @@ pub(super) struct Frame {
     pub warning: Hsla,
     pub draws: Vec<Draw>,
     pub quads: Vec<(Bounds<Pixels>, Hsla)>,
-    /// (from, to, thickness, colour, wavy)
-    pub lines: Vec<(Point<Pixels>, Point<Pixels>, f32, Hsla, bool)>,
+    pub lines: Vec<Stroke>,
     pub caret: Option<(Bounds<Pixels>, Hsla)>,
     pub vertical: bool,
     pub pending_layout: bool,

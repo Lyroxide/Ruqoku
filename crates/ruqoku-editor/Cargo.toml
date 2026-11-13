@@ -3,6 +3,11 @@ name = "ruqoku-editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 ruqoku-core.workspace = true

@@ -432,10 +432,10 @@ impl Workspace {
     /// has focus, otherwise the active pane's document.
     fn subject(&self, window: &Window, cx: &App) -> Vec<ItemId> {
         let tree = self.tree.read(cx);
-        if tree.focus_handle(cx).contains_focused(window, cx) {
-            if let Some(s) = tree.selected() {
-                return vec![s.clone()];
-            }
+        if tree.focus_handle(cx).contains_focused(window, cx)
+            && let Some(s) = tree.selected()
+        {
+            return vec![s.clone()];
         }
         self.active_pane().read(cx).item().cloned().into_iter().collect()
     }

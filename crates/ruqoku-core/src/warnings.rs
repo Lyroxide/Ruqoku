@@ -20,10 +20,10 @@ impl Warning {
 pub fn paragraph_warnings(text: &str, para: usize, closing: &[char], out: &mut Vec<Warning>) {
     let mut prev: Option<(usize, char)> = None;
     for (i, c) in text.char_indices() {
-        if let Some((pi, '。')) = prev {
-            if closing.contains(&c) {
-                out.push(Warning { para, start: pi, end: pi + '。'.len_utf8() });
-            }
+        if let Some((pi, '。')) = prev
+            && closing.contains(&c)
+        {
+            out.push(Warning { para, start: pi, end: pi + '。'.len_utf8() });
         }
         prev = Some((i, c));
     }

@@ -10,6 +10,7 @@ mod commands;
 mod item;
 mod manifest;
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests;
 
 use std::collections::HashMap;

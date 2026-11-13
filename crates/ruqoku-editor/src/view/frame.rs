@@ -118,10 +118,11 @@ impl EditorView {
     fn composed_layout(&mut self, row: usize, g: &Geom, engine: &Engine, cx: &App) -> Arc<ParagraphLayout> {
         let c = self.composing.as_ref().expect("composing");
         let ptr = Arc::as_ptr(&self.rows.row(row).para) as usize;
-        if let Some((cc, p, l)) = &self.comp_layout {
-            if *cc == c.comp && *p == ptr {
-                return l.clone();
-            }
+        if let Some((cc, p, l)) = &self.comp_layout
+            && *cc == c.comp
+            && *p == ptr
+        {
+            return l.clone();
         }
         let (cp, _) = c.comp.composed_paragraph(self.doc(c.src, cx));
         let l = Arc::new(engine.layout(&cp, &g.style));
@@ -304,10 +305,10 @@ impl EditorView {
             for row in self.visible_rows(viewport) {
                 self.layout_row(row, &g, &engine, cx);
             }
-            if self.autoscroll {
-                if let Some(c) = &caret {
-                    self.scroll_to_caret(caret_row, c.line, &g);
-                }
+            if self.autoscroll
+                && let Some(c) = &caret
+            {
+                self.scroll_to_caret(caret_row, c.line, &g);
             }
             let max_scroll = (self.rows.total() + margin - viewport + margin).max(0.0);
             self.scroll = self.scroll.clamp(0.0, max_scroll);
@@ -430,16 +431,17 @@ impl EditorView {
             }
         }
         // Caret.
-        if self.focus.is_focused(window) && (self.blink_on || self.composing.is_some()) {
-            if let Some(c) = caret {
-                let pb = self.rows.start(caret_row);
-                let w = settings.caret_width;
-                let r = match c.in_cell {
-                    Some((b, i0, i1)) => g.rect(i0, i1, pb + b - w / 2.0, pb + b + w / 2.0, scroll),
-                    None => g.rect(c.inline - w / 2.0, c.inline + w / 2.0, pb + c.block0, pb + c.block1, scroll),
-                };
-                f.caret = Some((r, to_hsla(accent)));
-            }
+        if self.focus.is_focused(window)
+            && (self.blink_on || self.composing.is_some())
+            && let Some(c) = caret
+        {
+            let pb = self.rows.start(caret_row);
+            let w = settings.caret_width;
+            let r = match c.in_cell {
+                Some((b, i0, i1)) => g.rect(i0, i1, pb + b - w / 2.0, pb + b + w / 2.0, scroll),
+                None => g.rect(c.inline - w / 2.0, c.inline + w / 2.0, pb + c.block0, pb + c.block1, scroll),
+            };
+            f.caret = Some((r, to_hsla(accent)));
         }
         f
     }

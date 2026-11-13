@@ -46,18 +46,20 @@ pub struct ProjectLock {
 impl Drop for ProjectLock {
     fn drop(&mut self) {
         // Remove only our own lock.
-        if let Ok(s) = fs::read_to_string(&self.path) {
-            if serde_json::from_str::<LockInfo>(&s).ok().as_ref() == Some(&self.info) {
-                let _ = fs::remove_file(&self.path);
-            }
+        if let Ok(s) = fs::read_to_string(&self.path)
+            && serde_json::from_str::<LockInfo>(&s).ok().as_ref() == Some(&self.info)
+        {
+            let _ = fs::remove_file(&self.path);
         }
     }
 }
 
+#[allow(unsafe_code, reason = "gethostname has no safe wrapper in std")]
 pub fn hostname() -> String {
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];
+        // SAFETY: `buf` is writable for `buf.len()` bytes, the length passed in.
         let r = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
         if r == 0 {
             let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
@@ -85,15 +87,20 @@ fn process_start(_pid: u32) -> Option<u64> {
 }
 
 #[cfg(unix)]
+#[allow(unsafe_code, reason = "kill(pid, 0) has no safe wrapper in std")]
 fn process_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 sends nothing; it only checks that the process exists.
     let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
     r == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code, reason = "the process query API has no safe wrapper")]
 fn process_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked for null before use and closed exactly once, and
+    // `code` is a valid place for GetExitCodeProcess to write.
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
@@ -215,6 +222,7 @@ fn reclaim(path: &Path, seen: &[u8]) {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests {
     use super::*;
 
@@ -268,7 +276,7 @@ mod tests {
         // Simulate another live process: our parent (pid 1 may not be inspectable everywhere).
         #[cfg(unix)]
         {
-            info.pid = unsafe { libc::getppid() } as u32;
+            info.pid = std::os::unix::process::parent_id();
             info.start = process_start(info.pid);
             fs::write(&p, serde_json::to_string(&info).unwrap()).unwrap();
             assert!(matches!(acquire(&p, false), Err(LockError::HeldHere(_))));

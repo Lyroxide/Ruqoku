@@ -399,6 +399,7 @@ fn write(path: &Path, folder: Folder, bytes: &[u8], c: &dyn Committer) -> io::Re
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests {
     use super::*;
     use crate::fsx::Step;

@@ -287,10 +287,10 @@ impl Project {
         }
         let ((), changed) = self.run(|p| {
             for r in e.restores.iter().rev() {
-                if let Target::State(it) = &r.target {
-                    if let Some(cur) = p.item_mut(&r.id) {
-                        *cur = (**it).clone();
-                    }
+                if let Target::State(it) = &r.target
+                    && let Some(cur) = p.item_mut(&r.id)
+                {
+                    *cur = (**it).clone();
                 }
             }
             p.rebuild_children();

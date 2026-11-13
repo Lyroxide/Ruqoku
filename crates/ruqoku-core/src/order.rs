@@ -44,10 +44,10 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
         return vec![DIGITS[mid as usize]];
     }
     // Consecutive digits.
-    if let Some(b) = b {
-        if b.len() > 1 {
-            return vec![b[0]];
-        }
+    if let Some(b) = b
+        && b.len() > 1
+    {
+        return vec![b[0]];
     }
     let mut out = vec![DIGITS[da as usize]];
     let rest = if a.len() > 1 { &a[1..] } else { &[][..] };
@@ -59,10 +59,10 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
 /// when no key exists (equal or misordered neighbours, PF-13) or the key would
 /// exceed [`MAX_KEY_LEN`] — the caller then rebalances.
 pub fn between(a: Option<&str>, b: Option<&str>) -> Option<String> {
-    if let (Some(a), Some(b)) = (a, b) {
-        if a >= b {
-            return None;
-        }
+    if let (Some(a), Some(b)) = (a, b)
+        && a >= b
+    {
+        return None;
     }
     let k = midpoint(a.unwrap_or("").as_bytes(), b.map(|s| s.as_bytes()));
     let k = String::from_utf8(k).ok()?;

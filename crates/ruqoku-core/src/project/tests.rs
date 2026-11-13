@@ -290,7 +290,8 @@ fn undo_and_redo_every_command() {
     done(&p);
     done(&reopen(&p));
 
-    let steps: [(CommandKind, Box<dyn Fn(&Project) + '_>); 7] = [
+    type Check<'a> = Box<dyn Fn(&Project) + 'a>;
+    let steps: [(CommandKind, Check<'_>); 7] = [
         (CommandKind::Restore, Box::new(|p: &Project| assert!(p.in_trash(&a)))),
         (CommandKind::Trash, Box::new(|p: &Project| assert!(!p.in_trash(&a) && p.item(&a).unwrap().trash.is_none()))),
         (

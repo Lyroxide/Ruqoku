@@ -260,10 +260,10 @@ impl TreeView {
         let Some(r) = self.renaming.take() else { return };
         let new = r.input.read(cx).value().trim().to_string();
         let old = self.project.read(cx).project().item(&r.item).map(|i| i.title.clone()).unwrap_or_default();
-        if new != old {
-            if let Err(e) = self.command(cx, |s| s.rename(&r.item, &new)) {
-                self.refused(e, cx);
-            }
+        if new != old
+            && let Err(e) = self.command(cx, |s| s.rename(&r.item, &new))
+        {
+            self.refused(e, cx);
         }
         if refocus {
             if self.current.as_ref() == Some(&r.item) {

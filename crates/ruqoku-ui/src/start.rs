@@ -80,15 +80,15 @@ impl StartScreen {
             prompt: Some(i18n::t("new.choose").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut v))) = rx.await {
-                if let Some(p) = v.pop() {
-                    let _ = this.update(cx, |s: &mut StartScreen, cx| {
-                        if let Some(f) = &mut s.form {
-                            f.parent = p;
-                        }
-                        cx.notify();
-                    });
-                }
+            if let Ok(Ok(Some(mut v))) = rx.await
+                && let Some(p) = v.pop()
+            {
+                let _ = this.update(cx, |s: &mut StartScreen, cx| {
+                    if let Some(f) = &mut s.form {
+                        f.parent = p;
+                    }
+                    cx.notify();
+                });
             }
         })
         .detach();

@@ -305,11 +305,13 @@ impl Paragraph {
         // Merge touching emphasis with the same mark.
         let mut merged: Vec<Span> = Vec::with_capacity(out.len());
         for s in out {
-            if let Some(last) = merged.last_mut() {
-                if last.end == s.start && last.kind == s.kind && !s.kind.is_ruby() {
-                    last.end = s.end;
-                    continue;
-                }
+            if let Some(last) = merged.last_mut()
+                && last.end == s.start
+                && last.kind == s.kind
+                && !s.kind.is_ruby()
+            {
+                last.end = s.end;
+                continue;
             }
             merged.push(s);
         }
@@ -333,10 +335,12 @@ impl Paragraph {
             if !text::is_boundary(&self.text, s.start) || !text::is_boundary(&self.text, s.end) {
                 return Err(format!("span not on grapheme boundary {s:?}"));
             }
-            if let Some(p) = prev {
-                if p.end == s.start && p.kind == s.kind && !s.kind.is_ruby() {
-                    return Err("unmerged emphasis".into());
-                }
+            if let Some(p) = prev
+                && p.end == s.start
+                && p.kind == s.kind
+                && !s.kind.is_ruby()
+            {
+                return Err("unmerged emphasis".into());
             }
             let seg = &self.text[s.range()];
             match &s.kind {

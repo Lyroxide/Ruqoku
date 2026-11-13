@@ -280,7 +280,7 @@ impl Default for AssistSettings {
 impl AssistSettings {
     pub fn pair_list(&self) -> Vec<(char, char)> {
         let cs: Vec<char> = self.pairs.chars().filter(|c| !c.is_whitespace()).collect();
-        cs.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+        cs.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect()
     }
 
     pub fn suppressing(&self) -> Vec<char> {
@@ -427,6 +427,7 @@ impl AppSettings {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests {
     use super::*;
 

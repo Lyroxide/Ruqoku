@@ -18,6 +18,7 @@ const PASSAGE: &str = "\u{3000}｜放課後《ほうかご》の教室は、い�
 「また明日。」
 \u{3000}東京《とうきょう》から来た転校生の名前を、僕はまだ知らない。";
 
+#[allow(clippy::print_stdout, reason = "the example prints the folder it created")]
 fn main() {
     let mut args = std::env::args().skip(1);
     let parent = PathBuf::from(args.next().expect("usage: sample_project <parent-folder> [chars]"));

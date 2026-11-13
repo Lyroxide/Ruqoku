@@ -435,10 +435,10 @@ pub fn ruby_target(doc: &Document, sel: Range<Pos>) -> Result<RubyTarget, SpanCo
     if a.off == b.off {
         let off = a.off;
         // Inside or directly beside a ruby span (RB-2).
-        if let Some(s) = p.spans.iter().find(|s| s.kind.is_ruby() && s.start <= off && off <= s.end) {
-            if let SpanKind::Ruby(r) = &s.kind {
-                return Ok(RubyTarget { para: a.para, range: s.range(), existing: Some(r.clone()) });
-            }
+        if let Some(s) = p.spans.iter().find(|s| s.kind.is_ruby() && s.start <= off && off <= s.end)
+            && let SpanKind::Ruby(r) = &s.kind
+        {
+            return Ok(RubyTarget { para: a.para, range: s.range(), existing: Some(r.clone()) });
         }
         // Directly after a run of kanji (RB-3), not crossing a ruby.
         let before = &p.text[..off];

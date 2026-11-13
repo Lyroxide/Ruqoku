@@ -108,15 +108,16 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
                 }
                 j += 1;
             }
-            if j > i + 1 && at(j) == Some(OPEN_RUBY) {
-                if let Some(k) = ruby_text_at(j + 1) {
-                    let ruby = &line[byte(j + 1)..byte(k)];
-                    let start = text.len();
-                    text.push_str(&line[byte(i + 1)..byte(j)]);
-                    push_span(&mut spans, start, text.len(), ruby, byte(i)..byte(k + 1));
-                    i = k + 1;
-                    continue;
-                }
+            if j > i + 1
+                && at(j) == Some(OPEN_RUBY)
+                && let Some(k) = ruby_text_at(j + 1)
+            {
+                let ruby = &line[byte(j + 1)..byte(k)];
+                let start = text.len();
+                text.push_str(&line[byte(i + 1)..byte(j)]);
+                push_span(&mut spans, start, text.len(), ruby, byte(i)..byte(k + 1));
+                i = k + 1;
+                continue;
             }
             // Rule 6: a bar that starts nothing.
             text.push(c);
@@ -129,15 +130,16 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
             while j < n && is_kanji(chars[j].1) {
                 j += 1;
             }
-            if at(j) == Some(OPEN_RUBY) && at(j + 1) != Some(OPEN_RUBY) {
-                if let Some(k) = ruby_text_at(j + 1) {
-                    let ruby = &line[byte(j + 1)..byte(k)];
-                    let start = text.len();
-                    text.push_str(&line[byte(i)..byte(j)]);
-                    push_span(&mut spans, start, text.len(), ruby, byte(i)..byte(k + 1));
-                    i = k + 1;
-                    continue;
-                }
+            if at(j) == Some(OPEN_RUBY)
+                && at(j + 1) != Some(OPEN_RUBY)
+                && let Some(k) = ruby_text_at(j + 1)
+            {
+                let ruby = &line[byte(j + 1)..byte(k)];
+                let start = text.len();
+                text.push_str(&line[byte(i)..byte(j)]);
+                push_span(&mut spans, start, text.len(), ruby, byte(i)..byte(k + 1));
+                i = k + 1;
+                continue;
             }
             // The run is literal; emit it whole so a later kanji in it is not
             // mistaken for the start of a shorter run.

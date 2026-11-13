@@ -377,7 +377,10 @@ impl Engine {
         Shaped { bounds, kinds, adv, glyphs, tcy_groups }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the caller's shaping buffers and parameters; a struct would exist only for this call"
+    )]
     fn shape_tcy(
         &self,
         s: &str,
@@ -413,9 +416,7 @@ impl Engine {
             pen += g.x_advance;
         }
         adv[r.start] = size;
-        for k2 in r.start + 1..r.end {
-            adv[k2] = 0.0;
-        }
+        adv[r.start + 1..r.end].fill(0.0);
     }
 }
 
@@ -432,7 +433,10 @@ fn safe_cut(s: &str, bounds: &[usize], j: usize) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the caller's shaping buffers and parameters; a struct would exist only for this call"
+)]
 fn place_run(
     f: &Face,
     dir: Dir,
@@ -689,19 +693,20 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
         }
         let prev = s[..b].chars().next_back();
         let next = s[b..].chars().next();
-        if let Some(nc) = next {
-            if text::is_line_start_prohibited(nc, style.strictness) {
-                return false;
-            }
+        if let Some(nc) = next
+            && text::is_line_start_prohibited(nc, style.strictness)
+        {
+            return false;
         }
         if let Some(pc) = prev {
             if text::is_line_end_prohibited(pc) {
                 return false;
             }
-            if let Some(nc) = next {
-                if text::is_inseparable(pc) && text::is_inseparable(nc) {
-                    return false;
-                }
+            if let Some(nc) = next
+                && text::is_inseparable(pc)
+                && text::is_inseparable(nc)
+            {
+                return false;
             }
         }
         true
@@ -759,7 +764,10 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
 
 // ---------------------------------------------------------------- position
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the caller's shaping buffers and parameters; a struct would exist only for this call"
+)]
 fn position(
     para: &Paragraph,
     base: &Shaped,
@@ -811,8 +819,8 @@ fn position(
                     let ruby_em = em_start - ruby_size;
                     let mut rpen = 0.0;
                     let mut starts = vec![0f32; rs.n() + 1];
-                    for k in 0..rs.n() {
-                        starts[k] = rpen;
+                    for (k, start) in starts.iter_mut().enumerate().take(rs.n()) {
+                        *start = rpen;
                         if part.contains(&k) {
                             rpen += rs.adv[k] * compress;
                         }
@@ -908,6 +916,7 @@ fn position(
         };
         let a = base.bounds.partition_point(|&b| b < sp.start);
         let b = base.bounds.partition_point(|&b| b < sp.end).min(n);
+        #[allow(clippy::needless_range_loop, reason = "`c` indexes the cluster bounds as well as the boxes")]
         for c in a..b {
             let g = &para.text[base.bounds[c]..base.bounds[c + 1]];
             let gc = g.chars().next().unwrap_or(' ');
@@ -1007,10 +1016,11 @@ impl ParagraphLayout {
                 return mk(p.line as usize, p.inline1, None);
             }
             // Between two digits of one horizontal-in-vertical cell (ED-52).
-            if let (Some(_), Some((a, _))) = (p.tcy, c.tcy) {
-                if p.inline0 == c.inline0 && p.line == c.line {
-                    return mk(c.line as usize, c.inline0, Some((a, c.inline0, c.inline1)));
-                }
+            if let (Some(_), Some((a, _))) = (p.tcy, c.tcy)
+                && p.inline0 == c.inline0
+                && p.line == c.line
+            {
+                return mk(c.line as usize, c.inline0, Some((a, c.inline0, c.inline1)));
             }
         }
         mk(c.line as usize, c.inline0, None)
@@ -1266,7 +1276,7 @@ mod tests {
         let e = engine();
         let st = style(&e, WritingMode::Vertical, 40.0);
         let l = e.layout(&Paragraph::new("あ👍🏽い"), &st);
-        assert!(matches!(l.glyphs.iter().find(|g| matches!(g.kind, GlyphKind::Emoji(_))), Some(_)));
+        assert!(l.glyphs.iter().find(|g| matches!(g.kind, GlyphKind::Emoji(_))).is_some());
         assert_eq!(l.clusters.len(), 3);
         assert!((l.clusters[2].inline0 - 40.0).abs() < 0.01);
         let l = e.layout(&Paragraph::new("\u{E000}"), &st);

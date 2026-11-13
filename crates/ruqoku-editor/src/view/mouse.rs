@@ -20,28 +20,28 @@ impl EditorView {
         self.focus.focus(window, cx);
         if ev.button == MouseButton::Middle {
             #[cfg(target_os = "linux")]
-            if let Some((p, _)) = self.hit(ev.position, cx) {
-                if let Some(item) = cx.read_from_primary() {
-                    self.sel = ViewSelection::caret(p);
-                    self.paste_item(item, cx);
-                }
+            if let Some((p, _)) = self.hit(ev.position, cx)
+                && let Some(item) = cx.read_from_primary()
+            {
+                self.sel = ViewSelection::caret(p);
+                self.paste_item(item, cx);
             }
             return;
         }
         if ev.button != MouseButton::Left {
             return;
         }
-        if ev.click_count == 2 {
-            if let Some((src, para, span)) = self.ruby_at_point(ev.position, cx) {
-                // ED-15: double-click on ruby text opens the popover for that span.
-                let doc = self.doc(src, cx);
-                let sp = &doc.para(para).spans[span];
-                let range = Pos::new(para, sp.start)..Pos::new(para, sp.end);
-                if let Ok(t) = edit::ruby_target(doc, range) {
-                    self.open_ruby_popover(src, t, window, cx);
-                }
-                return;
+        if ev.click_count == 2
+            && let Some((src, para, span)) = self.ruby_at_point(ev.position, cx)
+        {
+            // ED-15: double-click on ruby text opens the popover for that span.
+            let doc = self.doc(src, cx);
+            let sp = &doc.para(para).spans[span];
+            let range = Pos::new(para, sp.start)..Pos::new(para, sp.end);
+            if let Ok(t) = edit::ruby_target(doc, range) {
+                self.open_ruby_popover(src, t, window, cx);
             }
+            return;
         }
         let Some((p, aff)) = self.hit(ev.position, cx) else { return };
         self.goal = None;

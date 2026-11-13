@@ -56,9 +56,11 @@ fn rand_u32() -> u32 {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code, reason = "fcntl(F_FULLFSYNC) has no safe wrapper")]
 fn full_flush(f: &File) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
     // F_FULLFSYNC reaches the physical device (AS-17).
+    // SAFETY: `f` keeps the descriptor open for the call, and F_FULLFSYNC takes no argument.
     let r = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_FULLFSYNC) };
     if r == -1 { f.sync_all() } else { Ok(()) }
 }
@@ -86,11 +88,13 @@ fn flush_dir(_dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
+#[allow(clippy::disallowed_methods, reason = "this is the write path the lint points to")]
 fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
     fs::rename(temp, target)
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code, reason = "MoveFileExW has no safe wrapper")]
 fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
@@ -99,6 +103,7 @@ fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
     // A sharing violation (another program holding the file) is retried with back-off (AS-17).
     let mut delay = std::time::Duration::from_millis(20);
     for attempt in 0..8 {
+        // SAFETY: both paths are NUL-terminated UTF-16 buffers that outlive the call.
         let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
         if ok != 0 {
             return Ok(());
@@ -191,7 +196,7 @@ pub fn is_redirection(p: &Path) -> bool {
                 // FILE_ATTRIBUTE_REPARSE_POINT: junctions and other reparse points.
                 return m.file_attributes() & 0x400 != 0;
             }
-            #[allow(unreachable_code)]
+            #[allow(unreachable_code, reason = "the Windows branch above returns first")]
             false
         }
         Err(_) => false,
@@ -199,6 +204,7 @@ pub fn is_redirection(p: &Path) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests {
     use super::*;
 

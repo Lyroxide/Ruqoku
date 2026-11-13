@@ -12,8 +12,25 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-rust-version = "1.92"
+rust-version = "1.99"
+publish = false
 repository = "https://github.com/Lyroxide/Ruqoku"
+
+[workspace.lints.rust]
+# FFI lives in a few functions of ruqoku-core, each allowed with a reason.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+# Output goes through tracing (AR-31).
+print_stdout = "warn"
+print_stderr = "warn"
+# process::exit skips Drop, so pending saves would never flush (AS-4).
+exit = "warn"
 
 [workspace.dependencies]
 ruqoku-core = { path = "crates/ruqoku-core" }

@@ -229,24 +229,22 @@ impl EntityInputHandler for EditorView {
         let (pa, la) = to_layout(start, self);
         let (pb, lb) = to_layout(end, self);
         let a = self.rect_for_pos(src, pa, la, cx)?;
-        if pb.para == pa.para {
-            if let Some(b) = self.rect_for_pos(src, pb, lb, cx) {
-                // Same line: the union; otherwise the first cell.
-                let g = self.geom.as_ref()?;
-                let same_line = match g.mode {
-                    WritingMode::Horizontal => (a.top() - b.top()).abs() < px(1.0),
-                    WritingMode::Vertical => (a.left() - b.left()).abs() < px(1.0),
-                };
-                if same_line {
-                    return Some(match g.mode {
-                        WritingMode::Horizontal => {
-                            Bounds::from_corners(a.origin, point(b.left().max(a.right()), a.bottom()))
-                        }
-                        WritingMode::Vertical => {
-                            Bounds::from_corners(a.origin, point(a.right(), b.top().max(a.bottom())))
-                        }
-                    });
-                }
+        if pb.para == pa.para
+            && let Some(b) = self.rect_for_pos(src, pb, lb, cx)
+        {
+            // Same line: the union; otherwise the first cell.
+            let g = self.geom.as_ref()?;
+            let same_line = match g.mode {
+                WritingMode::Horizontal => (a.top() - b.top()).abs() < px(1.0),
+                WritingMode::Vertical => (a.left() - b.left()).abs() < px(1.0),
+            };
+            if same_line {
+                return Some(match g.mode {
+                    WritingMode::Horizontal => {
+                        Bounds::from_corners(a.origin, point(b.left().max(a.right()), a.bottom()))
+                    }
+                    WritingMode::Vertical => Bounds::from_corners(a.origin, point(a.right(), b.top().max(a.bottom()))),
+                });
             }
         }
         Some(a)

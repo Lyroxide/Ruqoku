@@ -88,14 +88,14 @@ pub fn assets_dir() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("RUQOKU_ASSETS") {
         candidates.push(PathBuf::from(p));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("assets"));
-            candidates.push(dir.join("../Resources/assets"));
-            candidates.push(dir.join("../share/ruqoku/assets"));
-            candidates.push(dir.join("../../assets"));
-            candidates.push(dir.join("../../../assets"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("assets"));
+        candidates.push(dir.join("../Resources/assets"));
+        candidates.push(dir.join("../share/ruqoku/assets"));
+        candidates.push(dir.join("../../assets"));
+        candidates.push(dir.join("../../../assets"));
     }
     candidates.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")));
     candidates.into_iter().find(|p| p.join("fonts").is_dir())
@@ -311,10 +311,10 @@ impl FontRegistry {
             FontClass::Sans => (SANS_FALLBACK, SERIF_FALLBACK),
         };
         for f in [family_id, same, other] {
-            if let Ok(id) = self.load(f, weight) {
-                if !out.contains(&id) {
-                    out.push(id);
-                }
+            if let Ok(id) = self.load(f, weight)
+                && !out.contains(&id)
+            {
+                out.push(id);
             }
         }
         out

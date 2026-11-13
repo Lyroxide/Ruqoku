@@ -69,9 +69,11 @@ pub fn system_lang() -> Lang {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(unsafe_code, reason = "GetUserDefaultLocaleName has no safe wrapper")]
 fn sys_locale() -> Option<String> {
     use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
     let mut buf = [0u16; 85];
+    // SAFETY: `buf` is writable for `buf.len()` UTF-16 units, the length passed in.
     let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
     (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
 }
@@ -118,7 +120,7 @@ pub fn format_int(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

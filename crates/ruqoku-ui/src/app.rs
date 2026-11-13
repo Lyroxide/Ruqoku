@@ -64,12 +64,11 @@ impl RuqokuApp {
         app._subs.push(cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)));
         // SH-18: reopen the last project.
         let reopen = cx.global::<EditorConfig>().settings.reopen_last;
-        if reopen {
-            if let Some(p) =
+        if reopen
+            && let Some(p) =
                 RecentList::load().projects.first().filter(|p| RecentList::exists(p)).map(|p| p.path.clone())
-            {
-                app.open_path(&p, false, window, cx);
-            }
+        {
+            app.open_path(&p, false, window, cx);
         }
         app
     }
@@ -104,10 +103,10 @@ impl RuqokuApp {
             prompt: Some(i18n::t("start.open").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut v))) = rx.await {
-                if let Some(p) = v.pop() {
-                    let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| app.open_path(&p, false, window, cx));
-                }
+            if let Ok(Ok(Some(mut v))) = rx.await
+                && let Some(p) = v.pop()
+            {
+                let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| app.open_path(&p, false, window, cx));
             }
         })
         .detach();
@@ -391,9 +390,12 @@ pub fn run() {
             Err(e) => {
                 // FN-1: the bundled fonts are part of the application; without them nothing can be typeset.
                 tracing::error!(error = %e, "bundled fonts are missing");
-                eprintln!(
-                    "Ruqoku: the bundled fonts could not be found ({e}). Set RUQOKU_ASSETS to the assets folder."
-                );
+                #[allow(clippy::print_stderr, reason = "the app quits next; stderr is all a terminal user sees")]
+                {
+                    eprintln!(
+                        "Ruqoku: the bundled fonts could not be found ({e}). Set RUQOKU_ASSETS to the assets folder."
+                    );
+                }
                 cx.quit();
                 return;
             }
