@@ -160,6 +160,8 @@ save.copy_failed: {en: "Could not save the copy: {error}", ja: "コピーを保�
 
 # Workspace
 pane.no_document: {en: "Choose a document in the tree", ja: "ツリーから文書を選んでください"}
+pane.split_right: {en: "Split right", ja: "右に分割"}
+pane.close: {en: "Close pane", ja: "ペインを閉じる"}
 doc.read_only: {en: "Read-only", ja: "読み取り専用"}
 doc.read_failed: {en: "The document could not be read: {error}", ja: "文書を読み込めませんでした：{error}"}
 mode.vertical: {en: "Vertical", ja: "縦書き"}

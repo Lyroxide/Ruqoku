@@ -1,180 +1,279 @@
-//! The basic tree (§4.3, M1): select, open, create, rename, trash, restore
+//! The tree sidebar (§4.3, M1): select, open, create, rename, trash, restore
 //! and keyboard moves (TR-6). The commands and their undo stack (TR-11) live
-//! in the project store; the tree shows them.
+//! in the project store; the tree runs them and shows the result.
+//!
+//! The tree is its own view. It re-renders when the project's items change
+//! or its own state does, not when text is typed, and it lays out only the
+//! rows in sight.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
+    div, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, ItemKind, Nudge, Outcome, Place, Project, StoreError, display_title};
-use ruqoku_core::workspace::WorkspaceState;
 
 use crate::actions::*;
-use crate::theme::Chrome;
-use crate::workspace::Workspace;
+use crate::notices::Notices;
+use crate::project::ProjectModel;
+use crate::theme::chrome;
 
-pub struct TreeState {
-    pub focus: FocusHandle,
-    pub expanded: HashSet<ItemId>,
-    pub selected: Option<ItemId>,
-    pub renaming: Option<(ItemId, Entity<InputState>, Vec<Subscription>)>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeEvent {
+    /// Show a document in the active pane (TR-1, TR-6); `focus` moves focus
+    /// to it.
+    Open { item: ItemId, focus: bool },
+    /// Rows were expanded or collapsed: saved with the layout (SH-2).
+    Changed,
 }
 
-impl TreeState {
-    pub fn new(project: &Project, state: &WorkspaceState, cx: &mut App) -> Self {
-        let mut expanded: HashSet<ItemId> = state.expanded.iter().cloned().collect();
-        if state.expanded.is_empty() {
-            // First open: show the manuscript and the custom roots expanded.
-            for r in project.roots() {
-                if r != project.manifest().trash {
-                    expanded.insert(r.clone());
+struct Renaming {
+    item: ItemId,
+    input: Entity<InputState>,
+    _subs: Vec<Subscription>,
+}
+
+pub struct TreeView {
+    project: Entity<ProjectModel>,
+    notices: Entity<Notices>,
+    focus: FocusHandle,
+    expanded: HashSet<ItemId>,
+    selected: Option<ItemId>,
+    /// The document in the active pane, shown in medium weight.
+    current: Option<ItemId>,
+    renaming: Option<Renaming>,
+    /// Visible rows in order, (item, depth), as of `rows_at`.
+    rows: Vec<(ItemId, usize)>,
+    /// The project revision `rows` were built at; `None` once the expansion changed.
+    rows_at: Option<u64>,
+    scroll: UniformListScrollHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<TreeEvent> for TreeView {}
+
+impl Focusable for TreeView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TreeView {
+    /// `expanded` is the saved expansion. When it is empty the tree opens
+    /// with the manuscript and the custom roots expanded.
+    pub fn new(project: Entity<ProjectModel>, notices: Entity<Notices>, expanded: &[ItemId], cx: &mut Context<Self>) -> Self {
+        let mut open: HashSet<ItemId> = expanded.iter().cloned().collect();
+        if open.is_empty() {
+            let p = project.read(cx).project();
+            for r in p.roots() {
+                if r != p.manifest().trash {
+                    open.insert(r.clone());
                 }
-                for c in project.children(&r) {
-                    expanded.insert(c.clone());
+                for c in p.children(&r) {
+                    open.insert(c.clone());
                 }
             }
         }
-        TreeState { focus: cx.focus_handle(), expanded, selected: None, renaming: None }
-    }
-}
-
-impl Workspace {
-    /// Visible rows in order: (item, depth).
-    fn visible_rows(&self) -> Vec<(ItemId, usize)> {
-        let mut out = Vec::new();
-        fn walk(p: &Project, exp: &HashSet<ItemId>, id: &str, depth: usize, out: &mut Vec<(ItemId, usize)>) {
-            out.push((id.to_string(), depth));
-            if exp.contains(id) {
-                for c in p.children(id) {
-                    walk(p, exp, c, depth + 1, out);
-                }
-            }
+        let subs = vec![cx.observe(&project, |_, _, cx| cx.notify())];
+        TreeView {
+            project,
+            notices,
+            focus: cx.focus_handle(),
+            expanded: open,
+            selected: None,
+            current: None,
+            renaming: None,
+            rows: Vec::new(),
+            rows_at: None,
+            scroll: UniformListScrollHandle::new(),
+            _subs: subs,
         }
-        for r in self.project.roots() {
-            walk(&self.project, &self.tree.expanded, &r, 0, &mut out);
+    }
+
+    pub fn selected(&self) -> Option<&ItemId> {
+        self.selected.as_ref()
+    }
+
+    /// The expanded items, sorted, for the layout (SH-2).
+    pub fn expanded(&self) -> Vec<ItemId> {
+        let mut v: Vec<ItemId> = self.expanded.iter().cloned().collect();
+        v.sort();
+        v
+    }
+
+    /// Whether an inline rename is in progress (TR-2).
+    pub fn is_renaming(&self) -> bool {
+        self.renaming.is_some()
+    }
+
+    /// Follows the active pane: its document is marked, selected and revealed.
+    pub fn set_current(&mut self, item: Option<ItemId>, cx: &mut Context<Self>) {
+        if self.current == item {
+            return;
         }
-        out
-    }
-
-    /// A command the store refused, with the reason (§3.3).
-    fn refused(&mut self, e: StoreError, cx: &mut Context<Self>) {
-        self.notify_text(i18n::t(e.key()), cx);
-    }
-
-    fn select(&mut self, id: &str, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.tree.selected = Some(id.to_string());
-        if open && self.project.is_document(id) {
-            self.open_item(id, false, window, cx);
-            self.tree.focus.focus(window, cx);
+        self.current = item.clone();
+        if let Some(id) = item {
+            self.reveal(&id, cx);
+            self.selected = Some(id);
+            self.scroll_to_selected(cx);
         }
         cx.notify();
     }
 
-    fn reveal(&mut self, id: &str) {
-        let mut cur = self.project.item(id).and_then(|i| i.parent.clone());
-        while let Some(p) = cur {
-            self.tree.expanded.insert(p.clone());
-            cur = self.project.item(&p).and_then(|i| i.parent.clone());
+    fn command<R>(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Project) -> R) -> R {
+        self.project.update(cx, |p, cx| p.command(cx, f))
+    }
+
+    /// The visible rows, rebuilt when items or the expansion changed.
+    fn rows(&mut self, cx: &App) -> &[(ItemId, usize)] {
+        let p = self.project.read(cx).project();
+        if self.rows_at != Some(p.revision()) {
+            fn walk(p: &Project, exp: &HashSet<ItemId>, id: &str, depth: usize, out: &mut Vec<(ItemId, usize)>) {
+                out.push((id.to_string(), depth));
+                if exp.contains(id) {
+                    for c in p.children(id) {
+                        walk(p, exp, c, depth + 1, out);
+                    }
+                }
+            }
+            self.rows.clear();
+            for r in p.roots() {
+                walk(p, &self.expanded, &r, 0, &mut self.rows);
+            }
+            self.rows_at = Some(p.revision());
+        }
+        &self.rows
+    }
+
+    fn expansion_changed(&mut self, cx: &mut Context<Self>) {
+        self.rows_at = None;
+        cx.emit(TreeEvent::Changed);
+        cx.notify();
+    }
+
+    fn scroll_to_selected(&mut self, cx: &App) {
+        let Some(s) = self.selected.clone() else { return };
+        if let Some(i) = self.rows(cx).iter().position(|(r, _)| *r == s) {
+            self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
     }
 
-    // ------------------------------------------------------------ creating
+    /// A command the store refused, with the reason (§3.3).
+    fn refused(&mut self, e: StoreError, cx: &mut Context<Self>) {
+        self.notices.update(cx, |n, cx| n.text(i18n::t(e.key()), cx));
+    }
 
-    /// Where a new item goes (TR-3): after the edited document when the editor
-    /// has focus, otherwise after the selected item; into a selected root.
-    fn new_item_place(&self, window: &Window, cx: &App) -> Place {
-        let editor_focused = self.editor.as_ref().is_some_and(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx));
-        let anchor = if editor_focused { self.current.clone() } else { self.tree.selected.clone().or(self.current.clone()) };
-        let manuscript = Place::LastIn(self.project.manifest().manuscript.clone());
-        let Some(a) = anchor.filter(|a| !self.project.in_trash(a)) else { return manuscript };
-        match self.project.item(&a) {
+    /// Selects an item; a document is also shown in the active pane (TR-1).
+    fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.selected = Some(id.to_string());
+        if self.project.read(cx).project().is_document(id) {
+            cx.emit(TreeEvent::Open { item: id.to_string(), focus: false });
+        }
+        cx.notify();
+    }
+
+    /// Expands every ancestor of an item.
+    fn reveal(&mut self, id: &str, cx: &App) {
+        let p = self.project.read(cx).project();
+        let mut cur = p.item(id).and_then(|i| i.parent.clone());
+        while let Some(a) = cur {
+            if self.expanded.insert(a.clone()) {
+                self.rows_at = None;
+            }
+            cur = p.item(&a).and_then(|i| i.parent.clone());
+        }
+    }
+
+    // ------------------------------------------------------------ creating (TR-3)
+
+    /// Where a new item goes: after `editing`, the document being edited
+    /// when the editor has focus, otherwise after the selected item; into a
+    /// selected root.
+    fn new_item_place(&self, editing: Option<ItemId>, cx: &App) -> Place {
+        let p = self.project.read(cx).project();
+        let anchor = editing.or_else(|| self.selected.clone()).or_else(|| self.current.clone());
+        let manuscript = Place::LastIn(p.manifest().manuscript.clone());
+        let Some(a) = anchor.filter(|a| !p.in_trash(a)) else { return manuscript };
+        match p.item(&a) {
             Some(it) if it.kind == ItemKind::Root => Place::LastIn(a),
             Some(it) if it.parent.is_some() => Place::After(a),
             _ => manuscript,
         }
     }
 
-    fn create(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
-        let place = self.new_item_place(window, cx);
-        match self.project.create_item(kind, "", place) {
+    /// Creates an item, shows a new document in the active pane and starts
+    /// renaming it.
+    pub fn create(&mut self, kind: ItemKind, editing: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.new_item_place(editing, cx);
+        match self.command(cx, |s| s.create_item(kind, "", place)) {
             Ok(id) => {
-                self.reveal(&id);
-                self.tree.selected = Some(id.clone());
+                self.reveal(&id, cx);
+                self.selected = Some(id.clone());
+                self.scroll_to_selected(cx);
                 if kind == ItemKind::Text {
-                    self.open_item(&id, false, window, cx);
-                }
-                if !self.state.tree_visible {
-                    self.state.tree_visible = true;
+                    cx.emit(TreeEvent::Open { item: id.clone(), focus: false });
                 }
                 self.start_rename(&id, window, cx);
-                self.save_state(cx);
+                cx.emit(TreeEvent::Changed);
             }
             Err(e) => self.refused(e, cx),
         }
         cx.notify();
     }
 
-    pub fn new_document(&mut self, _: &NewDocument, window: &mut Window, cx: &mut Context<Self>) {
-        self.create(ItemKind::Text, window, cx);
-    }
-
-    pub fn new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
-        self.create(ItemKind::Folder, window, cx);
-    }
-
     // ------------------------------------------------------------ renaming (TR-2)
 
     fn start_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project.is_fixed_root(id) || self.project.in_trash(id) && self.project.item(id).is_some_and(|i| i.kind == ItemKind::Root) {
+        let p = self.project.read(cx).project();
+        if p.is_fixed_root(id) || p.in_trash(id) && p.item(id).is_some_and(|i| i.kind == ItemKind::Root) {
             return;
         }
-        let Some(it) = self.project.item(id) else { return };
-        let title = it.title.clone();
+        let Some(title) = p.item(id).map(|it| it.title.clone()) else { return };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::t("item.untitled")).default_value(title));
-        let mut subs = Vec::new();
-        subs.push(cx.subscribe_in(&input, window, |ws: &mut Workspace, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::PressEnter { .. } => ws.commit_rename(true, window, cx),
-            InputEvent::Blur => ws.commit_rename(false, window, cx),
+        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => this.commit_rename(true, window, cx),
+            InputEvent::Blur => this.commit_rename(false, window, cx),
             _ => {}
-        }));
+        })];
         input.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        self.tree.renaming = Some((id.to_string(), input, subs));
+        self.renaming = Some(Renaming { item: id.to_string(), input, _subs: subs });
         cx.notify();
     }
 
     fn commit_rename(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, input, _subs)) = self.tree.renaming.take() else { return };
-        let new = input.read(cx).value().trim().to_string();
-        let old = self.project.item(&id).map(|i| i.title.clone()).unwrap_or_default();
+        let Some(r) = self.renaming.take() else { return };
+        let new = r.input.read(cx).value().trim().to_string();
+        let old = self.project.read(cx).project().item(&r.item).map(|i| i.title.clone()).unwrap_or_default();
         if new != old {
-            match self.project.rename(&id, &new) {
-                Ok(()) => self.title_changed(&id, cx),
-                Err(e) => self.refused(e, cx),
+            if let Err(e) = self.command(cx, |s| s.rename(&r.item, &new)) {
+                self.refused(e, cx);
             }
         }
         if refocus {
-            if self.current.as_deref() == Some(id.as_str()) {
-                self.focus_editor(window, cx);
+            if self.current.as_ref() == Some(&r.item) {
+                // Back to the text of the document just named.
+                cx.emit(TreeEvent::Open { item: r.item, focus: true });
             } else {
-                self.tree.focus.focus(window, cx);
+                self.focus.focus(window, cx);
             }
         }
         cx.notify();
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tree.renaming.take().is_some() {
-            self.tree.focus.focus(window, cx);
+        if self.renaming.take().is_some() {
+            self.focus.focus(window, cx);
             cx.notify();
         }
     }
@@ -182,17 +281,18 @@ impl Workspace {
     // ------------------------------------------------------------ trash (TR-10)
 
     fn trash(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.project.item(id).is_none_or(|i| i.kind == ItemKind::Root) || self.project.in_trash(id) {
+        let p = self.project.read(cx).project();
+        if p.item(id).is_none_or(|i| i.kind == ItemKind::Root) || p.in_trash(id) {
             return;
         }
         // Select a neighbour so the keyboard keeps working.
-        let rows = self.visible_rows();
-        let idx = rows.iter().position(|(r, _)| r == id);
-        match self.project.move_to_trash(&[id.to_string()]) {
+        let idx = self.rows(cx).iter().position(|(r, _)| r == id);
+        match self.command(cx, |s| s.move_to_trash(&[id.to_string()])) {
             Ok(()) => {
-                let rows = self.visible_rows();
-                self.tree.selected = idx.and_then(|i| rows.get(i.min(rows.len().saturating_sub(1)))).map(|r| r.0.clone());
-                self.notify_text(i18n::t("tree.trashed"), cx);
+                let rows = self.rows(cx);
+                let next = idx.and_then(|i| rows.get(i.min(rows.len().saturating_sub(1)))).map(|r| r.0.clone());
+                self.selected = next;
+                self.notices.update(cx, |n, cx| n.text(i18n::t("tree.trashed"), cx));
             }
             Err(e) => self.refused(e, cx),
         }
@@ -200,10 +300,11 @@ impl Workspace {
     }
 
     fn restore(&mut self, id: &str, cx: &mut Context<Self>) {
-        match self.project.restore_from_trash(id) {
+        match self.command(cx, |s| s.restore_from_trash(id)) {
             Ok(()) => {
-                self.reveal(id);
-                self.tree.selected = Some(id.to_string());
+                self.reveal(id, cx);
+                self.selected = Some(id.to_string());
+                self.scroll_to_selected(cx);
             }
             Err(e) => self.refused(e, cx),
         }
@@ -212,29 +313,27 @@ impl Workspace {
 
     // ------------------------------------------------------------ undo (TR-11)
 
-    fn tree_undo(&mut self, _: &TreeUndo, _: &mut Window, cx: &mut Context<Self>) {
-        let r = self.project.undo();
+    fn undo(&mut self, _: &TreeUndo, _: &mut Window, cx: &mut Context<Self>) {
+        let r = self.command(cx, |s| s.undo());
         self.show_outcome(r, cx);
     }
 
-    fn tree_redo(&mut self, _: &TreeRedo, _: &mut Window, cx: &mut Context<Self>) {
-        let r = self.project.redo();
+    fn redo(&mut self, _: &TreeRedo, _: &mut Window, cx: &mut Context<Self>) {
+        let r = self.command(cx, |s| s.redo());
         self.show_outcome(r, cx);
     }
 
-    /// Shows what an undo or redo changed: titles, and the item it was about
-    /// unless that is now in the trash.
+    /// Shows the item an undo or redo was about, unless it is now in the trash.
     fn show_outcome(&mut self, r: Option<Result<Outcome, StoreError>>, cx: &mut Context<Self>) {
         match r {
             None => return,
             Some(Ok(o)) => {
-                for id in &o.items {
-                    self.title_changed(id, cx);
-                }
-                if let Some(s) = o.subject.filter(|s| self.project.item(s).is_some() && !self.project.in_trash(s)) {
-                    self.reveal(&s);
-                    self.tree.selected = Some(s);
-                    self.save_state(cx);
+                let p = self.project.read(cx).project();
+                if let Some(s) = o.subject.filter(|s| p.item(s).is_some() && !p.in_trash(s)) {
+                    self.reveal(&s, cx);
+                    self.selected = Some(s);
+                    self.scroll_to_selected(cx);
+                    cx.emit(TreeEvent::Changed);
                 }
             }
             Some(Err(e)) => self.refused(e, cx),
@@ -244,13 +343,14 @@ impl Workspace {
 
     // ------------------------------------------------------------ moving (TR-6)
 
-    fn tree_nudge(&mut self, nudge: Nudge, cx: &mut Context<Self>) {
-        let Some(s) = self.tree.selected.clone() else { return };
-        let Some(place) = self.project.nudge_place(&s, nudge) else { return };
-        match self.project.move_items(std::slice::from_ref(&s), place) {
+    fn nudge(&mut self, nudge: Nudge, cx: &mut Context<Self>) {
+        let Some(s) = self.selected.clone() else { return };
+        let Some(place) = self.project.read(cx).project().nudge_place(&s, nudge) else { return };
+        match self.command(cx, |p| p.move_items(std::slice::from_ref(&s), place)) {
             Ok(()) => {
-                self.reveal(&s);
-                self.save_state(cx);
+                self.reveal(&s, cx);
+                self.scroll_to_selected(cx);
+                cx.emit(TreeEvent::Changed);
             }
             Err(e) => self.refused(e, cx),
         }
@@ -259,74 +359,85 @@ impl Workspace {
 
     // ------------------------------------------------------------ keyboard (TR-6)
 
-    fn tree_step(&mut self, d: isize, cx: &mut Context<Self>) {
-        let rows = self.visible_rows();
+    fn step(&mut self, d: isize, cx: &mut Context<Self>) {
+        let selected = self.selected.clone();
+        let rows = self.rows(cx);
         if rows.is_empty() {
             return;
         }
-        let i = self.tree.selected.as_ref().and_then(|s| rows.iter().position(|(r, _)| r == s));
+        let i = selected.and_then(|s| rows.iter().position(|(r, _)| *r == s));
         let j = match i {
             Some(i) => (i as isize + d).clamp(0, rows.len() as isize - 1) as usize,
             None => 0,
         };
-        self.tree.selected = Some(rows[j].0.clone());
+        self.selected = Some(rows[j].0.clone());
+        self.scroll.scroll_to_item(j, ScrollStrategy::Nearest);
         cx.notify();
     }
 
-    fn tree_expand(&mut self, _: &TreeExpand, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.tree.selected.clone() else { return };
-        if self.project.children(&s).is_empty() {
+    fn expand(&mut self, _: &TreeExpand, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.selected.clone() else { return };
+        let first = self.project.read(cx).project().children(&s).first().cloned();
+        if first.is_none() {
             return;
         }
-        if !self.tree.expanded.insert(s.clone()) {
+        if self.expanded.insert(s) {
+            self.expansion_changed(cx);
+        } else {
             // Already expanded: move to the first child.
-            self.tree.selected = self.project.children(&s).first().cloned();
+            self.selected = first;
+            self.scroll_to_selected(cx);
+            cx.notify();
         }
-        self.save_state(cx);
-        cx.notify();
     }
 
-    fn tree_collapse(&mut self, _: &TreeCollapse, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.tree.selected.clone() else { return };
-        if !self.tree.expanded.remove(&s) {
-            if let Some(p) = self.project.item(&s).and_then(|i| i.parent.clone()) {
-                self.tree.selected = Some(p);
-            }
+    fn collapse(&mut self, _: &TreeCollapse, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.selected.clone() else { return };
+        if self.expanded.remove(&s) {
+            self.expansion_changed(cx);
+        } else if let Some(p) = self.project.read(cx).project().item(&s).and_then(|i| i.parent.clone()) {
+            self.selected = Some(p);
+            self.scroll_to_selected(cx);
+            cx.notify();
         }
-        self.save_state(cx);
-        cx.notify();
     }
 
-    fn tree_open(&mut self, _: &TreeOpen, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.tree.selected.clone() else { return };
-        if self.project.is_document(&s) {
-            self.open_item(&s, true, window, cx);
-        } else if !self.tree.expanded.remove(&s) {
-            self.tree.expanded.insert(s);
+    fn open(&mut self, _: &TreeOpen, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.selected.clone() else { return };
+        if self.project.read(cx).project().is_document(&s) {
+            cx.emit(TreeEvent::Open { item: s, focus: true });
+        } else {
+            self.toggle_expanded(&s, cx);
         }
-        cx.notify();
     }
 
     fn toggle_expanded(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.tree.expanded.remove(id) {
-            self.tree.expanded.insert(id.to_string());
+        if !self.expanded.remove(id) {
+            self.expanded.insert(id.to_string());
         }
-        self.save_state(cx);
-        cx.notify();
+        self.expansion_changed(cx);
+    }
+
+    fn on_selected(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &str, &mut Context<Self>)) {
+        if let Some(s) = self.selected.clone() {
+            f(self, &s, cx);
+        }
     }
 
     // ------------------------------------------------------------ rendering
 
-    pub fn render_tree(&mut self, c: &Chrome, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.visible_rows();
-        let trash = self.project.manifest().trash.clone();
-        let mut list = div().id("tree-rows").flex_1().min_h_0().overflow_y_scroll().py_1().flex().flex_col();
+    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = chrome(cx);
+        let rows: Vec<(ItemId, usize)> = self.rows(cx).get(range).unwrap_or_default().to_vec();
+        let p = self.project.read(cx).project();
+        let trash = p.manifest().trash.clone();
+        let mut out = Vec::with_capacity(rows.len());
         for (id, depth) in rows {
-            let Some(it) = self.project.item(&id) else { continue };
-            let has_children = !self.project.children(&id).is_empty();
-            let expanded = self.tree.expanded.contains(&id);
-            let selected = self.tree.selected.as_deref() == Some(id.as_str());
-            let current = self.current.as_deref() == Some(id.as_str());
+            let Some(it) = p.item(&id) else { continue };
+            let has_children = !p.children(&id).is_empty();
+            let expanded = self.expanded.contains(&id);
+            let selected = self.selected.as_ref() == Some(&id);
+            let current = self.current.as_ref() == Some(&id);
             let in_trash_top = it.parent.as_deref() == Some(trash.as_str());
             let icon = match it.kind {
                 ItemKind::Text => IconName::FileText,
@@ -343,29 +454,28 @@ impl Workspace {
                     .justify_center()
                     .cursor_pointer()
                     .child(Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(c.muted))
-                    .on_click(cx.listener(move |ws, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        ws.toggle_expanded(&id2, cx)
+                        this.toggle_expanded(&id2, cx)
                     }))
                     .into_any_element()
             } else {
                 div().w(px(16.0)).into_any_element()
             };
-            let title: AnyElement = match &self.tree.renaming {
-                Some((rid, input, _)) if *rid == id => div()
+            let title: AnyElement = match &self.renaming {
+                Some(r) if r.item == id => div()
                     .flex_1()
-                    .on_action(cx.listener(|ws, _: &Escape, window, cx| ws.cancel_rename(window, cx)))
-                    .child(Input::new(input).xsmall())
+                    .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
+                    .child(Input::new(&r.input).xsmall())
                     .into_any_element(),
                 _ => {
-                    let t = display_title(it);
                     let empty = it.title.trim().is_empty();
                     div()
                         .flex_1()
                         .truncate()
                         .when(empty, |d| d.text_color(c.muted))
                         .when(current, |d| d.font_weight(gpui_kit::FontWeight::MEDIUM))
-                        .child(t)
+                        .child(display_title(it))
                         .into_any_element()
                 }
             };
@@ -387,12 +497,12 @@ impl Workspace {
                 .child(chevron)
                 .child(Icon::new(icon).small().text_color(c.muted))
                 .child(title)
-                .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     if ev.click_count() >= 2 {
-                        ws.start_rename(&id_click, window, cx);
+                        this.start_rename(&id_click, window, cx);
                     } else {
-                        ws.tree.focus.focus(window, cx);
-                        ws.select(&id_click, true, window, cx);
+                        this.focus.focus(window, cx);
+                        this.select(&id_click, cx);
                     }
                 }));
             if in_trash_top {
@@ -403,14 +513,27 @@ impl Workspace {
                         .xsmall()
                         .icon(IconName::Undo2)
                         .tooltip(i18n::t("tree.restore"))
-                        .on_click(cx.listener(move |ws, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            ws.restore(&id_r, cx)
+                            this.restore(&id_r, cx)
                         })),
                 );
             }
-            list = list.child(row);
+            out.push(row.into_any_element());
         }
+        out
+    }
+}
+
+impl Render for TreeView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = chrome(cx);
+        let count = self.rows(cx).len();
+        let list = uniform_list("tree-rows", count, cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)))
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .min_h_0()
+            .py_1();
         let toolbar = div()
             .h(px(34.0))
             .px_2()
@@ -430,7 +553,7 @@ impl Workspace {
                             .xsmall()
                             .icon(IconName::Plus)
                             .tooltip(i18n::t("item.new_document"))
-                            .on_click(cx.listener(|ws, _, window, cx| ws.create(ItemKind::Text, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx))),
                     )
                     .child(
                         Button::new("tree-new-folder")
@@ -438,42 +561,27 @@ impl Workspace {
                             .xsmall()
                             .icon(IconName::Folder)
                             .tooltip(i18n::t("item.new_folder"))
-                            .on_click(cx.listener(|ws, _, window, cx| ws.create(ItemKind::Folder, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx))),
                     ),
             );
-        let width = self.state.tree_width.clamp(160.0, 480.0);
         div()
             .key_context(TREE)
-            .track_focus(&self.tree.focus)
-            .on_action(cx.listener(|ws, _: &TreeUp, _, cx| ws.tree_step(-1, cx)))
-            .on_action(cx.listener(|ws, _: &TreeDown, _, cx| ws.tree_step(1, cx)))
-            .on_action(cx.listener(Self::tree_expand))
-            .on_action(cx.listener(Self::tree_collapse))
-            .on_action(cx.listener(Self::tree_open))
-            .on_action(cx.listener(|ws, _: &TreeRename, window, cx| {
-                if let Some(s) = ws.tree.selected.clone() {
-                    ws.start_rename(&s, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &TreeTrash, _, cx| {
-                if let Some(s) = ws.tree.selected.clone() {
-                    ws.trash(&s, cx);
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &TreeRestore, _, cx| {
-                if let Some(s) = ws.tree.selected.clone() {
-                    ws.restore(&s, cx);
-                }
-            }))
-            .on_action(cx.listener(Self::tree_undo))
-            .on_action(cx.listener(Self::tree_redo))
-            .on_action(cx.listener(|ws, _: &TreeMoveUp, _, cx| ws.tree_nudge(Nudge::Up, cx)))
-            .on_action(cx.listener(|ws, _: &TreeMoveDown, _, cx| ws.tree_nudge(Nudge::Down, cx)))
-            .on_action(cx.listener(|ws, _: &TreeIndent, _, cx| ws.tree_nudge(Nudge::Indent, cx)))
-            .on_action(cx.listener(|ws, _: &TreeOutdent, _, cx| ws.tree_nudge(Nudge::Outdent, cx)))
-            .w(px(width))
-            .flex_none()
-            .h_full()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &TreeUp, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &TreeDown, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(Self::expand))
+            .on_action(cx.listener(Self::collapse))
+            .on_action(cx.listener(Self::open))
+            .on_action(cx.listener(|this, _: &TreeRename, window, cx| this.on_selected(cx, |this, s, cx| this.start_rename(s, window, cx))))
+            .on_action(cx.listener(|this, _: &TreeTrash, _, cx| this.on_selected(cx, |this, s, cx| this.trash(s, cx))))
+            .on_action(cx.listener(|this, _: &TreeRestore, _, cx| this.on_selected(cx, |this, s, cx| this.restore(s, cx))))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(|this, _: &TreeMoveUp, _, cx| this.nudge(Nudge::Up, cx)))
+            .on_action(cx.listener(|this, _: &TreeMoveDown, _, cx| this.nudge(Nudge::Down, cx)))
+            .on_action(cx.listener(|this, _: &TreeIndent, _, cx| this.nudge(Nudge::Indent, cx)))
+            .on_action(cx.listener(|this, _: &TreeOutdent, _, cx| this.nudge(Nudge::Outdent, cx)))
+            .size_full()
             .flex()
             .flex_col()
             .bg(c.sidebar)
@@ -481,6 +589,5 @@ impl Workspace {
             .border_color(c.border)
             .child(toolbar)
             .child(list)
-            .into_any_element()
     }
 }

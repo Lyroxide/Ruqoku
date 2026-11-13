@@ -1,7 +1,7 @@
 //! The application: startup, the window and switching between the start
 //! screen, a project and the settings page (§4.10, §14.4, AS-7).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui_kit::{
@@ -21,7 +21,7 @@ use crate::actions::*;
 use crate::settings_page::{SettingsEvent, SettingsPage, update_settings};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
-use crate::workspace::{Workspace, WorkspaceEvent, failure_text};
+use crate::workspace::{Workspace, WorkspaceEvent};
 
 enum Screen {
     Start(Entity<StartScreen>),
@@ -108,7 +108,7 @@ impl RuqokuApp {
             return;
         };
         if let Some(ws) = self.workspace().cloned() {
-            if ws.read(cx).project.root() == root.as_path() {
+            if ws.read(cx).root(cx) == root {
                 return;
             }
             if !self.close_project_inner(window, cx) {
@@ -192,7 +192,7 @@ impl RuqokuApp {
                         }
                         Ok(1) => {
                             let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| {
-                                ws2.read(cx).project.queue().discard_failing();
+                                ws2.read(cx).queue(cx).discard_failing();
                                 app.discard_ok = true;
                                 match then {
                                     AfterClose::Quit => cx.quit(),
@@ -207,7 +207,6 @@ impl RuqokuApp {
                     }
                 })
                 .detach();
-                let _ = failure_text(&failures);
                 false
             }
         }
@@ -218,7 +217,7 @@ impl RuqokuApp {
             return false;
         }
         if let Some(ws) = self.workspace().cloned() {
-            let (root, title, chars) = ws.update(cx, |w, cx| (w.project.root().to_path_buf(), w.title(), w.manuscript_chars(cx)));
+            let (root, title, chars) = ws.update(cx, |w, cx| (w.root(cx), w.title(cx), w.manuscript_chars(cx)));
             let mut recent = RecentList::load();
             recent.update_count(&root, &title, chars);
             let _ = recent.save();
@@ -263,15 +262,13 @@ impl RuqokuApp {
         if self.settings.is_some() {
             return;
         }
-        let ws = self.workspace().map(|w| w.downgrade());
-        let page = cx.new(|cx| SettingsPage::new(ws, window, cx));
+        let project = self.workspace().map(|w| w.read(cx).project().downgrade());
+        let page = cx.new(|cx| SettingsPage::new(project, window, cx));
         self._subs.push(cx.subscribe_in(&page, window, |this: &mut Self, _, ev: &SettingsEvent, window, cx| match ev {
             SettingsEvent::Close => this.close_settings(&CloseSettings, window, cx),
+            // Open documents follow the settings through the project (AR-20).
             SettingsEvent::Changed => {
                 theme::apply(Some(window), cx);
-                if let Some(ws) = this.workspace().cloned() {
-                    ws.update(cx, |w, cx| w.refresh_assists(cx));
-                }
                 cx.notify();
             }
         }));
@@ -283,13 +280,7 @@ impl RuqokuApp {
     fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
             if let Some(ws) = self.workspace().cloned() {
-                ws.update(cx, |w, cx| {
-                    if w.editor.is_some() {
-                        w.focus_editor(window, cx);
-                    } else {
-                        w.tree.focus.focus(window, cx);
-                    }
-                });
+                ws.update(cx, |w, cx| w.restore_focus(window, cx));
             }
             cx.notify();
         }
@@ -389,6 +380,3 @@ pub fn run() {
         cx.activate(true);
     });
 }
-
-#[allow(dead_code)]
-fn _paths(_: PathBuf) {}

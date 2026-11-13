@@ -5792,6 +5792,7 @@ version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
  "gpui-kit",
+ "gpui-pre",
  "ruqoku-core",
  "ruqoku-editor",
  "ruqoku-text",

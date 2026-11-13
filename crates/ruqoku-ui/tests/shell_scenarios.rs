@@ -1,0 +1,387 @@
+//! Scenario tests for the project window (§4): the tree, the panes and the
+//! project entity between them, driven through their key bindings in a
+//! headless window over a real project on disk.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::{AnyWindowHandle, App, AppContext, Context, Entity, Focusable, Keystroke, TestAppContext, Window, px, size};
+
+use ruqoku_core::doc::Pos;
+use ruqoku_core::export::Site;
+use ruqoku_core::i18n::Lang;
+use ruqoku_core::notation;
+use ruqoku_core::project::{ItemId, ItemKind, Place, Project, Template, WritingMode};
+use ruqoku_core::settings::AppSettings;
+use ruqoku_editor::{DocModel, EditorConfig};
+use ruqoku_text::FontRegistry;
+use ruqoku_ui::notices::{Jump, NoticeEvent};
+use ruqoku_ui::pane::Pane;
+use ruqoku_ui::workspace::{MAX_PANES, Workspace};
+
+fn setup(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
+        cx.set_global(EditorConfig::new(AppSettings::default(), Arc::new(FontRegistry::new(fonts))));
+        ruqoku_editor::actions::bind_keys(cx);
+        ruqoku_ui::actions::bind_keys(cx);
+    });
+}
+
+/// A folder removed when the test ends.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A project whose manuscript holds documents A (一二三) and B (四五).
+struct Fixture {
+    _dir: TempDir,
+    root: PathBuf,
+    a: ItemId,
+    b: ItemId,
+}
+
+fn fixture(name: &str) -> Fixture {
+    let base = std::env::temp_dir().join(format!("ruqoku-shell-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let dir = TempDir(base.clone());
+    let root = Project::create(&base, "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+    let mut p = Project::open_unlocked(&root).unwrap();
+    let ms = p.manifest().manuscript.clone();
+    let a = p.create_item(ItemKind::Text, "A", Place::LastIn(ms.clone())).unwrap();
+    let b = p.create_item(ItemKind::Text, "B", Place::LastIn(ms)).unwrap();
+    p.save_text(&a, notation::read_document("一二三"), Vec::new());
+    p.save_text(&b, notation::read_document("四五"), Vec::new());
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    Fixture { _dir: dir, root, a, b }
+}
+
+fn frame(window: &mut Window, cx: &mut App) {
+    window.refresh();
+    window.draw(cx).clear(cx);
+}
+
+struct Win {
+    window: AnyWindowHandle,
+    ws: Entity<Workspace>,
+}
+
+fn open(cx: &mut TestAppContext, root: &Path) -> Win {
+    let project = Project::open_unlocked(root).unwrap();
+    let handle = cx.open_window(size(px(1280.0), px(820.0)), move |window, cx| Workspace::new(project, window, cx));
+    let ws = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
+    let win = Win { window: handle.into(), ws };
+    // Focus events reach views only in the active window.
+    win.with(cx, |w, _| w.activate_window());
+    cx.run_until_parked();
+    win.with(cx, frame);
+    win
+}
+
+impl Win {
+    fn with<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        cx.update_window(self.window, |_, window, cx| f(window, cx)).unwrap()
+    }
+
+    fn ws<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R) -> R {
+        let ws = self.ws.clone();
+        let r = self.with(cx, move |w, cx| ws.update(cx, |ws, cx| f(ws, w, cx)));
+        self.with(cx, frame);
+        r
+    }
+
+    fn press(&self, cx: &mut TestAppContext, keys: &str) {
+        for k in keys.split(' ') {
+            self.with(cx, |w, cx| {
+                let Ok(key) = Keystroke::parse_with_os(k, cx.platform_info().os) else { panic!("bad keystroke {k}") };
+                frame(w, cx);
+                w.dispatch_keystroke(key, cx);
+                frame(w, cx);
+            });
+        }
+    }
+
+    /// Types characters one key at a time, as a keyboard without an IME does.
+    fn type_text(&self, cx: &mut TestAppContext, text: &str) {
+        for c in text.chars() {
+            let s = c.to_string();
+            self.with(cx, |w, cx| {
+                let Ok(mut key) = Keystroke::parse_with_os(&s, cx.platform_info().os) else { panic!("bad keystroke {s}") };
+                key.key_char = Some(s);
+                frame(w, cx);
+                w.dispatch_keystroke(key, cx);
+                frame(w, cx);
+            });
+        }
+    }
+
+    fn panes(&self, cx: &mut TestAppContext) -> Vec<Entity<Pane>> {
+        self.ws.read_with(cx, |ws, _| ws.panes())
+    }
+
+    fn pane(&self, cx: &mut TestAppContext, i: usize) -> Entity<Pane> {
+        self.panes(cx).remove(i)
+    }
+
+    /// What each pane shows, left to right.
+    fn items(&self, cx: &mut TestAppContext) -> Vec<Option<ItemId>> {
+        self.ws.read_with(cx, |ws, cx| ws.panes().iter().map(|p| p.read(cx).item().cloned()).collect())
+    }
+
+    fn active(&self, cx: &mut TestAppContext) -> usize {
+        let active = self.ws.read_with(cx, |ws, _| ws.active_pane().clone());
+        self.panes(cx).iter().position(|p| *p == active).unwrap()
+    }
+
+    fn focus_tree(&self, cx: &mut TestAppContext) {
+        let tree = self.ws.read_with(cx, |ws, _| ws.tree().clone());
+        self.with(cx, |w, cx| {
+            tree.read(cx).focus_handle(cx).focus(w, cx);
+            frame(w, cx);
+        });
+    }
+
+    fn focus_pane(&self, cx: &mut TestAppContext, i: usize) {
+        let pane = self.pane(cx, i);
+        self.with(cx, |w, cx| {
+            pane.update(cx, |p, cx| p.focus(w, cx));
+            frame(w, cx);
+        });
+    }
+
+    fn editor_focused(&self, cx: &mut TestAppContext, i: usize) -> bool {
+        let pane = self.pane(cx, i);
+        self.with(cx, |w, cx| pane.read(cx).editor_focused(w, cx))
+    }
+
+    /// The buffer a pane shows.
+    fn doc(&self, cx: &mut TestAppContext, i: usize) -> Entity<DocModel> {
+        let pane = self.pane(cx, i);
+        pane.read_with(cx, |p, cx| p.editor().expect("a document").read(cx).source(0).clone())
+    }
+
+    /// The caret of a pane as (para, off).
+    fn caret(&self, cx: &mut TestAppContext, i: usize) -> (usize, usize) {
+        let pane = self.pane(cx, i);
+        pane.read_with(cx, |p, cx| {
+            let s = p.editor().expect("a document").read(cx).selection();
+            (s.head.pos.para, s.head.pos.off)
+        })
+    }
+
+    /// Flushes and closes the window, so that nothing is written once the
+    /// project folder is gone.
+    fn close(self, cx: &mut TestAppContext) {
+        self.ws(cx, |ws, w, cx| ws.prepare_close(w, cx)).unwrap();
+        self.with(cx, |w, _| w.remove_window());
+        drop(self.ws);
+        cx.run_until_parked();
+    }
+}
+
+fn text(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
+    m.read_with(cx, |m, _| m.doc().plain_text())
+}
+
+fn title(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
+    m.read_with(cx, |m, _| m.title.clone())
+}
+
+/// TR-1, TR-6, PN-4: the tree opens documents in the active pane, and the
+/// active pane is the one last focused.
+#[gpui::test]
+fn tree_opens_documents_in_the_active_pane(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("tree-opens");
+    let win = open(cx, &f.root);
+    assert_eq!(win.items(cx), [None]);
+    // Rows: Manuscript, A, B, Research, Trash.
+    win.focus_tree(cx);
+    win.press(cx, "down down enter");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    assert!(win.editor_focused(cx, 0), "Enter focuses the pane it opened in");
+
+    win.press(cx, "ctrl-\\");
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.a.clone())]);
+    assert_eq!(win.active(cx), 1, "the new pane is active");
+    assert!(win.editor_focused(cx, 1));
+
+    // The tree follows the active pane: A is selected, so Down reaches B.
+    win.focus_tree(cx);
+    win.press(cx, "down enter");
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())]);
+
+    win.focus_pane(cx, 0);
+    assert_eq!(win.active(cx), 0);
+    win.focus_tree(cx);
+    win.press(cx, "down enter");
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.b.clone())]);
+    win.close(cx);
+}
+
+/// §3.4: a document in two panes is one document; each pane keeps its caret.
+#[gpui::test]
+fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("share");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "end ctrl-\\");
+    assert_eq!(win.caret(cx, 1), (0, 9), "a split starts where its source is");
+    assert_eq!(win.doc(cx, 0), win.doc(cx, 1), "one buffer for both panes");
+
+    win.press(cx, "home");
+    win.type_text(cx, "甲");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "甲一二三");
+    assert_eq!(win.caret(cx, 1), (0, 3));
+    assert_eq!(win.caret(cx, 0), (0, 12), "the other pane's caret stays after 三");
+    win.close(cx);
+}
+
+/// PN-1, PN-2, PN-7: up to four panes; the last one cannot be closed. The
+/// keys act on the active pane wherever focus is (PN-4).
+#[gpui::test]
+fn split_and_close_panes(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("split");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.focus_tree(cx);
+    for _ in 0..MAX_PANES {
+        win.press(cx, "ctrl-\\");
+    }
+    assert_eq!(win.panes(cx).len(), MAX_PANES, "a fifth split is refused");
+    assert_eq!(win.active(cx), MAX_PANES - 1);
+
+    win.focus_pane(cx, 1);
+    win.press(cx, "ctrl-w");
+    assert_eq!(win.panes(cx).len(), MAX_PANES - 1);
+    assert_eq!(win.active(cx), 1, "the pane that took the closed one's place is active");
+    assert!(win.editor_focused(cx, 1));
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-w");
+    assert_eq!(win.panes(cx).len(), MAX_PANES - 2, "Mod+W from the tree closes the active pane");
+    for _ in 0..MAX_PANES {
+        win.press(cx, "ctrl-w");
+    }
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+/// SH-4: the panes, what each shows, and which is active come back, each
+/// pane at its own place in a document (ED-22).
+#[gpui::test]
+fn layout_comes_back(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("layout");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "end ctrl-\\ home");
+    win.ws(cx, |ws, w, cx| ws.open_in(1, &f.b, true, w, cx));
+    win.ws(cx, |ws, w, cx| ws.open_in(1, &f.a, true, w, cx));
+    assert_eq!(win.caret(cx, 1), (0, 0), "a pane comes back to where it left the document");
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.a.clone())]);
+    assert_eq!(win.active(cx), 1);
+    assert_eq!(win.caret(cx, 0), (0, 9));
+    assert_eq!(win.caret(cx, 1), (0, 0));
+    win.close(cx);
+}
+
+/// TR-2, TR-11, AR-20: a rename typed in the tree, and its undo, reach the
+/// open document without anyone telling it.
+#[gpui::test]
+fn renames_reach_open_documents(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("rename");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let doc = win.doc(cx, 0);
+    assert_eq!(title(cx, &doc), "A");
+
+    win.focus_tree(cx);
+    win.press(cx, "f2");
+    win.type_text(cx, "序章");
+    win.press(cx, "enter");
+    assert_eq!(title(cx, &doc), "序章");
+    assert!(win.editor_focused(cx, 0), "Enter returns to the text of the document renamed");
+
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    assert_eq!(title(cx, &doc), "A");
+    win.press(cx, "ctrl-shift-z");
+    assert_eq!(title(cx, &doc), "序章");
+    win.close(cx);
+}
+
+/// §5.8.2, AR-20: assists follow the document's place, the settings and the
+/// project settings.
+#[gpui::test]
+fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("assists");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let doc = win.doc(cx, 0);
+    let assist = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.assist.clone());
+    assert!(assist(cx).indent, "indentation is on in the manuscript");
+
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let a = f.a.clone();
+    project.update(cx, |p, cx| {
+        let research = p.project().manifest().research.clone();
+        p.command(cx, |s| s.move_items(&[a], Place::LastIn(research))).unwrap();
+    });
+    assert!(!assist(cx).indent, "and off elsewhere");
+
+    cx.update(|cx| {
+        let cfg = cx.global_mut::<EditorConfig>();
+        cfg.settings.assists.bracket_pairing = false;
+        cfg.generation += 1;
+    });
+    assert!(!assist(cx).bracket_pairing);
+
+    project.update(cx, |p, cx| p.update_manifest(cx, |m| m.sites = vec![Site::Kakuyomu]));
+    assert_eq!(cx.read_global::<EditorConfig, _>(|c, _| c.sites.clone()), [Site::Kakuyomu]);
+    win.close(cx);
+}
+
+/// §10.1: the manuscript count follows typing.
+#[gpui::test]
+fn manuscript_count_follows_typing(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("count");
+    let win = open(cx, &f.root);
+    assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), 5);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.type_text(cx, "甲乙");
+    assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), 7);
+    win.close(cx);
+}
+
+/// EX-3: a notice's "Show" link opens the document in the active pane at the place.
+#[gpui::test]
+fn show_links_jump_to_the_place(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture("jump");
+    let win = open(cx, &f.root);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let jump = Jump { item: f.b.clone(), pos: Pos::new(0, 3) };
+    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Show(jump)));
+    win.with(cx, frame);
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert_eq!(win.caret(cx, 0), (0, 3));
+    assert!(win.editor_focused(cx, 0));
+    win.close(cx);
+}

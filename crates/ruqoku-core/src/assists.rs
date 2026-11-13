@@ -12,7 +12,7 @@ use crate::notation;
 use crate::text::{self, FULLWIDTH_SPACE};
 
 /// Assist settings resolved for one document.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssistConfig {
     pub bracket_pairing: bool,
     pub wrap_selection: bool,

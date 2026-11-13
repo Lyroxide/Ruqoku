@@ -212,6 +212,9 @@ impl Project {
                 for (id, _) in &changed {
                     self.queue_item(id);
                 }
+                if !changed.is_empty() {
+                    self.revision += 1;
+                }
                 self.rebuild_children();
                 Ok((v, changed))
             }

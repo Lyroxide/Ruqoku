@@ -22,7 +22,7 @@ use ruqoku_text::fonts::BUNDLED;
 
 use crate::actions::*;
 use crate::theme::{Chrome, chrome};
-use crate::workspace::Workspace;
+use crate::project::ProjectModel;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
@@ -55,7 +55,7 @@ pub struct SettingsPage {
     focus: FocusHandle,
     category: Category,
     mode: WritingMode,
-    workspace: Option<WeakEntity<Workspace>>,
+    project: Option<WeakEntity<ProjectModel>>,
     pairs: Entity<InputState>,
     closing: Entity<InputState>,
     title: Option<Entity<InputState>>,
@@ -85,7 +85,7 @@ pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
 }
 
 impl SettingsPage {
-    pub fn new(workspace: Option<WeakEntity<Workspace>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: Option<WeakEntity<ProjectModel>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let s = cx.global::<EditorConfig>().settings.clone();
         let pairs = cx.new(|cx| InputState::new(window, cx).default_value(s.assists.pairs.clone()));
         let closing = cx.new(|cx| InputState::new(window, cx).default_value(s.assists.warn_closing.clone()));
@@ -108,8 +108,8 @@ impl SettingsPage {
             }
         }));
         let (mut title, mut author, mut separator) = (None, None, None);
-        if let Some(ws) = workspace.as_ref().and_then(|w| w.upgrade()) {
-            let m = ws.read(cx).project.manifest().clone();
+        if let Some(p) = project.as_ref().and_then(|p| p.upgrade()) {
+            let m = p.read(cx).project().manifest().clone();
             let t = cx.new(|cx| InputState::new(window, cx).default_value(m.title.clone()));
             let a = cx.new(|cx| InputState::new(window, cx).default_value(m.author.clone()));
             let sep = cx.new(|cx| InputState::new(window, cx).placeholder("＊＊＊").default_value(m.separator_line.clone()));
@@ -137,7 +137,7 @@ impl SettingsPage {
             focus: cx.focus_handle(),
             category: Category::General,
             mode: WritingMode::Vertical,
-            workspace,
+            project,
             pairs,
             closing,
             title,
@@ -158,12 +158,9 @@ impl SettingsPage {
     }
 
     fn update_project(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ruqoku_core::project::Manifest)) {
-        let Some(ws) = self.workspace.as_ref().and_then(|w| w.upgrade()) else { return };
-        ws.update(cx, |ws, cx| {
-            // Written through the project's queue, so a failure is retried and guards quitting (AS-6, AS-7).
-            ws.project.update_manifest(f);
-            ws.refresh_assists(cx);
-        });
+        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        // Written through the project's queue, so a failure is retried and guards quitting (AS-6, AS-7).
+        p.update(cx, |p, cx| p.update_manifest(cx, f));
         cx.notify();
     }
 
@@ -421,10 +418,10 @@ impl SettingsPage {
     }
 
     fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(ws) = self.workspace.as_ref().and_then(|w| w.upgrade()) else {
+        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
             return vec![div().py_4().text_sm().text_color(c.muted).child(i18n::t("settings.no_project")).into_any_element()];
         };
-        let m = ws.read(cx).project.manifest().clone();
+        let m = p.read(cx).project().manifest().clone();
         let modes = vec![(WritingMode::Vertical, i18n::t("mode.vertical")), (WritingMode::Horizontal, i18n::t("mode.horizontal"))];
         let bases = vec![(CountBasis::NoWhitespace, i18n::t("count.no_whitespace")), (CountBasis::All, i18n::t("count.all"))];
         let mut narou: Vec<(char, String)> = vec![('・', "・".to_string())];

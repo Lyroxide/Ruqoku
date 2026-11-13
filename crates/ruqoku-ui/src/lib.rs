@@ -1,8 +1,12 @@
-//! The application shell (§4): start screen, project window, tree, pane,
+//! The application shell (§4): start screen, project window, tree, panes,
 //! status bar, settings and copy for posting.
 
 pub mod actions;
 pub mod app;
+pub mod notices;
+pub mod pane;
+pub mod posting;
+pub mod project;
 pub mod settings_page;
 pub mod start;
 pub mod theme;

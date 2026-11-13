@@ -1,4 +1,4 @@
-//! Application, workspace and tree commands with their default keys (§16.2).
+//! Application, workspace, pane and tree commands with their default keys (§16.2).
 
 use gpui_kit::App;
 use ruqoku_editor::actions::kb;
@@ -23,6 +23,8 @@ gpui_kit::actions!(
         CopyPlainText,
         Export,
         NextWarning,
+        SplitRight,
+        ClosePane,
         TreeUp,
         TreeDown,
         TreeExpand,
@@ -62,6 +64,8 @@ pub fn bind_keys(cx: &mut App) {
         kb("secondary-shift-l", ToggleTree, Some(WORKSPACE)),
         kb("secondary-shift-c", CopyForPosting, Some(WORKSPACE)),
         kb("secondary-shift-e", Export, Some(WORKSPACE)),
+        kb("secondary-\\", SplitRight, Some(WORKSPACE)),
+        kb("secondary-w", ClosePane, Some(WORKSPACE)),
         kb("escape", CloseSettings, Some(SETTINGS)),
         kb("up", TreeUp, Some(TREE)),
         kb("down", TreeDown, Some(TREE)),

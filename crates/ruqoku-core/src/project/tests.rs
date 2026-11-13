@@ -325,6 +325,29 @@ fn undo_reports_its_subject() {
     assert_eq!(o, Outcome { kind: CommandKind::Rename, subject: Some(a.clone()), items: vec![a] });
 }
 
+/// The revision moves with every change to items, and only then: views
+/// showing the tree compare it to know they are current.
+#[test]
+fn revision_follows_item_changes() {
+    let (_dir, mut p) = new_project("revision", Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let r0 = p.revision();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let r1 = p.revision();
+    assert_ne!(r1, r0);
+    // Refused, and changing nothing, leave it alone.
+    assert_eq!(p.rename(&ms, "M"), Err(StoreError::FixedRoot));
+    p.rename(&a, "A").unwrap();
+    p.move_items(std::slice::from_ref(&a), Place::LastIn(ms.clone())).unwrap();
+    p.update_manifest(|m| m.author = "x".into());
+    assert_eq!(p.revision(), r1);
+    p.rename(&a, "A2").unwrap();
+    let r2 = p.revision();
+    assert_ne!(r2, r1);
+    p.undo().unwrap().unwrap();
+    assert_ne!(p.revision(), r2);
+}
+
 /// Undo puts back every key a rebalance changed (PF-19), and redo makes the
 /// same change again.
 #[test]

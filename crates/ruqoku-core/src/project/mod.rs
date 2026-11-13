@@ -176,6 +176,8 @@ pub struct Project {
     history: commands::History,
     /// The open transaction: each touched item's state before its first change.
     tx: Option<commands::Touched>,
+    /// Bumped by every transaction that changed items.
+    revision: u64,
     /// Declared before the lock: dropping the project flushes its writes
     /// before the lock is released.
     queue: Arc<SaveQueue>,
@@ -315,6 +317,7 @@ impl Project {
             recovered: None,
             history: commands::History::default(),
             tx: None,
+            revision: 0,
             queue: Arc::new(queue),
             _lock: None,
         };
@@ -465,6 +468,13 @@ impl Project {
     /// What loading and reading repaired, for the load report (PF-15).
     pub fn repairs(&self) -> &[Repair] {
         &self.repairs
+    }
+
+    /// A number that changes whenever items change: a command, an undo or a
+    /// redo that created, moved or edited any item. Views compare it to tell
+    /// whether what they show of the tree is still current.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn item(&self, id: &str) -> Option<&Item> {
