@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft 0.3 — design only, no implementation exists yet. Revised after an independent review and the project owner's answers of 2026-11-12 |
+| **Status** | Draft 0.3 — design done, implementation WIP. Revised after an independent review and the project owner's answers of 2026-11-12 |
 | **Date** | 2026-11-12 |
 | **Scope** | Version 0.1 of the desktop application, delivered through milestones M0–M5 |
 | **Source** | `IDEA.md` plus the decisions recorded in §1.6 |
