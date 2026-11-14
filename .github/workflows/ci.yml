@@ -1,0 +1,99 @@
+# Builds and tests Ruqoku on Linux, macOS and Windows (AR-32).
+#
+# It runs only when started by hand: Actions ▸ CI ▸ Run workflow, or
+#
+#     gh workflow run ci.yml -f platform=linux
+#
+# A push starts nothing. On a private repository every minute is billed, and
+# macOS and Windows cost more per minute than Linux, so try a change on Linux
+# first. GitHub drops a cache that no run has used for 7 days; the run after
+# that builds GPUI from scratch and takes far longer.
+
+name: CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to build and test on
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - macos
+          - windows
+
+permissions:
+  contents: read
+
+# A newer run on the same branch replaces the one still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Nothing is rebuilt within a run, and incremental data bloats the cache.
+  CARGO_INCREMENTAL: 0
+  # Line numbers in backtraces only: smaller artefacts and faster links.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: test (${{ matrix.platform }})
+    strategy:
+      # Each platform reports on its own.
+      fail-fast: false
+      matrix:
+        platform: >-
+          ${{ fromJSON(inputs.platform == 'all' && '["linux", "macos", "windows"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: >-
+      ${{ matrix.platform == 'linux' && 'ubuntu-latest' || matrix.platform == 'macos' && 'macos-latest' || 'windows-latest' }}
+    # A cold GPUI build is slow; this only stops a run that hangs.
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Project files are LF (§19.1); Windows would check them out as CRLF.
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Install system libraries
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libfontconfig-dev
+
+      # The bundled fonts are not in the repository (§18.2).
+      - name: Restore the bundled fonts
+        uses: actions/cache@v6
+        with:
+          path: |
+            assets/fonts/*/*.otf
+            assets/fonts/*/*.ttf
+          key: fonts-${{ runner.os }}-${{ hashFiles('scripts/fetch-fonts.sh') }}
+
+      # Downloads only the files the cache did not bring back.
+      - name: Fetch the bundled fonts
+        run: scripts/fetch-fonts.sh
+
+      # Dependencies only (GPUI above all); the workspace's own crates are rebuilt.
+      - name: Restore the build cache
+        uses: Swatinem/rust-cache@v2
+
+      # The one command that covers every crate with a single GPUI build (AGENTS.md).
+      - name: Test
+        run: cargo test --workspace --locked
