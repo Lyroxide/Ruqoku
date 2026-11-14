@@ -175,7 +175,7 @@ impl EditorView {
         let start = self.rows.start(self.rows.para_row(p.src, p.pos.para));
         let block =
             (start + c.line as f32 * g.style.pitch + g.style.pitch / 2.0 + page).clamp(0.0, self.rows.total() - 1.0);
-        self.scroll = (self.scroll + page).max(0.0);
+        self.scroll = (self.scroll + page).max(self.min_scroll(cx));
         let goal = *self.goal.get_or_insert(c.inline);
         let (s, i) = self.para_at_block(block);
         let Some(pl) = self.layout_of(s, i, cx) else { return (p, self.aff) };

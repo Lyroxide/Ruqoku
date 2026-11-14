@@ -12,11 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{IconName, Selectable, Sizable};
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Render,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::export::Profile;
@@ -24,13 +25,14 @@ use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, ItemKind, Project, WritingMode, display_title};
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
-use ruqoku_core::workspace::{PaneState, WorkspaceState};
+use ruqoku_core::workspace::{PaneState, WindowState, WorkspaceState};
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::WORKSPACE;
 
 use crate::actions::*;
 use crate::notices::{Jump, NoticeEvent, Notices};
 use crate::pane::{Pane, PaneEvent};
+use crate::placement;
 use crate::posting::{self, Chooser, ChooserEvent, Purpose};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::{Chrome, chrome};
@@ -45,6 +47,19 @@ pub enum WorkspaceEvent {
 
 /// The pane area holds one to four panes (PN-1).
 pub const MAX_PANES: usize = 4;
+
+/// The widths the tree can be dragged to (SH-2).
+pub const TREE_WIDTHS: (f32, f32) = (160.0, 480.0);
+
+/// The drag of the tree's edge (SH-2). It shows nothing while it moves.
+#[derive(Clone)]
+struct ResizeTree;
+
+impl Render for ResizeTree {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 struct Slot {
     pane: Entity<Pane>,
@@ -67,6 +82,10 @@ pub struct Workspace {
     reported: HashSet<&'static str>,
     /// Failing files saved elsewhere, with a hash of the content saved (AS-6).
     rescued: HashMap<PathBuf, u64>,
+    /// The tree's edge is being dragged; its width is saved when it is let go.
+    resizing: bool,
+    /// Saves the window's place once it has stopped moving.
+    window_save: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -95,6 +114,7 @@ impl Workspace {
                 ProjectEvent::Repaired => ws.load_report(cx),
                 ProjectEvent::TextChanged(_) | ProjectEvent::Counted => cx.notify(),
             }),
+            cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
         ];
         let mut ws = Workspace {
             project,
@@ -108,6 +128,8 @@ impl Workspace {
             save_seen: u64::MAX,
             reported: HashSet::new(),
             rescued: HashMap::new(),
+            resizing: false,
+            window_save: None,
             _subs: subs,
         };
         ws.poll_save_state(cx);
@@ -348,6 +370,55 @@ impl Workspace {
         self.project.read(cx).project().save_workspace_state(&self.state);
     }
 
+    /// The window's place as the project left it, or as it is since it
+    /// moved (SH-4).
+    pub fn window_state(&self) -> Option<WindowState> {
+        self.state.window
+    }
+
+    /// The window moved, was resized or was maximised. Moving it sends a
+    /// stream of these, so its place is saved once it rests.
+    fn window_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = placement::state_of(window);
+        if self.state.window == Some(now) {
+            return;
+        }
+        self.state.window = Some(now);
+        self.window_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = this.update(cx, |ws: &mut Workspace, cx| ws.save_state(cx));
+        }));
+    }
+
+    /// The tree's width, as shown (SH-2).
+    pub fn tree_width(&self) -> f32 {
+        self.state.tree_width.clamp(TREE_WIDTHS.0, TREE_WIDTHS.1)
+    }
+
+    /// SH-2: the tree follows its edge while the edge is dragged.
+    fn drag_tree_edge(&mut self, ev: &DragMoveEvent<ResizeTree>, _: &mut Window, cx: &mut Context<Self>) {
+        let w = (ev.event.position.x - ev.bounds.left()).as_f32().round().clamp(TREE_WIDTHS.0, TREE_WIDTHS.1);
+        if w != self.state.tree_width {
+            self.state.tree_width = w;
+            self.resizing = true;
+            cx.notify();
+        }
+    }
+
+    /// The edge was let go: its width is kept for the next open (SH-2).
+    fn end_tree_drag(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.resizing) {
+            self.save_state(cx);
+        }
+    }
+
+    /// A double click on the edge: the width the tree had at first.
+    fn reset_tree_width(&mut self, cx: &mut Context<Self>) {
+        self.state.tree_width = WorkspaceState::default().tree_width;
+        self.save_state(cx);
+        cx.notify();
+    }
+
     fn toggle_tree(&mut self, _: &ToggleTree, window: &mut Window, cx: &mut Context<Self>) {
         self.state.tree_visible = !self.state.tree_visible;
         if !self.state.tree_visible {
@@ -408,6 +479,7 @@ impl Workspace {
     /// The task finishes once each write has been attempted.
     pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<(), Vec<Failure>>> {
         self.commit_compositions(window, cx);
+        self.state.window = Some(placement::state_of(window));
         self.save_state(cx);
         self.flush(Duration::from_secs(5), cx)
     }
@@ -718,12 +790,23 @@ impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let title_bar = self.render_title_bar(&c, cx);
-        let width = self.state.tree_width.clamp(160.0, 480.0);
-        // The tree re-renders only when it is notified, not on every frame of the text.
-        let tree = self
-            .state
-            .tree_visible
-            .then(|| self.tree.clone().cached(StyleRefinement::default().w(px(width)).flex_none().h_full()));
+        let tree = self.state.tree_visible.then(|| {
+            div()
+                .relative()
+                .w(px(self.tree_width()))
+                .flex_none()
+                .h_full()
+                .on_drag_move(cx.listener(Self::drag_tree_edge))
+                // The tree re-renders only when it is notified, not on every frame of the text.
+                .child(self.tree.clone().cached(StyleRefinement::default().size_full()))
+                // SH-2: its edge is dragged to resize it; a double click puts it back.
+                .child(
+                    resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
+                        .inside(HandleEdge::Trailing)
+                        .on_drag(ResizeTree, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_double_click(cx.listener(|ws, _, _, cx| ws.reset_tree_width(cx))),
+                )
+        });
         let panes = self.render_panes(&c);
         let status = self.render_status_bar(&c, cx);
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
@@ -747,6 +830,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &NewDocument, window, cx| ws.create(ItemKind::Text, window, cx)))
             .on_action(cx.listener(|ws, _: &NewFolder, window, cx| ws.create(ItemKind::Folder, window, cx)))
             .on_action(cx.listener(|ws, _: &DismissNotices, _, cx| ws.notices.update(cx, |n, cx| n.clear(cx))))
+            // Wherever the pointer is let go after dragging the tree's edge.
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_tree_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_tree_drag))
             .size_full()
             .relative()
             .flex()

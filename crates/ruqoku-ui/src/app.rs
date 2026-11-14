@@ -1,13 +1,13 @@
 //! The application: startup, the window and switching between the start
 //! screen, a project and the settings page (§4.10, §14.4, AS-7).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
-    PromptLevel, Render, Styled, Subscription, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
+    PromptLevel, Render, Styled, Subscription, Window, WindowOptions, div, prelude::*, px, size,
 };
 
 use ruqoku_core::i18n::Lang;
@@ -17,11 +17,13 @@ use ruqoku_core::project::{ManifestError, OpenError, Project};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::save_queue::{Failure, SaveStatus};
 use ruqoku_core::settings::AppSettings;
+use ruqoku_core::workspace::{MIN_WINDOW, WorkspaceState};
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_text::FontRegistry;
 
 use crate::actions::*;
+use crate::placement;
 use crate::settings_page::{AppFiles, SettingsEvent, SettingsPage, update_settings};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
@@ -43,6 +45,9 @@ pub struct RuqokuApp {
     discard_ok: bool,
     /// A flush is under way; this runs when it succeeds.
     after_flush: Option<Then>,
+    /// The project folder whose place the window opened at (SH-4), until a
+    /// project is open.
+    placed: Option<PathBuf>,
     _subs: Vec<Subscription>,
     screen_subs: Vec<Subscription>,
 }
@@ -57,8 +62,19 @@ pub fn toggle_language(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// SH-18: the project to reopen on launch, if the setting is on and the
+/// last project is still there.
+fn project_to_reopen(cx: &App) -> Option<PathBuf> {
+    if !cx.global::<EditorConfig>().settings().reopen_last {
+        return None;
+    }
+    RecentList::load().projects.first().filter(|p| RecentList::exists(p)).map(|p| p.path.clone())
+}
+
 impl RuqokuApp {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The application in a window opened where `reopen`, the project it
+    /// opens, left it.
+    fn new(reopen: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let start = cx.new(StartScreen::new);
         let mut app = RuqokuApp {
             screen: Screen::Start(start.clone()),
@@ -66,17 +82,13 @@ impl RuqokuApp {
             focus: cx.focus_handle(),
             discard_ok: false,
             after_flush: None,
+            placed: reopen.as_deref().and_then(Project::resolve),
             _subs: Vec::new(),
             screen_subs: Vec::new(),
         };
         app.watch_start(&start, window, cx);
         app._subs.push(cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)));
-        // SH-18: reopen the last project.
-        let reopen = cx.global::<EditorConfig>().settings().reopen_last;
-        if reopen
-            && let Some(p) =
-                RecentList::load().projects.first().filter(|p| RecentList::exists(p)).map(|p| p.path.clone())
-        {
+        if let Some(p) = reopen {
             app.open_path(&p, false, window, cx);
         }
         app
@@ -142,6 +154,13 @@ impl RuqokuApp {
             Ok(project) => {
                 let title = project.manifest().title.clone();
                 let ws = cx.new(|cx| Workspace::new(project, window, cx));
+                // SH-4: the window opened at this project's place already, or
+                // takes as much of it as an open window can.
+                if self.placed.take().as_ref() != Some(&root)
+                    && let Some(s) = ws.read(cx).window_state()
+                {
+                    placement::restore_size(s, window, cx);
+                }
                 // Not known yet: the manuscript is counted in the background (AR-22).
                 let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
                 let mut recent = RecentList::load();
@@ -485,15 +504,20 @@ pub fn run() {
         install_keymap(cx);
         theme::apply(None, cx);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-        let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+        // SH-4: the window opens where the project it reopens left it.
+        let reopen = project_to_reopen(cx);
+        let saved = reopen
+            .as_deref()
+            .and_then(Project::resolve)
+            .and_then(|root| WorkspaceState::load(&WorkspaceState::path_in(&root)).window);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(960.0), px(600.0))),
+            window_bounds: Some(placement::opening_bounds(saved, cx)),
+            window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
             ..gpui_kit::component::TitleBar::window_options()
         };
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title(&cx.t("app.name"));
-            let view = cx.new(|cx| RuqokuApp::new(window, cx));
+            let view = cx.new(|cx| RuqokuApp::new(reopen, window, cx));
             let v = view.clone();
             window.on_window_should_close(cx, move |window, cx| v.update(cx, |app, cx| app.should_close(window, cx)));
             view

@@ -2,7 +2,7 @@
 //! The project writes it through its save queue.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -18,6 +18,8 @@ pub struct CaretState {
     pub scroll: f32,
 }
 
+/// The project window's place on screen (SH-4), in logical pixels. For a
+/// maximised window, the place it returns to when it is restored.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowState {
     pub x: f32,
@@ -25,6 +27,36 @@ pub struct WindowState {
     pub width: f32,
     pub height: f32,
     pub maximized: bool,
+}
+
+/// The smallest window, in logical pixels (SH-3).
+pub const MIN_WINDOW: (f32, f32) = (960.0, 600.0);
+
+/// How much of a window's top edge must lie on a display for the window to
+/// be grabbed and moved there, in logical pixels.
+const GRAB: (f32, f32) = (100.0, 40.0);
+
+impl WindowState {
+    /// The state as it can be applied: at least the minimum size (SH-3).
+    /// None when a value is not a number, as in a file edited by hand.
+    pub fn sanitized(self) -> Option<WindowState> {
+        let numbers = [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite());
+        numbers.then(|| WindowState {
+            width: self.width.max(MIN_WINDOW.0),
+            height: self.height.max(MIN_WINDOW.1),
+            ..self
+        })
+    }
+
+    /// Whether the window can go back to where it was among these displays,
+    /// each `(x, y, width, height)`: its top edge must lie on one of them far
+    /// enough to be grabbed. A display unplugged since leaves it nowhere.
+    pub fn is_on(&self, displays: &[(f32, f32, f32, f32)]) -> bool {
+        displays.iter().any(|&(x, y, w, h)| {
+            let across = (self.x + self.width).min(x + w) - self.x.max(x);
+            across >= GRAB.0.min(self.width) && self.y >= y && self.y + GRAB.1 <= y + h
+        })
+    }
 }
 
 /// One pane of the layout (§3.4): what it shows, its writing mode (`None`
@@ -83,6 +115,11 @@ impl Default for WorkspaceState {
 }
 
 impl WorkspaceState {
+    /// Where a project folder keeps its workspace state.
+    pub fn path_in(root: &Path) -> PathBuf {
+        root.join(".ruqoku").join("workspace.json")
+    }
+
     pub fn load(path: &Path) -> WorkspaceState {
         std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
@@ -105,6 +142,34 @@ mod tests {
         s.panes[0].carets.insert(id, CaretState { para: 2, off: 3, scroll: 10.0 });
         let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
         assert_eq!(back, s);
+    }
+
+    fn window(x: f32, y: f32, width: f32, height: f32) -> WindowState {
+        WindowState { x, y, width, height, maximized: false }
+    }
+
+    /// SH-3: a saved window is never smaller than the minimum; one with a
+    /// value that is not a number is not used at all.
+    #[test]
+    fn saved_windows_are_sanitized() {
+        assert_eq!(window(10.0, 20.0, 400.0, 2000.0).sanitized(), Some(window(10.0, 20.0, 960.0, 2000.0)));
+        assert_eq!(window(f32::NAN, 0.0, 1280.0, 820.0).sanitized(), None);
+        assert_eq!(window(0.0, 0.0, f32::INFINITY, 820.0).sanitized(), None);
+    }
+
+    /// SH-4: a window goes back where it was only if it can be grabbed there.
+    #[test]
+    fn a_window_goes_back_only_onto_a_display() {
+        let displays = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, -200.0, 2560.0, 1440.0)];
+        assert!(window(100.0, 100.0, 1280.0, 820.0).is_on(&displays));
+        assert!(window(2000.0, -150.0, 1280.0, 820.0).is_on(&displays), "on the second display");
+        // Mostly off the right edge, but enough of its title bar is left to grab.
+        assert!(window(1800.0, 100.0, 1280.0, 820.0).is_on(&displays[..1]));
+        assert!(!window(1850.0, 100.0, 1280.0, 820.0).is_on(&displays[..1]), "too little left to grab");
+        assert!(!window(100.0, -30.0, 1280.0, 820.0).is_on(&displays[..1]), "title bar above the screen");
+        assert!(!window(100.0, 1060.0, 1280.0, 820.0).is_on(&displays[..1]), "title bar below the screen");
+        assert!(!window(2000.0, 100.0, 1280.0, 820.0).is_on(&displays[..1]), "its display is gone");
+        assert!(!window(100.0, 100.0, 1280.0, 820.0).is_on(&[]));
     }
 
     /// A profile this version does not know is forgotten, and nothing else is.

@@ -193,6 +193,47 @@ impl Ed {
     fn scroll(&self, cx: &mut TestAppContext) -> f32 {
         self.view.read_with(cx, |v, _| v.scroll())
     }
+
+    /// The caret's place on screen, as the input method is told it: the em
+    /// box of the character after the caret.
+    fn caret_rect(&self, cx: &mut TestAppContext) -> Bounds<Pixels> {
+        self.ime(cx, |ime, cx| {
+            let s = ime.selected_text_range(cx).expect("a selection");
+            let head = if s.reversed { s.range.start } else { s.range.end };
+            ime.handler.bounds_for_range(head..head, ime.window, cx).expect("the caret's bounds")
+        })
+    }
+
+    /// Where the caret's line sits along the block axis: the centre of its
+    /// glyphs, as y in horizontal writing and x in vertical writing.
+    fn caret_line_at(&self, cx: &mut TestAppContext, mode: WritingMode) -> f32 {
+        let c = self.caret_rect(cx).center();
+        match mode {
+            WritingMode::Horizontal => c.y.as_f32(),
+            WritingMode::Vertical => c.x.as_f32(),
+        }
+    }
+
+    /// Bands painted in the last frame, as (x, y, width, height) in logical
+    /// pixels: quads longer than a caret that do not cover the whole view.
+    fn bands(&self, cx: &mut TestAppContext) -> Vec<(f32, f32, f32, f32)> {
+        self.with(cx, |w, cx| {
+            frame(w, cx);
+            let k = w.scale_factor();
+            w.painted_quads()
+                .iter()
+                .map(|q| {
+                    let b = q.bounds;
+                    (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k)
+                })
+                .filter(|&(_, _, w, h)| w.max(h) > 100.0 && (w < SIZE.0 - 1.0 || h < SIZE.1 - 1.0))
+                .collect()
+        })
+    }
+}
+
+fn settings(cx: &mut TestAppContext, f: impl FnOnce(&mut AppSettings)) {
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(f));
 }
 
 fn text(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
@@ -627,6 +668,102 @@ fn wheel_scrolls_without_moving_the_caret(cx: &mut TestAppContext) {
     // ED-19: the vertical wheel scrolls a vertical text forward.
     assert!(ed.scroll(cx) > 400.0, "scrolled: {}", ed.scroll(cx));
     assert_eq!(ed.caret(cx), (0, 0));
+}
+
+/// ED-21: with typewriter scrolling the caret's line stays at the centre, in
+/// either writing mode: on the first line, as the caret moves, on the last
+/// line and while typing there. Turned off, the view scrolls as before.
+#[gpui::test]
+fn typewriter_scrolling_keeps_the_line_in_the_middle(cx: &mut TestAppContext) {
+    setup(cx);
+    settings(cx, |s| s.typewriter_scrolling = true);
+    let body: Vec<String> = (0..200).map(|i| format!("{i}行目")).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    for (mode, centre, next_line) in
+        [(WritingMode::Horizontal, SIZE.1 / 2.0, "down"), (WritingMode::Vertical, SIZE.0 / 2.0, "left")]
+    {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.press(cx, "ctrl-home");
+        let at = ed.caret_line_at(cx, mode);
+        assert!((at - centre).abs() < 1.0, "{mode:?}: the first line is at {at}, not {centre}");
+        assert!(ed.scroll(cx) < 0.0, "{mode:?}: the view starts before the text");
+        for keys in [next_line, "pagedown", "ctrl-end", "enter", "x", "pageup"] {
+            if keys == "x" {
+                ed.type_text(cx, keys);
+            } else {
+                ed.press(cx, keys);
+            }
+            let at = ed.caret_line_at(cx, mode);
+            assert!((at - centre).abs() < 1.0, "{mode:?}: after {keys}, the caret's line is at {at}, not {centre}");
+        }
+    }
+    settings(cx, |s| s.typewriter_scrolling = false);
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.press(cx, "ctrl-end ctrl-home");
+    assert_eq!(ed.scroll(cx), 0.0);
+}
+
+/// ED-21: a click does not scroll the text from under the pointer; the line
+/// comes to the centre once the writer types.
+#[gpui::test]
+fn typewriter_scrolling_waits_for_typing_after_a_click(cx: &mut TestAppContext) {
+    setup(cx);
+    settings(cx, |s| s.typewriter_scrolling = true);
+    let body: Vec<String> = (0..200).map(|i| format!("{i}行目")).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.press(cx, "ctrl-home");
+    ed.click(cx, gpui_kit::point(px(400.0), px(450.0)));
+    assert!(ed.caret(cx).0 > 3, "the click went below the first line: {:?}", ed.caret(cx));
+    let at = ed.caret_line_at(cx, WritingMode::Horizontal);
+    assert!((at - 450.0).abs() < 32.0, "the clicked line stayed under the pointer: {at}");
+    ed.type_text(cx, "x");
+    let at = ed.caret_line_at(cx, WritingMode::Horizontal);
+    assert!((at - SIZE.1 / 2.0).abs() < 1.0, "typing brings the line to the centre: {at}");
+}
+
+/// §5.13: "Highlight current line" puts a band behind the caret's line,
+/// along the whole line, in either writing mode. It follows the caret and
+/// is not drawn under a selection.
+#[gpui::test]
+fn the_current_line_is_highlighted(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "一行目\n二行目\n三行目", plain_assists());
+    for (mode, next_line, select) in
+        [(WritingMode::Horizontal, "down", "shift-left"), (WritingMode::Vertical, "left", "shift-up")]
+    {
+        settings(cx, |s| s.highlight_current_line = false);
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        assert!(ed.bands(cx).is_empty(), "{mode:?}: off by default");
+        settings(cx, |s| s.highlight_current_line = true);
+        let first = band_at_caret(&ed, cx, mode);
+        ed.press(cx, next_line);
+        let second = band_at_caret(&ed, cx, mode);
+        assert_ne!(first, second, "{mode:?}: the band follows the caret");
+        ed.press(cx, select);
+        assert!(ed.bands(cx).is_empty(), "{mode:?}: no band under a selection");
+    }
+    settings(cx, |s| s.highlight_current_line = false);
+}
+
+/// The one band painted, which must hold the caret and run along its line.
+fn band_at_caret(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode) -> (f32, f32, f32, f32) {
+    let bands = ed.bands(cx);
+    assert_eq!(bands.len(), 1, "{mode:?}: {bands:?}");
+    let (x, y, w, h) = bands[0];
+    let c = ed.caret_rect(cx);
+    let (l, t, r, b) = (c.left().as_f32(), c.top().as_f32(), c.right().as_f32(), c.bottom().as_f32());
+    assert!(
+        x <= l + 0.5 && y <= t + 0.5 && x + w >= r - 0.5 && y + h >= b - 0.5,
+        "{mode:?}: the band {:?} does not hold the caret {c:?}",
+        bands[0]
+    );
+    let along = match mode {
+        WritingMode::Horizontal => w,
+        WritingMode::Vertical => h,
+    };
+    assert!(along > 300.0, "{mode:?}: the band runs along the line, not {along}px of it");
+    bands[0]
 }
 
 // ---------------------------------------------------------------- several documents (AR-9, §6.1)

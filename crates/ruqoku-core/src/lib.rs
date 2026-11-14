@@ -14,6 +14,7 @@ pub mod history;
 pub mod i18n;
 pub mod keymap;
 pub mod lock;
+pub mod log_file;
 pub mod notation;
 pub mod order;
 pub mod project;

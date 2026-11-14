@@ -453,8 +453,10 @@ impl EditorView {
         self.scroll
     }
 
+    /// Scrolls to an offset; the next frame keeps it within the text. It may
+    /// be before the start, where typewriter scrolling left it (ED-21).
     pub fn set_scroll(&mut self, s: f32) {
-        self.scroll = s.max(0.0);
+        self.scroll = if s.is_finite() { s } else { 0.0 };
         self.autoscroll = false;
     }
 

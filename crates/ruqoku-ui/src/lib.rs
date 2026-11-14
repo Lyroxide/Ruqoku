@@ -5,6 +5,7 @@ pub mod actions;
 pub mod app;
 pub mod notices;
 pub mod pane;
+pub mod placement;
 pub mod posting;
 pub mod project;
 pub mod settings_page;

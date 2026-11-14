@@ -199,10 +199,41 @@ impl EditorView {
         a..(b + 1).min(self.rows.len())
     }
 
-    /// Scrolls so the caret has two lines of margin (ED-20).
-    fn scroll_to_caret(&mut self, caret_row: usize, line: usize, g: &Geom) {
+    /// The scroll offset that puts the glyphs of the line ending at block
+    /// offset `line_end` at the centre of the viewport (ED-21). A line's
+    /// glyphs fill the last em of its pitch.
+    fn centred(g: &Geom, line_end: f32) -> f32 {
+        line_end - g.style.size / 2.0 + g.margin * 0.5 - g.viewport / 2.0
+    }
+
+    /// How far the view scrolls: from the top to two margins past the end.
+    /// With typewriter scrolling (ED-21), far enough either way for the
+    /// first and the last line to reach the centre.
+    fn scroll_limits(&self, g: &Geom, typewriter: bool) -> (f32, f32) {
+        let total = self.rows.total();
+        let end = (total + 2.0 * g.margin - g.viewport).max(0.0);
+        if !typewriter {
+            return (0.0, end);
+        }
+        (Self::centred(g, g.style.pitch).min(0.0), end.max(Self::centred(g, total)))
+    }
+
+    /// The least scroll offset, with the last frame's geometry.
+    pub(super) fn min_scroll(&self, cx: &App) -> f32 {
+        let typewriter = cx.global::<EditorConfig>().settings().typewriter_scrolling;
+        self.geom.as_ref().map_or(0.0, |g| self.scroll_limits(g, typewriter).0)
+    }
+
+    /// Scrolls so the caret has two lines of margin (ED-20), or, with
+    /// typewriter scrolling, so its line is at the centre (ED-21). Not while
+    /// the pointer selects: the text would move from under it.
+    fn scroll_to_caret(&mut self, caret_row: usize, line: usize, g: &Geom, typewriter: bool) {
         let pitch = g.style.pitch;
         let cb0 = self.rows.start(caret_row) + line as f32 * pitch;
+        if typewriter && self.selecting.is_none() {
+            self.scroll = Self::centred(g, cb0 + pitch);
+            return;
+        }
         let cb1 = cb0 + pitch;
         let m2 = (pitch * 2.0).min(g.viewport / 3.0);
         // On a document's first line, its heading comes into view with it.
@@ -231,6 +262,7 @@ impl EditorView {
         let settings = cfg.settings();
         let palette = if cfg.dark() { settings.palette_dark } else { settings.palette_light };
         let (show_title, caret_width) = (settings.show_title, settings.caret_width);
+        let (highlight_line, typewriter) = (settings.highlight_current_line, settings.typewriter_scrolling);
         let (bg, ink, secondary) = palette.colors();
         let accent = settings.accent.rgb();
         let multi = self.sources.len() > 1;
@@ -310,10 +342,10 @@ impl EditorView {
             if self.autoscroll
                 && let Some(c) = &caret
             {
-                self.scroll_to_caret(caret_row, c.line, &g);
+                self.scroll_to_caret(caret_row, c.line, &g, typewriter);
             }
-            let max_scroll = (self.rows.total() + margin - viewport + margin).max(0.0);
-            self.scroll = self.scroll.clamp(0.0, max_scroll);
+            let (min_scroll, max_scroll) = self.scroll_limits(&g, typewriter);
+            self.scroll = self.scroll.clamp(min_scroll, max_scroll);
             if (self.scroll, self.rows.total()) == before {
                 break;
             }
@@ -356,6 +388,20 @@ impl EditorView {
         let scroll = self.scroll;
         let ctx = GlyphCtx { geom: &g, cull, fonts: &fonts, scroll };
         let pitch = g.style.pitch;
+        // Highlight current line (§5.13): a faint band behind the caret's line,
+        // where the writer is typing: in the focused view, with no selection.
+        if highlight_line
+            && self.sel.is_empty()
+            && self.focus.is_focused(window)
+            && let Some(c) = &caret
+        {
+            // One pitch, centred on the line's glyphs.
+            let mid = self.rows.start(caret_row) + (c.block0 + c.block1) / 2.0;
+            let (pad, half) = (g.margin * 0.5, pitch / 2.0);
+            let mut band = ink_c;
+            band.a = if palette.is_dark() { 0.08 } else { 0.05 };
+            f.quads.push((g.rect(-pad, g.style.line_length + pad, mid - half, mid + half, scroll), band));
+        }
         for row in self.visible_rows(viewport) {
             let pb = self.rows.start(row);
             let (src, i) = match self.rows.locate(row) {

@@ -609,7 +609,7 @@ impl Project {
     }
 
     pub fn workspace_path(&self) -> PathBuf {
-        self.root.join(".ruqoku").join("workspace.json")
+        WorkspaceState::path_in(&self.root)
     }
 
     /// Whether `id` is a text-bearing item that is not a root.

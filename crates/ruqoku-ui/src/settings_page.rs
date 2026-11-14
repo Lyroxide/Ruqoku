@@ -457,8 +457,22 @@ impl SettingsPage {
         ));
         out.push(Self::row(
             c,
+            lang.t("settings.highlight_line"),
+            self.toggle("hline", s.highlight_current_line, cx, |this, v, cx| {
+                this.set(cx, |s| s.highlight_current_line = v)
+            }),
+        ));
+        out.push(Self::row(
+            c,
             lang.t("settings.show_title"),
             self.toggle("stitle", s.show_title, cx, |this, v, cx| this.set(cx, |s| s.show_title = v)),
+        ));
+        out.push(Self::row(
+            c,
+            lang.t("settings.typewriter"),
+            self.toggle("typewriter", s.typewriter_scrolling, cx, |this, v, cx| {
+                this.set(cx, |s| s.typewriter_scrolling = v)
+            }),
         ));
         out
     }

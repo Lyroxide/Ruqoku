@@ -324,6 +324,8 @@ pub struct AppSettings {
     pub caret_width: f32,
     pub highlight_current_line: bool,
     pub show_title: bool,
+    /// ED-21: the caret's line is kept at the centre of the editor.
+    pub typewriter_scrolling: bool,
     pub strictness: Strictness,
     pub hanging: bool,
     pub tcy: Tcy,
@@ -348,6 +350,7 @@ impl Default for AppSettings {
             caret_width: 2.0,
             highlight_current_line: false,
             show_title: true,
+            typewriter_scrolling: false,
             strictness: Strictness::Strict,
             hanging: true,
             tcy: Tcy::TwoDigits,
@@ -456,6 +459,8 @@ mod tests {
         s2.vertical.size = 22.0;
         s2.standard_mark_vertical = ExplicitMark::CircleOpen;
         s2.horizontal.font = FamilyId::System("ヒラギノ角ゴシック".into());
+        s2.highlight_current_line = true;
+        s2.typewriter_scrolling = true;
         s2.save_to(&p).unwrap();
         let (s3, err) = AppSettings::load_from(&p);
         assert!(err.is_none());

@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Context, Entity, Focusable, Keystroke, TestAppContext, Window, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Focusable, InputEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext, Window, WindowBounds, point, px, size,
 };
 
 use ruqoku_core::doc::Pos;
@@ -18,11 +19,13 @@ use ruqoku_core::keymap::{Keymap, Overrides, command};
 use ruqoku_core::notation;
 use ruqoku_core::project::{ItemId, ItemKind, Place, Project, Template, WritingMode};
 use ruqoku_core::settings::AppSettings;
+use ruqoku_core::workspace::{WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{DocModel, EditorConfig, Translate};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::notices::{Jump, NoticeEvent};
 use ruqoku_ui::pane::Pane;
+use ruqoku_ui::placement;
 use ruqoku_ui::workspace::{MAX_PANES, Workspace};
 
 fn setup(cx: &mut TestAppContext) {
@@ -119,6 +122,44 @@ impl Win {
                 frame(w, cx);
             });
         }
+    }
+
+    /// Presses the left button at `x` across the middle of the window, moves
+    /// through each of `to` and lets go at the last.
+    fn drag(&self, cx: &mut TestAppContext, x: f32, to: &[f32]) {
+        let (y, modifiers, button) = (px(400.0), Modifiers::default(), MouseButton::Left);
+        let end = to.last().copied().unwrap_or(x);
+        self.with(cx, |w, cx| {
+            let down =
+                MouseDownEvent { button, position: point(px(x), y), modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            frame(w, cx);
+            for &x in to {
+                let moved = MouseMoveEvent { position: point(px(x), y), pressed_button: Some(button), modifiers };
+                w.dispatch_event(moved.to_platform_input(), cx);
+                frame(w, cx);
+            }
+            let up = MouseUpEvent { button, position: point(px(end), y), modifiers, click_count: 1 };
+            w.dispatch_event(up.to_platform_input(), cx);
+            frame(w, cx);
+        });
+    }
+
+    fn double_click(&self, cx: &mut TestAppContext, x: f32) {
+        let (position, modifiers, button) = (point(px(x), px(400.0)), Modifiers::default(), MouseButton::Left);
+        self.with(cx, |w, cx| {
+            for click_count in [1, 2] {
+                let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
+                w.dispatch_event(down.to_platform_input(), cx);
+                frame(w, cx);
+                w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count }.to_platform_input(), cx);
+                frame(w, cx);
+            }
+        });
+    }
+
+    fn tree_width(&self, cx: &mut TestAppContext) -> f32 {
+        self.ws.read_with(cx, |ws, _| ws.tree_width())
     }
 
     fn panes(&self, cx: &mut TestAppContext) -> Vec<Entity<Pane>> {
@@ -295,6 +336,94 @@ fn layout_comes_back(cx: &mut TestAppContext) {
     assert_eq!(win.active(cx), 1);
     assert_eq!(win.caret(cx, 0), (0, 9));
     assert_eq!(win.caret(cx, 1), (0, 0));
+    win.close(cx);
+}
+
+/// SH-2: the tree's edge is dragged to resize it, within limits; the width
+/// comes back with the project; a double click on the edge restores the
+/// first width.
+#[gpui::test]
+fn the_tree_is_resized_by_its_edge(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    assert_eq!(win.tree_width(cx), 240.0);
+    // The edge is the tree's last few pixels.
+    win.drag(cx, 238.0, &[250.0, 300.0, 330.0]);
+    assert_eq!(win.tree_width(cx), 330.0);
+    // Saved once the edge is let go.
+    win.ws.read_with(cx, |ws, cx| ws.queue(cx)).flush(Duration::from_secs(5)).unwrap();
+    assert_eq!(WorkspaceState::load(&WorkspaceState::path_in(&f.root)).tree_width, 330.0);
+    win.drag(cx, 328.0, &[400.0, 900.0]);
+    assert_eq!(win.tree_width(cx), 480.0, "no wider than the limit");
+    win.drag(cx, 478.0, &[300.0, 20.0]);
+    assert_eq!(win.tree_width(cx), 160.0, "no narrower than the limit");
+    win.drag(cx, 158.0, &[200.0, 330.0]);
+    // Away from the edge, a drag does not resize the tree.
+    win.drag(cx, 200.0, &[250.0, 300.0]);
+    assert_eq!(win.tree_width(cx), 330.0);
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    assert_eq!(win.tree_width(cx), 330.0, "the width comes back");
+    win.double_click(cx, 328.0);
+    assert_eq!(win.tree_width(cx), 240.0);
+    win.close(cx);
+    let win = open(cx, &f.root);
+    assert_eq!(win.tree_width(cx), 240.0);
+    win.close(cx);
+}
+
+/// SH-4: the window's size and place are kept with the project, where
+/// Ruqoku reads them when it next opens the project.
+#[gpui::test]
+fn the_window_place_is_kept(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    cx.simulate_window_resize(win.window, size(px(1400.0), px(900.0)));
+    cx.run_until_parked();
+    let s = win.ws.read_with(cx, |ws, _| ws.window_state()).expect("the window's place");
+    assert_eq!((s.width, s.height, s.maximized), (1400.0, 900.0, false));
+    win.close(cx);
+    assert_eq!(WorkspaceState::load(&WorkspaceState::path_in(&f.root)).window, Some(s));
+}
+
+/// SH-3, SH-4: the window opens where the project left it while that is on
+/// a display, and centred at the project's size, fitted to the display,
+/// when it is not. It is never smaller than the minimum.
+#[gpui::test]
+fn the_window_opens_where_the_project_left_it(cx: &mut TestAppContext) {
+    let at = |x, y, width, height, maximized| Some(WindowState { x, y, width, height, maximized });
+    let b = |x: f32, y: f32, w: f32, h: f32| Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
+    cx.update(|cx| {
+        let open = |s| placement::opening_bounds(s, cx);
+        // The test display is 1920 × 1080.
+        assert_eq!(open(None), WindowBounds::Windowed(b(320.0, 130.0, 1280.0, 820.0)));
+        assert_eq!(open(at(100.0, 50.0, 1400.0, 900.0, false)), WindowBounds::Windowed(b(100.0, 50.0, 1400.0, 900.0)));
+        assert_eq!(open(at(100.0, 50.0, 1400.0, 900.0, true)), WindowBounds::Maximized(b(100.0, 50.0, 1400.0, 900.0)));
+        // Its display is gone.
+        assert_eq!(open(at(2500.0, 50.0, 2400.0, 900.0, false)), WindowBounds::Windowed(b(0.0, 90.0, 1920.0, 900.0)));
+        assert_eq!(open(at(100.0, 50.0, 300.0, 200.0, false)), WindowBounds::Windowed(b(100.0, 50.0, 960.0, 600.0)));
+        assert_eq!(open(at(f32::NAN, 50.0, 1400.0, 900.0, false)), open(None), "a damaged place is not used");
+    });
+}
+
+/// SH-4: a project opened in the window already open gives it its size,
+/// kept on the display.
+#[gpui::test]
+fn an_open_window_takes_the_projects_size(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let at = |width, height| WindowState { x: 300.0, y: 200.0, width, height, maximized: false };
+    win.with(cx, |w, cx| placement::restore_size(at(1400.0, 900.0), w, cx));
+    assert_eq!(win.with(cx, |w, _| w.bounds().size), size(px(1400.0), px(900.0)));
+    // The window is at the top left of the 1920 × 1080 display, wherever the project left it.
+    win.with(cx, |w, cx| placement::restore_size(at(2400.0, 1300.0), w, cx));
+    assert_eq!(win.with(cx, |w, _| w.bounds().size), size(px(1920.0), px(1080.0)));
+    win.with(cx, |w, cx| placement::restore_size(at(500.0, 400.0), w, cx));
+    assert_eq!(win.with(cx, |w, _| w.bounds().size), size(px(960.0), px(600.0)));
     win.close(cx);
 }
 

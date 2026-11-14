@@ -234,7 +234,9 @@ settings.palette_dark: {en: "With the dark theme", ja: "ダークテーマ時"}
 settings.caret: {en: "Caret and display", ja: "カーソルと表示"}
 settings.caret_blink: {en: "Caret blink", ja: "カーソルの点滅"}
 settings.caret_width: {en: "Caret width", ja: "カーソルの太さ"}
+settings.highlight_line: {en: "Highlight the current line", ja: "現在の行を強調表示"}
 settings.show_title: {en: "Show the document title above the text", ja: "本文の前に文書のタイトルを表示"}
+settings.typewriter: {en: "Typewriter scrolling: keep the current line in the middle", ja: "タイプライタースクロール（現在の行を中央に保つ）"}
 settings.strictness: {en: "Line-breaking strictness", ja: "禁則処理の強さ"}
 settings.strict: {en: "Strict", ja: "強い"}
 settings.normal: {en: "Normal", ja: "標準"}
