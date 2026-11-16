@@ -128,6 +128,9 @@ pub struct EditorView {
     selecting: Option<Granularity>,
     drag_origin: Option<Range<DocPos>>,
     ruby: Option<Entity<RubyPopover>>,
+    /// An edit across documents under way: its group and the sources it
+    /// touches (ED-53).
+    group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
     cfg_gen: u64,
     source_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -199,6 +202,7 @@ impl EditorView {
             selecting: None,
             drag_origin: None,
             ruby: None,
+            group: None,
             cfg_gen: cx.global::<EditorConfig>().generation(),
             source_subs: Vec::new(),
             _subs: subs,

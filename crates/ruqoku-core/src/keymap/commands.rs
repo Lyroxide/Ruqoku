@@ -261,7 +261,20 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::Export", "cmd.export", W, &[(W, Any, "secondary-shift-e")]),
     // Panes (§4.4). They act on the active pane wherever focus is.
     shown("ruqoku::SplitRight", "cmd.split_right", W, &[(W, Any, "secondary-\\")]),
+    shown("ruqoku::SplitDown", "cmd.split_down", W, &[(W, Any, "secondary-shift-\\")]),
     shown("ruqoku::ClosePane", "cmd.close_pane", W, &[(W, Any, "secondary-w")]),
+    shown("ruqoku::FocusPaneLeft", "cmd.focus_pane_left", W, &[(W, Any, "secondary-alt-left")]),
+    shown("ruqoku::FocusPaneRight", "cmd.focus_pane_right", W, &[(W, Any, "secondary-alt-right")]),
+    shown("ruqoku::FocusPaneUp", "cmd.focus_pane_up", W, &[(W, Any, "secondary-alt-up")]),
+    shown("ruqoku::FocusPaneDown", "cmd.focus_pane_down", W, &[(W, Any, "secondary-alt-down")]),
+    // Documents (§6.6, §9). They act on the active pane's document.
+    shown("ruqoku::SplitAtCaret", "cmd.split_at_caret", W, &[(W, Any, "secondary-k")]),
+    shown("ruqoku::SplitWithTitle", "cmd.split_with_title", W, &[(W, Any, "secondary-shift-k")]),
+    shown("ruqoku::Merge", "cmd.merge", W, &[]),
+    shown("ruqoku::TakeSnapshot", "cmd.take_snapshot", W, &[(W, Any, "secondary-shift-s")]),
+    // Finding things (§4.8).
+    shown("ruqoku::QuickOpen", "cmd.quick_open", W, &[(W, Any, "secondary-p")]),
+    shown("ruqoku::CommandPalette", "cmd.command_palette", W, &[(W, Any, "secondary-shift-p")]),
     // The tree (§4.3).
     hidden("ruqoku::TreeUp", "cmd.tree_up", T, &[(T, Any, "up")]),
     hidden("ruqoku::TreeDown", "cmd.tree_down", T, &[(T, Any, "down")]),

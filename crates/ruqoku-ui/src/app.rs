@@ -466,6 +466,12 @@ fn install_keymap(cx: &mut App) {
     }
 }
 
+/// Writes open projects' unsaved texts when the UI thread panics (AS-9,
+/// AR-30). The application holds it; workspaces register their projects.
+pub struct EmergencyWriter(pub ruqoku_core::recovery::Emergency);
+
+impl gpui_kit::Global for EmergencyWriter {}
+
 /// Starts the application.
 pub fn run() {
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
@@ -490,6 +496,10 @@ pub fn run() {
         };
         cx.set_global(EditorConfig::new(settings, registry));
         cx.set_global(AppFiles::new());
+        // AS-9: a panic on this, the UI thread, first writes unsaved text for recovery.
+        let emergency = ruqoku_core::recovery::Emergency::new();
+        emergency.install(std::thread::current().id());
+        cx.set_global(EmergencyWriter(emergency));
         // Settings changed just before quitting are written before the process
         // ends. GPUI waits only briefly for a quit hook's future, so the flush
         // blocks here, as the application exits.

@@ -1,0 +1,483 @@
+//! Find, replace and project search (§5.12, §8.2, AR-26 to AR-28).
+//!
+//! Search runs over each paragraph's base text, so a word matches even where
+//! part of it carries ruby (ED-35). Width and kana folding search a
+//! normalised shadow of the text and map matches back through an offset map
+//! (AR-27). Every query, literal or not, is compiled for the `regex` crate,
+//! whose engine runs in linear time (AR-28).
+
+use std::ops::Range;
+
+use regex::{Regex, RegexBuilder};
+
+use crate::doc::{Document, Paragraph, Pos, SpanKind};
+use crate::edit::{self, Change, InsertMode};
+
+/// What to look for and how (ED-34).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Query {
+    pub text: String,
+    /// Latin letters match only in the same case.
+    pub match_case: bool,
+    /// Full-width and half-width forms match each other.
+    pub fold_width: bool,
+    /// Hiragana and katakana match each other.
+    pub fold_kana: bool,
+    pub regex: bool,
+}
+
+impl Default for Query {
+    fn default() -> Self {
+        Query { text: String::new(), match_case: false, fold_width: true, fold_kana: false, regex: false }
+    }
+}
+
+impl Query {
+    pub fn new(text: &str) -> Query {
+        Query { text: text.to_string(), ..Query::default() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum QueryError {
+    #[error("the search text is empty")]
+    Empty,
+    /// The regular expression does not compile; the message says why.
+    #[error("invalid regular expression: {0}")]
+    Invalid(String),
+}
+
+impl QueryError {
+    pub fn key(&self) -> &'static str {
+        match self {
+            QueryError::Empty => "find.error.empty",
+            QueryError::Invalid(_) => "find.error.invalid",
+        }
+    }
+}
+
+/// A compiled query.
+#[derive(Clone, Debug)]
+pub struct Matcher {
+    re: Regex,
+    /// A regular expression, whose replacements may name its groups.
+    regex: bool,
+    fold_width: bool,
+    fold_kana: bool,
+}
+
+/// A text folded for matching, with the way back to the original (AR-27).
+struct Shadow {
+    text: String,
+    /// For each byte of `text`, the original range of the character it came from.
+    from: Vec<(u32, u32)>,
+}
+
+impl Shadow {
+    fn new(s: &str, width: bool, kana: bool) -> Shadow {
+        let mut text = String::with_capacity(s.len());
+        let mut from = Vec::with_capacity(s.len());
+        let mut chars = s.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            let mut end = i + c.len_utf8();
+            let mut out = c;
+            if width {
+                out = fold_width(c);
+                // A half-width voicing mark joins the kana before it.
+                if let Some(&(j, next)) = chars.peek()
+                    && let Some(v) = voiced(out, next)
+                {
+                    out = v;
+                    end = j + next.len_utf8();
+                    chars.next();
+                }
+            }
+            if kana {
+                out = fold_kana(out);
+            }
+            let before = text.len();
+            text.push(out);
+            for _ in before..text.len() {
+                from.push((i as u32, end as u32));
+            }
+        }
+        Shadow { text, from }
+    }
+
+    /// The original range of shadow range `r`.
+    fn original(&self, r: Range<usize>) -> Range<usize> {
+        if r.start >= self.from.len() {
+            let end = self.from.last().map_or(0, |f| f.1 as usize);
+            return end..end;
+        }
+        let start = self.from[r.start].0 as usize;
+        let end = if r.end > r.start { self.from[r.end - 1].1 as usize } else { start };
+        start..end
+    }
+}
+
+/// Full-width ASCII and the ideographic space to ASCII; half-width katakana
+/// to full width.
+fn fold_width(c: char) -> char {
+    match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c),
+        '\u{3000}' => ' ',
+        '\u{FF61}'..='\u{FF9F}' => HALF_KANA[(c as u32 - 0xFF61) as usize],
+        _ => c,
+    }
+}
+
+/// Half-width katakana U+FF61 to U+FF9F, as full-width characters.
+const HALF_KANA: [char; 63] = [
+    '。', '「', '」', '、', '・', 'ヲ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ャ', 'ュ', 'ョ', 'ッ', 'ー', 'ア', 'イ', 'ウ', 'エ', 'オ', 'カ',
+    'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ', 'ソ', 'タ', 'チ', 'ツ', 'テ', 'ト', 'ナ', 'ニ', 'ヌ', 'ネ', 'ノ', 'ハ', 'ヒ', 'フ',
+    'ヘ', 'ホ', 'マ', 'ミ', 'ム', 'メ', 'モ', 'ヤ', 'ユ', 'ヨ', 'ラ', 'リ', 'ル', 'レ', 'ロ', 'ワ', 'ン', '\u{3099}', '\u{309A}',
+];
+
+/// A kana with a half-width voicing mark after it, as one character.
+fn voiced(base: char, mark: char) -> Option<char> {
+    let k = base as u32;
+    match mark {
+        '\u{FF9E}' if base == 'ウ' => Some('ヴ'),
+        '\u{FF9E}' if "カキクケコサシスセソタチツテトハヒフヘホ".contains(base) => char::from_u32(k + 1),
+        '\u{FF9F}' if "ハヒフヘホ".contains(base) => char::from_u32(k + 2),
+        _ => None,
+    }
+}
+
+/// Katakana to hiragana.
+fn fold_kana(c: char) -> char {
+    match c {
+        '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+        _ => c,
+    }
+}
+
+impl Matcher {
+    pub fn new(q: &Query) -> Result<Matcher, QueryError> {
+        if q.text.is_empty() {
+            return Err(QueryError::Empty);
+        }
+        let mut pattern = String::new();
+        if q.regex {
+            // Folding the pattern must not turn a full-width character into
+            // a regex operator: what folding made ASCII is escaped.
+            for c in q.text.chars() {
+                let w = if q.fold_width { fold_width(c) } else { c };
+                let k = if q.fold_kana { fold_kana(w) } else { w };
+                if w != c && k.is_ascii() {
+                    pattern.push_str(&regex::escape(&k.to_string()));
+                } else {
+                    pattern.push(k);
+                }
+            }
+        } else {
+            let folded = Shadow::new(&q.text, q.fold_width, q.fold_kana).text;
+            pattern = regex::escape(&folded);
+        }
+        let re = RegexBuilder::new(&pattern)
+            .case_insensitive(!q.match_case)
+            .size_limit(1 << 22)
+            .build()
+            .map_err(|e| QueryError::Invalid(e.to_string()))?;
+        Ok(Matcher { re, regex: q.regex, fold_width: q.fold_width, fold_kana: q.fold_kana })
+    }
+
+    fn shadow(&self, s: &str) -> Shadow {
+        Shadow::new(s, self.fold_width, self.fold_kana)
+    }
+
+    /// The matches in `s`, as byte ranges of `s`. Empty matches are skipped.
+    pub fn find_in(&self, s: &str) -> Vec<Range<usize>> {
+        let sh = self.shadow(s);
+        self.re.find_iter(&sh.text).filter(|m| !m.is_empty()).map(|m| sh.original(m.range())).collect()
+    }
+
+    /// The matches in a document's base text, paragraph by paragraph.
+    pub fn find_in_document(&self, d: &Document) -> Vec<Range<Pos>> {
+        let mut out = Vec::new();
+        for (i, p) in d.paragraphs().iter().enumerate() {
+            for r in self.find_in(&p.text) {
+                out.push(Pos::new(i, r.start)..Pos::new(i, r.end));
+            }
+        }
+        out
+    }
+
+    /// Matches inside ruby text, when "Include ruby text" is on (ED-35):
+    /// (paragraph, span index, range in the ruby text). Replace skips them.
+    pub fn find_in_ruby(&self, d: &Document) -> Vec<(usize, usize, Range<usize>)> {
+        let mut out = Vec::new();
+        for (i, p) in d.paragraphs().iter().enumerate() {
+            for (k, s) in p.spans.iter().enumerate() {
+                if let SpanKind::Ruby(t) = &s.kind {
+                    out.extend(self.find_in(t).into_iter().map(|r| (i, k, r)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The replacement for the match at `range` of `s` (ED-33). For a
+    /// regular expression, `$1`, `${name}` and `$$` in `template` stand for
+    /// groups of the match, taken from the original text.
+    pub fn replacement(&self, s: &str, range: Range<usize>, template: &str) -> String {
+        if !self.regex || !template.contains('$') {
+            return template.to_string();
+        }
+        let sh = self.shadow(s);
+        // The shadow range of the match: the bytes whose source lies in it.
+        let a = sh.from.iter().position(|f| f.0 as usize >= range.start).unwrap_or(sh.text.len());
+        let Some(caps) = self.re.captures_at(&sh.text, a) else { return template.to_string() };
+        let group = |name: &str| -> String {
+            let m = match name.parse::<usize>() {
+                Ok(n) => caps.get(n),
+                Err(_) => caps.name(name),
+            };
+            m.map(|m| {
+                let r = sh.original(m.range());
+                s[r].to_string()
+            })
+            .unwrap_or_default()
+        };
+        let mut out = String::new();
+        let mut rest = template;
+        while let Some(i) = rest.find('$') {
+            out.push_str(&rest[..i]);
+            rest = &rest[i + 1..];
+            if let Some(r) = rest.strip_prefix('$') {
+                out.push('$');
+                rest = r;
+            } else if let Some(r) = rest.strip_prefix('{')
+                && let Some(end) = r.find('}')
+            {
+                out.push_str(&group(&r[..end]));
+                rest = &r[end + 1..];
+            } else {
+                let n = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+                if n == 0 {
+                    out.push('$');
+                } else {
+                    out.push_str(&group(&rest[..n]));
+                    rest = &rest[n..];
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// Replaces every match in `d` (ED-33, ED-36) and returns the changes, to
+/// record as one undo step. Within `within`, when given, only.
+pub fn replace_all(d: &mut Document, m: &Matcher, template: &str, within: Option<Range<Pos>>) -> Vec<Change> {
+    let mut edits: Vec<(Range<Pos>, String)> = Vec::new();
+    for (i, p) in d.paragraphs().iter().enumerate() {
+        for r in m.find_in(&p.text) {
+            let range = Pos::new(i, r.start)..Pos::new(i, r.end);
+            if within.as_ref().is_some_and(|w| range.start < w.start || range.end > w.end) {
+                continue;
+            }
+            edits.push((range, m.replacement(&p.text, r, template)));
+        }
+    }
+    let mut changes = Vec::with_capacity(edits.len());
+    // From the end, so that earlier positions stay valid.
+    for (range, with) in edits.into_iter().rev() {
+        let e = edit::replace(d, range, &[Paragraph::new(with)], InsertMode::Typed);
+        changes.push(e.change);
+    }
+    changes
+}
+
+/// A line around a match, for a result list (SR-1): at most `context`
+/// characters either side, with the match's range in it.
+pub fn excerpt(s: &str, r: Range<usize>, context: usize) -> (String, Range<usize>) {
+    let start = s[..r.start].char_indices().rev().nth(context.saturating_sub(1)).map_or(0, |(i, _)| i);
+    let end = s[r.end..].char_indices().nth(context).map_or(s.len(), |(i, _)| r.end + i);
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    let shift = out.len();
+    out.push_str(&s[start..end]);
+    if end < s.len() {
+        out.push('…');
+    }
+    (out, r.start - start + shift..r.end - start + shift)
+}
+
+/// What project search looks in (SR-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Field {
+    Title,
+    Text,
+    Synopsis,
+    Notes,
+    Keywords,
+}
+
+impl Field {
+    pub const ALL: [Field; 5] = [Field::Title, Field::Text, Field::Synopsis, Field::Notes, Field::Keywords];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Field::Title => "search.field.title",
+            Field::Text => "search.field.text",
+            Field::Synopsis => "search.field.synopsis",
+            Field::Notes => "search.field.notes",
+            Field::Keywords => "search.field.keywords",
+        }
+    }
+}
+
+/// One match in an item (SR-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub field: Field,
+    /// The paragraph or line, and the range in it.
+    pub para: usize,
+    pub range: Range<usize>,
+    pub excerpt: String,
+    /// Where the match is in the excerpt.
+    pub highlight: Range<usize>,
+}
+
+/// The texts of one item that project search looks in.
+#[derive(Clone, Debug, Default)]
+pub struct ItemTexts<'a> {
+    pub title: &'a str,
+    pub body: Option<&'a Document>,
+    pub synopsis: &'a str,
+    pub notes: &'a str,
+    /// Keyword names.
+    pub keywords: Vec<&'a str>,
+}
+
+/// The matches in one item, in the fields given (SR-1, SR-2).
+pub fn search_item(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field]) -> Vec<Hit> {
+    let mut out = Vec::new();
+    let mut lines = |field: Field, lines: &mut dyn Iterator<Item = &str>| {
+        for (i, line) in lines.enumerate() {
+            for r in m.find_in(line) {
+                let (excerpt, highlight) = excerpt(line, r.clone(), 20);
+                out.push(Hit { field, para: i, range: r, excerpt, highlight });
+            }
+        }
+    };
+    for &f in fields {
+        match f {
+            Field::Title => lines(f, &mut std::iter::once(t.title)),
+            Field::Text => {
+                if let Some(d) = t.body {
+                    lines(f, &mut d.paragraphs().iter().map(|p| p.text.as_str()));
+                }
+            }
+            Field::Synopsis => lines(f, &mut t.synopsis.split('\n')),
+            Field::Notes => lines(f, &mut t.notes.split('\n')),
+            Field::Keywords => lines(f, &mut t.keywords.iter().copied()),
+        }
+    }
+    out
+}
+
+/// Replaces the matches in plain text, a synopsis or notes (SR-5).
+pub fn replace_plain(s: &str, m: &Matcher, template: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (i, line) in s.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let mut last = 0;
+        for r in m.find_in(line) {
+            out.push_str(&line[last..r.start]);
+            out.push_str(&m.replacement(line, r.clone(), template));
+            last = r.end;
+        }
+        out.push_str(&line[last..]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notation;
+
+    fn find(q: Query, s: &str) -> Vec<&str> {
+        let m = Matcher::new(&q).unwrap();
+        m.find_in(s).into_iter().map(|r| &s[r]).collect()
+    }
+
+    #[test]
+    fn width_and_kana_folding_map_back() {
+        let q = Query::new("ABC");
+        assert_eq!(find(q.clone(), "xＡＢＣx abc"), ["ＡＢＣ", "abc"]);
+        assert_eq!(find(Query { match_case: true, ..q.clone() }, "ＡＢＣ abc"), ["ＡＢＣ"]);
+        assert_eq!(find(Query { fold_width: false, ..q }, "ＡＢＣ ABC"), ["ABC"]);
+        // Half-width katakana with voicing marks.
+        assert_eq!(find(Query::new("ガッコウ"), "ｶﾞｯｺｳへ"), ["ｶﾞｯｺｳ"]);
+        assert_eq!(find(Query::new("パン"), "ﾊﾟﾝ"), ["ﾊﾟﾝ"]);
+        assert_eq!(find(Query::new("ベル"), "ﾍﾞﾙ"), ["ﾍﾞﾙ"]);
+        // Kana folding is off by default.
+        assert!(find(Query::new("ねこ"), "ネコ").is_empty());
+        assert_eq!(find(Query { fold_kana: true, ..Query::new("ねこ") }, "ネコとねこ"), ["ネコ", "ねこ"]);
+    }
+
+    #[test]
+    fn regex_is_linear_and_folds_safely() {
+        let q = Query { regex: true, ..Query::new("（.）") };
+        // The full-width parentheses stay literal.
+        assert_eq!(find(q, "(あ)（い）"), ["(あ)", "（い）"]);
+        assert!(matches!(Matcher::new(&Query { regex: true, ..Query::new("(") }), Err(QueryError::Invalid(_))));
+        assert_eq!(Matcher::new(&Query::new("")).unwrap_err(), QueryError::Empty);
+        let s = "a".repeat(10_000);
+        let q = Query { regex: true, ..Query::new("(a*)*b") };
+        assert!(find(q, &s).is_empty());
+    }
+
+    #[test]
+    fn matches_cross_ruby_and_are_found_in_ruby() {
+        let d = notation::read_document("｜東京《とうきょう》都");
+        let m = Matcher::new(&Query::new("京都")).unwrap();
+        assert_eq!(m.find_in_document(&d), [Pos::new(0, 3)..Pos::new(0, 9)]);
+        let m = Matcher::new(&Query::new("きょう")).unwrap();
+        assert!(m.find_in_document(&d).is_empty());
+        assert_eq!(m.find_in_ruby(&d), [(0, 0, 6..15)]);
+    }
+
+    #[test]
+    fn replace_all_keeps_spans_and_expands_groups() {
+        let mut d = notation::read_document("猫と猫\n｜吾輩《わがはい》は猫");
+        let m = Matcher::new(&Query::new("猫")).unwrap();
+        let changes = replace_all(&mut d, &m, "犬", None);
+        assert_eq!(changes.len(), 3);
+        assert_eq!(notation::write_document(&d), "犬と犬\n｜吾輩《わがはい》は犬\n");
+        let q = Query { regex: true, ..Query::new("(\\d+)年") };
+        let m = Matcher::new(&q).unwrap();
+        let s = "２０２６年";
+        let r = m.find_in(s)[0].clone();
+        assert_eq!(m.replacement(s, r, "$1/$$"), "２０２６/$");
+        // Without a regular expression, a replacement is taken as it is.
+        let m = Matcher::new(&Query::new("年")).unwrap();
+        assert_eq!(m.replacement(s, m.find_in(s)[0].clone(), "$10"), "$10");
+        let mut d = notation::read_document("一年\n二年");
+        let within = Pos::new(1, 0)..Pos::new(1, 6);
+        replace_all(&mut d, &Matcher::new(&Query::new("年")).unwrap(), "歳", Some(within));
+        assert_eq!(d.plain_text(), "一年\n二歳");
+    }
+
+    #[test]
+    fn project_search_fields_and_excerpts() {
+        let body = notation::read_document("長い長い長い長い長い長い前置きのあとで、ようやく本題の猫が現れた。");
+        let t = ItemTexts { title: "猫の章", body: Some(&body), synopsis: "猫\n犬", notes: "", keywords: vec!["猫"] };
+        let m = Matcher::new(&Query::new("猫")).unwrap();
+        let hits = search_item(&m, &t, &Field::ALL);
+        assert_eq!(hits.iter().map(|h| h.field).collect::<Vec<_>>(), [Field::Title, Field::Text, Field::Synopsis, Field::Keywords]);
+        let h = &hits[1];
+        assert_eq!(&h.excerpt[h.highlight.clone()], "猫");
+        assert!(h.excerpt.starts_with('…'));
+        assert_eq!(search_item(&m, &t, &[Field::Notes]), []);
+        assert_eq!(replace_plain("猫\n子猫", &m, "犬"), "犬\n子犬");
+    }
+}

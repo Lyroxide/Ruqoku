@@ -110,6 +110,21 @@ impl DocModel {
         self.buffer.close_group();
     }
 
+    /// Links the steps recorded from now on into `group` (ED-53).
+    pub fn set_group(&mut self, group: Option<ruqoku_core::history::Group>) {
+        self.buffer.set_group(group);
+    }
+
+    pub fn retag_group(&mut self, id: u64, members: u32) {
+        self.buffer.retag_group(id, members);
+    }
+
+    /// Replaces the text from outside its own editing — a split, a merge,
+    /// a restored snapshot, a reload — with a fresh history (ED-54).
+    pub fn reset(&mut self, doc: Document, cx: &mut Context<Self>) {
+        self.edit(cx, |b| b.reset(doc));
+    }
+
     /// Runs an edit on the buffer. When the text changed, every view of the
     /// document and the shell's saving hear what changed (AR-20); the delta
     /// is also returned to the caller, which has heard it then.

@@ -320,14 +320,24 @@ impl TreeView {
 
     // ------------------------------------------------------------ undo (TR-11)
 
+    // Open documents take the texts an undone split or merge puts back (ED-46).
     fn undo(&mut self, _: &TreeUndo, _: &mut Window, cx: &mut Context<Self>) {
-        let r = self.command(cx, |s| s.undo());
+        let r = self.project.update(cx, |p, cx| p.undo_tree(false, cx));
         self.show_outcome(r, cx);
     }
 
     fn redo(&mut self, _: &TreeRedo, _: &mut Window, cx: &mut Context<Self>) {
-        let r = self.command(cx, |s| s.redo());
+        let r = self.project.update(cx, |p, cx| p.undo_tree(true, cx));
         self.show_outcome(r, cx);
+    }
+
+    /// Selects an item and starts renaming it: a document a split just made
+    /// (ED-43).
+    pub fn rename_new(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal(id, cx);
+        self.selected = Some(id.clone());
+        self.scroll_to_selected(cx);
+        self.start_rename(id, window, cx);
     }
 
     /// Shows the item an undo or redo was about, unless it is now in the trash.

@@ -17,10 +17,10 @@ use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::workspace::{CaretState, PaneState};
-use ruqoku_editor::{DocPos, EditorEvent, EditorView, Translate, ViewSelection};
+use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Translate, ViewSelection};
 
 use crate::notices::Notices;
-use crate::project::ProjectModel;
+use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::chrome;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub enum PaneEvent {
     Changed,
     /// The writer asked to split it (PN-1).
     SplitRight,
+    SplitDown,
     /// The writer asked to close it (PN-7).
     Close,
 }
@@ -42,6 +43,10 @@ pub struct Pane {
     focus: FocusHandle,
     item: Option<ItemId>,
     editor: Option<Entity<EditorView>>,
+    /// The document being read to be shown here (SH-8).
+    pending: Option<ItemId>,
+    /// Where to put the caret once the pending document arrives (EX-3).
+    pending_jump: Option<Pos>,
     /// The writing mode chosen in this pane; the project's default until then.
     mode: Option<WritingMode>,
     zoom: f32,
@@ -86,6 +91,11 @@ impl Pane {
             }),
             // Breadcrumbs and the read-only mark follow the project.
             cx.observe(&project, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| {
+                if let ProjectEvent::Loaded(id, error) = ev {
+                    this.loaded(id, error.as_deref(), window, cx);
+                }
+            }),
         ];
         Pane {
             project,
@@ -93,6 +103,8 @@ impl Pane {
             focus,
             item: None,
             editor: None,
+            pending: None,
+            pending_jump: None,
             mode: state.mode,
             zoom: if state.zoom > 0.0 { state.zoom.clamp(0.5, 3.0) } else { 1.0 },
             carets: state.carets.clone(),
@@ -133,23 +145,57 @@ impl Pane {
     }
 
     /// Shows a document (TR-1) with the caret where the writer left it in
-    /// this pane. Returns false, with a notice, when it cannot be read.
+    /// this pane. A document not open yet is read in the background and
+    /// shown when it arrives; one that cannot be read leaves a notice.
     pub fn open(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.commit_composition(window, cx);
         let here = self.caret(cx);
         self.carets.extend(here);
-        let caret = self.carets.get(id).copied();
-        let model = match self.project.update(cx, |p, cx| {
+        self.pending_jump = None;
+        let state = self.project.update(cx, |p, cx| {
             p.queue().flush_soon();
-            p.doc(id, cx)
-        }) {
-            Ok(m) => m,
-            Err(e) => {
-                let msg = cx.t_args("doc.read_failed", &[("error", &e.message(cx.lang()))]);
-                self.notices.update(cx, |n, cx| n.error(msg, cx));
-                return false;
+            p.load_doc(id, cx)
+        });
+        match state {
+            DocState::Ready(model) => self.show(id, model, window, cx),
+            DocState::Loading => {
+                self.pending = Some(id.clone());
+                self.item = Some(id.clone());
+                self.editor = None;
+                self.editor_subs.clear();
+                cx.emit(PaneEvent::Changed);
+                cx.notify();
             }
-        };
+        }
+        true
+    }
+
+    fn loaded(&mut self, id: &ItemId, error: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.as_ref() != Some(id) {
+            return;
+        }
+        self.pending = None;
+        if let Some(e) = error {
+            self.pending_jump = None;
+            let msg = cx.t_args("doc.read_failed", &[("error", e)]);
+            self.notices.update(cx, |n, cx| n.error(msg, cx));
+            self.item = None;
+            cx.emit(PaneEvent::Changed);
+            cx.notify();
+            return;
+        }
+        if let DocState::Ready(model) = self.project.update(cx, |p, cx| p.load_doc(id, cx)) {
+            let focused = self.focus.contains_focused(window, cx);
+            self.show(id, model, window, cx);
+            if focused {
+                self.focus(window, cx);
+            }
+        }
+    }
+
+    fn show(&mut self, id: &ItemId, model: Entity<DocModel>, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending = None;
+        let caret = self.carets.get(id).copied();
         let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
         let zoom = self.zoom;
         let editor = cx.new(|cx| {
@@ -178,9 +224,16 @@ impl Pane {
         ];
         self.editor = Some(editor);
         self.item = Some(id.clone());
+        if let Some(pos) = self.pending_jump.take() {
+            self.jump(pos, cx);
+        }
         cx.emit(PaneEvent::Changed);
         cx.notify();
-        true
+    }
+
+    /// The caret's place in the document shown, and the selection.
+    pub fn selection(&self, cx: &App) -> Option<ViewSelection> {
+        self.editor.as_ref().map(|e| e.read(cx).selection())
     }
 
     /// Commits a composition in progress and queues the result at once, for
@@ -229,6 +282,8 @@ impl Pane {
     pub fn jump(&mut self, pos: Pos, cx: &mut Context<Self>) {
         if let Some(e) = &self.editor {
             e.update(cx, |e, cx| e.jump_to(DocPos::new(0, pos), cx));
+        } else if self.pending.is_some() {
+            self.pending_jump = Some(pos);
         }
     }
 
@@ -275,6 +330,13 @@ impl Render for Pane {
             .disabled(!self.can_split)
             .tooltip(lang.t("pane.split_right"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::SplitRight)));
+        let split_down = Button::new("pane-split-down")
+            .ghost()
+            .xsmall()
+            .icon(IconName::PanelBottom)
+            .disabled(!self.can_split)
+            .tooltip(lang.t("pane.split_down"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::SplitDown)));
         let close = Button::new("pane-close")
             .ghost()
             .xsmall()
@@ -296,7 +358,11 @@ impl Render for Pane {
         let root = root.child(div().h(px(2.0)).flex_none().bg(if self.marked { c.accent } else { c.bg }));
         let Some(editor) = self.editor.clone() else {
             return root
-                .child(header.child(div()).child(div().flex().items_center().gap_1().child(split).child(close)))
+                .child(
+                    header
+                        .child(div())
+                        .child(div().flex().items_center().gap_1().child(split).child(split_down).child(close)),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -306,7 +372,7 @@ impl Render for Pane {
                         .bg(c.surround)
                         .text_color(c.muted)
                         .text_sm()
-                        .child(lang.t("pane.no_document")),
+                        .child(if self.pending.is_some() { lang.t("pane.loading") } else { lang.t("pane.no_document") }),
                 );
         };
         let project = self.project.read(cx).project();
@@ -349,6 +415,7 @@ impl Render for Pane {
                             })),
                     )
                     .child(split)
+                    .child(split_down)
                     .child(close),
             );
         let footer = div()

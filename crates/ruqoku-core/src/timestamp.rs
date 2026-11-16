@@ -22,6 +22,11 @@ impl Timestamp {
         OffsetDateTime::parse(s, &Rfc3339).ok().map(Timestamp)
     }
 
+    /// Seconds since the Unix epoch, in UTC.
+    pub fn from_unix(secs: i64) -> Option<Timestamp> {
+        OffsetDateTime::from_unix_timestamp(secs).ok().map(Timestamp)
+    }
+
     pub fn datetime(self) -> OffsetDateTime {
         self.0
     }

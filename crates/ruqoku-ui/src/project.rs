@@ -19,7 +19,9 @@ use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription};
 
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, Paragraph};
-use ruqoku_core::project::{BodyFile, ItemId, Manifest, Project, ReadError, display_title};
+use ruqoku_core::project::{
+    BodyFile, ItemId, Manifest, Outcome, Project, ReadError, StoreError, Text, TextKind, display_title,
+};
 use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::warnings;
 use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, Translate};
@@ -33,7 +35,20 @@ pub enum ProjectEvent {
     /// Reading documents in the background found something to repair, for
     /// the load report (PF-15).
     Repaired,
+    /// A document read in the background is open (SH-8): panes waiting for
+    /// it show it. The error says why it could not be read.
+    Loaded(ItemId, Option<String>),
 }
+
+/// How far a document is from being shown.
+pub enum DocState {
+    Ready(Entity<DocModel>),
+    /// Being read in the background; [`ProjectEvent::Loaded`] follows.
+    Loading,
+}
+
+/// Documents no pane shows that stay open, with their undo histories.
+const KEEP_HIDDEN: usize = 8;
 
 pub struct ProjectModel {
     project: Project,
@@ -42,7 +57,11 @@ pub struct ProjectModel {
     counts: CountCache,
     /// The settings generation the open documents' assists were taken from.
     cfg_gen: u64,
-    doc_subs: Vec<Subscription>,
+    doc_subs: HashMap<ItemId, Subscription>,
+    /// Documents being read in the background.
+    loading: HashSet<ItemId>,
+    /// Open documents no pane shows, the most recently hidden last.
+    hidden: Vec<ItemId>,
     _subs: Vec<Subscription>,
 }
 
@@ -63,7 +82,9 @@ impl ProjectModel {
             docs: HashMap::new(),
             counts: CountCache::default(),
             cfg_gen: cx.global::<EditorConfig>().generation(),
-            doc_subs: Vec::new(),
+            doc_subs: HashMap::new(),
+            loading: HashSet::new(),
+            hidden: Vec::new(),
             _subs: subs,
         };
         m.count_on_disk(cx);
@@ -107,20 +128,57 @@ impl ProjectModel {
     // ------------------------------------------------------------ documents
 
     /// The document's buffer, read from disk the first time. Every pane that
-    /// shows the document shares it (§3.4).
+    /// shows the document shares it (§3.4). This reads on the calling
+    /// thread; panes use [`Self::load_doc`].
     pub fn doc(&mut self, id: &ItemId, cx: &mut Context<Self>) -> Result<Entity<DocModel>, ReadError> {
         if let Some(m) = self.docs.get(id) {
             return Ok(m.clone());
         }
         let body = self.project.read_body(id)?;
-        self.project.body_loaded(id, body.invalid_utf8);
+        Ok(self.insert_doc(id, body.doc, body.invalid_utf8, cx))
+    }
+
+    /// The document's buffer when it is open; otherwise it is read on the
+    /// background executor and [`ProjectEvent::Loaded`] tells when it is,
+    /// so a manuscript of hundreds of documents never stalls the interface.
+    pub fn load_doc(&mut self, id: &ItemId, cx: &mut Context<Self>) -> DocState {
+        if let Some(m) = self.docs.get(id) {
+            return DocState::Ready(m.clone());
+        }
+        if self.loading.insert(id.clone()) {
+            let file = self.project.body_file(id);
+            let read = cx.background_spawn(async move { file.read() });
+            let item = id.clone();
+            cx.spawn(async move |this, cx| {
+                let r = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.loading.remove(&item);
+                    let error = match r {
+                        Ok(body) => {
+                            if !this.docs.contains_key(&item) {
+                                this.insert_doc(&item, body.doc, body.invalid_utf8, cx);
+                            }
+                            None
+                        }
+                        Err(e) => Some(e.message(cx.lang())),
+                    };
+                    cx.emit(ProjectEvent::Loaded(item, error));
+                });
+            })
+            .detach();
+        }
+        DocState::Loading
+    }
+
+    fn insert_doc(&mut self, id: &ItemId, doc: Document, invalid_utf8: bool, cx: &mut Context<Self>) -> Entity<DocModel> {
+        self.project.body_loaded(id, invalid_utf8);
         let config = self.config_for(id, cx);
         let title = self.title_of(id, cx);
         // ED-53: the document numbers its undo steps from the project's sequence.
         let sequence = self.project.sequence().clone();
-        let model = cx.new(|_| DocModel::new(id.clone(), title, body.doc, body.invalid_utf8, config, sequence));
+        let model = cx.new(|_| DocModel::new(id.clone(), title, doc, invalid_utf8, config, sequence));
         let item = id.clone();
-        self.doc_subs.push(cx.subscribe(&model, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
+        let sub = cx.subscribe(&model, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
             DocEvent::Edited(_) => {
                 this.queue_text(&item, cx);
                 this.counts.manuscript = None;
@@ -128,9 +186,82 @@ impl ProjectModel {
             }
             // AS-2: flush on focus loss without blocking the interface.
             DocEvent::Flush => this.project.queue().flush_soon(),
-        }));
+        });
+        self.doc_subs.insert(id.clone(), sub);
         self.docs.insert(id.clone(), model.clone());
-        Ok(model)
+        model
+    }
+
+    /// Closes documents no pane shows, beyond the few most recently hidden
+    /// (§20.6). Their text is already queued, and a later read sees it; their
+    /// count moves to the counts of closed documents.
+    pub fn retain_docs(&mut self, shown: &HashSet<ItemId>, cx: &mut Context<Self>) {
+        self.hidden.retain(|id| !shown.contains(id) && self.docs.contains_key(id));
+        let mut newly: Vec<ItemId> =
+            self.docs.keys().filter(|id| !shown.contains(*id) && !self.hidden.contains(id)).cloned().collect();
+        newly.sort();
+        self.hidden.extend(newly);
+        while self.hidden.len() > KEEP_HIDDEN {
+            let id = self.hidden.remove(0);
+            self.queue_text(&id, cx);
+            if let Some(c) = self.counts(&id, cx) {
+                self.counts.disk.insert(id.clone(), c);
+            }
+            self.counts.open.remove(&id);
+            self.docs.remove(&id);
+            self.doc_subs.remove(&id);
+        }
+    }
+
+    /// The texts of the open documents, for tree undo to compare (ED-46).
+    fn open_texts(&self, cx: &App) -> HashMap<ItemId, Document> {
+        self.docs.iter().map(|(id, m)| (id.clone(), m.read(cx).doc().clone())).collect()
+    }
+
+    /// Undoes or redoes the last tree command, comparing texts with the
+    /// open documents rather than their files, and gives open documents the
+    /// texts it wrote.
+    pub fn undo_tree(&mut self, redo: bool, cx: &mut Context<Self>) -> Option<Result<Outcome, StoreError>> {
+        let open = self.open_texts(cx);
+        let current = move |id: &ItemId, kind: TextKind| match kind {
+            TextKind::Body => open.get(id).map(|d| Text::Body(d.clone())),
+            _ => None,
+        };
+        let r = self.command(cx, |p| if redo { p.redo_with(&current) } else { p.undo_with(&current) });
+        if let Some(Ok(o)) = &r {
+            self.apply_texts(&o.texts, cx);
+        }
+        r
+    }
+
+    /// Gives open documents the texts a command wrote: each starts a fresh
+    /// history from it (ED-54). The files hold them already.
+    pub fn apply_texts(&mut self, texts: &[(ItemId, TextKind, Text)], cx: &mut Context<Self>) {
+        for (id, kind, text) in texts {
+            if let (TextKind::Body, Text::Body(doc)) = (kind, text) {
+                match self.docs.get(id) {
+                    Some(m) => {
+                        let doc = doc.clone();
+                        m.update(cx, |m, cx| m.reset(doc, cx));
+                    }
+                    // A read under way may bring the text from before: this one wins.
+                    None if self.loading.contains(id) => {
+                        self.insert_doc(id, doc.clone(), false, cx);
+                    }
+                    None => {}
+                }
+            }
+            cx.emit(ProjectEvent::TextChanged(id.clone()));
+        }
+        cx.notify();
+    }
+
+    /// The current text of a document: the open buffer, or its file.
+    pub fn current_body(&self, id: &ItemId, cx: &App) -> Result<Document, ReadError> {
+        match self.docs.get(id) {
+            Some(m) => Ok(m.read(cx).doc().clone()),
+            None => self.project.read_body(id).map(|b| b.doc),
+        }
     }
 
     /// The document's buffer if it is open.

@@ -93,6 +93,8 @@ impl Win {
     ) -> R {
         let ws = self.ws.clone();
         let r = self.with(cx, move |w, cx| ws.update(cx, |ws, cx| f(ws, w, cx)));
+        // Panes read bodies in the background.
+        cx.run_until_parked();
         self.with(cx, frame);
         r
     }
@@ -105,6 +107,8 @@ impl Win {
                 w.dispatch_keystroke(key, cx);
                 frame(w, cx);
             });
+            cx.run_until_parked();
+            self.with(cx, frame);
         }
     }
 
@@ -593,6 +597,7 @@ fn show_links_jump_to_the_place(cx: &mut TestAppContext) {
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let jump = Jump { item: f.b.clone(), pos: Pos::new(0, 3) };
     notices.update(cx, |_, cx| cx.emit(NoticeEvent::Show(jump)));
+    cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
     assert_eq!(win.caret(cx, 0), (0, 3));

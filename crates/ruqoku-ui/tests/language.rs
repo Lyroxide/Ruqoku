@@ -64,6 +64,8 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     let ws = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
     let window: AnyWindowHandle = handle.into();
     cx.update_window(window, |_, w, cx| ws.update(cx, |ws, cx| ws.open_in(0, &untitled, true, w, cx))).unwrap();
+    // The pane reads the body in the background.
+    cx.run_until_parked();
     let doc = ws.read_with(cx, |ws, cx| ws.project().read(cx).open_doc(&untitled).unwrap().clone());
     let title = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.title().to_string());
     let lang = |cx: &mut TestAppContext| cx.update(|cx| cx.lang());

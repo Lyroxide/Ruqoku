@@ -12,14 +12,25 @@
 //! trash, never by deleting it: the writer may have typed into it since.
 //!
 //! Compound commands (split and merge, ED-43 to ED-46) compose the `*_in`
-//! steps inside one [`Project::run`]. Each structural step leaves the
-//! children index current, so the next step sees its result.
+//! steps inside one transaction. Each structural step leaves the children
+//! index current, so the next step sees its result.
+//!
+//! What changes more than one file is written as one journaled operation
+//! (AS-15, AS-16): the item files, the texts, and the automatic snapshots
+//! taken first (SN-3). Entries that change texts carry them, the text they
+//! leave and the text they put back, so undo checks that the writer has not
+//! typed into the document since.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
-use super::Project;
 use super::item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo};
+use super::snapshots::{Reason, SnapshotKind};
+use super::{Project, TextKind};
+use crate::doc::{Document, Paragraph, Pos};
+use crate::journal::Operation;
 use crate::order;
+use crate::save_queue::{Content, Folder};
 use crate::timestamp::Timestamp;
 
 /// Why a tree command was refused. Nothing changed and nothing was written.
@@ -45,10 +56,18 @@ pub enum StoreError {
     UnknownValue,
     #[error("the items changed since")]
     Changed,
+    #[error("only siblings can be merged")]
+    NotSiblings,
+    #[error("select two or more documents to merge")]
+    NothingToMerge,
+    #[error("the item has no text")]
+    NotText,
+    #[error("a text could not be read")]
+    TextUnavailable,
 }
 
 impl StoreError {
-    pub const ALL: [StoreError; 10] = [
+    pub const ALL: [StoreError; 14] = [
         StoreError::NoSuchItem,
         StoreError::Root,
         StoreError::FixedRoot,
@@ -59,6 +78,10 @@ impl StoreError {
         StoreError::BadPlace,
         StoreError::UnknownValue,
         StoreError::Changed,
+        StoreError::NotSiblings,
+        StoreError::NothingToMerge,
+        StoreError::NotText,
+        StoreError::TextUnavailable,
     ];
 
     /// The catalogue key of the explanation shown to the writer.
@@ -74,6 +97,10 @@ impl StoreError {
             StoreError::BadPlace => "tree.error.bad_place",
             StoreError::UnknownValue => "tree.error.unknown_value",
             StoreError::Changed => "tree.error.changed",
+            StoreError::NotSiblings => "tree.error.not_siblings",
+            StoreError::NothingToMerge => "tree.error.nothing_to_merge",
+            StoreError::NotText => "tree.error.not_text",
+            StoreError::TextUnavailable => "tree.error.text_unavailable",
         }
     }
 }
@@ -119,16 +146,58 @@ pub enum CommandKind {
     Trash,
     Restore,
     Metadata,
+    Split,
+    Merge,
+    /// A snapshot's text replaced the document's (SN-5).
+    SnapshotRestore,
+    Import,
 }
 
-/// What an undo or redo did, so that the tree can show it.
+/// A text of an item: a body, or a synopsis or notes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Text {
+    Body(Document),
+    Plain(String),
+}
+
+impl Text {
+    fn content(&self) -> Content {
+        match self {
+            Text::Body(doc) => Content::Text { doc: doc.clone(), blank: Vec::new() },
+            Text::Plain(s) if s.is_empty() => Content::Absent,
+            Text::Plain(s) => Content::Bytes(Arc::new(s.clone().into_bytes())),
+        }
+    }
+}
+
+/// What a command, an undo or a redo did, so that the tree can show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub kind: CommandKind,
-    /// The item the command was about.
+    /// The item the command was about: for a split, the new document.
     pub subject: Option<ItemId>,
     /// Every item that changed.
     pub items: Vec<ItemId>,
+    /// The texts it wrote. A document open in a pane takes its new text from
+    /// here and starts a fresh history (ED-54); the files hold them already.
+    pub texts: Vec<(ItemId, TextKind, Text)>,
+}
+
+/// The kinds of value an item can be given from the manifest (§7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ValueKind {
+    Label,
+    Status,
+    Keyword,
+}
+
+/// The current texts of the documents to merge, in the order of
+/// [`Project::merge_plan`] (ED-45).
+#[derive(Clone, Debug, Default)]
+pub struct MergeInput {
+    pub bodies: Vec<Document>,
+    pub synopses: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 /// At least 100 steps (TR-11).
@@ -148,10 +217,21 @@ struct Restore {
     target: Target,
 }
 
+/// A text an entry puts back.
+struct TextRestore {
+    id: ItemId,
+    kind: TextKind,
+    /// The text as the entry left it; anything else means the writer typed
+    /// since, and the entry no longer applies.
+    expect: Text,
+    target: Text,
+}
+
 struct Entry {
     kind: CommandKind,
     subject: Option<ItemId>,
     restores: Vec<Restore>,
+    texts: Vec<TextRestore>,
 }
 
 #[derive(Default)]
@@ -187,13 +267,21 @@ impl Project {
         }
     }
 
-    /// Runs `f` as one transaction. On success every changed item is queued
-    /// for writing (AS-3) and the states before are returned; on failure they
-    /// are put back.
+    /// Runs `f` as one transaction. On success every changed item is written
+    /// (AS-3) and the states before are returned; on failure they are put
+    /// back.
     pub(super) fn run<R>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<R, StoreError>,
     ) -> Result<(R, Touched), StoreError> {
+        let (v, changed) = self.transact(f)?;
+        let op = Operation::journaled(&self.root, "items");
+        self.write_changed(op, &changed, &[]);
+        Ok((v, changed))
+    }
+
+    /// Runs `f` as one transaction without writing anything.
+    fn transact<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, StoreError>) -> Result<(R, Touched), StoreError> {
         assert!(self.tx.is_none(), "nested transaction");
         self.tx = Some(Vec::new());
         let r = f(self);
@@ -207,9 +295,6 @@ impl Project {
             .collect();
         match r {
             Ok(v) => {
-                for (id, _) in &changed {
-                    self.queue_item(id);
-                }
                 if !changed.is_empty() {
                     self.revision += 1;
                 }
@@ -229,7 +314,45 @@ impl Project {
         }
     }
 
-    fn entry(&self, kind: CommandKind, subject: Option<ItemId>, changed: Touched) -> Entry {
+    /// Writes what a transaction changed. One changed item is simply queued
+    /// (AS-3); more, or any text, go into `op` after what it holds, then the
+    /// texts in the order given, and the whole is one journaled operation
+    /// (AS-15, AS-16).
+    fn write_changed(&mut self, mut op: Operation, changed: &Touched, texts: &[(ItemId, TextKind, Text)]) {
+        if op.is_empty() && texts.is_empty() && changed.len() <= 1 {
+            for (id, _) in changed {
+                self.queue_item(id);
+            }
+            return;
+        }
+        for (id, _) in changed {
+            op.involve(id.as_str());
+            for (path, folder, bytes) in self.item_writes(id) {
+                op.write(path, folder, Content::Bytes(Arc::new(bytes)));
+            }
+        }
+        for (id, kind, text) in texts {
+            op.involve(id.as_str());
+            let path = self.item_dir(id).join(kind.file_name());
+            match text.content() {
+                Content::Absent => op.remove(path),
+                c => op.write(path, Folder::Item { create: false }, c),
+            }
+        }
+        if !op.is_empty() {
+            self.queue.run_op(op);
+        }
+    }
+
+    /// An entry for `changed`; `texts` lists each text the command wrote as
+    /// (item, kind, text before, text after).
+    fn entry(
+        &self,
+        kind: CommandKind,
+        subject: Option<ItemId>,
+        changed: Touched,
+        texts: Vec<(ItemId, TextKind, Text, Text)>,
+    ) -> Entry {
         let restores = changed
             .into_iter()
             .map(|(id, before)| Restore {
@@ -238,15 +361,29 @@ impl Project {
                 id,
             })
             .collect();
-        Entry { kind, subject, restores }
+        let texts = texts
+            .into_iter()
+            .map(|(id, kind, before, after)| TextRestore { id, kind, expect: after, target: before })
+            .collect();
+        Entry { kind, subject, restores, texts }
     }
 
     /// Records a finished command on the undo stack.
     pub(super) fn record(&mut self, kind: CommandKind, subject: Option<ItemId>, changed: Touched) {
-        if changed.is_empty() {
+        self.record_with_texts(kind, subject, changed, Vec::new());
+    }
+
+    fn record_with_texts(
+        &mut self,
+        kind: CommandKind,
+        subject: Option<ItemId>,
+        changed: Touched,
+        texts: Vec<(ItemId, TextKind, Text, Text)>,
+    ) {
+        if changed.is_empty() && texts.is_empty() {
             return;
         }
-        let e = self.entry(kind, subject, changed);
+        let e = self.entry(kind, subject, changed, texts);
         self.history.undo.push_back(e);
         if self.history.undo.len() > DEPTH {
             self.history.undo.pop_front();
@@ -256,28 +393,67 @@ impl Project {
 
     /// Undoes the last tree command (TR-11). `None` when there is nothing to
     /// undo. An entry whose items changed since is dropped with
-    /// [`StoreError::Changed`].
+    /// [`StoreError::Changed`]. Texts the entry puts back are compared with
+    /// the files; see [`Self::undo_with`] for documents open in panes.
     pub fn undo(&mut self) -> Option<Result<Outcome, StoreError>> {
+        self.undo_with(&|_, _| None)
+    }
+
+    pub fn redo(&mut self) -> Option<Result<Outcome, StoreError>> {
+        self.redo_with(&|_, _| None)
+    }
+
+    /// Undoes the last tree command. `current` gives the text of a document
+    /// open in a pane, which may be newer than its file; for the rest the
+    /// files are read.
+    pub fn undo_with(&mut self, current: &dyn Fn(&ItemId, TextKind) -> Option<Text>) -> Option<Result<Outcome, StoreError>> {
         let e = self.history.undo.pop_back()?;
-        Some(self.replay(e).map(|(opposite, outcome)| {
+        Some(self.replay(e, current).map(|(opposite, outcome)| {
             self.history.redo.push(opposite);
             outcome
         }))
     }
 
-    pub fn redo(&mut self) -> Option<Result<Outcome, StoreError>> {
+    pub fn redo_with(&mut self, current: &dyn Fn(&ItemId, TextKind) -> Option<Text>) -> Option<Result<Outcome, StoreError>> {
         let e = self.history.redo.pop()?;
-        Some(self.replay(e).map(|(opposite, outcome)| {
+        Some(self.replay(e, current).map(|(opposite, outcome)| {
             self.history.undo.push_back(opposite);
             outcome
         }))
     }
 
-    fn replay(&mut self, e: Entry) -> Result<(Entry, Outcome), StoreError> {
+    /// The current text of an item: from a pane, from the save queue, or
+    /// from its file.
+    fn current_text(
+        &self,
+        id: &ItemId,
+        kind: TextKind,
+        current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
+    ) -> Result<Text, StoreError> {
+        if let Some(t) = current(id, kind) {
+            return Ok(t);
+        }
+        match kind {
+            TextKind::Body => self.body_file(id).read().map(|b| Text::Body(b.doc)),
+            k => self.plain_file(id, k).read().map(Text::Plain),
+        }
+        .map_err(|_| StoreError::TextUnavailable)
+    }
+
+    fn replay(
+        &mut self,
+        e: Entry,
+        current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
+    ) -> Result<(Entry, Outcome), StoreError> {
         if e.restores.iter().any(|r| self.items.get(&r.id).map(Item::to_toml).as_ref() != Some(&r.expect)) {
             return Err(StoreError::Changed);
         }
-        let ((), changed) = self.run(|p| {
+        for t in &e.texts {
+            if self.current_text(&t.id, t.kind, current)? != t.expect {
+                return Err(StoreError::Changed);
+            }
+        }
+        let ((), changed) = self.transact(|p| {
             for r in e.restores.iter().rev() {
                 if let Target::State(it) = &r.target
                     && let Some(cur) = p.item_mut(&r.id)
@@ -293,12 +469,18 @@ impl Project {
             }
             Ok(())
         })?;
-        let outcome = Outcome {
-            kind: e.kind,
-            subject: e.subject.clone(),
-            items: e.restores.iter().map(|r| r.id.clone()).collect(),
-        };
-        Ok((self.entry(e.kind, e.subject, changed), outcome))
+        let texts: Vec<(ItemId, TextKind, Text)> =
+            e.texts.iter().map(|t| (t.id.clone(), t.kind, t.target.clone())).collect();
+        self.write_changed(Operation::journaled(&self.root, "undo"), &changed, &texts);
+        let mut items: Vec<ItemId> = e.restores.iter().map(|r| r.id.clone()).collect();
+        for t in &e.texts {
+            if !items.contains(&t.id) {
+                items.push(t.id.clone());
+            }
+        }
+        let outcome = Outcome { kind: e.kind, subject: e.subject.clone(), items, texts };
+        let swapped = e.texts.into_iter().map(|t| (t.id, t.kind, t.expect, t.target)).collect();
+        Ok((self.entry(e.kind, e.subject, changed, swapped), outcome))
     }
 
     // ------------------------------------------------------------ places and keys
@@ -602,4 +784,294 @@ impl Project {
         self.rebuild_children();
         Ok(())
     }
+    // ------------------------------------------------------------ texts (§6.6, §9)
+
+    /// Splits a document at `at` (ED-43, ED-44): the text from `at` on moves
+    /// into a new document placed directly after it, at the same level,
+    /// titled `title`. `current` is the document's text now. An automatic
+    /// snapshot is taken first (ED-46); the new document's text is written
+    /// before the original is shortened (AS-15). The outcome's subject is
+    /// the new document.
+    pub fn split(&mut self, id: &ItemId, current: &Document, at: Pos, title: &str) -> Result<Outcome, StoreError> {
+        let it = self.items.get(id).ok_or(StoreError::NoSuchItem)?;
+        if !it.kind.has_text() {
+            return Err(StoreError::NotText);
+        }
+        if self.in_trash(id) {
+            return Err(StoreError::InTrash);
+        }
+        let kind = it.kind;
+        let at = current.clamp(at);
+        let (head, tail) = split_at(current, at);
+        let (new, changed) = self.transact(|p| p.create_in(kind, title, &Place::After(id.clone())))?;
+        let mut op = Operation::journaled(&self.root, "split");
+        let original = self.items[id].title.clone();
+        self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &original, Some(Reason::Split));
+        let texts =
+            vec![(new.clone(), TextKind::Body, Text::Body(tail.clone())), (id.clone(), TextKind::Body, Text::Body(head.clone()))];
+        self.write_changed(op, &changed, &texts);
+        let items = changed.iter().map(|(i, _)| i.clone()).collect();
+        // The new document goes to the trash on undo, keeping its text.
+        self.record_with_texts(
+            CommandKind::Split,
+            Some(new.clone()),
+            changed,
+            vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(head))],
+        );
+        Ok(Outcome { kind: CommandKind::Split, subject: Some(new), items, texts })
+    }
+
+    /// The documents a merge of `ids` joins, in tree order, the survivor
+    /// first (ED-45). One document merges with its next sibling.
+    pub fn merge_plan(&self, ids: &[ItemId]) -> Result<Vec<ItemId>, StoreError> {
+        let mut plan = self.top_level(ids)?;
+        if plan.len() != ids.iter().collect::<std::collections::HashSet<_>>().len() {
+            // An item inside another selected one: not siblings.
+            return Err(StoreError::NotSiblings);
+        }
+        if let [one] = plan.as_slice() {
+            let parent = self.items[one].parent.clone().ok_or(StoreError::Root)?;
+            let sibs = self.children(&parent);
+            let i = sibs.iter().position(|s| s == one).ok_or(StoreError::NoSuchItem)?;
+            plan.push(sibs.get(i + 1).cloned().ok_or(StoreError::NothingToMerge)?);
+        }
+        if plan.len() < 2 {
+            return Err(StoreError::NothingToMerge);
+        }
+        let parent = self.items[&plan[0]].parent.clone();
+        for id in &plan {
+            let it = &self.items[id];
+            if !it.kind.has_text() {
+                return Err(StoreError::NotText);
+            }
+            if it.parent != parent {
+                return Err(StoreError::NotSiblings);
+            }
+            if self.in_trash(id) {
+                return Err(StoreError::InTrash);
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Merges the documents of `plan` into the first (ED-45). Texts are
+    /// joined with one blank line between them, keywords are united, and the
+    /// others' children move to the end of the survivor's; the others, now
+    /// empty of children, go to the trash with their texts unchanged. An
+    /// automatic snapshot of every document is taken first (ED-46).
+    pub fn merge(&mut self, plan: &[ItemId], input: MergeInput) -> Result<Outcome, StoreError> {
+        if self.merge_plan(plan)? != plan
+            || [input.bodies.len(), input.synopses.len(), input.notes.len()] != [plan.len(); 3]
+        {
+            return Err(StoreError::Changed);
+        }
+        let survivor = plan[0].clone();
+        let ((), changed) = self.transact(|p| {
+            let mut keywords = p.items[&survivor].keywords.clone();
+            for id in &plan[1..] {
+                for k in &p.items[id].keywords {
+                    if !keywords.contains(k) {
+                        keywords.push(k.clone());
+                    }
+                }
+            }
+            p.item_mut(&survivor).ok_or(StoreError::NoSuchItem)?.keywords = keywords;
+            let children: Vec<ItemId> = plan[1..].iter().flat_map(|id| p.children(id).to_vec()).collect();
+            if !children.is_empty() {
+                p.move_in(&children, &Place::LastIn(survivor.clone()))?;
+            }
+            p.trash_in(&plan[1..])
+        })?;
+        let mut op = Operation::journaled(&self.root, "merge");
+        for (id, body) in plan.iter().zip(&input.bodies) {
+            let title = self.items[id].title.clone();
+            self.snapshot_steps(&mut op, id, body, SnapshotKind::Auto, &title, Some(Reason::Merge));
+        }
+        let body = join_bodies(&input.bodies);
+        let mut texts = vec![(survivor.clone(), TextKind::Body, Text::Body(body.clone()))];
+        let mut undo = vec![(survivor.clone(), TextKind::Body, Text::Body(input.bodies[0].clone()), Text::Body(body))];
+        for (kind, parts) in [(TextKind::Synopsis, &input.synopses), (TextKind::Notes, &input.notes)] {
+            let joined = join_plain(parts);
+            if joined != parts[0] {
+                texts.push((survivor.clone(), kind, Text::Plain(joined.clone())));
+                undo.push((survivor.clone(), kind, Text::Plain(parts[0].clone()), Text::Plain(joined)));
+            }
+        }
+        self.write_changed(op, &changed, &texts);
+        let items = changed.iter().map(|(i, _)| i.clone()).collect();
+        self.record_with_texts(CommandKind::Merge, Some(survivor.clone()), changed, undo);
+        Ok(Outcome { kind: CommandKind::Merge, subject: Some(survivor), items, texts })
+    }
+
+    /// Adds a label, status or keyword with a fresh ID and returns the ID
+    /// (MD-1, MD-3, MD-4).
+    pub fn add_value(&mut self, kind: ValueKind, name: &str, color: &str) -> String {
+        let id = crate::util::new_ulid().to_lowercase();
+        let (name, color, id2) = (name.to_string(), color.to_string(), id.clone());
+        self.update_manifest(move |m| match kind {
+            ValueKind::Label => m.labels.push(super::Label { id: id2, name, color }),
+            ValueKind::Status => m.statuses.push(super::Status { id: id2, name }),
+            ValueKind::Keyword => m.keywords.push(super::Keyword { id: id2, name, color }),
+        });
+        id
+    }
+
+    /// Deletes a label, status or keyword (MD-2): every item using it loses
+    /// it, and the manifest and those items are written as one operation.
+    /// This is not on the tree's undo stack.
+    pub fn remove_value(&mut self, kind: ValueKind, id: &str) -> Result<(), StoreError> {
+        let users: Vec<ItemId> = self
+            .items
+            .values()
+            .filter(|it| match kind {
+                ValueKind::Label => it.label.as_deref() == Some(id),
+                ValueKind::Status => it.status.as_deref() == Some(id),
+                ValueKind::Keyword => it.keywords.iter().any(|k| k == id),
+            })
+            .map(|it| it.id.clone())
+            .collect();
+        let ((), changed) = self.transact(|p| {
+            for u in &users {
+                let it = p.item_mut(u).ok_or(StoreError::NoSuchItem)?;
+                match kind {
+                    ValueKind::Label => it.label = None,
+                    ValueKind::Status => it.status = None,
+                    ValueKind::Keyword => it.keywords.retain(|k| k != id),
+                }
+            }
+            Ok(())
+        })?;
+        match kind {
+            ValueKind::Label => self.manifest.labels.retain(|v| v.id != id),
+            ValueKind::Status => self.manifest.statuses.retain(|v| v.id != id),
+            ValueKind::Keyword => self.manifest.keywords.retain(|v| v.id != id),
+        }
+        let mut op = Operation::journaled(&self.root, "remove_value");
+        op.write(
+            self.root.join(super::MANIFEST),
+            Folder::Existing,
+            Content::Bytes(Arc::new(self.manifest.to_toml().into_bytes())),
+        );
+        self.write_changed(op, &changed, &[]);
+        // Undo entries naming the value no longer apply.
+        self.history.undo.clear();
+        self.history.redo.clear();
+        Ok(())
+    }
+
+    /// Deletes everything in the trash for good (§3.3), after the writer
+    /// confirmed. Each item's folder goes, snapshots included, as one
+    /// operation. The tree's undo history is cleared, since it may name
+    /// them. Returns how many items went.
+    pub fn empty_trash(&mut self) -> usize {
+        let trash = self.manifest.trash.clone();
+        let gone: Vec<ItemId> = self.children(&trash).iter().flat_map(|c| self.subtree(c)).collect();
+        if gone.is_empty() {
+            return 0;
+        }
+        let mut op = Operation::journaled(&self.root, "empty_trash");
+        for id in &gone {
+            op.involve(id.as_str());
+            op.remove_dir(self.item_dir(id));
+        }
+        for id in &gone {
+            self.items.remove(id);
+        }
+        self.revision += 1;
+        self.rebuild_children();
+        self.queue.run_op(op);
+        self.history.undo.clear();
+        self.history.redo.clear();
+        gone.len()
+    }
+
+    /// Creates one text document per imported part at `place`, in order
+    /// (EX-10), as one command written as one operation. Undo moves them to
+    /// the trash. The outcome lists the new documents.
+    pub fn import_documents(&mut self, docs: Vec<(String, Document)>, place: Place) -> Result<Outcome, StoreError> {
+        if docs.is_empty() {
+            return Ok(Outcome { kind: CommandKind::Import, subject: None, items: Vec::new(), texts: Vec::new() });
+        }
+        let (ids, changed) = self.transact(|p| {
+            let mut ids: Vec<ItemId> = Vec::new();
+            for (title, _) in &docs {
+                let at = match ids.last() {
+                    Some(prev) => Place::After(prev.clone()),
+                    None => place.clone(),
+                };
+                ids.push(p.create_in(ItemKind::Text, title, &at)?);
+            }
+            Ok(ids)
+        })?;
+        let texts: Vec<(ItemId, TextKind, Text)> =
+            ids.iter().zip(docs).filter(|(_, (_, d))| !d.is_empty()).map(|(id, (_, d))| (id.clone(), TextKind::Body, Text::Body(d))).collect();
+        self.write_changed(Operation::journaled(&self.root, "import"), &changed, &texts);
+        let first = ids.first().cloned();
+        self.record(CommandKind::Import, first.clone(), changed);
+        Ok(Outcome { kind: CommandKind::Import, subject: first, items: ids, texts })
+    }
+
+    /// Replaces a document's text with a snapshot's (SN-5), after taking an
+    /// automatic snapshot of `current`, its text now. Undoable.
+    pub fn restore_snapshot(&mut self, id: &ItemId, current: &Document, snapshot: Document) -> Result<Outcome, StoreError> {
+        let it = self.items.get(id).ok_or(StoreError::NoSuchItem)?;
+        if !it.kind.has_text() {
+            return Err(StoreError::NotText);
+        }
+        let title = it.title.clone();
+        let mut op = Operation::journaled(&self.root, "restore_snapshot");
+        self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &title, Some(Reason::Restore));
+        let texts = vec![(id.clone(), TextKind::Body, Text::Body(snapshot.clone()))];
+        self.write_changed(op, &Vec::new(), &texts);
+        self.record_with_texts(
+            CommandKind::SnapshotRestore,
+            Some(id.clone()),
+            Vec::new(),
+            vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(snapshot))],
+        );
+        Ok(Outcome { kind: CommandKind::SnapshotRestore, subject: Some(id.clone()), items: vec![id.clone()], texts })
+    }
+}
+
+/// The text before and after `at`. At the start of a paragraph the head
+/// ends with the paragraph before; at the end of one the tail starts with
+/// the next, so neither gains an empty line.
+fn split_at(d: &Document, at: Pos) -> (Document, Document) {
+    let (head_end, tail_start) = if at.para > 0 && at.off == 0 {
+        (Pos::new(at.para - 1, d.para(at.para - 1).len()), at)
+    } else if at.para + 1 < d.len() && at.off == d.para(at.para).len() {
+        (at, Pos::new(at.para + 1, 0))
+    } else {
+        (at, at)
+    };
+    (
+        Document::from_paragraphs(d.fragment(d.start()..head_end)),
+        Document::from_paragraphs(d.fragment(tail_start..d.end())),
+    )
+}
+
+/// Bodies joined with one blank line between them (ED-45); empty ones are
+/// left out.
+fn join_bodies(bodies: &[Document]) -> Document {
+    let mut paras: Vec<Arc<Paragraph>> = Vec::new();
+    for b in bodies.iter().filter(|b| !b.is_empty()) {
+        if !paras.is_empty() {
+            paras.push(Arc::new(Paragraph::default()));
+        }
+        paras.extend(b.paragraphs().iter().cloned());
+    }
+    Document::from_arcs(paras)
+}
+
+/// Plain texts joined like bodies.
+fn join_plain(parts: &[String]) -> String {
+    let parts: Vec<&str> = parts.iter().map(|p| p.trim_end_matches('\n')).filter(|p| !p.is_empty()).collect();
+    parts.join("\n\n")
+}
+
+/// The title a split takes from the selected text (ED-44): trimmed, on one
+/// line, at most 60 characters.
+pub fn title_from_selection(s: &str) -> String {
+    let one_line = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    one_line.chars().take(60).collect::<String>().trim().to_string()
 }

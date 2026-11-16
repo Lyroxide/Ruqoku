@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod app;
+pub mod finder;
 pub mod notices;
 pub mod pane;
 pub mod placement;

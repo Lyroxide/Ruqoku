@@ -7,7 +7,7 @@ use ruqoku_core::assists::{self, Plan};
 use ruqoku_core::buffer::Buffer;
 use ruqoku_core::doc::{Mark, Paragraph, Pos};
 use ruqoku_core::edit::{self, Edit, InsertMode, RubyTarget};
-use ruqoku_core::history::{Selection, StepKind};
+use ruqoku_core::history::{self, Group, Selection, StepKind};
 use ruqoku_core::i18n;
 use ruqoku_core::notation;
 use ruqoku_core::settings::TabInserts;
@@ -41,6 +41,13 @@ impl EditorView {
             return None;
         }
         if start.src != end.src {
+            // ED-53: one action, one step in each document, linked as a group.
+            let sequence = self.model(start.src).read(cx).buffer().history().sequence().clone();
+            let g = Group::new(&sequence, end.src - start.src + 1);
+            for src in start.src..=end.src {
+                self.model(src).update(cx, |m, _| m.set_group(Some(g)));
+            }
+            self.group = Some((g, start.src..=end.src));
             for src in (start.src + 1..=end.src).rev() {
                 let range = self.range_in(src, cx);
                 let before = Selection::new(range.start, range.end);
@@ -85,6 +92,22 @@ impl EditorView {
         };
         let plan = f(m.doc(), sel, m.buffer().assist_state(), cfg);
         self.run_plan(src, sel, plan, cx);
+        self.end_group(cx);
+    }
+
+    /// Ends the group of an edit across documents: each member learns how
+    /// many documents took a step in it.
+    fn end_group(&mut self, cx: &mut Context<Self>) {
+        let Some((g, range)) = self.group.take() else { return };
+        let members: Vec<usize> =
+            range.clone().filter(|&src| self.model(src).read(cx).buffer().history().in_group(g.id)).collect();
+        for src in range {
+            let n = members.len() as u32;
+            self.model(src).update(cx, |m, _| {
+                m.set_group(None);
+                m.retag_group(g.id, n);
+            });
+        }
     }
 
     pub(super) fn insert_text(&mut self, s: &str, from_ime: bool, cx: &mut Context<Self>) {
@@ -100,8 +123,13 @@ impl EditorView {
         mode: InsertMode,
         cx: &mut Context<Self>,
     ) -> Option<(usize, Selection, Edit)> {
-        let (src, before) = self.begin_edit(cx)?;
-        let e = self.edit_doc(src, cx, |b| b.replace(kind, before.range(), frag, mode, before))?;
+        let Some((src, before)) = self.begin_edit(cx) else {
+            self.end_group(cx);
+            return None;
+        };
+        let e = self.edit_doc(src, cx, |b| b.replace(kind, before.range(), frag, mode, before));
+        self.end_group(cx);
+        let e = e?;
         self.sel = ViewSelection::caret(DocPos::new(src, e.inserted_end));
         self.goal = None;
         self.touch(cx);
@@ -168,17 +196,30 @@ impl EditorView {
     /// earliest redoable one, among the documents shown (CV-7). Each
     /// document keeps its own history, so an edit made in another pane is
     /// undone in its turn.
-    fn history_turn(&self, redo: bool, cx: &App) -> Option<usize> {
-        let seqs = (0..self.sources.len()).filter_map(|src| {
-            let h = self.model(src).read(cx).buffer().history();
-            if redo { h.next_redo_seq() } else { h.latest_seq() }.map(|q| (q, src))
-        });
-        if redo { seqs.min() } else { seqs.max() }.map(|(_, src)| src)
+    /// A step that belongs to a group goes with the rest of it while every
+    /// member is still the latest step of its document.
+    fn history_turn(&self, redo: bool, cx: &App) -> Vec<usize> {
+        let tops: Vec<_> = (0..self.sources.len())
+            .map(|src| {
+                let h = self.model(src).read(cx).buffer().history();
+                if redo { h.redo_top() } else { h.undo_top() }
+            })
+            .collect();
+        if redo { history::redo_plan(&tops) } else { history::undo_plan(&tops) }
     }
 
     fn step(&mut self, redo: bool, cx: &mut Context<Self>) {
-        let Some(src) = self.history_turn(redo, cx) else { return };
-        if let Some(s) = self.edit_doc(src, cx, |b| if redo { b.redo() } else { b.undo() }) {
+        let srcs = self.history_turn(redo, cx);
+        // The caret goes to the first document's step.
+        let mut caret = None;
+        for &src in &srcs {
+            if let Some(s) = self.edit_doc(src, cx, |b| if redo { b.redo() } else { b.undo() })
+                && caret.is_none()
+            {
+                caret = Some((src, s));
+            }
+        }
+        if let Some((src, s)) = caret {
             self.sel = ViewSelection::local(src, s);
             self.touch(cx);
         }

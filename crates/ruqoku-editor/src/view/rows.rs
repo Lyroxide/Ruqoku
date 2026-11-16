@@ -143,17 +143,23 @@ pub(crate) enum RowRef {
 pub(crate) struct Row {
     /// The paragraph shown, or for a heading row the title.
     pub para: Arc<Paragraph>,
-    /// The layout under the current style, once laid out.
+    /// The layout under the current style, once laid out. Rows far from
+    /// the viewport give theirs up and keep only its extent.
     pub layout: Option<Arc<ParagraphLayout>>,
+    /// The extent measured under the current style, kept when the layout goes.
+    measured: Option<f32>,
     chars: u32,
 }
 
 impl Row {
     fn new(para: Arc<Paragraph>) -> Self {
         let chars = para.text.chars().count() as u32;
-        Row { para, layout: None, chars }
+        Row { para, layout: None, measured: None, chars }
     }
 }
+
+/// How many rows beyond those near the viewport keep their layouts.
+const KEEP_LAID_OUT: usize = 400;
 
 /// A change to the rows of one source, in row indices before the change.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -199,6 +205,7 @@ impl Rows {
         self.est = est;
         for r in &mut self.rows {
             r.layout = None;
+            r.measured = None;
         }
         let values = self.rows.iter().enumerate().map(|(i, row)| self.estimate(i, row)).collect();
         self.ext = Extents::from_values(values);
@@ -238,7 +245,24 @@ impl Rows {
     }
 
     pub fn set_layout(&mut self, row: usize, l: Arc<ParagraphLayout>) {
+        self.rows[row].measured = Some(l.extent());
         self.rows[row].layout = Some(l);
+    }
+
+    /// Gives up the layouts of rows outside `keep`, other than the caret's,
+    /// once more than [`KEEP_LAID_OUT`] rows hold one, keeping their
+    /// extents: idle layout measures every row, but only rows near the
+    /// viewport need glyphs.
+    pub fn evict_layouts(&mut self, keep: Range<usize>, caret: usize) {
+        let held = self.rows.iter().filter(|r| r.layout.is_some()).count();
+        if held <= keep.len() + 1 + KEEP_LAID_OUT {
+            return;
+        }
+        for (i, r) in self.rows.iter_mut().enumerate() {
+            if !keep.contains(&i) && i != caret && r.layout.is_some() && r.measured.is_some() {
+                r.layout = None;
+            }
+        }
     }
 
     pub fn start(&self, row: usize) -> f32 {
@@ -265,15 +289,16 @@ impl Rows {
     /// A paragraph row's own extent: its layout's, or the estimate.
     pub fn natural_extent(&self, row: usize) -> f32 {
         let r = &self.rows[row];
-        match &r.layout {
-            Some(l) => l.extent(),
-            None => self.est.para(r.chars),
+        match (&r.layout, r.measured) {
+            (Some(l), _) => l.extent(),
+            (None, Some(m)) => m,
+            (None, None) => self.est.para(r.chars),
         }
     }
 
     /// The first row after `from` that has not been laid out.
     pub fn next_unlaid(&self, from: usize) -> Option<usize> {
-        (from..self.rows.len()).find(|&i| self.rows[i].layout.is_none())
+        (from..self.rows.len()).find(|&i| self.rows[i].layout.is_none() && self.rows[i].measured.is_none())
     }
 
     /// Sets a heading's title; a changed title loses its layout.

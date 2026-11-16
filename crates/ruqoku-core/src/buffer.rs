@@ -120,6 +120,17 @@ impl Buffer {
         self.read_only
     }
 
+    /// Makes the steps recorded from now on members of `group`, for an
+    /// action over several documents (ED-53); None ends it.
+    pub fn set_group(&mut self, group: Option<crate::history::Group>) {
+        self.history.set_group(group);
+    }
+
+    /// Settles a group once the action is over: how many documents it touched.
+    pub fn retag_group(&mut self, id: u64, members: u32) {
+        self.history.retag_group(id, members);
+    }
+
     /// Ends the open typing group: caret movement, focus change (ED-29).
     pub fn close_group(&mut self) {
         self.history.close_group();

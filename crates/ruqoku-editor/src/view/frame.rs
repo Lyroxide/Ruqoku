@@ -324,6 +324,11 @@ impl EditorView {
             self.layout_row(row, &g, &engine, cx);
             self.idle_row = row + 1;
         }
+        if !pending {
+            // Measured everything: rows far from the viewport let go of glyphs.
+            let near = self.visible_rows(viewport);
+            self.rows.evict_layouts(near.start.saturating_sub(50)..near.end + 50, caret_row);
+        }
         let caret_off = match &self.composing {
             Some(c) if c.src == h.src && c.comp.para == h.pos.para => {
                 let c = &c.comp;

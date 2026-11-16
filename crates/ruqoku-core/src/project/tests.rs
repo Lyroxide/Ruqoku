@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::doc::{Document, Pos};
 use crate::fsx;
 use crate::i18n;
 use crate::save_queue::Timing;
@@ -374,7 +375,7 @@ fn undo_reports_its_subject() {
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms));
     p.rename(&a, "A2").unwrap();
     let o = p.undo().unwrap().unwrap();
-    assert_eq!(o, Outcome { kind: CommandKind::Rename, subject: Some(a.clone()), items: vec![a] });
+    assert_eq!(o, Outcome { kind: CommandKind::Rename, subject: Some(a.clone()), items: vec![a], texts: vec![] });
 }
 
 /// The revision moves with every change to items, and only then: views
@@ -707,4 +708,353 @@ fn store_error_keys_exist() {
     for e in StoreError::ALL {
         assert!(have.iter().any(|k| *k == e.key()), "{e:?}: {}", e.key());
     }
+}
+
+// ------------------------------------------------------------ texts, snapshots and the journal
+
+fn body(p: &Project, id: &ItemId) -> String {
+    p.body_file(id).read().unwrap().doc.plain_text()
+}
+
+fn doc(s: &str) -> Document {
+    notation::read_document(s)
+}
+
+/// A document with a body, saved.
+fn written(p: &mut Project, title: &str, text: &str) -> ItemId {
+    let ms = p.manifest().manuscript.clone();
+    let id = self::text(p, ItemKind::Text, title, Place::LastIn(ms));
+    p.save_text(&id, doc(text), vec![]);
+    flush(p);
+    id
+}
+
+/// Split moves the tail into a new document after the original, takes a
+/// snapshot first, and undoes and redoes through the files (ED-43, ED-46).
+#[test]
+fn split_and_its_undo() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "一\n二\n三");
+    let ms = p.manifest().manuscript.clone();
+    let o = p.split(&a, &doc("一\n二\n三"), Pos::new(1, 0), "A 2").unwrap();
+    let b = o.subject.clone().unwrap();
+    assert_eq!(titles(&p, &ms), ["A", "A 2"]);
+    assert_eq!(o.texts, [(b.clone(), TextKind::Body, Text::Body(doc("二\n三"))), (a.clone(), TextKind::Body, Text::Body(doc("一")))]);
+    // Reads see the operation before it is written.
+    assert_eq!(body(&p, &b), "二\n三");
+    let q = reopen(&p);
+    assert_eq!((body(&q, &a), body(&q, &b)), ("一".into(), "二\n三".into()));
+    assert!(q.repairs().is_empty(), "{:?}", q.repairs());
+    let snaps = p.snapshots(&a).list();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!((snaps[0].kind, snaps[0].reason), (SnapshotKind::Auto, Some(Reason::Split)));
+    assert_eq!(p.snapshots(&a).read(&snaps[0].id).unwrap().plain_text(), "一\n二\n三");
+
+    let u = p.undo().unwrap().unwrap();
+    assert_eq!(u.texts, [(a.clone(), TextKind::Body, Text::Body(doc("一\n二\n三")))]);
+    assert!(p.in_trash(&b));
+    let q = reopen(&p);
+    assert_eq!((body(&q, &a), body(&q, &b)), ("一\n二\n三".into(), "二\n三".into()));
+    p.redo().unwrap().unwrap();
+    assert_eq!(titles(&p, &ms), ["A", "A 2"]);
+    assert_eq!(body(&reopen(&p), &a), "一");
+}
+
+/// An entry whose text was typed into since is refused; a pane's newer text
+/// counts over the file (ED-46).
+#[test]
+fn undo_checks_texts() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "一二");
+    p.split(&a, &doc("一二"), Pos::new(0, 3), "B").unwrap();
+    flush(&p);
+    // The pane holds what the split left, though the file differs.
+    let pane = |id: &ItemId, k: TextKind| (*id == a && k == TextKind::Body).then(|| Text::Body(doc("一")));
+    p.save_text(&a, doc("一と"), vec![]);
+    flush(&p);
+    assert_eq!(p.undo_with(&pane).unwrap().unwrap().kind, CommandKind::Split);
+    assert_eq!(body(&reopen(&p), &a), "一二");
+    p.redo().unwrap().unwrap();
+    p.save_text(&a, doc("一と"), vec![]);
+    flush(&p);
+    assert_eq!(p.undo(), Some(Err(StoreError::Changed)));
+    assert_eq!(body(&reopen(&p), &a), "一と");
+}
+
+/// Merge joins texts with a blank line, unites keywords, moves children to
+/// the survivor and trashes the rest (ED-45); undo puts everything back.
+#[test]
+fn merge_and_its_undo() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    p.update_manifest(|m| {
+        for k in ["k1", "k2"] {
+            m.keywords.push(Keyword { id: k.into(), name: k.into(), color: String::new() });
+        }
+    });
+    let a = written(&mut p, "A", "あ");
+    let b = written(&mut p, "B", "い");
+    let c = written(&mut p, "C", "");
+    let d = text(&mut p, ItemKind::Text, "D", Place::LastIn(b.clone()));
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec!["k1".into()])).unwrap();
+    p.set_meta(std::slice::from_ref(&b), MetaChange::Keywords(vec!["k2".into(), "k1".into()])).unwrap();
+    p.save_plain(&b, TextKind::Synopsis, "要約");
+    flush(&p);
+    assert_eq!(p.merge_plan(std::slice::from_ref(&c)), Err(StoreError::NothingToMerge));
+    assert_eq!(p.merge_plan(&[a.clone(), d.clone()]), Err(StoreError::NotSiblings));
+    assert_eq!(p.merge_plan(std::slice::from_ref(&a)).unwrap(), [a.clone(), b.clone()]);
+    let plan = p.merge_plan(&[c.clone(), a.clone(), b.clone()]).unwrap();
+    assert_eq!(plan, [a.clone(), b.clone(), c.clone()]);
+    let input = MergeInput {
+        bodies: vec![doc("あ"), doc("い"), doc("")],
+        synopses: vec![String::new(), "要約".into(), String::new()],
+        notes: vec![String::new(); 3],
+    };
+    p.merge(&plan, input).unwrap();
+    let ms = p.manifest().manuscript.clone();
+    assert_eq!(titles(&p, &ms), ["A"]);
+    assert_eq!(titles(&p, &a), ["D"]);
+    assert!(p.in_trash(&b) && p.in_trash(&c));
+    assert_eq!(p.item(&a).unwrap().keywords, ["k1", "k2"]);
+    let q = reopen(&p);
+    assert_eq!(body(&q, &a), "あ\n\nい");
+    assert_eq!(q.plain_file(&a, TextKind::Synopsis).read().unwrap(), "要約");
+    assert_eq!(body(&q, &b), "い", "the absorbed text stays in the trash");
+    assert_eq!(p.snapshots(&b).list().len(), 1);
+
+    p.undo().unwrap().unwrap();
+    assert_eq!(titles(&p, &ms), ["A", "B", "C"]);
+    assert_eq!(titles(&p, &b), ["D"]);
+    let q = reopen(&p);
+    assert_eq!(body(&q, &a), "あ");
+    assert_eq!(q.plain_file(&a, TextKind::Synopsis).read().unwrap(), "");
+    assert!(!q.item_dir(&a).join("synopsis.txt").exists(), "an empty synopsis has no file (PF-2)");
+}
+
+/// Restoring a snapshot snapshots the current text first and can be undone
+/// (SN-5); manual snapshots are never pruned, automatic ones are (SN-4).
+#[test]
+fn snapshots_restore_and_prune() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    p.set_snapshot_limit(2);
+    let a = written(&mut p, "A", "初稿");
+    let manual = p.take_snapshot(&a, &doc("初稿"), SnapshotKind::Manual, "first", None);
+    p.save_text(&a, doc("改稿"), vec![]);
+    flush(&p);
+    let snap = p.snapshots(&a).read(&manual.id).unwrap();
+    let o = p.restore_snapshot(&a, &doc("改稿"), snap).unwrap();
+    assert_eq!(o.texts, [(a.clone(), TextKind::Body, Text::Body(doc("初稿")))]);
+    assert_eq!(body(&reopen(&p), &a), "初稿");
+    let list = p.snapshots(&a).list();
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[0].reason, list[0].kind), (Some(Reason::Restore), SnapshotKind::Auto));
+    assert_eq!(p.snapshots(&a).read(&list[0].id).unwrap().plain_text(), "改稿");
+    p.undo().unwrap().unwrap();
+    assert_eq!(body(&reopen(&p), &a), "改稿");
+    for i in 0..3 {
+        std::thread::sleep(Duration::from_millis(2));
+        p.take_snapshot(&a, &doc(&i.to_string()), SnapshotKind::Auto, "", Some(Reason::Replace));
+    }
+    flush(&p);
+    let list = p.snapshots(&a).list();
+    assert_eq!(list.iter().filter(|s| s.kind == SnapshotKind::Auto).count(), 2);
+    assert!(list.iter().any(|s| s.id == manual.id));
+    p.delete_snapshot(&a, &manual.id);
+    flush(&p);
+    assert!(!p.snapshots(&a).list().iter().any(|s| s.id == manual.id));
+}
+
+/// Synopsis and notes are plain files beside the body (SH-8, §19.2).
+#[test]
+fn synopsis_and_notes() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "");
+    p.save_plain(&a, TextKind::Notes, "メモ\r\n二行目");
+    let q = reopen(&p);
+    assert_eq!(q.plain_file(&a, TextKind::Notes).read().unwrap(), "メモ\n二行目");
+    p.save_plain(&a, TextKind::Notes, "");
+    flush(&p);
+    assert!(!p.item_dir(&a).join("notes.txt").exists());
+}
+
+/// A file changed by another program is not overwritten: the write is held
+/// as a conflict (AS-19, AS-12).
+#[test]
+#[allow(clippy::disallowed_methods, reason = "another program writes the file")]
+fn external_change_is_not_overwritten() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "mine");
+    body(&p, &a);
+    fs::write(p.text_path(&a), "theirs, longer\n").unwrap();
+    p.save_text(&a, doc("mine again"), vec![]);
+    flush(&p);
+    assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
+    assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "theirs, longer\n");
+    assert_eq!(p.resolve_conflict(&a, TextKind::Body, true), Some(Text::Body(doc("mine again"))));
+    flush(&p);
+    assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "mine again\n");
+    let s = p.snapshots(&a).list();
+    assert_eq!(s[0].reason, Some(Reason::Conflict));
+    assert_eq!(p.snapshots(&a).read(&s[0].id).unwrap().plain_text(), "theirs, longer", "their version is kept");
+    // Taking theirs keeps mine as a snapshot, and later writes go through.
+    fs::write(p.text_path(&a), "theirs again\n").unwrap();
+    p.save_text(&a, doc("mine 3"), vec![]);
+    flush(&p);
+    assert_eq!(p.resolve_conflict(&a, TextKind::Body, false), Some(Text::Body(doc("theirs again"))));
+    flush(&p);
+    assert_eq!(p.snapshots(&a).read(&p.snapshots(&a).list()[0].id).unwrap().plain_text(), "mine 3");
+    p.save_text(&a, doc("after"), vec![]);
+    flush(&p);
+    assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "after\n");
+}
+
+/// AS-9, AS-10: unsaved text written at a crash is offered on the next
+/// open and used after a snapshot of what is on disk.
+#[test]
+fn recovered_text_is_used_after_a_snapshot() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "disk");
+    std::thread::sleep(Duration::from_millis(20));
+    crate::recovery::write_unsaved(p.root(), &[(p.text_path(&a), b"crash\n".to_vec())]);
+    let r = crate::recovery::pending(p.root());
+    assert_eq!(r.len(), 1);
+    assert_eq!(p.use_recovered(&r[0]), Text::Body(doc("crash")));
+    let q = reopen(&p);
+    assert_eq!(body(&q, &a), "crash");
+    assert_eq!(q.snapshots(&a).list()[0].reason, Some(Reason::Recovery));
+    assert!(crate::recovery::pending(q.root()).is_empty());
+}
+
+/// A split interrupted at any step is finished or undone on the next open,
+/// and says so; text is never lost (AS-15, AS-16).
+#[test]
+fn interrupted_split_recovers() {
+    let mut completed = false;
+    for n in 0.. {
+        let (dir, mut p) = new_project(Template::Blank);
+        let a = written(&mut p, "A", "一\n二");
+        drop(p);
+        let timing =
+            Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
+        let mut p = Project::open_unlocked_with(&dir, SaveQueue::with(timing, Box::new(fsx::CrashAt::new(n))), Lang::En).unwrap();
+        let b = p.split(&a, &doc("一\n二"), Pos::new(1, 0), "B").unwrap().subject.unwrap();
+        let crashed = p.queue().flush(Duration::from_secs(5)).is_err();
+        drop(p);
+        let q = Project::open_unlocked(&dir, Lang::En).unwrap();
+        if !crashed {
+            assert!(q.repairs().is_empty());
+            assert!(completed, "the commit point was never reached");
+            break;
+        }
+        let kinds: Vec<RepairKind> = q.repairs().iter().map(|r| r.kind.clone()).collect();
+        match q.item(&b) {
+            Some(_) => {
+                completed = true;
+                assert_eq!(kinds, [RepairKind::OperationCompleted], "step {n}");
+                assert_eq!((body(&q, &a), body(&q, &b)), ("一".into(), "二".into()), "step {n}");
+            }
+            None => {
+                // Before its record was written, the operation left no trace.
+                let expected: &[RepairKind] = if n == 0 { &[] } else { &[RepairKind::OperationRolledBack] };
+                assert_eq!(kinds, expected, "step {n}");
+                assert_eq!(body(&q, &a), "一\n二", "step {n}");
+                assert!(!q.item_dir(&b).exists(), "step {n}");
+            }
+        }
+        assert!(n < 50);
+    }
+}
+
+/// A multi-item command is one operation: a crash cannot leave half a move.
+#[test]
+fn multi_item_moves_are_journaled() {
+    let (dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let rs = p.manifest().research.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    flush(&p);
+    drop(p);
+    let timing = Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
+    // Step 3 is the commit point: both files are staged, nothing is renamed.
+    let mut p = Project::open_unlocked_with(&dir, SaveQueue::with(timing, Box::new(fsx::CrashAt::new(3))), Lang::En).unwrap();
+    p.move_items(&[a.clone(), b.clone()], Place::LastIn(rs.clone())).unwrap();
+    assert!(p.queue().flush(Duration::from_secs(5)).is_err());
+    drop(p);
+    let q = Project::open_unlocked(&dir, Lang::En).unwrap();
+    assert_eq!(titles(&q, &ms), ["A", "B"]);
+    assert!(titles(&q, &rs).is_empty());
+}
+
+#[test]
+fn split_points() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    for (at, head, tail) in [
+        (Pos::new(1, 0), "一", "二\n三"),
+        (Pos::new(0, 3), "一", "二\n三"),
+        (Pos::new(1, 3), "一\n二", "三"),
+        (Pos::new(2, 3), "一\n二\n三", ""),
+        (Pos::new(0, 0), "", "一\n二\n三"),
+    ] {
+        let a = written(&mut p, "A", "一\n二\n三");
+        let o = p.split(&a, &doc("一\n二\n三"), at, "B").unwrap();
+        let b = o.subject.unwrap();
+        assert_eq!((body(&p, &a), body(&p, &b)), (head.to_string(), tail.to_string()), "{at:?}");
+    }
+}
+
+#[test]
+fn titles_from_selections() {
+    assert_eq!(title_from_selection("  第一章\n 始まり  "), "第一章 始まり");
+    assert_eq!(title_from_selection(&"あ".repeat(80)).chars().count(), 60);
+}
+
+/// Imported files become documents in order, written together, and one undo
+/// takes them all to the trash (EX-10).
+#[test]
+fn import_creates_documents() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let docs = crate::import::read("第一話\n一\n第二話\n二", "f", &crate::import::Options {
+        separator: Some(regex::Regex::new("^第.話$").unwrap()),
+        ..Default::default()
+    });
+    let o = p.import_documents(docs.into_iter().map(|d| (d.title, d.doc)).collect(), Place::LastIn(ms.clone())).unwrap();
+    assert_eq!(titles(&p, &ms), ["第一話", "第二話"]);
+    let q = reopen(&p);
+    assert_eq!(body(&q, &o.items[1]), "二");
+    p.undo().unwrap().unwrap();
+    assert!(p.children(&ms).is_empty());
+}
+
+/// Deleting a keyword takes it off every item and out of the manifest in
+/// one operation (MD-2).
+#[test]
+fn removing_a_value_clears_its_users() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let k = p.add_value(ValueKind::Keyword, "伏線", "");
+    let l = p.add_value(ValueKind::Label, "要確認", "#cc3333");
+    let a = written(&mut p, "A", "");
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec![k.clone()])).unwrap();
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Label(Some(l.clone()))).unwrap();
+    p.remove_value(ValueKind::Keyword, &k).unwrap();
+    let q = reopen(&p);
+    assert!(q.item(&a).unwrap().keywords.is_empty());
+    assert!(q.manifest().keyword(&k).is_none());
+    assert_eq!(q.item(&a).unwrap().label.as_deref(), Some(l.as_str()));
+}
+
+#[test]
+fn emptying_the_trash_removes_folders() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "消す");
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(a.clone()));
+    p.take_snapshot(&a, &doc("消す"), SnapshotKind::Manual, "", None);
+    p.move_to_trash(std::slice::from_ref(&a)).unwrap();
+    flush(&p);
+    assert_eq!(p.empty_trash(), 2);
+    let q = reopen(&p);
+    assert!(q.item(&a).is_none() && q.item(&b).is_none());
+    assert!(!q.item_dir(&a).exists() && !q.item_dir(&b).exists());
+    assert!(q.repairs().is_empty());
+    assert!(p.undo().is_none());
 }

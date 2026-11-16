@@ -9,6 +9,7 @@
 mod commands;
 mod item;
 mod manifest;
+mod snapshots;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests;
@@ -17,20 +18,23 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-pub use commands::{CommandKind, MetaChange, Nudge, Outcome, Place, StoreError};
+pub use commands::{CommandKind, MergeInput, MetaChange, Nudge, Outcome, Place, StoreError, Text, ValueKind, title_from_selection};
 pub use item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
 pub use manifest::{Keyword, Label, Manifest, ManifestError, Status};
+pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
 
+use crate::count;
 use crate::doc::Document;
 use crate::fsx;
 use crate::history::Sequence;
 use crate::i18n::Lang;
+use crate::journal::{self, Operation, RecoveryOutcome};
 use crate::lock::{self, LockError, ProjectLock};
 use crate::notation;
 use crate::order;
-use crate::save_queue::{Folder, SaveQueue};
+use crate::save_queue::{Content, Fingerprints, Folder, SaveQueue};
 use crate::workspace::WorkspaceState;
 
 pub const FORMAT: i64 = 1;
@@ -122,6 +126,13 @@ pub enum RepairKind {
     RootParent,
     IdMismatch,
     InvalidUtf8,
+    /// An operation a crash interrupted was finished (AS-16). `item` names
+    /// the operation.
+    OperationCompleted,
+    /// An operation a crash interrupted was rolled back (AS-16).
+    OperationRolledBack,
+    /// A record of an interrupted operation could not be read and was set aside.
+    OperationUnreadable,
 }
 
 impl RepairKind {
@@ -137,6 +148,9 @@ impl RepairKind {
             Self::RootParent => "repair.root_parent",
             Self::IdMismatch => "repair.id_mismatch",
             Self::InvalidUtf8 => "repair.invalid_utf8",
+            Self::OperationCompleted => "repair.operation_completed",
+            Self::OperationRolledBack => "repair.operation_rolled_back",
+            Self::OperationUnreadable => "repair.operation_unreadable",
         }
     }
 }
@@ -156,31 +170,117 @@ pub struct Body {
     pub invalid_utf8: bool,
 }
 
+/// The text files of an item (§19.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextKind {
+    /// `text.txt`, in canonical notation.
+    Body,
+    /// `synopsis.txt`, plain text.
+    Synopsis,
+    /// `notes.txt`, plain text.
+    Notes,
+}
+
+impl TextKind {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            TextKind::Body => "text.txt",
+            TextKind::Synopsis => "synopsis.txt",
+            TextKind::Notes => "notes.txt",
+        }
+    }
+}
+
 /// An item's body file. The project resolves it; any thread can read it
 /// (AR-21, AR-22).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BodyFile {
     dir: PathBuf,
     path: PathBuf,
+    queue: Weak<SaveQueue>,
+    seen: Fingerprints,
+}
+
+impl std::fmt::Debug for BodyFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BodyFile").field("path", &self.path).finish()
+    }
 }
 
 impl BodyFile {
     /// Reads the body. A missing file is an empty body (PF-2); a redirected
-    /// file or folder is refused (PF-17, SP-6).
+    /// file or folder is refused (PF-17, SP-6). What was read is noted for
+    /// the check before the next write (AS-19).
     pub fn read(&self) -> Result<Body, ReadError> {
-        if fsx::is_redirection(&self.dir) || fsx::is_redirection(&self.path) {
-            return Err(ReadError::Redirected);
+        let bytes = match read_noted(&self.dir, &self.path, &self.queue, &self.seen)? {
+            Read::Pending(Content::Text { doc, .. }) => return Ok(Body { doc, invalid_utf8: false }),
+            Read::Pending(c) => c.recoverable(),
+            Read::File(b) => b,
+        };
+        let Some(bytes) = bytes else { return Ok(Body { doc: Document::new(), invalid_utf8: false }) };
+        Ok(match String::from_utf8(bytes) {
+            Ok(s) => Body { doc: notation::read_document(&s), invalid_utf8: false },
+            Err(e) => Body { doc: notation::read_document(&String::from_utf8_lossy(e.as_bytes())), invalid_utf8: true },
+        })
+    }
+
+    /// Whether the file still holds what Ruqoku last read or wrote (AS-18).
+    pub fn changed_on_disk(&self) -> bool {
+        self.seen.check(&self.path) == crate::save_queue::OnDisk::Changed
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// An item's synopsis or notes (§19.2): plain text, any thread can read it.
+#[derive(Clone)]
+pub struct PlainFile {
+    dir: PathBuf,
+    path: PathBuf,
+    queue: Weak<SaveQueue>,
+    seen: Fingerprints,
+}
+
+impl PlainFile {
+    /// Reads the text; a missing file is empty (PF-2). Line endings become
+    /// line feeds.
+    pub fn read(&self) -> Result<String, ReadError> {
+        let bytes = match read_noted(&self.dir, &self.path, &self.queue, &self.seen)? {
+            Read::Pending(c) => c.recoverable(),
+            Read::File(b) => b,
+        };
+        Ok(bytes.map(|b| notation::normalize_line_endings(&String::from_utf8_lossy(&b))).unwrap_or_default())
+    }
+}
+
+enum Read {
+    /// A write waiting or under way: the file is about to hold this.
+    Pending(Content),
+    /// The file's bytes; None when there is no file.
+    File(Option<Vec<u8>>),
+}
+
+/// Reads a file of an item: what the save queue is about to write there, or
+/// else the file, noting what was read (AS-19).
+fn read_noted(dir: &Path, path: &Path, queue: &Weak<SaveQueue>, seen: &Fingerprints) -> Result<Read, ReadError> {
+    if fsx::is_redirection(dir) || fsx::is_redirection(path) {
+        return Err(ReadError::Redirected);
+    }
+    if let Some(c) = queue.upgrade().and_then(|q| q.pending(path)) {
+        return Ok(Read::Pending(c));
+    }
+    match fsx::read_with_meta(path) {
+        Ok((bytes, meta)) => {
+            seen.note_read(path, Some((&bytes, &meta)));
+            Ok(Read::File(Some(bytes)))
         }
-        match fs::read(&self.path) {
-            Ok(bytes) => Ok(match String::from_utf8(bytes) {
-                Ok(s) => Body { doc: notation::read_document(&s), invalid_utf8: false },
-                Err(e) => {
-                    Body { doc: notation::read_document(&String::from_utf8_lossy(e.as_bytes())), invalid_utf8: true }
-                }
-            }),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Body { doc: Document::new(), invalid_utf8: false }),
-            Err(e) => Err(e.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            seen.note_read(path, None);
+            Ok(Read::File(None))
         }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -199,6 +299,9 @@ pub struct Project {
     revision: u64,
     /// Undo step numbers for every document of the project (ED-53).
     sequence: Sequence,
+    /// Automatic snapshots kept per document (SN-4).
+    snapshot_limit: usize,
+    snapshot_ids: std::sync::Mutex<ulid::Generator>,
     /// Declared before the lock: dropping the project flushes its writes
     /// before the lock is released.
     queue: Arc<SaveQueue>,
@@ -274,9 +377,10 @@ impl Project {
     /// loading repairs is named in `lang` (IN-7).
     pub fn open(path: &Path, force_lock: bool, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        let manifest = Manifest::from_toml(&fs::read_to_string(root.join(MANIFEST))?, lang)?;
+        // The manifest is checked before the lock is taken: a newer format is refused untouched.
+        Manifest::from_toml(&fs::read_to_string(root.join(MANIFEST))?, lang)?;
         let lock = lock::acquire(&root.join(".ruqoku").join("lock"), force_lock)?;
-        let mut p = Self::load(root, manifest, SaveQueue::new(), lang);
+        let mut p = Self::load(root, SaveQueue::new(), lang)?;
         p._lock = Some(lock);
         Ok(p)
     }
@@ -289,13 +393,27 @@ impl Project {
     /// Opens without locking, writing through `queue` (failure injection).
     fn open_unlocked_with(path: &Path, queue: SaveQueue, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        let manifest = Manifest::from_toml(&fs::read_to_string(root.join(MANIFEST))?, lang)?;
-        Ok(Self::load(root, manifest, queue, lang))
+        Manifest::from_toml(&fs::read_to_string(root.join(MANIFEST))?, lang)?;
+        Self::load(root, queue, lang)
     }
 
-    fn load(root: PathBuf, manifest: Manifest, queue: SaveQueue, lang: Lang) -> Project {
+    fn load(root: PathBuf, queue: SaveQueue, lang: Lang) -> Result<Project, OpenError> {
         let mut items: HashMap<ItemId, Item> = HashMap::new();
         let mut repairs = Vec::new();
+        // AS-16: operations a crash interrupted are finished or rolled back first.
+        for r in journal::recover(&root) {
+            let kind = match r.outcome {
+                RecoveryOutcome::Completed => RepairKind::OperationCompleted,
+                RecoveryOutcome::RolledBack => RepairKind::OperationRolledBack,
+                RecoveryOutcome::Unreadable => RepairKind::OperationUnreadable,
+            };
+            repairs.push(Repair { item: r.op, kind });
+        }
+        let seen = queue.fingerprints().clone();
+        let mpath = root.join(MANIFEST);
+        let (mbytes, mmeta) = fsx::read_with_meta(&mpath)?;
+        let manifest = Manifest::from_toml(&String::from_utf8_lossy(&mbytes), lang)?;
+        seen.note_read(&mpath, Some((&mbytes, &mmeta)));
         let mut unreadable: Vec<ItemId> = Vec::new();
         let items_dir = root.join("items");
         fsx::remove_stale_temps(&root);
@@ -324,7 +442,10 @@ impl Project {
                 let parsed = if fsx::is_redirection(&meta) {
                     Err("redirection".to_string())
                 } else {
-                    fs::read_to_string(&meta).map_err(|e| e.to_string()).and_then(|s| Item::from_toml(id.clone(), &s))
+                    fsx::read_with_meta(&meta).map_err(|e| e.to_string()).and_then(|(bytes, m)| {
+                        seen.note_read(&meta, Some((&bytes, &m)));
+                        Item::from_toml(id.clone(), &String::from_utf8_lossy(&bytes))
+                    })
                 };
                 match parsed {
                     Ok(it) => {
@@ -356,12 +477,14 @@ impl Project {
             tx: None,
             revision: 0,
             sequence: Sequence::new(),
+            snapshot_limit: 20,
+            snapshot_ids: std::sync::Mutex::new(ulid::Generator::new()),
             queue: Arc::new(queue),
             _lock: None,
         };
         p.repair_structure(unreadable, lang);
         p.rebuild_children();
-        p
+        Ok(p)
     }
 
     /// PF-12, PF-13, PF-16: recreate missing roots, move orphans, cycles and
@@ -644,7 +767,32 @@ impl Project {
 
     /// An item's body file, to read here or on a background thread.
     pub fn body_file(&self, id: &ItemId) -> BodyFile {
-        BodyFile { dir: self.item_dir(id), path: self.text_path(id) }
+        BodyFile {
+            dir: self.item_dir(id),
+            path: self.text_path(id),
+            queue: Arc::downgrade(&self.queue),
+            seen: self.queue.fingerprints().clone(),
+        }
+    }
+
+    /// An item's synopsis or notes, to read on a background thread (SH-8).
+    ///
+    /// # Panics
+    /// For [`TextKind::Body`], which is read through [`Self::body_file`].
+    pub fn plain_file(&self, id: &ItemId, kind: TextKind) -> PlainFile {
+        assert!(kind != TextKind::Body, "the body is read as a document");
+        let dir = self.item_dir(id);
+        PlainFile {
+            path: dir.join(kind.file_name()),
+            dir,
+            queue: Arc::downgrade(&self.queue),
+            seen: self.queue.fingerprints().clone(),
+        }
+    }
+
+    /// An item's snapshots, to list and read on a background thread (§9).
+    pub fn snapshots(&self, id: &ItemId) -> Snapshots {
+        Snapshots::new(self.item_dir(id))
     }
 
     pub fn read_body(&self, id: &ItemId) -> Result<Body, ReadError> {
@@ -679,6 +827,140 @@ impl Project {
         self.queue.text_changed(&self.text_path(id), Folder::Item { create: false }, doc, blank);
     }
 
+    /// Queues an item's synopsis or notes, saved like body text (SH-8, AS-2);
+    /// empty text removes the file (PF-2).
+    ///
+    /// # Panics
+    /// For [`TextKind::Body`], which is saved through [`Self::save_text`].
+    pub fn save_plain(&self, id: &ItemId, kind: TextKind, text: &str) {
+        assert!(kind != TextKind::Body, "the body is saved as a document");
+        self.queue.plain_changed(&self.item_dir(id).join(kind.file_name()), Folder::Item { create: false }, text);
+    }
+
+    /// How many automatic snapshots each document keeps (SN-4, a setting).
+    pub fn set_snapshot_limit(&mut self, n: usize) {
+        self.snapshot_limit = n.max(1);
+    }
+
+    // ------------------------------------------------------------ snapshots (§9)
+
+    /// Takes a snapshot of `doc` as the text of `id` (SN-1, SN-3). It is
+    /// written at once, the body before its description (PF-18); an
+    /// automatic one prunes the oldest beyond the limit (SN-4).
+    pub fn take_snapshot(
+        &self,
+        id: &ItemId,
+        doc: &Document,
+        kind: SnapshotKind,
+        title: &str,
+        reason: Option<Reason>,
+    ) -> SnapshotInfo {
+        let mut op = Operation::ordered("snapshot");
+        let info = self.snapshot_steps(&mut op, id, doc, kind, title, reason);
+        self.queue.run_op(op);
+        info
+    }
+
+    /// Adds the steps that take a snapshot to `op`.
+    pub(super) fn snapshot_steps(
+        &self,
+        op: &mut Operation,
+        id: &ItemId,
+        doc: &Document,
+        kind: SnapshotKind,
+        title: &str,
+        reason: Option<Reason>,
+    ) -> SnapshotInfo {
+        let chars = count::count_document(doc).primary(self.manifest.primary_count);
+        let info = SnapshotInfo::new(SnapshotId::next(&self.snapshot_ids), kind, title, reason, chars);
+        let s = self.snapshots(id);
+        let folder = Folder::Item { create: true };
+        op.write(s.body_path(&info.id), folder, Content::Text { doc: doc.clone(), blank: Vec::new() });
+        op.write(s.description_path(&info.id), folder, Content::Bytes(Arc::new(info.to_toml().into_bytes())));
+        if kind == SnapshotKind::Auto {
+            let (dir, keep) = (self.item_dir(id), self.snapshot_limit);
+            op.tidy(Arc::new(move || snapshots::prune(&dir, keep)));
+        }
+        info
+    }
+
+    /// "Use recovered text" (AS-10): the text on disk is first kept as an
+    /// automatic snapshot, then the recovered text replaces it and the
+    /// recovery file goes. Returns the text written, for an open pane.
+    pub fn use_recovered(&self, r: &crate::recovery::RecoveredText) -> Text {
+        let path = self.item_dir(&r.id).join(r.kind.file_name());
+        let mut op = Operation::journaled(&self.root, "use_recovered");
+        op.involve(r.id.as_str());
+        let text = match r.kind {
+            TextKind::Body => {
+                let on_disk = self.body_file(&r.id).read().map(|b| b.doc).unwrap_or_default();
+                let title = self.item(&r.id).map(|i| i.title.clone()).unwrap_or_default();
+                self.snapshot_steps(&mut op, &r.id, &on_disk, SnapshotKind::Auto, &title, Some(Reason::Recovery));
+                let doc = notation::read_document(&r.text);
+                op.write(path, Folder::Item { create: false }, Content::Text { doc: doc.clone(), blank: Vec::new() });
+                Text::Body(doc)
+            }
+            _ => {
+                let t = notation::normalize_line_endings(&r.text);
+                op.write(path, Folder::Item { create: false }, Content::Bytes(Arc::new(t.clone().into_bytes())));
+                Text::Plain(t)
+            }
+        };
+        op.remove(r.file.clone());
+        self.queue.run_op(op);
+        text
+    }
+
+    /// Settles a write held because another program changed the file
+    /// (AS-12): keep this version, or take the one on disk. The version
+    /// given up is kept as an automatic snapshot when it is a body (SN-3).
+    /// Returns the text the document now has, for its pane to show.
+    pub fn resolve_conflict(&self, id: &ItemId, kind: TextKind, keep_mine: bool) -> Option<Text> {
+        let path = self.item_dir(id).join(kind.file_name());
+        let mine = self.queue.pending(&path)?;
+        let theirs_bytes = fs::read(&path).unwrap_or_default();
+        let theirs = String::from_utf8_lossy(&theirs_bytes).into_owned();
+        let mine_doc = match &mine {
+            Content::Text { doc, .. } => doc.clone(),
+            c => notation::read_document(&String::from_utf8_lossy(&c.bytes())),
+        };
+        // The version given up is kept before anything overwrites it (AS-15).
+        let mut first = Operation::ordered("conflict");
+        if kind == TextKind::Body {
+            let given_up = if keep_mine { notation::read_document(&theirs) } else { mine_doc.clone() };
+            let title = self.item(id).map(|i| i.title.clone()).unwrap_or_default();
+            self.snapshot_steps(&mut first, id, &given_up, SnapshotKind::Auto, &title, Some(Reason::Conflict));
+        }
+        self.queue.settle(&path, keep_mine, first);
+        let now = if keep_mine {
+            match kind {
+                TextKind::Body => Text::Body(mine_doc),
+                _ => Text::Plain(String::from_utf8_lossy(&mine.bytes()).into_owned()),
+            }
+        } else {
+            // What is on disk now counts as read (AS-19).
+            let _ = match kind {
+                TextKind::Body => self.body_file(id).read().map(|_| ()),
+                k => self.plain_file(id, k).read().map(|_| ()),
+            };
+            match kind {
+                TextKind::Body => Text::Body(notation::read_document(&theirs)),
+                _ => Text::Plain(notation::normalize_line_endings(&theirs)),
+            }
+        };
+        Some(now)
+    }
+
+    /// Deletes a snapshot (§9): its body first, so that a crash leaves only
+    /// a description, which is ignored (PF-18).
+    pub fn delete_snapshot(&self, id: &ItemId, snapshot: &SnapshotId) {
+        let s = self.snapshots(id);
+        let mut op = Operation::ordered("delete_snapshot");
+        op.remove(s.body_path(snapshot));
+        op.remove(s.description_path(snapshot));
+        self.queue.run_op(op);
+    }
+
     /// Queues the machine-local workspace state (§15 scopes).
     pub fn save_workspace_state(&self, state: &WorkspaceState) {
         self.queue.write_now(&self.workspace_path(), Folder::Create, state.to_bytes());
@@ -697,6 +979,14 @@ impl Project {
     /// Queues an item's metadata (AS-3), after any memory-only ancestors so
     /// that a repaired chain is saved with it (AS-20).
     fn queue_item(&mut self, id: &ItemId) {
+        for (path, folder, bytes) in self.item_writes(id) {
+            self.queue.write_now(&path, folder, bytes);
+        }
+    }
+
+    /// The writes that save an item's metadata, after those of any
+    /// memory-only ancestors (AS-20). They count as saved from here on.
+    fn item_writes(&mut self, id: &ItemId) -> Vec<(PathBuf, Folder, Vec<u8>)> {
         let mut chain: Vec<ItemId> = Vec::new();
         let mut cur = self.items.get(id).and_then(|i| i.parent.clone());
         while let Some(c) = cur {
@@ -708,16 +998,15 @@ impl Project {
                 _ => break,
             }
         }
-        for a in chain.iter().rev() {
-            self.queue_item_only(a);
+        chain.reverse();
+        chain.push(id.clone());
+        let mut out = Vec::new();
+        for c in chain {
+            let path = self.item_dir(&c).join("item.toml");
+            let Some(it) = self.items.get_mut(&c) else { continue };
+            out.push((path, Folder::Item { create: it.memory_only }, it.to_toml().into_bytes()));
+            it.memory_only = false;
         }
-        self.queue_item_only(id);
-    }
-
-    fn queue_item_only(&mut self, id: &ItemId) {
-        let path = self.item_dir(id).join("item.toml");
-        let Some(it) = self.items.get_mut(id) else { return };
-        self.queue.write_now(&path, Folder::Item { create: it.memory_only }, it.to_toml().into_bytes());
-        it.memory_only = false;
+        out
     }
 }

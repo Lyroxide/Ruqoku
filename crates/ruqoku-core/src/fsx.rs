@@ -27,6 +27,14 @@ pub trait Committer: Send + Sync {
     fn before(&self, _step: Step) -> io::Result<()> {
         Ok(())
     }
+
+    /// Consulted before each step of a multi-file operation (§14.5), counted
+    /// from 0 across its whole run. An error stops the operation there as a
+    /// crash would: nothing is tidied up, so a test can reopen the project
+    /// and see what recovery makes of it (AS-16).
+    fn before_op_step(&self, _index: usize) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The real committer.
@@ -38,6 +46,36 @@ pub struct FailAt(pub Step);
 impl Committer for FailAt {
     fn before(&self, step: Step) -> io::Result<()> {
         if step == self.0 { Err(io::Error::other(format!("injected failure at {step:?}"))) } else { Ok(()) }
+    }
+}
+
+/// Stops a multi-file operation before its step `n`, as a crash would; from
+/// then on every write fails, as nothing runs after a crash.
+#[cfg(test)]
+pub struct CrashAt(pub usize, pub std::sync::atomic::AtomicBool);
+#[cfg(test)]
+impl CrashAt {
+    pub fn new(n: usize) -> CrashAt {
+        CrashAt(n, std::sync::atomic::AtomicBool::new(false))
+    }
+
+    fn dead(&self) -> io::Result<()> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) { Err(io::Error::other("crashed")) } else { Ok(()) }
+    }
+}
+#[cfg(test)]
+impl Committer for CrashAt {
+    fn before(&self, _step: Step) -> io::Result<()> {
+        self.dead()
+    }
+
+    fn before_op_step(&self, index: usize) -> io::Result<()> {
+        self.dead()?;
+        if index == self.0 {
+            self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(io::Error::other("crash"));
+        }
+        Ok(())
     }
 }
 
@@ -152,6 +190,59 @@ pub fn write_atomic_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::R
     c.before(Step::FlushDir)?;
     flush_dir(dir)?;
     Ok(())
+}
+
+/// Renames a file written in full beside `target` over it, durably (AS-4,
+/// AS-17): the commit of a staged file (§14.5). It keeps the original
+/// file's permissions.
+pub fn commit_staged(staged: &Path, target: &Path) -> io::Result<()> {
+    if let Ok(meta) = fs::metadata(target) {
+        fs::set_permissions(staged, meta.permissions())?;
+    }
+    replace_file(staged, target)?;
+    let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    flush_dir(dir)
+}
+
+/// Removes a file, durably; one already gone is not an error. A link is
+/// removed itself, never what it points to (SP-6).
+pub fn remove_durable(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    flush_dir(dir)
+}
+
+/// Removes a folder with everything in it, durably; one already gone is not
+/// an error. A folder that is a link is removed as a link, so nothing
+/// outside it is touched (SP-6, PF-17).
+pub fn remove_dir_durable(path: &Path) -> io::Result<()> {
+    let r = if is_redirection(path) {
+        fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+    } else {
+        fs::remove_dir_all(path)
+    };
+    match r {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    flush_dir(dir)
+}
+
+/// Reads a file with the size and modification time of what was read, from
+/// the same open file, so that the two describe the same content (AS-19).
+pub fn read_with_meta(path: &Path) -> io::Result<(Vec<u8>, fs::Metadata)> {
+    use std::io::Read;
+    let mut f = File::open(path)?;
+    let meta = f.metadata()?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    f.read_to_end(&mut bytes)?;
+    Ok((bytes, meta))
 }
 
 /// Creates `dir` and any missing parents, flushing each new folder's parent

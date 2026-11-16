@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::export::Profile;
+use crate::layout::Layout;
 use crate::project::{ItemId, WritingMode};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -83,8 +84,15 @@ pub struct WorkspaceState {
     pub tree_visible: bool,
     pub tree_width: f32,
     pub expanded: Vec<ItemId>,
-    /// The panes from left to right (SH-4, PN-1).
+    /// The panes and how they are split (SH-4, PN-1). Read through
+    /// [`WorkspaceState::layout`].
+    #[serde(deserialize_with = "known_or_none")]
+    pub layout: Option<Layout<PaneState>>,
+    /// The panes from left to right, as earlier versions saved them; read
+    /// when there is no layout, never written.
+    #[serde(skip_serializing)]
     pub panes: Vec<PaneState>,
+    /// The active pane's number in reading order (PN-4).
     pub active_pane: usize,
     pub window: Option<WindowState>,
     /// The profile last used for Copy for posting in this project (EX-1).
@@ -106,6 +114,7 @@ impl Default for WorkspaceState {
             tree_visible: true,
             tree_width: 240.0,
             expanded: Vec::new(),
+            layout: None,
             panes: Vec::new(),
             active_pane: 0,
             window: None,
@@ -124,6 +133,12 @@ impl WorkspaceState {
         std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
+    /// The saved layout, mended, or the panes earlier versions saved as a
+    /// row. None when there is neither.
+    pub fn layout(&self) -> Option<Layout<PaneState>> {
+        self.layout.clone().and_then(Layout::sanitized).or_else(|| Layout::row(self.panes.clone())?.sanitized())
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         serde_json::to_vec_pretty(self).unwrap_or_default()
     }
@@ -138,10 +153,26 @@ mod tests {
         let id = ItemId::generate();
         let mut s = WorkspaceState { last_profile: Some(Profile::Narou), ..WorkspaceState::default() };
         s.expanded.push(id.clone());
-        s.panes.push(PaneState { item: Some(id.clone()), ..PaneState::default() });
-        s.panes[0].carets.insert(id, CaretState { para: 2, off: 3, scroll: 10.0 });
+        let mut pane = PaneState { item: Some(id.clone()), ..PaneState::default() };
+        pane.carets.insert(id, CaretState { para: 2, off: 3, scroll: 10.0 });
+        let mut layout = Layout::single(pane.clone());
+        layout.split(0, crate::layout::Axis::Column, PaneState::default()).unwrap();
+        s.layout = Some(layout);
         let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
         assert_eq!(back, s);
+        assert_eq!(back.layout().unwrap().panes()[0], &pane);
+    }
+
+    /// A list of panes saved by an earlier version becomes a row (SH-4).
+    #[test]
+    fn saved_pane_lists_become_a_row() {
+        let s: WorkspaceState = serde_json::from_str(r#"{"panes": [{"zoom": 1.5}, {"zoom": 2.0}], "active_pane": 1}"#).unwrap();
+        let l = s.layout().unwrap();
+        assert_eq!(l.panes().iter().map(|p| p.zoom).collect::<Vec<_>>(), [1.5, 2.0]);
+        assert_eq!(l.rects()[1].x, 0.5);
+        assert!(!String::from_utf8(s.to_bytes()).unwrap().contains("\"panes\""));
+        let s: WorkspaceState = serde_json::from_str(r#"{"layout": {"bad": 1}}"#).unwrap();
+        assert_eq!(s.layout(), None);
     }
 
     fn window(x: f32, y: f32, width: f32, height: f32) -> WindowState {
