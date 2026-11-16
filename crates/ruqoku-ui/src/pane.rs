@@ -8,7 +8,10 @@
 //! same editor over several sources; it follows the tree, so a move, a split
 //! or a trash changes it in place (CV-10).
 
+mod find;
+
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
@@ -21,10 +24,11 @@ use gpui_kit::{
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
-use ruqoku_core::project::{ItemId, ItemKind, WritingMode, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, SnapshotInfo, WritingMode, display_title};
 use ruqoku_core::workspace::{CaretState, PaneState};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Translate, ViewSelection};
 
+use crate::actions::CloseFind;
 use crate::notices::Notices;
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::chrome;
@@ -46,6 +50,12 @@ pub enum PaneEvent {
     Dropped(Vec<ItemId>),
     /// A boundary title was double-clicked: that document alone (CV-8).
     OpenAlone(ItemId),
+    /// The find bar, opened from project search, went past the last match
+    /// or before the first: the next or previous result goes on (SR-4).
+    FindBeyond { forward: bool },
+    /// "Replace all" took an automatic snapshot (SN-3), which the inspector
+    /// lists.
+    SnapshotTaken(ItemId, SnapshotInfo),
 }
 
 pub struct Pane {
@@ -65,8 +75,8 @@ pub struct Pane {
     pending: HashSet<ItemId>,
     /// Members that could not be read, left out of the view.
     unreadable: HashSet<ItemId>,
-    /// Where to put the caret once the documents arrive (EX-3).
-    pending_jump: Option<(ItemId, Pos)>,
+    /// What to select once the documents arrive (EX-3, SR-4).
+    pending_jump: Option<(ItemId, Range<Pos>)>,
     /// The Continuous view's caret and scroll, put back once its documents
     /// arrive (SH-4).
     pending_caret: Option<(ItemId, CaretState)>,
@@ -81,6 +91,8 @@ pub struct Pane {
     /// than this one (PN-7).
     can_split: bool,
     can_close: bool,
+    /// The find bar (ED-32), while it is open.
+    find: Option<find::FindBar>,
     editor_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -143,6 +155,7 @@ impl Pane {
             marked: false,
             can_split: true,
             can_close: false,
+            find: None,
             editor_subs: Vec::new(),
             _subs: subs,
         }
@@ -373,8 +386,8 @@ impl Pane {
                     e.update(cx, |e, cx| e.set_sources(models, cx));
                     self.caret_moved(cx);
                 }
-                if let Some((id, pos)) = self.pending_jump.take() {
-                    self.jump_to(&id, pos, cx);
+                if let Some((id, range)) = self.pending_jump.take() {
+                    self.select_in(&id, range, cx);
                 }
             }
             None => self.show(models, window, cx),
@@ -463,8 +476,14 @@ impl Pane {
         if let Some((id, c)) = self.pending_caret.take() {
             self.place_caret(&id, c, cx);
         }
-        if let Some((id, pos)) = self.pending_jump.take() {
-            self.jump_to(&id, pos, cx);
+        // An open find bar searches the new text, but not within a
+        // selection of the old one.
+        if let Some(bar) = &mut self.find {
+            bar.forget_scope();
+            self.find_changed(false, cx);
+        }
+        if let Some((id, range)) = self.pending_jump.take() {
+            self.select_in(&id, range, cx);
         }
         cx.emit(PaneEvent::Changed);
         cx.notify();
@@ -547,12 +566,25 @@ impl Pane {
     /// Moves the caret to a place in a document the pane shows, now or once
     /// it is read. False when the pane does not show it.
     pub fn jump_to(&mut self, id: &ItemId, pos: Pos, cx: &mut Context<Self>) -> bool {
+        self.select_in(id, pos..pos, cx)
+    }
+
+    /// Selects a range of a document the pane shows, now or once it is
+    /// read, and scrolls it into view (SR-4). False when the pane does not
+    /// show it.
+    pub fn select_in(&mut self, id: &ItemId, range: Range<Pos>, cx: &mut Context<Self>) -> bool {
         if let (Some(src), Some(e)) = (self.source_of(id, cx), self.editor.clone()) {
-            e.update(cx, |e, cx| e.jump_to(DocPos::new(src, pos), cx));
+            e.update(cx, |e, cx| {
+                if range.is_empty() {
+                    e.jump_to(DocPos::new(src, range.start), cx);
+                } else {
+                    e.select_range(src, range, cx);
+                }
+            });
             return true;
         }
         if !self.pending.is_empty() && self.shows(id) {
-            self.pending_jump = Some((id.clone(), pos));
+            self.pending_jump = Some((id.clone(), range));
             return true;
         }
         false
@@ -645,6 +677,14 @@ impl Render for Pane {
             .flex()
             .flex_col()
             .relative()
+            // ED-32: Esc in the text closes the find bar.
+            .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
+                if this.find_open() {
+                    this.close_find(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             // TR-7: items dragged from the tree open here.
             .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
                 this.focus(window, cx);
@@ -715,6 +755,7 @@ impl Render for Pane {
             let e = editor.read(cx);
             (e.mode(), e.zoom(), e.caret_source().read(cx).buffer().is_read_only())
         };
+        let find = self.render_find(cx);
         let mode_label = match mode {
             WritingMode::Vertical => lang.t("mode.toggle_v"),
             WritingMode::Horizontal => lang.t("mode.toggle_h"),
@@ -793,6 +834,6 @@ impl Render for Pane {
                     }),
                 ),
             );
-        root.child(header).child(div().flex_1().min_h_0().child(editor)).child(footer)
+        root.child(header).children(find).child(div().flex_1().min_h_0().child(editor)).child(footer)
     }
 }

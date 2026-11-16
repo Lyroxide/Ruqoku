@@ -12,11 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input as text_input;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, PromptLevel, Render,
+    AnyElement, App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, PromptLevel, Render,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
@@ -25,15 +26,17 @@ use ruqoku_core::export::Profile;
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{
-    ItemId, ItemKind, MergeInput, Project, SnapshotKind, StoreError, TextKind, WritingMode, display_title,
-    title_from_selection,
+    ItemId, ItemKind, MergeInput, Project, Replacement, SnapshotKind, StoreError, Text, TextKind, WritingMode,
+    display_title, title_from_selection,
 };
+use ruqoku_core::search::{self as rsearch, Field, Hit, Matcher, Query};
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
 use ruqoku_core::layout::{self, Layout, Node};
 use ruqoku_core::recovery::{self, RecoveredText};
-use ruqoku_core::workspace::{INSPECTOR_WIDTHS, PaneState, WindowState, WorkspaceState};
+use ruqoku_core::keymap::Platform;
+use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, WindowState, WorkspaceState};
 use ruqoku_editor::Translate;
-use ruqoku_editor::keymap::context::WORKSPACE;
+use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
 use crate::actions::*;
 use crate::finder::{Finder, FinderEvent, FinderKind};
@@ -43,6 +46,8 @@ use crate::pane::{Pane, PaneEvent};
 use crate::placement;
 use crate::posting::{self, Chooser, ChooserEvent, Purpose};
 use crate::project::{ProjectEvent, ProjectModel};
+use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
+use crate::search::{ItemText, SearchEvent, SearchPanel, SidebarTab, TextSource, text_range};
 use crate::theme::{Chrome, chrome};
 use crate::tree::{TreeCommand, TreeEvent, TreeView};
 
@@ -98,16 +103,39 @@ struct Slot {
     _subs: Vec<Subscription>,
 }
 
+/// A replace in project waiting for the writer to confirm its preview (SR-5).
+struct PendingReplace {
+    preview: Entity<ReplacePreview>,
+    matcher: Matcher,
+    fields: Vec<Field>,
+    with: String,
+    /// The texts the preview was made from.
+    texts: Vec<ItemText>,
+    _sub: Subscription,
+}
+
 pub struct Workspace {
     project: Entity<ProjectModel>,
     /// The layout as last saved (SH-4).
     state: WorkspaceState,
     focus: FocusHandle,
     tree: Entity<TreeView>,
+    /// Project search (§8.2), the sidebar's other tab.
+    search: Entity<SearchPanel>,
+    /// The title bar's search field (SH-5), and the text last acted on:
+    /// the field reports changes also when its text stays the same.
+    title_search: Entity<text_input::InputState>,
+    title_text: String,
+    sidebar: SidebarTab,
+    replace: Option<PendingReplace>,
     inspector: Entity<Inspector>,
     /// The tree was used last, so the inspector shows its selection rather
     /// than the active pane's document (SH-9, CV-8).
     inspect_tree: bool,
+    /// A project search result matched in its synopsis or notes, which the
+    /// inspector shows until the writer moves on, even when the pane shows
+    /// a folder's children (SR-4).
+    inspect_result: Option<ItemId>,
     /// The panes and their splits (PN-1).
     layout: Layout<Slot>,
     /// The active pane's number in reading order (PN-4).
@@ -145,9 +173,23 @@ impl Workspace {
         let tree = cx.new(|cx| TreeView::new(project.clone(), notices.clone(), &state.expanded, cx));
         let (tab, share) = (state.inspector_tab.unwrap_or_default(), state.synopsis_share);
         let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, share, window, cx));
+        let search = cx.new(|cx| SearchPanel::new(project.clone(), window, cx));
+        let hint = cx.t("search.title_hint");
+        let title_search = cx.new(|cx| text_input::InputState::new(window, cx).placeholder(hint));
         let tree_focus = tree.read(cx).focus_handle(cx);
         let subs = vec![
+            cx.subscribe_in(&title_search, window, |ws: &mut Self, _, ev: &text_input::InputEvent, window, cx| {
+                match ev {
+                    text_input::InputEvent::Change => ws.title_typed(window, cx),
+                    text_input::InputEvent::PressEnter { shift, .. } => {
+                        let forward = !*shift;
+                        ws.search.update(cx, |s, cx| s.step(forward, cx));
+                    }
+                    _ => {}
+                }
+            }),
             cx.subscribe_in(&tree, window, Self::on_tree_event),
+            cx.subscribe_in(&search, window, Self::on_search_event),
             cx.on_focus_in(&tree_focus, window, |ws: &mut Self, window, cx| {
                 if !ws.inspect_tree {
                     ws.inspect_tree = true;
@@ -165,7 +207,7 @@ impl Workspace {
             cx.subscribe(&project, |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
                 ProjectEvent::Repaired => ws.load_report(cx),
                 ProjectEvent::TextChanged(_) | ProjectEvent::Counted | ProjectEvent::Loaded(..) => cx.notify(),
-                ProjectEvent::PlainChanged(..) => {}
+                ProjectEvent::PlainChanged(..) | ProjectEvent::PlainSaved(_) => {}
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
         ];
@@ -180,8 +222,14 @@ impl Workspace {
             state,
             focus: cx.focus_handle(),
             tree,
+            search,
+            title_search,
+            title_text: String::new(),
+            sidebar: SidebarTab::Tree,
+            replace: None,
             inspector,
             inspect_tree: false,
+            inspect_result: None,
             layout,
             active: 0,
             recovery: Vec::new(),
@@ -273,6 +321,29 @@ impl Workspace {
         &self.notices
     }
 
+    pub fn search(&self) -> &Entity<SearchPanel> {
+        &self.search
+    }
+
+    pub fn title_search(&self) -> &Entity<text_input::InputState> {
+        &self.title_search
+    }
+
+    /// Quick open or the command palette, while open.
+    pub fn finder(&self) -> Option<&Entity<Finder>> {
+        self.finder.as_ref().map(|(f, _)| f)
+    }
+
+    /// The sidebar tab shown (§4.3).
+    pub fn sidebar(&self) -> SidebarTab {
+        self.sidebar
+    }
+
+    /// The preview of a replace in project, while it waits (SR-5).
+    pub fn replace_preview(&self) -> Option<&Entity<ReplacePreview>> {
+        self.replace.as_ref().map(|r| &r.preview)
+    }
+
     pub fn inspector(&self) -> &Entity<Inspector> {
         &self.inspector
     }
@@ -316,6 +387,7 @@ impl Workspace {
         match ev {
             PaneEvent::Activated => {
                 self.inspect_tree = false;
+                self.inspect_result = None;
                 if self.active != i {
                     self.active = i;
                     self.save_state(cx);
@@ -351,6 +423,10 @@ impl Workspace {
                     p.focus(window, cx);
                 });
             }
+            PaneEvent::FindBeyond { forward } => self.find_beyond(i, *forward, window, cx),
+            PaneEvent::SnapshotTaken(id, info) => {
+                self.inspector.update(cx, |ins, cx| ins.snapshot_taken(id, info.clone(), cx));
+            }
         }
     }
 
@@ -368,10 +444,13 @@ impl Workspace {
     }
 
     /// The inspector shows the tree's selection when the tree was used
-    /// last, otherwise the document holding the active pane's caret (SH-9).
+    /// last, a search result matched in its synopsis or notes after it is
+    /// opened, otherwise the document holding the active pane's caret (SH-9).
     fn update_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = if self.inspect_tree {
             self.tree.read(cx).selection(cx)
+        } else if let Some(id) = &self.inspect_result {
+            vec![id.clone()]
         } else {
             self.active_pane().read(cx).item().cloned().into_iter().collect()
         };
@@ -383,6 +462,7 @@ impl Workspace {
     /// root in the Continuous view (§6.1). A document the pane's Continuous
     /// view already shows is scrolled to instead (CV-9).
     pub fn open_in(&mut self, i: usize, id: &ItemId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.inspect_result = None;
         let p = self.project.read(cx).project();
         let Some(kind) = p.item(id).map(|it| it.kind) else { return };
         if *id == p.manifest().trash || !kind.can_have_children() {
@@ -544,6 +624,7 @@ impl Workspace {
             }
             TreeEvent::Run(command, items) => self.run_tree_command(*command, items.clone(), window, cx),
             TreeEvent::Changed => self.save_state(cx),
+            TreeEvent::ShowSearch => self.show_sidebar(SidebarTab::Search, window, cx),
         }
     }
 
@@ -556,6 +637,276 @@ impl Workspace {
             TreeCommand::Export => self.open_chooser_for(Purpose::Export, items, window, cx),
             TreeCommand::EmptyTrash => self.empty_trash(window, cx),
         }
+    }
+
+    // ------------------------------------------------------------ find and search (§5.12, §8.2)
+
+    /// `Mod+F` and `Mod+H` (ED-32, ED-33): the active pane's find bar.
+    fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane().clone();
+        if pane.read(cx).editor().is_some() {
+            pane.update(cx, |p, cx| p.open_find(replace, window, cx));
+        }
+    }
+
+    /// `F3` and `Shift+F3` (ED-32): the next or previous match in the active pane.
+    fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane().clone();
+        if pane.read(cx).editor().is_some() {
+            pane.update(cx, |p, cx| p.find_step(forward, window, cx));
+        }
+    }
+
+    /// `Mod+Shift+F` (SR-1): the Search tab, with the selection as its query
+    /// when it lies within one paragraph.
+    fn find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.active_pane().read(cx).selected_phrase(cx);
+        self.show_sidebar(SidebarTab::Search, window, cx);
+        self.search.update(cx, |s, cx| s.open(text, false, window, cx));
+    }
+
+    /// Shows a tab of the sidebar, and the sidebar if it is hidden (§4.3).
+    fn show_sidebar(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.tree_visible {
+            self.state.tree_visible = true;
+            self.save_state(cx);
+        }
+        if self.sidebar != tab {
+            self.sidebar = tab;
+            match tab {
+                SidebarTab::Tree => self.tree.read(cx).focus_handle(cx).focus(window, cx),
+                SidebarTab::Search => self.search.update(cx, |s, cx| s.open(None, false, window, cx)),
+            }
+        }
+        cx.notify();
+    }
+
+    /// SH-5: what is typed in the title bar's field is searched for in the
+    /// sidebar's Search tab as it is typed, the focus staying in the field,
+    /// where `Enter` opens the results in turn. A leading `>` opens the
+    /// command palette with what follows, once no composition is under way.
+    fn title_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.title_search.clone();
+        let (text, composing) =
+            input.update(cx, |s, cx| (s.value().to_string(), s.marked_text_range(window, cx).is_some()));
+        if text == self.title_text {
+            return;
+        }
+        if let Some(rest) = text.strip_prefix('>').or_else(|| text.strip_prefix('＞')) {
+            if !composing {
+                self.title_text.clear();
+                input.update(cx, |s, cx| s.set_value("", window, cx));
+                self.open_finder(FinderKind::Commands, window, cx);
+                if let Some((f, _)) = &self.finder {
+                    f.update(cx, |f, cx| f.set_query(rest, window, cx));
+                }
+            }
+            return;
+        }
+        self.title_text = text.clone();
+        if !self.state.tree_visible {
+            self.state.tree_visible = true;
+            self.save_state(cx);
+        }
+        self.sidebar = SidebarTab::Search;
+        self.search.update(cx, |s, cx| s.set_query(&text, window, cx));
+        cx.notify();
+    }
+
+    fn on_search_event(&mut self, _: &Entity<SearchPanel>, ev: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            SearchEvent::Open { item, hit, query } => self.open_result(self.active, item, hit, query, window, cx),
+            SearchEvent::Replace { query, fields, items, with } => {
+                self.preview_replace(query, fields.clone(), items, with.clone(), window, cx)
+            }
+            SearchEvent::ShowTree => self.show_sidebar(SidebarTab::Tree, window, cx),
+            // SH-5: the title bar's field shows the query searched, so that
+            // Enter there goes through the results shown.
+            SearchEvent::Searched(text) => {
+                if self.title_search.read(cx).value().as_ref() != text.as_str() {
+                    self.title_search.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                }
+                self.title_text = text.clone();
+            }
+        }
+    }
+
+    /// SR-4: a result opens in a pane with every match of the query
+    /// highlighted and the one chosen selected. A match in the synopsis or
+    /// the notes shows in the inspector.
+    fn open_result(&mut self, i: usize, item: &ItemId, hit: &Hit, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_in(i, item, false, window, cx);
+        let Some(pane) = self.pane_at(i) else { return };
+        if pane.read(cx).shows(item) {
+            pane.update(cx, |p, cx| {
+                p.find_linked(query, window, cx);
+                if let Some(r) = text_range(hit) {
+                    p.select_in(item, r, cx);
+                }
+            });
+        }
+        let kind = match hit.field {
+            Field::Synopsis => Some(TextKind::Synopsis),
+            Field::Notes => Some(TextKind::Notes),
+            _ => None,
+        };
+        if kind.is_some() {
+            self.inspect_tree = false;
+            self.inspect_result = Some(item.clone());
+            if !self.state.inspector_visible {
+                self.state.inspector_visible = true;
+                self.save_state(cx);
+            }
+            self.inspector.update(cx, |ins, cx| ins.set_tab(InspectorTab::Synopsis, window, cx));
+        }
+        self.activated(window, cx);
+        if let Some(kind) = kind {
+            let (id, line, range, focus) = (item.clone(), hit.para, hit.range.clone(), self.focus.clone());
+            self.inspector.update(cx, |ins, cx| ins.reveal(id, kind, line, range, focus, window, cx));
+        }
+    }
+
+    /// SR-4: F3 past the last match of a result goes on into the next item
+    /// with results.
+    fn find_beyond(&mut self, i: usize, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane_at(i) else { return };
+        let from = pane.read(cx).item().cloned();
+        let Some(query) = self.search.read(cx).searched().cloned() else { return };
+        let next = self.search.update(cx, |s, cx| s.next_item(from.as_ref(), forward, cx));
+        if let Some((item, hit)) = next {
+            self.open_result(i, &item, &hit, &query, window, cx);
+        }
+    }
+
+    /// SR-5: the texts of the items are read in the background (AR-21),
+    /// and the changes shown for the writer to confirm.
+    fn preview_replace(
+        &mut self,
+        query: &Query,
+        fields: Vec<Field>,
+        items: &[ItemId],
+        with: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(matcher) = Matcher::new(query) else { return };
+        self.commit_compositions(window, cx);
+        let sources: Vec<TextSource> = {
+            let app: &App = cx;
+            let m = self.project.read(app);
+            items.iter().filter_map(|id| TextSource::new(m, id, &fields, app)).collect()
+        };
+        let read = cx.background_spawn(async move { sources.into_iter().map(TextSource::read).collect::<Vec<_>>() });
+        cx.spawn_in(window, async move |ws, cx| {
+            let read = read.await;
+            let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
+                ws.show_replace_preview(matcher, fields, with, read, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn show_replace_preview(
+        &mut self,
+        matcher: Matcher,
+        fields: Vec<Field>,
+        with: String,
+        read: Vec<(ItemText, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = cx.lang();
+        let failed = read.iter().filter(|(_, bad)| *bad).count();
+        let texts: Vec<ItemText> = read.into_iter().map(|(t, _)| t).collect();
+        let items: Vec<PreviewItem> = {
+            let p = self.project.read(cx).project();
+            texts
+                .iter()
+                .filter_map(|t| {
+                    let plan = rsearch::plan_replace(&matcher, &t.texts(), &fields, &with);
+                    let title = p.item(&t.id).map(|it| display_title(it, lang))?;
+                    (!plan.lines.is_empty()).then(|| PreviewItem { id: t.id.clone(), title, plan, checked: true })
+                })
+                .collect()
+        };
+        if failed > 0 {
+            let msg = lang.t_args("search.unreadable", &[("n", &i18n::format_int(failed))]);
+            self.notices.update(cx, |n, cx| n.error(msg, cx));
+        }
+        if items.is_empty() {
+            self.notices.update(cx, |n, cx| n.text(lang.t("replace.nothing"), cx));
+            return;
+        }
+        let preview = cx.new(|cx| ReplacePreview::new(items, cx));
+        let sub = cx.subscribe_in(&preview, window, |ws: &mut Self, _, ev: &PreviewEvent, window, cx| match ev {
+            PreviewEvent::Confirm => ws.confirm_replace(window, cx),
+            PreviewEvent::Cancel => ws.close_replace(window, cx),
+        });
+        preview.read(cx).focus_handle(cx).focus(window, cx);
+        self.replace = Some(PendingReplace { preview, matcher, fields, with, texts, _sub: sub });
+        cx.notify();
+    }
+
+    fn close_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.replace.take().is_some() {
+            self.search.read(cx).query_input().read(cx).focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// SR-5: replaces in the items chosen, after an automatic snapshot of
+    /// every document it changes; one step on the tree's undo stack. An open
+    /// document is replaced in as it is now, typing since the preview
+    /// included.
+    fn confirm_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self.replace.take() else { return };
+        self.commit_compositions(window, cx);
+        let chosen: HashSet<ItemId> = r.preview.read(cx).chosen().iter().map(|it| it.id.clone()).collect();
+        let (mut reps, mut n) = (Vec::new(), 0);
+        for t in r.texts.iter().filter(|t| chosen.contains(&t.id)) {
+            let mut t = t.clone();
+            if t.body.is_some()
+                && let Some(d) = self.project.read(cx).open_doc(&t.id)
+            {
+                t.body = Some(d.read(cx).doc().clone());
+            }
+            let plan = rsearch::plan_replace(&r.matcher, &t.texts(), &r.fields, &r.with);
+            n += plan.lines.len();
+            let mut texts = Vec::new();
+            if let (Some(before), Some(after)) = (t.body, plan.body) {
+                texts.push((TextKind::Body, Text::Body(before), Text::Body(after)));
+            }
+            if let Some(after) = plan.synopsis {
+                texts.push((TextKind::Synopsis, Text::Plain(t.synopsis.clone()), Text::Plain(after)));
+            }
+            if let Some(after) = plan.notes {
+                texts.push((TextKind::Notes, Text::Plain(t.notes.clone()), Text::Plain(after)));
+            }
+            if plan.title.is_some() || !texts.is_empty() {
+                reps.push(Replacement { id: t.id.clone(), title: plan.title, texts });
+            }
+        }
+        if !reps.is_empty() {
+            let result = self.project.update(cx, |m, cx| {
+                let r = m.command(cx, |p| p.replace_in_project(&reps));
+                if let Ok(o) = &r {
+                    m.apply_texts(&o.texts, cx);
+                }
+                r
+            });
+            match result {
+                Ok(_) => {
+                    let (n, items) = (i18n::format_int(n), i18n::format_int(reps.len()));
+                    let msg = cx.t_args("replace.done", &[("n", &n), ("items", &items)]);
+                    self.notices.update(cx, |nt, cx| nt.text(msg, cx));
+                    self.inspector.update(cx, |i, cx| i.snapshots_changed(window, cx));
+                    self.search.update(cx, |s, cx| s.refresh(cx));
+                }
+                Err(e) => self.refused(e, cx),
+            }
+        }
+        self.search.read(cx).query_input().read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
     }
 
     // ------------------------------------------------------------ layout state (SH-2, SH-4)
@@ -1308,18 +1659,36 @@ impl Workspace {
         let title = self.title(cx);
         let tree_visible = self.state.tree_visible;
         let inspector_visible = self.state.inspector_visible;
+        // SH-5: centred, between two sides of equal width. A press in it
+        // edits the text rather than moving the window.
+        let search = div()
+            .flex_none()
+            .w(px(320.0))
+            .max_w(gpui_kit::relative(0.4))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // The field reports Enter and passes it on; taken here, so that
+            // it is not typed as text over a selection.
+            .on_action(|_: &text_input::Enter, _, _| {})
+            .child(text_input::Input::new(&self.title_search).small());
         gpui_kit::component::TitleBar::new()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .overflow_hidden()
                     .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("app.name")))
-                    .child(div().text_sm().text_color(c.muted).child(title)),
+                    .child(div().text_sm().text_color(c.muted).truncate().child(title)),
             )
+            .child(search)
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
+                    .justify_end()
                     .items_center()
                     .gap_1()
                     .pr_2()
@@ -1569,8 +1938,13 @@ impl Render for Workspace {
                 .flex_none()
                 .h_full()
                 .on_drag_move(cx.listener(Self::drag_tree_edge))
-                // The tree re-renders only when it is notified, not on every frame of the text.
-                .child(self.tree.clone().cached(StyleRefinement::default().size_full()))
+                // The sidebar re-renders only when it is notified, not on every frame of the text.
+                .child(match self.sidebar {
+                    SidebarTab::Tree => self.tree.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
+                    SidebarTab::Search => {
+                        self.search.clone().cached(StyleRefinement::default().size_full()).into_any_element()
+                    }
+                })
                 // SH-2: its edge is dragged to resize it; a double click puts it back.
                 .child(
                     resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
@@ -1584,6 +1958,7 @@ impl Render for Workspace {
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
         let status = self.render_status_bar(&c, cx);
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
+        let replace = self.replace.as_ref().map(|r| r.preview.clone());
         div()
             .key_context(WORKSPACE)
             .track_focus(&self.focus)
@@ -1608,6 +1983,18 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.toggle_continuous(w, cx)))
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
             .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))
+            .on_action(cx.listener(|ws, _: &Find, w, cx| ws.find(false, w, cx)))
+            .on_action(cx.listener(|ws, _: &Replace, w, cx| ws.find(true, w, cx)))
+            .on_action(cx.listener(|ws, _: &FindNext, w, cx| ws.find_step(true, w, cx)))
+            .on_action(cx.listener(|ws, _: &FindPrevious, w, cx| ws.find_step(false, w, cx)))
+            .on_action(cx.listener(|ws, _: &FindInProject, w, cx| ws.find_in_project(w, cx)))
+            // A text field takes these keys first, and hands them on when it
+            // does not search itself: Mod+F, and Ctrl+H, or Cmd+Shift+F on macOS.
+            .on_action(cx.listener(|ws, _: &text_input::Search, w, cx| ws.find(false, w, cx)))
+            .on_action(cx.listener(|ws, _: &text_input::Replace, w, cx| match keymap::platform(cx) {
+                Platform::Mac => ws.find_in_project(w, cx),
+                Platform::Other => ws.find(true, w, cx),
+            }))
             .on_action(cx.listener(|ws, _: &CopyForPosting, window, cx| ws.open_chooser(Purpose::Copy, window, cx)))
             .on_action(cx.listener(|ws, _: &Export, window, cx| ws.open_chooser(Purpose::Export, window, cx)))
             .on_action(cx.listener(Self::next_warning))
@@ -1644,6 +2031,7 @@ impl Render for Workspace {
             .child(status)
             .child(self.notices.clone())
             .when_some(chooser, |d, ch| d.child(ch))
+            .when_some(replace, |d, r| d.child(r))
             .when_some(finder, |d, f| d.child(f))
             .when_some(recovery, |d, r| d.child(r))
     }

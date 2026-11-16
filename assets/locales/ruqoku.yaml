@@ -388,6 +388,12 @@ cmd.merge: {en: "Merge documents", ja: "文書を結合"}
 cmd.take_snapshot: {en: "Take snapshot", ja: "スナップショットを撮る"}
 cmd.quick_open: {en: "Quick open", ja: "クイックオープン"}
 cmd.command_palette: {en: "Command palette", ja: "コマンドパレット"}
+cmd.find: {en: "Find", ja: "検索"}
+cmd.replace: {en: "Replace", ja: "置換"}
+cmd.find_next: {en: "Find next", ja: "次を検索"}
+cmd.find_previous: {en: "Find previous", ja: "前を検索"}
+cmd.find_in_project: {en: "Search in project", ja: "プロジェクト内を検索"}
+cmd.close_find: {en: "Close the find bar", ja: "検索バーを閉じる"}
 cmd.tree_up: {en: "Previous item", ja: "前の項目へ"}
 cmd.tree_down: {en: "Next item", ja: "次の項目へ"}
 cmd.tree_expand: {en: "Expand", ja: "展開"}
@@ -492,3 +498,46 @@ inspector.delete_snapshot: {en: "Delete this snapshot permanently?", ja: "この
 snapshot.restored: {en: "Snapshot restored", ja: "スナップショットに戻しました"}
 snapshot.taken_n: {en: "Took {n} snapshots", ja: "{n}件のスナップショットを撮りました"}
 split.one_document: {en: "Select text within one document to use it as the title", ja: "題にする文字列は一つの文書の中で選んでください"}
+
+# Find and replace, project search (§5.12, §8.2)
+find.placeholder: {en: "Find", ja: "検索"}
+find.with: {en: "Replace with", ja: "置換後の文字列"}
+find.count: {en: "{n} / {total}", ja: "{n} / {total}"}
+find.total: {en: "{total} found", ja: "{total}件"}
+find.none: {en: "No results", ja: "見つかりません"}
+find.error.empty: {en: "Type something to find", ja: "検索する文字列を入力してください"}
+find.error.invalid: {en: "Invalid regular expression", ja: "正規表現が正しくありません"}
+find.match_case: {en: "Match case", ja: "大文字と小文字を区別"}
+find.fold_width: {en: "Match full-width and half-width forms", ja: "全角と半角を区別しない"}
+find.fold_kana: {en: "Match hiragana and katakana", ja: "ひらがなとカタカナを区別しない"}
+find.regex: {en: "Regular expression", ja: "正規表現"}
+find.include_ruby: {en: "Include ruby text", ja: "ルビも検索"}
+find.within: {en: "Within selection", ja: "選択範囲内"}
+find.within_none: {en: "Select the text to search within first", ja: "検索する範囲を先に選択してください"}
+find.previous: {en: "Previous match", ja: "前の一致"}
+find.next: {en: "Next match", ja: "次の一致"}
+find.show_replace: {en: "Show or hide replace", ja: "置換の表示を切り替え"}
+find.close: {en: "Close", ja: "閉じる"}
+find.replace: {en: "Replace", ja: "置換"}
+find.replace_all: {en: "Replace all", ja: "すべて置換"}
+find.replaced: {en: "Replaced {n}", ja: "{n}件を置換しました"}
+find.ruby_skipped: {en: "Matches in ruby text are not replaced", ja: "ルビの中の一致は置換しません"}
+search.title: {en: "Search", ja: "検索"}
+search.placeholder: {en: "Search in project", ja: "プロジェクト内を検索"}
+search.title_hint: {en: "Search the project, or > for commands", ja: "プロジェクトを検索（> でコマンド）"}
+search.summary: {en: "{n} results in {items} items", ja: "{items}項目に{n}件"}
+search.searching: {en: "Searching…", ja: "検索中…"}
+search.truncated: {en: "Too many results; showing the first ones", ja: "結果が多すぎるため、最初の分だけを表示しています"}
+search.unreadable: {en: "{n} could not be read", ja: "{n}件を読み込めませんでした"}
+search.replace_all: {en: "Replace in project…", ja: "プロジェクト内で置換…"}
+search.field.title: {en: "Title", ja: "タイトル"}
+search.field.text: {en: "Text", ja: "本文"}
+search.field.synopsis: {en: "Synopsis", ja: "あらすじ"}
+search.field.notes: {en: "Notes", ja: "メモ"}
+search.field.keywords: {en: "Keywords", ja: "キーワード"}
+replace.title: {en: "Replace in project", ja: "プロジェクト内で置換"}
+replace.summary: {en: "{n} changes in {items} items", ja: "{items}項目で{n}件を置換"}
+replace.cancel: {en: "Cancel", ja: "キャンセル"}
+replace.confirm: {en: "Replace", ja: "置換"}
+replace.nothing: {en: "Nothing to replace", ja: "置換するものがありません"}
+replace.done: {en: "Replaced {n} in {items} items", ja: "{items}項目で{n}件を置換しました"}

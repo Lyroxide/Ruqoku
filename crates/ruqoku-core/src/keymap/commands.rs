@@ -277,6 +277,15 @@ pub static COMMANDS: &[Command] = &[
     // Finding things (§4.8).
     shown("ruqoku::QuickOpen", "cmd.quick_open", W, &[(W, Any, "secondary-p")]),
     shown("ruqoku::CommandPalette", "cmd.command_palette", W, &[(W, Any, "secondary-shift-p")]),
+    // Find and replace (§5.12) act on the active pane wherever focus is;
+    // project search (§8.2) opens the sidebar's Search tab.
+    shown("ruqoku::Find", "cmd.find", W, &[(W, Any, "secondary-f")]),
+    shown("ruqoku::Replace", "cmd.replace", W, &[(W, Pc, "ctrl-h"), (W, Mac, "cmd-alt-f")]),
+    shown("ruqoku::FindNext", "cmd.find_next", W, &[(W, Any, "f3"), (W, Mac, "cmd-g")]),
+    shown("ruqoku::FindPrevious", "cmd.find_previous", W, &[(W, Any, "shift-f3"), (W, Mac, "cmd-shift-g")]),
+    shown("ruqoku::FindInProject", "cmd.find_in_project", W, &[(W, Any, "secondary-shift-f")]),
+    // Esc from the text closes the pane's find bar (ED-32), as it does in the bar.
+    hidden("ruqoku::CloseFind", "cmd.close_find", E, &[(E, Any, "escape")]),
     // The tree (§4.3).
     hidden("ruqoku::TreeUp", "cmd.tree_up", T, &[(T, Any, "up")]),
     hidden("ruqoku::TreeDown", "cmd.tree_down", T, &[(T, Any, "down")]),

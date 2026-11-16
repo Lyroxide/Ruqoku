@@ -7,6 +7,7 @@
 //! Metadata changes are tree commands, undone from the tree (TR-11).
 //! Files are read on the background executor (AR-21).
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,7 +17,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, InteractiveElement, IntoElement,
+    AnyElement, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    IntoElement,
     MouseButton, MouseUpEvent, ParentElement, PromptLevel, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, prelude::*, px,
 };
@@ -68,6 +70,12 @@ pub struct Inspector {
     notes: Entity<TextareaState>,
     /// The item whose synopsis and notes the boxes hold, once read.
     texts_of: Option<ItemId>,
+    /// A search match to select in the synopsis or notes once they are
+    /// read (SR-3): the item, the text, its line, the range in it, and the
+    /// focus that keeps the selection shown.
+    reveal: Option<(ItemId, TextKind, usize, Range<usize>, FocusHandle)>,
+    /// The match selected last, to select again once its text is laid out.
+    revealed: Option<(TextKind, Range<usize>)>,
     reading: Option<Task<()>>,
     keyword: Entity<InputState>,
     snapshot_title: Entity<InputState>,
@@ -99,15 +107,16 @@ impl Inspector {
         let keyword = cx.new(|cx| InputState::new(window, cx).placeholder(lang.t("inspector.add_keyword")));
         let snapshot_title = cx.new(|cx| InputState::new(window, cx).placeholder(lang.t("inspector.snapshot_title")));
         let subs = vec![
-            cx.subscribe(&synopsis, |this: &mut Self, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.save_plain(TextKind::Synopsis, cx);
-                }
+            cx.subscribe(&synopsis, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
+                InputEvent::Change => this.save_plain(TextKind::Synopsis, cx),
+                // Its own focus shows the selection from here on.
+                InputEvent::Focus => input.update(cx, |s, cx| s.set_selection_focus(None, cx)),
+                _ => {}
             }),
-            cx.subscribe(&notes, |this: &mut Self, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.save_plain(TextKind::Notes, cx);
-                }
+            cx.subscribe(&notes, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
+                InputEvent::Change => this.save_plain(TextKind::Notes, cx),
+                InputEvent::Focus => input.update(cx, |s, cx| s.set_selection_focus(None, cx)),
+                _ => {}
             }),
             cx.subscribe_in(&keyword, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::PressEnter { .. } => this.add_typed_keyword(window, cx),
@@ -141,6 +150,8 @@ impl Inspector {
             synopsis,
             notes,
             texts_of: None,
+            reveal: None,
+            revealed: None,
             reading: None,
             keyword,
             snapshot_title,
@@ -184,6 +195,8 @@ impl Inspector {
         if items == self.items {
             return;
         }
+        self.reveal.take_if(|(id, ..)| !items.contains(id));
+        self.unreveal(cx);
         self.items = items;
         self.texts_of = None;
         self.reading = None;
@@ -267,6 +280,7 @@ impl Inspector {
                         this.synopsis.update(cx, |st, cx| st.set_value(s, window, cx));
                         this.notes.update(cx, |st, cx| st.set_value(n, window, cx));
                         this.texts_of = Some(id);
+                        this.apply_reveal(window, cx);
                     }
                     (Err(e), _) | (_, Err(e)) => {
                         let msg = cx.t_args("doc.read_failed", &[("error", &e.message(cx.lang()))]);
@@ -278,12 +292,71 @@ impl Inspector {
         }));
     }
 
+    /// Selects a project search match in the synopsis or notes of `id`,
+    /// now or once they are read (SR-3). The keyboard focus stays where it
+    /// is, so Enter in the search field and F3 go on from there; the
+    /// selection is shown while `shown_while` holds the focus.
+    pub fn reveal(
+        &mut self,
+        id: ItemId,
+        kind: TextKind,
+        line: usize,
+        range: Range<usize>,
+        shown_while: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal = Some((id, kind, line, range, shown_while));
+        self.apply_reveal(window, cx);
+    }
+
+    fn apply_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reveal.as_ref().is_none_or(|(id, ..)| self.texts_of.as_ref() != Some(id)) {
+            return;
+        }
+        let Some((_, kind, line, range, shown_while)) = self.reveal.take() else { return };
+        self.unreveal(cx);
+        let input = if kind == TextKind::Synopsis { &self.synopsis } else { &self.notes };
+        let range = input.update(cx, |st, cx| {
+            let text = st.value().to_string();
+            let at: usize = text.split('\n').take(line).map(|l| l.len() + 1).sum();
+            st.set_selected_range(at + range.start..at + range.end, cx);
+            st.set_selection_focus(Some(shown_while), cx);
+            st.selected_range()
+        });
+        // A text just read is laid out in the next frame; until then the
+        // field scrolls within the text before. The frame after, the match
+        // is selected again, which scrolls it into view.
+        self.revealed = Some((kind, range));
+        cx.on_next_frame(window, |_, window, cx| cx.on_next_frame(window, |this, _, cx| this.settle_reveal(cx)));
+    }
+
+    /// Brings the match selected last into view, now that its text is laid
+    /// out, unless the writer moved the selection meanwhile. Runs two frames
+    /// after the match is selected.
+    pub fn settle_reveal(&mut self, cx: &mut Context<Self>) {
+        let Some((kind, range)) = self.revealed.take() else { return };
+        let input = if kind == TextKind::Synopsis { &self.synopsis } else { &self.notes };
+        input.update(cx, |st, cx| {
+            if st.selected_range() == range {
+                st.set_selected_range(range, cx);
+            }
+        });
+    }
+
+    /// Stops showing a revealed match without the inputs' own focus.
+    fn unreveal(&self, cx: &mut Context<Self>) {
+        for input in [&self.synopsis, &self.notes] {
+            input.update(cx, |s, cx| s.set_selection_focus(None, cx));
+        }
+    }
+
     /// Typing in the synopsis or notes is saved like document text (SH-8).
     fn save_plain(&mut self, kind: TextKind, cx: &mut Context<Self>) {
         let Some(id) = self.texts_of.clone() else { return };
         let input = if kind == TextKind::Synopsis { &self.synopsis } else { &self.notes };
         let text = input.read(cx).value().to_string();
-        self.project.read(cx).project().save_plain(&id, kind, &text);
+        self.project.update(cx, |m, cx| m.save_plain(&id, kind, &text, cx));
         self.modified = Some((id, Some(Timestamp::now())));
     }
 
@@ -420,6 +493,14 @@ impl Inspector {
             });
         })
         .detach();
+    }
+
+    /// Lists the snapshots again after a command that took some without
+    /// changing any item, such as a replace in project (SN-3).
+    pub fn snapshots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == InspectorTab::Snapshots && self.listed_at.is_some() {
+            self.list_snapshots(window, cx);
+        }
     }
 
     /// A snapshot taken elsewhere (the tree, a key): listed if it is of the

@@ -97,7 +97,7 @@ impl EditorView {
 
     /// Ends the group of an edit across documents: each member learns how
     /// many documents took a step in it.
-    fn end_group(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn end_group(&mut self, cx: &mut Context<Self>) {
         let Some((g, range)) = self.group.take() else { return };
         let members: Vec<usize> =
             range.clone().filter(|&src| self.model(src).read(cx).buffer().history().in_group(g.id)).collect();

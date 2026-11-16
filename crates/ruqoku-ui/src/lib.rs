@@ -10,6 +10,8 @@ pub mod pane;
 pub mod placement;
 pub mod posting;
 pub mod project;
+pub mod replace_preview;
+pub mod search;
 pub mod settings_page;
 pub mod start;
 pub mod theme;

@@ -863,6 +863,55 @@ fn snapshots_restore_and_prune() {
     assert!(!p.snapshots(&a).list().iter().any(|s| s.id == manual.id));
 }
 
+/// Replace in project changes titles and texts of several items as one
+/// command: bodies are snapshotted first (SN-3), and one undo puts every
+/// title and text back (SR-5).
+#[test]
+fn replace_in_project_and_its_undo() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "猫の章", "猫が鳴く");
+    let b = written(&mut p, "B", "犬");
+    p.save_plain(&b, TextKind::Notes, "猫");
+    flush(&p);
+    let ms = p.manifest().manuscript.clone();
+    let refused = [Replacement { id: ms.clone(), title: Some("x".into()), texts: vec![] }];
+    assert_eq!(p.replace_in_project(&refused), Err(StoreError::FixedRoot));
+    let items = [
+        Replacement {
+            id: a.clone(),
+            title: Some("犬の章".into()),
+            texts: vec![(TextKind::Body, Text::Body(doc("猫が鳴く")), Text::Body(doc("犬が鳴く")))],
+        },
+        Replacement {
+            id: b.clone(),
+            title: None,
+            texts: vec![(TextKind::Notes, Text::Plain("猫".into()), Text::Plain("犬".into()))],
+        },
+    ];
+    let o = p.replace_in_project(&items).unwrap();
+    assert_eq!(o.kind, CommandKind::Replace);
+    assert_eq!(o.items, [a.clone(), b.clone()]);
+    assert_eq!(titles(&p, &ms), ["犬の章", "B"]);
+    let q = reopen(&p);
+    assert_eq!(body(&q, &a), "犬が鳴く");
+    assert_eq!(q.plain_file(&b, TextKind::Notes).read().unwrap(), "犬");
+    let snaps = p.snapshots(&a).list();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!((snaps[0].kind, snaps[0].reason), (SnapshotKind::Auto, Some(Reason::Replace)));
+    assert_eq!(snaps[0].title, "猫の章", "named as the document was");
+    assert_eq!(p.snapshots(&a).read(&snaps[0].id).unwrap().plain_text(), "猫が鳴く");
+    assert!(p.snapshots(&b).list().is_empty(), "notes are not snapshotted");
+
+    let u = p.undo().unwrap().unwrap();
+    assert_eq!(u.kind, CommandKind::Replace);
+    assert_eq!(titles(&p, &ms), ["猫の章", "B"]);
+    let q = reopen(&p);
+    assert_eq!(body(&q, &a), "猫が鳴く");
+    assert_eq!(q.plain_file(&b, TextKind::Notes).read().unwrap(), "猫");
+    p.redo().unwrap().unwrap();
+    assert_eq!(body(&reopen(&p), &a), "犬が鳴く");
+}
+
 /// Synopsis and notes are plain files beside the body (SH-8, §19.2).
 #[test]
 fn synopsis_and_notes() {

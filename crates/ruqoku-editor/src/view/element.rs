@@ -32,6 +32,9 @@ pub(super) struct Frame {
     pub secondary: Hsla,
     pub selection: Hsla,
     pub warning: Hsla,
+    /// Find matches (§5.12), and the current one.
+    pub found: Hsla,
+    pub found_current: Hsla,
     pub draws: Vec<Draw>,
     pub quads: Vec<(Bounds<Pixels>, Hsla)>,
     pub lines: Vec<Stroke>,

@@ -15,12 +15,14 @@
 //! - `frame`: style, layout and building a frame
 //! - `nav`: positions, hit testing and caret movement
 //! - `editing`: commands that change text
+//! - `find`: find and replace (§5.12)
 //! - `mouse`: pointer and wheel
 //! - `input`: the platform input handler and composition (§5.7)
 //! - `element`: painting
 
 mod editing;
 mod element;
+mod find;
 mod frame;
 mod geom;
 mod input;
@@ -29,6 +31,7 @@ mod nav;
 mod pos;
 mod rows;
 
+pub use find::{FindMatch, FindQuery};
 pub use pos::{DocPos, ViewSelection};
 
 use std::ops::Range;
@@ -133,6 +136,8 @@ pub struct EditorView {
     /// An edit across documents under way: its group and the sources it
     /// touches (ED-53).
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
+    /// The query whose matches are highlighted (§5.12).
+    find: Option<find::Find>,
     cfg_gen: u64,
     source_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -205,6 +210,7 @@ impl EditorView {
             drag_origin: None,
             ruby: None,
             group: None,
+            find: None,
             cfg_gen: cx.global::<EditorConfig>().generation(),
             source_subs: Vec::new(),
             _subs: subs,
@@ -228,9 +234,15 @@ impl EditorView {
             }
         };
         let sel = ViewSelection::new(remap(self.sel.anchor, &self.sources), remap(self.sel.head, &self.sources));
+        let within = self.find.as_ref().and_then(|f| f.query.within.clone());
+        let within = within.map(|w| remap(w.start, &self.sources)..remap(w.end, &self.sources));
         self.attach(docs, cx);
         let sel = ViewSelection::new(self.clamp(sel.anchor, cx), self.clamp(sel.head, cx));
         self.sel = sel;
+        if let Some(f) = &mut self.find {
+            f.query.within = within;
+            f.invalidate();
+        }
         self.autoscroll = true;
         cx.notify();
     }
@@ -355,13 +367,16 @@ impl EditorView {
     }
 
     /// The view's positions in one document: the selection, the text a
-    /// composition replaces and where a drag began.
+    /// composition replaces, where a drag began and the range a search is
+    /// kept within.
     fn positions_in(&mut self, src: usize) -> impl Iterator<Item = &mut Pos> {
         let replaces = self.composing.as_mut().and_then(|c| c.replaces.as_mut());
+        let within = self.find.as_mut().and_then(|f| f.query.within.as_mut());
         [&mut self.sel.anchor, &mut self.sel.head]
             .into_iter()
             .chain(replaces.into_iter().flat_map(|r| [&mut r.anchor, &mut r.head]))
             .chain(self.drag_origin.as_mut().into_iter().flat_map(|r| [&mut r.start, &mut r.end]))
+            .chain(within.into_iter().flat_map(|r| [&mut r.start, &mut r.end]))
             .filter(move |p| p.src == src)
             .map(|p| &mut p.pos)
     }

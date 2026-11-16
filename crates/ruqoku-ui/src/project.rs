@@ -41,6 +41,8 @@ pub enum ProjectEvent {
     /// A command wrote an item's synopsis or notes (a merge, its undo, a
     /// conflict settled): the inspector shows the new text.
     PlainChanged(ItemId, TextKind, String),
+    /// What was typed in an item's synopsis or notes is queued for saving.
+    PlainSaved(ItemId),
 }
 
 /// How far a document is from being shown.
@@ -284,6 +286,12 @@ impl ProjectModel {
             cx.emit(ProjectEvent::TextChanged(id.clone()));
         }
         cx.notify();
+    }
+
+    /// Saves what was typed in a synopsis or notes (SH-8).
+    pub fn save_plain(&mut self, id: &ItemId, kind: TextKind, text: &str, cx: &mut Context<Self>) {
+        self.project.save_plain(id, kind, text);
+        cx.emit(ProjectEvent::PlainSaved(id.clone()));
     }
 
     /// The current text of a document: the open buffer, or its file.

@@ -15,10 +15,10 @@ use ruqoku_core::warnings;
 use ruqoku_text::layout::ParagraphLayout;
 use ruqoku_text::{Engine, FaceId, Style};
 
-use super::EditorView;
 use super::element::{Frame, GlyphCtx, emit_glyphs};
 use super::geom::Geom;
 use super::rows::{Estimate, RowRef};
+use super::{DocPos, EditorView};
 use crate::config::{self, EditorConfig};
 
 impl EditorView {
@@ -356,6 +356,8 @@ impl EditorView {
             }
         }
         self.autoscroll = false;
+        self.refresh_find(cx);
+        let current_match = self.current_match(cx);
 
         // ---- build the frame
         let to_hsla = |c: u32| -> Hsla { rgb(c).into() };
@@ -370,6 +372,16 @@ impl EditorView {
                 h
             },
             warning: if palette.is_dark() { rgb(0xE0A040).into() } else { rgb(0xC07020).into() },
+            found: {
+                let mut h: Hsla = rgb(if palette.is_dark() { 0xC9A227 } else { 0xF2C94C }).into();
+                h.a = if palette.is_dark() { 0.35 } else { 0.5 };
+                h
+            },
+            found_current: {
+                let mut h: Hsla = rgb(if palette.is_dark() { 0xE0782F } else { 0xF2994A }).into();
+                h.a = if palette.is_dark() { 0.55 } else { 0.6 };
+                h
+            },
             draws: Vec::new(),
             quads: Vec::new(),
             lines: Vec::new(),
@@ -431,6 +443,35 @@ impl EditorView {
             };
             let Some(l) = self.layout_row(row, &g, &engine, cx) else { continue };
             emit_glyphs(&mut f, &l, pb, ink_c, &ctx, cx);
+            // Find matches (ED-32), under the selection; a reading's on its ruby
+            // (ED-35). Not in a paragraph being composed, whose layout differs.
+            if let Some(fd) = &self.find
+                && !self.composing.as_ref().is_some_and(|c| c.src == src && c.comp.para == i)
+            {
+                let ms = &fd.matches;
+                let mut k = ms.partition_point(|m| m.start < DocPos::new(src, Pos::new(i, 0)));
+                while let Some(m) = ms.get(k)
+                    && m.start.src == src
+                    && m.start.pos.para == i
+                {
+                    let color = if current_match == Some(k) { f.found_current } else { f.found };
+                    match m.ruby {
+                        None => {
+                            for (line, i0, i1) in l.range_rects(m.start.pos.off..m.end.pos.off) {
+                                let b0 = pb + line as f32 * pitch;
+                                f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), color));
+                            }
+                        }
+                        Some(span) => {
+                            for rb in l.rubies.iter().filter(|rb| rb.span == span) {
+                                let r = g.rect(rb.inline0, rb.inline1, pb + rb.block0, pb + rb.block1, scroll);
+                                f.quads.push((r, color));
+                            }
+                        }
+                    }
+                    k += 1;
+                }
+            }
             // Selection (not shown while composing).
             if self.composing.is_none() && !self.sel.is_empty() && self.sel.touches(src) {
                 let r = self.range_in(src, cx);

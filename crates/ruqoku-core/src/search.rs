@@ -24,11 +24,20 @@ pub struct Query {
     /// Hiragana and katakana match each other.
     pub fold_kana: bool,
     pub regex: bool,
+    /// Ruby text is searched too; such matches are never replaced (ED-35).
+    pub include_ruby: bool,
 }
 
 impl Default for Query {
     fn default() -> Self {
-        Query { text: String::new(), match_case: false, fold_width: true, fold_kana: false, regex: false }
+        Query {
+            text: String::new(),
+            match_case: false,
+            fold_width: true,
+            fold_kana: false,
+            regex: false,
+            include_ruby: false,
+        }
     }
 }
 
@@ -64,7 +73,11 @@ pub struct Matcher {
     regex: bool,
     fold_width: bool,
     fold_kana: bool,
+    include_ruby: bool,
 }
+
+/// How many characters an excerpt shows either side of a match (SR-1).
+const CONTEXT: usize = 20;
 
 /// A text folded for matching, with the way back to the original (AR-27).
 struct Shadow {
@@ -180,7 +193,18 @@ impl Matcher {
             .size_limit(1 << 22)
             .build()
             .map_err(|e| QueryError::Invalid(e.to_string()))?;
-        Ok(Matcher { re, regex: q.regex, fold_width: q.fold_width, fold_kana: q.fold_kana })
+        Ok(Matcher {
+            re,
+            regex: q.regex,
+            fold_width: q.fold_width,
+            fold_kana: q.fold_kana,
+            include_ruby: q.include_ruby,
+        })
+    }
+
+    /// Whether ruby text is searched too (ED-35).
+    pub fn includes_ruby(&self) -> bool {
+        self.include_ruby
     }
 
     fn shadow(&self, s: &str) -> Shadow {
@@ -278,7 +302,11 @@ pub fn replace_all(d: &mut Document, m: &Matcher, template: &str, within: Option
             if within.as_ref().is_some_and(|w| range.start < w.start || range.end > w.end) {
                 continue;
             }
-            edits.push((range, m.replacement(&p.text, r, template)));
+            let with = m.replacement(&p.text, r.clone(), template);
+            // A match replaced by itself is left alone, with any span over it.
+            if with != p.text[r] {
+                edits.push((range, with));
+            }
         }
     }
     let mut changes = Vec::with_capacity(edits.len());
@@ -288,6 +316,23 @@ pub fn replace_all(d: &mut Document, m: &Matcher, template: &str, within: Option
         changes.push(e.change);
     }
     changes
+}
+
+/// The match to go to from `from` (ED-32), in `items` sorted by where they
+/// start: forward, the first that starts at or after it; back, the last that
+/// starts before it. Past either end the search wraps round, and says so.
+pub fn step<T, P: Ord>(items: &[T], start: impl Fn(&T) -> P, from: P, forward: bool) -> Option<(usize, bool)> {
+    if items.is_empty() {
+        return None;
+    }
+    let i = items.partition_point(|t| start(t) < from);
+    Some(if forward {
+        if i < items.len() { (i, false) } else { (0, true) }
+    } else if i > 0 {
+        (i - 1, false)
+    } else {
+        (items.len() - 1, true)
+    })
 }
 
 /// A line around a match, for a result list (SR-1): at most `context`
@@ -341,6 +386,9 @@ pub struct Hit {
     pub excerpt: String,
     /// Where the match is in the excerpt.
     pub highlight: Range<usize>,
+    /// The match is in the reading of the ruby over `range`; the excerpt
+    /// shows the reading after its base (ED-35).
+    pub ruby: bool,
 }
 
 /// The texts of one item that project search looks in.
@@ -354,28 +402,119 @@ pub struct ItemTexts<'a> {
     pub keywords: Vec<&'a str>,
 }
 
-/// The matches in one item, in the fields given (SR-1, SR-2).
+/// The lines of one field: a paragraph each of the text, a line each of
+/// the synopsis and the notes, and a keyword each.
+fn field_lines<'a>(t: &ItemTexts<'a>, f: Field) -> Vec<&'a str> {
+    match f {
+        Field::Title => vec![t.title],
+        Field::Text => t.body.map_or_else(Vec::new, |d| d.paragraphs().iter().map(|p| p.text.as_str()).collect()),
+        Field::Synopsis => t.synopsis.split('\n').collect(),
+        Field::Notes => t.notes.split('\n').collect(),
+        Field::Keywords => t.keywords.clone(),
+    }
+}
+
+/// The matches in one item, in the fields given (SR-1, SR-2), and in ruby
+/// text when the query includes it (SR-3).
 pub fn search_item(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field]) -> Vec<Hit> {
     let mut out = Vec::new();
-    let mut lines = |field: Field, lines: &mut dyn Iterator<Item = &str>| {
-        for (i, line) in lines.enumerate() {
-            for r in m.find_in(line) {
-                let (excerpt, highlight) = excerpt(line, r.clone(), 20);
-                out.push(Hit { field, para: i, range: r, excerpt, highlight });
+    for &field in fields {
+        let first = out.len();
+        for (para, line) in field_lines(t, field).into_iter().enumerate() {
+            for range in m.find_in(line) {
+                let (excerpt, highlight) = excerpt(line, range.clone(), CONTEXT);
+                out.push(Hit { field, para, range, excerpt, highlight, ruby: false });
             }
         }
-    };
-    for &f in fields {
-        match f {
-            Field::Title => lines(f, &mut std::iter::once(t.title)),
+        if field == Field::Text
+            && m.include_ruby
+            && let Some(d) = t.body
+        {
+            out.extend(ruby_hits(m, d));
+            out[first..].sort_by_key(|h| (h.para, h.range.start, h.ruby));
+        }
+    }
+    out
+}
+
+/// One hit for each ruby whose reading matches: its base is the range, and
+/// the excerpt shows the reading after it.
+fn ruby_hits(m: &Matcher, d: &Document) -> Vec<Hit> {
+    let mut out = Vec::new();
+    for (para, p) in d.paragraphs().iter().enumerate() {
+        for s in &p.spans {
+            let SpanKind::Ruby(reading) = &s.kind else { continue };
+            if m.find_in(reading).is_empty() {
+                continue;
+            }
+            let (base, hl) = excerpt(&p.text, s.start..s.end, CONTEXT);
+            let reading = format!("《{reading}》");
+            let excerpt = format!("{}{reading}{}", &base[..hl.end], &base[hl.end..]);
+            let highlight = hl.start..hl.end + reading.len();
+            out.push(Hit { field: Field::Text, para, range: s.start..s.end, excerpt, highlight, ruby: true });
+        }
+    }
+    out
+}
+
+/// One change of a replace in project, as its preview lists it (SR-5): the
+/// excerpt with the text replaced at `highlight`, and what replaces it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceLine {
+    pub field: Field,
+    pub para: usize,
+    pub excerpt: String,
+    pub highlight: Range<usize>,
+    pub with: String,
+}
+
+/// What replacing every match in one item would change (SR-5): the new text
+/// of each field that has a match, and the changes one by one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ItemReplace {
+    pub title: Option<String>,
+    pub body: Option<Document>,
+    pub synopsis: Option<String>,
+    pub notes: Option<String>,
+    pub lines: Vec<ReplaceLine>,
+}
+
+/// Plans replacing the matches in the fields given (SR-5). Keywords and ruby
+/// text are searched but never replaced (ED-35); the body follows the span
+/// rules of §5.1 (ED-36).
+pub fn plan_replace(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: &str) -> ItemReplace {
+    let mut out = ItemReplace::default();
+    for &field in fields {
+        if field == Field::Keywords {
+            continue;
+        }
+        let before = out.lines.len();
+        for (para, line) in field_lines(t, field).into_iter().enumerate() {
+            for range in m.find_in(line) {
+                let with = m.replacement(line, range.clone(), template);
+                // A match replaced by itself changes nothing.
+                if with == line[range.clone()] {
+                    continue;
+                }
+                let (excerpt, highlight) = excerpt(line, range, CONTEXT);
+                out.lines.push(ReplaceLine { field, para, excerpt, highlight, with });
+            }
+        }
+        if out.lines.len() == before {
+            continue;
+        }
+        match field {
+            Field::Title => out.title = Some(replace_plain(t.title, m, template)),
             Field::Text => {
                 if let Some(d) = t.body {
-                    lines(f, &mut d.paragraphs().iter().map(|p| p.text.as_str()));
+                    let mut d = d.clone();
+                    replace_all(&mut d, m, template, None);
+                    out.body = Some(d);
                 }
             }
-            Field::Synopsis => lines(f, &mut t.synopsis.split('\n')),
-            Field::Notes => lines(f, &mut t.notes.split('\n')),
-            Field::Keywords => lines(f, &mut t.keywords.iter().copied()),
+            Field::Synopsis => out.synopsis = Some(replace_plain(t.synopsis, m, template)),
+            Field::Notes => out.notes = Some(replace_plain(t.notes, m, template)),
+            Field::Keywords => {}
         }
     }
     out
@@ -479,5 +618,89 @@ mod tests {
         assert!(h.excerpt.starts_with('…'));
         assert_eq!(search_item(&m, &t, &[Field::Notes]), []);
         assert_eq!(replace_plain("猫\n子猫", &m, "犬"), "犬\n子犬");
+    }
+
+    #[test]
+    fn step_goes_on_and_wraps() {
+        let m = [1..2, 4..6, 8..9];
+        let start = |r: &Range<i32>| r.start;
+        assert_eq!(step(&m, start, 0, true), Some((0, false)));
+        assert_eq!(step(&m, start, 4, true), Some((1, false)), "a match at the caret is next");
+        assert_eq!(step(&m, start, 6, true), Some((2, false)));
+        assert_eq!(step(&m, start, 9, true), Some((0, true)));
+        assert_eq!(step(&m, start, 4, false), Some((0, false)), "back from a match is the one before");
+        assert_eq!(step(&m, start, 5, false), Some((1, false)), "back from inside a match is that match");
+        assert_eq!(step(&m, start, 1, false), Some((2, true)));
+        assert_eq!(step(&[] as &[Range<i32>], start, 0, true), None);
+    }
+
+    /// ED-36: replacing inside a span keeps it, partly over a ruby removes
+    /// the ruby, and partly over emphasis trims the emphasis.
+    #[test]
+    fn replacement_follows_the_span_rules() {
+        let cases = [
+            ("｜東京都《とうきょうと》", "京", "X", "｜東X都《とうきょうと》\n"),
+            ("｜東京《とうきょう》都", "京都", "大阪", "東大阪\n"),
+            ("《《強調文》》の", "文の", "X", "《《強調》》X\n"),
+        ];
+        for (text, find, with, after) in cases {
+            let mut d = notation::read_document(text);
+            replace_all(&mut d, &Matcher::new(&Query::new(find)).unwrap(), with, None);
+            assert_eq!(notation::write_document(&d), after, "{text}: {find} → {with}");
+        }
+    }
+
+    /// SR-3, ED-35: with ruby text included, a reading that matches is a hit
+    /// on its base, shown with the reading.
+    #[test]
+    fn project_search_finds_readings_when_asked() {
+        let body = notation::read_document("昔、｜東京《とうきょう》にて");
+        let t = ItemTexts { body: Some(&body), ..ItemTexts::default() };
+        let q = Query::new("きょう");
+        assert!(search_item(&Matcher::new(&q).unwrap(), &t, &[Field::Text]).is_empty());
+        let m = Matcher::new(&Query { include_ruby: true, ..q }).unwrap();
+        assert!(m.includes_ruby());
+        let hits = search_item(&m, &t, &[Field::Text]);
+        assert_eq!(hits.len(), 1);
+        let h = &hits[0];
+        assert!(h.ruby);
+        assert_eq!(&body.para(0).text[h.range.clone()], "東京");
+        assert_eq!(h.excerpt, "昔、東京《とうきょう》にて");
+        assert_eq!(&h.excerpt[h.highlight.clone()], "東京《とうきょう》");
+    }
+
+    /// SR-5: a plan replaces in the title, text, synopsis and notes, never in
+    /// keywords or readings, and lists each change.
+    #[test]
+    fn replace_in_project_is_planned_per_field() {
+        let body = notation::read_document("猫が鳴く。\n｜子猫《こねこ》");
+        let t = ItemTexts { title: "猫", body: Some(&body), synopsis: "白い猫", notes: "犬", keywords: vec!["猫"] };
+        let m = Matcher::new(&Query { include_ruby: true, ..Query::new("猫") }).unwrap();
+        let plan = plan_replace(&m, &t, &Field::ALL, "犬");
+        assert_eq!(plan.title.as_deref(), Some("犬"));
+        assert_eq!(notation::write_document(plan.body.as_ref().unwrap()), "犬が鳴く。\n｜子犬《こねこ》\n");
+        assert_eq!(plan.synopsis.as_deref(), Some("白い犬"));
+        assert_eq!(plan.notes, None, "no match, no change");
+        let fields: Vec<Field> = plan.lines.iter().map(|l| l.field).collect();
+        assert_eq!(fields, [Field::Title, Field::Text, Field::Text, Field::Synopsis]);
+        let l = &plan.lines[1];
+        assert_eq!((&l.excerpt[l.highlight.clone()], l.with.as_str()), ("猫", "犬"));
+        let only_title = plan_replace(&m, &t, &[Field::Title], "犬");
+        assert_eq!((only_title.body, only_title.lines.len()), (None, 1));
+    }
+
+    /// A match replaced by the same text is no change: an item whose matches
+    /// all stay as they are is left alone, and so is its undo history.
+    #[test]
+    fn a_match_replaced_by_itself_is_no_change() {
+        let m = Matcher::new(&Query { match_case: false, ..Query::new("cat") }).unwrap();
+        let same = notation::read_document("cat");
+        let t = ItemTexts { title: "cat", body: Some(&same), ..Default::default() };
+        assert_eq!(plan_replace(&m, &t, &Field::ALL, "cat"), ItemReplace::default());
+        let mixed = notation::read_document("｜cat《キャット》 Cat");
+        let t = ItemTexts { body: Some(&mixed), ..Default::default() };
+        let plan = plan_replace(&m, &t, &[Field::Text], "cat");
+        assert_eq!(plan.lines.len(), 1);
+        assert_eq!(notation::write_document(plan.body.as_ref().unwrap()), "｜cat《キャット》 cat\n", "the ruby stays");
     }
 }

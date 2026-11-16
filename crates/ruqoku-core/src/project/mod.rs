@@ -20,7 +20,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-pub use commands::{CommandKind, DropAt, MergeInput, MetaChange, Nudge, Outcome, Place, StoreError, Text, ValueKind, title_from_selection};
+pub use commands::{
+    CommandKind, DropAt, MergeInput, MetaChange, Nudge, Outcome, Place, Replacement, StoreError, Text, ValueKind,
+    title_from_selection,
+};
 pub use item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
 pub use manifest::{Keyword, Label, Manifest, ManifestError, Status};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};

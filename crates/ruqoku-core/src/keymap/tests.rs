@@ -96,6 +96,13 @@ fn defaults_follow_the_platform() {
     assert_eq!(bound(&pc, "rq_editor::DocEnd", Scope::Editor), ["ctrl-end"]);
     assert!(bound(&mac, "rq_editor::DocEnd", Scope::Editor).is_empty());
     assert_eq!(bound(&mac, "rq_editor::DocEnd", Scope::EditorVertical), ["cmd-left"]);
+    // Find (§16.2): F3 everywhere, and the macOS keys beside it.
+    assert_eq!(bound(&pc, "ruqoku::Find", Scope::Workspace), ["ctrl-f"]);
+    assert_eq!(bound(&pc, "ruqoku::Replace", Scope::Workspace), ["ctrl-h"]);
+    assert_eq!(bound(&mac, "ruqoku::Replace", Scope::Workspace), ["alt-cmd-f"]);
+    assert_eq!(bound(&pc, "ruqoku::FindNext", Scope::Workspace), ["f3"]);
+    assert_eq!(bound(&mac, "ruqoku::FindPrevious", Scope::Workspace), ["shift-f3", "shift-cmd-g"]);
+    assert_eq!(bound(&pc, "ruqoku::FindInProject", Scope::Workspace), ["ctrl-shift-f"]);
     // Commands without default keys are still commands, for the palette.
     assert!(command("ruqoku::CopyKakuyomu").is_some_and(|c| c.palette));
     assert_eq!(pc.bindings_for("ruqoku::CopyKakuyomu").count(), 0);

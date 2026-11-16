@@ -185,6 +185,8 @@ pub enum CommandKind {
     /// A snapshot's text replaced the document's (SN-5).
     SnapshotRestore,
     Import,
+    /// Replace in project (SR-5).
+    Replace,
 }
 
 /// A text of an item: a body, or a synopsis or notes.
@@ -232,6 +234,15 @@ pub struct MergeInput {
     pub bodies: Vec<Document>,
     pub synopses: Vec<String>,
     pub notes: Vec<String>,
+}
+
+/// One item's part in a replace in project (SR-5): its new title, and each
+/// text it changes, as (kind, text now, text after).
+#[derive(Clone, Debug)]
+pub struct Replacement {
+    pub id: ItemId,
+    pub title: Option<String>,
+    pub texts: Vec<(TextKind, Text, Text)>,
 }
 
 /// At least 100 steps (TR-11).
@@ -1106,6 +1117,58 @@ impl Project {
             vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(snapshot))],
         );
         Ok(Outcome { kind: CommandKind::SnapshotRestore, subject: Some(id.clone()), items: vec![id.clone()], texts })
+    }
+}
+
+impl Project {
+    /// Replace in project (SR-5): the titles and texts of several items
+    /// change at once. An automatic snapshot of every body that changes is
+    /// taken first (SN-3); the whole is one journaled operation (AS-15,
+    /// AS-16) and one step on the tree's undo stack, which puts back every
+    /// title and text. Nothing changes when one item cannot take its part.
+    pub fn replace_in_project(&mut self, items: &[Replacement]) -> Result<Outcome, StoreError> {
+        for r in items {
+            let it = self.items.get(&r.id).ok_or(StoreError::NoSuchItem)?;
+            if r.title.is_some() && self.is_fixed_root(&r.id) {
+                return Err(StoreError::FixedRoot);
+            }
+            if r.texts.iter().any(|(k, _, _)| *k == TextKind::Body) && !it.kind.has_text() {
+                return Err(StoreError::NotText);
+            }
+        }
+        // Snapshots are named as the documents were before.
+        let titles: Vec<String> = items.iter().map(|r| self.items[&r.id].title.clone()).collect();
+        let ((), changed) = self.transact(|p| {
+            for r in items {
+                if let Some(t) = &r.title {
+                    p.item_mut(&r.id).ok_or(StoreError::NoSuchItem)?.title = t.clone();
+                }
+            }
+            Ok(())
+        })?;
+        let mut op = Operation::journaled(&self.root, "replace");
+        for (r, title) in items.iter().zip(&titles) {
+            for (kind, before, _) in &r.texts {
+                if let (TextKind::Body, Text::Body(doc)) = (kind, before) {
+                    self.snapshot_steps(&mut op, &r.id, doc, SnapshotKind::Auto, title, Some(Reason::Replace));
+                }
+            }
+        }
+        let texts: Vec<(ItemId, TextKind, Text)> =
+            items.iter().flat_map(|r| r.texts.iter().map(|(k, _, after)| (r.id.clone(), *k, after.clone()))).collect();
+        self.write_changed(op, &changed, &texts);
+        let mut ids: Vec<ItemId> = changed.iter().map(|(i, _)| i.clone()).collect();
+        for r in items {
+            if !ids.contains(&r.id) && (r.title.is_some() || !r.texts.is_empty()) {
+                ids.push(r.id.clone());
+            }
+        }
+        let undo = items
+            .iter()
+            .flat_map(|r| r.texts.iter().map(|(k, before, after)| (r.id.clone(), *k, before.clone(), after.clone())))
+            .collect();
+        self.record_with_texts(CommandKind::Replace, None, changed, undo);
+        Ok(Outcome { kind: CommandKind::Replace, subject: None, items: ids, texts })
     }
 }
 

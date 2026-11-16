@@ -17,16 +17,21 @@ use ruqoku_core::export::Site;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Overrides, command};
 use ruqoku_core::notation;
-use ruqoku_core::project::{DropAt, ItemId, ItemKind, Place, Project, Template, TextKind, WritingMode};
+use ruqoku_core::project::{
+    DropAt, ItemId, ItemKind, Place, Project, Reason, SnapshotKind, Template, TextKind, WritingMode,
+};
+use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_core::workspace::{WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::view::{DocPos, ViewSelection};
-use ruqoku_editor::{DocModel, EditorConfig, Translate};
+use ruqoku_editor::{DocModel, EditorConfig, FindQuery, Translate};
 use ruqoku_text::FontRegistry;
+use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
+use ruqoku_ui::search::{SearchEvent, SidebarTab};
 use ruqoku_ui::workspace::{MAX_PANES, Workspace};
 
 fn setup(cx: &mut TestAppContext) {
@@ -914,4 +919,429 @@ fn a_title_cannot_cross_documents(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-shift-k");
     assert_eq!(project.read_with(cx, |p, _| manuscript_titles(p.project())), ["A", "B"]);
     win.close(cx);
+}
+
+// ------------------------------------------------------------ find and replace (§5.12, §8.2)
+
+/// Gives documents A and B of the fixture these texts.
+fn set_texts(f: &Fixture, a: &str, b: &str) {
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.save_text(&f.a, notation::read_document(a), Vec::new());
+    p.save_text(&f.b, notation::read_document(b), Vec::new());
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+}
+
+/// A pane's selection as ((para, off), (para, off)).
+fn selected(cx: &mut TestAppContext, pane: &Entity<Pane>) -> ((usize, usize), (usize, usize)) {
+    pane.read_with(cx, |p, cx| {
+        let s = p.selection(cx).expect("a document");
+        let (a, b) = (s.start().pos, s.end().pos);
+        ((a.para, a.off), (b.para, b.off))
+    })
+}
+
+fn find_count(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Option<(Option<usize>, usize)> {
+    pane.update(cx, |p, cx| p.find_count(cx))
+}
+
+/// ED-32: Mod+F opens the find bar; matches are found as the query is
+/// typed, Enter and F3 go through them round past the end, and Esc closes
+/// the bar with the current match selected.
+#[gpui::test]
+fn the_find_bar_goes_through_matches(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と犬と猫\n猫", "犬");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let pane = win.pane(cx, 0);
+    win.press(cx, "ctrl-f");
+    assert!(pane.read_with(cx, |p, _| p.find_open()));
+    win.type_text(cx, "猫");
+    cx.run_until_parked();
+    assert_eq!(find_count(cx, &pane), Some((Some(0), 3)), "the first match is selected as it is typed");
+    assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)));
+
+    win.press(cx, "enter");
+    assert_eq!(selected(cx, &pane), ((0, 12), (0, 15)));
+    win.press(cx, "f3");
+    assert_eq!(find_count(cx, &pane), Some((Some(2), 3)));
+    assert_eq!(selected(cx, &pane), ((1, 0), (1, 3)));
+    win.press(cx, "f3");
+    assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)), "round past the end");
+    win.press(cx, "shift-f3");
+    assert_eq!(selected(cx, &pane), ((1, 0), (1, 3)));
+
+    win.press(cx, "escape");
+    assert!(!pane.read_with(cx, |p, _| p.find_open()));
+    assert!(win.editor_focused(cx, 0));
+    assert_eq!(selected(cx, &pane), ((1, 0), (1, 3)), "the caret stays at the match");
+
+    // Esc in the text closes the bar too.
+    win.press(cx, "ctrl-f");
+    win.focus_pane(cx, 0);
+    assert!(pane.read_with(cx, |p, _| p.find_open()) && win.editor_focused(cx, 0));
+    win.press(cx, "escape");
+    assert!(!pane.read_with(cx, |p, _| p.find_open()));
+
+    // Enter right after Mod+F, the query selected, keeps it.
+    win.press(cx, "ctrl-f");
+    win.press(cx, "enter");
+    assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)), Some("猫".to_string()));
+    assert_eq!(find_count(cx, &pane), Some((Some(0), 3)));
+    win.close(cx);
+}
+
+/// ED-33, SN-3: Replace all is one undo step, after an automatic snapshot.
+#[gpui::test]
+fn replace_all_is_one_undo_step(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と猫\n猫", "犬");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let pane = win.pane(cx, 0);
+    win.press(cx, "ctrl-h");
+    win.type_text(cx, "猫");
+    let with = pane.read_with(cx, |p, _| p.replace_input().expect("the replace field").clone());
+    win.with(cx, |w, cx| with.update(cx, |s, cx| s.set_value("狐", w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.replace_all(w, cx)));
+    cx.run_until_parked();
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "狐と狐\n狐");
+
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &doc), "猫と猫\n猫", "one step undoes every replacement");
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let snaps = p.snapshots(&f.a).list();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!((snaps[0].kind, snaps[0].reason), (SnapshotKind::Auto, Some(Reason::Replace)));
+    assert_eq!(snaps[0].title, "A");
+}
+
+/// ED-34: "Within selection" keeps the matches, and Replace all, to the
+/// selection the bar was opened with.
+#[gpui::test]
+fn replace_all_within_the_selection(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と猫\n猫と猫", "犬");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let pane = win.pane(cx, 0);
+    // Across paragraphs, so the selection is not taken as the query.
+    pane.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(0, 3)..Pos::new(1, 9), cx)));
+    win.press(cx, "ctrl-h");
+    win.type_text(cx, "猫");
+    cx.run_until_parked();
+    assert_eq!(find_count(cx, &pane).map(|c| c.1), Some(4));
+    pane.update(cx, |p, cx| p.toggle_within(cx));
+    assert_eq!(find_count(cx, &pane).map(|c| c.1), Some(3), "those in the selection only");
+    let with = pane.read_with(cx, |p, _| p.replace_input().expect("the replace field").clone());
+    win.with(cx, |w, cx| with.update(cx, |s, cx| s.set_value("狐", w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.replace_all(w, cx)));
+    cx.run_until_parked();
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "猫と狐\n狐と狐");
+    win.close(cx);
+}
+
+/// ED-37, ED-53: in the Continuous view the find bar covers every document,
+/// and Replace all across them is undone at once.
+#[gpui::test]
+fn replace_all_across_the_continuous_view(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫一", "猫二");
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    let pane = win.pane(cx, 0);
+    win.press(cx, "ctrl-f");
+    win.type_text(cx, "猫");
+    cx.run_until_parked();
+    assert_eq!(find_count(cx, &pane), Some((Some(0), 2)));
+    win.press(cx, "enter");
+    assert_eq!(win.items(cx), [Some(f.b.clone())], "the second match is in B");
+
+    win.press(cx, "ctrl-h");
+    let with = pane.read_with(cx, |p, _| p.replace_input().expect("the replace field").clone());
+    win.with(cx, |w, cx| with.update(cx, |s, cx| s.set_value("狐", w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.replace_all(w, cx)));
+    cx.run_until_parked();
+    let (a, b) = project.read_with(cx, |p, _| (p.open_doc(&f.a).unwrap().clone(), p.open_doc(&f.b).unwrap().clone()));
+    assert_eq!((text(cx, &a), text(cx, &b)), ("狐一".to_string(), "狐二".to_string()));
+
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("猫一".to_string(), "猫二".to_string()));
+    win.close(cx);
+}
+
+/// ED-35: with "Include ruby text", a reading matches and is highlighted,
+/// but Replace leaves it alone.
+#[gpui::test]
+fn readings_are_found_but_not_replaced(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "｜猫《ねこ》とねこ", "犬");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
+    let query = Query { include_ruby: true, ..Query::new("ねこ") };
+    let found = editor.update(cx, |e, cx| {
+        e.set_find(Some(FindQuery { matcher: Matcher::new(&query).unwrap(), within: None }), cx);
+        e.matches(cx).iter().map(|m| (m.start.pos.off, m.end.pos.off, m.ruby)).collect::<Vec<_>>()
+    });
+    assert_eq!(found, [(0, 3, Some(0)), (6, 12, None)]);
+    let replaced = editor.update(cx, |e, cx| (e.replace_match(0, "狐", cx), e.replace_all("狐", cx)));
+    assert_eq!(replaced, (false, 1));
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "猫と狐");
+    assert!(doc.read_with(cx, |m, _| m.doc().para(0).spans.len() == 1), "the ruby stays");
+    win.close(cx);
+}
+
+/// SR-1, SR-4: Mod+Shift+F searches the project as the query is typed;
+/// Enter opens each match, and F3 goes on from the last match of one item
+/// into the next.
+#[gpui::test]
+fn project_search_opens_matches(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と犬", "犬と猫と猫");
+    let win = open(cx, &f.root);
+    win.press(cx, "ctrl-shift-f");
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Search);
+    win.type_text(cx, "猫");
+    cx.run_until_parked();
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    let found: Vec<(ItemId, usize)> =
+        search.read_with(cx, |s, _| s.results().iter().map(|r| (r.id.clone(), r.hits.len())).collect());
+    assert_eq!(found, [(f.a.clone(), 1), (f.b.clone(), 2)]);
+
+    let pane = win.pane(cx, 0);
+    win.press(cx, "enter");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)));
+    assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)), Some("猫".to_string()), "the matches are highlighted");
+    win.press(cx, "enter");
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert_eq!(selected(cx, &pane), ((0, 6), (0, 9)));
+
+    win.press(cx, "f3");
+    assert_eq!(selected(cx, &pane), ((0, 12), (0, 15)));
+    win.press(cx, "f3");
+    assert_eq!(win.items(cx), [Some(f.a.clone())], "past the last match, the next item");
+    assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)));
+    win.press(cx, "shift-f3");
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert_eq!(selected(cx, &pane), ((0, 12), (0, 15)), "going back, the last match of the item before");
+
+    // A query of the writer's own goes round in the item.
+    let input = pane.read_with(cx, |p, _| p.find_input().expect("the find bar").clone());
+    win.with(cx, |w, cx| {
+        input.update(cx, |s, cx| s.focus(w, cx));
+        frame(w, cx);
+    });
+    win.type_text(cx, "と");
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)), Some("猫と".to_string()));
+    win.press(cx, "f3");
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert_eq!(selected(cx, &pane), ((0, 6), (0, 12)));
+    win.close(cx);
+}
+
+/// SR-1: the results follow the project. An item whose text is edited is
+/// searched again on its own; one moved to the trash leaves the results.
+#[gpui::test]
+fn project_search_results_follow_edits(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と犬", "犬と猫");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "猫");
+    cx.run_until_parked();
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    let found = |cx: &mut TestAppContext| {
+        search.read_with(cx, |s, _| {
+            s.results().iter().map(|r| (r.id.clone(), r.hits.iter().map(|h| h.range.clone()).collect::<Vec<_>>())).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(found(cx), [(f.a.clone(), vec![0..3]), (f.b.clone(), vec![6..9])]);
+
+    // Typed in front of A's match.
+    win.focus_pane(cx, 0);
+    win.type_text(cx, "白い");
+    cx.run_until_parked();
+    assert_eq!(found(cx), [(f.a.clone(), vec![6..9]), (f.b.clone(), vec![6..9])], "A's match moved");
+    let pane = win.pane(cx, 0);
+    win.press(cx, "ctrl-shift-f");
+    win.press(cx, "enter");
+    assert_eq!(selected(cx, &pane), ((0, 6), (0, 9)), "opened where the match is now");
+
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    project.update(cx, |p, cx| p.command(cx, |s| s.move_to_trash(&[f.b.clone()])).unwrap());
+    cx.run_until_parked();
+    assert_eq!(found(cx), [(f.a.clone(), vec![6..9])], "B in the trash is not searched");
+    win.close(cx);
+}
+
+/// SH-5: the title bar's field searches the project as it is typed and
+/// opens the results with Enter; a leading > opens the command palette.
+#[gpui::test]
+fn the_title_bar_field_searches_or_runs_commands(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と犬", "犬");
+    let win = open(cx, &f.root);
+    let field = win.ws.read_with(cx, |ws, _| ws.title_search().clone());
+    win.with(cx, |w, cx| {
+        field.update(cx, |s, cx| s.focus(w, cx));
+        frame(w, cx);
+    });
+    win.type_text(cx, "猫");
+    cx.run_until_parked();
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Search);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    let found: Vec<ItemId> = search.read_with(cx, |s, _| s.results().iter().map(|r| r.id.clone()).collect());
+    assert_eq!(found, [f.a.clone()]);
+    assert!(win.with(cx, |w, cx| field.read(cx).focus_handle(cx).is_focused(w)), "the focus stays in the field");
+    win.press(cx, "enter");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    let pane = win.pane(cx, 0);
+    assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)));
+    // A query searched in the sidebar shows in the field too.
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(Some("犬".to_string()), false, w, cx)));
+    cx.run_until_parked();
+    assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "犬");
+
+    win.with(cx, |w, cx| {
+        field.update(cx, |s, cx| {
+            s.set_value("", w, cx);
+            s.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    win.type_text(cx, ">split");
+    cx.run_until_parked();
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().cloned()).expect("the command palette");
+    assert_eq!(finder.read_with(cx, |f, cx| (f.kind(), f.query(cx))), (FinderKind::Commands, "split".to_string()));
+    assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "");
+    win.close(cx);
+}
+
+/// SR-3: a match in a synopsis opens its item and is selected in the
+/// inspector, once the synopsis is read, while the focus stays in the
+/// search field. A folder's match is the folder's, not its child's.
+#[gpui::test]
+fn a_synopsis_match_is_selected_in_the_inspector(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "犬", "犬");
+    let folder = {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let folder = p.create_item(ItemKind::Folder, "F", Place::LastIn(ms)).unwrap();
+        p.create_item(ItemKind::Text, "C", Place::LastIn(folder.clone())).unwrap();
+        p.save_plain(&f.b, TextKind::Synopsis, "犬\nと猫");
+        p.save_plain(&folder, TextKind::Synopsis, &format!("{}猫", "犬\n".repeat(60)));
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        folder
+    };
+    let win = open(cx, &f.root);
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "猫");
+    cx.run_until_parked();
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    let synopsis = inspector.read_with(cx, |i, _| i.synopsis_input().clone());
+    let shown = |cx: &mut TestAppContext| win.with(cx, |w, cx| synopsis.read(cx).has_selection_focus(w, cx));
+
+    win.press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert_eq!(synopsis.read_with(cx, |s, _| s.selected_range()), 7..10, "the second line's 猫");
+    assert!(shown(cx), "the selection shows without the synopsis's focus");
+
+    win.press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(win.inspected(cx), [folder]);
+    assert_eq!(synopsis.read_with(cx, |s, _| s.selected_range()), 240..243, "the 61st line's 猫");
+    assert!(shown(cx));
+    // Read just now, the long synopsis is laid out in the next frame, and
+    // the match scrolled into view the frame after (test windows do not run
+    // next-frame callbacks, so the second step is called here).
+    win.with(cx, frame);
+    inspector.update(cx, |i, cx| i.settle_reveal(cx));
+    win.with(cx, frame);
+    assert!(synopsis.read_with(cx, |s, _| s.scroll_offset().y) < px(0.0), "scrolled down to the match");
+    win.close(cx);
+}
+
+/// SR-5: Replace in project shows every change first; the items left
+/// checked change, after an automatic snapshot, as one step the tree undoes.
+#[gpui::test]
+fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と犬", "犬と猫と猫");
+    {
+        let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        p.save_plain(&f.b, TextKind::Synopsis, "猫の話");
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+    }
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, false, w, cx));
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "猫");
+    cx.run_until_parked();
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
+    cx.run_until_parked();
+    let with = search.read_with(cx, |s, _| s.replace_input().clone());
+    win.with(cx, |w, cx| {
+        with.update(cx, |s, cx| {
+            s.set_value("狐", w, cx);
+            s.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    win.press(cx, "enter");
+    let preview = win.ws.read_with(cx, |ws, _| ws.replace_preview().cloned()).expect("a preview");
+    let lines: Vec<(ItemId, usize)> =
+        preview.read_with(cx, |p, _| p.items().iter().map(|it| (it.id.clone(), it.plan.lines.len())).collect());
+    assert_eq!(lines, [(f.a.clone(), 1), (f.b.clone(), 3)], "B's synopsis too");
+
+    preview.update(cx, |p, cx| p.set_checked(0, false, cx));
+    win.press(cx, "enter");
+    assert!(win.ws.read_with(cx, |ws, _| ws.replace_preview().is_none()));
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let body = |cx: &mut TestAppContext, id: &ItemId| {
+        project.read_with(cx, |m, cx| m.current_body(id, cx).unwrap().plain_text())
+    };
+    assert_eq!(body(cx, &f.a), "猫と犬", "A was left unchecked");
+    assert_eq!(body(cx, &f.b), "犬と狐と狐");
+    let synopsis = project.read_with(cx, |m, _| m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap());
+    assert_eq!(synopsis, "狐の話");
+
+    // Back to the Tree tab, where Mod+Z undoes the tree's last command.
+    search.update(cx, |_, cx| cx.emit(SearchEvent::ShowTree));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    assert_eq!(body(cx, &f.b), "犬と猫と猫", "the tree undoes the replace");
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert_eq!(p.plain_file(&f.b, TextKind::Synopsis).read().unwrap(), "猫の話");
+    assert!(p.snapshots(&f.a).list().is_empty());
+    let replaced = p.snapshots(&f.b).list().into_iter().filter(|s| s.reason == Some(Reason::Replace)).count();
+    assert_eq!(replaced, 1, "B was snapshotted before the replace");
 }

@@ -32,6 +32,7 @@ use ruqoku_editor::keymap::context::TREE;
 use crate::actions::*;
 use crate::notices::Notices;
 use crate::project::ProjectModel;
+use crate::search::{SidebarTab, sidebar_tabs};
 use crate::theme::chrome;
 
 /// What the workspace runs on items chosen in the tree's context menu.
@@ -62,6 +63,8 @@ pub enum TreeEvent {
     Run(TreeCommand, Vec<ItemId>),
     /// Rows were expanded or collapsed: saved with the layout (SH-2).
     Changed,
+    /// The Search tab was chosen (§4.3).
+    ShowSearch,
 }
 
 /// Items dragged from the tree (TR-4, TR-7), with what the drag shows.
@@ -1131,7 +1134,7 @@ impl Render for TreeView {
             .justify_between()
             .border_b_1()
             .border_color(c.border)
-            .child(div().text_xs().text_color(c.muted).child(lang.t("tree.title")))
+            .child(sidebar_tabs(SidebarTab::Tree, |_, _, cx: &mut Context<Self>| cx.emit(TreeEvent::ShowSearch), cx))
             .child(
                 div()
                     .flex()

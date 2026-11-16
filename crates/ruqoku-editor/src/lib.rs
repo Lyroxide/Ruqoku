@@ -11,4 +11,4 @@ pub mod view;
 
 pub use config::{EditorConfig, Translate};
 pub use model::{DocConfig, DocEvent, DocModel};
-pub use view::{DocPos, EditorEvent, EditorView, ViewSelection};
+pub use view::{DocPos, EditorEvent, EditorView, FindMatch, FindQuery, ViewSelection};

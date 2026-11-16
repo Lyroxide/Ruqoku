@@ -100,6 +100,20 @@ impl Finder {
         f
     }
 
+    pub fn kind(&self) -> FinderKind {
+        self.kind
+    }
+
+    pub fn query(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    /// Starts with `text` typed, as from the title bar's field (SH-5).
+    pub fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+        self.refilter(cx);
+    }
+
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let q = self.input.read(cx).value().to_string();
         let ranked = fuzzy::rank(&q, &self.entries, |e| &e.search);
