@@ -71,6 +71,8 @@ pub enum EditorEvent {
     ModeChanged(WritingMode),
     ZoomChanged(f32),
     Blurred,
+    /// A document's boundary title was double-clicked: open it alone (CV-8).
+    OpenAlone(ruqoku_core::project::ItemId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

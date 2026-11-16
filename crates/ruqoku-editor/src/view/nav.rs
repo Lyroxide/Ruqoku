@@ -199,6 +199,17 @@ impl EditorView {
         }
     }
 
+    /// The document whose heading is under a screen point (CV-8).
+    pub(super) fn heading_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<usize> {
+        let g = self.geom.clone()?;
+        self.sync(cx);
+        let (_, block) = g.unmap(pos, self.scroll);
+        match self.rows.locate(self.rows.at(block)) {
+            RowRef::Heading(src) => Some(src),
+            RowRef::Para(..) => None,
+        }
+    }
+
     /// The ruby span under a screen point: (source, paragraph, span index).
     pub(super) fn ruby_at_point(
         &mut self,

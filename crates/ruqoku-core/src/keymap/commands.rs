@@ -250,6 +250,8 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::NewDocument", "cmd.new_document", W, &[(W, Any, "secondary-n")]),
     shown("ruqoku::NewFolder", "cmd.new_folder", W, &[(W, Any, "secondary-shift-n")]),
     shown("ruqoku::ToggleTree", "cmd.toggle_tree", W, &[(W, Any, "secondary-shift-l")]),
+    shown("ruqoku::ToggleInspector", "cmd.toggle_inspector", W, &[(W, Any, "secondary-shift-i")]),
+    shown("ruqoku::ToggleContinuous", "cmd.toggle_continuous", W, &[(W, Any, "secondary-1")]),
     shown("ruqoku::NextWarning", "cmd.next_warning", W, &[]),
     shown("ruqoku::DismissNotices", "cmd.dismiss_notices", W, &[]),
     // Copy for posting and export (§13). Each profile is a command (EX-2).
@@ -270,7 +272,7 @@ pub static COMMANDS: &[Command] = &[
     // Documents (§6.6, §9). They act on the active pane's document.
     shown("ruqoku::SplitAtCaret", "cmd.split_at_caret", W, &[(W, Any, "secondary-k")]),
     shown("ruqoku::SplitWithTitle", "cmd.split_with_title", W, &[(W, Any, "secondary-shift-k")]),
-    shown("ruqoku::Merge", "cmd.merge", W, &[]),
+    shown("ruqoku::Merge", "cmd.merge", W, &[(W, Any, "secondary-shift-m")]),
     shown("ruqoku::TakeSnapshot", "cmd.take_snapshot", W, &[(W, Any, "secondary-shift-s")]),
     // Finding things (§4.8).
     shown("ruqoku::QuickOpen", "cmd.quick_open", W, &[(W, Any, "secondary-p")]),
@@ -278,6 +280,8 @@ pub static COMMANDS: &[Command] = &[
     // The tree (§4.3).
     hidden("ruqoku::TreeUp", "cmd.tree_up", T, &[(T, Any, "up")]),
     hidden("ruqoku::TreeDown", "cmd.tree_down", T, &[(T, Any, "down")]),
+    hidden("ruqoku::TreeSelectUp", "cmd.tree_select_up", T, &[(T, Any, "shift-up")]),
+    hidden("ruqoku::TreeSelectDown", "cmd.tree_select_down", T, &[(T, Any, "shift-down")]),
     hidden("ruqoku::TreeExpand", "cmd.tree_expand", T, &[(T, Any, "right")]),
     hidden("ruqoku::TreeCollapse", "cmd.tree_collapse", T, &[(T, Any, "left")]),
     hidden("ruqoku::TreeOpen", "cmd.tree_open", T, &[(T, Any, "enter")]),

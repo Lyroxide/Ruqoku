@@ -16,7 +16,7 @@ use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Render,
+    Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, PromptLevel, Render,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
@@ -31,19 +31,20 @@ use ruqoku_core::project::{
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
 use ruqoku_core::layout::{self, Layout, Node};
 use ruqoku_core::recovery::{self, RecoveredText};
-use ruqoku_core::workspace::{PaneState, WindowState, WorkspaceState};
+use ruqoku_core::workspace::{INSPECTOR_WIDTHS, PaneState, WindowState, WorkspaceState};
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::WORKSPACE;
 
 use crate::actions::*;
 use crate::finder::{Finder, FinderEvent, FinderKind};
+use crate::inspector::{Inspector, InspectorEvent};
 use crate::notices::{Jump, NoticeEvent, Notices};
 use crate::pane::{Pane, PaneEvent};
 use crate::placement;
 use crate::posting::{self, Chooser, ChooserEvent, Purpose};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::{Chrome, chrome};
-use crate::tree::{TreeEvent, TreeView};
+use crate::tree::{TreeCommand, TreeEvent, TreeView};
 
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
@@ -56,6 +57,19 @@ pub use ruqoku_core::layout::MAX_PANES;
 
 /// The widths the tree can be dragged to (SH-2).
 pub const TREE_WIDTHS: (f32, f32) = (160.0, 480.0);
+
+/// Below this window width the inspector overlays the panes (SH-3).
+const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
+
+/// The drag of the inspector's edge (SH-2).
+#[derive(Clone)]
+struct ResizeInspector;
+
+impl Render for ResizeInspector {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 /// The drag of the tree's edge (SH-2). It shows nothing while it moves.
 #[derive(Clone)]
@@ -90,6 +104,10 @@ pub struct Workspace {
     state: WorkspaceState,
     focus: FocusHandle,
     tree: Entity<TreeView>,
+    inspector: Entity<Inspector>,
+    /// The tree was used last, so the inspector shows its selection rather
+    /// than the active pane's document (SH-9, CV-8).
+    inspect_tree: bool,
     /// The panes and their splits (PN-1).
     layout: Layout<Slot>,
     /// The active pane's number in reading order (PN-4).
@@ -104,7 +122,7 @@ pub struct Workspace {
     reported: HashSet<&'static str>,
     /// Failing files saved elsewhere, with a hash of the content saved (AS-6).
     rescued: HashMap<PathBuf, u64>,
-    /// The tree's edge is being dragged; its width is saved when it is let go.
+    /// An edge or a divider is being dragged; the layout is saved when it is let go.
     resizing: bool,
     /// Saves the window's place once it has stopped moving.
     window_save: Option<Task<()>>,
@@ -125,8 +143,20 @@ impl Workspace {
         let project = cx.new(|cx| ProjectModel::new(project, cx));
         let notices = cx.new(|_| Notices::default());
         let tree = cx.new(|cx| TreeView::new(project.clone(), notices.clone(), &state.expanded, cx));
+        let (tab, share) = (state.inspector_tab.unwrap_or_default(), state.synopsis_share);
+        let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, share, window, cx));
+        let tree_focus = tree.read(cx).focus_handle(cx);
         let subs = vec![
             cx.subscribe_in(&tree, window, Self::on_tree_event),
+            cx.on_focus_in(&tree_focus, window, |ws: &mut Self, window, cx| {
+                if !ws.inspect_tree {
+                    ws.inspect_tree = true;
+                    ws.update_inspector(window, cx);
+                }
+            }),
+            cx.subscribe(&inspector, |ws: &mut Self, _, ev: &InspectorEvent, cx| match ev {
+                InspectorEvent::Changed => ws.save_state(cx),
+            }),
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
             }),
@@ -135,6 +165,7 @@ impl Workspace {
             cx.subscribe(&project, |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
                 ProjectEvent::Repaired => ws.load_report(cx),
                 ProjectEvent::TextChanged(_) | ProjectEvent::Counted | ProjectEvent::Loaded(..) => cx.notify(),
+                ProjectEvent::PlainChanged(..) => {}
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
         ];
@@ -149,6 +180,8 @@ impl Workspace {
             state,
             focus: cx.focus_handle(),
             tree,
+            inspector,
+            inspect_tree: false,
             layout,
             active: 0,
             recovery: Vec::new(),
@@ -165,11 +198,11 @@ impl Workspace {
         ws.poll_save_state(cx);
         ws.active = ws.state.active_pane.min(ws.layout.count() - 1);
         for (i, s) in saved.panes().iter().enumerate() {
-            if let Some(id) = &s.item {
-                ws.open_in(i, id, false, window, cx);
+            if let Some(pane) = ws.pane_at(i) {
+                pane.update(cx, |p, cx| p.restore(s, window, cx));
             }
         }
-        ws.activated(cx);
+        ws.activated(window, cx);
         ws.restore_focus(window, cx);
         // After the panes, so that the documents they read are in it too.
         ws.load_report(cx);
@@ -240,6 +273,10 @@ impl Workspace {
         &self.notices
     }
 
+    pub fn inspector(&self) -> &Entity<Inspector> {
+        &self.inspector
+    }
+
     /// The panes, in reading order.
     pub fn panes(&self) -> Vec<Entity<Pane>> {
         self.layout.panes().iter().map(|s| s.pane.clone()).collect()
@@ -278,48 +315,120 @@ impl Workspace {
         let Some(i) = self.layout.panes().iter().position(|s| s.pane == *pane) else { return };
         match ev {
             PaneEvent::Activated => {
+                self.inspect_tree = false;
                 if self.active != i {
                     self.active = i;
                     self.save_state(cx);
                 }
-                self.activated(cx);
+                self.activated(window, cx);
             }
             PaneEvent::Changed => {
                 if i == self.active {
-                    self.activated(cx);
+                    self.activated(window, cx);
                 }
                 self.save_state(cx);
             }
             PaneEvent::SplitRight => self.split(i, layout::Axis::Row, window, cx),
             PaneEvent::SplitDown => self.split(i, layout::Axis::Column, window, cx),
             PaneEvent::Close => self.close_pane(i, window, cx),
+            // TR-7: one document opens alone; a container or several items
+            // open in the Continuous view.
+            PaneEvent::Dropped(items) => {
+                self.active = i;
+                match items.as_slice() {
+                    [one] => self.open_in(i, one, true, window, cx),
+                    many => {
+                        pane.update(cx, |p, cx| p.open_continuous(many.to_vec(), window, cx));
+                        pane.update(cx, |p, cx| p.focus(window, cx));
+                    }
+                }
+                self.activated(window, cx);
+            }
+            // CV-8: a boundary title double-clicked.
+            PaneEvent::OpenAlone(id) => {
+                pane.update(cx, |p, cx| {
+                    p.open(id, window, cx);
+                    p.focus(window, cx);
+                });
+            }
         }
     }
 
-    /// Marks the active pane, when there are several, and has the tree follow it.
-    fn activated(&mut self, cx: &mut Context<Self>) {
+    /// Marks the active pane, when there are several, and has the tree and
+    /// the inspector follow it (CV-8).
+    fn activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (n, active) = (self.layout.count(), self.active);
         for (k, pane) in self.panes().into_iter().enumerate() {
             pane.update(cx, |p, cx| p.arrange(n > 1 && k == active, n < MAX_PANES, n > 1, cx));
         }
         let item = self.active_pane().read(cx).item().cloned();
         self.tree.update(cx, |t, cx| t.set_current(item, cx));
+        self.update_inspector(window, cx);
         cx.notify();
     }
 
-    /// Shows a document in a pane (TR-1), at the caret the writer left in it
-    /// in that pane (ED-22).
+    /// The inspector shows the tree's selection when the tree was used
+    /// last, otherwise the document holding the active pane's caret (SH-9).
+    fn update_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = if self.inspect_tree {
+            self.tree.read(cx).selection(cx)
+        } else {
+            self.active_pane().read(cx).item().cloned().into_iter().collect()
+        };
+        self.inspector.update(cx, |i, cx| i.set_items(items, window, cx));
+    }
+
+    /// Shows an item in a pane (TR-1): a document in the Editor view, at
+    /// the caret the writer left in it in that pane (ED-22); a folder or a
+    /// root in the Continuous view (§6.1). A document the pane's Continuous
+    /// view already shows is scrolled to instead (CV-9).
     pub fn open_in(&mut self, i: usize, id: &ItemId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.project.read(cx).project().is_document(id) {
+        let p = self.project.read(cx).project();
+        let Some(kind) = p.item(id).map(|it| it.kind) else { return };
+        if *id == p.manifest().trash || !kind.can_have_children() {
             return;
         }
         let Some(pane) = self.pane_at(i) else { return };
-        if pane.read(cx).item() != Some(id) && !pane.update(cx, |p, cx| p.open(id, window, cx)) {
-            return;
+        let (continuous, shows) = {
+            let pn = pane.read(cx);
+            (pn.is_continuous(), pn.shows(id))
+        };
+        if continuous && (shows || pane.read(cx).continuous() == std::slice::from_ref(id)) {
+            pane.update(cx, |p, cx| p.reveal(id, cx));
+        } else if kind == ItemKind::Text {
+            if continuous || pane.read(cx).item() != Some(id) {
+                pane.update(cx, |p, cx| p.open(id, window, cx));
+            }
+        } else {
+            pane.update(cx, |p, cx| p.open_continuous(vec![id.clone()], window, cx));
         }
         if focus {
             pane.update(cx, |p, cx| p.focus(window, cx));
         }
+    }
+
+    /// TR-1: `Alt`-click and middle click open in the next pane, splitting
+    /// when there is only one.
+    fn open_in_next(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.count() == 1 {
+            self.split(self.active, layout::Axis::Row, window, cx);
+            self.open_in(self.active, id, false, window, cx);
+            // The split focused the editor that opening replaced; the tree keeps focus, as for a click.
+            self.tree.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            let next = (self.active + 1) % self.layout.count();
+            self.open_in(next, id, false, window, cx);
+            self.active = next;
+            self.activated(window, cx);
+        }
+        self.save_state(cx);
+    }
+
+    /// `Mod+1`: the active pane switches between the Editor and the
+    /// Continuous view (§6).
+    fn toggle_continuous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane().clone();
+        pane.update(cx, |p, cx| p.toggle_view(window, cx));
     }
 
     /// PN-1, PN-2: a new pane to the right or below, showing the same
@@ -333,11 +442,9 @@ impl Workspace {
         let slot = make_slot(&self.project, &self.notices, &state, window, cx);
         let pane = slot.pane.clone();
         let Ok(j) = self.layout.split(i, axis, slot) else { return };
-        if let Some(id) = &state.item {
-            pane.update(cx, |p, cx| p.open(id, window, cx));
-        }
+        pane.update(cx, |p, cx| p.restore(&state, window, cx));
         self.active = j;
-        self.activated(cx);
+        self.activated(window, cx);
         pane.update(cx, |p, cx| p.focus(window, cx));
         self.save_state(cx);
     }
@@ -355,7 +462,7 @@ impl Workspace {
         } else {
             self.active = self.active.min(self.layout.count() - 1);
         }
-        self.activated(cx);
+        self.activated(window, cx);
         self.restore_focus(window, cx);
         self.save_state(cx);
     }
@@ -364,7 +471,7 @@ impl Workspace {
     fn focus_neighbour(&mut self, d: layout::Dir, window: &mut Window, cx: &mut Context<Self>) {
         let Some(j) = self.layout.neighbour(self.active, d) else { return };
         self.active = j;
-        self.activated(cx);
+        self.activated(window, cx);
         self.restore_focus(window, cx);
         self.save_state(cx);
     }
@@ -406,18 +513,48 @@ impl Workspace {
         }
     }
 
+    /// A "Show" link: the place in the active pane, in the Continuous view
+    /// when that view shows the document.
     pub fn jump(&mut self, j: Jump, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_in(self.active, &j.item, true, window, cx);
         let pane = self.active_pane().clone();
-        if pane.read(cx).item() == Some(&j.item) {
-            pane.update(cx, |p, cx| p.jump(j.pos, cx));
+        if !pane.read(cx).shows(&j.item) {
+            if !self.project.read(cx).project().is_document(&j.item) {
+                return;
+            }
+            pane.update(cx, |p, cx| p.open(&j.item, window, cx));
         }
+        pane.update(cx, |p, cx| {
+            p.jump_to(&j.item, j.pos, cx);
+            p.focus(window, cx);
+        });
     }
 
     fn on_tree_event(&mut self, _: &Entity<TreeView>, ev: &TreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             TreeEvent::Open { item, focus } => self.open_in(self.active, item, *focus, window, cx),
+            TreeEvent::OpenInNext(item) => self.open_in_next(item, window, cx),
+            TreeEvent::OpenContinuous(items) => {
+                let pane = self.active_pane().clone();
+                pane.update(cx, |p, cx| p.open_continuous(items.clone(), window, cx));
+            }
+            TreeEvent::SelectionChanged => {
+                if self.inspect_tree {
+                    self.update_inspector(window, cx);
+                }
+            }
+            TreeEvent::Run(command, items) => self.run_tree_command(*command, items.clone(), window, cx),
             TreeEvent::Changed => self.save_state(cx),
+        }
+    }
+
+    /// A command from the tree's context menu, on the items it was opened on.
+    fn run_tree_command(&mut self, command: TreeCommand, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            TreeCommand::Snapshot => self.take_snapshots(items, window, cx),
+            TreeCommand::Merge => self.merge_items(items, window, cx),
+            TreeCommand::CopyForPosting => self.open_chooser_for(Purpose::Copy, items, window, cx),
+            TreeCommand::Export => self.open_chooser_for(Purpose::Export, items, window, cx),
+            TreeCommand::EmptyTrash => self.empty_trash(window, cx),
         }
     }
 
@@ -429,9 +566,12 @@ impl Workspace {
         self.state.panes.clear();
         self.state.active_pane = self.active;
         self.state.expanded = self.tree.read(cx).expanded();
+        let inspector = self.inspector.read(cx);
+        self.state.inspector_tab = Some(inspector.tab());
+        self.state.synopsis_share = inspector.share();
         self.project.read(cx).project().save_workspace_state(&self.state);
         // Documents no pane shows are closed, beyond a few (§20.6).
-        let shown: HashSet<ItemId> = self.panes().iter().filter_map(|p| p.read(cx).item().cloned()).collect();
+        let shown: HashSet<ItemId> = self.panes().iter().flat_map(|p| p.read(cx).shown_items()).collect();
         self.project.update(cx, |p, cx| p.retain_docs(&shown, cx));
     }
 
@@ -536,6 +676,11 @@ impl Workspace {
                 self.notices.update(cx, |n, cx| n.text(lang.t("split.need_selection"), cx));
                 return;
             }
+            // In the Continuous view a selection may cross documents (CV-5).
+            if sel.anchor.src != sel.head.src {
+                self.notices.update(cx, |n, cx| n.text(lang.t("split.one_document"), cx));
+                return;
+            }
             let (a, b) = (sel.start().pos, sel.end().pos);
             let text: Vec<String> = current.fragment(a..b).into_iter().map(|p| p.text).collect();
             (a, title_from_selection(&text.join("\n")))
@@ -554,7 +699,10 @@ impl Workspace {
         match r {
             Ok(o) => {
                 if let Some(new) = o.subject {
-                    self.open_in(self.active, &new, false, window, cx);
+                    // Once the panes have seen the new document, so that a
+                    // Continuous view shows it in place (CV-10).
+                    let (active, shown) = (self.active, new.clone());
+                    cx.defer_in(window, move |ws, window, cx| ws.open_in(active, &shown, false, window, cx));
                     self.state.tree_visible = true;
                     self.tree.update(cx, |t, cx| t.rename_new(&new, window, cx));
                 }
@@ -564,12 +712,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// ED-45: merges the documents selected in the tree, or the active
-    /// pane's document with the next one, into the first. The texts are
-    /// read in the background (AR-21).
+    /// ED-45: merges the documents selected in the tree, or the document
+    /// holding the active pane's caret with the next one, into the first.
     fn merge_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let subject = self.subject(false, window, cx);
+        self.merge_items(subject, window, cx);
+    }
+
+    /// Merges `subject`; the texts are read in the background (AR-21).
+    fn merge_items(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
-        let subject = self.subject(window, cx);
         let plan = match self.project.read(cx).project().merge_plan(&subject) {
             Ok(p) => p,
             Err(e) => return self.refused(e, cx),
@@ -642,15 +794,133 @@ impl Workspace {
         cx.notify();
     }
 
-    /// SN-1: a snapshot of the active pane's document, written at once.
-    fn take_snapshot(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.active_pane().read(cx).item().cloned() else { return };
+    /// SN-1: a snapshot of each document, written at once: the documents
+    /// selected in the tree, or the one holding the active pane's caret.
+    /// Documents not open are read in the background first (AR-21).
+    fn take_snapshots(&mut self, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_compositions(window, cx);
         let m = self.project.read(cx);
-        // A document still loading has nothing to keep yet.
-        let Some(doc) = m.open_doc(&id).map(|d| d.read(cx).doc().clone()) else { return };
-        let title = String::new();
-        m.project().take_snapshot(&id, &doc, SnapshotKind::Manual, &title, None);
-        self.notices.update(cx, |n, cx| n.text(cx.t("snapshot.taken"), cx));
+        let p = m.project();
+        let (mut open, mut files) = (Vec::new(), Vec::new());
+        for id in items.into_iter().filter(|id| p.is_document(id)) {
+            match m.open_doc(&id) {
+                Some(d) => open.push((id, d.read(cx).doc().clone())),
+                None => files.push((id.clone(), p.body_file(&id))),
+            }
+        }
+        if open.is_empty() && files.is_empty() {
+            return;
+        }
+        let read = cx.background_spawn(async move {
+            files.into_iter().map(|(id, f)| (id, f.read().map(|b| b.doc))).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |ws, cx| {
+            let read = read.await;
+            let _ = ws.update(cx, |ws: &mut Workspace, cx| {
+                let lang = cx.lang();
+                let mut failed = None;
+                for (id, doc) in read {
+                    match doc {
+                        Ok(d) => open.push((id, d)),
+                        Err(e) => failed = Some(e.message(lang)),
+                    }
+                }
+                let n = open.len();
+                for (id, doc) in open {
+                    let info = ws.project.read(cx).project().take_snapshot(&id, &doc, SnapshotKind::Manual, "", None);
+                    ws.inspector.update(cx, |i, cx| i.snapshot_taken(&id, info, cx));
+                }
+                ws.notices.update(cx, |nt, cx| match (n, failed) {
+                    (_, Some(e)) => nt.error(lang.t_args("doc.read_failed", &[("error", &e)]), cx),
+                    (1, None) => nt.text(lang.t("snapshot.taken"), cx),
+                    (n, None) => nt.text(lang.t_args("snapshot.taken_n", &[("n", &i18n::format_int(n))]), cx),
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// TR-10: empties the trash once the writer confirms, stating how many
+    /// items and characters go for good. Texts not open are counted in the
+    /// background (AR-21).
+    fn empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (items, open, files, basis) = {
+            let m = self.project.read(cx);
+            let p = m.project();
+            let trash = p.manifest().trash.clone();
+            let items: Vec<ItemId> = p.subtree(&trash).into_iter().filter(|id| *id != trash).collect();
+            let (open, closed): (Vec<ItemId>, Vec<ItemId>) =
+                items.iter().filter(|id| p.is_document(id)).cloned().partition(|id| m.open_doc(id).is_some());
+            let files: Vec<_> = closed.iter().map(|id| p.body_file(id)).collect();
+            (items, open, files, p.manifest().primary_count)
+        };
+        let open_chars: usize = self
+            .project
+            .update(cx, |m, cx| open.iter().map(|id| m.counts(id, cx).map_or(0, |c| c.primary(basis))).sum());
+        if items.is_empty() {
+            self.notices.update(cx, |n, cx| n.text(cx.t("trash.already_empty"), cx));
+            return;
+        }
+        let read = cx.background_spawn(async move {
+            files
+                .iter()
+                .filter_map(|f| Some(ruqoku_core::count::count_document(&f.read().ok()?.doc).primary(basis)))
+                .sum::<usize>()
+        });
+        cx.spawn_in(window, async move |ws, cx| {
+            let chars = open_chars + read.await;
+            let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| ws.confirm_empty_trash(items.len(), chars, window, cx));
+        })
+        .detach();
+    }
+
+    fn confirm_empty_trash(&mut self, n: usize, chars: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        let msg = lang.t_args("trash.confirm", &[("n", &i18n::format_int(n)), ("chars", &lang.format_chars(chars))]);
+        let answers = [lang.t("tree.empty_trash"), lang.t("common.cancel")];
+        let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+        let rx = window.prompt(PromptLevel::Warning, &msg, Some(&lang.t("trash.confirm_detail")), &answers, cx);
+        cx.spawn(async move |ws, cx| {
+            if let Ok(0) = rx.await {
+                let _ = ws.update(cx, |ws: &mut Workspace, cx| {
+                    let removed = ws.project.update(cx, |m, cx| m.empty_trash(cx));
+                    let msg = lang.t_args("trash.emptied", &[("n", &i18n::format_int(removed))]);
+                    ws.notices.update(cx, |nt, cx| nt.text(msg, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// SH-1: shows or hides the inspector.
+    fn toggle_inspector(&mut self, _: &ToggleInspector, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.inspector_visible = !self.state.inspector_visible;
+        if !self.state.inspector_visible && self.inspector_focused(window, cx) {
+            self.restore_focus(window, cx);
+        }
+        self.save_state(cx);
+        cx.notify();
+    }
+
+    fn inspector_focused(&self, window: &Window, cx: &App) -> bool {
+        let pane_or_tree = self.active_pane().read(cx).editor_focused(window, cx)
+            || self.tree.read(cx).focus_handle(cx).contains_focused(window, cx);
+        !pane_or_tree && self.focus.contains_focused(window, cx)
+    }
+
+    /// The inspector's width, as shown (SH-2).
+    pub fn inspector_width(&self) -> f32 {
+        self.state.inspector_width.clamp(INSPECTOR_WIDTHS.0, INSPECTOR_WIDTHS.1)
+    }
+
+    /// SH-2: the inspector follows its edge while the edge is dragged.
+    fn drag_inspector_edge(&mut self, ev: &DragMoveEvent<ResizeInspector>, _: &mut Window, cx: &mut Context<Self>) {
+        let w = (ev.bounds.right() - ev.event.position.x).as_f32().round().clamp(INSPECTOR_WIDTHS.0, INSPECTOR_WIDTHS.1);
+        if w != self.state.inspector_width {
+            self.state.inspector_width = w;
+            self.resizing = true;
+            cx.notify();
+        }
     }
 
     // ------------------------------------------------------------ quick open and palette (§4.8)
@@ -906,20 +1176,30 @@ impl Workspace {
 
     // ------------------------------------------------------------ copy for posting and export (§13)
 
-    /// The subject of copy and export (EX-1): the tree selection when the tree
-    /// has focus, otherwise the active pane's document.
-    fn subject(&self, window: &Window, cx: &App) -> Vec<ItemId> {
+    /// What a command acts on (EX-1, ED-45, SN-1): the tree's selection
+    /// when the tree has focus; otherwise the document holding the active
+    /// pane's caret, or with `whole_view` all that its Continuous view shows.
+    fn subject(&self, whole_view: bool, window: &Window, cx: &App) -> Vec<ItemId> {
         let tree = self.tree.read(cx);
-        if tree.focus_handle(cx).contains_focused(window, cx)
-            && let Some(s) = tree.selected()
-        {
-            return vec![s.clone()];
+        if tree.focus_handle(cx).contains_focused(window, cx) {
+            let selected = tree.selection(cx);
+            if !selected.is_empty() {
+                return selected;
+            }
         }
-        self.active_pane().read(cx).item().cloned().into_iter().collect()
+        let pane = self.active_pane().read(cx);
+        if whole_view && pane.is_continuous() {
+            return pane.continuous().to_vec();
+        }
+        pane.item().cloned().into_iter().collect()
     }
 
     fn open_chooser(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
-        let subject = self.subject(window, cx);
+        let subject = self.subject(true, window, cx);
+        self.open_chooser_for(purpose, subject, window, cx);
+    }
+
+    fn open_chooser_for(&mut self, purpose: Purpose, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         if subject.is_empty() {
             self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
             return;
@@ -949,7 +1229,7 @@ impl Workspace {
     }
 
     fn copy_direct(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
-        let subject = self.subject(window, cx);
+        let subject = self.subject(true, window, cx);
         if subject.is_empty() {
             self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
             return;
@@ -1027,6 +1307,7 @@ impl Workspace {
         let lang = cx.lang();
         let title = self.title(cx);
         let tree_visible = self.state.tree_visible;
+        let inspector_visible = self.state.inspector_visible;
         gpui_kit::component::TitleBar::new()
             .child(
                 div()
@@ -1050,6 +1331,17 @@ impl Workspace {
                             .selected(tree_visible)
                             .tooltip(lang.t("tree.toggle"))
                             .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx))),
+                    )
+                    .child(
+                        Button::new("tb-inspector")
+                            .ghost()
+                            .small()
+                            .icon(IconName::PanelRight)
+                            .selected(inspector_visible)
+                            .tooltip(lang.t("inspector.toggle"))
+                            .on_click(
+                                cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("tb-settings")
@@ -1245,9 +1537,31 @@ fn failure_text(f: &[Failure], lang: Lang) -> String {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let title_bar = self.render_title_bar(&c, cx);
+        // SH-3: a narrow window has the inspector over the panes.
+        let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
+        let inspector = self.state.inspector_visible.then(|| {
+            div()
+                .w(px(self.inspector_width()))
+                .flex_none()
+                .h_full()
+                .when(overlay, |d| d.absolute().top_0().right_0().shadow_lg().occlude())
+                .when(!overlay, |d| d.relative())
+                // Like the tree, it re-renders only when it is notified.
+                .child(self.inspector.clone().cached(StyleRefinement::default().size_full()))
+                .child(
+                    resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
+                        .inside(HandleEdge::Leading)
+                        .on_drag(ResizeInspector, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_double_click(cx.listener(|ws, _, _, cx| {
+                            ws.state.inspector_width = WorkspaceState::default().inspector_width;
+                            ws.save_state(cx);
+                            cx.notify();
+                        })),
+                )
+        });
         let tree = self.state.tree_visible.then(|| {
             div()
                 .relative()
@@ -1286,7 +1600,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &SplitAtCaret, w, cx| ws.split_document(false, w, cx)))
             .on_action(cx.listener(|ws, _: &SplitWithTitle, w, cx| ws.split_document(true, w, cx)))
             .on_action(cx.listener(|ws, _: &Merge, w, cx| ws.merge_documents(w, cx)))
-            .on_action(cx.listener(|ws, _: &TakeSnapshot, _, cx| ws.take_snapshot(cx)))
+            .on_action(cx.listener(|ws, _: &TakeSnapshot, w, cx| {
+                let items = ws.subject(false, w, cx);
+                ws.take_snapshots(items, w, cx)
+            }))
+            .on_action(cx.listener(Self::toggle_inspector))
+            .on_action(cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.toggle_continuous(w, cx)))
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
             .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))
             .on_action(cx.listener(|ws, _: &CopyForPosting, window, cx| ws.open_chooser(Purpose::Copy, window, cx)))
@@ -1311,7 +1630,17 @@ impl Render for Workspace {
             .bg(c.bg)
             .text_color(c.fg)
             .child(title_bar)
-            .child(div().flex_1().min_h_0().flex().when_some(tree, |d, t| d.child(t)).child(panes))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .relative()
+                    .on_drag_move(cx.listener(Self::drag_inspector_edge))
+                    .when_some(tree, |d, t| d.child(t))
+                    .child(panes)
+                    .when_some(inspector, |d, i| d.child(i)),
+            )
             .child(status)
             .child(self.notices.clone())
             .when_some(chooser, |d, ch| d.child(ch))

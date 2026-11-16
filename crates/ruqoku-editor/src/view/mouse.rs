@@ -32,6 +32,14 @@ impl EditorView {
             return;
         }
         if ev.click_count == 2
+            && self.sources.len() > 1
+            && let Some(src) = self.heading_at(ev.position, cx)
+        {
+            let item = self.model(src).read(cx).item().clone();
+            cx.emit(super::EditorEvent::OpenAlone(item));
+            return;
+        }
+        if ev.click_count == 2
             && let Some((src, para, span)) = self.ruby_at_point(ev.position, cx)
         {
             // ED-15: double-click on ruby text opens the popover for that span.

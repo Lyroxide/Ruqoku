@@ -434,3 +434,61 @@ recovery.recovered: {en: "Recovered", ja: "復旧したテキスト"}
 recovery.on_disk: {en: "On disk", ja: "ディスク上"}
 recovery.use: {en: "Use recovered text", ja: "復旧したテキストを使う"}
 recovery.discard: {en: "Discard", ja: "破棄"}
+
+# Tree selection, drag and drop and context menu (§4.3)
+tree.n_items: {en: "{n} items", ja: "{n}項目"}
+tree.empty_trash: {en: "Empty trash", ja: "ごみ箱を空にする"}
+tree.convert_folder: {en: "Convert to folder", ja: "フォルダに変換"}
+tree.convert_document: {en: "Convert to document", ja: "文書に変換"}
+tree.open_in_next: {en: "Open in next pane", ja: "隣のペインで開く"}
+tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く"}
+tree.reveal: {en: "Show in file manager", ja: "ファイルマネージャで表示"}
+trash.confirm: {en: "Delete {n} items ({chars}) permanently?", ja: "{n}項目（{chars}）を完全に削除しますか？"}
+trash.confirm_detail: {en: "This cannot be undone.", ja: "この操作は取り消せません。"}
+trash.emptied: {en: "Deleted {n} items permanently", ja: "{n}項目を完全に削除しました"}
+trash.already_empty: {en: "The trash is empty", ja: "ごみ箱は空です"}
+meta.none: {en: "None", ja: "なし"}
+meta.mixed: {en: "Mixed", ja: "混在"}
+cmd.tree_select_up: {en: "Extend selection up", ja: "選択を上に広げる"}
+cmd.tree_select_down: {en: "Extend selection down", ja: "選択を下に広げる"}
+
+# Continuous view (§6.1)
+pane.n_items: {en: "{n} items", ja: "{n}項目"}
+pane.view_editor: {en: "Editor", ja: "エディタ"}
+pane.view_continuous: {en: "Continuous", ja: "連続"}
+pane.no_text: {en: "Nothing here has text yet", ja: "本文のある項目がまだありません"}
+pane.n_documents: {en: "{n} documents", ja: "{n}文書"}
+pane.in_document: {en: "in: {title}", ja: "現在：{title}"}
+cmd.toggle_continuous: {en: "Switch between the editor and the continuous view", ja: "エディタと連続表示を切り替え"}
+
+# Inspector (§4.6)
+inspector.toggle: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}
+cmd.toggle_inspector: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}
+inspector.synopsis: {en: "Synopsis", ja: "あらすじ"}
+inspector.metadata: {en: "Metadata", ja: "メタデータ"}
+inspector.snapshots: {en: "Snapshots", ja: "スナップショット"}
+inspector.notes: {en: "Notes", ja: "メモ"}
+inspector.synopsis_hint: {en: "What happens here", ja: "ここで起こること"}
+inspector.notes_hint: {en: "Notes on this item", ja: "この項目についてのメモ"}
+inspector.nothing: {en: "Nothing selected", ja: "何も選択されていません"}
+inspector.several: {en: "Several items are selected", ja: "複数の項目が選択されています"}
+inspector.no_metadata: {en: "Top-level folders have no metadata", ja: "最上位のフォルダにはメタデータがありません"}
+inspector.keywords: {en: "Keywords", ja: "キーワード"}
+inspector.add_keyword: {en: "Add a keyword", ja: "キーワードを追加"}
+inspector.remove_keyword: {en: "Remove keyword", ja: "キーワードを外す"}
+inspector.include: {en: "Include in export", ja: "書き出しに含める"}
+inspector.created: {en: "Created", ja: "作成"}
+inspector.modified: {en: "Modified", ja: "更新"}
+inspector.chars_own: {en: "Characters", ja: "文字数"}
+inspector.chars_all: {en: "With contents", ja: "中身を含む文字数"}
+inspector.snapshot_title: {en: "Snapshot title (optional)", ja: "スナップショットの題（任意）"}
+inspector.no_snapshots: {en: "No snapshots yet", ja: "スナップショットはまだありません"}
+inspector.no_snapshots_here: {en: "Snapshots are kept for documents", ja: "スナップショットは文書ごとに保存されます"}
+inspector.manual_snapshot: {en: "Snapshot", ja: "スナップショット"}
+inspector.same: {en: "same as now", ja: "現在と同じ"}
+inspector.restore: {en: "Restore this snapshot", ja: "このスナップショットに戻す"}
+inspector.delete: {en: "Delete", ja: "削除"}
+inspector.delete_snapshot: {en: "Delete this snapshot permanently?", ja: "このスナップショットを完全に削除しますか？"}
+snapshot.restored: {en: "Snapshot restored", ja: "スナップショットに戻しました"}
+snapshot.taken_n: {en: "Took {n} snapshots", ja: "{n}件のスナップショットを撮りました"}
+split.one_document: {en: "Select text within one document to use it as the title", ja: "題にする文字列は一つの文書の中で選んでください"}

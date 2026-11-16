@@ -17,14 +17,15 @@ use ruqoku_core::export::Site;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Overrides, command};
 use ruqoku_core::notation;
-use ruqoku_core::project::{ItemId, ItemKind, Place, Project, Template, WritingMode};
+use ruqoku_core::project::{DropAt, ItemId, ItemKind, Place, Project, Template, TextKind, WritingMode};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_core::workspace::{WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
+use ruqoku_editor::view::{DocPos, ViewSelection};
 use ruqoku_editor::{DocModel, EditorConfig, Translate};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::notices::{Jump, NoticeEvent};
-use ruqoku_ui::pane::Pane;
+use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
 use ruqoku_ui::workspace::{MAX_PANES, Workspace};
 
@@ -198,6 +199,23 @@ impl Win {
             pane.update(cx, |p, cx| p.focus(w, cx));
             frame(w, cx);
         });
+    }
+
+    /// What the inspector shows.
+    fn inspected(&self, cx: &mut TestAppContext) -> Vec<ItemId> {
+        let inspector = self.ws.read_with(cx, |ws, _| ws.inspector().clone());
+        inspector.read_with(cx, |i, _| i.items().to_vec())
+    }
+
+    /// The number of documents a pane's editor stitches together.
+    fn sources(&self, cx: &mut TestAppContext, i: usize) -> usize {
+        let pane = self.pane(cx, i);
+        pane.read_with(cx, |p, cx| p.editor().map_or(0, |e| e.read(cx).source_count()))
+    }
+
+    fn continuous(&self, cx: &mut TestAppContext, i: usize) -> Vec<ItemId> {
+        let pane = self.pane(cx, i);
+        pane.read_with(cx, |p, _| p.continuous().to_vec())
     }
 
     fn editor_focused(&self, cx: &mut TestAppContext, i: usize) -> bool {
@@ -656,4 +674,244 @@ fn commands_and_actions_agree(cx: &mut TestAppContext) {
             .collect();
         assert!(unlisted.is_empty(), "actions missing from the command table: {unlisted:?}");
     });
+}
+
+/// TR-5, SH-9: Shift+arrows select several items; the inspector shows the
+/// selection while the tree has focus, and the active pane's document once
+/// the pane has focus again.
+#[gpui::test]
+fn the_tree_selects_several_items(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    assert_eq!(win.inspected(cx), [f.a.clone()]);
+
+    win.focus_tree(cx);
+    win.press(cx, "shift-down");
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.a.clone(), f.b.clone()]);
+    assert_eq!(win.inspected(cx), [f.a.clone(), f.b.clone()]);
+
+    win.focus_pane(cx, 0);
+    assert_eq!(win.inspected(cx), [f.a.clone()]);
+    win.close(cx);
+}
+
+/// TR-4: items dropped in the tree move together, and one undo puts them back.
+#[gpui::test]
+fn dropped_items_move_together(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let folder = project.update(cx, |p, cx| {
+        p.command(cx, |s| s.create_item(ItemKind::Folder, "F", Place::LastIn(ms.clone()))).unwrap()
+    });
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let (a, b) = (f.a.clone(), f.b.clone());
+    tree.update(cx, |t, cx| t.drop_on(&folder, DropAt::Into, &[a, b], cx));
+    let titles = |cx: &mut TestAppContext| project.read_with(cx, |p, _| manuscript_titles(p.project()));
+    assert_eq!(titles(cx), ["F"]);
+    let inside = project.read_with(cx, |p, _| p.project().children(&folder).to_vec());
+    assert_eq!(inside, [f.a.clone(), f.b.clone()]);
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.a.clone(), f.b.clone()], "the moved items stay selected");
+
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    assert_eq!(titles(cx), ["A", "B", "F"]);
+    win.close(cx);
+}
+
+/// CV-1, CV-9, CV-10, §6: a container opens in the Continuous view, which
+/// follows the tree; a document in it is scrolled to rather than opened;
+/// Mod+1 switches views; the view comes back with the project (SH-4).
+#[gpui::test]
+fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    assert_eq!(win.continuous(cx, 0), [ms.clone()]);
+    assert_eq!(win.sources(cx, 0), 2);
+    assert_eq!(win.items(cx), [Some(f.a.clone())], "the caret starts in the first document");
+
+    let c = project.update(cx, |p, cx| {
+        p.command(cx, |s| s.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.sources(cx, 0), 3, "a new document joins the view");
+
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, false, w, cx));
+    assert_eq!(win.continuous(cx, 0), [ms.clone()], "the view stays");
+    assert_eq!(win.items(cx), [Some(f.b.clone())], "and the caret goes to B");
+
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-1");
+    assert!(win.continuous(cx, 0).is_empty());
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert_eq!(win.sources(cx, 0), 1);
+    win.press(cx, "ctrl-1");
+    assert_eq!(win.continuous(cx, 0), [f.b.clone()]);
+
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &c, false, w, cx));
+    assert_eq!(win.items(cx), [Some(c.clone())]);
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    assert_eq!(win.continuous(cx, 0), [ms.clone()]);
+    assert_eq!(win.sources(cx, 0), 3);
+    assert_eq!(win.items(cx), [Some(c)], "the caret comes back in the document it was in");
+    win.close(cx);
+}
+
+/// TR-7: items dropped on a pane open there, one document alone and several
+/// in the Continuous view; CV-8: a boundary title opens its document alone.
+#[gpui::test]
+fn items_dropped_on_a_pane_open_there(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let pane = win.pane(cx, 0);
+    let both = vec![f.a.clone(), f.b.clone()];
+    pane.update(cx, |_, cx| cx.emit(PaneEvent::Dropped(both.clone())));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.continuous(cx, 0), both);
+    assert_eq!(win.sources(cx, 0), 2);
+
+    let b = f.b.clone();
+    pane.update(cx, |_, cx| cx.emit(PaneEvent::OpenAlone(b)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(win.continuous(cx, 0).is_empty());
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+
+    let a = vec![f.a.clone()];
+    pane.update(cx, |_, cx| cx.emit(PaneEvent::Dropped(a)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(win.continuous(cx, 0).is_empty());
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+/// SH-8: the synopsis shows what is on disk, and what is typed in it is saved.
+#[gpui::test]
+fn the_synopsis_is_saved_as_it_is_typed(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    {
+        let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        p.save_plain(&f.a, TextKind::Synopsis, "雨");
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+    }
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    let synopsis = inspector.read_with(cx, |i, _| i.synopsis_input().clone());
+    assert_eq!(synopsis.read_with(cx, |s, _| s.value().to_string()), "雨");
+
+    win.with(cx, |w, cx| {
+        synopsis.update(cx, |s, cx| s.focus(w, cx));
+        frame(w, cx);
+    });
+    win.type_text(cx, "駅");
+    cx.run_until_parked();
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let saved = p.plain_file(&f.a, TextKind::Synopsis).read().unwrap();
+    assert!(saved.contains('雨') && saved.contains('駅'), "{saved:?}");
+}
+
+/// SN-1: in the tree, Take snapshot applies to every selected document.
+#[gpui::test]
+fn snapshots_of_the_selected_documents(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    // Rows: Manuscript, A, B, Research, Trash.
+    win.focus_tree(cx);
+    win.press(cx, "down down shift-down ctrl-shift-s");
+    cx.run_until_parked();
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert_eq!(p.snapshots(&f.a).list().len(), 1);
+    assert_eq!(p.snapshots(&f.b).list().len(), 1);
+}
+
+/// TR-10: emptying the trash asks first, then deletes for good.
+#[gpui::test]
+fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let b = f.b.clone();
+    tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&b), cx));
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let in_trash = |cx: &mut TestAppContext| {
+        project.read_with(cx, |p, _| p.project().children(&p.project().manifest().trash).len())
+    };
+    assert_eq!(in_trash(cx), 1);
+    tree.update(cx, |_, cx| cx.emit(ruqoku_ui::tree::TreeEvent::Run(ruqoku_ui::tree::TreeCommand::EmptyTrash, Vec::new())));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    let (empty, cancel) = cx.update(|cx| (cx.t("tree.empty_trash"), cx.t("common.cancel")));
+    cx.simulate_prompt_answer(&cancel);
+    cx.run_until_parked();
+    assert_eq!(in_trash(cx), 1, "Cancel keeps it");
+
+    tree.update(cx, |_, cx| cx.emit(ruqoku_ui::tree::TreeEvent::Run(ruqoku_ui::tree::TreeCommand::EmptyTrash, Vec::new())));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&empty);
+    cx.run_until_parked();
+    assert_eq!(in_trash(cx), 0);
+    assert!(project.read_with(cx, |p, _| p.project().item(&f.b).is_none()));
+    win.close(cx);
+}
+
+/// CV-10, ED-43: splitting in the Continuous view adds a boundary in place,
+/// and the caret goes to the start of the new document.
+#[gpui::test]
+fn splitting_in_the_continuous_view_keeps_it(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    win.focus_pane(cx, 0);
+    win.press(cx, "right ctrl-k");
+    let children = project.read_with(cx, |p, _| p.project().children(&ms).to_vec());
+    assert_eq!(children.len(), 3);
+    let new = children[1].clone();
+    assert_eq!(win.continuous(cx, 0), [ms.clone()], "the view stays");
+    assert_eq!(win.sources(cx, 0), 3);
+    assert_eq!(win.items(cx), [Some(new)]);
+    win.close(cx);
+}
+
+/// ED-44, CV-5: a selection that crosses documents is no title; nothing is split.
+#[gpui::test]
+fn a_title_cannot_cross_documents(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    win.focus_pane(cx, 0);
+    let pane = win.pane(cx, 0);
+    let editor = pane.read_with(cx, |p, _| p.editor().expect("a view").clone());
+    let across = ViewSelection::new(DocPos::new(0, Pos::new(0, 0)), DocPos::new(1, Pos::new(0, 3)));
+    editor.update(cx, |e, cx| e.set_selection(across, cx));
+    win.press(cx, "ctrl-shift-k");
+    assert_eq!(project.read_with(cx, |p, _| manuscript_titles(p.project())), ["A", "B"]);
+    win.close(cx);
 }

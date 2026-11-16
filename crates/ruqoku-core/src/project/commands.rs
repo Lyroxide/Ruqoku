@@ -134,8 +134,42 @@ pub enum MetaChange {
     Label(Option<String>),
     Status(Option<String>),
     Keywords(Vec<String>),
+    /// Adds one keyword to each item, keeping the others it has (SH-9).
+    AddKeyword(String),
+    /// Takes one keyword off each item that has it (SH-9).
+    RemoveKeyword(String),
     IncludeInExport(bool),
     IndentAssist(IndentAssist),
+    /// Converts a folder to a document or back (§3.2). Only those two kinds
+    /// convert, and nothing else about the item changes.
+    Kind(ItemKind),
+}
+
+/// Where on a tree row a dragged item is let go (TR-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropAt {
+    Before,
+    Into,
+    After,
+}
+
+impl DropAt {
+    /// The zone of a row the pointer is in, `fraction` of the way down it.
+    /// A row that can hold items takes them in its middle half; a top-level
+    /// folder takes them anywhere, since nothing goes beside it.
+    pub fn at(fraction: f32, can_hold: bool, root: bool) -> DropAt {
+        if root {
+            DropAt::Into
+        } else if !can_hold {
+            if fraction < 0.5 { DropAt::Before } else { DropAt::After }
+        } else if fraction < 0.25 {
+            DropAt::Before
+        } else if fraction > 0.75 {
+            DropAt::After
+        } else {
+            DropAt::Into
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -557,6 +591,18 @@ impl Project {
         Ok(out)
     }
 
+    /// Items in tree order, each once, leaving out any that do not exist (TR-5).
+    pub fn in_tree_order(&self, ids: &[ItemId]) -> Vec<ItemId> {
+        let mut v: Vec<ItemId> = Vec::new();
+        for id in ids {
+            if self.items.contains_key(id) && !v.contains(id) {
+                v.push(id.clone());
+            }
+        }
+        v.sort_by_cached_key(|id| self.tree_path(id));
+        v
+    }
+
     /// Sibling indices from the top level down: sorting by it is tree order.
     fn tree_path(&self, id: &ItemId) -> Vec<usize> {
         let mut path = Vec::new();
@@ -633,6 +679,7 @@ impl Project {
             MetaChange::Label(Some(l)) => m.label(l).is_some(),
             MetaChange::Status(Some(s)) => m.status(s).is_some(),
             MetaChange::Keywords(ks) => ks.iter().all(|k| m.keyword(k).is_some()),
+            MetaChange::AddKeyword(k) => m.keyword(k).is_some(),
             _ => true,
         };
         if !known {
@@ -641,6 +688,12 @@ impl Project {
         for id in ids {
             if matches!(change, MetaChange::Title(_)) && self.is_fixed_root(id) {
                 return Err(StoreError::FixedRoot);
+            }
+            if let MetaChange::Kind(k) = change {
+                let from = self.items.get(id).ok_or(StoreError::NoSuchItem)?.kind;
+                if !k.has_text() || !from.has_text() {
+                    return Err(StoreError::NotText);
+                }
             }
             let it = self.item_mut(id).ok_or(StoreError::NoSuchItem)?;
             match change.clone() {
@@ -656,8 +709,15 @@ impl Project {
                     }
                     it.keywords = unique;
                 }
+                MetaChange::AddKeyword(k) => {
+                    if !it.keywords.contains(&k) {
+                        it.keywords.push(k);
+                    }
+                }
+                MetaChange::RemoveKeyword(k) => it.keywords.retain(|x| *x != k),
                 MetaChange::IncludeInExport(v) => it.include_in_export = v,
                 MetaChange::IndentAssist(v) => it.indent_assist = v,
+                MetaChange::Kind(k) => it.kind = k,
             }
         }
         Ok(())
@@ -703,6 +763,22 @@ impl Project {
         }
         self.rebuild_children();
         Ok(())
+    }
+
+    /// The place items dropped on `target` go (TR-4): beside it, or into it
+    /// at the end. Dropped after an expanded item with children, they go
+    /// first among those children, which is where the line is drawn.
+    pub fn drop_place(&self, target: &ItemId, at: DropAt, expanded: bool) -> Option<Place> {
+        let it = self.items.get(target)?;
+        let has_children = !self.children(target).is_empty();
+        Some(match at {
+            _ if it.parent.is_none() => Place::LastIn(target.clone()),
+            DropAt::Into if it.kind.can_have_children() => Place::LastIn(target.clone()),
+            DropAt::Into => return None,
+            DropAt::After if expanded && has_children => Place::FirstIn(target.clone()),
+            DropAt::After => Place::After(target.clone()),
+            DropAt::Before => Place::Before(target.clone()),
+        })
     }
 
     /// The place a keyboard move takes an item to, if it can move (TR-6).

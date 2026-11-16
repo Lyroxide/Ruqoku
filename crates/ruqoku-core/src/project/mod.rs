@@ -20,7 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-pub use commands::{CommandKind, MergeInput, MetaChange, Nudge, Outcome, Place, StoreError, Text, ValueKind, title_from_selection};
+pub use commands::{CommandKind, DropAt, MergeInput, MetaChange, Nudge, Outcome, Place, StoreError, Text, ValueKind, title_from_selection};
 pub use item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
 pub use manifest::{Keyword, Label, Manifest, ManifestError, Status};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
@@ -721,6 +721,33 @@ impl Project {
             }
         }
         out
+    }
+
+    /// The members of a subject that is one item or a multi-selection
+    /// (§3.4): each selected item with its descendants, in tree order. An
+    /// item reached through a selected ancestor is listed once, under that
+    /// ancestor. Items in the trash are never members.
+    pub fn members(&self, subject: &[ItemId]) -> Vec<ItemId> {
+        let selected: std::collections::HashSet<&ItemId> = subject.iter().collect();
+        let mut out = Vec::new();
+        let mut stack: Vec<(ItemId, bool)> =
+            self.roots().into_iter().rev().filter(|r| *r != self.manifest.trash).map(|r| (r, false)).collect();
+        while let Some((id, inside)) = stack.pop() {
+            let inside = inside || selected.contains(&id);
+            if inside {
+                out.push(id.clone());
+            }
+            for c in self.children(&id).iter().rev() {
+                stack.push((c.clone(), inside));
+            }
+        }
+        out
+    }
+
+    /// The members of a subject that have text, which the Continuous view
+    /// shows (CV-1).
+    pub fn text_members(&self, subject: &[ItemId]) -> Vec<ItemId> {
+        self.members(subject).into_iter().filter(|id| self.is_document(id)).collect()
     }
 
     pub fn item_dir(&self, id: &ItemId) -> PathBuf {

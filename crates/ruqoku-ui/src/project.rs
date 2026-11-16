@@ -20,7 +20,7 @@ use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription};
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_core::project::{
-    BodyFile, ItemId, Manifest, Outcome, Project, ReadError, StoreError, Text, TextKind, display_title,
+    BodyFile, ItemId, Manifest, Outcome, Project, ReadError, StoreError, Text, TextKind, ValueKind, display_title,
 };
 use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::warnings;
@@ -38,6 +38,9 @@ pub enum ProjectEvent {
     /// A document read in the background is open (SH-8): panes waiting for
     /// it show it. The error says why it could not be read.
     Loaded(ItemId, Option<String>),
+    /// A command wrote an item's synopsis or notes (a merge, its undo, a
+    /// conflict settled): the inspector shows the new text.
+    PlainChanged(ItemId, TextKind, String),
 }
 
 /// How far a document is from being shown.
@@ -114,6 +117,30 @@ impl ProjectModel {
             cx.notify();
         }
         r
+    }
+
+    /// Adds a label, status or keyword to the project and returns its ID (MD-4).
+    pub fn add_value(&mut self, kind: ValueKind, name: &str, color: &str, cx: &mut Context<Self>) -> String {
+        let id = self.project.add_value(kind, name, color);
+        cx.notify();
+        id
+    }
+
+    /// Deletes everything in the trash for good (TR-10), after the writer
+    /// confirmed. Documents open from it are closed first, so that nothing
+    /// writes their files again. Returns how many items went.
+    pub fn empty_trash(&mut self, cx: &mut Context<Self>) -> usize {
+        let trash = self.project.manifest().trash.clone();
+        for id in self.project.subtree(&trash) {
+            self.docs.remove(&id);
+            self.doc_subs.remove(&id);
+            self.counts.open.remove(&id);
+            self.counts.disk.remove(&id);
+            self.hidden.retain(|h| *h != id);
+        }
+        let n = self.command(cx, |p| p.empty_trash());
+        cx.notify();
+        n
     }
 
     /// Changes project settings (§15) and queues the manifest.
@@ -238,6 +265,9 @@ impl ProjectModel {
     /// history from it (ED-54). The files hold them already.
     pub fn apply_texts(&mut self, texts: &[(ItemId, TextKind, Text)], cx: &mut Context<Self>) {
         for (id, kind, text) in texts {
+            if let Text::Plain(t) = text {
+                cx.emit(ProjectEvent::PlainChanged(id.clone(), *kind, t.clone()));
+            }
             if let (TextKind::Body, Text::Body(doc)) = (kind, text) {
                 match self.docs.get(id) {
                     Some(m) => {
@@ -323,8 +353,20 @@ impl ProjectModel {
     /// documents whose counts are not known yet (AR-21, AR-22). Open documents
     /// are counted from their buffers instead.
     fn count_on_disk(&mut self, cx: &mut Context<Self>) {
+        let ids = self.project.manuscript_documents();
+        self.count_files(ids, cx);
+    }
+
+    /// Counts documents that are not open in the background, beyond the
+    /// manuscript: the inspector's counts with descendants (§4.6).
+    pub fn ensure_counted(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
+        let ids = ids.iter().filter(|id| self.project.is_document(id)).cloned().collect();
+        self.count_files(ids, cx);
+    }
+
+    fn count_files(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
         let mut files: Vec<(ItemId, BodyFile)> = Vec::new();
-        for id in self.project.manuscript_documents() {
+        for id in ids {
             if self.docs.contains_key(&id) || self.counts.disk.contains_key(&id) || self.counts.reading.contains(&id) {
                 continue;
             }

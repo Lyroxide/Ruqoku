@@ -1058,3 +1058,86 @@ fn emptying_the_trash_removes_folders() {
     assert!(q.repairs().is_empty());
     assert!(p.undo().is_none());
 }
+
+/// §3.4: a subject's members are its items with their descendants, in tree
+/// order, each once; the trash contributes none, and the Continuous view
+/// keeps those with text (CV-1).
+#[test]
+fn members_of_a_subject() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
+    let ch1 = text(&mut p, ItemKind::Folder, "1", Place::LastIn(ms.clone()));
+    let s1 = text(&mut p, ItemKind::Text, "1-1", Place::LastIn(ch1.clone()));
+    let s2 = text(&mut p, ItemKind::Text, "1-2", Place::LastIn(ch1.clone()));
+    let s21 = text(&mut p, ItemKind::Text, "1-2-1", Place::LastIn(s2.clone()));
+    let ch2 = text(&mut p, ItemKind::Folder, "2", Place::LastIn(ms.clone()));
+    let s3 = text(&mut p, ItemKind::Text, "2-1", Place::LastIn(ch2.clone()));
+    let gone = text(&mut p, ItemKind::Text, "2-2", Place::LastIn(ch2.clone()));
+    let img = text(&mut p, ItemKind::Image, "map", Place::LastIn(research.clone()));
+    p.move_to_trash(std::slice::from_ref(&gone)).unwrap();
+    assert_eq!(p.members(std::slice::from_ref(&ch1)), [ch1.clone(), s1.clone(), s2.clone(), s21.clone()]);
+    // Selected out of order, and with an item inside another selected one.
+    assert_eq!(
+        p.members(&[s3.clone(), s21.clone(), ch1.clone()]),
+        [ch1.clone(), s1.clone(), s2.clone(), s21.clone(), s3.clone()]
+    );
+    assert_eq!(p.members(std::slice::from_ref(&ms)).len(), 7, "the root and its six untrashed items");
+    assert!(p.members(std::slice::from_ref(&gone)).is_empty(), "trashed items are never members");
+    assert_eq!(p.members(std::slice::from_ref(&research)), [research.clone(), img]);
+    assert!(p.text_members(std::slice::from_ref(&research)).is_empty());
+    assert_eq!(p.text_members(std::slice::from_ref(&ch2)), [ch2, s3]);
+}
+
+/// TR-4: a row takes dropped items before or after it, or into it; a
+/// top-level folder only into it, at the end.
+#[test]
+fn drop_places() {
+    use DropAt::*;
+    assert_eq!([0.1, 0.5, 0.9].map(|f| DropAt::at(f, true, false)), [Before, Into, After]);
+    assert_eq!([0.1, 0.4, 0.6].map(|f| DropAt::at(f, false, false)), [Before, Before, After]);
+    assert_eq!([0.1, 0.9].map(|f| DropAt::at(f, true, true)), [Into, Into]);
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let a1 = text(&mut p, ItemKind::Text, "A1", Place::LastIn(a.clone()));
+    let img = text(&mut p, ItemKind::Image, "map", Place::LastIn(research.clone()));
+    assert_eq!(p.drop_place(&ms, Before, false), Some(Place::LastIn(ms.clone())));
+    assert_eq!(p.drop_place(&a, Into, false), Some(Place::LastIn(a.clone())));
+    assert_eq!(p.drop_place(&a, After, false), Some(Place::After(a.clone())));
+    assert_eq!(p.drop_place(&a, After, true), Some(Place::FirstIn(a.clone())), "the line is above its first child");
+    assert_eq!(p.drop_place(&a1, Before, false), Some(Place::Before(a1.clone())));
+    assert_eq!(p.drop_place(&img, Into, false), None);
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    p.move_items(std::slice::from_ref(&b), p.drop_place(&a, After, true).unwrap()).unwrap();
+    assert_eq!(titles(&p, &a), ["B", "A1"]);
+}
+
+/// §3.2: a folder converts to a document and back, keeping everything
+/// else; other kinds do not convert. SH-9: a keyword is added to or taken
+/// off each item, keeping the rest.
+#[test]
+fn conversion_and_keywords_over_several_items() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
+    let a = text(&mut p, ItemKind::Folder, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    let img = text(&mut p, ItemKind::Image, "map", Place::LastIn(research));
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Kind(ItemKind::Text)).unwrap();
+    assert_eq!(reopen(&p).item(&a).unwrap().kind, ItemKind::Text);
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().kind, ItemKind::Folder);
+    assert_eq!(p.set_meta(std::slice::from_ref(&img), MetaChange::Kind(ItemKind::Text)), Err(StoreError::NotText));
+    assert_eq!(p.set_meta(std::slice::from_ref(&b), MetaChange::Kind(ItemKind::Image)), Err(StoreError::NotText));
+    let k1 = p.add_value(ValueKind::Keyword, "夜", "#5B8DEF");
+    let k2 = p.add_value(ValueKind::Keyword, "雨", "#4FA36B");
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec![k2.clone()])).unwrap();
+    let both = [a.clone(), b.clone()];
+    p.set_meta(&both, MetaChange::AddKeyword(k1.clone())).unwrap();
+    assert_eq!(p.item(&a).unwrap().keywords, [k2.clone(), k1.clone()]);
+    assert_eq!(p.item(&b).unwrap().keywords, [k1.clone()]);
+    p.set_meta(&both, MetaChange::RemoveKeyword(k2.clone())).unwrap();
+    assert_eq!(p.item(&a).unwrap().keywords, [k1.clone()]);
+    assert_eq!(p.set_meta(&both, MetaChange::AddKeyword("nope".into())), Err(StoreError::UnknownValue));
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().keywords, [k2, k1]);
+}

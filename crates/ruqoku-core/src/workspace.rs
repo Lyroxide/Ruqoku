@@ -65,7 +65,12 @@ impl WindowState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PaneState {
+    /// The document shown, or in the Continuous view the one holding the caret.
     pub item: Option<ItemId>,
+    /// The items the Continuous view stitches together (§6.1): one container
+    /// or a multi-selection. Empty for the Editor view.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub continuous: Vec<ItemId>,
     pub mode: Option<WritingMode>,
     pub zoom: f32,
     /// Caret and scroll per document, in this pane (ED-22).
@@ -74,7 +79,7 @@ pub struct PaneState {
 
 impl Default for PaneState {
     fn default() -> Self {
-        PaneState { item: None, mode: None, zoom: 1.0, carets: HashMap::new() }
+        PaneState { item: None, continuous: Vec::new(), mode: None, zoom: 1.0, carets: HashMap::new() }
     }
 }
 
@@ -99,7 +104,40 @@ pub struct WorkspaceState {
     /// One this version does not know reads as none.
     #[serde(deserialize_with = "known_or_none")]
     pub last_profile: Option<Profile>,
+    /// The inspector (§4.6, SH-2).
+    pub inspector_visible: bool,
+    pub inspector_width: f32,
+    /// The tab shown; one this version does not know reads as the first.
+    #[serde(deserialize_with = "known_or_none")]
+    pub inspector_tab: Option<InspectorTab>,
+    /// The synopsis's share of the Synopsis tab's height, above the notes.
+    pub synopsis_share: f32,
 }
+
+/// The inspector's tabs (§4.6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectorTab {
+    #[default]
+    Synopsis,
+    Metadata,
+    Snapshots,
+}
+
+impl InspectorTab {
+    pub const ALL: [InspectorTab; 3] = [InspectorTab::Synopsis, InspectorTab::Metadata, InspectorTab::Snapshots];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            InspectorTab::Synopsis => "inspector.synopsis",
+            InspectorTab::Metadata => "inspector.metadata",
+            InspectorTab::Snapshots => "inspector.snapshots",
+        }
+    }
+}
+
+/// The widths the inspector can be dragged to (SH-2).
+pub const INSPECTOR_WIDTHS: (f32, f32) = (220.0, 520.0);
 
 /// A value this version knows, or None, so that one unknown value does not
 /// lose the rest of the state.
@@ -119,6 +157,10 @@ impl Default for WorkspaceState {
             active_pane: 0,
             window: None,
             last_profile: None,
+            inspector_visible: true,
+            inspector_width: 280.0,
+            inspector_tab: None,
+            synopsis_share: 0.4,
         }
     }
 }
@@ -201,6 +243,26 @@ mod tests {
         assert!(!window(100.0, 1060.0, 1280.0, 820.0).is_on(&displays[..1]), "title bar below the screen");
         assert!(!window(2000.0, 100.0, 1280.0, 820.0).is_on(&displays[..1]), "its display is gone");
         assert!(!window(100.0, 100.0, 1280.0, 820.0).is_on(&[]));
+    }
+
+    /// A Continuous pane keeps what it stitches; an Editor pane writes no
+    /// list. The inspector's tab is kept, and one not known reads as none.
+    #[test]
+    fn continuous_panes_and_the_inspector() {
+        let (a, b) = (ItemId::generate(), ItemId::generate());
+        let pane = PaneState { item: Some(b.clone()), continuous: vec![a.clone()], ..PaneState::default() };
+        let s = WorkspaceState {
+            layout: Some(Layout::single(pane.clone())),
+            inspector_tab: Some(InspectorTab::Snapshots),
+            ..WorkspaceState::default()
+        };
+        let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
+        assert_eq!(back.layout().unwrap().panes()[0], &pane);
+        assert_eq!(back.inspector_tab, Some(InspectorTab::Snapshots));
+        let plain = serde_json::to_string(&PaneState::default()).unwrap();
+        assert!(!plain.contains("continuous"), "{plain}");
+        let s: WorkspaceState = serde_json::from_str(r#"{"inspector_tab": "cards", "inspector_width": 300.0}"#).unwrap();
+        assert_eq!((s.inspector_tab, s.inspector_width, s.inspector_visible), (None, 300.0, true));
     }
 
     /// A profile this version does not know is forgotten, and nothing else is.
