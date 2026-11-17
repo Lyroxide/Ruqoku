@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -170,7 +171,12 @@ impl Workspace {
         let state = WorkspaceState::load(&project.workspace_path());
         let project = cx.new(|cx| ProjectModel::new(project, cx));
         let notices = cx.new(|_| Notices::default());
-        let tree = cx.new(|cx| TreeView::new(project.clone(), notices.clone(), &state.expanded, cx));
+        let tree = cx.new(|cx| TreeView::new(project.clone(), notices.clone(), &state.expanded, window, cx));
+        // "Open in ▸" offers the panes as they are when the menu opens (§4.3).
+        let this = cx.weak_entity();
+        tree.update(cx, |t, _| {
+            t.set_panes(Rc::new(move |cx: &App| this.upgrade().map(|ws| ws.read(cx).pane_titles(cx)).unwrap_or_default()))
+        });
         let (tab, share) = (state.inspector_tab.unwrap_or_default(), state.synopsis_share);
         let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, share, window, cx));
         let search = cx.new(|cx| SearchPanel::new(project.clone(), window, cx));
@@ -351,6 +357,26 @@ impl Workspace {
     /// The panes, in reading order.
     pub fn panes(&self) -> Vec<Entity<Pane>> {
         self.layout.panes().iter().map(|s| s.pane.clone()).collect()
+    }
+
+    /// What each pane shows, in reading order, for "Open in ▸" (§4.3).
+    pub fn pane_titles(&self, cx: &App) -> Vec<String> {
+        let lang = cx.lang();
+        let p = self.project.read(cx).project();
+        let title = |id: &ItemId| p.item(id).map(|it| display_title(it, lang));
+        self.layout
+            .panes()
+            .iter()
+            .map(|s| {
+                let pane = s.pane.read(cx);
+                match pane.continuous() {
+                    [] => pane.item().and_then(title),
+                    [one] => title(one),
+                    many => Some(lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))])),
+                }
+                .unwrap_or_else(|| lang.t("tree.pane_empty"))
+            })
+            .collect()
     }
 
     fn pane_at(&self, i: usize) -> Option<Entity<Pane>> {
@@ -613,6 +639,7 @@ impl Workspace {
         match ev {
             TreeEvent::Open { item, focus } => self.open_in(self.active, item, *focus, window, cx),
             TreeEvent::OpenInNext(item) => self.open_in_next(item, window, cx),
+            TreeEvent::OpenIn { items, pane } => self.open_in_pane(items.clone(), *pane, window, cx),
             TreeEvent::OpenContinuous(items) => {
                 let pane = self.active_pane().clone();
                 pane.update(cx, |p, cx| p.open_continuous(items.clone(), window, cx));
@@ -635,8 +662,38 @@ impl Workspace {
             TreeCommand::Merge => self.merge_items(items, window, cx),
             TreeCommand::CopyForPosting => self.open_chooser_for(Purpose::Copy, items, window, cx),
             TreeCommand::Export => self.open_chooser_for(Purpose::Export, items, window, cx),
-            TreeCommand::EmptyTrash => self.empty_trash(window, cx),
+            TreeCommand::EmptyTrash => self.delete_for_good(None, window, cx),
+            TreeCommand::Duplicate => self.duplicate_items(items, window, cx),
+            TreeCommand::DeletePermanently => self.delete_for_good(Some(items), window, cx),
         }
+    }
+
+    /// "Open in ▸" (§4.3): items in a chosen pane, which becomes active, or
+    /// in a new pane to the right of the active one. One item opens alone,
+    /// several in the Continuous view. The tree keeps focus, as for a click.
+    fn open_in_pane(&mut self, items: Vec<ItemId>, pane: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let i = match pane {
+            Some(i) if i < self.layout.count() => i,
+            Some(_) => return,
+            None => {
+                if self.layout.count() >= MAX_PANES {
+                    return;
+                }
+                self.split(self.active, layout::Axis::Row, window, cx);
+                self.active
+            }
+        };
+        match items.as_slice() {
+            [one] => self.open_in(i, one, false, window, cx),
+            many => {
+                let Some(p) = self.pane_at(i) else { return };
+                p.update(cx, |p, cx| p.open_continuous(many.to_vec(), window, cx));
+            }
+        }
+        self.active = i;
+        self.activated(window, cx);
+        self.tree.read(cx).focus_handle(cx).focus(window, cx);
+        self.save_state(cx);
     }
 
     // ------------------------------------------------------------ find and search (§5.12, §8.2)
@@ -1191,24 +1248,30 @@ impl Workspace {
         .detach();
     }
 
-    /// TR-10: empties the trash once the writer confirms, stating how many
-    /// items and characters go for good. Texts not open are counted in the
-    /// background (AR-21).
-    fn empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (items, open, files, basis) = {
+    /// TR-10, §4.3: deletes items in the trash for good once the writer
+    /// confirms, stating how many items and characters go: `items` with
+    /// their descendants, or with `None` everything in the trash. Texts not
+    /// open are counted in the background (AR-21).
+    fn delete_for_good(&mut self, items: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
+        let (all, open, files, basis) = {
             let m = self.project.read(cx);
             let p = m.project();
             let trash = p.manifest().trash.clone();
-            let items: Vec<ItemId> = p.subtree(&trash).into_iter().filter(|id| *id != trash).collect();
+            if items.as_ref().is_some_and(|ids| ids.iter().any(|id| *id == trash || !p.in_trash(id))) {
+                return self.refused(StoreError::NotInTrash, cx);
+            }
+            let tops = items.clone().unwrap_or_else(|| p.children(&trash).to_vec());
+            let mut seen = HashSet::new();
+            let all: Vec<ItemId> = tops.iter().flat_map(|t| p.subtree(t)).filter(|id| seen.insert(id.clone())).collect();
             let (open, closed): (Vec<ItemId>, Vec<ItemId>) =
-                items.iter().filter(|id| p.is_document(id)).cloned().partition(|id| m.open_doc(id).is_some());
+                all.iter().filter(|id| p.is_document(id)).cloned().partition(|id| m.open_doc(id).is_some());
             let files: Vec<_> = closed.iter().map(|id| p.body_file(id)).collect();
-            (items, open, files, p.manifest().primary_count)
+            (all, open, files, p.manifest().primary_count)
         };
         let open_chars: usize = self
             .project
             .update(cx, |m, cx| open.iter().map(|id| m.counts(id, cx).map_or(0, |c| c.primary(basis))).sum());
-        if items.is_empty() {
+        if all.is_empty() {
             self.notices.update(cx, |n, cx| n.text(cx.t("trash.already_empty"), cx));
             return;
         }
@@ -1220,27 +1283,126 @@ impl Workspace {
         });
         cx.spawn_in(window, async move |ws, cx| {
             let chars = open_chars + read.await;
-            let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| ws.confirm_empty_trash(items.len(), chars, window, cx));
+            let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
+                ws.confirm_delete(items, all.len(), chars, window, cx)
+            });
         })
         .detach();
     }
 
-    fn confirm_empty_trash(&mut self, n: usize, chars: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_delete(
+        &mut self,
+        items: Option<Vec<ItemId>>,
+        n: usize,
+        chars: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let lang = cx.lang();
         let msg = lang.t_args("trash.confirm", &[("n", &i18n::format_int(n)), ("chars", &lang.format_chars(chars))]);
-        let answers = [lang.t("tree.empty_trash"), lang.t("common.cancel")];
+        let go = lang.t(if items.is_some() { "tree.delete_permanently" } else { "tree.empty_trash" });
+        let answers = [go, lang.t("common.cancel")];
         let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
         let rx = window.prompt(PromptLevel::Warning, &msg, Some(&lang.t("trash.confirm_detail")), &answers, cx);
         cx.spawn(async move |ws, cx| {
             if let Ok(0) = rx.await {
                 let _ = ws.update(cx, |ws: &mut Workspace, cx| {
-                    let removed = ws.project.update(cx, |m, cx| m.empty_trash(cx));
-                    let msg = lang.t_args("trash.emptied", &[("n", &i18n::format_int(removed))]);
-                    ws.notices.update(cx, |nt, cx| nt.text(msg, cx));
+                    let removed = ws.project.update(cx, |m, cx| match &items {
+                        None => Ok(m.empty_trash(cx)),
+                        Some(ids) => m.delete_from_trash(ids, cx),
+                    });
+                    match removed {
+                        Ok(removed) => {
+                            let msg = lang.t_args("trash.emptied", &[("n", &i18n::format_int(removed))]);
+                            ws.notices.update(cx, |nt, cx| nt.text(msg, cx));
+                        }
+                        Err(e) => ws.refused(e, cx),
+                    }
                 });
             }
         })
         .detach();
+    }
+
+    /// §4.3 Duplicate: a copy of each item with its descendants, after it.
+    /// Texts of documents not open are read in the background (AR-21);
+    /// open documents give theirs as they are when the copy is made.
+    fn duplicate_items(&mut self, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_compositions(window, cx);
+        let plan = match self.project.read(cx).project().duplicate_plan(&items) {
+            Ok(p) => p,
+            Err(e) => return self.refused(e, cx),
+        };
+        let m = self.project.read(cx);
+        let p = m.project();
+        let files: Vec<_> = plan
+            .iter()
+            .map(|id| {
+                let body = m.open_doc(id).is_none().then(|| p.body_file(id));
+                (id.clone(), body, p.plain_file(id, TextKind::Synopsis), p.plain_file(id, TextKind::Notes))
+            })
+            .collect();
+        let read = cx.background_spawn(async move {
+            let mut texts = Vec::new();
+            for (id, body, synopsis, notes) in files {
+                if let Some(f) = body {
+                    texts.push((id.clone(), TextKind::Body, Text::Body(f.read().ok()?.doc)));
+                }
+                texts.push((id.clone(), TextKind::Synopsis, Text::Plain(synopsis.read().ok()?)));
+                texts.push((id, TextKind::Notes, Text::Plain(notes.read().ok()?)));
+            }
+            Some(texts)
+        });
+        cx.spawn_in(window, async move |ws, cx| {
+            let texts = read.await;
+            let _ = ws.update_in(cx, |ws, window, cx| ws.finish_duplicate(items, plan, texts, window, cx));
+        })
+        .detach();
+    }
+
+    fn finish_duplicate(
+        &mut self,
+        items: Vec<ItemId>,
+        plan: Vec<ItemId>,
+        texts: Option<Vec<(ItemId, TextKind, Text)>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut texts) = texts else { return self.refused(StoreError::TextUnavailable, cx) };
+        // Typing went on during the read: a composition begun meanwhile is part of the text.
+        self.commit_compositions(window, cx);
+        for id in &plan {
+            if let Some(d) = self.project.read(cx).open_doc(id) {
+                texts.push((id.clone(), TextKind::Body, Text::Body(d.read(cx).doc().clone())));
+            }
+        }
+        // A document closed meanwhile was not read.
+        let has_body = |id: &ItemId| texts.iter().any(|(t, k, _)| t == id && *k == TextKind::Body);
+        if !plan.iter().all(has_body) {
+            return self.refused(StoreError::TextUnavailable, cx);
+        }
+        let lang = cx.lang();
+        let copy_title = |it: &ruqoku_core::project::Item| {
+            lang.t_args("tree.copy_title", &[("title", &display_title(it, lang))])
+        };
+        let r = self.project.update(cx, |m, cx| m.command(cx, |p| p.duplicate(&items, &texts, copy_title)));
+        match r {
+            Ok(o) => {
+                // The copies made directly, not those of their descendants.
+                let tops: Vec<ItemId> = {
+                    let p = self.project.read(cx).project();
+                    let inside = |c: &ItemId| p.item(c).and_then(|i| i.parent.as_ref()).is_some_and(|x| o.items.contains(x));
+                    o.items.iter().filter(|c| !inside(c)).cloned().collect()
+                };
+                self.tree.update(cx, |t, cx| {
+                    t.select_items(&tops, cx);
+                    cx.notify();
+                });
+                self.save_state(cx);
+            }
+            Err(e) => self.refused(e, cx),
+        }
+        cx.notify();
     }
 
     /// SH-1: shows or hides the inspector.

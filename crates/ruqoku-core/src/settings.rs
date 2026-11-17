@@ -184,6 +184,29 @@ pub enum TabInserts {
     Nothing,
 }
 
+/// How the tree shows an item's label colour (§4.3, §15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeLabel {
+    /// A dot beside the kind icon.
+    #[default]
+    Dot,
+    /// A tint over the whole row.
+    Tint,
+}
+
+/// What the trailing badge of a tree row shows (§4.3, §15). Target
+/// progress joins these with targets (§10.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeBadge {
+    #[default]
+    None,
+    /// The characters of the item and its descendants, on the project's primary count.
+    Chars,
+    Status,
+}
+
 /// Per-writing-mode appearance (§5.13).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -333,6 +356,8 @@ pub struct AppSettings {
     pub standard_mark_horizontal: ExplicitMark,
     pub assists: AssistSettings,
     pub reading_speed: u32,
+    pub tree_label: TreeLabel,
+    pub tree_badge: TreeBadge,
 }
 
 impl Default for AppSettings {
@@ -358,6 +383,8 @@ impl Default for AppSettings {
             standard_mark_horizontal: ExplicitMark::DotFilled,
             assists: AssistSettings::default(),
             reading_speed: 500,
+            tree_label: TreeLabel::Dot,
+            tree_badge: TreeBadge::None,
         }
     }
 }
@@ -461,6 +488,8 @@ mod tests {
         s2.horizontal.font = FamilyId::System("ヒラギノ角ゴシック".into());
         s2.highlight_current_line = true;
         s2.typewriter_scrolling = true;
+        s2.tree_label = TreeLabel::Tint;
+        s2.tree_badge = TreeBadge::Chars;
         s2.save_to(&p).unwrap();
         let (s3, err) = AppSettings::load_from(&p);
         assert!(err.is_none());
@@ -469,6 +498,7 @@ mod tests {
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("font = \"noto-serif-jp\""), "{text}");
         assert!(text.contains("font = \"system:ヒラギノ角ゴシック\""), "{text}");
+        assert!(text.contains("tree_badge = \"chars\""), "{text}");
         // Partial files fill in defaults; out-of-range values are clamped.
         std::fs::write(&p, "[vertical]\nsize = 200.0\n").unwrap();
         let (s4, _) = AppSettings::load_from(&p);

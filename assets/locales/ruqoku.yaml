@@ -204,6 +204,8 @@ tree.error.not_siblings: {en: "Only documents at the same level can be merged", 
 tree.error.nothing_to_merge: {en: "There is no next document to merge with", ja: "結合する次の文書がありません"}
 tree.error.not_text: {en: "This item has no text", ja: "この項目には本文がありません"}
 tree.error.text_unavailable: {en: "A document's text could not be read", ja: "文書の本文を読めませんでした"}
+tree.error.not_duplicable: {en: "Images and web pages cannot be duplicated yet", ja: "画像やウェブページはまだ複製できません"}
+tree.error.not_in_trash: {en: "Only items in the trash can be deleted permanently", ja: "完全に削除できるのはごみ箱の中の項目だけです"}
 
 # Snapshots (§9)
 snapshot.reason.restore: {en: "Before restoring a snapshot", ja: "スナップショットの復元前"}
@@ -233,6 +235,12 @@ settings.editor: {en: "Editor", ja: "エディタ"}
 settings.typesetting: {en: "Typesetting", ja: "組版"}
 settings.assists: {en: "Typing assists", ja: "入力補助"}
 settings.project: {en: "Project", ja: "プロジェクト"}
+settings.structure: {en: "Structure views", ja: "構成ビュー"}
+settings.tree_label: {en: "Label colour", ja: "ラベルの色の表示"}
+settings.tree_label_dot: {en: "Dot", ja: "点"}
+settings.tree_label_tint: {en: "Row tint", ja: "行の色"}
+settings.tree_badge: {en: "Badge at the end of each row", ja: "行末の表示"}
+settings.tree_badge_chars: {en: "Character count", ja: "文字数"}
 settings.no_project: {en: "Open a project to change its settings", ja: "プロジェクトを開くと設定を変更できます"}
 settings.language: {en: "Interface language", ja: "表示言語"}
 settings.reopen_last: {en: "Reopen last project on launch", ja: "起動時に前回のプロジェクトを開く"}
@@ -446,7 +454,20 @@ tree.n_items: {en: "{n} items", ja: "{n}項目"}
 tree.empty_trash: {en: "Empty trash", ja: "ごみ箱を空にする"}
 tree.convert_folder: {en: "Convert to folder", ja: "フォルダに変換"}
 tree.convert_document: {en: "Convert to document", ja: "文書に変換"}
-tree.open_in_next: {en: "Open in next pane", ja: "隣のペインで開く"}
+tree.open_in: {en: "Open in", ja: "ペインで開く"}
+tree.open_in_pane: {en: "Pane {n}: {title}", ja: "ペイン{n}：{title}"}
+tree.open_in_new_pane: {en: "New pane", ja: "新しいペイン"}
+tree.pane_empty: {en: "empty", ja: "空"}
+tree.duplicate: {en: "Duplicate", ja: "複製"}
+tree.copy_title: {en: "{title} (copy)", ja: "{title}のコピー"}
+tree.delete_permanently: {en: "Delete permanently", ja: "完全に削除"}
+tree.exclude_descendants: {en: "Exclude from export with descendants", ja: "下位の項目ごと書き出しから除外"}
+tree.include_descendants: {en: "Include in export with descendants", ja: "下位の項目ごと書き出しに含める"}
+tree.filter: {en: "Filter by title", ja: "タイトルで絞り込み"}
+tree.filter_none: {en: "No titles match", ja: "一致するタイトルはありません"}
+tree.imported: {en: "Imported {n} documents", ja: "{n}件の文書を読み込みました"}
+tree.import_txt_only: {en: "Only .txt files can be imported", ja: "読み込めるのは .txt ファイルだけです"}
+tree.import_failed: {en: "Could not read {file}: {error}", ja: "{file}を読めませんでした：{error}"}
 tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く"}
 tree.reveal: {en: "Show in file manager", ja: "ファイルマネージャで表示"}
 trash.confirm: {en: "Delete {n} items ({chars}) permanently?", ja: "{n}項目（{chars}）を完全に削除しますか？"}

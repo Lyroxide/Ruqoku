@@ -753,6 +753,26 @@ impl Project {
         self.members(subject).into_iter().filter(|id| self.is_document(id)).collect()
     }
 
+    /// What the tree's filter leaves visible (TR-9): the items whose title
+    /// holds `query` (folded as quick open folds it), and their ancestors.
+    /// An empty query leaves everything.
+    pub fn filtered(&self, query: &str) -> std::collections::HashSet<ItemId> {
+        let mut out = std::collections::HashSet::new();
+        for it in self.items.values() {
+            if !crate::fuzzy::contains(query, &it.title) || out.contains(&it.id) {
+                continue;
+            }
+            let mut cur = Some(it);
+            while let Some(i) = cur {
+                if !out.insert(i.id.clone()) {
+                    break;
+                }
+                cur = i.parent.as_ref().and_then(|p| self.items.get(p));
+            }
+        }
+        out
+    }
+
     pub fn item_dir(&self, id: &ItemId) -> PathBuf {
         self.root.join("items").join(id)
     }

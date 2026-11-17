@@ -64,10 +64,14 @@ pub enum StoreError {
     NotText,
     #[error("a text could not be read")]
     TextUnavailable,
+    #[error("images and web pages cannot be duplicated")]
+    NotDuplicable,
+    #[error("the item is not in the trash")]
+    NotInTrash,
 }
 
 impl StoreError {
-    pub const ALL: [StoreError; 14] = [
+    pub const ALL: [StoreError; 16] = [
         StoreError::NoSuchItem,
         StoreError::Root,
         StoreError::FixedRoot,
@@ -82,6 +86,8 @@ impl StoreError {
         StoreError::NothingToMerge,
         StoreError::NotText,
         StoreError::TextUnavailable,
+        StoreError::NotDuplicable,
+        StoreError::NotInTrash,
     ];
 
     /// The catalogue key of the explanation shown to the writer.
@@ -101,6 +107,8 @@ impl StoreError {
             StoreError::NothingToMerge => "tree.error.nothing_to_merge",
             StoreError::NotText => "tree.error.not_text",
             StoreError::TextUnavailable => "tree.error.text_unavailable",
+            StoreError::NotDuplicable => "tree.error.not_duplicable",
+            StoreError::NotInTrash => "tree.error.not_in_trash",
         }
     }
 }
@@ -187,6 +195,7 @@ pub enum CommandKind {
     Import,
     /// Replace in project (SR-5).
     Replace,
+    Duplicate,
 }
 
 /// A text of an item: a body, or a synopsis or notes.
@@ -1053,10 +1062,27 @@ impl Project {
     pub fn empty_trash(&mut self) -> usize {
         let trash = self.manifest.trash.clone();
         let gone: Vec<ItemId> = self.children(&trash).iter().flat_map(|c| self.subtree(c)).collect();
+        self.delete_for_good(gone, "empty_trash")
+    }
+
+    /// Deletes items in the trash for good, each with its descendants,
+    /// after the writer confirmed (§4.3 "Delete permanently"). It is written
+    /// and clears the undo history as [`Self::empty_trash`] does. Returns how
+    /// many items went.
+    pub fn delete_from_trash(&mut self, ids: &[ItemId]) -> Result<usize, StoreError> {
+        let tops = self.top_level(ids)?;
+        if tops.iter().any(|id| *id == self.manifest.trash || !self.in_trash(id)) {
+            return Err(StoreError::NotInTrash);
+        }
+        let gone: Vec<ItemId> = tops.iter().flat_map(|t| self.subtree(t)).collect();
+        Ok(self.delete_for_good(gone, "delete"))
+    }
+
+    fn delete_for_good(&mut self, gone: Vec<ItemId>, name: &'static str) -> usize {
         if gone.is_empty() {
             return 0;
         }
-        let mut op = Operation::journaled(&self.root, "empty_trash");
+        let mut op = Operation::journaled(&self.root, name);
         for id in &gone {
             op.involve(id.as_str());
             op.remove_dir(self.item_dir(id));
@@ -1121,6 +1147,95 @@ impl Project {
 }
 
 impl Project {
+    /// The items a duplicate of `ids` copies, in tree order: each item with
+    /// its descendants, an item inside another given one once (§4.3). The
+    /// caller reads their texts for [`Self::duplicate`]. Roots, items in the
+    /// trash, and images and web pages, whose files are not copied yet, are
+    /// refused.
+    pub fn duplicate_plan(&self, ids: &[ItemId]) -> Result<Vec<ItemId>, StoreError> {
+        let mut plan = Vec::new();
+        for top in self.top_level(ids)? {
+            if self.items[&top].kind == ItemKind::Root {
+                return Err(StoreError::Root);
+            }
+            if self.in_trash(&top) {
+                return Err(StoreError::InTrash);
+            }
+            for id in self.subtree(&top) {
+                if !self.items[&id].kind.has_text() {
+                    return Err(StoreError::NotDuplicable);
+                }
+                plan.push(id);
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Duplicates items with their descendants (§4.3). Each copy goes
+    /// directly after its original and is titled by `copy_title`; the
+    /// copies of its descendants keep their titles. A copy keeps its
+    /// original's label, status, keywords and other properties, and takes
+    /// the texts given as (original, kind, text): the originals' texts as
+    /// they are now. Snapshots stay with the originals. One command, written
+    /// as one operation; undo moves the copies to the trash. The outcome
+    /// lists every copy in tree order; its subject is the first.
+    pub fn duplicate(
+        &mut self,
+        ids: &[ItemId],
+        texts: &[(ItemId, TextKind, Text)],
+        copy_title: impl Fn(&Item) -> String,
+    ) -> Result<Outcome, StoreError> {
+        self.duplicate_plan(ids)?;
+        let tops = self.top_level(ids)?;
+        let titles: Vec<String> = tops.iter().map(|t| copy_title(&self.items[t])).collect();
+        let (copies, changed) = self.transact(|p| {
+            let mut copies: Vec<(ItemId, ItemId)> = Vec::new();
+            for (top, title) in tops.iter().zip(&titles) {
+                let copy = p.copy_in(top, &Place::After(top.clone()), title)?;
+                copies.push((top.clone(), copy));
+                // Depth first, so that each parent's copy exists before its children's.
+                for d in p.subtree(top).into_iter().skip(1) {
+                    let parent = p.items[&d].parent.clone().ok_or(StoreError::Root)?;
+                    let into = copies.iter().find(|(o, _)| *o == parent).map(|(_, c)| c.clone());
+                    let into = into.ok_or(StoreError::BadPlace)?;
+                    let title = p.items[&d].title.clone();
+                    let copy = p.copy_in(&d, &Place::LastIn(into), &title)?;
+                    copies.push((d, copy));
+                }
+            }
+            Ok(copies)
+        })?;
+        let copy_of = |o: &ItemId| copies.iter().find(|(x, _)| x == o).map(|(_, c)| c.clone());
+        let new_texts: Vec<(ItemId, TextKind, Text)> = texts
+            .iter()
+            .filter(|(_, _, t)| match t {
+                Text::Body(d) => !d.is_empty(),
+                Text::Plain(s) => !s.is_empty(),
+            })
+            .filter_map(|(o, kind, t)| Some((copy_of(o)?, *kind, t.clone())))
+            .collect();
+        self.write_changed(Operation::journaled(&self.root, "duplicate"), &changed, &new_texts);
+        let items = self.in_tree_order(&copies.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>());
+        let subject = copies.first().map(|(_, c)| c.clone());
+        self.record(CommandKind::Duplicate, subject.clone(), changed);
+        Ok(Outcome { kind: CommandKind::Duplicate, subject, items, texts: new_texts })
+    }
+
+    /// A new item at `place` like `from`, titled `title`.
+    fn copy_in(&mut self, from: &ItemId, place: &Place, title: &str) -> Result<ItemId, StoreError> {
+        let src = self.items.get(from).ok_or(StoreError::NoSuchItem)?.clone();
+        let id = self.create_in(src.kind, title, place)?;
+        let it = self.item_mut(&id).ok_or(StoreError::NoSuchItem)?;
+        it.include_in_export = src.include_in_export;
+        it.indent_assist = src.indent_assist;
+        it.label = src.label;
+        it.status = src.status;
+        it.keywords = src.keywords;
+        // Properties this version does not know, such as a target, come along (PF-8).
+        it.toml = src.toml;
+        Ok(id)
+    }
+
     /// Replace in project (SR-5): the titles and texts of several items
     /// change at once. An automatic snapshot of every body that changes is
     /// taken first (SN-3); the whole is one journaled operation (AS-15,

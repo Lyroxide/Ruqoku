@@ -1190,3 +1190,117 @@ fn conversion_and_keywords_over_several_items() {
     p.undo().unwrap().unwrap();
     assert_eq!(p.item(&a).unwrap().keywords, [k2, k1]);
 }
+
+/// §4.3 Duplicate: each copy goes after its original with its descendants,
+/// properties and texts, written together; one undo takes the copies to
+/// the trash. Roots, trashed items and images are refused.
+#[test]
+fn duplicating_copies_subtrees() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
+    let ch = text(&mut p, ItemKind::Folder, "第一章", Place::LastIn(ms.clone()));
+    let s1 = text(&mut p, ItemKind::Text, "一", Place::LastIn(ch.clone()));
+    let s2 = text(&mut p, ItemKind::Text, "二", Place::LastIn(ch.clone()));
+    let s21 = text(&mut p, ItemKind::Text, "二の一", Place::LastIn(s2.clone()));
+    let after = text(&mut p, ItemKind::Text, "後", Place::LastIn(ms.clone()));
+    let l = p.add_value(ValueKind::Label, "要確認", "#cc3333");
+    p.set_meta(std::slice::from_ref(&s1), MetaChange::Label(Some(l.clone()))).unwrap();
+    p.set_meta(std::slice::from_ref(&s2), MetaChange::IncludeInExport(false)).unwrap();
+    p.save_text(&s1, doc("本文"), vec![]);
+    p.save_plain(&s2, TextKind::Synopsis, "要約");
+    flush(&p);
+    assert_eq!(
+        p.duplicate_plan(&[s21.clone(), ch.clone()]).unwrap(),
+        [ch.clone(), s1.clone(), s2.clone(), s21.clone()],
+        "an item inside another is copied once"
+    );
+    let texts = vec![
+        (s1.clone(), TextKind::Body, Text::Body(doc("本文"))),
+        (s2.clone(), TextKind::Synopsis, Text::Plain("要約".into())),
+        (s2.clone(), TextKind::Notes, Text::Plain(String::new())),
+    ];
+    let o = p.duplicate(std::slice::from_ref(&ch), &texts, |it| format!("{}（複製）", it.title)).unwrap();
+    assert_eq!(titles(&p, &ms), ["第一章", "第一章（複製）", "後"]);
+    let copy = p.children(&ms)[1].clone();
+    assert_eq!(o.subject.as_ref(), Some(&copy));
+    assert_eq!(o.items.len(), 4);
+    assert_eq!(titles(&p, &copy), ["一", "二"], "descendants keep their titles");
+    let (c1, c2) = (p.children(&copy)[0].clone(), p.children(&copy)[1].clone());
+    assert_eq!(titles(&p, &c2), ["二の一"]);
+    assert_eq!(p.item(&c1).unwrap().label.as_deref(), Some(l.as_str()));
+    assert!(!p.item(&c2).unwrap().include_in_export);
+    let q = reopen(&p);
+    assert_eq!(body(&q, &c1), "本文");
+    assert_eq!(q.plain_file(&c2, TextKind::Synopsis).read().unwrap(), "要約");
+    assert!(!q.item_dir(&c2).join("notes.txt").exists(), "an empty text writes no file");
+    assert_eq!(body(&q, &s1), "本文", "the original keeps its text");
+    assert!(q.snapshots(&c1).list().is_empty());
+
+    p.undo().unwrap().unwrap();
+    assert_eq!(titles(&p, &ms), ["第一章", "後"]);
+    assert!(p.in_trash(&copy));
+    let _ = after;
+
+    assert_eq!(p.duplicate_plan(std::slice::from_ref(&ms)), Err(StoreError::Root));
+    assert_eq!(p.duplicate_plan(std::slice::from_ref(&copy)), Err(StoreError::InTrash));
+    let img = text(&mut p, ItemKind::Image, "map", Place::LastIn(research.clone()));
+    assert_eq!(p.duplicate_plan(std::slice::from_ref(&img)), Err(StoreError::NotDuplicable));
+    assert_eq!(p.duplicate_plan(std::slice::from_ref(&research)), Err(StoreError::Root));
+}
+
+/// Several items each get a copy right after them, in one undo step.
+#[test]
+fn duplicating_several_items() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    let o = p.duplicate(&[b.clone(), a.clone()], &[], |it| format!("{} copy", it.title)).unwrap();
+    assert_eq!(titles(&p, &ms), ["A", "A copy", "B", "B copy"]);
+    assert_eq!(o.items.len(), 2);
+    assert_eq!(p.item(&o.items[0]).unwrap().title, "A copy");
+    p.undo().unwrap().unwrap();
+    assert_eq!(titles(&p, &ms), ["A", "B"]);
+    p.redo().unwrap().unwrap();
+    assert_eq!(titles(&p, &ms), ["A", "A copy", "B", "B copy"]);
+}
+
+/// §4.3 Delete permanently: only items in the trash, with their
+/// descendants; the rest of the trash stays.
+#[test]
+fn deleting_from_the_trash() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "消す");
+    let a1 = text(&mut p, ItemKind::Text, "A1", Place::LastIn(a.clone()));
+    let b = written(&mut p, "B", "残す");
+    let c = written(&mut p, "C", "");
+    assert_eq!(p.delete_from_trash(std::slice::from_ref(&a)), Err(StoreError::NotInTrash));
+    p.move_to_trash(&[a.clone(), b.clone()]).unwrap();
+    let trash = p.manifest().trash.clone();
+    assert_eq!(p.delete_from_trash(std::slice::from_ref(&trash)), Err(StoreError::NotInTrash));
+    assert_eq!(p.delete_from_trash(&[a.clone(), c.clone()]), Err(StoreError::NotInTrash), "nothing goes");
+    assert_eq!(p.delete_from_trash(&[a1.clone(), a.clone()]), Ok(2));
+    let q = reopen(&p);
+    assert!(q.item(&a).is_none() && q.item(&a1).is_none());
+    assert!(!q.item_dir(&a).exists());
+    assert!(q.in_trash(&b));
+    assert_eq!(body(&q, &b), "残す");
+    assert!(p.undo().is_none(), "the undo history may name them");
+}
+
+/// TR-9: the filter keeps matching titles and their ancestors.
+#[test]
+fn filtering_keeps_ancestors() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let ch = text(&mut p, ItemKind::Folder, "第一章", Place::LastIn(ms.clone()));
+    let s1 = text(&mut p, ItemKind::Text, "雨の駅", Place::LastIn(ch.clone()));
+    let s2 = text(&mut p, ItemKind::Text, "晴れ", Place::LastIn(ch.clone()));
+    let s11 = text(&mut p, ItemKind::Text, "その後", Place::LastIn(s1.clone()));
+    let shown = p.filtered("駅");
+    assert!(shown.contains(&s1) && shown.contains(&ch) && shown.contains(&ms));
+    assert!(!shown.contains(&s2) && !shown.contains(&s11), "descendants of a match are not kept");
+    assert_eq!(shown.len(), 3);
+    assert_eq!(p.filtered("").len(), p.items().count());
+    assert!(p.filtered("無い").is_empty());
+}

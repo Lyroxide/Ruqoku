@@ -1,37 +1,44 @@
 //! The tree sidebar (§4.3): select, open, create, rename, trash, restore,
-//! keyboard moves (TR-6), multi-selection (TR-5), drag and drop (TR-4) and
-//! the context menu. The commands and their undo stack (TR-11) live in the
-//! project store; the tree runs them and shows the result.
+//! keyboard moves (TR-6), multi-selection (TR-5), drag and drop (TR-4),
+//! files dropped from the system (TR-8), the filter (TR-9) and the context
+//! menu. The commands and their undo stack (TR-11) live in the project
+//! store; the tree runs them and shows the result.
 //!
 //! The tree is its own view. It re-renders when the project's items change
-//! or its own state does, not when text is typed, and it lays out only the
-//! rows in sight.
+//! or its own state does, not when text is typed (unless its rows show
+//! character counts, which it then follows a moment later), and it lays out
+//! only the rows in sight.
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div,
-    prelude::*, point, px, uniform_list,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, point, px, uniform_list,
 };
 
 use ruqoku_core::i18n;
+use ruqoku_core::import;
+use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::project::{
     DropAt, ItemId, ItemKind, MetaChange, Nudge, Outcome, Place, Project, StoreError, display_title,
 };
-use ruqoku_editor::Translate;
+use ruqoku_core::settings::{TreeBadge, TreeLabel};
 use ruqoku_editor::keymap::context::TREE;
+use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
 use crate::notices::Notices;
-use crate::project::ProjectModel;
+use crate::project::{ProjectEvent, ProjectModel};
 use crate::search::{SidebarTab, sidebar_tabs};
 use crate::theme::chrome;
 
@@ -46,6 +53,10 @@ pub enum TreeCommand {
     Export,
     /// TR-10: after the writer confirms.
     EmptyTrash,
+    /// §4.3: a copy of each item with its descendants, after it.
+    Duplicate,
+    /// §4.3: items in the trash deleted for good, after the writer confirms.
+    DeletePermanently,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +66,10 @@ pub enum TreeEvent {
     Open { item: ItemId, focus: bool },
     /// TR-1: `Alt`-click or middle click opens in the next pane.
     OpenInNext(ItemId),
+    /// "Open in ▸" (§4.3): the items in pane `pane` in reading order, or in
+    /// a new pane to the right of the active one. One item opens alone,
+    /// several in the Continuous view.
+    OpenIn { items: Vec<ItemId>, pane: Option<usize> },
     /// "Open as ▸ Continuous" (TR-5).
     OpenContinuous(Vec<ItemId>),
     /// The selection changed: the inspector follows it (SH-9).
@@ -66,6 +81,9 @@ pub enum TreeEvent {
     /// The Search tab was chosen (§4.3).
     ShowSearch,
 }
+
+/// What "Open in ▸" offers: a label for each pane, in reading order (§4.3).
+pub type PaneList = Rc<dyn Fn(&App) -> Vec<String>>;
 
 /// Items dragged from the tree (TR-4, TR-7), with what the drag shows.
 #[derive(Clone, Debug)]
@@ -127,9 +145,15 @@ pub struct TreeView {
     renaming: Option<Renaming>,
     /// Visible rows in order, (item, depth), as of `rows_at`.
     rows: Vec<(ItemId, usize)>,
-    /// The project revision `rows` were built at; `None` once the expansion changed.
+    /// The visible rows whose children are visible too.
+    open_rows: HashSet<ItemId>,
+    /// The project revision `rows` were built at; `None` once the expansion
+    /// or the filter changed.
     rows_at: Option<u64>,
     scroll: UniformListScrollHandle,
+    /// The filter field above the rows (TR-9), and the text it last filtered by.
+    filter: Entity<InputState>,
+    filter_text: String,
     /// Where dragged items would land (TR-4).
     drop: Option<(ItemId, DropAt)>,
     /// A collapsed container a drag rests on, which opens after a moment.
@@ -137,6 +161,12 @@ pub struct TreeView {
     /// How far each edge-scroll tick moves the rows; 0 outside the bands.
     edge_step: f32,
     edge_scrolling: bool,
+    /// The panes "Open in ▸" offers, from the workspace.
+    panes: Option<PaneList>,
+    /// A redraw of the character counts waiting for typing to pause.
+    recount: Option<Task<()>>,
+    /// How rows show labels, and what their badges show (§15).
+    look: (TreeLabel, TreeBadge),
     _subs: Vec<Subscription>,
 }
 
@@ -155,6 +185,7 @@ impl TreeView {
         project: Entity<ProjectModel>,
         notices: Entity<Notices>,
         expanded: &[ItemId],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut open: HashSet<ItemId> = expanded.iter().cloned().collect();
@@ -169,16 +200,36 @@ impl TreeView {
                 }
             }
         }
-        let subs = vec![cx.observe(&project, |this: &mut Self, _, cx| {
-            // Items deleted for good leave the selection.
-            let p = this.project.read(cx).project();
-            let before = this.selection.len();
-            this.selection.retain(|id| p.item(id).is_some());
-            if this.selection.len() != before {
-                cx.emit(TreeEvent::SelectionChanged);
-            }
-            cx.notify()
-        })];
+        let hint = cx.t("tree.filter");
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let subs = vec![
+            cx.observe(&project, |this: &mut Self, _, cx| {
+                // Items deleted for good leave the selection.
+                let p = this.project.read(cx).project();
+                let before = this.selection.len();
+                this.selection.retain(|id| p.item(id).is_some());
+                if this.selection.len() != before {
+                    cx.emit(TreeEvent::SelectionChanged);
+                }
+                cx.notify()
+            }),
+            cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| this.on_project_event(ev, cx)),
+            // The rows show the label and the badge as the settings say (§15).
+            // The global changes also when the editor caches glyphs, so only
+            // a change to these two redraws the rows.
+            cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
+                let now = Self::look(cx);
+                if now != this.look {
+                    this.look = now;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&filter, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.filter_typed(cx);
+                }
+            }),
+        ];
         TreeView {
             project,
             notices,
@@ -190,13 +241,64 @@ impl TreeView {
             current: None,
             renaming: None,
             rows: Vec::new(),
+            open_rows: HashSet::new(),
             rows_at: None,
             scroll: UniformListScrollHandle::new(),
+            filter,
+            filter_text: String::new(),
             drop: None,
             hover: None,
             edge_step: 0.0,
             edge_scrolling: false,
+            panes: None,
+            recount: None,
+            look: Self::look(cx),
             _subs: subs,
+        }
+    }
+
+    fn look(cx: &App) -> (TreeLabel, TreeBadge) {
+        let s = cx.global::<EditorConfig>().settings();
+        (s.tree_label, s.tree_badge)
+    }
+
+    /// Gives "Open in ▸" the panes to offer (§4.3).
+    pub fn set_panes(&mut self, panes: PaneList) {
+        self.panes = Some(panes);
+    }
+
+    /// The filter field (TR-9).
+    pub fn filter_input(&self) -> &Entity<InputState> {
+        &self.filter
+    }
+
+    /// The rows shown, in order: the items, each with its depth.
+    pub fn visible_rows(&mut self, cx: &App) -> Vec<(ItemId, usize)> {
+        self.rows(cx).to_vec()
+    }
+
+    fn badge(cx: &App) -> TreeBadge {
+        cx.global::<EditorConfig>().settings().tree_badge
+    }
+
+    /// Counts arriving, or typing, change the counts the rows show; the
+    /// rows follow typing once it pauses.
+    fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
+        if Self::badge(cx) != TreeBadge::Chars {
+            return;
+        }
+        match ev {
+            ProjectEvent::Counted => cx.notify(),
+            ProjectEvent::TextChanged(_) if self.recount.is_none() => {
+                self.recount = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = this.update(cx, |t: &mut TreeView, cx| {
+                        t.recount = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            _ => {}
         }
     }
 
@@ -247,25 +349,116 @@ impl TreeView {
         self.project.update(cx, |p, cx| p.command(cx, f))
     }
 
-    /// The visible rows, rebuilt when items or the expansion changed.
+    /// The visible rows, rebuilt when items, the expansion or the filter
+    /// changed. While the filter holds text, the rows are the items it
+    /// keeps, all expanded (TR-9).
     fn rows(&mut self, cx: &App) -> &[(ItemId, usize)] {
         let p = self.project.read(cx).project();
         if self.rows_at != Some(p.revision()) {
-            fn walk(p: &Project, exp: &HashSet<ItemId>, id: &ItemId, depth: usize, out: &mut Vec<(ItemId, usize)>) {
-                out.push((id.clone(), depth));
-                if exp.contains(id) {
-                    for c in p.children(id) {
-                        walk(p, exp, c, depth + 1, out);
-                    }
+            struct Walk<'a> {
+                p: &'a Project,
+                expanded: &'a HashSet<ItemId>,
+                kept: Option<HashSet<ItemId>>,
+                rows: Vec<(ItemId, usize)>,
+                open: HashSet<ItemId>,
+            }
+            fn walk(w: &mut Walk, id: &ItemId, depth: usize) {
+                w.rows.push((id.clone(), depth));
+                let children: Vec<ItemId> = match &w.kept {
+                    Some(k) => w.p.children(id).iter().filter(|c| k.contains(*c)).cloned().collect(),
+                    None if w.expanded.contains(id) => w.p.children(id).to_vec(),
+                    None => Vec::new(),
+                };
+                if !children.is_empty() {
+                    w.open.insert(id.clone());
+                }
+                for c in &children {
+                    walk(w, c, depth + 1);
                 }
             }
-            self.rows.clear();
+            let query = self.filter_text.trim();
+            let kept = (!query.is_empty()).then(|| p.filtered(query));
+            let mut w = Walk { p, expanded: &self.expanded, kept, rows: Vec::new(), open: HashSet::new() };
             for r in p.roots() {
-                walk(p, &self.expanded, &r, 0, &mut self.rows);
+                if w.kept.as_ref().is_none_or(|k| k.contains(&r)) {
+                    walk(&mut w, &r, 0);
+                }
             }
+            (self.rows, self.open_rows) = (w.rows, w.open);
             self.rows_at = Some(p.revision());
         }
         &self.rows
+    }
+
+    /// Whether the filter holds text (TR-9).
+    pub fn filtering(&self) -> bool {
+        !self.filter_text.trim().is_empty()
+    }
+
+    /// What is typed in the filter narrows the rows at once (TR-9). The
+    /// field reports changes also when its text stays the same.
+    fn filter_typed(&mut self, cx: &mut Context<Self>) {
+        let text = self.filter.read(cx).value().to_string();
+        if text == self.filter_text {
+            return;
+        }
+        let was = self.filtering();
+        self.filter_text = text;
+        self.rows_at = None;
+        if was && !self.filtering() {
+            // Back to the whole tree, at the row the keyboard is on.
+            if let Some(c) = self.cursor.clone() {
+                self.reveal(&c, cx);
+                self.scroll_to(&c, cx);
+            }
+        } else {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    /// Sets the filter's text (TR-9).
+    pub fn set_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.filter.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.filter_typed(cx);
+    }
+
+    /// `Enter` or `Down` in the filter: the keyboard goes on in the rows,
+    /// from the first that matches unless it is on a row in sight.
+    fn leave_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.filter_text.trim().to_string();
+        let rows = self.rows(cx).to_vec();
+        if rows.is_empty() {
+            // Nothing matches: the keys stay in the filter, away from a
+            // selection that is out of sight.
+            return;
+        }
+        let in_sight = self.cursor.as_ref().is_some_and(|c| rows.iter().any(|(r, _)| r == c));
+        if !in_sight {
+            let p = self.project.read(cx).project();
+            let first = rows
+                .iter()
+                .find(|(r, _)| p.item(r).is_some_and(|it| ruqoku_core::fuzzy::contains(&query, &it.title)))
+                .or(rows.first())
+                .map(|(r, _)| r.clone());
+            if let Some(f) = first {
+                self.select_only(&f, cx);
+                self.scroll_to(&f, cx);
+            }
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// `Escape` in the filter empties it; in an empty filter it goes back
+    /// to the rows.
+    fn escape_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter_text.is_empty() {
+            self.focus.focus(window, cx);
+        } else {
+            self.set_filter("", window, cx);
+        }
     }
 
     fn expansion_changed(&mut self, cx: &mut Context<Self>) {
@@ -375,7 +568,7 @@ impl TreeView {
     }
 
     /// Selects items that just changed place, and shows the first.
-    fn select_items(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
+    pub fn select_items(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
         for id in ids {
             self.reveal(id, cx);
         }
@@ -593,7 +786,7 @@ impl TreeView {
         let r = if *target == p.manifest().trash {
             self.command(cx, |s| s.move_to_trash(items))
         } else {
-            match p.drop_place(target, at, self.expanded.contains(target)) {
+            match p.drop_place(target, at, self.open_rows.contains(target)) {
                 Some(place) => self.command(cx, |s| s.move_items(items, place)),
                 None => Err(StoreError::CannotHold),
             }
@@ -611,9 +804,9 @@ impl TreeView {
         cx.notify();
     }
 
-    /// The pointer moved over a row during a drag: where the items would go.
-    fn drag_over_row(&mut self, id: &ItemId, ev: &DragMoveEvent<DraggedItems>, cx: &mut Context<Self>) {
-        let (pos, b) = (ev.event.position, ev.bounds);
+    /// The pointer moved over a row during a drag, of items or of files from
+    /// the system: where they would go.
+    fn drag_over_row(&mut self, id: &ItemId, pos: Point<Pixels>, b: Bounds<Pixels>, cx: &mut Context<Self>) {
         if !b.contains(&pos) {
             return;
         }
@@ -621,7 +814,7 @@ impl TreeView {
         let p = self.project.read(cx).project();
         let Some(it) = p.item(id) else { return };
         let at = DropAt::at(fraction, it.kind.can_have_children(), it.parent.is_none());
-        let collapsed = !self.expanded.contains(id) && !p.children(id).is_empty();
+        let collapsed = !self.filtering() && !self.open_rows.contains(id) && !p.children(id).is_empty();
         if self.drop.as_ref() != Some(&(id.clone(), at)) {
             self.drop = Some((id.clone(), at));
             cx.notify();
@@ -646,10 +839,85 @@ impl TreeView {
         }
     }
 
+    /// TR-8: text files dropped from the system on a row are imported as
+    /// documents there (EX-10), read in the notation of §5.2. The files are
+    /// read in the background (AR-21); the documents of every file are made
+    /// by one command, undone in one step.
+    pub fn import_files(&mut self, target: &ItemId, at: DropAt, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.drop = None;
+        self.hover = None;
+        cx.notify();
+        let txt: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")))
+            .collect();
+        if txt.is_empty() {
+            self.notices.update(cx, |n, cx| n.text(cx.t("tree.import_txt_only"), cx));
+            return;
+        }
+        let p = self.project.read(cx).project();
+        if *target == p.manifest().trash || p.in_trash(target) {
+            return self.refused(StoreError::BadPlace, cx);
+        }
+        let Some(place) = p.drop_place(target, at, self.open_rows.contains(target)) else {
+            return self.refused(StoreError::CannotHold, cx);
+        };
+        let read = cx.background_spawn(async move {
+            let options = import::Options::default();
+            txt.into_iter()
+                .map(|path| {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let title = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let docs = std::fs::read(&path).map(|bytes| {
+                        let (text, _) = import::decode(&bytes);
+                        import::read(&text, &title, &options)
+                    });
+                    (name, docs.map_err(|e| e.to_string()))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |t: &mut TreeView, cx| t.finish_import(read, place, cx));
+        })
+        .detach();
+    }
+
+    fn finish_import(
+        &mut self,
+        read: Vec<(String, Result<Vec<import::Imported>, String>)>,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = cx.lang();
+        let mut docs = Vec::new();
+        for (name, r) in read {
+            match r {
+                Ok(parts) => docs.extend(parts.into_iter().map(|d| (d.title, d.doc))),
+                Err(e) => {
+                    let msg = lang.t_args("tree.import_failed", &[("file", &name), ("error", &e)]);
+                    self.notices.update(cx, |n, cx| n.error(msg, cx));
+                }
+            }
+        }
+        if docs.is_empty() {
+            return;
+        }
+        match self.command(cx, |p| p.import_documents(docs, place)) {
+            Ok(o) => {
+                self.select_items(&o.items, cx);
+                let msg = lang.t_args("tree.imported", &[("n", &i18n::format_int(o.items.len()))]);
+                self.notices.update(cx, |n, cx| n.text(msg, cx));
+                cx.emit(TreeEvent::Changed);
+            }
+            Err(e) => self.refused(e, cx),
+        }
+        cx.notify();
+    }
+
     /// The pointer moved during a drag: off the tree the drop line goes; near
     /// its top or bottom edge the tree scrolls (TR-4).
-    fn drag_over_tree(&mut self, ev: &DragMoveEvent<DraggedItems>, cx: &mut Context<Self>) {
-        let (pos, b) = (ev.event.position, ev.bounds);
+    fn drag_over_tree(&mut self, pos: Point<Pixels>, b: Bounds<Pixels>, cx: &mut Context<Self>) {
         if !b.contains(&pos) {
             self.edge_step = 0.0;
             if self.drop.take().is_some() {
@@ -721,9 +989,17 @@ impl TreeView {
 
     fn expand(&mut self, _: &TreeExpand, _: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.cursor.clone() else { return };
-        let first = self.project.read(cx).project().children(&s).first().cloned();
+        let filtering = self.filtering();
+        let first = if filtering {
+            // The filter shows every child it keeps already: go to the first (TR-9).
+            let rows = self.rows(cx);
+            let i = rows.iter().position(|(r, _)| *r == s);
+            i.and_then(|i| rows.get(i + 1).filter(|(_, d)| *d > rows[i].1)).map(|(r, _)| r.clone())
+        } else {
+            self.project.read(cx).project().children(&s).first().cloned()
+        };
         let Some(first) = first else { return };
-        if self.expanded.insert(s) {
+        if !filtering && self.expanded.insert(s) {
             self.expansion_changed(cx);
         } else {
             // Already expanded: move to the first child.
@@ -734,7 +1010,7 @@ impl TreeView {
 
     fn collapse(&mut self, _: &TreeCollapse, _: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.cursor.clone() else { return };
-        if self.expanded.remove(&s) {
+        if !self.filtering() && self.expanded.remove(&s) {
             self.expansion_changed(cx);
         } else if let Some(p) = self.project.read(cx).project().item(&s).and_then(|i| i.parent.clone()) {
             self.select_only(&p, cx);
@@ -777,6 +1053,13 @@ impl TreeView {
         cx.notify();
     }
 
+    /// MD-9: "Include in export" on or off for items and all their
+    /// descendants with text, as one command.
+    pub fn include_with_descendants(&mut self, ids: &[ItemId], include: bool, cx: &mut Context<Self>) {
+        let all = with_descendants(self.project.read(cx).project(), ids);
+        self.set_meta(&all, MetaChange::IncludeInExport(include), cx);
+    }
+
     /// Creates an item next to a row from its context menu.
     fn create_at(&mut self, id: &ItemId, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
         self.select_only(id, cx);
@@ -785,27 +1068,70 @@ impl TreeView {
 
     // ------------------------------------------------------------ rendering
 
+    /// What each row's trailing badge shows (§4.3, §15). Characters are
+    /// those of the item and its descendants with text, once every one of
+    /// them is counted; documents not counted yet are counted in the
+    /// background.
+    fn badges(&mut self, rows: &[(ItemId, usize)], cx: &mut Context<Self>) -> Vec<Option<String>> {
+        match Self::badge(cx) {
+            TreeBadge::None => vec![None; rows.len()],
+            TreeBadge::Status => {
+                let p = self.project.read(cx).project();
+                let m = p.manifest();
+                let name = |id: &ItemId| Some(m.status(p.item(id)?.status.as_deref()?)?.name.clone());
+                rows.iter().map(|(id, _)| name(id)).collect()
+            }
+            TreeBadge::Chars => self.project.update(cx, |m, cx| {
+                let basis = m.project().manifest().primary_count;
+                let (mut out, mut unknown) = (Vec::with_capacity(rows.len()), Vec::new());
+                for (id, _) in rows {
+                    let docs: Vec<ItemId> =
+                        m.project().subtree(id).into_iter().filter(|d| m.project().is_document(d)).collect();
+                    let (mut sum, mut known) = (0, true);
+                    for d in &docs {
+                        match m.counts(d, cx) {
+                            Some(c) => sum += c.primary(basis),
+                            None => {
+                                known = false;
+                                unknown.push(d.clone());
+                            }
+                        }
+                    }
+                    out.push((known && !docs.is_empty()).then(|| i18n::format_int(sum)));
+                }
+                if !unknown.is_empty() {
+                    m.ensure_counted(&unknown, cx);
+                }
+                out
+            }),
+        }
+    }
+
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let c = chrome(cx);
         let dragging = cx.has_active_drag();
         let rows: Vec<(ItemId, usize)> = self.rows(cx).get(range).unwrap_or_default().to_vec();
+        let badges = self.badges(&rows, cx);
+        let tint = cx.global::<EditorConfig>().settings().tree_label == TreeLabel::Tint;
+        let (filtering, query) = (self.filtering(), self.filter_text.trim().to_string());
         let selection = self.selection(cx);
         let weak = cx.entity().downgrade();
         let p = self.project.read(cx).project();
         let trash = p.manifest().trash.clone();
         let mut out = Vec::with_capacity(rows.len());
-        for (id, depth) in rows {
+        for ((id, depth), badge) in rows.into_iter().zip(badges) {
             let Some(it) = p.item(&id) else { continue };
-            let has_children = !p.children(&id).is_empty();
-            let expanded = self.expanded.contains(&id);
+            let expanded = self.open_rows.contains(&id);
+            // While filtering every row is open, so only those with children in sight have an arrow.
+            let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
             let selected = self.selection.contains(&id);
             let current = self.current.as_ref() == Some(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
             let icon = match it.kind {
                 ItemKind::Text => IconName::FileText,
                 ItemKind::Root if id == trash => IconName::Delete,
-                _ if expanded && has_children => IconName::FolderOpen,
+                _ if expanded => IconName::FolderOpen,
                 _ => IconName::Folder,
             };
             let chevron: AnyElement = if has_children {
@@ -815,16 +1141,18 @@ impl TreeView {
                     .w(px(16.0))
                     .flex()
                     .justify_center()
-                    .cursor_pointer()
+                    .when(!filtering, |d| d.cursor_pointer())
                     .child(
                         Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
                             .xsmall()
                             .text_color(c.muted),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_expanded(&id2, cx)
-                    }))
+                    .when(!filtering, |d| {
+                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_expanded(&id2, cx)
+                        }))
+                    })
                     .into_any_element()
             } else {
                 div().w(px(16.0)).into_any_element()
@@ -836,18 +1164,21 @@ impl TreeView {
                     .child(Input::new(&r.input).xsmall())
                     .into_any_element(),
                 _ => {
-                    let empty = it.title.trim().is_empty();
+                    // While filtering, an ancestor kept only for its descendants is dimmed (TR-9).
+                    let dim = it.title.trim().is_empty()
+                        || filtering && !ruqoku_core::fuzzy::contains(&query, &it.title);
                     div()
                         .flex_1()
                         .truncate()
-                        .when(empty, |d| d.text_color(c.muted))
+                        .when(dim, |d| d.text_color(c.muted))
                         .when(current, |d| d.font_weight(gpui_kit::FontWeight::MEDIUM))
                         .child(display_title(it, lang))
                         .into_any_element()
                 }
             };
-            // The label colour as a dot beside the icon (§4.3).
-            let dot = it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
+            // The label colour as a dot beside the icon, or a tint over the row (§4.3).
+            let color = it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
+            let (dot, row_tint) = if tint { (None, color) } else { (color, None) };
             // A selected row drags the selection; another drags itself.
             let dragged: Vec<ItemId> = if selected { selection.clone() } else { vec![id.clone()] };
             let label = match dragged.as_slice() {
@@ -858,6 +1189,7 @@ impl TreeView {
             let indent = 4.0 + depth as f32 * 14.0;
             let (id_click, id_middle, id_right, id_move, id_drop, id_menu) =
                 (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+            let (id_file_move, id_file_drop) = (id.clone(), id.clone());
             let mut row = div()
                 .id(SharedString::from(format!("tr-{id}")))
                 .relative()
@@ -872,12 +1204,14 @@ impl TreeView {
                 .text_sm()
                 .cursor_pointer()
                 .when(selected, |d| d.bg(c.selected))
+                .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
                 .child(chevron)
                 .child(Icon::new(icon).small().text_color(c.muted))
                 .when_some(dot, |d, col| d.child(div().size(px(7.0)).flex_none().rounded_full().bg(col)))
                 .child(title)
+                .when_some(badge, |d, b| d.child(div().flex_none().max_w(px(96.0)).truncate().text_xs().text_color(c.muted).child(b)))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.click(&id_click, ev, window, cx)))
                 // TR-1: a middle click opens in the next pane.
                 .on_mouse_down(
@@ -899,7 +1233,20 @@ impl TreeView {
                 )
                 .on_drag(DraggedItems::new(dragged, label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()))
                 .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                    this.drag_over_row(&id_move, ev, cx)
+                    this.drag_over_row(&id_move, ev.event.position, ev.bounds, cx)
+                }))
+                // TR-8: files from the system land where items would.
+                .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    this.drag_over_row(&id_file_move, ev.event.position, ev.bounds, cx)
+                }))
+                .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
+                    match this.drop.clone().filter(|(t, _)| *t == id_file_drop) {
+                        Some((_, at)) => this.import_files(&id_file_drop, at, files.paths().to_vec(), cx),
+                        None => {
+                            this.hover = None;
+                            cx.notify();
+                        }
+                    }
                 }))
                 .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
                     // Only where the drop line shows; none shows after a scroll the pointer has not followed.
@@ -971,7 +1318,9 @@ fn context_menu(
     let targets = t.read(cx).targets(id, cx);
     let project = t.read(cx).project.clone();
     let p = project.read(cx).project();
-    let Some(it) = p.item(id) else { return menu };
+    if p.item(id).is_none() {
+        return menu;
+    }
     let manifest = p.manifest().clone();
     let emit = |ev: TreeEvent| act(tree, move |_, _, cx| cx.emit(ev.clone()));
     if *id == manifest.trash {
@@ -988,17 +1337,28 @@ fn context_menu(
             .filter(|t| p.item(t).and_then(|i| i.parent.as_ref()) == Some(&manifest.trash))
             .cloned()
             .collect();
-        return menu.item(
-            PopupMenuItem::new(lang.t("cmd.tree_restore"))
-                .disabled(tops.is_empty())
-                .on_click(act(tree, move |t, _, cx| t.restore(&tops, cx))),
-        );
+        return menu
+            .item(
+                PopupMenuItem::new(lang.t("cmd.tree_restore"))
+                    .disabled(tops.is_empty())
+                    .on_click(act(tree, move |t, _, cx| t.restore(&tops, cx))),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(lang.t("tree.delete_permanently"))
+                    .on_click(emit(TreeEvent::Run(TreeCommand::DeletePermanently, targets.clone()))),
+            );
     }
     let one = targets.len() == 1;
-    let root = it.kind == ItemKind::Root;
+    let root = targets.iter().any(|t| p.item(t).is_some_and(|i| i.kind == ItemKind::Root));
     let texts: Vec<ItemId> = targets.iter().filter(|t| p.is_document(t)).cloned().collect();
     let all_kind = |k: ItemKind| targets.iter().all(|t| p.item(t).is_some_and(|i| i.kind == k));
-    let can_merge = p.merge_plan(&targets).is_ok();
+    let duplicate = p.duplicate_plan(&targets).err().map(|e| lang.t(e.key()));
+    let merge = p.merge_plan(&targets).err().map(|e| lang.t(e.key()));
+    let opens = targets.iter().any(|t| p.item(t).is_some_and(|i| i.kind.can_have_children()));
+    let subtree = with_descendants(p, &targets);
+    let any_included = subtree.iter().any(|d| p.item(d).is_some_and(|i| i.include_in_export));
+    let any_excluded = subtree.iter().any(|d| p.item(d).is_some_and(|i| !i.include_in_export));
     let (label_now, status_now) = {
         let label = |t: &ItemId| p.item(t).and_then(|i| i.label.clone());
         let status = |t: &ItemId| p.item(t).and_then(|i| i.status.clone());
@@ -1008,6 +1368,7 @@ fn context_menu(
         };
         (same(&label), same(&status))
     };
+    let panes: Vec<String> = t.read(cx).panes.as_ref().map(|f| f(cx)).unwrap_or_default();
     let dir = p.item_dir(id);
     let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
     let mut menu = menu
@@ -1022,6 +1383,10 @@ fn context_menu(
         menu = menu.item(
             PopupMenuItem::new(lang.t("cmd.tree_rename")).on_click(act(tree, move |t, w, cx| t.start_rename(&i3, w, cx))),
         );
+    }
+    if !root {
+        let item = with_reason(lang.t("tree.duplicate"), duplicate);
+        menu = menu.item(item.on_click(emit(TreeEvent::Run(TreeCommand::Duplicate, targets.clone()))));
     }
     if !root && all_kind(ItemKind::Text) {
         let ids = targets.clone();
@@ -1074,6 +1439,21 @@ fn context_menu(
             m
         });
     }
+    // MD-9: "Include in export" over whole subtrees.
+    if any_included {
+        let ids = targets.clone();
+        menu = menu.item(
+            PopupMenuItem::new(lang.t("tree.exclude_descendants"))
+                .on_click(act(tree, move |t, _, cx| t.include_with_descendants(&ids, false, cx))),
+        );
+    }
+    if any_excluded {
+        let ids = targets.clone();
+        menu = menu.item(
+            PopupMenuItem::new(lang.t("tree.include_descendants"))
+                .on_click(act(tree, move |t, _, cx| t.include_with_descendants(&ids, true, cx))),
+        );
+    }
     menu = menu.separator();
     if !texts.is_empty() {
         menu = menu.item(
@@ -1081,10 +1461,29 @@ fn context_menu(
                 .on_click(emit(TreeEvent::Run(TreeCommand::Snapshot, texts.clone()))),
         );
     }
-    if one && *id != manifest.trash {
-        menu = menu.item(
-            PopupMenuItem::new(lang.t("tree.open_in_next")).on_click(emit(TreeEvent::OpenInNext(id.clone()))),
-        );
+    if opens && !panes.is_empty() {
+        // §4.3 "Open in ▸": each pane by number and what it shows, and a new pane.
+        let (tree3, ids3) = (tree.clone(), targets.clone());
+        let new_pane = (panes.len() < MAX_PANES).then(|| lang.t("tree.open_in_new_pane"));
+        let labels: Vec<String> = panes
+            .iter()
+            .enumerate()
+            .map(|(i, title)| lang.t_args("tree.open_in_pane", &[("n", &(i + 1).to_string()), ("title", title)]))
+            .collect();
+        menu = menu.submenu(lang.t("tree.open_in"), window, cx, move |m, _, _| {
+            let open = |pane: Option<usize>| {
+                let items = ids3.clone();
+                act(&tree3, move |_, _, cx| cx.emit(TreeEvent::OpenIn { items: items.clone(), pane }))
+            };
+            let mut m = m;
+            for (i, label) in labels.iter().enumerate() {
+                m = m.item(PopupMenuItem::new(label.clone()).on_click(open(Some(i))));
+            }
+            if let Some(n) = &new_pane {
+                m = m.separator().item(PopupMenuItem::new(n.clone()).on_click(open(None)));
+            }
+            m
+        });
     }
     menu = menu
         .item(
@@ -1097,10 +1496,10 @@ fn context_menu(
                 .on_click(emit(TreeEvent::Run(TreeCommand::CopyForPosting, targets.clone()))),
         )
         .item(PopupMenuItem::new(lang.t("cmd.export")).on_click(emit(TreeEvent::Run(TreeCommand::Export, targets.clone()))));
-    if can_merge {
-        menu = menu.item(
-            PopupMenuItem::new(lang.t("cmd.merge")).on_click(emit(TreeEvent::Run(TreeCommand::Merge, targets.clone()))),
-        );
+    // ED-45: offered for documents, and greyed out with the reason when it cannot run.
+    if !root {
+        let item = with_reason(lang.t("cmd.merge"), merge);
+        menu = menu.item(item.on_click(emit(TreeEvent::Run(TreeCommand::Merge, targets.clone()))));
     }
     menu = menu.separator();
     if one {
@@ -1111,6 +1510,30 @@ fn context_menu(
         menu = menu.item(PopupMenuItem::new(lang.t("cmd.tree_trash")).on_click(act(tree, move |t, _, cx| t.trash(&ids, cx))));
     }
     menu
+}
+
+/// A menu item, greyed out with the reason below its label when there is
+/// one (ED-45).
+fn with_reason(label: String, reason: Option<String>) -> PopupMenuItem {
+    match reason {
+        None => PopupMenuItem::new(label),
+        Some(why) => PopupMenuItem::element(move |_, cx| {
+            let c = chrome(cx);
+            div()
+                .py_0p5()
+                .flex()
+                .flex_col()
+                .child(label.clone())
+                .child(div().text_xs().text_color(c.muted).child(why.clone()))
+        })
+        .disabled(true),
+    }
+}
+
+/// Items with their descendants that have text, each once (MD-9).
+fn with_descendants(p: &Project, ids: &[ItemId]) -> Vec<ItemId> {
+    let mut seen = HashSet::new();
+    ids.iter().flat_map(|id| p.subtree(id)).filter(|d| p.is_document(d) && seen.insert(d.clone())).collect()
 }
 
 impl Render for TreeView {
@@ -1158,6 +1581,27 @@ impl Render for TreeView {
                             ),
                     ),
             );
+        // TR-9: Enter or Down goes on to the rows, Escape empties the field.
+        // The field passes Enter and Escape on; Down it would keep.
+        let filter = div()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(c.border)
+            .on_action(cx.listener(|this, _: &text_input::Enter, window, cx| this.leave_filter(window, cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape_filter(window, cx)))
+            .capture_action(cx.listener(|this, _: &text_input::MoveDown, window, cx| {
+                cx.stop_propagation();
+                this.leave_filter(window, cx)
+            }))
+            .child(
+                Input::new(&self.filter)
+                    .xsmall()
+                    .cleanable(true)
+                    .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
+            );
+        let nothing = (count == 0 && self.filtering())
+            .then(|| div().px_3().py_2().text_sm().text_color(c.muted).child(lang.t("tree.filter_none")));
         div()
             .key_context(TREE)
             .track_focus(&self.focus)
@@ -1192,13 +1636,18 @@ impl Render for TreeView {
             .border_r_1()
             .border_color(c.border)
             .child(toolbar)
+            .child(filter)
+            .children(nothing)
             .child(
                 div()
                     .id("tree-list")
                     .flex_1()
                     .min_h_0()
                     .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                        this.drag_over_tree(ev, cx)
+                        this.drag_over_tree(ev.event.position, ev.bounds, cx)
+                    }))
+                    .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                        this.drag_over_tree(ev.event.position, ev.bounds, cx)
                     }))
                     .child(list),
             )

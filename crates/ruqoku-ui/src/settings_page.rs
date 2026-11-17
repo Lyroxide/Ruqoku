@@ -20,7 +20,7 @@ use ruqoku_core::export::Site;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::save_queue::{Folder, SaveQueue};
-use ruqoku_core::settings::{Accent, AppSettings, Palette, TabInserts, Tcy, ThemeChoice};
+use ruqoku_core::settings::{Accent, AppSettings, Palette, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel};
 use ruqoku_core::text::Strictness;
 use ruqoku_core::util;
 use ruqoku_editor::{EditorConfig, Translate};
@@ -36,6 +36,7 @@ enum Category {
     Editor,
     Typesetting,
     Assists,
+    Structure,
     Project,
 }
 
@@ -46,6 +47,7 @@ impl Category {
             Category::Editor => "settings.editor",
             Category::Typesetting => "settings.typesetting",
             Category::Assists => "settings.assists",
+            Category::Structure => "settings.structure",
             Category::Project => "settings.project",
         }
     }
@@ -590,6 +592,32 @@ impl SettingsPage {
         ]
     }
 
+    /// Structure views (§15): how the tree shows labels and what its rows end with.
+    fn structure(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let lang = cx.lang();
+        let s = cx.global::<EditorConfig>().settings().clone();
+        let labels =
+            vec![(TreeLabel::Dot, lang.t("settings.tree_label_dot")), (TreeLabel::Tint, lang.t("settings.tree_label_tint"))];
+        let badges = vec![
+            (TreeBadge::None, lang.t("meta.none")),
+            (TreeBadge::Chars, lang.t("settings.tree_badge_chars")),
+            (TreeBadge::Status, lang.t("field.status")),
+        ];
+        vec![
+            Self::heading(c, lang.t("tree.title")),
+            Self::row(
+                c,
+                lang.t("settings.tree_label"),
+                self.choice("tree-label", labels, s.tree_label, cx, |this, v, cx| this.set(cx, |s| s.tree_label = v)),
+            ),
+            Self::row(
+                c,
+                lang.t("settings.tree_badge"),
+                self.choice("tree-badge", badges, s.tree_badge, cx, |this, v, cx| this.set(cx, |s| s.tree_badge = v)),
+            ),
+        ]
+    }
+
     fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
@@ -680,7 +708,14 @@ impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let cats = [Category::General, Category::Editor, Category::Typesetting, Category::Assists, Category::Project];
+        let cats = [
+            Category::General,
+            Category::Editor,
+            Category::Typesetting,
+            Category::Assists,
+            Category::Structure,
+            Category::Project,
+        ];
         let mut nav = div()
             .w(px(200.0))
             .flex_none()
@@ -716,6 +751,7 @@ impl Render for SettingsPage {
             Category::Editor => self.editor(&c, cx),
             Category::Typesetting => self.typesetting(&c, cx),
             Category::Assists => self.assists(&c, cx),
+            Category::Structure => self.structure(&c, cx),
             Category::Project => self.project(&c, cx),
         };
         let body = div()

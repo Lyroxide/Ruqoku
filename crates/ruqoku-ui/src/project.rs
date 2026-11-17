@@ -133,16 +133,36 @@ impl ProjectModel {
     /// writes their files again. Returns how many items went.
     pub fn empty_trash(&mut self, cx: &mut Context<Self>) -> usize {
         let trash = self.project.manifest().trash.clone();
-        for id in self.project.subtree(&trash) {
+        self.close_for_good(&[trash]);
+        let n = self.command(cx, |p| p.empty_trash());
+        cx.notify();
+        n
+    }
+
+    /// Deletes items in the trash for good (§4.3), after the writer
+    /// confirmed, closing documents open from them first as
+    /// [`Self::empty_trash`] does. Returns how many items went.
+    pub fn delete_from_trash(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Result<usize, StoreError> {
+        let trash = self.project.manifest().trash.clone();
+        if ids.iter().any(|id| *id == trash || !self.project.in_trash(id)) {
+            return Err(StoreError::NotInTrash);
+        }
+        self.close_for_good(ids);
+        let r = self.command(cx, |p| p.delete_from_trash(ids));
+        cx.notify();
+        r
+    }
+
+    /// Closes the documents open from items and their descendants, which are
+    /// about to be deleted, so that nothing writes their files again.
+    fn close_for_good(&mut self, ids: &[ItemId]) {
+        for id in ids.iter().flat_map(|i| self.project.subtree(i)) {
             self.docs.remove(&id);
             self.doc_subs.remove(&id);
             self.counts.open.remove(&id);
             self.counts.disk.remove(&id);
             self.hidden.retain(|h| *h != id);
         }
-        let n = self.command(cx, |p| p.empty_trash());
-        cx.notify();
-        n
     }
 
     /// Changes project settings (§15) and queues the manifest.

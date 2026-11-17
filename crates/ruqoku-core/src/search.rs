@@ -131,7 +131,7 @@ impl Shadow {
 
 /// Full-width ASCII and the ideographic space to ASCII; half-width katakana
 /// to full width.
-fn fold_width(c: char) -> char {
+pub(crate) fn fold_width(c: char) -> char {
     match c {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c),
         '\u{3000}' => ' ',
@@ -148,7 +148,7 @@ const HALF_KANA: [char; 63] = [
 ];
 
 /// A kana with a half-width voicing mark after it, as one character.
-fn voiced(base: char, mark: char) -> Option<char> {
+pub(crate) fn voiced(base: char, mark: char) -> Option<char> {
     let k = base as u32;
     match mark {
         '\u{FF9E}' if base == 'ウ' => Some('ヴ'),
@@ -159,7 +159,7 @@ fn voiced(base: char, mark: char) -> Option<char> {
 }
 
 /// Katakana to hiragana.
-fn fold_kana(c: char) -> char {
+pub(crate) fn fold_kana(c: char) -> char {
     match c {
         '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
         _ => c,

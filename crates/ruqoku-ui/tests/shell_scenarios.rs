@@ -21,7 +21,7 @@ use ruqoku_core::project::{
     DropAt, ItemId, ItemKind, Place, Project, Reason, SnapshotKind, Template, TextKind, WritingMode,
 };
 use ruqoku_core::search::{Matcher, Query};
-use ruqoku_core::settings::AppSettings;
+use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
 use ruqoku_core::workspace::{WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::view::{DocPos, ViewSelection};
@@ -32,6 +32,7 @@ use ruqoku_ui::notices::{Jump, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
 use ruqoku_ui::search::{SearchEvent, SidebarTab};
+use ruqoku_ui::tree::{TreeCommand, TreeEvent};
 use ruqoku_ui::workspace::{MAX_PANES, Workspace};
 
 fn setup(cx: &mut TestAppContext) {
@@ -1344,4 +1345,195 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     assert!(p.snapshots(&f.a).list().is_empty());
     let replaced = p.snapshots(&f.b).list().into_iter().filter(|s| s.reason == Some(Reason::Replace)).count();
     assert_eq!(replaced, 1, "B was snapshotted before the replace");
+}
+
+fn tree_titles(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    project.read_with(cx, |p, _| manuscript_titles(p.project()))
+}
+
+fn emit(cx: &mut TestAppContext, win: &Win, ev: TreeEvent) {
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    tree.update(cx, |_, cx| cx.emit(ev));
+    cx.run_until_parked();
+    win.with(cx, frame);
+}
+
+/// §4.3 Duplicate copies an item as it is now, open text included, right
+/// after it, and selects the copy; Delete permanently asks first, then
+/// deletes only what was chosen from the trash.
+#[gpui::test]
+fn duplicate_and_delete_permanently(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.type_text(cx, "甲");
+    emit(cx, &win, TreeEvent::Run(TreeCommand::Duplicate, vec![f.a.clone()]));
+    let copy_title = cx.update(|cx| cx.t_args("tree.copy_title", &[("title", "A")]));
+    assert_eq!(tree_titles(cx, &win), ["A", copy_title.as_str(), "B"]);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let copy = project.read_with(cx, |p, _| p.project().children(&ms)[1].clone());
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [copy.clone()], "the copy is selected");
+    let body = project.read_with(cx, |p, cx| p.current_body(&copy, cx).unwrap().plain_text());
+    assert_eq!(body, "甲一二三", "the open document's text as it is now");
+
+    // Not in the trash: refused, with nothing asked.
+    emit(cx, &win, TreeEvent::Run(TreeCommand::DeletePermanently, vec![copy.clone()]));
+    assert!(!cx.has_pending_prompt());
+    tree.update(cx, |t, cx| t.trash(&[copy.clone(), f.b.clone()], cx));
+    emit(cx, &win, TreeEvent::Run(TreeCommand::DeletePermanently, vec![copy.clone()]));
+    assert!(cx.has_pending_prompt());
+    let delete = cx.update(|cx| cx.t("tree.delete_permanently"));
+    cx.simulate_prompt_answer(&delete);
+    cx.run_until_parked();
+    project.read_with(cx, |p, _| {
+        let p = p.project();
+        assert!(p.item(&copy).is_none());
+        assert!(p.in_trash(&f.b), "the rest of the trash stays");
+    });
+    win.close(cx);
+}
+
+/// §4.3 "Open in ▸": a chosen pane, or a new one; several items open in
+/// the Continuous view there. Each pane is offered by what it shows.
+#[gpui::test]
+fn open_in_a_chosen_pane(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    emit(cx, &win, TreeEvent::OpenIn { items: vec![f.b.clone()], pane: None });
+    assert_eq!(win.items(cx), [None, Some(f.b.clone())]);
+    assert_eq!(win.active(cx), 1);
+    emit(cx, &win, TreeEvent::OpenIn { items: vec![f.a.clone()], pane: Some(0) });
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())]);
+    assert_eq!(win.active(cx), 0);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.pane_titles(cx)), ["A", "B"]);
+
+    let both = vec![f.a.clone(), f.b.clone()];
+    emit(cx, &win, TreeEvent::OpenIn { items: both.clone(), pane: Some(1) });
+    assert_eq!(win.continuous(cx, 1), both);
+    let two = cx.update(|cx| cx.t_args("pane.n_items", &[("n", "2")]));
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.pane_titles(cx)), ["A".to_string(), two]);
+    win.close(cx);
+}
+
+/// TR-9: the filter keeps matching titles and their ancestors, however the
+/// tree is expanded; Down goes on to the first match and Escape empties it.
+/// The rows draw with the label tint and character counts (§15).
+#[gpui::test]
+fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let (folder, rain) = project.update(cx, |p, cx| {
+        p.command(cx, |s| {
+            let folder = s.create_item(ItemKind::Folder, "章", Place::LastIn(ms.clone())).unwrap();
+            let rain = s.create_item(ItemKind::Text, "雨の駅", Place::LastIn(folder.clone())).unwrap();
+            (folder, rain)
+        })
+    });
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let rows = |cx: &mut TestAppContext| -> Vec<ItemId> {
+        tree.update(cx, |t, cx| t.visible_rows(cx)).into_iter().map(|(id, _)| id).collect()
+    };
+    win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter("駅", w, cx)));
+    assert_eq!(rows(cx), [ms.clone(), folder, rain]);
+
+    win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter("", w, cx)));
+    let input = tree.read_with(cx, |t, _| t.filter_input().clone());
+    win.with(cx, |w, cx| {
+        input.update(cx, |s, cx| s.focus(w, cx));
+        frame(w, cx);
+    });
+    win.type_text(cx, "B");
+    assert_eq!(rows(cx), [ms.clone(), f.b.clone()]);
+    // The manuscript's first child, A, is filtered out: Right goes to B.
+    win.press(cx, "down left right enter");
+    assert_eq!(win.items(cx), [Some(f.b.clone())], "Down went to the match, Right came back to it, Enter opened it");
+
+    win.with(cx, |w, cx| {
+        input.update(cx, |s, cx| s.focus(w, cx));
+        frame(w, cx);
+    });
+    win.press(cx, "escape");
+    assert!(!tree.read_with(cx, |t, _| t.filtering()));
+    assert!(rows(cx).len() > 3);
+
+    // With nothing matching, Enter leaves the keys in the filter.
+    win.type_text(cx, "zzz");
+    win.press(cx, "enter");
+    win.type_text(cx, "z");
+    assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "zzzz");
+    win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter("", w, cx)));
+
+    cx.update(|cx| {
+        cx.global_mut::<EditorConfig>().update_settings(|s| {
+            s.tree_badge = TreeBadge::Chars;
+            s.tree_label = TreeLabel::Tint;
+        })
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    win.close(cx);
+}
+
+/// TR-8: text files dropped on the tree become documents where they land,
+/// in one undo step; other files are left out.
+#[gpui::test]
+fn text_files_dropped_on_the_tree_become_documents(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let dir = tempfile::TempDir::new().unwrap();
+    let txt = dir.path().join("第三話.TXT");
+    fs::write(&txt, "雨が降る。\n｜駅《えき》\n").unwrap();
+    let png = dir.path().join("map.png");
+    fs::write(&png, b"not really").unwrap();
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    tree.update(cx, |t, cx| t.import_files(&f.a, DropAt::After, vec![png.clone(), txt], cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(tree_titles(cx, &win), ["A", "第三話", "B"]);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let new = tree.read_with(cx, |t, cx| t.selection(cx));
+    assert_eq!(new.len(), 1, "the new document is selected");
+    let body = project.read_with(cx, |p, cx| p.current_body(&new[0], cx).unwrap());
+    assert_eq!(notation::write_document(&body), "雨が降る。\n｜駅《えき》\n");
+
+    tree.update(cx, |t, cx| t.import_files(&f.a, DropAt::After, vec![png], cx));
+    cx.run_until_parked();
+    assert_eq!(tree_titles(cx, &win).len(), 3, "a picture is not imported");
+
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    assert_eq!(tree_titles(cx, &win), ["A", "B"]);
+    win.close(cx);
+}
+
+/// MD-9: "Include in export" off for a whole subtree in one step.
+#[gpui::test]
+fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    tree.update(cx, |t, cx| t.include_with_descendants(std::slice::from_ref(&ms), false, cx));
+    let included = |cx: &mut TestAppContext| {
+        project.read_with(cx, |p, _| {
+            [&f.a, &f.b].map(|id| p.project().item(id).unwrap().include_in_export)
+        })
+    };
+    assert_eq!(included(cx), [false, false]);
+    assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), Some(0));
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    assert_eq!(included(cx), [true, true]);
+    win.close(cx);
 }
