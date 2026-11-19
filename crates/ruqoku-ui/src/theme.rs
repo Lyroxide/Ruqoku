@@ -78,3 +78,16 @@ pub fn chrome(cx: &App) -> Chrome {
         warning: t.colors.warning,
     }
 }
+
+/// A label or keyword colour stored as `#RRGGBB` (MD-1, MD-4).
+pub fn parse_hex(s: &str) -> Option<Hsla> {
+    let v = u32::from_str_radix(s.strip_prefix('#')?, 16).ok()?;
+    (s.len() == 7).then(|| rgb(v).into())
+}
+
+/// A colour as it is stored, `#RRGGBB`, without its alpha.
+pub fn to_hex(c: Hsla) -> String {
+    let c = gpui_kit::Rgba::from(c);
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02X}{:02X}{:02X}", byte(c.r), byte(c.g), byte(c.b))
+}

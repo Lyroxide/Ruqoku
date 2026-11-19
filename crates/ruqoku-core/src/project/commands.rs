@@ -21,12 +21,12 @@
 //! leave and the text they put back, so undo checks that the writer has not
 //! typed into the document since.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
-use super::{Project, TextKind};
+use super::{Manifest, Project, TextKind};
 use crate::doc::{Document, Paragraph, Pos};
 use crate::journal::Operation;
 use crate::order;
@@ -68,10 +68,14 @@ pub enum StoreError {
     NotDuplicable,
     #[error("the item is not in the trash")]
     NotInTrash,
+    #[error("the name is empty")]
+    EmptyName,
+    #[error("another one has that name")]
+    NameTaken,
 }
 
 impl StoreError {
-    pub const ALL: [StoreError; 16] = [
+    pub const ALL: [StoreError; 18] = [
         StoreError::NoSuchItem,
         StoreError::Root,
         StoreError::FixedRoot,
@@ -88,6 +92,8 @@ impl StoreError {
         StoreError::TextUnavailable,
         StoreError::NotDuplicable,
         StoreError::NotInTrash,
+        StoreError::EmptyName,
+        StoreError::NameTaken,
     ];
 
     /// The catalogue key of the explanation shown to the writer.
@@ -109,6 +115,8 @@ impl StoreError {
             StoreError::TextUnavailable => "tree.error.text_unavailable",
             StoreError::NotDuplicable => "tree.error.not_duplicable",
             StoreError::NotInTrash => "tree.error.not_in_trash",
+            StoreError::EmptyName => "tree.error.empty_name",
+            StoreError::NameTaken => "tree.error.name_taken",
         }
     }
 }
@@ -1012,10 +1020,154 @@ impl Project {
         id
     }
 
-    /// Deletes a label, status or keyword (MD-2): every item using it loses
-    /// it, and the manifest and those items are written as one operation.
-    /// This is not on the tree's undo stack.
+    /// How many items have each label, status or keyword of `kind`, by ID
+    /// (MD-5). Items in the trash count: deleting or merging the value
+    /// changes them too.
+    pub fn value_usage(&self, kind: ValueKind) -> HashMap<String, usize> {
+        let mut usage = HashMap::new();
+        for it in self.items.values() {
+            let used: &[String] = match kind {
+                ValueKind::Label => it.label.as_slice(),
+                ValueKind::Status => it.status.as_slice(),
+                ValueKind::Keyword => &it.keywords,
+            };
+            for (i, v) in used.iter().enumerate() {
+                if !used[..i].contains(v) {
+                    *usage.entry(v.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        usage
+    }
+
+    /// Renames a label, status or keyword (MD-1, MD-3, MD-5). Items name it
+    /// by ID, so every item that has it shows the new name and only the
+    /// manifest is written. A name another of its kind has is refused.
+    pub fn rename_value(&mut self, kind: ValueKind, id: &str, name: &str) -> Result<(), StoreError> {
+        let name = name.trim();
+        self.value_exists(kind, id)?;
+        if name.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        match self.manifest.value_named(kind, name) {
+            Some(other) if other == id => return Ok(()),
+            Some(_) => return Err(StoreError::NameTaken),
+            None => {}
+        }
+        self.update_manifest(|m| {
+            if let Some((n, _)) = m.value_mut(kind, id) {
+                *n = name.to_string();
+            }
+        });
+        // What an item is found by holds its keywords' names.
+        if kind == ValueKind::Keyword {
+            self.revision += 1;
+        }
+        Ok(())
+    }
+
+    /// Recolours a label or keyword (MD-1, MD-4) to `color`, `#RRGGBB`.
+    /// Statuses have no colour.
+    pub fn recolor_value(&mut self, kind: ValueKind, id: &str, color: &str) -> Result<(), StoreError> {
+        match self.manifest.values(kind).iter().find(|(v, _, _)| *v == id) {
+            None | Some((_, _, None)) => return Err(StoreError::UnknownValue),
+            Some((_, _, Some(c))) if *c == color => return Ok(()),
+            Some(_) => {}
+        }
+        self.update_manifest(|m| {
+            if let Some((_, Some(c))) = m.value_mut(kind, id) {
+                *c = color.to_string();
+            }
+        });
+        Ok(())
+    }
+
+    /// Moves a label, status or keyword to place `to` in its list (MD-1,
+    /// MD-3); past the end is the end.
+    pub fn move_value(&mut self, kind: ValueKind, id: &str, to: usize) -> Result<(), StoreError> {
+        let values = self.manifest.values(kind);
+        let from = values.iter().position(|(v, _, _)| *v == id).ok_or(StoreError::UnknownValue)?;
+        let to = to.min(values.len() - 1);
+        if from == to {
+            return Ok(());
+        }
+        fn shift<T>(v: &mut Vec<T>, from: usize, to: usize) {
+            let x = v.remove(from);
+            v.insert(to, x);
+        }
+        self.update_manifest(|m| match kind {
+            ValueKind::Label => shift(&mut m.labels, from, to),
+            ValueKind::Status => shift(&mut m.statuses, from, to),
+            ValueKind::Keyword => shift(&mut m.keywords, from, to),
+        });
+        Ok(())
+    }
+
+    /// Deletes a label, status or keyword (MD-1, MD-5): every item that has
+    /// it loses it.
     pub fn remove_value(&mut self, kind: ValueKind, id: &str) -> Result<(), StoreError> {
+        self.value_exists(kind, id)?;
+        self.rewrite_users(
+            kind,
+            id,
+            "remove_value",
+            |it| match kind {
+                ValueKind::Label => it.label = None,
+                ValueKind::Status => it.status = None,
+                ValueKind::Keyword => it.keywords.retain(|k| k != id),
+            },
+            |m| match kind {
+                ValueKind::Label => m.labels.retain(|v| v.id != id),
+                ValueKind::Status => m.statuses.retain(|v| v.id != id),
+                ValueKind::Keyword => m.keywords.retain(|v| v.id != id),
+            },
+        )
+    }
+
+    /// Merges keyword `from` into keyword `into` (MD-5): each item that has
+    /// `from` has `into` in its place, once, and `from` is deleted.
+    pub fn merge_keywords(&mut self, from: &str, into: &str) -> Result<(), StoreError> {
+        self.value_exists(ValueKind::Keyword, from)?;
+        self.value_exists(ValueKind::Keyword, into)?;
+        if from == into {
+            return Ok(());
+        }
+        self.rewrite_users(
+            ValueKind::Keyword,
+            from,
+            "merge_keywords",
+            |it| {
+                let at = it.keywords.iter().position(|k| k == from);
+                it.keywords.retain(|k| k != from);
+                if let Some(at) = at
+                    && !it.keywords.iter().any(|k| k == into)
+                {
+                    it.keywords.insert(at, into.to_string());
+                }
+            },
+            |m| m.keywords.retain(|v| v.id != from),
+        )
+    }
+
+    fn value_exists(&self, kind: ValueKind, id: &str) -> Result<(), StoreError> {
+        match self.manifest.values(kind).iter().any(|(v, _, _)| *v == id) {
+            true => Ok(()),
+            false => Err(StoreError::UnknownValue),
+        }
+    }
+
+    /// Changes each item that has value `id` of `kind` with `item`, and the
+    /// manifest with `manifest`, and writes them as one journaled operation
+    /// (AS-15). This is not on the tree's undo stack, and the entries there,
+    /// which may name the value, are dropped.
+    fn rewrite_users(
+        &mut self,
+        kind: ValueKind,
+        id: &str,
+        name: &'static str,
+        item: impl Fn(&mut Item),
+        manifest: impl FnOnce(&mut Manifest),
+    ) -> Result<(), StoreError> {
         let users: Vec<ItemId> = self
             .items
             .values()
@@ -1028,28 +1180,18 @@ impl Project {
             .collect();
         let ((), changed) = self.transact(|p| {
             for u in &users {
-                let it = p.item_mut(u).ok_or(StoreError::NoSuchItem)?;
-                match kind {
-                    ValueKind::Label => it.label = None,
-                    ValueKind::Status => it.status = None,
-                    ValueKind::Keyword => it.keywords.retain(|k| k != id),
-                }
+                item(p.item_mut(u).ok_or(StoreError::NoSuchItem)?);
             }
             Ok(())
         })?;
-        match kind {
-            ValueKind::Label => self.manifest.labels.retain(|v| v.id != id),
-            ValueKind::Status => self.manifest.statuses.retain(|v| v.id != id),
-            ValueKind::Keyword => self.manifest.keywords.retain(|v| v.id != id),
-        }
-        let mut op = Operation::journaled(&self.root, "remove_value");
+        manifest(&mut self.manifest);
+        let mut op = Operation::journaled(&self.root, name);
         op.write(
             self.root.join(super::MANIFEST),
             Folder::Existing,
             Content::Bytes(Arc::new(self.manifest.to_toml().into_bytes())),
         );
         self.write_changed(op, &changed, &[]);
-        // Undo entries naming the value no longer apply.
         self.history.undo.clear();
         self.history.redo.clear();
         Ok(())

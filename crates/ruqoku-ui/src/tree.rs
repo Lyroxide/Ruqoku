@@ -40,7 +40,7 @@ use crate::actions::*;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::search::{SidebarTab, sidebar_tabs};
-use crate::theme::chrome;
+use crate::theme::{chrome, parse_hex};
 
 /// What the workspace runs on items chosen in the tree's context menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1293,12 +1293,6 @@ impl TreeView {
         }
         out
     }
-}
-
-/// `#RRGGBB` as a colour.
-fn parse_hex(s: &str) -> Option<gpui_kit::Hsla> {
-    let v = u32::from_str_radix(s.strip_prefix('#')?, 16).ok()?;
-    (s.len() == 7).then(|| gpui_kit::rgb(v).into())
 }
 
 /// Runs `f` on the tree from a menu item.

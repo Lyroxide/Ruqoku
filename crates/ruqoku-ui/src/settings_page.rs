@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IconName, Selectable, Sizable};
 use gpui_kit::{
@@ -31,6 +31,7 @@ use ruqoku_editor::keymap::context::SETTINGS;
 use crate::actions::*;
 use crate::project::ProjectModel;
 use crate::theme::{Chrome, chrome};
+use crate::value_settings::ValueSettings;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
@@ -71,6 +72,8 @@ pub struct SettingsPage {
     title: Option<Entity<InputState>>,
     author: Option<Entity<InputState>>,
     separator: Option<Entity<InputState>>,
+    /// Labels, statuses and keywords (§7).
+    values: Option<Entity<ValueSettings>>,
     _subs: Vec<Subscription>,
 }
 
@@ -144,7 +147,7 @@ impl SettingsPage {
                 this.changed(cx);
             }
         }));
-        let (mut title, mut author, mut separator) = (None, None, None);
+        let (mut title, mut author, mut separator, mut values) = (None, None, None, None);
         if let Some(p) = project.as_ref().and_then(|p| p.upgrade()) {
             let m = p.read(cx).project().manifest().clone();
             let t = cx.new(|cx| InputState::new(window, cx).default_value(m.title.clone()));
@@ -154,22 +157,14 @@ impl SettingsPage {
             for (input, field) in [(&t, 0u8), (&a, 1u8), (&sep, 2u8)] {
                 subs.push(cx.subscribe(input, move |this: &mut Self, i, ev: &InputEvent, cx| {
                     if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                        let v = i.read(cx).value().trim().to_string();
-                        this.update_project(cx, |m| match field {
-                            0 => {
-                                if !v.is_empty() {
-                                    m.title = v
-                                }
-                            }
-                            1 => m.author = v,
-                            _ => m.separator_line = v,
-                        });
+                        this.commit_field(field, &i, cx);
                     }
                 }));
             }
             title = Some(t);
             author = Some(a);
             separator = Some(sep);
+            values = Some(cx.new(|cx| ValueSettings::new(&p, window, cx)));
         }
         SettingsPage {
             focus: cx.focus_handle(),
@@ -181,8 +176,63 @@ impl SettingsPage {
             title,
             author,
             separator,
+            values,
             _subs: subs,
         }
+    }
+
+    /// Takes a project field as typed: 0 the title, which may not be
+    /// empty, 1 the author, 2 the separator line. The manifest is written
+    /// only when it changes.
+    fn commit_field(&mut self, field: u8, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let raw = input.read(cx).value().to_string();
+        let v = raw.trim().to_string();
+        let m = p.read(cx).project().manifest();
+        let now = match field {
+            0 => &m.title,
+            1 => &m.author,
+            _ => &m.separator_line,
+        };
+        if *now == raw || *now == v || (field == 0 && v.is_empty()) {
+            return;
+        }
+        self.update_project(cx, |m| match field {
+            0 => m.title = v,
+            1 => m.author = v,
+            _ => m.separator_line = v,
+        });
+    }
+
+    /// Takes what the project's fields hold, when the page or the project
+    /// closes before they would lose the focus.
+    pub fn commit_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = [self.title.clone(), self.author.clone(), self.separator.clone()];
+        for (field, input) in fields.iter().enumerate() {
+            if let Some(input) = input {
+                self.commit_field(field as u8, input, cx);
+            }
+        }
+        if let Some(v) = &self.values {
+            v.update(cx, |v, cx| v.commit_all(window, cx));
+        }
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_pending(window, cx);
+        cx.emit(SettingsEvent::Close);
+    }
+
+    /// The labels, statuses and keywords section, when a project is open.
+    pub fn values(&self) -> Option<&Entity<ValueSettings>> {
+        self.values.as_ref()
+    }
+
+    /// Shows the Project category, which holds the labels, statuses and
+    /// keywords (the Project menu's "Labels and statuses", §4.9).
+    pub fn show_project(&mut self, cx: &mut Context<Self>) {
+        self.category = Category::Project;
+        cx.notify();
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -204,7 +254,7 @@ impl SettingsPage {
 
     // ------------------------------------------------------------ building blocks
 
-    fn row(c: &Chrome, label: String, control: impl IntoElement) -> AnyElement {
+    pub(crate) fn row(c: &Chrome, label: String, control: impl IntoElement) -> AnyElement {
         div()
             .py_2()
             .flex()
@@ -218,7 +268,7 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    fn heading(c: &Chrome, text: String) -> AnyElement {
+    pub(crate) fn heading(c: &Chrome, text: String) -> AnyElement {
         div().pt_4().pb_1().text_xs().text_color(c.muted).child(text).into_any_element()
     }
 
@@ -601,10 +651,15 @@ impl SettingsPage {
         let s = cx.global::<EditorConfig>().settings().clone();
         let labels =
             vec![(TreeLabel::Dot, lang.t("settings.tree_label_dot")), (TreeLabel::Tint, lang.t("settings.tree_label_tint"))];
+        // MD-2: the open project's own title for the status field.
+        let status = match self.project.as_ref().and_then(|p| p.upgrade()) {
+            Some(p) => p.read(cx).project().manifest().status_title.clone(),
+            None => lang.t("field.status"),
+        };
         let badges = vec![
             (TreeBadge::None, lang.t("meta.none")),
             (TreeBadge::Chars, lang.t("settings.tree_badge_chars")),
-            (TreeBadge::Status, lang.t("field.status")),
+            (TreeBadge::Status, status),
         ];
         let boundaries = vec![
             (BoundaryStyle::Line, lang.t("settings.boundary_line")),
@@ -729,6 +784,9 @@ impl SettingsPage {
                 div().w(px(200.0)).child(Input::new(s).xsmall()),
             ));
         }
+        if let Some(v) = &self.values {
+            out.push(v.clone().into_any_element());
+        }
         out
     }
 }
@@ -794,7 +852,10 @@ impl Render for SettingsPage {
         div()
             .key_context(SETTINGS)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
+            .on_action(cx.listener(|this, _: &CloseSettings, window, cx| this.close(window, cx)))
+            // A single-line field passes Enter on once it has taken it; were
+            // nothing to take it here, it would type over a selected value.
+            .on_action(|_: &Enter, _, _| {})
             .size_full()
             .flex()
             .flex_col()
@@ -810,7 +871,7 @@ impl Render for SettingsPage {
                                 .small()
                                 .icon(IconName::Close)
                                 .tooltip(lang.t("settings.close"))
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+                                .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                         ),
                     ),
             )

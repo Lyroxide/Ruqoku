@@ -25,7 +25,7 @@ pub use commands::{
     title_from_selection,
 };
 pub use item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
-pub use manifest::{Keyword, Label, Manifest, ManifestError, Status};
+pub use manifest::{Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
 
 use crate::count;
@@ -298,7 +298,8 @@ pub struct Project {
     history: commands::History,
     /// The open transaction: each touched item's state before its first change.
     tx: Option<commands::Touched>,
-    /// Bumped by every transaction that changed items.
+    /// Bumped by every transaction that changed items, and by renaming a
+    /// keyword, whose name an item is found by.
     revision: u64,
     /// Undo step numbers for every document of the project (ED-53).
     sequence: Sequence,

@@ -266,6 +266,10 @@ impl RuqokuApp {
         cx: &mut Context<Self>,
     ) {
         let Some(ws) = self.workspace().cloned() else { return then(self, window, cx) };
+        // What is being typed in the settings is the project's too.
+        if let Some(page) = self.settings.clone() {
+            page.update(cx, |p, cx| p.commit_pending(window, cx));
+        }
         if self.discard_ok {
             return then(self, window, cx);
         }

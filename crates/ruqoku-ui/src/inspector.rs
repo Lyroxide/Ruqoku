@@ -34,7 +34,7 @@ use ruqoku_editor::Translate;
 
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
-use crate::theme::chrome;
+use crate::theme::{chrome, parse_hex};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InspectorEvent {
@@ -52,10 +52,6 @@ impl Render for ResizeShare {
         Empty
     }
 }
-
-/// Colours keywords are given in turn (MD-4).
-const KEYWORD_COLORS: [&str; 8] =
-    ["#5B8DEF", "#4FA36B", "#D9534F", "#E8893A", "#8E6FD8", "#D4B23A", "#3AA7B8", "#C2649A"];
 
 pub struct Inspector {
     project: Entity<ProjectModel>,
@@ -394,8 +390,7 @@ impl Inspector {
         let id = match existing {
             Some(id) => id,
             None => {
-                let n = self.project.read(cx).project().manifest().keywords.len();
-                let color = KEYWORD_COLORS[n % KEYWORD_COLORS.len()];
+                let color = self.project.read(cx).project().manifest().fresh_color(ValueKind::Keyword);
                 self.project.update(cx, |m, cx| m.add_value(ValueKind::Keyword, &name, color, cx))
             }
         };
@@ -938,12 +933,6 @@ impl Inspector {
 /// A short message in place of a tab's content.
 fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
     div().p_3().text_sm().text_color(c.muted).child(msg).into_any_element()
-}
-
-/// `#RRGGBB` as a colour.
-fn parse_hex(s: &str) -> Option<gpui_kit::Hsla> {
-    let v = u32::from_str_radix(s.strip_prefix('#')?, 16).ok()?;
-    (s.len() == 7).then(|| gpui_kit::rgb(v).into())
 }
 
 /// The latest modification time among an item's files (MD-10).

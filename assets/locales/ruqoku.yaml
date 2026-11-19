@@ -206,6 +206,8 @@ tree.error.not_text: {en: "This item has no text", ja: "この項目には本文
 tree.error.text_unavailable: {en: "A document's text could not be read", ja: "文書の本文を読めませんでした"}
 tree.error.not_duplicable: {en: "Images and web pages cannot be duplicated yet", ja: "画像やウェブページはまだ複製できません"}
 tree.error.not_in_trash: {en: "Only items in the trash can be deleted permanently", ja: "完全に削除できるのはごみ箱の中の項目だけです"}
+tree.error.empty_name: {en: "Enter a name", ja: "名前を入力してください"}
+tree.error.name_taken: {en: "Another one already has that name", ja: "同じ名前のものがすでにあります"}
 
 # Snapshots (§9)
 snapshot.reason.restore: {en: "Before restoring a snapshot", ja: "スナップショットの復元前"}
@@ -304,6 +306,21 @@ settings.keep_marks: {en: "Keep explicit marks when posting", ja: "投稿時に�
 settings.narou_emphasis: {en: "小説家になろう emphasis character", ja: "小説家になろうの傍点文字"}
 settings.separator_blank: {en: "Blank lines between documents", ja: "文書間の空行"}
 settings.separator_line: {en: "Separator line between documents", ja: "文書間の区切り行"}
+settings.field_title: {en: "Field name", ja: "項目名"}
+settings.add_label: {en: "Add label", ja: "ラベルを追加"}
+settings.add_status: {en: "Add status", ja: "ステータスを追加"}
+settings.new_label: {en: "New label", ja: "新しいラベル"}
+settings.new_status: {en: "New status", ja: "新しいステータス"}
+settings.colour: {en: "Colour", ja: "色"}
+settings.move_up: {en: "Move up", ja: "上へ移動"}
+settings.move_down: {en: "Move down", ja: "下へ移動"}
+settings.no_keywords: {en: "No keywords yet. Typing one in the inspector adds it.", ja: "キーワードはまだありません。インスペクタで入力すると追加されます。"}
+settings.delete_value: {en: "Delete “{name}”?", ja: "「{name}」を削除しますか？"}
+settings.delete_detail: {en: "{n} items have it and will lose it. This cannot be undone.", ja: "付いている{n}項目から外れます。この操作は取り消せません。"}
+settings.merge: {en: "Merge", ja: "統合"}
+settings.merge_into: {en: "Merge into…", ja: "統合…"}
+settings.merge_confirm: {en: "Merge “{from}” into “{into}”?", ja: "「{from}」を「{into}」に統合しますか？"}
+settings.merge_detail: {en: "The {n} items with “{from}” get “{into}” instead, and “{from}” is deleted. This cannot be undone.", ja: "「{from}」が付いた{n}項目には代わりに「{into}」が付き、「{from}」は削除されます。この操作は取り消せません。"}
 
 # Commands (§16): names in the command palette, menus and shortcut editor
 cmd.prev_char: {en: "Previous character", ja: "前の文字へ"}

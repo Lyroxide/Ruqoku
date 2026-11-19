@@ -1076,7 +1076,7 @@ fn import_creates_documents() {
 }
 
 /// Deleting a keyword takes it off every item and out of the manifest in
-/// one operation (MD-2).
+/// one operation (MD-5).
 #[test]
 fn removing_a_value_clears_its_users() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1090,6 +1090,122 @@ fn removing_a_value_clears_its_users() {
     assert!(q.item(&a).unwrap().keywords.is_empty());
     assert!(q.manifest().keyword(&k).is_none());
     assert_eq!(q.item(&a).unwrap().label.as_deref(), Some(l.as_str()));
+}
+
+/// MD-1, MD-3: renaming, recolouring and reordering write the manifest
+/// alone, since items name values by ID. Names stay unique within a kind.
+#[test]
+fn values_are_renamed_recoloured_and_reordered() {
+    let (_dir, p) = new_project(Template::Blank);
+    // Tables a newer version keeps within label rows stay with their rows (PF-8).
+    let path = p.root().join(MANIFEST);
+    let mut d: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+    let rows = d["labels"].as_array_of_tables_mut().unwrap();
+    for (i, note) in ["赤", "橙"].into_iter().enumerate() {
+        let mut extra = toml_edit::Table::new();
+        extra["note"] = toml_edit::value(note);
+        rows.get_mut(i).unwrap().insert("extra", toml_edit::Item::Table(extra));
+    }
+    fs::write(&path, d.to_string()).unwrap();
+    let mut p = reopen(&p);
+    let a = written(&mut p, "A", "");
+    let red = p.manifest().labels[0].id.clone();
+    let orange = p.manifest().labels[1].name.clone();
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Label(Some(red.clone()))).unwrap();
+    flush(&p);
+    let item_file = fs::read(p.item_dir(&a).join("item.toml")).unwrap();
+    p.rename_value(ValueKind::Label, &red, "  視点：太郎 ").unwrap();
+    p.recolor_value(ValueKind::Label, &red, "#123456").unwrap();
+    assert_eq!(p.rename_value(ValueKind::Label, &red, &orange), Err(StoreError::NameTaken));
+    assert_eq!(p.rename_value(ValueKind::Label, &red, "  "), Err(StoreError::EmptyName));
+    assert_eq!(p.rename_value(ValueKind::Label, "nope", "x"), Err(StoreError::UnknownValue));
+    // Its own name again is no change, and a status may share a label's name.
+    p.rename_value(ValueKind::Label, &red, "視点：太郎").unwrap();
+    let todo = p.manifest().statuses[0].id.clone();
+    p.rename_value(ValueKind::Status, &todo, "視点：太郎").unwrap();
+    assert_eq!(p.recolor_value(ValueKind::Status, &todo, "#123456"), Err(StoreError::UnknownValue));
+    p.move_value(ValueKind::Label, &red, 99).unwrap();
+    p.move_value(ValueKind::Status, &todo, 1).unwrap();
+    assert_eq!(p.move_value(ValueKind::Keyword, "nope", 0), Err(StoreError::UnknownValue));
+    let q = reopen(&p);
+    let m = q.manifest();
+    assert_eq!(m.labels.len(), 6);
+    assert_eq!(m.labels[5], Label { id: red.clone(), name: "視点：太郎".into(), color: "#123456".into() });
+    assert_eq!(m.labels[0].name, orange);
+    assert_eq!([&m.statuses[0].name, &m.statuses[1].name], ["First draft", "視点：太郎"]);
+    assert_eq!(q.item(&a).unwrap().label.as_deref(), Some(red.as_str()));
+    assert_eq!(fs::read(q.item_dir(&a).join("item.toml")).unwrap(), item_file);
+    let d: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+    let note = |id: &str| {
+        let rows = d["labels"].as_array_of_tables().unwrap();
+        let row = rows.iter().find(|t| t["id"].as_str() == Some(id)).unwrap();
+        row.get("extra").and_then(|e| e["note"].as_str()).map(str::to_string)
+    };
+    assert_eq!((note("lbl-01"), note("lbl-02")), (Some("赤".into()), Some("橙".into())));
+}
+
+/// MD-1, MD-4: a new label or keyword takes a name and a colour no other of
+/// its kind has, and the colours come round once all are taken.
+#[test]
+fn new_values_get_free_names_and_colours() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let first = p.manifest().fresh_color(ValueKind::Label);
+    assert!(!p.manifest().labels.iter().any(|l| l.color.eq_ignore_ascii_case(first)));
+    assert_eq!(p.manifest().fresh_name(ValueKind::Label, "New label"), "New label");
+    p.add_value(ValueKind::Label, "New label", first);
+    let m = p.manifest();
+    assert_eq!(m.fresh_name(ValueKind::Label, "New label"), "New label 2");
+    assert_eq!(m.fresh_name(ValueKind::Status, "New label"), "New label");
+    assert_ne!(m.fresh_color(ValueKind::Label), first);
+    assert_eq!(m.fresh_color(ValueKind::Keyword), VALUE_COLORS[0]);
+    for c in VALUE_COLORS {
+        p.add_value(ValueKind::Keyword, c, c);
+    }
+    assert_eq!(p.manifest().fresh_color(ValueKind::Keyword), VALUE_COLORS[0]);
+    p.add_value(ValueKind::Keyword, "x", VALUE_COLORS[0]);
+    assert_eq!(p.manifest().fresh_color(ValueKind::Keyword), VALUE_COLORS[1]);
+}
+
+/// MD-5: usage counts each item once, the trash included. Merging puts the
+/// target in the source's place, once, and deletes the source; deleting a
+/// label clears it from its items. Neither is undone with the tree.
+#[test]
+fn keywords_are_counted_merged_and_deleted() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let night = p.add_value(ValueKind::Keyword, "夜", "#5B8DEF");
+    let yoru = p.add_value(ValueKind::Keyword, "よる", "#4FA36B");
+    let rain = p.add_value(ValueKind::Keyword, "雨", "#D9534F");
+    let (a, b, c) = (written(&mut p, "A", ""), written(&mut p, "B", ""), written(&mut p, "C", ""));
+    let one = |id: &ItemId| std::slice::from_ref(id).to_vec();
+    p.set_meta(&one(&a), MetaChange::Keywords(vec![rain.clone(), yoru.clone()])).unwrap();
+    p.set_meta(&one(&b), MetaChange::Keywords(vec![yoru.clone(), night.clone()])).unwrap();
+    p.set_meta(&one(&c), MetaChange::Keywords(vec![night.clone()])).unwrap();
+    p.move_to_trash(&one(&c)).unwrap();
+    let usage = p.value_usage(ValueKind::Keyword);
+    assert_eq!((usage[&night], usage[&yoru], usage[&rain]), (2, 2, 1));
+    // Items are found by their keywords' names, so a rename is a new revision.
+    let before = p.revision();
+    p.rename_value(ValueKind::Keyword, &rain, "時雨").unwrap();
+    assert!(p.revision() > before);
+    assert_eq!(p.merge_keywords(&yoru, "nope"), Err(StoreError::UnknownValue));
+    p.merge_keywords(&yoru, &night).unwrap();
+    assert!(p.undo().is_none(), "the undo history is dropped");
+    assert_eq!(p.merge_keywords(&yoru, &night), Err(StoreError::UnknownValue));
+    let q = reopen(&p);
+    assert_eq!(q.item(&a).unwrap().keywords, [rain.clone(), night.clone()], "in the source's place");
+    assert_eq!(q.item(&b).unwrap().keywords, [night.clone()], "once");
+    assert!(q.manifest().keyword(&yoru).is_none());
+    assert_eq!(q.value_usage(ValueKind::Keyword)[&night], 3);
+
+    let red = p.manifest().labels[0].id.clone();
+    p.set_meta(&[a.clone(), b.clone()], MetaChange::Label(Some(red.clone()))).unwrap();
+    assert_eq!(p.value_usage(ValueKind::Label)[&red], 2);
+    p.remove_value(ValueKind::Label, &red).unwrap();
+    assert_eq!(p.remove_value(ValueKind::Label, &red), Err(StoreError::UnknownValue));
+    let q = reopen(&p);
+    assert!(q.item(&a).unwrap().label.is_none() && q.item(&b).unwrap().label.is_none());
+    assert_eq!(q.manifest().labels.len(), 5);
+    assert!(q.repairs().is_empty());
 }
 
 #[test]

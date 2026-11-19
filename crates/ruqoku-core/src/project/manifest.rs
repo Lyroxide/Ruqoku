@@ -5,7 +5,7 @@ use std::str::FromStr;
 use toml_edit::{ArrayOfTables, DocumentMut, Item as TItem, Table, value};
 
 use super::item::ItemId;
-use super::{APP_VERSION, FORMAT, WritingMode};
+use super::{APP_VERSION, FORMAT, ValueKind, WritingMode};
 use crate::count::CountBasis;
 use crate::export::{ExportOptions, Site};
 use crate::i18n::Lang;
@@ -44,6 +44,10 @@ pub struct Status {
     pub id: String,
     pub name: String,
 }
+
+/// The colours new labels and keywords are given in turn (MD-1, MD-4).
+pub const VALUE_COLORS: [&str; 8] =
+    ["#5B8DEF", "#4FA36B", "#D9534F", "#E8893A", "#8E6FD8", "#D4B23A", "#3AA7B8", "#C2649A"];
 
 /// A project-wide keyword (MD-4).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +159,49 @@ impl Manifest {
 
     pub fn keyword(&self, id: &str) -> Option<&Keyword> {
         self.keywords.iter().find(|k| k.id == id)
+    }
+
+    /// The values of `kind` as (ID, name, colour), in order. Statuses have
+    /// no colour.
+    pub fn values(&self, kind: ValueKind) -> Vec<(&str, &str, Option<&str>)> {
+        match kind {
+            ValueKind::Label => self.labels.iter().map(|v| (&*v.id, &*v.name, Some(&*v.color))).collect(),
+            ValueKind::Status => self.statuses.iter().map(|v| (&*v.id, &*v.name, None)).collect(),
+            ValueKind::Keyword => self.keywords.iter().map(|v| (&*v.id, &*v.name, Some(&*v.color))).collect(),
+        }
+    }
+
+    /// The name and colour of a value, to change them.
+    pub(super) fn value_mut(&mut self, kind: ValueKind, id: &str) -> Option<(&mut String, Option<&mut String>)> {
+        match kind {
+            ValueKind::Label => self.labels.iter_mut().find(|v| v.id == id).map(|v| (&mut v.name, Some(&mut v.color))),
+            ValueKind::Status => self.statuses.iter_mut().find(|v| v.id == id).map(|v| (&mut v.name, None)),
+            ValueKind::Keyword => {
+                self.keywords.iter_mut().find(|v| v.id == id).map(|v| (&mut v.name, Some(&mut v.color)))
+            }
+        }
+    }
+
+    /// The ID of the value of `kind` named `name`.
+    pub fn value_named(&self, kind: ValueKind, name: &str) -> Option<&str> {
+        self.values(kind).into_iter().find(|(_, n, _)| *n == name).map(|(id, _, _)| id)
+    }
+
+    /// `base`, or the first of "`base` 2", "`base` 3"… that no value of
+    /// `kind` is named.
+    pub fn fresh_name(&self, kind: ValueKind, base: &str) -> String {
+        (1..)
+            .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
+            .find(|name| self.value_named(kind, name).is_none())
+            .unwrap_or_default()
+    }
+
+    /// The colour a new label or keyword takes (MD-1, MD-4): the first of
+    /// [`VALUE_COLORS`] that no value of `kind` has, else the next in turn.
+    pub fn fresh_color(&self, kind: ValueKind) -> &'static str {
+        let values = self.values(kind);
+        let taken = |c: &str| values.iter().any(|(_, _, v)| v.is_some_and(|v| v.eq_ignore_ascii_case(c)));
+        VALUE_COLORS.iter().find(|c| !taken(c)).copied().unwrap_or(VALUE_COLORS[values.len() % VALUE_COLORS.len()])
     }
 
     pub(super) fn to_toml(&self) -> String {
@@ -272,6 +319,19 @@ fn rows<'a>(d: &'a DocumentMut, key: &str) -> impl Iterator<Item = (String, &'a 
     })
 }
 
+/// Puts a table and every table within it at `at`, so that they are
+/// written together, in the order they are held.
+fn place(t: &mut Table, at: Option<isize>) {
+    t.set_position(at);
+    for (_, item) in t.iter_mut() {
+        match item {
+            TItem::Table(t) => place(t, at),
+            TItem::ArrayOfTables(a) => a.iter_mut().for_each(|t| place(t, at)),
+            _ => {}
+        }
+    }
+}
+
 /// Writes the array of tables `key`, one row per entry, keeping the unknown
 /// keys of rows that already existed (PF-8). An empty list removes the key.
 fn write_rows<'a>(
@@ -280,9 +340,14 @@ fn write_rows<'a>(
     entries: impl Iterator<Item = (&'a String, Vec<(&'static str, &'a String)>)>,
 ) {
     let old: Vec<(String, Table)> = rows(d, key).map(|(id, t)| (id, t.clone())).collect();
+    // Tables are written in the order of the positions they were read at, so
+    // every row takes the place where the array began and keeps its turn
+    // when the rows were reordered (MD-1).
+    let at = old.iter().filter_map(|(_, t)| t.position()).min();
     let mut out = ArrayOfTables::new();
     for (id, fields) in entries {
         let mut t = old.iter().find(|(o, _)| o == id).map(|(_, t)| t.clone()).unwrap_or_default();
+        place(&mut t, at);
         t["id"] = value(id);
         for (k, v) in fields {
             t[k] = value(v);

@@ -123,9 +123,16 @@ impl ProjectModel {
 
     /// Adds a label, status or keyword to the project and returns its ID (MD-4).
     pub fn add_value(&mut self, kind: ValueKind, name: &str, color: &str, cx: &mut Context<Self>) -> String {
-        let id = self.project.add_value(kind, name, color);
+        self.values(cx, |p| p.add_value(kind, name, color))
+    }
+
+    /// Changes the project's labels, statuses or keywords (§7): those that
+    /// change only the manifest leave the item revision as it was, so
+    /// whoever shows them is told here.
+    pub fn values<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Project) -> R) -> R {
+        let r = self.command(cx, f);
         cx.notify();
-        id
+        r
     }
 
     /// Deletes everything in the trash for good (TR-10), after the writer

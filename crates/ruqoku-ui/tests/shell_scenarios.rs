@@ -18,7 +18,8 @@ use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Overrides, command};
 use ruqoku_core::notation;
 use ruqoku_core::project::{
-    DropAt, ItemId, ItemKind, Place, Project, Reason, SnapshotKind, Template, TextKind, WritingMode,
+    DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotKind, Template, TextKind, ValueKind,
+    WritingMode,
 };
 use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
@@ -27,11 +28,13 @@ use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::view::{DocPos, ViewSelection};
 use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, FindQuery, Translate};
 use ruqoku_text::FontRegistry;
+use gpui_kit::component::input::InputState;
 use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
 use ruqoku_ui::search::{SearchEvent, SidebarTab};
+use ruqoku_ui::settings_page::SettingsPage;
 use ruqoku_ui::tree::{TreeCommand, TreeEvent};
 use ruqoku_ui::workspace::{MAX_PANES, Workspace};
 
@@ -1620,4 +1623,137 @@ fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-z");
     assert_eq!(included(cx), [true, true]);
     win.close(cx);
+}
+
+/// MD-1 to MD-5: in Project settings, labels and statuses are renamed,
+/// reordered, added and deleted, their fields retitled, and keywords
+/// merged. Taking a value off items asks first. Enter in a field whose
+/// text is selected keeps the text.
+#[gpui::test]
+fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let both = [f.a.clone(), f.b.clone()];
+    let (red, orange, todo, night, yoru) = project.update(cx, |m, cx| {
+        let night = m.add_value(ValueKind::Keyword, "夜", "#5B8DEF", cx);
+        let yoru = m.add_value(ValueKind::Keyword, "よる", "#4FA36B", cx);
+        let man = m.project().manifest();
+        let (red, orange, todo) = (man.labels[0].id.clone(), man.labels[1].id.clone(), man.statuses[0].id.clone());
+        m.command(cx, |p| {
+            p.set_meta(&both[..1], MetaChange::Label(Some(red.clone()))).unwrap();
+            p.set_meta(&both, MetaChange::Keywords(vec![yoru.clone()])).unwrap();
+        });
+        (red, orange, todo, night, yoru)
+    });
+    let weak = project.downgrade();
+    let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    sw.with(cx, |w, _| w.activate_window());
+    page.update(cx, |p, _, cx| p.show_project(cx)).unwrap();
+    cx.run_until_parked();
+    sw.with(cx, frame);
+    let values = page.read_with(cx, |p, _| p.values().unwrap().clone()).unwrap();
+    let manifest = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().manifest().clone());
+    let name_field =
+        |cx: &mut TestAppContext, kind, id: &str| values.read_with(cx, |v, _| v.name_field(kind, id).unwrap());
+    let text = |cx: &mut TestAppContext, input: &Entity<InputState>| input.read_with(cx, |s, _| s.value().to_string());
+    // Focuses a field with its text selected, as after clicking into it and
+    // selecting everything, types over it and presses Enter.
+    let retype = |cx: &mut TestAppContext, input: &Entity<InputState>, typed: &str| {
+        sw.with(cx, |w, cx| {
+            input.update(cx, |s, cx| {
+                s.focus(w, cx);
+                s.select_all(w, cx);
+            });
+            frame(w, cx);
+        });
+        sw.type_text(cx, typed);
+        sw.press(cx, "enter");
+    };
+
+    // MD-1: renamed in place; the item keeps the label it names by ID.
+    let red_field = name_field(cx, ValueKind::Label, &red);
+    retype(cx, &red_field, "視点");
+    assert_eq!(manifest(cx).label(&red).unwrap().name, "視点");
+    let item_label =
+        |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().label.clone());
+    assert_eq!(item_label(cx), Some(red.clone()));
+    // A name another label has is refused, and the field shows the name kept.
+    let orange_field = name_field(cx, ValueKind::Label, &orange);
+    retype(cx, &orange_field, "視点");
+    assert_eq!(manifest(cx).label(&orange).unwrap().name, "Orange");
+    assert_eq!(text(cx, &orange_field), "Orange");
+    let taken = cx.update(|cx| cx.t("tree.error.name_taken"));
+    assert_eq!(values.read_with(cx, |v, _| v.error().map(str::to_string)), Some(taken));
+
+    // MD-2: the field's own title, and Enter over a selected title keeps it.
+    let title = values.read_with(cx, |v, _| v.title_field(ValueKind::Label));
+    retype(cx, &title, "視点人物");
+    assert_eq!(manifest(cx).label_title, "視点人物");
+    retype(cx, &title, "");
+    assert_eq!(text(cx, &title), "視点人物", "Enter does not type over the selection");
+    sw.with(cx, |w, cx| {
+        title.update(cx, |s, cx| {
+            s.focus(w, cx);
+            s.select_all(w, cx);
+        });
+        frame(w, cx);
+    });
+    sw.press(cx, "backspace enter");
+    assert_eq!(manifest(cx).label_title, "Label", "an empty title is the default again");
+
+    // Reordered, and a new status takes a free name, selected to type over.
+    values.update(cx, |v, cx| v.shift(ValueKind::Label, &red, 1, cx));
+    assert_eq!(manifest(cx).labels[1].id, red);
+    let added = sw.with(cx, |w, cx| values.update(cx, |v, cx| v.add(ValueKind::Status, w, cx))).unwrap();
+    assert_eq!(manifest(cx).status(&added).unwrap().name, "New status");
+    sw.with(cx, frame);
+    sw.type_text(cx, "保留");
+    sw.press(cx, "enter");
+    assert_eq!(manifest(cx).status(&added).unwrap().name, "保留");
+
+    // A status no item has goes at once; a label in use asks first.
+    sw.with(cx, |w, cx| values.update(cx, |v, cx| v.delete(ValueKind::Status, todo.clone(), w, cx)));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(manifest(cx).status(&todo).is_none());
+    let (delete, cancel, merge) =
+        cx.update(|cx| (cx.t("inspector.delete"), cx.t("common.cancel"), cx.t("settings.merge")));
+    sw.with(cx, |w, cx| values.update(cx, |v, cx| v.delete(ValueKind::Label, red.clone(), w, cx)));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&cancel);
+    cx.run_until_parked();
+    assert_eq!(item_label(cx), Some(red.clone()), "Cancel keeps it");
+    sw.with(cx, |w, cx| values.update(cx, |v, cx| v.delete(ValueKind::Label, red.clone(), w, cx)));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&delete);
+    cx.run_until_parked();
+    assert!(manifest(cx).label(&red).is_none());
+    assert_eq!(item_label(cx), None);
+    assert!(values.read_with(cx, |v, _| v.name_field(ValueKind::Label, &red).is_none()), "its row goes");
+
+    // MD-5: a keyword given another's name is merged into it once confirmed.
+    let yoru_field = name_field(cx, ValueKind::Keyword, &yoru);
+    retype(cx, &yoru_field, "夜");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(&merge);
+    cx.run_until_parked();
+    assert!(manifest(cx).keyword(&yoru).is_none());
+    let keywords = |cx: &mut TestAppContext, id: &ItemId| {
+        project.read_with(cx, |m, _| m.project().item(id).unwrap().keywords.clone())
+    };
+    assert_eq!([keywords(cx, &f.a), keywords(cx, &f.b)], [vec![night.clone()], vec![night.clone()]]);
+
+    sw.with(cx, |w, _| w.remove_window());
+    drop(sw);
+    cx.run_until_parked();
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let m = p.manifest();
+    assert_eq!(m.label_title, "Label");
+    assert!(m.label(&red).is_none() && m.status(&todo).is_none() && m.keyword(&yoru).is_none());
+    assert_eq!(m.statuses.last().unwrap().name, "保留");
+    assert_eq!(p.item(&f.b).unwrap().keywords, [night]);
 }
