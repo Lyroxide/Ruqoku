@@ -83,6 +83,15 @@ impl Default for PaneState {
     }
 }
 
+/// A view a pane shows its subject in (§3.4, §6). Cards and Outline join
+/// these with M3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewKind {
+    Editor,
+    Continuous,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceState {
@@ -112,6 +121,10 @@ pub struct WorkspaceState {
     pub inspector_tab: Option<InspectorTab>,
     /// The synopsis's share of the Synopsis tab's height, above the notes.
     pub synopsis_share: f32,
+    /// The view last used for each container (§6). An entry naming a view
+    /// this version does not know is dropped; the others are kept.
+    #[serde(deserialize_with = "known_entries", skip_serializing_if = "HashMap::is_empty")]
+    pub views: HashMap<ItemId, ViewKind>,
 }
 
 /// The inspector's tabs (§4.6).
@@ -146,6 +159,15 @@ fn known_or_none<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D
     Ok(serde_json::from_value(v).ok())
 }
 
+/// The entries of a map whose keys are item IDs and whose values this
+/// version knows; the others are dropped.
+fn known_entries<'de, D: Deserializer<'de>, V: serde::de::DeserializeOwned>(
+    d: D,
+) -> Result<HashMap<ItemId, V>, D::Error> {
+    let v = HashMap::<String, serde_json::Value>::deserialize(d)?;
+    Ok(v.into_iter().filter_map(|(k, v)| Some((ItemId::parse(&k)?, serde_json::from_value(v).ok()?))).collect())
+}
+
 impl Default for WorkspaceState {
     fn default() -> Self {
         WorkspaceState {
@@ -161,6 +183,7 @@ impl Default for WorkspaceState {
             inspector_width: 280.0,
             inspector_tab: None,
             synopsis_share: 0.4,
+            views: HashMap::new(),
         }
     }
 }
@@ -263,6 +286,24 @@ mod tests {
         assert!(!plain.contains("continuous"), "{plain}");
         let s: WorkspaceState = serde_json::from_str(r#"{"inspector_tab": "cards", "inspector_width": 300.0}"#).unwrap();
         assert_eq!((s.inspector_tab, s.inspector_width, s.inspector_visible), (None, 300.0, true));
+    }
+
+    /// §6: the view last used for each container is kept; one this version
+    /// does not know is forgotten, and nothing else is.
+    #[test]
+    fn views_of_containers() {
+        let (a, b) = (ItemId::generate(), ItemId::generate());
+        let mut s = WorkspaceState::default();
+        assert!(!String::from_utf8(s.to_bytes()).unwrap().contains("views"));
+        s.views.insert(a.clone(), ViewKind::Editor);
+        s.views.insert(b.clone(), ViewKind::Continuous);
+        let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
+        assert_eq!(back.views, s.views);
+        let json =
+            format!(r#"{{"tree_width": 300.0, "views": {{"{a}": "cards", "{b}": "continuous", "../x": "editor"}}}}"#);
+        let s: WorkspaceState = serde_json::from_str(&json).unwrap();
+        assert_eq!(s.tree_width, 300.0);
+        assert_eq!(s.views.into_iter().collect::<Vec<_>>(), [(b, ViewKind::Continuous)]);
     }
 
     /// A profile this version does not know is forgotten, and nothing else is.

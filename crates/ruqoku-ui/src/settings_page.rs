@@ -20,7 +20,9 @@ use ruqoku_core::export::Site;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::save_queue::{Folder, SaveQueue};
-use ruqoku_core::settings::{Accent, AppSettings, Palette, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel};
+use ruqoku_core::settings::{
+    Accent, AppSettings, BoundaryStyle, Palette, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel,
+};
 use ruqoku_core::text::Strictness;
 use ruqoku_core::util;
 use ruqoku_editor::{EditorConfig, Translate};
@@ -592,7 +594,8 @@ impl SettingsPage {
         ]
     }
 
-    /// Structure views (§15): how the tree shows labels and what its rows end with.
+    /// Structure views (§15): the Continuous view's boundaries (CV-2) and
+    /// tree clicks (CV-9), how the tree shows labels and what its rows end with.
     fn structure(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
@@ -603,7 +606,33 @@ impl SettingsPage {
             (TreeBadge::Chars, lang.t("settings.tree_badge_chars")),
             (TreeBadge::Status, lang.t("field.status")),
         ];
+        let boundaries = vec![
+            (BoundaryStyle::Line, lang.t("settings.boundary_line")),
+            (BoundaryStyle::Space, lang.t("settings.boundary_space")),
+        ];
         vec![
+            Self::heading(c, lang.t("pane.view_continuous")),
+            Self::row(
+                c,
+                lang.t("settings.continuous_titles"),
+                self.toggle("cv-titles", s.continuous_titles, cx, |this, v, cx| {
+                    this.set(cx, |s| s.continuous_titles = v)
+                }),
+            ),
+            Self::row(
+                c,
+                lang.t("settings.continuous_boundary"),
+                self.choice("cv-boundary", boundaries, s.continuous_boundary, cx, |this, v, cx| {
+                    this.set(cx, |s| s.continuous_boundary = v)
+                }),
+            ),
+            Self::row(
+                c,
+                lang.t("settings.tree_click_scrolls"),
+                self.toggle("cv-tree-scrolls", s.tree_click_scrolls, cx, |this, v, cx| {
+                    this.set(cx, |s| s.tree_click_scrolls = v)
+                }),
+            ),
             Self::heading(c, lang.t("tree.title")),
             Self::row(
                 c,

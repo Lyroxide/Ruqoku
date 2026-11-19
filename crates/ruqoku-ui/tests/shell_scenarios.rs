@@ -25,7 +25,7 @@ use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
 use ruqoku_core::workspace::{WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::view::{DocPos, ViewSelection};
-use ruqoku_editor::{DocModel, EditorConfig, FindQuery, Translate};
+use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, FindQuery, Translate};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeEvent};
@@ -804,6 +804,90 @@ fn items_dropped_on_a_pane_open_there(cx: &mut TestAppContext) {
     win.with(cx, frame);
     assert!(win.continuous(cx, 0).is_empty());
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+/// CV-8: a boundary title clicked selects its document in the tree, even
+/// inside the container selected there. CV-9: with the setting off, a
+/// document clicked in the tree leaves the Continuous view for the Editor
+/// view; the container itself still stays where it is.
+#[gpui::test]
+fn boundary_titles_and_tree_clicks(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let selected = |cx: &mut TestAppContext| tree.read_with(cx, |t, cx| t.selection(cx));
+    tree.update(cx, |t, cx| t.select_only(&ms, cx));
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    assert_eq!(selected(cx), [ms.clone()], "the caret's document is inside the selection");
+
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().expect("the view").clone());
+    let b = f.b.clone();
+    editor.update(cx, |_, cx| cx.emit(EditorEvent::HeadingClicked(b)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(selected(cx), [f.b.clone()]);
+
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.tree_click_scrolls = false));
+    let click = |cx: &mut TestAppContext, item: &ItemId| {
+        tree.update(cx, |_, cx| cx.emit(TreeEvent::Open { item: item.clone(), focus: false }));
+        cx.run_until_parked();
+    };
+    // Showing a document from elsewhere, as Split at Caret does, still scrolls.
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, false, w, cx));
+    assert_eq!(win.continuous(cx, 0), [ms.clone()], "the setting is for the tree alone");
+    click(cx, &ms);
+    assert_eq!(win.continuous(cx, 0), [ms.clone()], "the subject itself stays");
+    click(cx, &f.b);
+    assert!(win.continuous(cx, 0).is_empty(), "the view is left");
+    assert_eq!((win.items(cx), win.sources(cx, 0)), (vec![Some(f.b.clone())], 1));
+    win.close(cx);
+}
+
+/// §6: a container opens in the view last used for it, now and when the
+/// project is opened again. A document with no children always opens in
+/// the Editor view, and is not remembered.
+#[gpui::test]
+fn containers_open_in_the_view_last_used(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let a = f.a.clone();
+    project.update(cx, |p, cx| p.command(cx, |s| s.create_item(ItemKind::Text, "A1", Place::LastIn(a))).unwrap());
+    cx.run_until_parked();
+    let open_b_then_a = |cx: &mut TestAppContext| {
+        win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+        assert!(win.continuous(cx, 0).is_empty());
+        win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    };
+    open_b_then_a(cx);
+    assert!(win.continuous(cx, 0).is_empty(), "a document opens in the Editor view at first");
+    win.press(cx, "ctrl-1");
+    assert_eq!(win.continuous(cx, 0), [f.a.clone()]);
+    open_b_then_a(cx);
+    assert_eq!(win.continuous(cx, 0), [f.a.clone()], "the Continuous view was used last");
+    assert_eq!(win.sources(cx, 0), 2);
+    win.press(cx, "ctrl-1");
+    assert!(win.continuous(cx, 0).is_empty());
+    open_b_then_a(cx);
+    assert!(win.continuous(cx, 0).is_empty(), "now the Editor view was");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.press(cx, "ctrl-1");
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.press(cx, "ctrl-1");
+    assert_eq!(win.continuous(cx, 0), [f.b.clone()]);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    assert_eq!(win.continuous(cx, 0), [f.a.clone()], "remembered with the project");
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    assert!(win.continuous(cx, 0).is_empty(), "B has no children");
     win.close(cx);
 }
 

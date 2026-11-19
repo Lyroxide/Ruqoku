@@ -74,6 +74,8 @@ pub enum EditorEvent {
     ModeChanged(WritingMode),
     ZoomChanged(f32),
     Blurred,
+    /// A document's boundary title was clicked: select it in the tree (CV-8).
+    HeadingClicked(ruqoku_core::project::ItemId),
     /// A document's boundary title was double-clicked: open it alone (CV-8).
     OpenAlone(ruqoku_core::project::ItemId),
 }

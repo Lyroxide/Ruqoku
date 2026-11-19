@@ -25,7 +25,7 @@ use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, ItemKind, SnapshotInfo, WritingMode, display_title};
-use ruqoku_core::workspace::{CaretState, PaneState};
+use ruqoku_core::workspace::{CaretState, PaneState, ViewKind};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Translate, ViewSelection};
 
 use crate::actions::CloseFind;
@@ -48,6 +48,8 @@ pub enum PaneEvent {
     Close,
     /// Items were dragged from the tree and dropped here (TR-7).
     Dropped(Vec<ItemId>),
+    /// A boundary title was clicked: its document is selected in the tree (CV-8).
+    SelectInTree(ItemId),
     /// A boundary title was double-clicked: that document alone (CV-8).
     OpenAlone(ItemId),
     /// The find bar, opened from project search, went past the last match
@@ -174,6 +176,16 @@ impl Pane {
 
     pub fn is_continuous(&self) -> bool {
         !self.continuous.is_empty()
+    }
+
+    /// The pane's subject when it is one item, and the view it is shown in
+    /// (§6): a document in the Editor view, or an item in the Continuous view.
+    pub fn subject_view(&self) -> Option<(ItemId, ViewKind)> {
+        match self.continuous.as_slice() {
+            [] => self.item.clone().map(|id| (id, ViewKind::Editor)),
+            [one] => Some((one.clone(), ViewKind::Continuous)),
+            _ => None,
+        }
     }
 
     /// The documents the pane shows or is reading to show, which the project
@@ -464,6 +476,7 @@ impl Pane {
                     cx.emit(PaneEvent::Changed);
                 }
                 EditorEvent::SelectionChanged => this.caret_moved(cx),
+                EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
                 EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
                 EditorEvent::Blurred => {}
             }),

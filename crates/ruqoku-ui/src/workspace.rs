@@ -35,8 +35,8 @@ use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
 use ruqoku_core::layout::{self, Layout, Node};
 use ruqoku_core::recovery::{self, RecoveredText};
 use ruqoku_core::keymap::Platform;
-use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, WindowState, WorkspaceState};
-use ruqoku_editor::Translate;
+use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, ViewKind, WindowState, WorkspaceState};
+use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
 use crate::actions::*;
@@ -422,6 +422,8 @@ impl Workspace {
             }
             PaneEvent::Changed => {
                 if i == self.active {
+                    // Not another pane being restored or following its caret.
+                    self.remember_view(pane, cx);
                     self.activated(window, cx);
                 }
                 self.save_state(cx);
@@ -442,7 +444,8 @@ impl Workspace {
                 }
                 self.activated(window, cx);
             }
-            // CV-8: a boundary title double-clicked.
+            // CV-8: a boundary title clicked, then double-clicked.
+            PaneEvent::SelectInTree(id) => self.tree.update(cx, |t, cx| t.select_and_show(id, cx)),
             PaneEvent::OpenAlone(id) => {
                 pane.update(cx, |p, cx| {
                     p.open(id, window, cx);
@@ -483,25 +486,46 @@ impl Workspace {
         self.inspector.update(cx, |i, cx| i.set_items(items, window, cx));
     }
 
-    /// Shows an item in a pane (TR-1): a document in the Editor view, at
-    /// the caret the writer left in it in that pane (ED-22); a folder or a
-    /// root in the Continuous view (§6.1). A document the pane's Continuous
-    /// view already shows is scrolled to instead (CV-9).
+    /// Shows an item in a pane (TR-1) in the view it opens in (§6): the
+    /// Editor view at the caret the writer left in it in that pane (ED-22),
+    /// or the Continuous view (§6.1). A document the pane's Continuous view
+    /// already shows is scrolled to instead (CV-9).
     pub fn open_in(&mut self, i: usize, id: &ItemId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_item(i, id, focus, true, window, cx);
+    }
+
+    /// A click in the tree: as [`Self::open_in`], but a document the pane's
+    /// Continuous view shows is scrolled to only while the writer leaves
+    /// that on (CV-9).
+    fn open_from_tree(&mut self, i: usize, id: &ItemId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let scrolls = cx.global::<EditorConfig>().settings().tree_click_scrolls;
+        self.open_item(i, id, focus, scrolls, window, cx);
+    }
+
+    fn open_item(
+        &mut self,
+        i: usize,
+        id: &ItemId,
+        focus: bool,
+        scrolls: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.inspect_result = None;
         let p = self.project.read(cx).project();
         let Some(kind) = p.item(id).map(|it| it.kind) else { return };
         if *id == p.manifest().trash || !kind.can_have_children() {
             return;
         }
+        let view = self.view_for(id, cx);
         let Some(pane) = self.pane_at(i) else { return };
-        let (continuous, shows) = {
+        let (continuous, shows, subject) = {
             let pn = pane.read(cx);
-            (pn.is_continuous(), pn.shows(id))
+            (pn.is_continuous(), pn.shows(id), pn.continuous() == std::slice::from_ref(id))
         };
-        if continuous && (shows || pane.read(cx).continuous() == std::slice::from_ref(id)) {
+        if continuous && (subject || (scrolls && shows)) {
             pane.update(cx, |p, cx| p.reveal(id, cx));
-        } else if kind == ItemKind::Text {
+        } else if view == ViewKind::Editor {
             if continuous || pane.read(cx).item() != Some(id) {
                 pane.update(cx, |p, cx| p.open(id, window, cx));
             }
@@ -513,17 +537,38 @@ impl Workspace {
         }
     }
 
+    /// The view an item opens in (§6): a container in the view last used
+    /// for it; otherwise a document in the Editor view, and a folder or a
+    /// root in the Continuous view. A root has no text to show alone.
+    fn view_for(&self, id: &ItemId, cx: &App) -> ViewKind {
+        let p = self.project.read(cx).project();
+        match p.item(id).map(|it| it.kind) {
+            Some(ItemKind::Text) if !is_container(p, id) => ViewKind::Editor,
+            Some(ItemKind::Text) => self.state.views.get(id).copied().unwrap_or(ViewKind::Editor),
+            Some(ItemKind::Folder) => self.state.views.get(id).copied().unwrap_or(ViewKind::Continuous),
+            _ => ViewKind::Continuous,
+        }
+    }
+
+    /// §6: the view a pane shows a container in is the one it opens in next time.
+    fn remember_view(&mut self, pane: &Entity<Pane>, cx: &App) {
+        let Some((id, view)) = pane.read(cx).subject_view() else { return };
+        if is_container(self.project.read(cx).project(), &id) {
+            self.state.views.insert(id, view);
+        }
+    }
+
     /// TR-1: `Alt`-click and middle click open in the next pane, splitting
     /// when there is only one.
     fn open_in_next(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         if self.layout.count() == 1 {
             self.split(self.active, layout::Axis::Row, window, cx);
-            self.open_in(self.active, id, false, window, cx);
+            self.open_from_tree(self.active, id, false, window, cx);
             // The split focused the editor that opening replaced; the tree keeps focus, as for a click.
             self.tree.read(cx).focus_handle(cx).focus(window, cx);
         } else {
             let next = (self.active + 1) % self.layout.count();
-            self.open_in(next, id, false, window, cx);
+            self.open_from_tree(next, id, false, window, cx);
             self.active = next;
             self.activated(window, cx);
         }
@@ -637,7 +682,7 @@ impl Workspace {
 
     fn on_tree_event(&mut self, _: &Entity<TreeView>, ev: &TreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            TreeEvent::Open { item, focus } => self.open_in(self.active, item, *focus, window, cx),
+            TreeEvent::Open { item, focus } => self.open_from_tree(self.active, item, *focus, window, cx),
             TreeEvent::OpenInNext(item) => self.open_in_next(item, window, cx),
             TreeEvent::OpenIn { items, pane } => self.open_in_pane(items.clone(), *pane, window, cx),
             TreeEvent::OpenContinuous(items) => {
@@ -977,6 +1022,8 @@ impl Workspace {
         let inspector = self.inspector.read(cx);
         self.state.inspector_tab = Some(inspector.tab());
         self.state.synopsis_share = inspector.share();
+        let p = self.project.read(cx).project();
+        self.state.views.retain(|id, _| p.item(id).is_some());
         self.project.read(cx).project().save_workspace_state(&self.state);
         // Documents no pane shows are closed, beyond a few (§20.6).
         let shown: HashSet<ItemId> = self.panes().iter().flat_map(|p| p.read(cx).shown_items()).collect();
@@ -2045,6 +2092,12 @@ impl Workspace {
             .child(right)
             .into_any_element()
     }
+}
+
+/// Whether an item is a container (§6): one with children, or a folder or
+/// a root, which hold them.
+fn is_container(p: &Project, id: &ItemId) -> bool {
+    p.item(id).is_some_and(|it| it.kind != ItemKind::Text || !p.children(id).is_empty())
 }
 
 fn make_slot(

@@ -11,6 +11,7 @@ use gpui_kit::{App, Bounds, Context, FontId, Hsla, Pixels, Window, point, px, rg
 
 use ruqoku_core::doc::Pos;
 use ruqoku_core::project::WritingMode;
+use ruqoku_core::settings::BoundaryStyle;
 use ruqoku_core::warnings;
 use ruqoku_text::layout::ParagraphLayout;
 use ruqoku_text::{Engine, FaceId, Style};
@@ -261,11 +262,15 @@ impl EditorView {
         let (style, margin) = self.compute_style(cfg, bounds);
         let settings = cfg.settings();
         let palette = if cfg.dark() { settings.palette_dark } else { settings.palette_light };
-        let (show_title, caret_width) = (settings.show_title, settings.caret_width);
+        let caret_width = settings.caret_width;
         let (highlight_line, typewriter) = (settings.highlight_current_line, settings.typewriter_scrolling);
         let (bg, ink, secondary) = palette.colors();
         let accent = settings.accent.rgb();
         let multi = self.sources.len() > 1;
+        // CV-2: the boundaries between documents have settings of their own;
+        // the Editor view's title above the text has its own (ED-38).
+        let show_title = if multi { settings.continuous_titles } else { settings.show_title };
+        let boundary_line = multi && settings.continuous_boundary == BoundaryStyle::Line;
         let (origin_inline, origin_block, viewport) = match self.mode {
             WritingMode::Horizontal => (
                 bounds.left().as_f32() + (bounds.size.width.as_f32() - style.line_length) / 2.0,
@@ -423,8 +428,9 @@ impl EditorView {
             let pb = self.rows.start(row);
             let (src, i) = match self.rows.locate(row) {
                 RowRef::Heading(_) => {
-                    if multi {
-                        // CV-2: a boundary is a hairline across the line, in the secondary ink.
+                    if boundary_line {
+                        // CV-2: a boundary is a hairline across the line, in the secondary
+                        // ink, or with the "extra space only" style the band left blank.
                         let b = pb + g.band / 2.0;
                         f.lines.push((
                             g.point(0.0, b, scroll),

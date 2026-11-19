@@ -473,6 +473,14 @@ impl TreeView {
         }
     }
 
+    /// Selects an item alone, revealed and scrolled to: a boundary title
+    /// clicked in the Continuous view (CV-8).
+    pub fn select_and_show(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        self.reveal(id, cx);
+        self.select_only(id, cx);
+        self.scroll_to(id, cx);
+    }
+
     /// A command the store refused, with the reason (§3.3).
     fn refused(&mut self, e: StoreError, cx: &mut Context<Self>) {
         self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));

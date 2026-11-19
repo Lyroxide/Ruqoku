@@ -9,7 +9,7 @@ use ruqoku_core::edit;
 use ruqoku_core::project::WritingMode;
 use ruqoku_text::Affinity;
 
-use super::{EditorView, Granularity, ViewSelection};
+use super::{EditorEvent, EditorView, Granularity, ViewSelection};
 
 impl EditorView {
     pub(super) fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -31,12 +31,16 @@ impl EditorView {
         if ev.button != MouseButton::Left {
             return;
         }
+        // CV-8: a boundary title selects its document in the tree, and a
+        // double click opens the document alone. Without titles, the band
+        // between documents is only space.
+        let titles = self.sources.len() > 1 && self.geom.as_ref().is_some_and(|g| g.show_title);
+        let heading = if titles { self.heading_at(ev.position, cx) } else { None };
+        let heading_item = heading.map(|src| self.model(src).read(cx).item().clone());
         if ev.click_count == 2
-            && self.sources.len() > 1
-            && let Some(src) = self.heading_at(ev.position, cx)
+            && let Some(item) = heading_item
         {
-            let item = self.model(src).read(cx).item().clone();
-            cx.emit(super::EditorEvent::OpenAlone(item));
+            cx.emit(EditorEvent::OpenAlone(item));
             return;
         }
         if ev.click_count == 2
@@ -60,6 +64,9 @@ impl EditorView {
                 self.selecting = Some(Granularity::Char);
                 self.drag_origin = Some(p..p);
                 self.change_selection(sel, aff, cx);
+                if let Some(item) = heading_item.filter(|_| !ev.modifiers.shift) {
+                    cx.emit(EditorEvent::HeadingClicked(item));
+                }
             }
             2 => {
                 let w = self.word_at(p, cx);

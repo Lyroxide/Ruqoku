@@ -241,6 +241,11 @@ settings.tree_label_dot: {en: "Dot", ja: "点"}
 settings.tree_label_tint: {en: "Row tint", ja: "行の色"}
 settings.tree_badge: {en: "Badge at the end of each row", ja: "行末の表示"}
 settings.tree_badge_chars: {en: "Character count", ja: "文字数"}
+settings.continuous_titles: {en: "Show document titles between documents", ja: "文書の境目にタイトルを表示"}
+settings.continuous_boundary: {en: "Boundary between documents", ja: "文書の境目"}
+settings.boundary_line: {en: "Line", ja: "線"}
+settings.boundary_space: {en: "Extra space only", ja: "余白のみ"}
+settings.tree_click_scrolls: {en: "Clicking a document in the tree scrolls to it in the continuous view", ja: "ツリーで文書をクリックしたとき連続表示の中でその文書へ移動"}
 settings.no_project: {en: "Open a project to change its settings", ja: "プロジェクトを開くと設定を変更できます"}
 settings.language: {en: "Interface language", ja: "表示言語"}
 settings.reopen_last: {en: "Reopen last project on launch", ja: "起動時に前回のプロジェクトを開く"}

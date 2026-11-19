@@ -5764,6 +5764,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "icu_segmenter",
+ "miniz_oxide 0.8.9",
  "read-fonts 0.47.0",
  "ruqoku-core",
  "ruqoku-text",

@@ -207,6 +207,17 @@ pub enum TreeBadge {
     Status,
 }
 
+/// How the Continuous view draws a boundary between documents (CV-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundaryStyle {
+    /// A hairline across the line, in the secondary ink.
+    #[default]
+    Line,
+    /// Extra space only.
+    Space,
+}
+
 /// Per-writing-mode appearance (§5.13).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -358,6 +369,12 @@ pub struct AppSettings {
     pub reading_speed: u32,
     pub tree_label: TreeLabel,
     pub tree_badge: TreeBadge,
+    /// CV-2: each document's title on its boundary in the Continuous view.
+    pub continuous_titles: bool,
+    pub continuous_boundary: BoundaryStyle,
+    /// CV-9: clicking a document in the tree that the active pane's
+    /// Continuous view shows scrolls to it rather than leaving the view.
+    pub tree_click_scrolls: bool,
 }
 
 impl Default for AppSettings {
@@ -385,6 +402,9 @@ impl Default for AppSettings {
             reading_speed: 500,
             tree_label: TreeLabel::Dot,
             tree_badge: TreeBadge::None,
+            continuous_titles: true,
+            continuous_boundary: BoundaryStyle::Line,
+            tree_click_scrolls: true,
         }
     }
 }
@@ -490,6 +510,9 @@ mod tests {
         s2.typewriter_scrolling = true;
         s2.tree_label = TreeLabel::Tint;
         s2.tree_badge = TreeBadge::Chars;
+        s2.continuous_titles = false;
+        s2.continuous_boundary = BoundaryStyle::Space;
+        s2.tree_click_scrolls = false;
         s2.save_to(&p).unwrap();
         let (s3, err) = AppSettings::load_from(&p);
         assert!(err.is_none());
@@ -499,12 +522,15 @@ mod tests {
         assert!(text.contains("font = \"noto-serif-jp\""), "{text}");
         assert!(text.contains("font = \"system:ヒラギノ角ゴシック\""), "{text}");
         assert!(text.contains("tree_badge = \"chars\""), "{text}");
+        assert!(text.contains("continuous_boundary = \"space\""), "{text}");
         // Partial files fill in defaults; out-of-range values are clamped.
         std::fs::write(&p, "[vertical]\nsize = 200.0\n").unwrap();
         let (s4, _) = AppSettings::load_from(&p);
         assert_eq!(s4.vertical.size, 48.0);
         assert_eq!(s4.vertical.font, FamilyId::Bundled("noto-serif-jp".into()));
         assert!(s4.reopen_last);
+        assert!(s4.continuous_titles && s4.tree_click_scrolls);
+        assert_eq!(s4.continuous_boundary, BoundaryStyle::Line);
         // Garbage gives defaults and an error.
         std::fs::write(&p, "this = = no").unwrap();
         let (s5, err) = AppSettings::load_from(&p);

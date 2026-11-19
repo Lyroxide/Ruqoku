@@ -18,9 +18,9 @@ use ruqoku_core::keymap::{Keymap, Overrides, Problem, command};
 use ruqoku_core::notation;
 use ruqoku_core::history::Sequence;
 use ruqoku_core::project::{ItemId, WritingMode};
-use ruqoku_core::settings::AppSettings;
+use ruqoku_core::settings::{AppSettings, BoundaryStyle};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
-use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorConfig, EditorView, ViewSelection};
+use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, ViewSelection};
 use ruqoku_text::fonts::FontClass;
 use ruqoku_text::{FaceSource, Family, FontRegistry};
 
@@ -155,19 +155,23 @@ impl Ed {
     }
 
     fn click(&self, cx: &mut TestAppContext, position: Point<Pixels>) {
+        self.clicks(cx, position, 1);
+    }
+
+    /// A single click, or the clicks of a double or triple click.
+    fn clicks(&self, cx: &mut TestAppContext, position: Point<Pixels>, count: usize) {
         self.with(cx, |w, cx| {
             let modifiers = Modifiers::default();
-            w.dispatch_event(
-                MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }
-                    .to_platform_input(),
-                cx,
-            );
-            frame(w, cx);
-            w.dispatch_event(
-                MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }.to_platform_input(),
-                cx,
-            );
-            frame(w, cx);
+            for click_count in 1..=count {
+                let (button, first_mouse) = (MouseButton::Left, false);
+                w.dispatch_event(
+                    MouseDownEvent { button, position, modifiers, click_count, first_mouse }.to_platform_input(),
+                    cx,
+                );
+                frame(w, cx);
+                w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count }.to_platform_input(), cx);
+                frame(w, cx);
+            }
         });
     }
 
@@ -212,6 +216,20 @@ impl Ed {
             WritingMode::Horizontal => c.y.as_f32(),
             WritingMode::Vertical => c.x.as_f32(),
         }
+    }
+
+    /// Hairlines painted in a new frame: quads at most 1.5 px thick and
+    /// longer than 100 px, as a boundary's line is (CV-2).
+    fn hairlines(&self, cx: &mut TestAppContext) -> usize {
+        self.with(cx, |w, cx| {
+            frame(w, cx);
+            let k = w.scale_factor();
+            w.painted_quads()
+                .iter()
+                .map(|q| (q.bounds.size.width.0 / k, q.bounds.size.height.0 / k))
+                .filter(|&(w, h)| w.min(h) <= 1.5 && w.max(h) > 100.0)
+                .count()
+        })
     }
 
     /// Bands painted in the last frame, as (x, y, width, height) in logical
@@ -909,6 +927,81 @@ fn another_view_editing_above_keeps_this_view_still(cx: &mut TestAppContext) {
     assert!(after - before < 100.0, "{before} -> {after}");
     // And the caret with it.
     assert_eq!(deep.caret(cx), (caret.0 + 1, caret.1));
+}
+
+/// CV-2: the boundaries between documents follow their own settings, not
+/// the Editor view's title setting: a hairline or extra space only, each
+/// with or without the document's title.
+#[gpui::test]
+fn boundaries_follow_their_settings(cx: &mut TestAppContext) {
+    setup(cx);
+    let (a, b) = (titled(cx, "A", "一"), titled(cx, "B", "二"));
+    let ed = open(cx, &[a, b], WritingMode::Horizontal);
+    let set = |cx: &mut TestAppContext, f: fn(&mut AppSettings)| {
+        settings(cx, f);
+        ed.with(cx, frame);
+    };
+    let h = WritingMode::Horizontal;
+    assert_eq!(ed.hairlines(cx), 2, "a line on each boundary");
+    ed.select(cx, (1, 0, 0), (1, 0, 0));
+    let titled_at = ed.caret_line_at(cx, h);
+    set(cx, |s| s.show_title = false);
+    assert_eq!(ed.caret_line_at(cx, h), titled_at, "the Editor view's setting is another");
+    set(cx, |s| s.continuous_titles = false);
+    let bare_at = ed.caret_line_at(cx, h);
+    assert!(bare_at < titled_at - 20.0, "the title's lines go: {titled_at} -> {bare_at}");
+    assert_eq!(ed.hairlines(cx), 2, "the lines stay");
+    set(cx, |s| s.continuous_boundary = BoundaryStyle::Space);
+    assert_eq!(ed.hairlines(cx), 0);
+    assert_eq!(ed.caret_line_at(cx, h), bare_at, "the space stays");
+    set(cx, |s| s.continuous_titles = true);
+    assert_eq!(ed.caret_line_at(cx, h), titled_at);
+    assert_eq!(ed.hairlines(cx), 0);
+}
+
+/// CV-8: a click on a boundary puts the caret at the start of its document
+/// and asks for the document to be selected in the tree; a double click
+/// asks for it to be opened alone. A click in the text asks for neither,
+/// nor does one on a boundary without a title.
+#[gpui::test]
+fn boundary_titles_answer_clicks(cx: &mut TestAppContext) {
+    setup(cx);
+    let (a, b) = (titled(cx, "A", "一二三"), titled(cx, "B", "四五"));
+    let ed = open(cx, &[a, b], WritingMode::Horizontal);
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, view) = (events.clone(), ed.view.clone());
+    cx.update(|cx| {
+        cx.subscribe(&view, move |_, ev: &EditorEvent, _| match ev {
+            EditorEvent::HeadingClicked(id) => seen.borrow_mut().push(("click", id.clone())),
+            EditorEvent::OpenAlone(id) => seen.borrow_mut().push(("open", id.clone())),
+            _ => {}
+        })
+        .detach()
+    });
+    let id = |s: &str| ItemId::parse(s).unwrap();
+    ed.select(cx, (1, 0, 3), (1, 0, 3));
+    // The first document's boundary band, at the top of the view.
+    let boundary = gpui_kit::point(px(SIZE.0 / 2.0), px(30.0));
+    ed.click(cx, boundary);
+    assert_eq!(ed.dsel(cx).1, (0, 0, 0));
+    assert_eq!(events.take(), [("click", id("A"))]);
+    ed.clicks(cx, boundary, 2);
+    assert_eq!(events.take(), [("click", id("A")), ("open", id("A"))]);
+    ed.select(cx, (1, 0, 3), (1, 0, 3));
+    let in_text = ed.caret_rect(cx).center();
+    ed.click(cx, in_text);
+    assert_eq!(ed.dsel(cx).1.0, 1);
+    assert!(events.take().is_empty());
+
+    // Without titles the band is only space: a click there places the caret.
+    settings(cx, |s| s.continuous_titles = false);
+    ed.with(cx, frame);
+    ed.select(cx, (0, 0, 3), (0, 0, 3));
+    let band = gpui_kit::point(px(SIZE.0 / 2.0), px(2.0));
+    ed.click(cx, band);
+    assert_eq!(ed.dsel(cx).1, (0, 0, 0), "the click landed in A's band");
+    ed.clicks(cx, band, 2);
+    assert!(events.take().is_empty());
 }
 
 #[gpui::test]
