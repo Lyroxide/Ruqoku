@@ -19,6 +19,7 @@ pub mod keymap;
 pub mod layout;
 pub mod lock;
 pub mod log_file;
+pub mod nav;
 pub mod notation;
 pub mod order;
 pub mod project;

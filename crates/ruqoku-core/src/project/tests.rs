@@ -1420,3 +1420,24 @@ fn filtering_keeps_ancestors() {
     assert_eq!(p.filtered("").len(), p.items().count());
     assert!(p.filtered("無い").is_empty());
 }
+
+/// §16.2 "Previous / next document": documents in tree order under the
+/// same root, past folders and into and out of them, stopping at the ends.
+#[test]
+fn adjacent_documents_in_tree_order() {
+    let (_d, mut p) = new_project(Template::Blank);
+    let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let f = text(&mut p, ItemKind::Folder, "F", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(f.clone()));
+    let c = text(&mut p, ItemKind::Text, "C", Place::LastIn(ms.clone()));
+    let r = text(&mut p, ItemKind::Text, "R", Place::LastIn(research));
+    assert_eq!(p.adjacent_document(&a, true), Some(b.clone()), "into the folder, past it");
+    assert_eq!(p.adjacent_document(&b, true), Some(c.clone()));
+    assert_eq!(p.adjacent_document(&c, false), Some(b.clone()));
+    assert_eq!(p.adjacent_document(&b, false), Some(a.clone()));
+    assert_eq!(p.adjacent_document(&a, false), None);
+    assert_eq!(p.adjacent_document(&c, true), None, "not on into Research");
+    assert_eq!(p.adjacent_document(&r, false), None);
+    assert_eq!(p.adjacent_document(&f, true), Some(b), "from a folder shown alone");
+}

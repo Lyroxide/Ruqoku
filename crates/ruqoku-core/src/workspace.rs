@@ -75,11 +75,18 @@ pub struct PaneState {
     pub zoom: f32,
     /// Caret and scroll per document, in this pane (ED-22).
     pub carets: HashMap<ItemId, CaretState>,
+    /// The pane ignores requests from the tree to open something (PN-5).
+    #[serde(skip_serializing_if = "is_false")]
+    pub locked: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 impl Default for PaneState {
     fn default() -> Self {
-        PaneState { item: None, continuous: Vec::new(), mode: None, zoom: 1.0, carets: HashMap::new() }
+        PaneState { item: None, continuous: Vec::new(), mode: None, zoom: 1.0, carets: HashMap::new(), locked: false }
     }
 }
 
@@ -283,7 +290,10 @@ mod tests {
         assert_eq!(back.layout().unwrap().panes()[0], &pane);
         assert_eq!(back.inspector_tab, Some(InspectorTab::Snapshots));
         let plain = serde_json::to_string(&PaneState::default()).unwrap();
-        assert!(!plain.contains("continuous"), "{plain}");
+        assert!(!plain.contains("continuous") && !plain.contains("locked"), "{plain}");
+        let locked = PaneState { locked: true, ..PaneState::default() };
+        let back: PaneState = serde_json::from_str(&serde_json::to_string(&locked).unwrap()).unwrap();
+        assert!(back.locked, "PN-5: a locked pane stays locked");
         let s: WorkspaceState = serde_json::from_str(r#"{"inspector_tab": "cards", "inspector_width": 300.0}"#).unwrap();
         assert_eq!((s.inspector_tab, s.inspector_width, s.inspector_visible), (None, 300.0, true));
     }

@@ -86,6 +86,9 @@ fn defaults_follow_the_platform() {
     assert_eq!(bound(&pc, "rq_editor::Emphasis", Scope::Editor), ["ctrl-shift-r", "ctrl-b"]);
     assert_eq!(bound(&pc, "rq_editor::ZoomOut", Scope::Editor), ["ctrl--"]);
     assert_eq!(bound(&pc, "ruqoku::SplitRight", Scope::Workspace), ["ctrl-\\"]);
+    assert_eq!(bound(&pc, "ruqoku::GoBack", Scope::Workspace), ["alt-left"]);
+    assert_eq!(bound(&mac, "ruqoku::GoForward", Scope::Workspace), ["cmd-]"]);
+    assert_eq!(bound(&mac, "ruqoku::NextDocument", Scope::Workspace), ["alt-pagedown"]);
     assert_eq!(bound(&mac, "ruqoku::TreeTrash", Scope::Tree), ["cmd-backspace", "delete"]);
     assert_eq!(bound(&pc, "ruqoku::TreeTrash", Scope::Tree), ["delete"]);
     // Arrow keys turn with the writing mode.

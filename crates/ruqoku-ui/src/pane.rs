@@ -7,6 +7,10 @@
 //! documents of a container or a multi-selection as one text, through the
 //! same editor over several sources; it follows the tree, so a move, a split
 //! or a trash changes it in place (CV-10).
+//!
+//! Each pane keeps a navigation history (PN-6) and can be locked against
+//! requests from the tree (PN-5). Its header names the subject, whose
+//! title can be edited there (§4.5).
 
 mod find;
 
@@ -14,7 +18,9 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
+use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*,
@@ -24,7 +30,8 @@ use gpui_kit::{
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
-use ruqoku_core::project::{ItemId, ItemKind, SnapshotInfo, WritingMode, display_title};
+use ruqoku_core::nav::{NavEntry, NavHistory};
+use ruqoku_core::project::{ItemId, ItemKind, Project, SnapshotInfo, WritingMode, display_title};
 use ruqoku_core::workspace::{CaretState, PaneState, ViewKind};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Translate, ViewSelection};
 
@@ -95,7 +102,20 @@ pub struct Pane {
     can_close: bool,
     /// The find bar (ED-32), while it is open.
     find: Option<find::FindBar>,
+    /// Where the pane was before, and where it went back from (PN-6).
+    history: NavHistory,
+    /// Requests from the tree to open something go to another pane (PN-5).
+    locked: bool,
+    /// The header's title field, while the subject is renamed there (§4.5).
+    title_edit: Option<TitleEdit>,
     editor_subs: Vec<Subscription>,
+    _subs: Vec<Subscription>,
+}
+
+/// The subject's title being edited in the header (§4.5).
+struct TitleEdit {
+    item: ItemId,
+    input: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
 
@@ -158,6 +178,9 @@ impl Pane {
             can_split: true,
             can_close: false,
             find: None,
+            history: NavHistory::default(),
+            locked: state.locked,
+            title_edit: None,
             editor_subs: Vec::new(),
             _subs: subs,
         }
@@ -214,6 +237,7 @@ impl Pane {
             mode: self.mode,
             zoom: self.zoom,
             carets,
+            locked: self.locked,
         }
     }
 
@@ -231,6 +255,11 @@ impl Pane {
             self.carets.remove(id);
         }
         self.open_continuous(state.continuous.clone(), window, cx);
+        self.caret_once_shown(caret, cx);
+    }
+
+    /// Puts the Continuous view's caret back now, or once its documents are read.
+    fn caret_once_shown(&mut self, caret: Option<(ItemId, CaretState)>, cx: &mut Context<Self>) {
         match caret {
             Some((id, c)) if self.editor.is_some() => self.place_caret(&id, c, cx),
             c => self.pending_caret = c,
@@ -270,6 +299,8 @@ impl Pane {
         self.unreadable.clear();
         self.pending_jump = None;
         self.pending_caret = None;
+        // Leaving keeps a title being typed, as clicking away does.
+        self.commit_title(false, window, cx);
         self.project.read(cx).queue().flush_soon();
     }
 
@@ -278,7 +309,14 @@ impl Pane {
     /// background and shown when it arrives; one that cannot be read leaves
     /// a notice.
     pub fn open(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.leave(|e| e.continuous.is_empty() && e.item.as_ref() == Some(id), cx);
         self.reset(window, cx);
+        self.load(id, window, cx);
+        true
+    }
+
+    /// Shows a document in the Editor view once it is read.
+    fn load(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         match self.project.update(cx, |p, cx| p.load_doc(id, cx)) {
             DocState::Ready(model) => self.show(vec![model], window, cx),
             DocState::Loading => {
@@ -290,13 +328,17 @@ impl Pane {
                 cx.notify();
             }
         }
-        true
     }
 
     /// Shows the documents of a container or a multi-selection as one text
     /// (§6.1), once all of them are read.
     pub fn open_continuous(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(|e| e.continuous == subject, cx);
         self.reset(window, cx);
+        self.show_continuous(subject, window, cx);
+    }
+
+    fn show_continuous(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         self.continuous = subject;
         self.item = None;
         self.editor = None;
@@ -321,6 +363,170 @@ impl Pane {
             self.jump_to(&id, p, cx);
         }
         self.focus(window, cx);
+    }
+
+    // ------------------------------------------------------------ history (PN-6)
+
+    /// Where the pane is: its subject, view, writing mode, caret and
+    /// scroll. None when it shows nothing.
+    fn here(&self, cx: &App) -> Option<NavEntry> {
+        if self.item.is_none() && self.continuous.is_empty() {
+            return None;
+        }
+        let (item, caret) = match self.caret(cx) {
+            Some((id, c)) => (Some(id), Some(c)),
+            None if self.is_continuous() => {
+                let pending = self.pending_caret.clone();
+                (pending.as_ref().map(|(id, _)| id.clone()).or(self.item.clone()), pending.map(|(_, c)| c))
+            }
+            None => (self.item.clone(), self.item.as_ref().and_then(|id| self.carets.get(id).copied())),
+        };
+        Some(NavEntry { item, continuous: self.continuous.clone(), mode: self.mode, caret })
+    }
+
+    /// The pane is about to show something else: where it is now can be
+    /// gone back to, unless `same` says it is what is coming.
+    fn leave(&mut self, same: impl Fn(&NavEntry) -> bool, cx: &App) {
+        if let Some(here) = self.here(cx).filter(|h| !same(h)) {
+            self.history.push(here);
+        }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.history.can_go_back()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.history.can_go_forward()
+    }
+
+    /// `Alt+Left` and `Alt+Right` (PN-6): the place before or after this one
+    /// in the pane's history, as it was left. Places whose items are gone
+    /// are passed over.
+    pub fn go(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.here(cx);
+        let p = self.project.read(cx).project();
+        self.history.retain(|e| still_there(e, p));
+        let to = if forward { self.history.forward(here) } else { self.history.back(here) };
+        let Some(to) = to else {
+            cx.notify();
+            return;
+        };
+        let focused = self.focus.contains_focused(window, cx);
+        self.reset(window, cx);
+        self.mode = to.mode;
+        if to.continuous.is_empty() {
+            let Some(id) = to.item else { return };
+            if let Some(c) = to.caret {
+                self.carets.insert(id.clone(), c);
+            }
+            self.load(&id, window, cx);
+        } else {
+            self.show_continuous(to.continuous, window, cx);
+            self.caret_once_shown(to.item.zip(to.caret), cx);
+        }
+        if focused {
+            self.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// `Alt+PageUp` and `Alt+PageDown` (§16.2): the Continuous view's caret
+    /// goes to the start of the document before or after the one holding
+    /// it; the Editor view shows the document before or after its own in
+    /// tree order, under the same root.
+    pub fn step_document(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.item.clone() else { return };
+        if self.is_continuous() {
+            let shown = self.source_items(cx);
+            let Some(i) = shown.iter().position(|s| *s == id) else { return };
+            let to = if forward { shown.get(i + 1) } else { i.checked_sub(1).and_then(|j| shown.get(j)) };
+            if let Some(to) = to.cloned() {
+                self.reveal(&to, cx);
+            }
+            return;
+        }
+        let Some(to) = self.project.read(cx).project().adjacent_document(&id, forward) else { return };
+        let focused = self.focus.contains_focused(window, cx);
+        self.open(&to, window, cx);
+        if focused {
+            self.focus(window, cx);
+        }
+    }
+
+    // ------------------------------------------------------------ lock (PN-5)
+
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    pub fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
+        if self.locked != locked {
+            self.locked = locked;
+            cx.emit(PaneEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    // ------------------------------------------------------------ title (§4.5)
+
+    /// The item whose title the header can edit: the document shown, or
+    /// the one item the Continuous view stitches. A fixed root keeps its name.
+    pub fn titled_item(&self, cx: &App) -> Option<ItemId> {
+        let id = match self.continuous.as_slice() {
+            [] => self.item.clone()?,
+            [one] => one.clone(),
+            _ => return None,
+        };
+        let p = self.project.read(cx).project();
+        (p.item(&id).is_some() && !p.is_fixed_root(&id)).then_some(id)
+    }
+
+    /// The header's title field, while the title is edited.
+    pub fn title_input(&self) -> Option<&Entity<InputState>> {
+        self.title_edit.as_ref().map(|t| &t.input)
+    }
+
+    /// Turns the last segment of the breadcrumb into a field holding the title.
+    pub fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.titled_item(cx) else { return };
+        let Some(title) = self.project.read(cx).project().item(&id).map(|it| it.title.clone()) else { return };
+        let placeholder = cx.t("item.untitled");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
+        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => this.commit_title(true, window, cx),
+            InputEvent::Blur => this.commit_title(false, window, cx),
+            _ => {}
+        })];
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        self.title_edit = Some(TitleEdit { item: id, input, _subs: subs });
+        cx.notify();
+    }
+
+    /// Renames the item to what the field holds; Enter goes back to the text.
+    fn commit_title(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.title_edit.take() else { return };
+        let new = t.input.read(cx).value().trim().to_string();
+        let old = self.project.read(cx).project().item(&t.item).map(|i| i.title.clone());
+        if old.is_some_and(|o| o != new)
+            && let Err(e) = self.project.update(cx, |p, cx| p.command(cx, |s| s.rename(&t.item, &new)))
+        {
+            self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
+        }
+        if refocus {
+            self.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn cancel_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.title_edit.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
     }
 
     fn project_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -643,19 +849,117 @@ impl Pane {
         lang.t_args("count.selection_of", &[("n", &lang.format_chars(c.primary(basis)))])
     }
 
-    /// The breadcrumb: the document's path, or the Continuous view's subject.
-    fn crumbs(&self, cx: &App) -> String {
+    /// The breadcrumb (§4.5): the path to the document, or to the
+    /// Continuous view's subject, as the segments before the last and the last.
+    fn crumbs(&self, cx: &App) -> (String, String) {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
-        match self.continuous.as_slice() {
-            [] => self.item.as_ref().map(|id| p.path_titles(id, lang).join(" / ")).unwrap_or_default(),
-            [one] => p.path_titles(one, lang).join(" / "),
-            many => lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]),
-        }
+        let mut path = match self.continuous.as_slice() {
+            [] => self.item.as_ref().map(|id| p.path_titles(id, lang)).unwrap_or_default(),
+            [one] => p.path_titles(one, lang),
+            many => return (String::new(), lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))])),
+        };
+        let last = path.pop().unwrap_or_default();
+        let before = path.iter().map(|t| format!("{t} / ")).collect();
+        (before, last)
+    }
+
+    /// The header's left side (§4.5): back and forward, the subject's icon
+    /// and breadcrumb, whose last segment is the title to edit, and marks.
+    fn render_title(&self, read_only: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lang = cx.lang();
+        let c = chrome(cx);
+        let nav = |id: &'static str, icon: IconName, tip: String, enabled: bool, forward: bool, cx: &mut Context<Self>| {
+            Button::new(id).ghost().xsmall().icon(icon).disabled(!enabled).tooltip(tip).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    // Buttons don't take focus, so the pane takes it (PN-4).
+                    this.focus(window, cx);
+                    this.go(forward, window, cx);
+                },
+            ))
+        };
+        let back = nav("pane-back", IconName::ArrowLeft, lang.t("pane.back"), self.can_go_back(), false, cx);
+        let forward = nav("pane-forward", IconName::ArrowRight, lang.t("pane.forward"), self.can_go_forward(), true, cx);
+        let p = self.project.read(cx).project();
+        let text_kind = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
+        let icon = match self.continuous.as_slice() {
+            [] if self.item.is_none() => None,
+            [] => Some(IconName::FileText),
+            [one] if text_kind(one) => Some(IconName::FileText),
+            _ => Some(IconName::Folder),
+        };
+        let (before, last) = self.crumbs(cx);
+        let title = match &self.title_edit {
+            Some(t) => div()
+                .w(px(200.0))
+                .min_w(px(60.0))
+                // Enter and Esc end the edit, and go no further.
+                .on_action(|_: &text_input::Enter, _, _| {})
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_title(window, cx)))
+                .child(Input::new(&t.input).xsmall())
+                .into_any_element(),
+            None => {
+                let editable = self.titled_item(cx).is_some();
+                div()
+                    .id("pane-title")
+                    .min_w(px(40.0))
+                    .max_w(px(320.0))
+                    .truncate()
+                    .text_color(c.fg)
+                    .child(last)
+                    .when(editable, |d| {
+                        d.cursor_text().on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
+                    })
+                    .into_any_element()
+            }
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .text_sm()
+            .child(back)
+            .child(forward)
+            .when_some(icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(c.muted)))
+            .child(div().min_w_0().truncate().text_color(c.muted).child(before))
+            .child(title)
+            .when(read_only, |d| d.child(div().text_xs().text_color(c.warning).child(lang.t("doc.read_only"))))
+            .when(self.locked, |d| d.child(div().text_xs().text_color(c.accent).child(lang.t("pane.locked"))))
+    }
+
+    /// The pane menu (§4.5): split right, split down, lock, close.
+    fn pane_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lang = cx.lang();
+        let weak = cx.entity().downgrade();
+        let (can_split, can_close, locked) = (self.can_split, self.can_close, self.locked);
+        let labels =
+            [lang.t("pane.split_right"), lang.t("pane.split_down"), lang.t("pane.lock"), lang.t("pane.close")];
+        Button::new("pane-menu").ghost().xsmall().icon(IconName::Ellipsis).tooltip(lang.t("pane.menu")).dropdown_menu(
+            move |menu, _, _| {
+                let emit = |ev: PaneEvent| {
+                    let w = weak.clone();
+                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = w.update(cx, |_, cx| cx.emit(ev.clone()));
+                    }
+                };
+                let w = weak.clone();
+                menu.item(PopupMenuItem::new(labels[0].clone()).disabled(!can_split).on_click(emit(PaneEvent::SplitRight)))
+                    .item(PopupMenuItem::new(labels[1].clone()).disabled(!can_split).on_click(emit(PaneEvent::SplitDown)))
+                    .item(PopupMenuItem::new(labels[2].clone()).checked(locked).on_click(move |_, window, cx| {
+                        let _ = w.update(cx, |p, cx| {
+                            p.set_locked(!p.locked, cx);
+                            p.focus(window, cx);
+                        });
+                    }))
+                    .separator()
+                    .item(PopupMenuItem::new(labels[3].clone()).disabled(!can_close).on_click(emit(PaneEvent::Close)))
+            },
+        )
     }
 
     /// The view switch (§4.5): Editor and Continuous.
-    fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let continuous = self.is_continuous();
         let button = |id: &'static str, label: String, wants: bool, cx: &mut Context<Self>| {
@@ -704,27 +1008,7 @@ impl Render for Pane {
                 cx.emit(PaneEvent::Dropped(d.items.clone()));
             }))
             .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent));
-        let split = Button::new("pane-split")
-            .ghost()
-            .xsmall()
-            .icon(IconName::PanelRight)
-            .disabled(!self.can_split)
-            .tooltip(lang.t("pane.split_right"))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::SplitRight)));
-        let split_down = Button::new("pane-split-down")
-            .ghost()
-            .xsmall()
-            .icon(IconName::PanelBottom)
-            .disabled(!self.can_split)
-            .tooltip(lang.t("pane.split_down"))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::SplitDown)));
-        let close = Button::new("pane-close")
-            .ghost()
-            .xsmall()
-            .icon(IconName::Close)
-            .disabled(!self.can_close)
-            .tooltip(lang.t("pane.close"))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Close)));
+        let menu = self.pane_menu(cx);
         let header = div()
             .h(px(34.0))
             .px_3()
@@ -737,7 +1021,6 @@ impl Render for Pane {
             .bg(c.bg);
         // PN-4: the active pane's header carries an accent line.
         let root = root.child(div().h(px(2.0)).flex_none().bg(if self.marked { c.accent } else { c.bg }));
-        let crumbs = self.crumbs(cx);
         let Some(editor) = self.editor.clone() else {
             let message = if !self.pending.is_empty() {
                 lang.t("pane.loading")
@@ -746,12 +1029,9 @@ impl Render for Pane {
             } else {
                 lang.t("pane.no_document")
             };
+            let title = self.render_title(false, cx);
             return root
-                .child(
-                    header
-                        .child(div().text_sm().text_color(c.muted).truncate().min_w_0().child(crumbs))
-                        .child(div().flex().items_center().gap_1().child(split).child(split_down).child(close)),
-                )
+                .child(header.child(title).child(div().flex().items_center().gap_1().child(menu)))
                 .child(
                     div()
                         .flex_1()
@@ -774,18 +1054,9 @@ impl Render for Pane {
             WritingMode::Horizontal => lang.t("mode.toggle_h"),
         };
         let view_switch = self.view_switch(cx);
+        let title = self.render_title(read_only, cx);
         let header = header
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(div().text_sm().text_color(c.muted).truncate().child(crumbs))
-                    .when(read_only, |d| {
-                        d.child(div().text_xs().text_color(c.warning).child(lang.t("doc.read_only")))
-                    }),
-            )
+            .child(title)
             .child(
                 div()
                     .flex()
@@ -804,9 +1075,7 @@ impl Render for Pane {
                                 this.toggle_mode(cx);
                             })),
                     )
-                    .child(split)
-                    .child(split_down)
-                    .child(close),
+                    .child(menu),
             );
         // §4.5: in the Continuous view, how many documents and which holds the caret.
         let where_ = self.is_continuous().then(|| {
@@ -849,4 +1118,19 @@ impl Render for Pane {
             );
         root.child(header).children(find).child(div().flex_1().min_h_0().child(editor)).child(footer)
     }
+}
+
+/// Whether a place in a pane's history can still be shown (PN-6): its
+/// document is still there, or some of what its Continuous view stitched,
+/// which is all the place keeps.
+fn still_there(e: &mut NavEntry, p: &Project) -> bool {
+    if e.continuous.is_empty() {
+        return e.item.as_ref().is_some_and(|id| p.item(id).is_some());
+    }
+    e.continuous.retain(|id| p.item(id).is_some());
+    if e.item.as_ref().is_some_and(|id| p.item(id).is_none()) {
+        e.item = None;
+        e.caret = None;
+    }
+    !e.continuous.is_empty()
 }

@@ -512,9 +512,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.inspect_result = None;
-        let p = self.project.read(cx).project();
-        let Some(kind) = p.item(id).map(|it| it.kind) else { return };
-        if *id == p.manifest().trash || !kind.can_have_children() {
+        if !opens_in_pane(self.project.read(cx).project(), id) {
             return;
         }
         let view = self.view_for(id, cx);
@@ -559,20 +557,70 @@ impl Workspace {
     }
 
     /// TR-1: `Alt`-click and middle click open in the next pane, splitting
-    /// when there is only one.
+    /// when there is only one. Locked panes are passed over (PN-5).
     fn open_in_next(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout.count() == 1 {
-            self.split(self.active, layout::Axis::Row, window, cx);
-            self.open_from_tree(self.active, id, false, window, cx);
-            // The split focused the editor that opening replaced; the tree keeps focus, as for a click.
-            self.tree.read(cx).focus_handle(cx).focus(window, cx);
-        } else {
-            let next = (self.active + 1) % self.layout.count();
-            self.open_from_tree(next, id, false, window, cx);
-            self.active = next;
-            self.activated(window, cx);
-        }
+        let Some(next) = self.next_unlocked(window, cx) else { return };
+        self.open_from_tree(next, id, false, window, cx);
+        self.active = next;
+        self.activated(window, cx);
         self.save_state(cx);
+    }
+
+    fn is_locked(&self, i: usize, cx: &App) -> bool {
+        self.pane_at(i).is_some_and(|p| p.read(cx).is_locked())
+    }
+
+    /// PN-5: the pane a request from the tree to open something goes to:
+    /// the active pane, or the next one after it that is not locked, which
+    /// becomes active; the caller has the tree and the inspector follow it
+    /// with [`Self::follow`] once it opens there. With every pane locked, a
+    /// new pane takes it, or with no room for one the request is refused.
+    fn unlocked_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        let n = self.layout.count();
+        match (0..n).map(|k| (self.active + k) % n).find(|&i| !self.is_locked(i, cx)) {
+            Some(i) => {
+                self.active = i;
+                Some(i)
+            }
+            None if n < MAX_PANES => Some(self.split_keeping_focus(window, cx)),
+            None => {
+                let msg = cx.t("pane.all_locked");
+                self.notices.update(cx, |n, cx| n.text(msg, cx));
+                None
+            }
+        }
+    }
+
+    /// "The other pane" (TR-1, §4.8): the next pane after the active one
+    /// that is not locked (PN-5); a new one when there is none and there
+    /// is room, otherwise as [`Self::unlocked_pane`].
+    fn next_unlocked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        let n = self.layout.count();
+        match (1..n).map(|k| (self.active + k) % n).find(|&i| !self.is_locked(i, cx)) {
+            Some(i) => Some(i),
+            None if n < MAX_PANES => Some(self.split_keeping_focus(window, cx)),
+            None => self.unlocked_pane(window, cx),
+        }
+    }
+
+    /// After something opened in a pane [`Self::unlocked_pane`] chose
+    /// instead of the active one: the tree and the inspector follow it.
+    fn follow(&mut self, was: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active != was {
+            self.activated(window, cx);
+            self.save_state(cx);
+        }
+    }
+
+    /// A new pane to the right of the active one. Focus stays where it
+    /// was, as for a click in the tree or on a search result. Its number.
+    fn split_keeping_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let before = window.focused(cx);
+        self.split(self.active, layout::Axis::Row, window, cx);
+        if let Some(f) = before {
+            f.focus(window, cx);
+        }
+        self.active
     }
 
     /// `Mod+1`: the active pane switches between the Editor and the
@@ -589,7 +637,8 @@ impl Workspace {
             return;
         }
         let Some(from) = self.pane_at(i) else { return };
-        let state = from.read(cx).state(cx);
+        // The new pane takes requests from the tree (PN-5).
+        let state = PaneState { locked: false, ..from.read(cx).state(cx) };
         let slot = make_slot(&self.project, &self.notices, &state, window, cx);
         let pane = slot.pane.clone();
         let Ok(j) = self.layout.split(i, axis, slot) else { return };
@@ -616,6 +665,17 @@ impl Workspace {
         self.activated(window, cx);
         self.restore_focus(window, cx);
         self.save_state(cx);
+    }
+
+    /// Runs a pane command on the active pane, wherever focus is (PN-4).
+    fn with_active(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Pane, &mut Window, &mut Context<Pane>),
+    ) {
+        let pane = self.active_pane().clone();
+        pane.update(cx, |p, cx| f(p, window, cx));
     }
 
     /// PN-4: `Mod+Alt+Arrow` moves to the pane next to the active one.
@@ -682,12 +742,36 @@ impl Workspace {
 
     fn on_tree_event(&mut self, _: &Entity<TreeView>, ev: &TreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            TreeEvent::Open { item, focus } => self.open_from_tree(self.active, item, *focus, window, cx),
+            TreeEvent::Open { item, focus } => {
+                if !opens_in_pane(self.project.read(cx).project(), item) {
+                    return;
+                }
+                // A locked pane still takes the writer back to what it shows.
+                let pane = self.active_pane().clone();
+                let here = {
+                    let p = pane.read(cx);
+                    p.is_locked()
+                        && (p.continuous() == std::slice::from_ref(item) || !p.is_continuous() && p.item() == Some(item))
+                };
+                if here {
+                    if *focus {
+                        pane.update(cx, |p, cx| p.focus(window, cx));
+                    }
+                    return;
+                }
+                let was = self.active;
+                let Some(i) = self.unlocked_pane(window, cx) else { return };
+                self.open_from_tree(i, item, *focus, window, cx);
+                self.follow(was, window, cx);
+            }
             TreeEvent::OpenInNext(item) => self.open_in_next(item, window, cx),
             TreeEvent::OpenIn { items, pane } => self.open_in_pane(items.clone(), *pane, window, cx),
             TreeEvent::OpenContinuous(items) => {
-                let pane = self.active_pane().clone();
+                let was = self.active;
+                let Some(i) = self.unlocked_pane(window, cx) else { return };
+                let Some(pane) = self.pane_at(i) else { return };
                 pane.update(cx, |p, cx| p.open_continuous(items.clone(), window, cx));
+                self.follow(was, window, cx);
             }
             TreeEvent::SelectionChanged => {
                 if self.inspect_tree {
@@ -817,7 +901,12 @@ impl Workspace {
 
     fn on_search_event(&mut self, _: &Entity<SearchPanel>, ev: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            SearchEvent::Open { item, hit, query } => self.open_result(self.active, item, hit, query, window, cx),
+            SearchEvent::Open { item, hit, query } => {
+                let was = self.active;
+                let Some(i) = self.unlocked_pane(window, cx) else { return };
+                self.open_result(i, item, hit, query, window, cx);
+                self.follow(was, window, cx);
+            }
             SearchEvent::Replace { query, fields, items, with } => {
                 self.preview_replace(query, fields.clone(), items, with.clone(), window, cx)
             }
@@ -1492,9 +1581,16 @@ impl Workspace {
             ws.close_finder(window, cx);
             match ev {
                 FinderEvent::Open { item, other_pane } => {
-                    let n = ws.layout.count();
-                    let i = if *other_pane && n > 1 { (ws.active + 1) % n } else { ws.active };
+                    let was = ws.active;
+                    let i = if *other_pane && ws.layout.count() > 1 {
+                        ws.next_unlocked(window, cx)
+                    } else {
+                        ws.unlocked_pane(window, cx)
+                    };
+                    let Some(i) = i else { return };
                     ws.open_in(i, item, true, window, cx);
+                    ws.active = i;
+                    ws.follow(was, window, cx);
                 }
                 FinderEvent::Run(id) => {
                     if let Ok(a) = cx.build_action(id, None) {
@@ -2094,6 +2190,11 @@ impl Workspace {
     }
 }
 
+/// Whether a pane can show an item: one with text or children, not the trash.
+fn opens_in_pane(p: &Project, id: &ItemId) -> bool {
+    *id != p.manifest().trash && p.item(id).is_some_and(|it| it.kind.can_have_children())
+}
+
 /// Whether an item is a container (§6): one with children, or a folder or
 /// a root, which hold them.
 fn is_container(p: &Project, id: &ItemId) -> bool {
@@ -2187,6 +2288,20 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &FocusPaneRight, w, cx| ws.focus_neighbour(layout::Dir::Right, w, cx)))
             .on_action(cx.listener(|ws, _: &FocusPaneUp, w, cx| ws.focus_neighbour(layout::Dir::Up, w, cx)))
             .on_action(cx.listener(|ws, _: &FocusPaneDown, w, cx| ws.focus_neighbour(layout::Dir::Down, w, cx)))
+            .on_action(cx.listener(|ws, _: &ToggleLockPane, w, cx| {
+                ws.with_active(w, cx, |p, _, cx| {
+                    let locked = !p.is_locked();
+                    p.set_locked(locked, cx);
+                })
+            }))
+            .on_action(cx.listener(|ws, _: &GoBack, w, cx| ws.with_active(w, cx, |p, w, cx| p.go(false, w, cx))))
+            .on_action(cx.listener(|ws, _: &GoForward, w, cx| ws.with_active(w, cx, |p, w, cx| p.go(true, w, cx))))
+            .on_action(cx.listener(|ws, _: &PreviousDocument, w, cx| {
+                ws.with_active(w, cx, |p, w, cx| p.step_document(false, w, cx))
+            }))
+            .on_action(cx.listener(|ws, _: &NextDocument, w, cx| {
+                ws.with_active(w, cx, |p, w, cx| p.step_document(true, w, cx))
+            }))
             .on_action(cx.listener(|ws, _: &SplitAtCaret, w, cx| ws.split_document(false, w, cx)))
             .on_action(cx.listener(|ws, _: &SplitWithTitle, w, cx| ws.split_document(true, w, cx)))
             .on_action(cx.listener(|ws, _: &Merge, w, cx| ws.merge_documents(w, cx)))

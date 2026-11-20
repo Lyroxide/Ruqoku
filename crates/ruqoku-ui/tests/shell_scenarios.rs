@@ -1757,3 +1757,191 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     assert_eq!(m.statuses.last().unwrap().name, "保留");
     assert_eq!(p.item(&f.b).unwrap().keywords, [night]);
 }
+
+fn mode(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Option<WritingMode> {
+    pane.read_with(cx, |p, cx| p.mode(cx))
+}
+
+/// PN-6: each pane goes back and forward through what it showed, each
+/// place in its view and writing mode, with its caret. A new place drops
+/// those ahead; one whose item is gone is passed over.
+#[gpui::test]
+fn panes_go_back_and_forward(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let pane = win.pane(cx, 0);
+    let can = |cx: &mut TestAppContext| pane.read_with(cx, |p, _| (p.can_go_back(), p.can_go_forward()));
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    assert_eq!(can(cx), (false, false), "an empty pane is no place to go back to");
+    win.press(cx, "end");
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.press(cx, "ctrl-shift-t");
+    assert_eq!(mode(cx, &pane), Some(WritingMode::Vertical));
+    assert_eq!(can(cx), (true, false));
+
+    win.press(cx, "alt-left");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    assert_eq!(win.caret(cx, 0), (0, 9), "where A was left");
+    assert_eq!(mode(cx, &pane), Some(WritingMode::Horizontal), "in the mode A was shown in");
+    assert!(win.editor_focused(cx, 0), "the text keeps focus");
+    assert_eq!(can(cx), (false, true));
+    win.press(cx, "alt-right");
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert_eq!(mode(cx, &pane), Some(WritingMode::Vertical));
+
+    // A view is a place of its own.
+    win.press(cx, "ctrl-1");
+    assert_eq!(win.continuous(cx, 0), [f.b.clone()]);
+    win.press(cx, "alt-left");
+    assert!(win.continuous(cx, 0).is_empty());
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    win.press(cx, "alt-right");
+    assert_eq!(win.continuous(cx, 0), [f.b.clone()]);
+
+    // Going somewhere new from the middle drops what was ahead.
+    win.press(cx, "alt-left alt-left");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    assert_eq!(can(cx), (true, false));
+
+    // B's Editor and Continuous places go with B.
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    project.update(cx, |p, cx| {
+        p.command(cx, |s| {
+            s.move_to_trash(std::slice::from_ref(&f.b)).unwrap();
+            s.delete_from_trash(std::slice::from_ref(&f.b)).unwrap();
+        })
+    });
+    cx.run_until_parked();
+    win.press(cx, "alt-left");
+    assert_eq!(win.items(cx), [Some(f.a.clone())], "nothing left to go back to but A, shown already");
+    win.close(cx);
+}
+
+/// PN-5: a locked pane ignores requests from the tree, which go to the
+/// next pane that is not locked, or to a new one when every pane is. It
+/// stays locked when the project opens again; a split from it does not.
+#[gpui::test]
+fn locked_panes_keep_what_they_show(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "ctrl-\\");
+    assert_eq!(win.active(cx), 1);
+    assert!(!win.pane(cx, 1).read_with(cx, |p, _| p.is_locked()));
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
+    assert!(win.pane(cx, 1).read_with(cx, |p, _| p.is_locked()));
+
+    // A click in the tree, which keeps focus.
+    win.focus_tree(cx);
+    emit(cx, &win, TreeEvent::Open { item: f.b.clone(), focus: false });
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())], "B went to the pane not locked");
+    assert_eq!(win.active(cx), 0, "which became active");
+
+    // The locked pane still takes the writer back to what it shows.
+    win.focus_pane(cx, 1);
+    emit(cx, &win, TreeEvent::Open { item: f.a.clone(), focus: true });
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())]);
+    assert_eq!(win.active(cx), 1);
+    // But its own keys still move it.
+    win.press(cx, "alt-pagedown");
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.b.clone())]);
+    win.press(cx, "alt-left");
+
+    win.focus_pane(cx, 0);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
+    win.focus_tree(cx);
+    emit(cx, &win, TreeEvent::Open { item: f.a.clone(), focus: false });
+    // The new pane is to the right of the active one.
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone()), Some(f.a.clone())], "a new pane, as all were locked");
+    assert!(!win.pane(cx, 1).read_with(cx, |p, _| p.is_locked()), "a split is not locked");
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    let locked: Vec<bool> = win.panes(cx).iter().map(|p| p.read_with(cx, |p, _| p.is_locked())).collect();
+    assert_eq!(locked, [true, false, true]);
+    win.close(cx);
+}
+
+/// §16.2: `Alt+PageDown` and `Alt+PageUp` show the next and previous
+/// document in the Editor view, and move the Continuous view's caret to
+/// the next and previous document in it.
+#[gpui::test]
+fn previous_and_next_document(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "alt-pagedown");
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert!(win.editor_focused(cx, 0));
+    win.press(cx, "alt-pagedown");
+    assert_eq!(win.items(cx), [Some(f.b.clone())], "B is the last");
+    win.press(cx, "alt-pageup");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.press(cx, "alt-pagedown");
+    assert_eq!(win.continuous(cx, 0), [ms.clone()], "the view stays");
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    win.press(cx, "alt-pageup");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+/// §4.5: the last segment of the breadcrumb is the title, edited in
+/// place. Enter keeps what is typed and goes back to the text; Esc keeps
+/// the old title. A fixed root keeps its name.
+#[gpui::test]
+fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let pane = win.pane(cx, 0);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let title_of = |cx: &mut TestAppContext| project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone());
+    let edit = |cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| {
+            pane.update(cx, |p, cx| p.edit_title(w, cx));
+            frame(w, cx);
+        })
+    };
+
+    edit(cx);
+    assert!(pane.read_with(cx, |p, _| p.title_input().is_some()));
+    win.press(cx, "enter");
+    assert_eq!(title_of(cx), "A", "Enter on the selected title leaves it as it was");
+    assert!(pane.read_with(cx, |p, _| p.title_input().is_none()));
+    assert!(win.editor_focused(cx, 0), "and goes back to the text");
+
+    edit(cx);
+    win.type_text(cx, "zed");
+    win.press(cx, "enter");
+    assert_eq!(title_of(cx), "zed");
+    assert!(win.editor_focused(cx, 0));
+
+    edit(cx);
+    win.type_text(cx, "Q");
+    win.press(cx, "escape");
+    assert_eq!(title_of(cx), "zed");
+    assert!(pane.read_with(cx, |p, _| p.title_input().is_none()));
+
+    // Moving on from the field keeps what was typed.
+    edit(cx);
+    win.type_text(cx, "yo");
+    win.press(cx, "alt-pagedown");
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert_eq!(title_of(cx), "yo");
+
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    assert_eq!(pane.read_with(cx, |p, cx| p.titled_item(cx)), None);
+    win.close(cx);
+}

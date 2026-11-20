@@ -412,6 +412,11 @@ cmd.focus_pane_left: {en: "Focus pane to the left", ja: "左のペインへ移�
 cmd.focus_pane_right: {en: "Focus pane to the right", ja: "右のペインへ移動"}
 cmd.focus_pane_up: {en: "Focus pane above", ja: "上のペインへ移動"}
 cmd.focus_pane_down: {en: "Focus pane below", ja: "下のペインへ移動"}
+cmd.toggle_lock_pane: {en: "Lock or unlock pane", ja: "ペインの固定を切り替え"}
+cmd.go_back: {en: "Back in pane", ja: "ペインで戻る"}
+cmd.go_forward: {en: "Forward in pane", ja: "ペインで進む"}
+cmd.previous_document: {en: "Previous document", ja: "前の文書"}
+cmd.next_document: {en: "Next document", ja: "次の文書"}
 cmd.split_at_caret: {en: "Split at caret", ja: "カーソル位置で分割"}
 cmd.split_with_title: {en: "Split with selection as title", ja: "選択範囲を題名にして分割"}
 cmd.merge: {en: "Merge documents", ja: "文書を結合"}
@@ -508,6 +513,12 @@ pane.view_continuous: {en: "Continuous", ja: "連続"}
 pane.no_text: {en: "Nothing here has text yet", ja: "本文のある項目がまだありません"}
 pane.n_documents: {en: "{n} documents", ja: "{n}文書"}
 pane.in_document: {en: "in: {title}", ja: "現在：{title}"}
+pane.menu: {en: "Pane menu", ja: "ペインのメニュー"}
+pane.lock: {en: "Lock pane", ja: "ペインを固定"}
+pane.locked: {en: "Locked", ja: "固定"}
+pane.back: {en: "Back", ja: "戻る"}
+pane.forward: {en: "Forward", ja: "進む"}
+pane.all_locked: {en: "Every pane is locked", ja: "すべてのペインが固定されています"}
 cmd.toggle_continuous: {en: "Switch between the editor and the continuous view", ja: "エディタと連続表示を切り替え"}
 
 # Inspector (§4.6)

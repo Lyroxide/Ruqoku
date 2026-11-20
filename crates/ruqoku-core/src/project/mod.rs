@@ -814,6 +814,20 @@ impl Project {
             .collect()
     }
 
+    /// The document before or after one, in tree order among the documents
+    /// under the same root (§16.2 "Previous / next document"). None at
+    /// either end, or for an item that is not a document.
+    pub fn adjacent_document(&self, id: &ItemId, forward: bool) -> Option<ItemId> {
+        let root = self.root_of(id)?;
+        let docs: Vec<ItemId> = self
+            .subtree(&root)
+            .into_iter()
+            .filter(|d| d == id || self.items.get(d).is_some_and(|i| i.kind == ItemKind::Text))
+            .collect();
+        let i = docs.iter().position(|d| d == id)?;
+        if forward { docs.get(i + 1).cloned() } else { docs.get(i.checked_sub(1)?).cloned() }
+    }
+
     // ------------------------------------------------------------ bodies
 
     /// An item's body file, to read here or on a background thread.

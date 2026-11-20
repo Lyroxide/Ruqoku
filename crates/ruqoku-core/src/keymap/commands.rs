@@ -269,6 +269,13 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::FocusPaneRight", "cmd.focus_pane_right", W, &[(W, Any, "secondary-alt-right")]),
     shown("ruqoku::FocusPaneUp", "cmd.focus_pane_up", W, &[(W, Any, "secondary-alt-up")]),
     shown("ruqoku::FocusPaneDown", "cmd.focus_pane_down", W, &[(W, Any, "secondary-alt-down")]),
+    // PN-5, PN-6 and §16.2: the active pane's lock, its history and the
+    // documents beside its own.
+    shown("ruqoku::ToggleLockPane", "cmd.toggle_lock_pane", W, &[]),
+    shown("ruqoku::GoBack", "cmd.go_back", W, &[(W, Pc, "alt-left"), (W, Mac, "cmd-[")]),
+    shown("ruqoku::GoForward", "cmd.go_forward", W, &[(W, Pc, "alt-right"), (W, Mac, "cmd-]")]),
+    shown("ruqoku::PreviousDocument", "cmd.previous_document", W, &[(W, Any, "alt-pageup")]),
+    shown("ruqoku::NextDocument", "cmd.next_document", W, &[(W, Any, "alt-pagedown")]),
     // Documents (§6.6, §9). They act on the active pane's document.
     shown("ruqoku::SplitAtCaret", "cmd.split_at_caret", W, &[(W, Any, "secondary-k")]),
     shown("ruqoku::SplitWithTitle", "cmd.split_with_title", W, &[(W, Any, "secondary-shift-k")]),
