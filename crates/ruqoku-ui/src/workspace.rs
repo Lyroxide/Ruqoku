@@ -27,8 +27,8 @@ use ruqoku_core::export::Profile;
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{
-    ItemId, ItemKind, MergeInput, Project, Replacement, SnapshotKind, StoreError, Text, TextKind, WritingMode,
-    display_title, title_from_selection,
+    ItemId, ItemKind, MANIFEST, MergeInput, Project, Repair, Replacement, Scan, SnapshotKind, StoreError, Text, TextKind,
+    WritingMode, display_title, title_from_selection,
 };
 use ruqoku_core::search::{self as rsearch, Field, Hit, Matcher, Query};
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
@@ -40,9 +40,10 @@ use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
 use crate::actions::*;
+use crate::compare::{Aligned, Comparison};
 use crate::finder::{Finder, FinderEvent, FinderKind};
 use crate::inspector::{Inspector, InspectorEvent};
-use crate::notices::{Jump, NoticeEvent, Notices};
+use crate::notices::{Jump, NoticeAction, NoticeEvent, Notices};
 use crate::pane::{Pane, PaneEvent};
 use crate::placement;
 use crate::posting::{self, Chooser, ChooserEvent, Purpose};
@@ -105,6 +106,14 @@ struct Slot {
     _subs: Vec<Subscription>,
 }
 
+/// A file another program changed while this window had changes for it,
+/// shown beside the version here (AS-12).
+struct ConflictCompare {
+    path: PathBuf,
+    title: String,
+    view: Comparison,
+}
+
 /// A replace in project waiting for the writer to confirm its preview (SR-5).
 struct PendingReplace {
     preview: Entity<ReplacePreview>,
@@ -142,8 +151,11 @@ pub struct Workspace {
     layout: Layout<Slot>,
     /// The active pane's number in reading order (PN-4).
     active: usize,
-    /// Texts a crash left for recovery, offered until settled (AS-10).
-    recovery: Vec<RecoveredText>,
+    /// Texts a crash left for recovery, each beside the text on disk,
+    /// offered until settled (AS-10).
+    recovery: Vec<(RecoveredText, Comparison)>,
+    /// "Compare" on a file changed outside Ruqoku, while open (AS-12).
+    compare: Option<ConflictCompare>,
     finder: Option<(Entity<Finder>, Subscription)>,
     /// "Take snapshot with title" asking for the title (SN-1).
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
@@ -210,6 +222,7 @@ impl Workspace {
             }),
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
+                NoticeEvent::Action(NoticeAction::SaveRepairs) => ws.save_repairs(cx),
             }),
             // The title bar shows the project title, the status bar the manuscript count.
             cx.observe(&project, |_, _, cx| cx.notify()),
@@ -242,6 +255,7 @@ impl Workspace {
             layout,
             active: 0,
             recovery: Vec::new(),
+            compare: None,
             finder: None,
             snapshot_prompt: None,
             notices,
@@ -264,13 +278,21 @@ impl Workspace {
         ws.restore_focus(window, cx);
         // After the panes, so that the documents they read are in it too.
         ws.load_report(cx);
-        // AS-10: texts a crash left, found in the background (AR-21).
+        // AS-10: texts a crash left, found and set beside the text on disk in the background (AR-21).
         let root = ws.project.read(cx).project().root().to_path_buf();
-        let found = cx.background_spawn(async move { recovery::pending(&root) });
+        let found = cx.background_spawn(async move {
+            recovery::pending(&root)
+                .into_iter()
+                .map(|r| {
+                    let aligned = Aligned::new(&r.text, &r.on_disk);
+                    (r, aligned)
+                })
+                .collect::<Vec<_>>()
+        });
         cx.spawn(async move |ws, cx| {
             let found = found.await;
             let _ = ws.update(cx, |ws, cx| {
-                ws.recovery = found;
+                ws.recovery = found.into_iter().map(|(r, a)| (r, Comparison::new(a))).collect();
                 cx.notify();
             });
         })
@@ -280,25 +302,53 @@ impl Workspace {
 
     /// The load report (§19.8): repairs exist in memory only (AS-20). It
     /// is posted at open, and again for kinds found later, when documents
-    /// read in the background turn out to need them.
+    /// read in the background turn out to need them. While a repair is
+    /// unsaved it offers "Save repairs".
     fn load_report(&mut self, cx: &mut Context<Self>) {
-        let lang = cx.lang();
         let reported = &mut self.reported;
-        let detail: Vec<(String, Option<Jump>)> = self
+        let kinds: Vec<&'static str> = self
             .project
             .read(cx)
             .project()
             .repairs()
             .iter()
-            .filter(|r| reported.insert(r.kind.key()))
-            .map(|r| (lang.t(r.kind.key()), None))
+            .map(|r| r.kind.key())
+            .filter(|k| reported.insert(*k))
             .collect();
-        if !detail.is_empty() {
-            self.notices.update(cx, |n, cx| n.post(lang.t("load.repaired"), detail, false, true, cx));
+        self.post_repairs("load.repaired", kinds, cx);
+    }
+
+    /// The report of what changes made outside Ruqoku needed repaired (AS-20, PF-15).
+    fn rescan_report(&mut self, repairs: &[Repair], cx: &mut Context<Self>) {
+        let mut kinds: Vec<&'static str> = repairs.iter().map(|r| r.kind.key()).collect();
+        kinds.sort();
+        kinds.dedup();
+        // A later load report does not repeat them.
+        self.reported.extend(kinds.iter().copied());
+        self.post_repairs("rescan.repaired", kinds, cx);
+    }
+
+    fn post_repairs(&mut self, title: &str, kinds: Vec<&'static str>, cx: &mut Context<Self>) {
+        if kinds.is_empty() {
+            return;
+        }
+        let lang = cx.lang();
+        let detail: Vec<(String, Option<Jump>)> = kinds.into_iter().map(|k| (lang.t(k), None)).collect();
+        let action = self.project.read(cx).has_unsaved_repairs().then_some(NoticeAction::SaveRepairs);
+        self.notices.update(cx, |n, cx| n.post_with(lang.t(title), detail, false, true, action, cx));
+    }
+
+    /// "Save repairs" (AS-20): what was repaired in memory is written.
+    fn save_repairs(&mut self, cx: &mut Context<Self>) {
+        let n = self.project.update(cx, |m, cx| m.save_repairs(cx));
+        if n > 0 {
+            let text = cx.t("load.repairs_saved");
+            self.notices.update(cx, |no, cx| no.text(text, cx));
         }
     }
 
-    /// Re-renders when the save state changes (AS-6).
+    /// Re-renders when the save state changes (AS-6), and takes the changes
+    /// made outside Ruqoku that the folder watcher gathered (AS-11).
     fn poll_save_state(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -309,12 +359,49 @@ impl Workspace {
                         ws.save_seen = v;
                         cx.notify();
                     }
+                    ws.check_outside(cx);
                 }) else {
                     break;
                 };
             }
         })
         .detach();
+    }
+
+    // ------------------------------------------------------------ changes made outside Ruqoku (§14.3)
+
+    /// Scans a batch of outside changes on the background executor (AR-21)
+    /// and takes what it found.
+    fn check_outside(&mut self, cx: &mut Context<Self>) {
+        let Some((scanner, batch)) = self.project.update(cx, |m, _| m.take_batch()) else { return };
+        let scan = cx.background_spawn(async move { scanner.scan(&batch) });
+        cx.spawn(async move |ws, cx| {
+            let scan = scan.await;
+            let _ = ws.update(cx, |ws, cx| ws.outside_changed(scan, cx));
+        })
+        .detach();
+    }
+
+    /// AS-13, AS-18: the tree follows, open documents with nothing pending
+    /// reload, and what needed repairing is reported.
+    pub fn outside_changed(&mut self, scan: Scan, cx: &mut Context<Self>) {
+        let composing = self.composing(cx);
+        let repairs = self.project.update(cx, |m, cx| m.apply_scan(scan, &composing, cx));
+        self.rescan_report(&repairs, cx);
+        cx.notify();
+    }
+
+    /// The documents with a composition in progress in some pane: they
+    /// count as having pending changes (IM-10).
+    fn composing(&self, cx: &App) -> HashSet<ItemId> {
+        self.layout
+            .panes()
+            .iter()
+            .filter_map(|s| {
+                let e = s.pane.read(cx).editor()?.read(cx);
+                e.is_composing().then(|| e.caret_source().read(cx).item().clone())
+            })
+            .collect()
     }
 
     // ------------------------------------------------------------ accessors
@@ -1672,7 +1759,10 @@ impl Workspace {
 
     /// AS-12: keep this version of a file another program changed, or
     /// take the one on disk; the version given up becomes a snapshot.
-    fn resolve_conflict(&mut self, path: PathBuf, keep_mine: bool, cx: &mut Context<Self>) {
+    pub fn resolve_conflict(&mut self, path: PathBuf, keep_mine: bool, cx: &mut Context<Self>) {
+        if self.compare.as_ref().is_some_and(|c| c.path == path) {
+            self.compare = None;
+        }
         match self.text_of(&path, cx) {
             Some((id, kind)) => {
                 self.project.update(cx, |m, cx| {
@@ -1681,10 +1771,16 @@ impl Workspace {
                     }
                 });
             }
-            // Not a text: metadata keeps this version; the next open reads theirs.
+            // Not a text: metadata keeps this version, or the tree takes theirs
+            // with the next batch, which may have come and gone while it was held.
             None => {
                 let q = self.queue(cx);
-                if keep_mine { q.keep_mine(&path) } else { q.use_theirs(&path) }
+                if keep_mine {
+                    q.keep_mine(&path)
+                } else {
+                    q.use_theirs(&path);
+                    self.project.update(cx, |m, _| m.look_again(path));
+                }
             }
         }
         cx.notify();
@@ -1694,7 +1790,7 @@ impl Workspace {
         if i >= self.recovery.len() {
             return;
         }
-        let r = self.recovery.remove(i);
+        let (r, _) = self.recovery.remove(i);
         if use_it {
             self.project.update(cx, |m, cx| {
                 let t = m.project().use_recovered(&r);
@@ -1706,44 +1802,24 @@ impl Workspace {
         cx.notify();
     }
 
-    /// AS-10: texts a crash saved, each with the text on disk beside it.
+    /// AS-10: texts a crash saved, each in full beside the text on disk.
     fn render_recovery(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.recovery.is_empty() {
             return None;
         }
         let lang = cx.lang();
-        let short = |s: &str| -> String {
-            let one: String = s.chars().take(200).collect();
-            if s.chars().count() > 200 { format!("{one}…") } else { one }
-        };
-        let mut list = div().flex().flex_col().gap_3();
-        for (i, r) in self.recovery.iter().enumerate() {
+        let mut list = div().flex().flex_col().gap_4();
+        for (i, (r, view)) in self.recovery.iter().enumerate() {
             let p = self.project.read(cx).project();
             let title = p.item(&r.id).map(|it| display_title(it, lang)).unwrap_or_default();
-            let side = |label: String, text: String| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(c.border)
-                    .child(div().text_xs().text_color(c.muted).child(label))
-                    .child(div().text_sm().child(text))
-            };
+            let labels = [lang.t("recovery.recovered"), lang.t("recovery.on_disk")];
             list = list.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
                     .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(side(lang.t("recovery.recovered"), short(&r.text)))
-                            .child(side(lang.t("recovery.on_disk"), short(&r.on_disk))),
-                    )
+                    .child(view.render(labels, px(240.0), c))
                     .child(
                         div()
                             .flex()
@@ -1765,34 +1841,89 @@ impl Workspace {
                     ),
             );
         }
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui_kit::black().opacity(0.3))
-                .child(
-                    div()
-                        .id("recovery")
-                        .w(px(640.0))
-                        .max_h(px(560.0))
-                        .overflow_y_scroll()
-                        .p_4()
-                        .rounded_lg()
-                        .bg(c.bg)
-                        .border_1()
-                        .border_color(c.border)
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(div().text_lg().child(lang.t("recovery.title")))
-                        .child(div().text_sm().text_color(c.muted).child(lang.t("recovery.explain")))
-                        .child(list),
-                )
-                .into_any_element(),
-        )
+        let body = div().text_lg().child(lang.t("recovery.title"));
+        let explain = div().text_sm().text_color(c.muted).child(lang.t("recovery.explain"));
+        Some(dialog("recovery", c, body, explain, list.into_any_element()))
+    }
+
+    /// "Compare" on a file changed outside Ruqoku (AS-12): mine beside
+    /// theirs, both read and aligned in the background (AR-21).
+    pub fn open_compare(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let mine = self.queue(cx).pending_bytes(&path).unwrap_or_default();
+        let title = self.conflict_title(&path, cx);
+        let p = path.clone();
+        let aligned = cx.background_spawn(async move {
+            let theirs = std::fs::read(&p).unwrap_or_default();
+            Aligned::new(&String::from_utf8_lossy(&mine), &String::from_utf8_lossy(&theirs))
+        });
+        cx.spawn(async move |ws, cx| {
+            let aligned = aligned.await;
+            let _ = ws.update(cx, |ws, cx| {
+                // Unless the conflict was settled while the versions were read.
+                if ws.queue(cx).conflicts().contains(&path) {
+                    ws.compare = Some(ConflictCompare { path, title, view: Comparison::new(aligned) });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What a conflicting file belongs to: its item's title, or the project's.
+    fn conflict_title(&self, path: &std::path::Path, cx: &App) -> String {
+        let p = self.project.read(cx).project();
+        if path == p.root().join(MANIFEST) {
+            return p.manifest().title.clone();
+        }
+        let item = path.strip_prefix(p.root().join("items")).ok().and_then(|rel| rel.iter().next());
+        item.and_then(|n| ItemId::parse(&n.to_string_lossy()))
+            .and_then(|id| p.item(&id).map(|it| display_title(it, cx.lang())))
+            .unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// The file "Compare" shows, and how many of its rows differ (AS-12).
+    pub fn compare(&self) -> Option<(&PathBuf, usize)> {
+        self.compare.as_ref().map(|c| (&c.path, c.view.differences()))
+    }
+
+    /// The texts the recovery dialog offers, and how many of their rows
+    /// differ from the text on disk (AS-10).
+    pub fn recovery(&self) -> Vec<(ItemId, usize)> {
+        self.recovery.iter().map(|(r, v)| (r.id.clone(), v.differences())).collect()
+    }
+
+    fn render_compare(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cmp = self.compare.as_ref()?;
+        let lang = cx.lang();
+        let labels = [lang.t("conflict.mine"), lang.t("conflict.theirs")];
+        let (mine, theirs) = (cmp.path.clone(), cmp.path.clone());
+        let buttons = div()
+            .flex()
+            .gap_2()
+            .child(
+                Button::new("compare-mine")
+                    .primary()
+                    .small()
+                    .label(lang.t("save.keep_mine"))
+                    .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(mine.clone(), true, cx))),
+            )
+            .child(
+                Button::new("compare-theirs")
+                    .small()
+                    .label(lang.t("save.use_theirs"))
+                    .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(theirs.clone(), false, cx))),
+            )
+            .child(div().flex_1())
+            .child(Button::new("compare-close").ghost().small().label(lang.t("conflict.close")).on_click(cx.listener(
+                |ws, _, _, cx| {
+                    ws.compare = None;
+                    cx.notify();
+                },
+            )));
+        let content = div().flex().flex_col().gap_3().child(cmp.view.render(labels, px(400.0), c)).child(buttons);
+        let head = div().text_lg().child(lang.t_args("conflict.title", &[("title", &cmp.title)]));
+        let explain = div().text_sm().text_color(c.muted).child(lang.t("conflict.explain"));
+        Some(dialog("compare", c, head, explain, content.into_any_element()))
     }
 
     // ------------------------------------------------------------ saving and closing
@@ -2166,7 +2297,7 @@ impl Workspace {
             );
         }
         if let Some(path) = conflict {
-            let theirs = path.clone();
+            let (theirs, compare) = (path.clone(), path.clone());
             left = left
                 .child(
                     div()
@@ -2183,6 +2314,14 @@ impl Workspace {
                         .text_color(c.accent)
                         .child(lang.t("save.use_theirs"))
                         .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(theirs.clone(), false, cx))),
+                )
+                .child(
+                    div()
+                        .id("conflict-compare")
+                        .cursor_pointer()
+                        .text_color(c.accent)
+                        .child(lang.t("save.compare"))
+                        .on_click(cx.listener(move |ws, _, _, cx| ws.open_compare(compare.clone(), cx))),
                 );
         }
         left = left.child(div().child(manuscript));
@@ -2313,6 +2452,7 @@ impl Render for Workspace {
         });
         let panes = self.render_panes(&c, cx);
         let recovery = self.render_recovery(&c, cx);
+        let compare = self.render_compare(&c, cx);
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
         let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
         let status = self.render_status_bar(&c, cx);
@@ -2408,8 +2548,40 @@ impl Render for Workspace {
             .when_some(replace, |d, r| d.child(r))
             .when_some(finder, |d, f| d.child(f))
             .when_some(snapshot_prompt, |d, p| d.child(p))
+            .when_some(compare, |d, r| d.child(r))
             .when_some(recovery, |d, r| d.child(r))
     }
+}
+
+/// A dialog over the window: a heading, an explanation and its content.
+fn dialog(id: &'static str, c: &Chrome, head: gpui_kit::Div, explain: gpui_kit::Div, content: AnyElement) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(gpui_kit::black().opacity(0.3))
+        .child(
+            div()
+                .id(id)
+                .w(px(880.0))
+                .max_w(gpui_kit::relative(0.94))
+                .max_h(gpui_kit::relative(0.9))
+                .overflow_y_scroll()
+                .p_4()
+                .rounded_lg()
+                .bg(c.bg)
+                .border_1()
+                .border_color(c.border)
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(head)
+                .child(explain)
+                .child(content),
+        )
+        .into_any_element()
 }
 
 fn hash(b: &[u8]) -> u64 {

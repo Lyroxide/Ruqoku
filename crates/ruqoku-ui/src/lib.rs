@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod app;
+pub mod compare;
 pub mod finder;
 pub mod inspector;
 pub mod notices;

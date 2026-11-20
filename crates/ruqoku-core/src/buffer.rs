@@ -281,6 +281,12 @@ impl Buffer {
         Some(step.after)
     }
 
+    /// Whether the text may change, after a reload found the file valid
+    /// UTF-8 or not (PF-14, AS-18).
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
     /// Replaces the text from outside its own editing (reload, restore): the
     /// history and assist state are cleared (ED-54).
     pub fn reset(&mut self, doc: Document) {

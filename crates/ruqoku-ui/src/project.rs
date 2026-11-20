@@ -8,6 +8,11 @@
 //! being told. Text changes are reported by [`ProjectEvent::TextChanged`]
 //! instead, so that views showing only the tree are not woken by typing.
 //!
+//! Changes made outside Ruqoku arrive from the folder watcher in batches
+//! (AS-11). Each is scanned on the background executor and taken here: the
+//! tree follows (AS-13), and open documents with nothing pending reload
+//! (AS-18).
+//!
 //! Counting stays off the UI thread (AR-21, AR-22): documents that are not
 //! open are read and counted on the background executor, and the manuscript
 //! total is summed again only when something it depends on changed.
@@ -17,15 +22,17 @@ use std::sync::Arc;
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription};
 
+use ruqoku_core::buffer::Cause;
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_core::project::{
-    BodyFile, ItemId, Manifest, Outcome, Project, ReadError, Reason, SnapshotInfo, SnapshotKind, StoreError, Text,
-    TextKind, ValueKind, display_title,
+    BodyFile, ItemId, Manifest, Outcome, Project, ReadError, Reason, Repair, Scan, Scanner, SnapshotInfo, SnapshotKind,
+    StoreError, Text, TextKind, ValueKind, display_title,
 };
 use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::timestamp::{Day, Timestamp};
 use ruqoku_core::warnings;
+use ruqoku_core::watch::{Batch, FolderWatcher};
 use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, Translate};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +79,13 @@ pub struct ProjectModel {
     /// Open documents no pane shows, the most recently hidden last.
     hidden: Vec<ItemId>,
     daily: Daily,
+    /// Watches the project folder (AS-11); None when it cannot be watched.
+    watcher: Option<FolderWatcher>,
+    /// A batch is being scanned; the next waits for it.
+    scanning: bool,
+    /// Files to look at with the next batch, though the watcher saw no
+    /// change: one whose version on disk was taken in a conflict (AS-12).
+    again: Batch,
     _subs: Vec<Subscription>,
 }
 
@@ -106,6 +120,15 @@ impl ProjectModel {
         })];
         let mut project = project;
         project.set_snapshot_limit(cx.global::<EditorConfig>().settings().snapshot_limit as usize);
+        // Watching a large folder registers each of its folders: not on the UI thread (AR-21).
+        let root = project.root().to_path_buf();
+        let start = cx.background_spawn(async move { FolderWatcher::start(&root) });
+        cx.spawn(async move |this, cx| {
+            let watcher = start.await;
+            let watcher = watcher.inspect_err(|e| tracing::warn!(error = %e, "changes made outside Ruqoku will not be seen"));
+            let _ = this.update(cx, |m, _| m.watcher = watcher.ok());
+        })
+        .detach();
         let mut m = ProjectModel {
             project,
             docs: HashMap::new(),
@@ -115,6 +138,9 @@ impl ProjectModel {
             loading: HashSet::new(),
             hidden: Vec::new(),
             daily: Daily::today(),
+            watcher: None,
+            scanning: false,
+            again: Batch::default(),
             _subs: subs,
         };
         m.count_on_disk(cx);
@@ -261,8 +287,11 @@ impl ProjectModel {
         let item = id.clone();
         let sub = cx.subscribe(&model, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
             DocEvent::FirstEdit(before) => this.first_edit(&item, before.clone(), cx),
-            DocEvent::Edited(_) => {
-                this.queue_text(&item, cx);
+            DocEvent::Edited(delta) => {
+                // A text replaced from outside its editing is what its file holds already.
+                if !delta.applied.iter().all(|a| a.cause == Cause::Reset) {
+                    this.queue_text(&item, cx);
+                }
                 this.counts.manuscript = None;
                 cx.emit(ProjectEvent::TextChanged(item.clone()));
             }
@@ -273,6 +302,92 @@ impl ProjectModel {
         self.docs.insert(id.clone(), model.clone());
         self.watch_daily(id, &model, cx);
         model
+    }
+
+    // ------------------------------------------------------------ changes made outside (§14.3)
+
+    /// The batch of outside changes gathered since the last (AS-11), with
+    /// what scanning it needs, unless a scan is under way.
+    pub fn take_batch(&mut self) -> Option<(Scanner, Batch)> {
+        if self.scanning {
+            return None;
+        }
+        let mut batch = std::mem::take(&mut self.again);
+        if let Some(b) = self.watcher.as_ref().and_then(|w| w.take()) {
+            batch.merge(b);
+        }
+        if batch.paths.is_empty() && !batch.everything {
+            return None;
+        }
+        self.scanning = true;
+        Some((self.project.scanner(), batch))
+    }
+
+    /// Looks at `path` with the next batch, changed or not.
+    pub fn look_again(&mut self, path: std::path::PathBuf) {
+        self.again.paths.insert(path);
+    }
+
+    /// Takes what a scan of a batch found. Items follow at once (AS-13).
+    /// An open document with nothing pending reloads, its caret kept on the
+    /// text both versions share; one in `composing` keeps its text, and its
+    /// write is held as a conflict instead (AS-18, IM-10). Returns the
+    /// repairs not reported before (AS-20).
+    pub fn apply_scan(&mut self, scan: Scan, composing: &HashSet<ItemId>, cx: &mut Context<Self>) -> Vec<Repair> {
+        self.scanning = false;
+        let reported = self.project.repairs().len();
+        let r = self.project.apply_scan(scan, cx.lang());
+        for id in &r.removed {
+            self.docs.remove(id);
+            self.doc_subs.remove(id);
+            self.counts.open.remove(id);
+            self.counts.disk.remove(id);
+            self.hidden.retain(|h| h != id);
+        }
+        for t in &r.texts {
+            match (&t.text, self.docs.get(&t.id).cloned()) {
+                (Text::Body(doc), Some(m)) => {
+                    if composing.contains(&t.id) {
+                        continue;
+                    }
+                    self.project.take_reload(t);
+                    self.project.body_loaded(&t.id, t.invalid_utf8);
+                    let doc = doc.clone();
+                    m.update(cx, |m, cx| m.reload(doc, t.invalid_utf8, cx));
+                    tracing::info!(item = %t.id, "a document changed outside Ruqoku was reloaded");
+                }
+                // Read again when opened; counted again below.
+                (Text::Body(_), None) => {
+                    self.counts.disk.remove(&t.id);
+                }
+                (Text::Plain(text), _) => {
+                    self.project.take_reload(t);
+                    cx.emit(ProjectEvent::PlainChanged(t.id.clone(), t.kind, text.clone()));
+                }
+            }
+            self.counts.manuscript = None;
+            cx.emit(ProjectEvent::TextChanged(t.id.clone()));
+        }
+        if r.tree {
+            self.sync_docs(cx);
+            self.counts.manuscript = None;
+            cx.notify();
+        }
+        self.count_on_disk(cx);
+        // Those of the scan, and a reloaded body that is not valid UTF-8.
+        self.project.repairs()[reported..].to_vec()
+    }
+
+    /// Whether anything repaired in memory is still unsaved (AS-20).
+    pub fn has_unsaved_repairs(&self) -> bool {
+        self.project.has_unsaved_repairs()
+    }
+
+    /// "Save repairs" in the load report (AS-20).
+    pub fn save_repairs(&mut self, cx: &mut Context<Self>) -> usize {
+        let n = self.project.save_repairs();
+        cx.notify();
+        n
     }
 
     // ------------------------------------------------------------ automatic snapshots (§9)

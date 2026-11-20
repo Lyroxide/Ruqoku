@@ -60,6 +60,8 @@ anyhow = "1"
 thiserror = "2"
 blake3 = "1"
 dirs = "6"
+# The project folder is watched (AS-11). GPUI's components use the same version and features.
+notify = "8.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rfd = "0.15"

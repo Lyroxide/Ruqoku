@@ -30,7 +30,7 @@ use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, FindQuery, Translate};
 use ruqoku_text::FontRegistry;
 use gpui_kit::component::input::InputState;
 use ruqoku_ui::finder::FinderKind;
-use ruqoku_ui::notices::{Jump, NoticeEvent};
+use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
 use ruqoku_ui::search::{SearchEvent, SidebarTab};
@@ -2154,5 +2154,197 @@ fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
     assert_eq!(pane.read_with(cx, |p, cx| p.titled_item(cx)), None);
+    win.close(cx);
+}
+
+// ------------------------------------------------------------ changes made outside Ruqoku (§14.3)
+
+/// Scans `paths` as a batch from the folder watcher and takes what it found,
+/// as the workspace does when the folder has been quiet (AS-11).
+fn outside(cx: &mut TestAppContext, win: &Win, paths: &[PathBuf]) {
+    let batch = ruqoku_core::watch::Batch { paths: paths.iter().cloned().collect(), everything: false };
+    let scanner = win.ws.read_with(cx, |ws, cx| ws.project().read(cx).project().scanner());
+    let scan = scanner.scan(&batch);
+    win.ws(cx, |ws, _, cx| ws.outside_changed(scan, cx));
+}
+
+fn text_path(f: &Fixture, id: &ItemId) -> PathBuf {
+    f.root.join("items").join(id).join("text.txt")
+}
+
+fn flush(cx: &mut TestAppContext, win: &Win) {
+    let q = win.ws.read_with(cx, |ws, cx| ws.queue(cx));
+    let _ = q.flush(Duration::from_secs(5));
+}
+
+/// AS-18, AS-13: an open document with nothing pending reloads silently, its
+/// caret on the same text and its undo history cleared (ED-54); the file is
+/// not written back. Items changed outside follow in the tree.
+#[gpui::test]
+fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "end");
+    win.type_text(cx, "四");
+    flush(cx, &win);
+    assert_eq!(win.caret(cx, 0), (0, "一二三四".len()));
+    // Another program puts a paragraph before it, with its own line endings.
+    let theirs = "前置き\r\n一二三四\r\n";
+    fs::write(text_path(&f, &f.a), theirs).unwrap();
+    let meta = f.root.join("items").join(&f.b).join("item.toml");
+    fs::write(&meta, fs::read_to_string(&meta).unwrap().replace("title = \"B\"", "title = \"B from git\"")).unwrap();
+    outside(cx, &win, &[text_path(&f, &f.a), meta.clone()]);
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "前置き\n一二三四");
+    assert_eq!(win.caret(cx, 0), (1, "一二三四".len()), "the caret stays on its text");
+    assert!(!doc.read_with(cx, |m, _| m.buffer().history().can_undo()), "ED-54");
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.b).unwrap().title.clone()), "B from git");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), theirs, "a reload writes nothing");
+    // What is typed next is saved over their version.
+    win.type_text(cx, "五");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), "前置き\n一二三四五\n");
+    assert!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()).is_empty());
+    win.close(cx);
+}
+
+/// AS-18, AS-12: a document with typing not yet saved keeps it; the write
+/// is held as a conflict, and "Compare" shows both versions (AS-12).
+#[gpui::test]
+fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "end");
+    win.type_text(cx, "四");
+    fs::write(text_path(&f, &f.a), "外の版\n").unwrap();
+    outside(cx, &win, &[text_path(&f, &f.a)]);
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "一二三四");
+    flush(cx, &win);
+    let path = text_path(&f, &f.a);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path.clone()]);
+    win.ws(cx, |ws, _, cx| ws.open_compare(path.clone(), cx));
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.compare().map(|(p, n)| (p.clone(), n))), Some((path.clone(), 1)));
+    win.ws(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), true, cx));
+    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_none()), "settling closes the comparison");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "一二三四\n");
+    win.close(cx);
+}
+
+/// AS-12, AS-13: "Use theirs" on an item's metadata brings their version into
+/// the tree, though the batch that saw it came and went while it was held.
+#[gpui::test]
+fn their_metadata_is_taken_on_use_theirs(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let meta = f.root.join("items").join(&f.a).join("item.toml");
+    let theirs = fs::read_to_string(&meta).unwrap().replace("title = \"A\"", "title = \"外\"");
+    assert!(theirs.contains("外"), "{theirs}");
+    fs::write(&meta, &theirs).unwrap();
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let doc = win.doc(cx, 0);
+    win.focus_tree(cx);
+    win.press(cx, "f2");
+    win.type_text(cx, "序章");
+    win.press(cx, "enter");
+    flush(cx, &win);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [meta.clone()]);
+    win.ws(cx, |ws, _, cx| ws.resolve_conflict(meta.clone(), false, cx));
+    let (scanner, batch) = win.ws.update(cx, |ws, cx| ws.project().update(cx, |m, _| m.take_batch())).unwrap();
+    assert!(batch.paths.contains(&meta), "{batch:?}");
+    let scan = scanner.scan(&batch);
+    win.ws(cx, |ws, _, cx| ws.outside_changed(scan, cx));
+    assert_eq!(title(cx, &doc), "外");
+    assert_eq!(fs::read_to_string(&meta).unwrap(), theirs);
+    win.close(cx);
+}
+
+/// IM-10: a document with a composition in progress is not reloaded under it.
+#[gpui::test]
+fn a_composition_is_not_reloaded_under(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
+    win.with(cx, |w, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "か", None, w, cx)));
+    assert!(editor.read_with(cx, |e, _| e.is_composing()));
+    fs::write(text_path(&f, &f.a), "外の版\n").unwrap();
+    outside(cx, &win, &[text_path(&f, &f.a)]);
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "一二三");
+    assert!(editor.read_with(cx, |e, _| e.is_composing()));
+    win.close(cx);
+}
+
+/// AS-20: the load report offers "Save repairs", which writes them.
+#[gpui::test]
+fn repairs_are_saved_from_the_report(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let orphan = ItemId::generate();
+    let dir = f.root.join("items").join(&orphan);
+    fs::create_dir_all(&dir).unwrap();
+    let missing = ItemId::generate();
+    let toml = format!("id = \"{orphan}\"\nkind = \"text\"\ntitle = \"O\"\nparent = \"{missing}\"\norder = \"V\"\n");
+    fs::write(dir.join("item.toml"), &toml).unwrap();
+    let win = open(cx, &f.root);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let action = notices.read_with(cx, |n, _| n.list().iter().find_map(|n| n.action));
+    assert_eq!(action, Some(NoticeAction::SaveRepairs));
+    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(NoticeAction::SaveRepairs)));
+    cx.run_until_parked();
+    flush(cx, &win);
+    assert_ne!(fs::read_to_string(dir.join("item.toml")).unwrap(), toml, "written into Recovered");
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert!(p.repairs().is_empty(), "{:?}", p.repairs());
+    assert!(!p.has_unsaved_repairs());
+}
+
+/// AS-13, AS-20: an item that arrives from outside with its parent missing
+/// is reported, with "Save repairs".
+#[gpui::test]
+fn outside_items_needing_repair_are_reported(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let orphan = ItemId::generate();
+    let dir = f.root.join("items").join(&orphan);
+    fs::create_dir_all(&dir).unwrap();
+    let toml = format!("id = \"{orphan}\"\nkind = \"text\"\ntitle = \"O\"\nparent = \"{}\"\n", ItemId::generate());
+    fs::write(dir.join("item.toml"), toml).unwrap();
+    outside(cx, &win, &[dir.clone()]);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let report = notices.read_with(cx, |n, cx| {
+        let want = cx.t("rescan.repaired");
+        n.list().iter().find(|n| n.text == want).map(|n| (n.action, n.detail.len()))
+    });
+    assert_eq!(report, Some((Some(NoticeAction::SaveRepairs), 1)));
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    assert!(project.read_with(cx, |p, _| p.project().item(&orphan).is_some()));
+    win.close(cx);
+}
+
+/// AS-10: the recovery dialog sets the whole recovered text beside the text
+/// on disk.
+#[gpui::test]
+fn recovery_shows_whole_texts(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let long: String = (0..40).map(|i| format!("第{i}段落、二百字を超える長い本文です。\n")).collect();
+    std::thread::sleep(Duration::from_millis(20));
+    ruqoku_core::recovery::write_unsaved(&f.root, &[(text_path(&f, &f.a), format!("一二三\n{long}").into_bytes())]);
+    let win = open(cx, &f.root);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.recovery()), [(f.a.clone(), 40)]);
     win.close(cx);
 }

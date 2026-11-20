@@ -1458,3 +1458,236 @@ fn adjacent_documents_in_tree_order() {
     assert_eq!(p.adjacent_document(&r, false), None);
     assert_eq!(p.adjacent_document(&f, true), Some(b), "from a folder shown alone");
 }
+
+// ------------------------------------------------------------ changes made outside Ruqoku (§14.3)
+
+fn batch(paths: &[PathBuf]) -> crate::watch::Batch {
+    crate::watch::Batch { paths: paths.iter().cloned().collect(), everything: false }
+}
+
+fn rescan(paths: &[PathBuf], p: &mut Project) -> Rescan {
+    let scan = p.scanner().scan(&batch(paths));
+    p.apply_scan(scan, Lang::En)
+}
+
+fn meta_path(p: &Project, id: &ItemId) -> PathBuf {
+    p.item_dir(id).join("item.toml")
+}
+
+/// An item another program writes into `items/`.
+fn outside_item(p: &Project, title: &str, parent: &str) -> ItemId {
+    let id = ItemId::generate();
+    fs::create_dir_all(p.item_dir(&id)).unwrap();
+    let toml = format!("id = \"{id}\"\nkind = \"text\"\ntitle = \"{title}\"\nparent = \"{parent}\"\norder = \"W\"\n");
+    fs::write(meta_path(p, &id), toml).unwrap();
+    id
+}
+
+/// AS-13, AS-18: items added, changed and removed outside are taken into
+/// the tree, and changed texts are offered for reloading.
+#[test]
+#[allow(clippy::disallowed_methods, reason = "another program writes the files")]
+fn outside_changes_are_taken() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = written(&mut p, "A", "一");
+    let b = written(&mut p, "B", "二");
+    let c = written(&mut p, "C", "三");
+    body(&p, &a);
+    let revision = p.revision();
+    fs::write(p.text_path(&a), "外から変えた\n").unwrap();
+    let s = fs::read_to_string(meta_path(&p, &b)).unwrap().replace("title = \"B\"", "title = \"B from git\"");
+    fs::write(meta_path(&p, &b), s).unwrap();
+    let n = outside_item(&p, "New", ms.as_str());
+    fs::remove_dir_all(p.item_dir(&c)).unwrap();
+    let paths = [p.text_path(&a), meta_path(&p, &b), p.item_dir(&n), meta_path(&p, &n), p.item_dir(&c)];
+    let r = rescan(&paths, &mut p);
+    assert!(r.tree);
+    assert!(p.revision() > revision);
+    let mut shown = titles(&p, &ms);
+    shown.sort();
+    assert_eq!(shown, ["A", "B from git", "New"]);
+    assert_eq!(r.removed, [c.clone()]);
+    assert!(p.item(&c).is_none());
+    assert!(r.repairs.is_empty(), "{:?}", r.repairs);
+    assert_eq!(r.texts.len(), 1);
+    assert_eq!((&r.texts[0].id, r.texts[0].kind), (&a, TextKind::Body));
+    assert_eq!(r.texts[0].text, Text::Body(doc("外から変えた")));
+    // Not taken yet, their version is still someone else's: a write over it is held (AS-12).
+    p.save_text(&a, doc("mine"), vec![]);
+    flush(&p);
+    assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
+    p.resolve_conflict(&a, TextKind::Body, false);
+    // Taken, the next write goes over it.
+    fs::write(p.text_path(&a), "また外から\n").unwrap();
+    let r = rescan(&[p.text_path(&a)], &mut p);
+    p.take_reload(&r.texts[0]);
+    p.save_text(&a, doc("mine after the reload"), vec![]);
+    flush(&p);
+    assert!(p.queue().conflicts().is_empty());
+    assert_eq!(body(&p, &a), "mine after the reload");
+    // The new item is written like any other once edited.
+    p.rename(&n, "Renamed").unwrap();
+    flush(&p);
+    assert!(fs::read_to_string(meta_path(&p, &n)).unwrap().contains("Renamed"));
+}
+
+/// Ruqoku's own writes, seen by the watcher, come to nothing.
+#[test]
+fn own_writes_come_to_nothing() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "一");
+    p.rename(&a, "A2").unwrap();
+    p.save_plain(&a, TextKind::Synopsis, "あらすじ");
+    flush(&p);
+    let paths = [p.text_path(&a), meta_path(&p, &a), p.item_dir(&a).join("synopsis.txt"), p.root().join(MANIFEST)];
+    let revision = p.revision();
+    let r = rescan(&paths, &mut p);
+    assert!(!r.tree && r.texts.is_empty() && r.removed.is_empty() && r.repairs.is_empty(), "{r:?}");
+    assert_eq!(p.revision(), revision);
+    // Touched but unchanged is no change either.
+    let bytes = fs::read(p.text_path(&a)).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    fsx::write_atomic(&p.text_path(&a), &bytes).unwrap();
+    assert!(rescan(&[p.text_path(&a)], &mut p).texts.is_empty());
+}
+
+/// AS-18, AS-12: a text with a write of Ruqoku's pending is not offered for
+/// reloading; the write is held as a conflict instead.
+#[test]
+#[allow(clippy::disallowed_methods, reason = "another program writes the file")]
+fn pending_writes_are_not_reloaded() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "一");
+    body(&p, &a);
+    fs::write(p.text_path(&a), "theirs, longer\n").unwrap();
+    p.save_text(&a, doc("typed"), vec![]);
+    let r = rescan(&[p.text_path(&a)], &mut p);
+    assert!(r.texts.is_empty());
+    flush(&p);
+    assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
+}
+
+/// What a scan found of a file Ruqoku writes before it is applied is out of
+/// date and is not taken.
+#[test]
+#[allow(clippy::disallowed_methods, reason = "another program writes the file")]
+fn a_stale_scan_is_not_taken() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let b = written(&mut p, "B", "二");
+    let s = fs::read_to_string(meta_path(&p, &b)).unwrap().replace("title = \"B\"", "title = \"Theirs\"");
+    fs::write(meta_path(&p, &b), s).unwrap();
+    let scan = p.scanner().scan(&batch(&[meta_path(&p, &b)]));
+    // Meanwhile the writer renames it; the write is held as a conflict.
+    p.rename(&b, "Mine").unwrap();
+    let _ = p.queue().flush(Duration::from_secs(5));
+    let r = p.apply_scan(scan, Lang::En);
+    assert!(!r.tree);
+    assert_eq!(titles(&p, &ms), ["Mine"]);
+}
+
+/// AS-13, AS-20: an item whose parent is missing goes to Recovered in memory
+/// only, and back to its parent once the parent arrives.
+#[test]
+fn repairs_follow_the_tree() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let missing = ItemId::generate();
+    let orphan = outside_item(&p, "Orphan", missing.as_str());
+    let r = rescan(&[meta_path(&p, &orphan)], &mut p);
+    assert_eq!(r.repairs, [Repair { item: orphan.to_string(), kind: RepairKind::ParentMissing }]);
+    let recovered = p.recovered.clone().unwrap();
+    assert_eq!(p.item(&orphan).unwrap().parent.as_ref(), Some(&recovered));
+    assert!(p.has_unsaved_repairs());
+    assert!(fs::read_to_string(meta_path(&p, &orphan)).unwrap().contains(missing.as_str()), "memory only");
+    // Seen again, the same repair is not reported again.
+    assert!(rescan(&[p.item_dir(&orphan)], &mut p).repairs.is_empty());
+    // A git pull brings the parent.
+    fs::create_dir_all(p.item_dir(&missing)).unwrap();
+    let toml = format!("id = \"{missing}\"\nkind = \"folder\"\ntitle = \"Parent\"\nparent = \"{ms}\"\norder = \"V\"\n");
+    fsx::write_atomic(&meta_path(&p, &missing), toml.as_bytes()).unwrap();
+    let r = rescan(&[p.item_dir(&missing)], &mut p);
+    assert!(r.tree && r.repairs.is_empty());
+    assert_eq!(p.item(&orphan).unwrap().parent.as_ref(), Some(&missing));
+    assert!(p.item(&recovered).is_none(), "the empty Recovered folder goes");
+    assert!(p.recovered.is_none());
+    assert!(!p.has_unsaved_repairs());
+    assert_eq!(titles(&p, &missing), ["Orphan"]);
+}
+
+/// AS-20: "Save repairs" writes what was repaired in memory.
+#[test]
+fn save_repairs_writes_them() {
+    let (dir, p) = new_project(Template::Blank);
+    let orphan = outside_item(&p, "Orphan", ItemId::generate().as_str());
+    drop(p);
+    let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+    assert!(p.has_unsaved_repairs());
+    let recovered = p.recovered.clone().unwrap();
+    assert_eq!(p.save_repairs(), 2, "the Recovered folder and the orphan");
+    assert!(!p.has_unsaved_repairs());
+    let p = reopen(&p);
+    assert!(p.repairs().is_empty(), "{:?}", p.repairs());
+    assert_eq!(p.item(&orphan).unwrap().parent.as_ref(), Some(&recovered));
+    assert!(!p.has_unsaved_repairs());
+}
+
+/// A root restored after it was recreated in memory is someone else's file:
+/// "Save repairs" does not write over it (AS-19, AS-20).
+#[test]
+fn save_repairs_leaves_a_restored_root() {
+    let (dir, p) = new_project(Template::Blank);
+    let meta = meta_path(&p, &p.manifest().research.clone());
+    let bytes = fs::read(&meta).unwrap();
+    fs::remove_file(&meta).unwrap();
+    drop(p);
+    let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+    assert!(p.has_unsaved_repairs());
+    let restored = [bytes.as_slice(), b"# restored\n"].concat();
+    fs::write(&meta, &restored).unwrap();
+    p.save_repairs();
+    let _ = p.queue().flush(Duration::from_secs(5));
+    assert_eq!(fs::read(&meta).unwrap(), restored);
+}
+
+/// A root folder removed while the project is open and put back as it was
+/// is taken back, not written over by "Save repairs" (AS-13, AS-20).
+#[test]
+fn a_root_put_back_is_taken_back() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let research = p.manifest().research.clone();
+    let (dir, meta) = (p.item_dir(&research), meta_path(&p, &research));
+    let bytes = fs::read(&meta).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    rescan(&[dir.clone()], &mut p);
+    assert!(p.has_unsaved_repairs());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&meta, &bytes).unwrap();
+    rescan(&[meta.clone()], &mut p);
+    p.save_repairs();
+    let _ = p.queue().flush(Duration::from_secs(5));
+    assert_eq!(fs::read(&meta).unwrap(), bytes);
+    assert!(!p.has_unsaved_repairs());
+}
+
+/// A batch that may have missed events looks at every item.
+#[test]
+fn everything_is_looked_at_when_events_were_lost() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    outside_item(&p, "Unannounced", ms.as_str());
+    let scan = p.scanner().scan(&crate::watch::Batch { paths: Default::default(), everything: true });
+    let r = p.apply_scan(scan, Lang::En);
+    assert!(r.tree);
+    assert_eq!(titles(&p, &ms), ["Unannounced"]);
+}
+
+/// The scan runs on a background thread (AR-21).
+#[test]
+fn scans_run_on_any_thread() {
+    fn send<T: Send + 'static>() {}
+    send::<Scanner>();
+    send::<Scan>();
+    send::<Reload>();
+}

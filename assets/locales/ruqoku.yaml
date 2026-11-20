@@ -150,6 +150,9 @@ open.failed: {en: "Could not open the project: {error}", ja: "プロジェクト
 open.corrupt: {en: "The project file could not be read", ja: "プロジェクトファイルを読み込めませんでした"}
 open.lock_busy: {en: "The project could not be locked for editing. Try again in a moment.", ja: "編集用にプロジェクトをロックできませんでした。少し待ってからもう一度お試しください。"}
 load.repaired: {en: "Some problems were found and repaired while opening. Nothing has been written to disk yet.", ja: "開く際に問題が見つかり、修復しました。まだディスクには書き込まれていません。"}
+load.save_repairs: {en: "Save repairs", ja: "修復を保存"}
+load.repairs_saved: {en: "The repairs were saved", ja: "修復を保存しました"}
+rescan.repaired: {en: "Files changed outside Ruqoku needed repairs. Nothing has been written to disk yet.", ja: "Ruqoku の外で変更されたファイルに修復が必要でした。まだディスクには書き込まれていません。"}
 project.close: {en: "Close project", ja: "プロジェクトを閉じる"}
 quit.failing: {en: "Some changes could not be saved", ja: "保存できていない変更があります"}
 quit.save_copy: {en: "Save a copy…", ja: "コピーを保存…"}
@@ -162,6 +165,12 @@ save.failed: {en: "Not saved: {error}", ja: "保存できません：{error}"}
 save.conflict: {en: "A file was changed outside Ruqoku", ja: "Ruqoku の外でファイルが変更されました"}
 save.keep_mine: {en: "Keep mine", ja: "こちらを残す"}
 save.use_theirs: {en: "Use theirs", ja: "外部の変更を使う"}
+save.compare: {en: "Compare", ja: "比較"}
+conflict.title: {en: "Changed outside Ruqoku: {title}", ja: "Ruqoku の外で変更されました：{title}"}
+conflict.explain: {en: "Another program changed this file while this window had changes for it that were not yet saved. For a document's text, the version you give up is kept as a snapshot.", ja: "このウィンドウで未保存の変更があるあいだに、別のプログラムがこのファイルを変更しました。文書の本文では、選ばなかったほうがスナップショットとして残ります。"}
+conflict.mine: {en: "Mine (this window)", ja: "こちら（このウィンドウ）"}
+conflict.theirs: {en: "Theirs (on disk)", ja: "外部の変更（ディスク上）"}
+conflict.close: {en: "Close", ja: "閉じる"}
 io.redirected: {en: "the folder is a link, which is not followed", ja: "フォルダがリンクのため、たどりません"}
 io.folder_removed: {en: "its folder was removed", ja: "フォルダが削除されています"}
 io.timed_out: {en: "the write did not finish in time", ja: "書き込みが時間内に終わりませんでした"}

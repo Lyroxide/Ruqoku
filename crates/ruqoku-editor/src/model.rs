@@ -148,6 +148,18 @@ impl DocModel {
         self.apply(false, cx, |b| b.reset(doc));
     }
 
+    /// Takes the text another program wrote to the file (AS-18): replaced
+    /// like [`Self::reset`], so that views keep their carets on the text
+    /// both versions share, and read-only when the file is not valid UTF-8
+    /// (PF-14).
+    pub fn reload(&mut self, doc: Document, read_only: bool, cx: &mut Context<Self>) {
+        if self.buffer.is_read_only() != read_only {
+            self.buffer.set_read_only(read_only);
+            cx.notify();
+        }
+        self.reset(doc, cx);
+    }
+
     /// Runs an edit on the buffer. When the text changed, every view of the
     /// document and the shell's saving hear what changed (AR-20); the delta
     /// is also returned to the caller, which has heard it then.

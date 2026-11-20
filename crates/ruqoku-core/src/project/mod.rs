@@ -9,6 +9,7 @@
 mod commands;
 mod item;
 mod manifest;
+mod rescan;
 mod snapshots;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
@@ -26,6 +27,7 @@ pub use commands::{
 };
 pub use item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
 pub use manifest::{Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS};
+pub use rescan::{Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
 
 use crate::count;
@@ -448,12 +450,12 @@ impl Project {
                 } else {
                     fsx::read_with_meta(&meta).map_err(|e| e.to_string()).and_then(|(bytes, m)| {
                         seen.note_read(&meta, Some((&bytes, &m)));
-                        Item::from_toml(id.clone(), &String::from_utf8_lossy(&bytes))
+                        rescan::from_disk(&id, &String::from_utf8_lossy(&bytes)).map_err(|()| "unreadable".to_string())
                     })
                 };
                 match parsed {
-                    Ok(it) => {
-                        if it.toml.get("id").and_then(|v| v.as_str()).is_some_and(|written| written != name) {
+                    Ok((it, mismatch)) => {
+                        if mismatch {
                             repairs.push(Repair { item: name, kind: RepairKind::IdMismatch });
                         }
                         items.insert(id, it);
@@ -501,10 +503,13 @@ impl Project {
         ] {
             let ok = self.items.get(&id).is_some_and(|i| i.kind == ItemKind::Root);
             if !ok {
+                // A file arriving later is someone else's, not overwritten by
+                // "Save repairs" (AS-19, AS-20).
+                self.queue.fingerprints().note_absent_unless_seen(&self.item_dir(&id).join("item.toml"));
                 let mut it = Item::new(ItemKind::Root, &lang.t(key), None, "V".into());
                 it.id = id.clone();
                 self.items.insert(id.clone(), it);
-                self.repairs.push(Repair { item: id.to_string(), kind: RepairKind::RootRecreated });
+                self.repaired(Repair { item: id.to_string(), kind: RepairKind::RootRecreated });
             }
         }
         // Roots have no parent. Clear any first, so that no chain repaired below
@@ -520,7 +525,7 @@ impl Project {
             let it = self.items.get_mut(&id).unwrap();
             it.parent = None;
             it.memory_only = true;
-            self.repairs.push(Repair { item: id.to_string(), kind: RepairKind::RootParent });
+            self.repaired(Repair { item: id.to_string(), kind: RepairKind::RootParent });
         }
         for id in unreadable {
             let r = self.recovered_folder(lang);
@@ -573,7 +578,7 @@ impl Project {
                 it.parent = Some(r);
                 it.memory_only = true;
             }
-            self.repairs.push(Repair { item: id.to_string(), kind });
+            self.repaired(Repair { item: id.to_string(), kind });
         }
     }
 
@@ -596,7 +601,8 @@ impl Project {
 
     /// The memory-only "Recovered" folder under Research (AS-13, PF-12).
     fn recovered_folder(&mut self, lang: Lang) -> ItemId {
-        if let Some(r) = &self.recovered {
+        // Unless it was removed from outside since (AS-13).
+        if let Some(r) = self.recovered.as_ref().filter(|r| self.items.contains_key(*r)) {
             return r.clone();
         }
         let it = Item::new(ItemKind::Folder, &lang.t("root.recovered"), Some(self.manifest.research.clone()), "zz".into());

@@ -4,6 +4,7 @@
 
 pub mod assists;
 pub mod buffer;
+pub mod compare;
 pub mod count;
 pub mod doc;
 pub mod edit;
@@ -32,4 +33,5 @@ pub mod text;
 pub mod timestamp;
 pub mod util;
 pub mod warnings;
+pub mod watch;
 pub mod workspace;

@@ -30,11 +30,30 @@ pub struct Notice {
     pub error: bool,
     /// Stays until dismissed; otherwise it goes after a few seconds.
     pub sticky: bool,
+    /// A button that acts on what the notice reports.
+    pub action: Option<NoticeAction>,
+}
+
+/// What a notice's button does; whoever posts the notice carries it out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeAction {
+    /// Writes what loading or rescanning repaired in memory (AS-20).
+    SaveRepairs,
+}
+
+impl NoticeAction {
+    pub fn key(self) -> &'static str {
+        match self {
+            NoticeAction::SaveRepairs => "load.save_repairs",
+        }
+    }
 }
 
 pub enum NoticeEvent {
     /// The writer followed a "Show" link.
     Show(Jump),
+    /// The writer pressed a notice's button; the notice goes.
+    Action(NoticeAction),
 }
 
 /// At most this many notices are shown; a new one pushes out the oldest.
@@ -68,9 +87,22 @@ impl Notices {
         sticky: bool,
         cx: &mut Context<Self>,
     ) {
+        self.post_with(text, detail, error, sticky, None, cx);
+    }
+
+    /// A notice with a button that acts on what it reports.
+    pub fn post_with(
+        &mut self,
+        text: String,
+        detail: Vec<(String, Option<Jump>)>,
+        error: bool,
+        sticky: bool,
+        action: Option<NoticeAction>,
+        cx: &mut Context<Self>,
+    ) {
         self.next += 1;
         let id = self.next;
-        self.list.push(Notice { id, text, detail, error, sticky });
+        self.list.push(Notice { id, text, detail, error, sticky, action });
         if self.list.len() > SHOWN {
             self.list.remove(0);
         }
@@ -146,6 +178,19 @@ impl Render for Notices {
                     );
                 }
                 card = card.child(row);
+            }
+            if let Some(a) = n.action {
+                card = card.child(
+                    div().pt_1().flex().justify_end().child(
+                        Button::new(SharedString::from(format!("notice-action-{id}")))
+                            .small()
+                            .label(cx.t(a.key()))
+                            .on_click(cx.listener(move |n, _, _, cx| {
+                                n.dismiss(id, cx);
+                                cx.emit(NoticeEvent::Action(a));
+                            })),
+                    ),
+                );
             }
             col = col.child(card);
         }

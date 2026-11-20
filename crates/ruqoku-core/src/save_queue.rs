@@ -200,23 +200,63 @@ pub enum OnDisk {
 /// read or written (AS-19, AR-24). Shared by the queue, which checks them
 /// before each write, and by whatever reads files on any thread.
 #[derive(Clone, Default)]
-pub struct Fingerprints(Arc<Mutex<HashMap<PathBuf, Seen>>>);
+pub struct Fingerprints(Arc<Mutex<Book>>);
+
+#[derive(Default)]
+struct Book {
+    seen: HashMap<PathBuf, Seen>,
+    /// When each file was last noted or forgotten, as an [`Fingerprints::epoch`].
+    noted: HashMap<PathBuf, u64>,
+    epoch: u64,
+}
+
+/// A file as found on disk, read without noting it (AS-18): someone else's
+/// version, until Ruqoku takes it with [`Fingerprints::take`].
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub path: PathBuf,
+    /// None when there is no file.
+    pub bytes: Option<Vec<u8>>,
+    seen: Seen,
+}
+
+fn seen_of(read: Option<(&[u8], &std::fs::Metadata)>) -> Seen {
+    match read {
+        Some((bytes, meta)) => {
+            Seen::Present { len: meta.len(), modified: meta.modified().ok(), hash: *blake3::hash(bytes).as_bytes() }
+        }
+        None => Seen::Absent,
+    }
+}
 
 impl Fingerprints {
-    fn lock(&self) -> MutexGuard<'_, HashMap<PathBuf, Seen>> {
+    fn lock(&self) -> MutexGuard<'_, Book> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records what Ruqoku now knows of a file; None forgets it.
+    fn set(&self, path: &Path, seen: Option<Seen>) {
+        let mut b = self.lock();
+        b.epoch += 1;
+        let epoch = b.epoch;
+        b.noted.insert(path.to_path_buf(), epoch);
+        match seen {
+            Some(s) => b.seen.insert(path.to_path_buf(), s),
+            None => b.seen.remove(path),
+        };
     }
 
     /// Notes a file as it was read: its content and metadata from the same
     /// open file, or None when there was none.
     pub fn note_read(&self, path: &Path, read: Option<(&[u8], &std::fs::Metadata)>) {
-        let seen = match read {
-            Some((bytes, meta)) => {
-                Seen::Present { len: meta.len(), modified: meta.modified().ok(), hash: *blake3::hash(bytes).as_bytes() }
-            }
-            None => Seen::Absent,
-        };
-        self.lock().insert(path.to_path_buf(), seen);
+        self.set(path, Some(seen_of(read)));
+    }
+
+    /// Notes a file never read as missing, as Ruqoku found it.
+    pub fn note_absent_unless_seen(&self, path: &Path) {
+        if !self.lock().seen.contains_key(path) {
+            self.set(path, Some(Seen::Absent));
+        }
     }
 
     /// Notes what Ruqoku just wrote, or removed (`None`).
@@ -232,13 +272,63 @@ impl Fingerprints {
             }
             None => Seen::Absent,
         };
-        self.lock().insert(path.to_path_buf(), seen);
+        self.set(path, Some(seen));
     }
 
     /// Forgets a file: the next write goes ahead whatever is on disk (the
     /// writer chose "Keep mine", AS-12).
     pub fn forget(&self, path: &Path) {
-        self.lock().remove(path);
+        self.set(path, None);
+    }
+
+    /// A counter that moves on whenever a file is noted or forgotten.
+    pub fn epoch(&self) -> u64 {
+        self.lock().epoch
+    }
+
+    /// Whether `path` was noted or forgotten after `epoch`: what was found
+    /// of it before then is out of date.
+    pub fn noted_since(&self, path: &Path, epoch: u64) -> bool {
+        self.lock().noted.get(path).is_some_and(|e| *e > epoch)
+    }
+
+    /// The file as it is now, when it is not as Ruqoku last saw it or was
+    /// never seen; None when it is. Nothing is noted, so that a rescan can
+    /// look at a file and leave it to the writer to take what it found
+    /// (AS-18).
+    pub fn peek(&self, path: &Path) -> io::Result<Option<Found>> {
+        let known = self.lock().seen.get(path).cloned();
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => Some(m),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        match (&known, &meta) {
+            // No file, and none before, or never seen: nothing to take.
+            (Some(Seen::Absent) | None, None) => return Ok(None),
+            (Some(Seen::Present { len, modified, .. }), Some(m)) if *len == m.len() && *modified == m.modified().ok() => {
+                return Ok(None);
+            }
+            _ => {}
+        }
+        let read = match fsx::read_with_meta(path) {
+            Ok(r) => Some(r),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let seen = seen_of(read.as_ref().map(|(b, m)| (b.as_slice(), m)));
+        match (&known, &seen) {
+            (Some(Seen::Absent) | None, Seen::Absent) => return Ok(None),
+            // Touched but not changed.
+            (Some(Seen::Present { hash: a, .. }), Seen::Present { hash: b, .. }) if a == b => return Ok(None),
+            _ => {}
+        }
+        Ok(Some(Found { path: path.to_path_buf(), bytes: read.map(|(b, _)| b), seen }))
+    }
+
+    /// Takes what [`Self::peek`] found as what Ruqoku has read.
+    pub fn take(&self, found: &Found) {
+        self.set(&found.path, Some(found.seen.clone()));
     }
 
     /// Whether the file is as Ruqoku last saw it. A file never seen counts
@@ -246,7 +336,7 @@ impl Fingerprints {
     /// then the content decides, so a tool that rewrites a file unchanged is
     /// not taken for an edit.
     pub fn check(&self, path: &Path) -> OnDisk {
-        let Some(seen) = self.lock().get(path).cloned() else { return OnDisk::Unchanged };
+        let Some(seen) = self.lock().seen.get(path).cloned() else { return OnDisk::Unchanged };
         let now = match fsx::read_with_meta(path) {
             Ok(r) => Some(r),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -719,6 +809,8 @@ impl SaveQueue {
             || st.in_flight.iter().any(|p| p == path)
             || st.conflicts.contains_key(path)
             || st.held_by_op(path)
+            // An operation under way, before or after its check (AS-19).
+            || st.writing.contains_key(path)
     }
 
     /// The pending content for a failing path, for "Save a copy elsewhere…" (AS-6).
@@ -1330,6 +1422,30 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "tail\n");
         assert!(!crate::journal::journal_dir(d.path()).join("x").exists());
         assert_eq!(std::fs::read_dir(crate::journal::journal_dir(d.path())).unwrap().count(), 0);
+    }
+
+    /// A file an operation is writing is pending: a rescan does not take it
+    /// as someone else's change (AS-18).
+    #[test]
+    fn a_running_operation_is_pending() {
+        let d = TempDir::new().unwrap();
+        let a = d.path().join("a.txt");
+        let gate = Gate::default();
+        let q = SaveQueue::with(fast(), Box::new(gate.clone()));
+        let mut op = Operation::journaled(d.path(), "split");
+        op.write(a.clone(), Folder::Existing, Content::Bytes(Arc::new(b"from op\n".to_vec())));
+        q.run_op(op);
+        let started = Instant::now();
+        while q.shared.state().ops.len() == 1 && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let taken = q.shared.state().ops.is_empty();
+        let pending = q.is_pending(&a);
+        gate.open();
+        assert!(taken, "the operation was not started");
+        assert!(pending);
+        q.flush(Duration::from_secs(5)).unwrap();
+        assert!(!q.is_pending(&a));
     }
 
     /// AS-19, AS-12: a file changed by someone else is not overwritten; the
