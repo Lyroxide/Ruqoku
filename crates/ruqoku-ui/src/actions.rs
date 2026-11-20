@@ -68,6 +68,7 @@ gpui_kit::actions!(
         ChooserUp,
         ChooserDown,
         ChooserConfirm,
+        ChooserConfirmAside,
         ChooserCancel,
         DismissNotices,
     ]

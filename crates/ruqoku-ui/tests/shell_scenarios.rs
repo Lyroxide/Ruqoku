@@ -348,6 +348,35 @@ fn split_and_close_panes(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// SH-12: quick open's `Enter` opens in the active pane and `Alt+Enter` in
+/// the next one, splitting when there is only one (TR-1).
+#[gpui::test]
+fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let quick_open = |query: &str, key: &str, cx: &mut TestAppContext| {
+        win.press(cx, "ctrl-p");
+        win.type_text(cx, query);
+        win.press(cx, key);
+        assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()), "quick open closes");
+    };
+
+    quick_open("B", "alt-enter", cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())], "a split opens beside the one pane");
+    assert_eq!(win.active(cx), 1, "the next pane becomes active");
+
+    quick_open("B", "alt-enter", cx);
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.b.clone())], "an existing next pane is reused");
+    assert_eq!(win.active(cx), 0);
+
+    quick_open("A", "enter", cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())], "Enter stays in the active pane");
+    assert_eq!(win.active(cx), 0);
+    win.close(cx);
+}
+
 /// SH-4: the panes, what each shows, and which is active come back, each
 /// pane at its own place in a document (ED-22).
 #[gpui::test]

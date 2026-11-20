@@ -315,5 +315,6 @@ pub static COMMANDS: &[Command] = &[
     hidden("ruqoku::ChooserUp", "cmd.chooser_up", C, &[(C, Any, "up")]),
     hidden("ruqoku::ChooserDown", "cmd.chooser_down", C, &[(C, Any, "down")]),
     hidden("ruqoku::ChooserConfirm", "cmd.chooser_confirm", C, &[(C, Any, "enter")]),
+    hidden("ruqoku::ChooserConfirmAside", "cmd.chooser_confirm_aside", C, &[(C, Any, "alt-enter")]),
     hidden("ruqoku::ChooserCancel", "cmd.chooser_cancel", C, &[(C, Any, "escape")]),
 ];

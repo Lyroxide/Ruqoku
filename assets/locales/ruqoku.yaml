@@ -449,6 +449,7 @@ cmd.tree_outdent: {en: "Outdent item", ja: "項目を一段上げる"}
 cmd.chooser_up: {en: "Previous choice", ja: "前の選択肢へ"}
 cmd.chooser_down: {en: "Next choice", ja: "次の選択肢へ"}
 cmd.chooser_confirm: {en: "Choose", ja: "決定"}
+cmd.chooser_confirm_aside: {en: "Choose, in the next pane", ja: "次のペインで決定"}
 cmd.chooser_cancel: {en: "Close the list", ja: "一覧を閉じる"}
 
 # Where shortcuts apply (§16.1)

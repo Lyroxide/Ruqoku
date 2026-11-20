@@ -1617,7 +1617,7 @@ impl Workspace {
             match ev {
                 FinderEvent::Open { item, other_pane } => {
                     let was = ws.active;
-                    let i = if *other_pane && ws.layout.count() > 1 {
+                    let i = if *other_pane {
                         ws.next_unlocked(window, cx)
                     } else {
                         ws.unlocked_pane(window, cx)

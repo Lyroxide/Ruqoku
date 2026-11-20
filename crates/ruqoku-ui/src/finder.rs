@@ -89,10 +89,12 @@ impl Finder {
             FinderKind::Commands => lang.t("finder.commands"),
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| match ev {
-            InputEvent::Change => this.refilter(cx),
-            InputEvent::PressEnter { secondary, .. } => this.confirm(this.index, *secondary, cx),
-            _ => {}
+        // Enter reaches `ChooserConfirm` once the field passes it on, and
+        // `Alt+Enter`, which the field leaves alone, `ChooserConfirmAside`.
+        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::Change = ev {
+                this.refilter(cx)
+            }
         })];
         input.update(cx, |s, cx| s.focus(window, cx));
         let mut f = Finder { kind, entries, shown: Vec::new(), index: 0, input, focus: cx.focus_handle(), _subs: subs };
@@ -223,6 +225,7 @@ impl Render for Finder {
             .on_action(cx.listener(|this, _: &ChooserUp, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &ChooserDown, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(this.index, false, cx)))
+            .on_action(cx.listener(|this, _: &ChooserConfirmAside, _, cx| this.confirm(this.index, true, cx)))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(FinderEvent::Dismissed)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(FinderEvent::Dismissed)))
             .w(px(560.0))
