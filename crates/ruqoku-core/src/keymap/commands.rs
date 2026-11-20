@@ -281,6 +281,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::SplitWithTitle", "cmd.split_with_title", W, &[(W, Any, "secondary-shift-k")]),
     shown("ruqoku::Merge", "cmd.merge", W, &[(W, Any, "secondary-shift-m")]),
     shown("ruqoku::TakeSnapshot", "cmd.take_snapshot", W, &[(W, Any, "secondary-shift-s")]),
+    shown("ruqoku::TakeSnapshotTitled", "cmd.take_snapshot_titled", W, &[]),
     // Finding things (§4.8).
     shown("ruqoku::QuickOpen", "cmd.quick_open", W, &[(W, Any, "secondary-p")]),
     shown("ruqoku::CommandPalette", "cmd.command_palette", W, &[(W, Any, "secondary-shift-p")]),

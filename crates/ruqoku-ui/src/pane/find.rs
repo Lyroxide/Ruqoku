@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::i18n;
-use ruqoku_core::project::{Reason, SnapshotKind};
+use ruqoku_core::project::Reason;
 use ruqoku_core::search::{Matcher, Query, QueryError};
 use ruqoku_editor::{DocPos, FindQuery, Translate};
 
@@ -288,10 +288,7 @@ impl Pane {
                 let m = e.read(cx).source(*src).read(cx);
                 (m.item().clone(), m.doc().clone())
             };
-            let p = self.project.read(cx).project();
-            let title = p.item(&id).map(|it| it.title.clone()).unwrap_or_default();
-            let info = p.take_snapshot(&id, &doc, SnapshotKind::Auto, &title, Some(Reason::Replace));
-            cx.emit(PaneEvent::SnapshotTaken(id, info));
+            self.project.update(cx, |p, cx| p.auto_snapshot(&id, &doc, Reason::Replace, cx));
         }
         let n = e.update(cx, |e, cx| e.replace_all(&with, cx));
         let msg = cx.t_args("find.replaced", &[("n", &i18n::format_int(n))]);

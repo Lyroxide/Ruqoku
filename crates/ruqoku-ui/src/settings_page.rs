@@ -17,11 +17,11 @@ use gpui_kit::{
 use ruqoku_core::count::CountBasis;
 use ruqoku_core::doc::ExplicitMark;
 use ruqoku_core::export::Site;
-use ruqoku_core::i18n::Lang;
+use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
-    Accent, AppSettings, BoundaryStyle, Palette, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel,
+    Accent, AppSettings, BoundaryStyle, Palette, SNAPSHOT_LIMIT, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel,
 };
 use ruqoku_core::text::Strictness;
 use ruqoku_core::util;
@@ -40,6 +40,7 @@ enum Category {
     Typesetting,
     Assists,
     Structure,
+    Snapshots,
     Project,
 }
 
@@ -51,6 +52,7 @@ impl Category {
             Category::Typesetting => "settings.typesetting",
             Category::Assists => "settings.assists",
             Category::Structure => "settings.structure",
+            Category::Snapshots => "inspector.snapshots",
             Category::Project => "settings.project",
         }
     }
@@ -702,6 +704,28 @@ impl SettingsPage {
         ]
     }
 
+    /// Snapshots (§9): the one before the first edit of the day (SN-3), and
+    /// how many automatic ones each document keeps (SN-4).
+    fn snapshots(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let lang = cx.lang();
+        let s = cx.global::<EditorConfig>().settings().clone();
+        let (min, max) = SNAPSHOT_LIMIT;
+        vec![
+            Self::row(
+                c,
+                lang.t("settings.snapshot_daily"),
+                self.toggle("snap-daily", s.snapshot_daily, cx, |this, v, cx| this.set(cx, |s| s.snapshot_daily = v)),
+            ),
+            Self::row(
+                c,
+                lang.t("settings.snapshot_limit"),
+                self.stepper("snap-limit", i18n::format_int(s.snapshot_limit as usize), cx, move |this, d, cx| {
+                    this.set(cx, |s| s.snapshot_limit = s.snapshot_limit.saturating_add_signed(d).clamp(min, max))
+                }),
+            ),
+        ]
+    }
+
     fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
@@ -801,6 +825,7 @@ impl Render for SettingsPage {
             Category::Typesetting,
             Category::Assists,
             Category::Structure,
+            Category::Snapshots,
             Category::Project,
         ];
         let mut nav = div()
@@ -839,6 +864,7 @@ impl Render for SettingsPage {
             Category::Typesetting => self.typesetting(&c, cx),
             Category::Assists => self.assists(&c, cx),
             Category::Structure => self.structure(&c, cx),
+            Category::Snapshots => self.snapshots(&c, cx),
             Category::Project => self.project(&c, cx),
         };
         let body = div()

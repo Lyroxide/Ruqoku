@@ -31,7 +31,7 @@ use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::nav::{NavEntry, NavHistory};
-use ruqoku_core::project::{ItemId, ItemKind, Project, SnapshotInfo, WritingMode, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, Project, WritingMode, display_title};
 use ruqoku_core::workspace::{CaretState, PaneState, ViewKind};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Translate, ViewSelection};
 
@@ -62,9 +62,6 @@ pub enum PaneEvent {
     /// The find bar, opened from project search, went past the last match
     /// or before the first: the next or previous result goes on (SR-4).
     FindBeyond { forward: bool },
-    /// "Replace all" took an automatic snapshot (SN-3), which the inspector
-    /// lists.
-    SnapshotTaken(ItemId, SnapshotInfo),
 }
 
 pub struct Pane {
@@ -684,6 +681,10 @@ impl Pane {
                 EditorEvent::SelectionChanged => this.caret_moved(cx),
                 EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
                 EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
+                // SN-3: Format paragraph indentation over a whole document.
+                EditorEvent::Snapshot { item, before, reason } => {
+                    this.project.update(cx, |p, cx| p.auto_snapshot(item, before, *reason, cx));
+                }
                 EditorEvent::Blurred => {}
             }),
             // The header and footer show the caret's document, the count and the selection.

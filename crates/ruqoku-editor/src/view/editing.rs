@@ -10,6 +10,7 @@ use ruqoku_core::edit::{self, Edit, InsertMode, RubyTarget};
 use ruqoku_core::history::{self, Group, Selection, StepKind};
 use ruqoku_core::i18n;
 use ruqoku_core::notation;
+use ruqoku_core::project::Reason;
 use ruqoku_core::settings::TabInserts;
 use ruqoku_core::warnings;
 use ruqoku_text::Affinity;
@@ -529,7 +530,12 @@ impl EditorView {
         };
         let mut total = None;
         for (src, range) in parts {
-            let sup = self.model(src).read(cx).config().assist.indent_suppressing.clone();
+            let (sup, text, item) = {
+                let m = self.model(src).read(cx);
+                (m.config().assist.indent_suppressing.clone(), m.doc().clone(), m.item().clone())
+            };
+            // SN-3: over a whole document, its text before is kept as a snapshot.
+            let whole = range.start == 0 && range.end >= text.len();
             let before = self.sel.in_one().filter(|(s, _)| *s == src).map_or_else(Selection::default, |(_, sel)| sel);
             let r = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Command, before, |d| {
@@ -538,6 +544,9 @@ impl EditorView {
                 })
             });
             if let Some((c, after)) = r {
+                if whole && c > 0 {
+                    cx.emit(EditorEvent::Snapshot { item, before: text, reason: Reason::Format });
+                }
                 *total.get_or_insert(0) += c;
                 if self.sel.in_one().is_some_and(|(s, _)| s == src) {
                     self.sel = ViewSelection::local(src, after);

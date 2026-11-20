@@ -863,6 +863,23 @@ fn snapshots_restore_and_prune() {
     assert!(!p.snapshots(&a).list().iter().any(|s| s.id == manual.id));
 }
 
+/// A snapshot for the first edit of the day counts for the day it was
+/// taken on; other automatic snapshots do not (SN-3).
+#[test]
+fn daily_snapshot_is_found_for_its_day() {
+    let (_dir, p) = new_project(Template::Blank);
+    let mut p = p;
+    let a = written(&mut p, "A", "初稿");
+    let today = crate::timestamp::Timestamp::now().local_date();
+    p.take_snapshot(&a, &doc("初稿"), SnapshotKind::Auto, "", Some(Reason::Replace));
+    flush(&p);
+    assert!(!p.snapshots(&a).has_daily_on(today));
+    p.take_snapshot(&a, &doc("初稿"), SnapshotKind::Auto, "", Some(Reason::Daily));
+    flush(&p);
+    assert!(p.snapshots(&a).has_daily_on(today));
+    assert!(!p.snapshots(&a).has_daily_on(today.previous_day().unwrap()));
+}
+
 /// Replace in project changes titles and texts of several items as one
 /// command: bodies are snapshotted first (SN-3), and one undo puts every
 /// title and text back (SR-5).

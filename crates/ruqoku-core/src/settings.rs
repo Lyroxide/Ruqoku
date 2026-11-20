@@ -342,6 +342,9 @@ impl AssistSettings {
     }
 }
 
+/// The range of automatic snapshots kept per document (SN-4).
+pub const SNAPSHOT_LIMIT: (u32, u32) = (1, 999);
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -375,6 +378,10 @@ pub struct AppSettings {
     /// CV-9: clicking a document in the tree that the active pane's
     /// Continuous view shows scrolls to it rather than leaving the view.
     pub tree_click_scrolls: bool,
+    /// SN-3: an automatic snapshot before the first edit of each day.
+    pub snapshot_daily: bool,
+    /// SN-4: the automatic snapshots each document keeps.
+    pub snapshot_limit: u32,
 }
 
 impl Default for AppSettings {
@@ -405,6 +412,8 @@ impl Default for AppSettings {
             continuous_titles: true,
             continuous_boundary: BoundaryStyle::Line,
             tree_click_scrolls: true,
+            snapshot_daily: false,
+            snapshot_limit: 20,
         }
     }
 }
@@ -459,6 +468,7 @@ impl AppSettings {
         self.horizontal = self.horizontal.clamped();
         self.caret_width = finite_or(self.caret_width, 2.0).clamp(1.0, 4.0);
         self.reading_speed = self.reading_speed.clamp(100, 3000);
+        self.snapshot_limit = self.snapshot_limit.clamp(SNAPSHOT_LIMIT.0, SNAPSHOT_LIMIT.1);
         self
     }
 
@@ -513,6 +523,8 @@ mod tests {
         s2.continuous_titles = false;
         s2.continuous_boundary = BoundaryStyle::Space;
         s2.tree_click_scrolls = false;
+        s2.snapshot_daily = true;
+        s2.snapshot_limit = 5;
         s2.save_to(&p).unwrap();
         let (s3, err) = AppSettings::load_from(&p);
         assert!(err.is_none());
@@ -524,9 +536,10 @@ mod tests {
         assert!(text.contains("tree_badge = \"chars\""), "{text}");
         assert!(text.contains("continuous_boundary = \"space\""), "{text}");
         // Partial files fill in defaults; out-of-range values are clamped.
-        std::fs::write(&p, "[vertical]\nsize = 200.0\n").unwrap();
+        std::fs::write(&p, "snapshot_limit = 0\n[vertical]\nsize = 200.0\n").unwrap();
         let (s4, _) = AppSettings::load_from(&p);
         assert_eq!(s4.vertical.size, 48.0);
+        assert_eq!((s4.snapshot_limit, s4.snapshot_daily), (1, false));
         assert_eq!(s4.vertical.font, FamilyId::Bundled("noto-serif-jp".into()));
         assert!(s4.reopen_last);
         assert!(s4.continuous_titles && s4.tree_click_scrolls);

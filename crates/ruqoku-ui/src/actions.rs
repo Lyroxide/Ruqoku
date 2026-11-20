@@ -40,6 +40,7 @@ gpui_kit::actions!(
         SplitWithTitle,
         Merge,
         TakeSnapshot,
+        TakeSnapshotTitled,
         QuickOpen,
         CommandPalette,
         Find,

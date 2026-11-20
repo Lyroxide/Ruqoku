@@ -78,6 +78,13 @@ pub enum EditorEvent {
     HeadingClicked(ruqoku_core::project::ItemId),
     /// A document's boundary title was double-clicked: open it alone (CV-8).
     OpenAlone(ruqoku_core::project::ItemId),
+    /// A command changed all of a document: `before` is to be kept as an
+    /// automatic snapshot (SN-3).
+    Snapshot {
+        item: ruqoku_core::project::ItemId,
+        before: Document,
+        reason: ruqoku_core::project::Reason,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

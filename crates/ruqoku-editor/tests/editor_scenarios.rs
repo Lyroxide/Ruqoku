@@ -567,6 +567,39 @@ fn another_pane_pasting_with_indentation_keeps_the_caret_on_its_text(cx: &mut Te
     assert_eq!(b.caret(cx), (1, 6));
 }
 
+/// SN-3: a document watching from a moment that has come tells its first
+/// edit with the text before it, once; one watching from a later moment
+/// tells nothing yet.
+#[gpui::test]
+fn the_first_edit_is_told_from_its_moment(cx: &mut TestAppContext) {
+    use ruqoku_editor::DocEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    setup(cx);
+    let m = model(cx, "雨", plain_assists());
+    let heard: Rc<RefCell<Vec<String>>> = Rc::default();
+    let h = heard.clone();
+    cx.update(|cx| {
+        cx.subscribe(&m, move |_, ev: &DocEvent, _| {
+            if let DocEvent::FirstEdit(before) = ev {
+                h.borrow_mut().push(before.plain_text());
+            }
+        })
+        .detach()
+    });
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    m.update(cx, |m, _| m.watch_first_edit(Some(i64::MAX)));
+    ed.press(cx, "end");
+    ed.type_text(cx, "が");
+    assert!(heard.borrow().is_empty(), "its moment has not come");
+    m.update(cx, |m, _| m.watch_first_edit(Some(0)));
+    ed.type_text(cx, "降");
+    ed.type_text(cx, "る");
+    assert_eq!(*heard.borrow(), ["雨が"]);
+    assert_eq!(m.read_with(cx, |m, _| m.watching_first_edit()), None);
+}
+
 #[gpui::test]
 fn edits_are_announced_with_what_changed(cx: &mut TestAppContext) {
     use ruqoku_core::buffer::Cause;

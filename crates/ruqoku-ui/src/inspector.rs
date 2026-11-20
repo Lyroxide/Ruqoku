@@ -248,6 +248,8 @@ impl Inspector {
                 }
             }
             ProjectEvent::Counted => cx.notify(),
+            // Listed again, as the oldest may have been pruned (SN-4).
+            ProjectEvent::SnapshotTaken(id, _) if self.one() == Some(id) => self.list_snapshots(window, cx),
             _ => {}
         }
     }
@@ -842,10 +844,11 @@ impl Inspector {
             list = list.child(div().text_xs().text_color(c.muted).child(lang.t("inspector.no_snapshots")));
         }
         for s in &self.snapshots {
-            let title = if !s.title.is_empty() {
+            // An automatic snapshot is labelled with its reason (SN-3).
+            let title = if let Some(r) = s.reason {
+                if s.title.is_empty() { lang.t(r.key()) } else { format!("{} · {}", lang.t(r.key()), s.title) }
+            } else if !s.title.is_empty() {
                 s.title.clone()
-            } else if let Some(r) = s.reason {
-                lang.t(r.key())
             } else {
                 lang.t("inspector.manual_snapshot")
             };

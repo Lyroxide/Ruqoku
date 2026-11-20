@@ -1109,6 +1109,188 @@ fn replace_all_is_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(snaps[0].title, "A");
 }
 
+/// The automatic snapshots of a document, newest first, with their texts,
+/// once the writes queued so far are done.
+fn auto_snapshots(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> Vec<(Option<Reason>, String)> {
+    win.ws.read_with(cx, |ws, cx| {
+        let p = ws.project().read(cx).project();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        let s = p.snapshots(id);
+        s.list()
+            .into_iter()
+            .filter(|i| i.kind == SnapshotKind::Auto)
+            .map(|i| (i.reason, s.read(&i.id).unwrap().plain_text()))
+            .collect()
+    })
+}
+
+/// SN-3: Format paragraph indentation over a whole document keeps the text
+/// before as an automatic snapshot; over some of its paragraphs it does not.
+#[gpui::test]
+fn formatting_a_whole_document_snapshots_it(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "一\n二", "犬");
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let doc = win.doc(cx, 0);
+    win.focus_pane(cx, 0);
+    let format = |cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::FormatIndentation), cx));
+        cx.run_until_parked();
+    };
+    win.press(cx, "ctrl-home shift-right");
+    format(cx);
+    assert_eq!(text(cx, &doc), "　一\n二");
+    assert!(auto_snapshots(cx, &win, &f.a).is_empty(), "one paragraph of two is not the whole document");
+    win.press(cx, "ctrl-home");
+    format(cx);
+    assert_eq!(text(cx, &doc), "　一\n　二");
+    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Format), "　一\n二".to_string())]);
+    // Nothing left to change: no snapshot.
+    format(cx);
+    assert_eq!(auto_snapshots(cx, &win, &f.a).len(), 1);
+    win.close(cx);
+}
+
+/// SN-3: with the setting on, the first edit of the day keeps the text
+/// before it, once, even across a restart. Off, it keeps nothing.
+#[gpui::test]
+fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-end");
+    win.type_text(cx, "あ");
+    cx.run_until_parked();
+    assert!(auto_snapshots(cx, &win, &f.a).is_empty(), "off by default");
+
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.snapshot_daily = true));
+    cx.run_until_parked();
+    win.focus_pane(cx, 0);
+    win.type_text(cx, "い");
+    cx.run_until_parked();
+    win.type_text(cx, "う");
+    cx.run_until_parked();
+    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Daily), "一二三あ".to_string())]);
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-end");
+    win.type_text(cx, "え");
+    cx.run_until_parked();
+    assert_eq!(auto_snapshots(cx, &win, &f.a).len(), 1, "today's is on disk already");
+    // Another document has its own first edit.
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.focus_pane(cx, 0);
+    win.type_text(cx, "お");
+    cx.run_until_parked();
+    assert_eq!(auto_snapshots(cx, &win, &f.b), [(Some(Reason::Daily), "四五".to_string())]);
+    win.close(cx);
+}
+
+/// SN-4: the setting for how many automatic snapshots a document keeps
+/// reaches the open project.
+#[gpui::test]
+fn snapshot_limit_setting_applies(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.snapshot_limit = 2));
+    cx.run_until_parked();
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    for t in ["1", "2", "3"] {
+        project.update(cx, |p, cx| p.auto_snapshot(&f.a, &notation::read_document(t), Reason::Replace, cx));
+    }
+    let kept: Vec<String> = auto_snapshots(cx, &win, &f.a).into_iter().map(|(_, t)| t).collect();
+    assert_eq!(kept, ["3", "2"]);
+    win.close(cx);
+}
+
+/// SN-1: Take snapshot with title asks for the title, then takes it;
+/// Esc leaves without one.
+#[gpui::test]
+fn snapshot_with_title(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.focus_pane(cx, 0);
+    let ask = |cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::TakeSnapshotTitled), cx));
+        cx.run_until_parked();
+        win.with(cx, frame);
+        assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_some()), "the title is asked for");
+    };
+    ask(cx);
+    win.press(cx, "escape");
+    assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_none()));
+    ask(cx);
+    // A click in the field is not one outside the panel.
+    win.with(cx, |w, cx| {
+        let (position, modifiers, button) = (point(px(640.0), px(116.0)), Modifiers::default(), MouseButton::Left);
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_some()), "a click in the panel keeps it");
+    win.type_text(cx, "初稿");
+    win.press(cx, "enter");
+    cx.run_until_parked();
+    assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_none()));
+    assert!(win.editor_focused(cx, 0), "back to the text");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "一二三", "Enter typed nothing into the text");
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let snaps = p.snapshots(&f.a).list();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!((snaps[0].kind, snaps[0].title.as_str()), (SnapshotKind::Manual, "初稿"));
+}
+
+/// SN-1: run from the palette while the tree has focus, Take snapshot with
+/// title applies to the documents selected in the tree; an editor command
+/// still applies to the pane's text.
+#[gpui::test]
+fn snapshot_with_title_from_the_palette(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    // Rows: Manuscript, A, B, Research, Trash; the tree is at A, which the pane shows.
+    win.focus_tree(cx);
+    win.press(cx, "up up up down shift-down ctrl-shift-p");
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("the palette").clone());
+    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Take snapshot with title", w, cx)));
+    win.press(cx, "enter");
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()), "the palette ran the command");
+    assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_some()), "the title is asked for");
+    win.type_text(cx, "章");
+    win.press(cx, "enter");
+    cx.run_until_parked();
+    // An editor command run from there still goes to the pane's text.
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-shift-p");
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("the palette").clone());
+    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Format paragraph indentation", w, cx)));
+    win.press(cx, "enter");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "　一二三");
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    for id in [&f.a, &f.b] {
+        let list = p.snapshots(id).list().into_iter();
+        let titles: Vec<String> = list.filter(|s| s.kind == SnapshotKind::Manual).map(|s| s.title).collect();
+        assert_eq!(titles, ["章"]);
+    }
+}
+
 /// ED-34: "Within selection" keeps the matches, and Replace all, to the
 /// selection the bar was opened with.
 #[gpui::test]

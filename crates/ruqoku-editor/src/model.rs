@@ -42,6 +42,9 @@ pub struct DocModel {
     title: String,
     buffer: Buffer,
     config: DocConfig,
+    /// The first edit from this Unix second on is told the text before it,
+    /// for the automatic snapshot at the first edit of the day (SN-3).
+    watch_from: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +52,10 @@ pub enum DocEvent {
     /// The text changed, and how: views of the document keep their positions
     /// on their text, and the session count reads it (TG-10).
     Edited(Arc<Delta>),
+    /// The first edit since the moment [`DocModel::watch_first_edit`] gave
+    /// is about to be told, with the text before it (SN-3). Replacing the whole text from
+    /// outside does not count.
+    FirstEdit(Document),
     /// Flush requested by the view (focus lost, AS-2).
     Flush,
 }
@@ -65,7 +72,13 @@ impl DocModel {
         config: DocConfig,
         sequence: Sequence,
     ) -> Self {
-        DocModel { item, title: title.into(), buffer: Buffer::new(doc, read_only, sequence), config }
+        DocModel {
+            item,
+            title: title.into(),
+            buffer: Buffer::new(doc, read_only, sequence),
+            config,
+            watch_from: None,
+        }
     }
 
     pub fn item(&self) -> &ItemId {
@@ -119,19 +132,49 @@ impl DocModel {
         self.buffer.retag_group(id, members);
     }
 
+    /// The first edit from Unix second `from` on emits [`DocEvent::FirstEdit`]
+    /// (SN-3); `None` watches no edit.
+    pub fn watch_first_edit(&mut self, from: Option<i64>) {
+        self.watch_from = from;
+    }
+
+    pub fn watching_first_edit(&self) -> Option<i64> {
+        self.watch_from
+    }
+
     /// Replaces the text from outside its own editing — a split, a merge,
     /// a restored snapshot, a reload — with a fresh history (ED-54).
     pub fn reset(&mut self, doc: Document, cx: &mut Context<Self>) {
-        self.edit(cx, |b| b.reset(doc));
+        self.apply(false, cx, |b| b.reset(doc));
     }
 
     /// Runs an edit on the buffer. When the text changed, every view of the
     /// document and the shell's saving hear what changed (AR-20); the delta
     /// is also returned to the caller, which has heard it then.
     pub fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> R) -> (R, Option<Arc<Delta>>) {
+        self.apply(true, cx, f)
+    }
+
+    fn apply<R>(
+        &mut self,
+        writing: bool,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Buffer) -> R,
+    ) -> (R, Option<Arc<Delta>>) {
+        // Paragraphs are shared, so keeping the text before is cheap (AR-25).
+        let now = || {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            t.map_or(0, |d| d.as_secs() as i64)
+        };
+        let watched = writing && self.watch_from.is_some_and(|from| now() >= from);
+        let before = watched.then(|| self.buffer.doc().clone());
         let r = f(&mut self.buffer);
         let delta = self.buffer.take_delta().map(Arc::new);
         if let Some(d) = &delta {
+            if let Some(before) = before {
+                self.watch_from = None;
+                cx.emit(DocEvent::FirstEdit(before));
+            }
             cx.emit(DocEvent::Edited(d.clone()));
             cx.notify();
         }

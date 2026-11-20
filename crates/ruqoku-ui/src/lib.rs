@@ -13,6 +13,7 @@ pub mod project;
 pub mod replace_preview;
 pub mod search;
 pub mod settings_page;
+pub mod snapshot_prompt;
 pub mod start;
 pub mod theme;
 pub mod tree;

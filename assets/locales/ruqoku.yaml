@@ -248,6 +248,8 @@ settings.continuous_boundary: {en: "Boundary between documents", ja: "文書の�
 settings.boundary_line: {en: "Line", ja: "線"}
 settings.boundary_space: {en: "Extra space only", ja: "余白のみ"}
 settings.tree_click_scrolls: {en: "Clicking a document in the tree scrolls to it in the continuous view", ja: "ツリーで文書をクリックしたとき連続表示の中でその文書へ移動"}
+settings.snapshot_daily: {en: "Take an automatic snapshot at the first edit of each day", ja: "その日最初の編集の前に自動スナップショットを撮る"}
+settings.snapshot_limit: {en: "Automatic snapshots kept per document", ja: "文書ごとに残す自動スナップショットの数"}
 settings.no_project: {en: "Open a project to change its settings", ja: "プロジェクトを開くと設定を変更できます"}
 settings.language: {en: "Interface language", ja: "表示言語"}
 settings.reopen_last: {en: "Reopen last project on launch", ja: "起動時に前回のプロジェクトを開く"}
@@ -421,6 +423,7 @@ cmd.split_at_caret: {en: "Split at caret", ja: "カーソル位置で分割"}
 cmd.split_with_title: {en: "Split with selection as title", ja: "選択範囲を題名にして分割"}
 cmd.merge: {en: "Merge documents", ja: "文書を結合"}
 cmd.take_snapshot: {en: "Take snapshot", ja: "スナップショットを撮る"}
+cmd.take_snapshot_titled: {en: "Take snapshot with title", ja: "題を付けてスナップショットを撮る"}
 cmd.quick_open: {en: "Quick open", ja: "クイックオープン"}
 cmd.command_palette: {en: "Command palette", ja: "コマンドパレット"}
 cmd.find: {en: "Find", ja: "検索"}

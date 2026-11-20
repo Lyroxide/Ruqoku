@@ -20,9 +20,11 @@ use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription};
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_core::project::{
-    BodyFile, ItemId, Manifest, Outcome, Project, ReadError, StoreError, Text, TextKind, ValueKind, display_title,
+    BodyFile, ItemId, Manifest, Outcome, Project, ReadError, Reason, SnapshotInfo, SnapshotKind, StoreError, Text,
+    TextKind, ValueKind, display_title,
 };
 use ruqoku_core::save_queue::SaveQueue;
+use ruqoku_core::timestamp::{Day, Timestamp};
 use ruqoku_core::warnings;
 use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, Translate};
 
@@ -43,6 +45,8 @@ pub enum ProjectEvent {
     PlainChanged(ItemId, TextKind, String),
     /// What was typed in an item's synopsis or notes is queued for saving.
     PlainSaved(ItemId),
+    /// An automatic snapshot was taken (SN-3): the inspector lists it.
+    SnapshotTaken(ItemId, SnapshotInfo),
 }
 
 /// How far a document is from being shown.
@@ -67,7 +71,24 @@ pub struct ProjectModel {
     loading: HashSet<ItemId>,
     /// Open documents no pane shows, the most recently hidden last.
     hidden: Vec<ItemId>,
+    daily: Daily,
     _subs: Vec<Subscription>,
+}
+
+/// SN-3: the documents that had their snapshot for the first edit of the
+/// writer's day, or were found to have one.
+struct Daily {
+    day: Day,
+    /// The Unix second the day ends at.
+    ends: i64,
+    done: HashSet<ItemId>,
+}
+
+impl Daily {
+    fn today() -> Daily {
+        let (day, ends) = Timestamp::local_day();
+        Daily { day, ends, done: HashSet::new() }
+    }
 }
 
 impl EventEmitter<ProjectEvent> for ProjectModel {}
@@ -80,8 +101,11 @@ impl ProjectModel {
             if g != this.cfg_gen {
                 this.cfg_gen = g;
                 this.sync_docs(cx);
+                this.snapshot_settings(cx);
             }
         })];
+        let mut project = project;
+        project.set_snapshot_limit(cx.global::<EditorConfig>().settings().snapshot_limit as usize);
         let mut m = ProjectModel {
             project,
             docs: HashMap::new(),
@@ -90,6 +114,7 @@ impl ProjectModel {
             doc_subs: HashMap::new(),
             loading: HashSet::new(),
             hidden: Vec::new(),
+            daily: Daily::today(),
             _subs: subs,
         };
         m.count_on_disk(cx);
@@ -235,6 +260,7 @@ impl ProjectModel {
         let model = cx.new(|_| DocModel::new(id.clone(), title, doc, invalid_utf8, config, sequence));
         let item = id.clone();
         let sub = cx.subscribe(&model, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
+            DocEvent::FirstEdit(before) => this.first_edit(&item, before.clone(), cx),
             DocEvent::Edited(_) => {
                 this.queue_text(&item, cx);
                 this.counts.manuscript = None;
@@ -245,7 +271,82 @@ impl ProjectModel {
         });
         self.doc_subs.insert(id.clone(), sub);
         self.docs.insert(id.clone(), model.clone());
+        self.watch_daily(id, &model, cx);
         model
+    }
+
+    // ------------------------------------------------------------ automatic snapshots (§9)
+
+    /// Keeps `before` as an automatic snapshot of `id`, taken for `reason`
+    /// (SN-3), and tells the inspector.
+    pub fn auto_snapshot(
+        &mut self,
+        id: &ItemId,
+        before: &Document,
+        reason: Reason,
+        cx: &mut Context<Self>,
+    ) -> SnapshotInfo {
+        let title = self.project.item(id).map(|it| it.title.clone()).unwrap_or_default();
+        let info = self.project.take_snapshot(id, before, SnapshotKind::Auto, &title, Some(reason));
+        cx.emit(ProjectEvent::SnapshotTaken(id.clone(), info.clone()));
+        info
+    }
+
+    /// The settings of §9 changed: the number kept (SN-4), and whether open
+    /// documents wait for their first edit of the day (SN-3).
+    fn snapshot_settings(&mut self, cx: &mut Context<Self>) {
+        let limit = cx.global::<EditorConfig>().settings().snapshot_limit as usize;
+        self.project.set_snapshot_limit(limit);
+        let docs: Vec<_> = self.docs.iter().map(|(id, m)| (id.clone(), m.clone())).collect();
+        for (id, m) in docs {
+            self.watch_daily(&id, &m, cx);
+        }
+    }
+
+    /// With the setting on, a document waits for its first edit of the day:
+    /// of today, or of tomorrow once it has had today's (SN-3). The document
+    /// reads the clock itself, so the text before an edit after midnight is
+    /// still at hand.
+    fn watch_daily(&self, id: &ItemId, m: &Entity<DocModel>, cx: &mut Context<Self>) {
+        let on = cx.global::<EditorConfig>().settings().snapshot_daily;
+        let from = on.then(|| if self.daily.done.contains(id) { self.daily.ends } else { 0 });
+        if m.read(cx).watching_first_edit() != from {
+            m.update(cx, |m, _| m.watch_first_edit(from));
+        }
+    }
+
+    /// When the writer's day has ended, forgets which documents had their
+    /// snapshot of it.
+    fn new_day(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        if now >= self.daily.ends {
+            self.daily = Daily::today();
+            self.snapshot_settings(cx);
+        }
+    }
+
+    /// The first edit of the day (SN-3): the text before it is kept unless
+    /// the document already has that snapshot from today, which a restart
+    /// within the day leaves on disk. The folder is read in the background
+    /// (AR-21).
+    fn first_edit(&mut self, id: &ItemId, before: Document, cx: &mut Context<Self>) {
+        self.new_day(cx);
+        let first = cx.global::<EditorConfig>().settings().snapshot_daily && self.daily.done.insert(id.clone());
+        if let Some(m) = self.docs.get(id).cloned() {
+            self.watch_daily(id, &m, cx);
+        }
+        if !first {
+            return;
+        }
+        let (snaps, day) = (self.project.snapshots(id), self.daily.day);
+        let taken = cx.background_spawn(async move { snaps.has_daily_on(day) });
+        let id = id.clone();
+        cx.spawn(async move |this, cx| {
+            if !taken.await {
+                let _ = this.update(cx, |this, cx| this.auto_snapshot(&id, &before, Reason::Daily, cx));
+            }
+        })
+        .detach();
     }
 
     /// Closes documents no pane shows, beyond the few most recently hidden

@@ -7,6 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+/// A calendar day.
+pub type Day = time::Date;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Timestamp(OffsetDateTime);
 
@@ -31,6 +34,20 @@ impl Timestamp {
         self.0
     }
 
+    /// The calendar day it falls on where the writer is, or in UTC when the
+    /// local offset cannot be known.
+    pub fn local_date(self) -> Day {
+        self.0.to_offset(local_offset()).date()
+    }
+
+    /// The writer's calendar day now, and the Unix second it ends at.
+    pub fn local_day() -> (Day, i64) {
+        let off = local_offset();
+        let day = OffsetDateTime::now_utc().to_offset(off).date();
+        let ends = day.next_day().map_or(i64::MAX, |d| d.midnight().assume_offset(off).unix_timestamp());
+        (day, ends)
+    }
+
     /// As a TOML date-time.
     pub fn to_toml(self) -> toml_edit::Item {
         match toml_edit::Datetime::from_str(&self.to_string()) {
@@ -48,6 +65,10 @@ impl Timestamp {
             None => Self::parse(v.as_str()?),
         }
     }
+}
+
+fn local_offset() -> time::UtcOffset {
+    time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
 }
 
 impl fmt::Display for Timestamp {
@@ -101,5 +122,14 @@ mod tests {
         let local: toml_edit::Datetime = "2026-11-11T09:00:00".parse().unwrap();
         assert_eq!(Timestamp::from_toml(Some(&toml_edit::value(local))), None);
         assert_eq!(Timestamp::from_toml(None), None);
+    }
+
+    #[test]
+    fn the_local_day_holds_now() {
+        let (day, ends) = Timestamp::local_day();
+        let now = Timestamp::now();
+        assert_eq!(now.local_date(), day);
+        assert!(now.datetime().unix_timestamp() < ends && ends - now.datetime().unix_timestamp() <= 25 * 3600);
+        assert_eq!(Timestamp::from_unix(ends).unwrap().local_date(), day.next_day().unwrap());
     }
 }

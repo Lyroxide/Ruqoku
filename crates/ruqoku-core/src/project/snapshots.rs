@@ -19,7 +19,7 @@ use super::ReadError;
 use crate::doc::Document;
 use crate::fsx;
 use crate::notation;
-use crate::timestamp::Timestamp;
+use crate::timestamp::{Day, Timestamp};
 use crate::util;
 
 /// A snapshot's ID: a ULID, which names its two files (PF-18). Holding one
@@ -178,6 +178,12 @@ impl Snapshots {
     /// is ignored (PF-18). Nothing is read through a redirection (SP-6).
     pub fn list(&self) -> Vec<SnapshotInfo> {
         list_in(&self.item_dir, &self.dir)
+    }
+
+    /// Whether an automatic snapshot for the first edit of the day was
+    /// taken on the writer's calendar day `day` (SN-3).
+    pub fn has_daily_on(&self, day: Day) -> bool {
+        self.list().iter().any(|s| s.reason == Some(Reason::Daily) && s.taken.is_some_and(|t| t.local_date() == day))
     }
 
     /// A snapshot's text.

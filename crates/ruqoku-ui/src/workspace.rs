@@ -34,7 +34,7 @@ use ruqoku_core::search::{self as rsearch, Field, Hit, Matcher, Query};
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
 use ruqoku_core::layout::{self, Layout, Node};
 use ruqoku_core::recovery::{self, RecoveredText};
-use ruqoku_core::keymap::Platform;
+use ruqoku_core::keymap::{Platform, Scope, command};
 use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, ViewKind, WindowState, WorkspaceState};
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::{self, context::WORKSPACE};
@@ -49,6 +49,7 @@ use crate::posting::{self, Chooser, ChooserEvent, Purpose};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{ItemText, SearchEvent, SearchPanel, SidebarTab, TextSource, text_range};
+use crate::snapshot_prompt::{SnapshotPrompt, SnapshotPromptEvent};
 use crate::theme::{Chrome, chrome};
 use crate::tree::{TreeCommand, TreeEvent, TreeView};
 
@@ -144,6 +145,8 @@ pub struct Workspace {
     /// Texts a crash left for recovery, offered until settled (AS-10).
     recovery: Vec<RecoveredText>,
     finder: Option<(Entity<Finder>, Subscription)>,
+    /// "Take snapshot with title" asking for the title (SN-1).
+    snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
     notices: Entity<Notices>,
     chooser: Option<(Entity<Chooser>, Subscription)>,
     save_seen: u64,
@@ -213,7 +216,7 @@ impl Workspace {
             cx.subscribe(&project, |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
                 ProjectEvent::Repaired => ws.load_report(cx),
                 ProjectEvent::TextChanged(_) | ProjectEvent::Counted | ProjectEvent::Loaded(..) => cx.notify(),
-                ProjectEvent::PlainChanged(..) | ProjectEvent::PlainSaved(_) => {}
+                ProjectEvent::PlainChanged(..) | ProjectEvent::PlainSaved(_) | ProjectEvent::SnapshotTaken(..) => {}
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
         ];
@@ -240,6 +243,7 @@ impl Workspace {
             active: 0,
             recovery: Vec::new(),
             finder: None,
+            snapshot_prompt: None,
             notices,
             chooser: None,
             save_seen: u64::MAX,
@@ -338,6 +342,10 @@ impl Workspace {
     /// Quick open or the command palette, while open.
     pub fn finder(&self) -> Option<&Entity<Finder>> {
         self.finder.as_ref().map(|(f, _)| f)
+    }
+
+    pub fn snapshot_prompt(&self) -> Option<&Entity<SnapshotPrompt>> {
+        self.snapshot_prompt.as_ref().map(|(p, _)| p)
     }
 
     /// The sidebar tab shown (§4.3).
@@ -453,9 +461,6 @@ impl Workspace {
                 });
             }
             PaneEvent::FindBeyond { forward } => self.find_beyond(i, *forward, window, cx),
-            PaneEvent::SnapshotTaken(id, info) => {
-                self.inspector.update(cx, |ins, cx| ins.snapshot_taken(id, info.clone(), cx));
-            }
         }
     }
 
@@ -787,7 +792,7 @@ impl Workspace {
     /// A command from the tree's context menu, on the items it was opened on.
     fn run_tree_command(&mut self, command: TreeCommand, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         match command {
-            TreeCommand::Snapshot => self.take_snapshots(items, window, cx),
+            TreeCommand::Snapshot => self.take_snapshots(items, "", window, cx),
             TreeCommand::Merge => self.merge_items(items, window, cx),
             TreeCommand::CopyForPosting => self.open_chooser_for(Purpose::Copy, items, window, cx),
             TreeCommand::Export => self.open_chooser_for(Purpose::Export, items, window, cx),
@@ -1338,10 +1343,33 @@ impl Workspace {
         cx.notify();
     }
 
-    /// SN-1: a snapshot of each document, written at once: the documents
-    /// selected in the tree, or the one holding the active pane's caret.
-    /// Documents not open are read in the background first (AR-21).
-    fn take_snapshots(&mut self, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+    /// SN-1: "Take snapshot with title" asks for the title first, then
+    /// snapshots the documents "Take snapshot" would have, chosen when asked.
+    fn ask_snapshot_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.subject(false, window, cx);
+        if !items.iter().any(|id| self.project.read(cx).project().is_document(id)) {
+            return;
+        }
+        self.commit_compositions(window, cx);
+        let prompt = cx.new(|cx| SnapshotPrompt::new(window, cx));
+        let sub = cx.subscribe_in(&prompt, window, move |ws: &mut Self, _, ev: &SnapshotPromptEvent, window, cx| {
+            if ws.snapshot_prompt.take().is_some() {
+                ws.restore_focus(window, cx);
+                cx.notify();
+            }
+            if let SnapshotPromptEvent::Take(title) = ev {
+                ws.take_snapshots(items.clone(), title, window, cx);
+            }
+        });
+        self.snapshot_prompt = Some((prompt, sub));
+        cx.notify();
+    }
+
+    /// SN-1: a snapshot of each document, written at once, with `title`:
+    /// the documents selected in the tree, or the one holding the active
+    /// pane's caret. Documents not open are read in the background first
+    /// (AR-21).
+    fn take_snapshots(&mut self, items: Vec<ItemId>, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
         let m = self.project.read(cx);
         let p = m.project();
@@ -1355,6 +1383,7 @@ impl Workspace {
         if open.is_empty() && files.is_empty() {
             return;
         }
+        let title = title.to_string();
         let read = cx.background_spawn(async move {
             files.into_iter().map(|(id, f)| (id, f.read().map(|b| b.doc))).collect::<Vec<_>>()
         });
@@ -1371,7 +1400,8 @@ impl Workspace {
                 }
                 let n = open.len();
                 for (id, doc) in open {
-                    let info = ws.project.read(cx).project().take_snapshot(&id, &doc, SnapshotKind::Manual, "", None);
+                    let info =
+                        ws.project.read(cx).project().take_snapshot(&id, &doc, SnapshotKind::Manual, &title, None);
                     ws.inspector.update(cx, |i, cx| i.snapshot_taken(&id, info, cx));
                 }
                 ws.notices.update(cx, |nt, cx| match (n, failed) {
@@ -1576,8 +1606,13 @@ impl Workspace {
 
     fn open_finder(&mut self, kind: FinderKind, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.clone();
+        // A command run from the palette acts where the writer was: on the
+        // tree's selection when the tree had focus (SN-1). Editor commands
+        // still go to the active pane's text.
+        let tree = self.tree.read(cx).focus_handle(cx);
+        let from_tree = tree.contains_focused(window, cx);
         let finder = cx.new(|cx| Finder::new(kind, &project, window, cx));
-        let sub = cx.subscribe_in(&finder, window, |ws: &mut Self, _, ev: &FinderEvent, window, cx| {
+        let sub = cx.subscribe_in(&finder, window, move |ws: &mut Self, _, ev: &FinderEvent, window, cx| {
             ws.close_finder(window, cx);
             match ev {
                 FinderEvent::Open { item, other_pane } => {
@@ -1593,6 +1628,13 @@ impl Workspace {
                     ws.follow(was, window, cx);
                 }
                 FinderEvent::Run(id) => {
+                    let editor = matches!(
+                        command(id).map(|c| c.scope),
+                        Some(Scope::Editor | Scope::EditorHorizontal | Scope::EditorVertical)
+                    );
+                    if from_tree && !editor {
+                        tree.focus(window, cx);
+                    }
                     if let Ok(a) = cx.build_action(id, None) {
                         window.dispatch_action(a, cx);
                     }
@@ -2272,6 +2314,7 @@ impl Render for Workspace {
         let panes = self.render_panes(&c, cx);
         let recovery = self.render_recovery(&c, cx);
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
+        let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
         let status = self.render_status_bar(&c, cx);
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
         let replace = self.replace.as_ref().map(|r| r.preview.clone());
@@ -2307,8 +2350,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &Merge, w, cx| ws.merge_documents(w, cx)))
             .on_action(cx.listener(|ws, _: &TakeSnapshot, w, cx| {
                 let items = ws.subject(false, w, cx);
-                ws.take_snapshots(items, w, cx)
+                ws.take_snapshots(items, "", w, cx)
             }))
+            .on_action(cx.listener(|ws, _: &TakeSnapshotTitled, w, cx| ws.ask_snapshot_title(w, cx)))
             .on_action(cx.listener(Self::toggle_inspector))
             .on_action(cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.toggle_continuous(w, cx)))
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
@@ -2363,6 +2407,7 @@ impl Render for Workspace {
             .when_some(chooser, |d, ch| d.child(ch))
             .when_some(replace, |d, r| d.child(r))
             .when_some(finder, |d, f| d.child(f))
+            .when_some(snapshot_prompt, |d, p| d.child(p))
             .when_some(recovery, |d, r| d.child(r))
     }
 }
