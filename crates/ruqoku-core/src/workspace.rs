@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::export::Profile;
+use crate::import;
 use crate::layout::Layout;
 use crate::project::{ItemId, WritingMode};
 
@@ -120,6 +121,10 @@ pub struct WorkspaceState {
     /// One this version does not know reads as none.
     #[serde(deserialize_with = "known_or_none")]
     pub last_profile: Option<Profile>,
+    /// What the import dialog was last set to in this project (§13.5). One
+    /// with a value this version does not know reads as none.
+    #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub last_import: Option<import::Choice>,
     /// The inspector (§4.6, SH-2).
     pub inspector_visible: bool,
     pub inspector_width: f32,
@@ -186,6 +191,7 @@ impl Default for WorkspaceState {
             active_pane: 0,
             window: None,
             last_profile: None,
+            last_import: None,
             inspector_visible: true,
             inspector_width: 280.0,
             inspector_tab: None,
@@ -317,6 +323,18 @@ mod tests {
     }
 
     /// A profile this version does not know is forgotten, and nothing else is.
+    #[test]
+    fn import_choice_is_kept() {
+        let choice = import::Choice { source: import::Source::Narou, split: import::Split::Pattern, pattern: "^◆".into(), ..import::Choice::default() };
+        let s = WorkspaceState { last_import: Some(choice.clone()), ..WorkspaceState::default() };
+        let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
+        assert_eq!(back.last_import, Some(choice));
+        let s: WorkspaceState = serde_json::from_str(r#"{"tree_width": 300.0, "last_import": {"split": "by_moon"}}"#).unwrap();
+        assert_eq!((s.tree_width, s.last_import), (300.0, None));
+        let s: WorkspaceState = serde_json::from_str(r#"{"last_import": {"source": "narou"}}"#).unwrap();
+        assert_eq!(s.last_import, Some(import::Choice { source: import::Source::Narou, ..import::Choice::default() }));
+    }
+
     #[test]
     fn unknown_profile_reads_as_none() {
         let s: WorkspaceState =

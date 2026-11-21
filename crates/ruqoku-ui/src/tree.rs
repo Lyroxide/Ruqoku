@@ -594,7 +594,7 @@ impl TreeView {
     /// Where a new item goes: after `editing`, the document being edited
     /// when the editor has focus, otherwise after the selected item; into a
     /// selected root.
-    fn new_item_place(&self, editing: Option<ItemId>, cx: &App) -> Place {
+    pub fn new_item_place(&self, editing: Option<ItemId>, cx: &App) -> Place {
         let p = self.project.read(cx).project();
         let anchor = editing.or_else(|| self.cursor.clone()).or_else(|| self.current.clone());
         let manuscript = Place::LastIn(p.manifest().manuscript.clone());
@@ -891,7 +891,9 @@ impl TreeView {
         .detach();
     }
 
-    fn finish_import(
+    /// Makes the documents read from files where `place` says, in one
+    /// command (EX-10); a file that could not be read is reported.
+    pub fn finish_import(
         &mut self,
         read: Vec<(String, Result<Vec<import::Imported>, String>)>,
         place: Place,

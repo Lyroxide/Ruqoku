@@ -18,7 +18,8 @@ use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, PromptLevel, Render,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement,
+    PathPromptOptions, PromptLevel, Render,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
@@ -42,6 +43,7 @@ use ruqoku_editor::keymap::{self, context::WORKSPACE};
 use crate::actions::*;
 use crate::compare::{Aligned, Comparison};
 use crate::finder::{Finder, FinderEvent, FinderKind};
+use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::inspector::{Inspector, InspectorEvent};
 use crate::notices::{Jump, NoticeAction, NoticeEvent, Notices};
 use crate::pane::{Pane, PaneEvent};
@@ -159,6 +161,10 @@ pub struct Workspace {
     finder: Option<(Entity<Finder>, Subscription)>,
     /// "Take snapshot with title" asking for the title (SN-1).
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
+    /// "Import text files…" asking how to read the files chosen (§13.5),
+    /// with the document being edited when it was asked for, which the
+    /// documents go after.
+    import: Option<(Entity<ImportDialog>, Option<ItemId>, Subscription)>,
     notices: Entity<Notices>,
     chooser: Option<(Entity<Chooser>, Subscription)>,
     save_seen: u64,
@@ -258,6 +264,7 @@ impl Workspace {
             compare: None,
             finder: None,
             snapshot_prompt: None,
+            import: None,
             notices,
             chooser: None,
             save_seen: u64::MAX,
@@ -429,6 +436,15 @@ impl Workspace {
     /// Quick open or the command palette, while open.
     pub fn finder(&self) -> Option<&Entity<Finder>> {
         self.finder.as_ref().map(|(f, _)| f)
+    }
+
+    pub fn import_dialog(&self) -> Option<&Entity<ImportDialog>> {
+        self.import.as_ref().map(|(d, ..)| d)
+    }
+
+    /// What the import dialog was last left at in this project.
+    pub fn last_import(&self) -> Option<&ruqoku_core::import::Choice> {
+        self.state.last_import.as_ref()
     }
 
     pub fn snapshot_prompt(&self) -> Option<&Entity<SnapshotPrompt>> {
@@ -1270,10 +1286,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The document being edited, when an editor has focus: new items go after it (TR-3).
+    fn editing(&self, window: &Window, cx: &App) -> Option<ItemId> {
+        let pane = self.active_pane().read(cx);
+        if pane.editor_focused(window, cx) { pane.item().cloned() } else { None }
+    }
+
     /// TR-3: a new item from anywhere in the window; the tree shows it.
     fn create(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.active_pane().read(cx);
-        let editing = if pane.editor_focused(window, cx) { pane.item().cloned() } else { None };
+        let editing = self.editing(window, cx);
         self.state.tree_visible = true;
         self.tree.update(cx, |t, cx| t.create(kind, editing, window, cx));
         self.save_state(cx);
@@ -2003,6 +2024,59 @@ impl Workspace {
         .detach();
     }
 
+    // ------------------------------------------------------------ import (§13.5)
+
+    /// EX-10: "Import text files…" asks for the files, then how to read them.
+    fn import_text_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self.editing(window, cx);
+        let prompt = Some(cx.t("import.pick").into());
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
+        cx.spawn_in(window, async move |ws, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| ws.open_import(paths, editing, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The import dialog for `paths`, set as this project's last import left
+    /// it (EX-11, EX-12, EX-14). The documents go where a new document
+    /// would (TR-3): after `editing` when it is set.
+    pub fn open_import(&mut self, paths: Vec<PathBuf>, editing: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        if !paths.iter().any(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))) {
+            self.notices.update(cx, |n, cx| n.text(cx.t("tree.import_txt_only"), cx));
+            return;
+        }
+        let choice = self.state.last_import.clone().unwrap_or_default();
+        let basis = self.project.read(cx).project().manifest().primary_count;
+        let dialog = cx.new(|cx| ImportDialog::new(paths, choice, basis, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, _, ev: &ImportEvent, window, cx| match ev {
+            ImportEvent::Import { files, choice } => {
+                let Some((_, editing, _)) = ws.import.take() else { return };
+                ws.state.last_import = Some(choice.clone());
+                let files = files.clone();
+                ws.tree.update(cx, |t, cx| {
+                    let place = t.new_item_place(editing, cx);
+                    t.finish_import(files, place, cx);
+                });
+                // The new documents are selected in the tree, and Mod+Z there takes them back.
+                ws.show_sidebar(SidebarTab::Tree, window, cx);
+                ws.tree.read(cx).focus_handle(cx).focus(window, cx);
+                ws.save_state(cx);
+                cx.notify();
+            }
+            ImportEvent::Cancel => {
+                if ws.import.take().is_some() {
+                    ws.restore_focus(window, cx);
+                    cx.notify();
+                }
+            }
+        });
+        dialog.read(cx).focus_handle(cx).focus(window, cx);
+        self.import = Some((dialog, editing, sub));
+        cx.notify();
+    }
+
     // ------------------------------------------------------------ copy for posting and export (§13)
 
     /// What a command acts on (EX-1, ED-45, SN-1): the tree's selection
@@ -2455,6 +2529,7 @@ impl Render for Workspace {
         let compare = self.render_compare(&c, cx);
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
         let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
+        let import = self.import.as_ref().map(|(d, ..)| d.clone());
         let status = self.render_status_bar(&c, cx);
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
         let replace = self.replace.as_ref().map(|r| r.preview.clone());
@@ -2511,6 +2586,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|ws, _: &CopyForPosting, window, cx| ws.open_chooser(Purpose::Copy, window, cx)))
             .on_action(cx.listener(|ws, _: &Export, window, cx| ws.open_chooser(Purpose::Export, window, cx)))
+            .on_action(cx.listener(|ws, _: &ImportTextFiles, window, cx| ws.import_text_files(window, cx)))
             .on_action(cx.listener(Self::next_warning))
             .on_action(cx.listener(|ws, _: &CopyKakuyomu, window, cx| ws.copy_direct(Profile::Kakuyomu, window, cx)))
             .on_action(cx.listener(|ws, _: &CopyNarou, window, cx| ws.copy_direct(Profile::Narou, window, cx)))
@@ -2548,6 +2624,7 @@ impl Render for Workspace {
             .when_some(replace, |d, r| d.child(r))
             .when_some(finder, |d, f| d.child(f))
             .when_some(snapshot_prompt, |d, p| d.child(p))
+            .when_some(import, |d, p| d.child(p))
             .when_some(compare, |d, r| d.child(r))
             .when_some(recovery, |d, r| d.child(r))
     }

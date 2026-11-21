@@ -416,6 +416,7 @@ cmd.copy_narou: {en: "Copy for 小説家になろう", ja: "小説家になろ�
 cmd.copy_plain_readings: {en: "Copy as plain text with readings", ja: "読み付きのプレーンテキストとしてコピー"}
 cmd.copy_plain_text: {en: "Copy as plain text", ja: "プレーンテキストとしてコピー"}
 cmd.export: {en: "Export…", ja: "書き出し…"}
+cmd.import_text_files: {en: "Import text files…", ja: "テキストファイルを読み込む…"}
 cmd.split_right: {en: "Split pane right", ja: "ペインを右に分割"}
 cmd.close_pane: {en: "Close pane", ja: "ペインを閉じる"}
 cmd.split_down: {en: "Split down", ja: "下に分割"}
@@ -506,6 +507,24 @@ tree.include_descendants: {en: "Include in export with descendants", ja: "下位
 tree.filter: {en: "Filter by title", ja: "タイトルで絞り込み"}
 tree.filter_none: {en: "No titles match", ja: "一致するタイトルはありません"}
 tree.imported: {en: "Imported {n} documents", ja: "{n}件の文書を読み込みました"}
+import.pick: {en: "Import", ja: "読み込む"}
+import.source: {en: "Text from", ja: "テキストの出所"}
+import.source.canonical: {en: "Ruqoku or カクヨム", ja: "Ruqoku・カクヨム"}
+import.source.narou: {en: "小説家になろう", ja: "小説家になろう"}
+import.middle_dots: {en: "Read middle-dot ruby as emphasis", ja: "中黒のルビを傍点として読む"}
+import.split: {en: "Split files", ja: "ファイルの分割"}
+import.split.never: {en: "Don’t split", ja: "分割しない"}
+import.split.episodes: {en: "At 第〇話 headings", ja: "「第〇話」の見出しで"}
+import.split.asterisks: {en: "At lines of ＊", ja: "「＊」だけの行で"}
+import.split.pattern: {en: "At lines matching…", ja: "一致する行で…"}
+import.pattern_hint: {en: "Regular expression, such as ^◆", ja: "正規表現（例：^◆）"}
+import.pattern_empty: {en: "Type the pattern of the lines to split at", ja: "分割する行のパターンを入力してください"}
+import.reading: {en: "Reading files…", ja: "ファイルを読み込み中…"}
+import.documents: {en: "{n} documents", ja: "{n}件の文書"}
+import.unreadable: {en: "Could not be read: {error}", ja: "読めませんでした：{error}"}
+import.skipped: {en: "Not .txt files, left out: {files}", ja: ".txt ではないため除外：{files}"}
+import.summary: {en: "{n} documents, {chars}", ja: "{n}件の文書、{chars}"}
+import.confirm: {en: "Import", ja: "読み込む"}
 tree.import_txt_only: {en: "Only .txt files can be imported", ja: "読み込めるのは .txt ファイルだけです"}
 tree.import_failed: {en: "Could not read {file}: {error}", ja: "{file}を読めませんでした：{error}"}
 tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く"}

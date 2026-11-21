@@ -5,13 +5,15 @@
 //! separator lines, and handed to the project as titled documents.
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 use crate::doc::{Document, ExplicitMark, Mark, Paragraph, Span, SpanKind};
 use crate::notation;
 use crate::text::{is_kana, is_kanji};
 
 /// The notation a file is written in (EX-14).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Source {
     /// Ruqoku's own notation, which カクヨム accepts (§5.2).
     #[default]
@@ -43,6 +45,92 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options { source: Source::Canonical, middle_dot_emphasis: true, separator: None }
+    }
+}
+
+/// Where a file is cut into several documents (EX-11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Split {
+    /// Each file is one document.
+    #[default]
+    Never,
+    /// At episode headings: a line starting with 第, a number and 話, such
+    /// as `第一話` or `第12話　旅立ち`.
+    Episodes,
+    /// At lines of `＊` alone, such as `＊＊＊` or `＊　＊　＊`.
+    Asterisks,
+    /// At lines matching the writer's regular expression.
+    Pattern,
+}
+
+impl Split {
+    pub const ALL: [Split; 4] = [Split::Never, Split::Episodes, Split::Asterisks, Split::Pattern];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Split::Never => "import.split.never",
+            Split::Episodes => "import.split.episodes",
+            Split::Asterisks => "import.split.asterisks",
+            Split::Pattern => "import.split.pattern",
+        }
+    }
+}
+
+const EPISODES: &str = r"^\s*第[0-9０-９〇一二三四五六七八九十百千万]+話";
+const ASTERISKS: &str = r"^\s*[＊*](\s*[＊*])*\s*$";
+
+/// What the import dialog asks (EX-11, EX-12, EX-14). A project keeps the
+/// last choice for its next import.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    pub source: Source,
+    pub middle_dot_emphasis: bool,
+    pub split: Split,
+    /// The regular expression of [`Split::Pattern`], kept while another
+    /// split is chosen.
+    pub pattern: String,
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Choice { source: Source::Canonical, middle_dot_emphasis: true, split: Split::Never, pattern: String::new() }
+    }
+}
+
+/// Why a [`Split::Pattern`] cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PatternError {
+    Empty,
+    Invalid,
+}
+
+impl PatternError {
+    pub fn key(&self) -> &'static str {
+        match self {
+            PatternError::Empty => "import.pattern_empty",
+            PatternError::Invalid => "find.error.invalid",
+        }
+    }
+}
+
+impl Choice {
+    /// The options the choice makes, or why its pattern cannot be used.
+    pub fn options(&self) -> Result<Options, PatternError> {
+        let separator = match self.split {
+            Split::Never => None,
+            Split::Episodes => Regex::new(EPISODES).ok(),
+            Split::Asterisks => Regex::new(ASTERISKS).ok(),
+            // As typed: a space in a pattern is part of it.
+            Split::Pattern => {
+                if self.pattern.is_empty() {
+                    return Err(PatternError::Empty);
+                }
+                Some(Regex::new(&self.pattern).map_err(|_| PatternError::Invalid)?)
+            }
+        };
+        Ok(Options { source: self.source, middle_dot_emphasis: self.middle_dot_emphasis, separator })
     }
 }
 
@@ -125,30 +213,52 @@ pub struct Imported {
 /// Reads decoded text into documents (EX-10, EX-11). The first takes
 /// `title`, the file name; with a separator, each matching line titles the
 /// document that follows it, and an empty part before the first is dropped.
+/// A separator line with no letters or digits, such as `＊＊＊`, gives no
+/// title: its document is numbered after the file, as a split names one
+/// (ED-43), and is dropped when empty. Blank lines next to a separator
+/// belong to neither document.
 pub fn read(text: &str, title: &str, o: &Options) -> Vec<Imported> {
-    let mut parts: Vec<(String, Vec<&str>)> = vec![(title.to_string(), Vec::new())];
+    struct Part<'a> {
+        title: Option<String>,
+        after_separator: bool,
+        lines: Vec<&'a str>,
+    }
+    let mut parts = vec![Part { title: Some(title.to_string()), after_separator: false, lines: Vec::new() }];
     for line in text.split('\n') {
         if let Some(sep) = &o.separator
             && sep.is_match(line)
         {
-            parts.push((line.trim().to_string(), Vec::new()));
+            let t = line.trim();
+            let title = t.chars().any(char::is_alphanumeric).then(|| t.to_string());
+            parts.push(Part { title, after_separator: true, lines: Vec::new() });
             continue;
         }
         if let Some(last) = parts.last_mut() {
-            last.1.push(line);
+            last.lines.push(line);
         }
     }
-    if parts.len() > 1 && parts[0].1.iter().all(|l| l.trim().is_empty()) {
+    let blank = |lines: &[&str]| lines.iter().all(|l| l.trim().is_empty());
+    if parts.len() > 1 && blank(&parts[0].lines) {
         parts.remove(0);
+    }
+    parts.retain(|p| p.title.is_some() || !blank(&p.lines));
+    if parts.is_empty() {
+        parts.push(Part { title: Some(title.to_string()), after_separator: false, lines: vec![""] });
     }
     parts
         .into_iter()
-        .map(|(title, mut lines)| {
+        .enumerate()
+        .map(|(n, mut part)| {
             // A final line break does not make an empty last paragraph.
-            while lines.len() > 1 && lines.last().is_some_and(|l| l.is_empty()) {
-                lines.pop();
+            while part.lines.len() > 1 && part.lines.last().is_some_and(|l| l.is_empty()) {
+                part.lines.pop();
             }
-            let paras = lines.iter().map(|l| read_line(l, o)).collect();
+            if part.after_separator {
+                let lead = part.lines.iter().take_while(|l| l.is_empty()).count().min(part.lines.len().saturating_sub(1));
+                part.lines.drain(..lead);
+            }
+            let paras = part.lines.iter().map(|l| read_line(l, o)).collect();
+            let title = part.title.unwrap_or_else(|| format!("{title} {}", n + 1));
             Imported { title, doc: Document::from_paragraphs(paras) }
         })
         .collect()
@@ -182,7 +292,7 @@ fn closing(c: char) -> char {
 /// Reads one line in 小説家になろう's notation (EX-14): `｜base《ruby》`
 /// and `｜base(ruby)`; bar-less `《》` after kanji only around kana;
 /// kana in parentheses directly after kanji; a bar before an opening
-/// parenthesis is an escape.
+/// parenthesis or `《` is an escape, as the Narou profile writes them.
 pub fn read_narou(line: &str) -> Paragraph {
     let chars: Vec<char> = line.chars().collect();
     let mut text = String::new();
@@ -193,27 +303,32 @@ pub fn read_narou(line: &str) -> Paragraph {
     let ruby_at = |open: usize| -> Option<(String, usize)> {
         let o = chars[open];
         let close = closing(o);
-        let end = (open + 1..chars.len()).find(|&j| chars[j] == close)?;
+        // A 《 or 》, which no reading holds, ends the search before its closer.
+        let end = (open + 1..chars.len()).find(|&j| chars[j] == close || matches!(chars[j], '《' | '》'))?;
+        (chars[end] == close).then_some(())?;
         let ruby: String = chars[open + 1..end].iter().collect();
         (!ruby.is_empty() && crate::doc::valid_ruby_text(&ruby)).then_some((ruby, end + 1))
     };
     while i < chars.len() {
         let c = chars[i];
         if BARS.contains(&c) {
-            if chars.get(i + 1).is_some_and(|&n| is_open_paren(n)) {
-                // An escaped parenthesis.
+            if chars.get(i + 1).is_some_and(|&n| is_open_paren(n) || n == '《') {
+                // An escaped parenthesis or 《.
                 text.push(chars[i + 1]);
                 kanji_from = None;
                 i += 2;
                 continue;
             }
-            // An explicit ruby: base up to 《 or an opening parenthesis.
-            let open = (i + 1..chars.len()).find(|&j| chars[j] == '《' || is_open_paren(chars[j]));
-            if let Some(open) = open
-                && open > i + 1
-                && chars[i + 1..open].iter().all(|ch| crate::doc::allowed_in_ruby_base(*ch))
-                && let Some((ruby, next)) = ruby_at(open)
-            {
+            // An explicit ruby: base up to 《, as the site documents it and
+            // the Narou profile writes it, otherwise up to an opening
+            // parenthesis. A base ends where a character it may not hold is.
+            let explicit = |opens: fn(char) -> bool| {
+                let end = (i + 1..chars.len())
+                    .find(|&j| opens(chars[j]) || !crate::doc::allowed_in_ruby_base(chars[j]))?;
+                (end > i + 1 && opens(chars[end])).then_some(())?;
+                ruby_at(end).map(|(ruby, next)| (end, ruby, next))
+            };
+            if let Some((open, ruby, next)) = explicit(|c| c == '《').or_else(|| explicit(is_open_paren)) {
                 let start = text.len();
                 text.extend(&chars[i + 1..open]);
                 spans.push(Span::new(start, text.len(), SpanKind::Ruby(ruby)));
@@ -328,6 +443,74 @@ mod tests {
         assert_eq!(p.spans, [Span::new(0, 6, SpanKind::Emphasis(Mark::Standard))]);
         let p = read_line("｜大《・》｜事《・》な", &Options { middle_dot_emphasis: false, ..o });
         assert_eq!(p.spans.len(), 2);
+    }
+
+    fn titles(docs: &[Imported]) -> Vec<&str> {
+        docs.iter().map(|d| d.title.as_str()).collect()
+    }
+
+    #[test]
+    fn split_choices() {
+        let split = |split, pattern: &str| Choice { split, pattern: pattern.into(), ..Choice::default() }.options();
+        assert!(split(Split::Never, "").unwrap().separator.is_none());
+        let episodes = split(Split::Episodes, "").unwrap().separator.unwrap();
+        for l in ["第一話", "第12話　旅立ち", "第１２話「再会」", "　第三話"] {
+            assert!(episodes.is_match(l), "{l}");
+        }
+        for l in ["第三者の話", "次第に話す", "一話", "第話"] {
+            assert!(!episodes.is_match(l), "{l}");
+        }
+        let stars = split(Split::Asterisks, "").unwrap().separator.unwrap();
+        for l in ["＊＊＊", "＊　＊　＊", "***", " ＊ "] {
+            assert!(stars.is_match(l), "{l}");
+        }
+        for l in ["＊注意", "", "　"] {
+            assert!(!stars.is_match(l), "{l}");
+        }
+        assert_eq!(split(Split::Pattern, "").unwrap_err(), PatternError::Empty);
+        let indented = split(Split::Pattern, "^　").unwrap().separator.unwrap();
+        assert!(indented.is_match("　一") && !indented.is_match("一"));
+        assert_eq!(split(Split::Pattern, "第(").unwrap_err(), PatternError::Invalid);
+        assert!(split(Split::Pattern, "^◆").unwrap().separator.unwrap().is_match("◆一"));
+        // A pattern is kept while another split is chosen.
+        let c = Choice { split: Split::Never, pattern: "第(".into(), ..Choice::default() };
+        assert!(c.options().is_ok());
+        let json = serde_json::to_string(&Choice { source: Source::Narou, ..c.clone() }).unwrap();
+        assert_eq!(serde_json::from_str::<Choice>(&json).unwrap(), Choice { source: Source::Narou, ..c });
+    }
+
+    #[test]
+    fn symbol_separators_number_their_documents() {
+        let o = Choice { split: Split::Asterisks, ..Choice::default() }.options().unwrap();
+        let docs = read("一\n\n＊＊＊\n\n二\n\n＊＊＊\n\n三\n＊＊＊\n", "話", &o);
+        assert_eq!(titles(&docs), ["話", "話 2", "話 3"]);
+        // Blank lines beside a separator belong to neither document.
+        assert_eq!(docs.iter().map(|d| d.doc.plain_text()).collect::<Vec<_>>(), ["一", "二", "三"]);
+        // A separator first numbers the first document too.
+        assert_eq!(titles(&read("＊＊＊\n一\n＊＊＊\n二", "話", &o)), ["話 1", "話 2"]);
+        // A file of separators alone is still a document.
+        assert_eq!(titles(&read("＊＊＊\n", "話", &o)), ["話"]);
+        // An episode heading keeps its document even when empty.
+        let o = Choice { split: Split::Episodes, ..Choice::default() }.options().unwrap();
+        let docs = read("第一話　始まり\n\n本文\n\n第二話\n", "f", &o);
+        assert_eq!(titles(&docs), ["第一話　始まり", "第二話"]);
+        assert_eq!(docs[0].doc.plain_text(), "本文");
+        assert!(docs[1].doc.is_empty());
+    }
+
+    /// EX-14: text exported for 小説家になろう and imported from there comes
+    /// back as the same document, apart from the emphasis character.
+    #[test]
+    fn narou_export_comes_back() {
+        use crate::export::{ExportOptions, Profile, convert_paragraph};
+        let doc = notation::read_document(
+            "　｜東京《とうきょう》へ行く。\n《《大事》》な話だ。\n漢字（かんじ）と書く。\n記号《》と｜《注》。\n｜主人公（仮）《ヒーロー》",
+        );
+        let o = Options { source: Source::Narou, ..Options::default() };
+        for p in doc.paragraphs() {
+            let line = convert_paragraph(p, Profile::Narou, &ExportOptions::default());
+            assert_eq!(&read_line(&line, &o), &**p, "{line}");
+        }
     }
 
     #[test]

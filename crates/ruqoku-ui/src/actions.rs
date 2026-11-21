@@ -23,6 +23,7 @@ gpui_kit::actions!(
         CopyPlainReadings,
         CopyPlainText,
         Export,
+        ImportTextFiles,
         NextWarning,
         SplitRight,
         SplitDown,

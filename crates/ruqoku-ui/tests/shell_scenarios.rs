@@ -1813,6 +1813,88 @@ fn text_files_dropped_on_the_tree_become_documents(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// EX-10 to EX-12, EX-14: "Import text files…" lists the documents the
+/// files become as the choices change, makes them after the selected item
+/// in one undo step, and keeps the choice for the next import.
+#[gpui::test]
+fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
+    use ruqoku_core::import::{Choice, Source, Split};
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    let dir = tempfile::TempDir::new().unwrap();
+    let novel = dir.path().join("連載.txt");
+    let text = "前書き\r\n第一話　出会い\r\n\r\n今日（きょう）は晴れ。\r\n\r\n第二話\r\n｜大《・》｜事《・》な話。\r\n";
+    // UTF-16 with a byte order mark (EX-10).
+    let bytes: Vec<u8> = "\u{FEFF}".chars().chain(text.chars()).collect::<String>().encode_utf16().flat_map(u16::to_le_bytes).collect();
+    fs::write(&novel, bytes).unwrap();
+    let png = dir.path().join("map.png");
+    fs::write(&png, b"not really").unwrap();
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    win.focus_tree(cx);
+    tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(&f.a), cx));
+    // From the Search tab, the tree comes back to show what was imported.
+    win.press(cx, "ctrl-shift-f");
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Search);
+
+    let open_dialog = |cx: &mut TestAppContext| {
+        let (novel, png) = (novel.clone(), png.clone());
+        win.ws(cx, move |ws, w, cx| ws.open_import(vec![novel, png], None, w, cx));
+        win.ws.read_with(cx, |ws, _| ws.import_dialog().cloned()).expect("the dialog is open")
+    };
+    let titles = |cx: &mut TestAppContext, d: &Entity<ruqoku_ui::import_dialog::ImportDialog>| {
+        cx.run_until_parked();
+        d.read_with(cx, |d, _| d.titles()).expect("the preview is read")
+    };
+    let dialog = open_dialog(cx);
+    assert_eq!(titles(cx, &dialog), ["連載"], "one document per file by default; the picture is left out");
+    dialog.update(cx, |d, cx| d.set_source(Source::Narou, cx));
+    win.with(cx, |w, cx| dialog.update(cx, |d, cx| d.set_split(Split::Episodes, w, cx)));
+    assert_eq!(titles(cx, &dialog), ["連載", "第一話　出会い", "第二話"]);
+    // A pattern that is not one imports nothing, from the field or the dialog.
+    win.with(cx, |w, cx| dialog.update(cx, |d, cx| d.set_split(Split::Pattern, w, cx)));
+    win.type_text(cx, "第(");
+    cx.run_until_parked();
+    win.press(cx, "enter");
+    assert_eq!(dialog.read_with(cx, |d, _| d.choice().pattern.clone()), "第(");
+    assert!(dialog.read_with(cx, |d, _| d.titles()).is_none(), "nothing is read with it");
+    assert_eq!(tree_titles(cx, &win), ["A", "B"]);
+    win.with(cx, |w, cx| dialog.update(cx, |d, cx| d.set_split(Split::Episodes, w, cx)));
+    cx.run_until_parked();
+    win.with(cx, |w, cx| dialog.read(cx).focus_handle(cx).focus(w, cx));
+    win.press(cx, "enter");
+
+    assert!(win.ws.read_with(cx, |ws, _| ws.import_dialog().is_none()), "the dialog closes");
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
+    assert_eq!(tree_titles(cx, &win), ["A", "連載", "第一話　出会い", "第二話", "B"]);
+    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let new = tree.read_with(cx, |t, cx| t.selection(cx));
+    assert_eq!(new.len(), 3, "the new documents are selected");
+    let bodies: Vec<String> = new
+        .iter()
+        .map(|id| notation::write_document(&project.read_with(cx, |p, cx| p.current_body(id, cx).unwrap())))
+        .collect();
+    assert_eq!(bodies, ["前書き\n", "｜今日《きょう》は晴れ。\n", "《《大事》》な話。\n"]);
+    let kept = Choice { source: Source::Narou, split: Split::Episodes, pattern: "第(".into(), ..Choice::default() };
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.last_import().cloned()), Some(kept.clone()));
+    assert!(win.with(cx, |w, cx| tree.read(cx).focus_handle(cx).contains_focused(w, cx)));
+    win.press(cx, "ctrl-z");
+    assert_eq!(tree_titles(cx, &win), ["A", "B"], "one undo takes the import back");
+
+    // The next import starts as this one was left; Esc leaves without one.
+    let dialog = open_dialog(cx);
+    assert_eq!(dialog.read_with(cx, |d, _| d.choice().clone()), kept);
+    win.press(cx, "escape");
+    assert!(win.ws.read_with(cx, |ws, _| ws.import_dialog().is_none()));
+    assert_eq!(tree_titles(cx, &win), ["A", "B"]);
+
+    // With no text file among them, nothing opens.
+    let png = png.clone();
+    win.ws(cx, move |ws, w, cx| ws.open_import(vec![png], None, w, cx));
+    assert!(win.ws.read_with(cx, |ws, _| ws.import_dialog().is_none()));
+    win.close(cx);
+}
+
 /// MD-9: "Include in export" off for a whole subtree in one step.
 #[gpui::test]
 fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {

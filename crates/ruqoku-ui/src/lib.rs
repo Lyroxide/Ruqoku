@@ -5,6 +5,7 @@ pub mod actions;
 pub mod app;
 pub mod compare;
 pub mod finder;
+pub mod import_dialog;
 pub mod inspector;
 pub mod notices;
 pub mod pane;

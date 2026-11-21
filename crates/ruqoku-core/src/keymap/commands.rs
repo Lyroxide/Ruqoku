@@ -261,6 +261,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::CopyPlainReadings", "cmd.copy_plain_readings", W, &[]),
     shown("ruqoku::CopyPlainText", "cmd.copy_plain_text", W, &[]),
     shown("ruqoku::Export", "cmd.export", W, &[(W, Any, "secondary-shift-e")]),
+    shown("ruqoku::ImportTextFiles", "cmd.import_text_files", W, &[]),
     // Panes (§4.4). They act on the active pane wherever focus is.
     shown("ruqoku::SplitRight", "cmd.split_right", W, &[(W, Any, "secondary-\\")]),
     shown("ruqoku::SplitDown", "cmd.split_down", W, &[(W, Any, "secondary-shift-\\")]),
