@@ -1,6 +1,5 @@
-//! Copy for posting and export (§13.2, §13.3): the profile chooser and the
-//! conversion of a subject. Writing the result — to the clipboard or a file —
-//! is the workspace's.
+//! Copy for posting (§13.2): the profile chooser and the conversion of a
+//! subject. Putting the result on the clipboard is the workspace's.
 
 use gpui_kit::{
     Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
@@ -19,21 +18,14 @@ use crate::actions::*;
 use crate::notices::Jump;
 use crate::theme::chrome;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Purpose {
-    Copy,
-    Export,
-}
-
 pub enum ChooserEvent {
-    Picked { profile: Profile, purpose: Purpose, subject: Vec<ItemId> },
+    Picked { profile: Profile, subject: Vec<ItemId> },
     Dismissed,
 }
 
 /// The profile chooser (EX-1): the project's posting sites first, then the
 /// other profiles; the one used last is preselected.
 pub struct Chooser {
-    purpose: Purpose,
     subject: Vec<ItemId>,
     profiles: Vec<Profile>,
     sites: Vec<Site>,
@@ -53,7 +45,6 @@ impl Focusable for Chooser {
 
 impl Chooser {
     pub fn new(
-        purpose: Purpose,
         subject: Vec<ItemId>,
         manifest: &Manifest,
         last: Option<Profile>,
@@ -62,7 +53,7 @@ impl Chooser {
     ) -> Self {
         let profiles = ordered_profiles(manifest);
         let index = last.and_then(|l| profiles.iter().position(|p| *p == l)).unwrap_or(0);
-        Chooser { purpose, subject, profiles, sites: manifest.sites.clone(), index, focus: cx.focus_handle(), anchor }
+        Chooser { subject, profiles, sites: manifest.sites.clone(), index, focus: cx.focus_handle(), anchor }
     }
 
     fn step(&mut self, d: isize, cx: &mut Context<Self>) {
@@ -73,11 +64,13 @@ impl Chooser {
 
     fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
         let profile = self.profiles[index.min(self.profiles.len() - 1)];
-        cx.emit(ChooserEvent::Picked { profile, purpose: self.purpose, subject: self.subject.clone() });
+        cx.emit(ChooserEvent::Picked { profile, subject: self.subject.clone() });
     }
 }
 
-fn ordered_profiles(manifest: &Manifest) -> Vec<Profile> {
+/// The profiles in the order choosers list them: the project's posting
+/// sites first (EX-1, EX-16).
+pub(crate) fn ordered_profiles(manifest: &Manifest) -> Vec<Profile> {
     let mut v: Vec<Profile> = manifest.sites.iter().map(|s| s.profile()).collect();
     for p in Profile::ALL {
         if !v.contains(&p) {
@@ -91,10 +84,7 @@ impl Render for Chooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let title = match self.purpose {
-            Purpose::Copy => lang.t("copy.title"),
-            Purpose::Export => lang.t("export.title"),
-        };
+        let title = lang.t("copy.title");
         let mut list = div()
             .key_context(CHOOSER)
             .track_focus(&self.focus)
@@ -158,17 +148,8 @@ pub struct Converted {
 
 /// Converts documents for a profile (§13.1) and checks them against the
 /// site's rules (EX-3, EX-4), telling of problems in `lang`.
-pub fn convert(
-    docs: &[(ItemId, Document)],
-    profile: Profile,
-    purpose: Purpose,
-    manifest: &Manifest,
-    lang: Lang,
-) -> Converted {
-    let mut opts = manifest.export_options();
-    if purpose == Purpose::Export && cfg!(target_os = "windows") {
-        opts.crlf = true;
-    }
+pub fn convert(docs: &[(ItemId, Document)], profile: Profile, manifest: &Manifest, lang: Lang) -> Converted {
+    let opts = manifest.export_options();
     let refs: Vec<&Document> = docs.iter().map(|(_, d)| d).collect();
     let (text, mut problems) = export::convert_documents(&refs, profile, &opts);
     let chars: usize = refs.iter().map(|d| count::count_document(d).primary(manifest.primary_count)).sum();
@@ -188,7 +169,7 @@ pub fn convert(
     Converted { text, chars, detail }
 }
 
-fn problem_text(k: &ProblemKind, lang: Lang) -> String {
+pub(crate) fn problem_text(k: &ProblemKind, lang: Lang) -> String {
     match k {
         ProblemKind::RubyBaseTooLong { max, .. }
         | ProblemKind::RubyTextTooLong { max, .. }

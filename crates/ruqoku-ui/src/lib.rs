@@ -1,9 +1,10 @@
 //! The application shell (§4): start screen, project window, tree, panes,
-//! status bar, settings and copy for posting.
+//! status bar, settings, copy for posting, import and export.
 
 pub mod actions;
 pub mod app;
 pub mod compare;
+pub mod export_dialog;
 pub mod finder;
 pub mod import_dialog;
 pub mod inspector;

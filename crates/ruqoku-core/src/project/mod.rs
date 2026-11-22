@@ -738,17 +738,25 @@ impl Project {
     /// item reached through a selected ancestor is listed once, under that
     /// ancestor. Items in the trash are never members.
     pub fn members(&self, subject: &[ItemId]) -> Vec<ItemId> {
+        self.members_at_depth(subject).into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// [`Self::members`], each with its depth in the subject: the subject's
+    /// items are its top level, at 1, and their children at 2. A root is
+    /// at 0, so that its children are the top level.
+    pub fn members_at_depth(&self, subject: &[ItemId]) -> Vec<(ItemId, usize)> {
         let selected: std::collections::HashSet<&ItemId> = subject.iter().collect();
+        let top = |id: &ItemId| if self.items.get(id).is_some_and(|i| i.kind == ItemKind::Root) { 0 } else { 1 };
         let mut out = Vec::new();
-        let mut stack: Vec<(ItemId, bool)> =
-            self.roots().into_iter().rev().filter(|r| *r != self.manifest.trash).map(|r| (r, false)).collect();
-        while let Some((id, inside)) = stack.pop() {
-            let inside = inside || selected.contains(&id);
-            if inside {
-                out.push(id.clone());
+        let mut stack: Vec<(ItemId, Option<usize>)> =
+            self.roots().into_iter().rev().filter(|r| *r != self.manifest.trash).map(|r| (r, None)).collect();
+        while let Some((id, depth)) = stack.pop() {
+            let depth = depth.or_else(|| selected.contains(&id).then(|| top(&id)));
+            if let Some(d) = depth {
+                out.push((id.clone(), d));
             }
             for c in self.children(&id).iter().rev() {
-                stack.push((c.clone(), inside));
+                stack.push((c.clone(), depth.map(|d| d + 1)));
             }
         }
         out

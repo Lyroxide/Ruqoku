@@ -233,10 +233,42 @@ copy.title: {en: "Copy for posting", ja: "投稿用にコピー"}
 copy.done: {en: "Copied {n} for {profile}", ja: "{profile}用に{n}をコピーしました"}
 copy.nothing: {en: "Open a document first", ja: "先に文書を開いてください"}
 copy.posting_site: {en: "Posting site", ja: "投稿先"}
-export.title: {en: "Export document", ja: "文書を書き出す"}
-export.done: {en: "Exported to {path} ({profile})", ja: "{path}に書き出しました（{profile}）"}
+export.done: {en: "Exported {n} files to {path} ({profile})", ja: "{path}に{n}個のファイルを書き出しました（{profile}）"}
 export.failed: {en: "Could not export: {error}", ja: "書き出せませんでした：{error}"}
 export.read_failed: {en: "“{title}” could not be read, so nothing was copied or exported: {error}", ja: "「{title}」を読み込めなかったため、コピー・書き出しを中止しました：{error}"}
+export.scope: {en: "Scope", ja: "範囲"}
+export.scope.manuscript: {en: "Whole manuscript", ja: "原稿全体"}
+export.scope.selection: {en: "Tree selection", ja: "ツリーで選択した項目"}
+export.scope.document: {en: "Current document", ja: "現在の文書"}
+export.profile: {en: "Profile", ja: "書式"}
+export.split: {en: "Files", ja: "ファイルの分け方"}
+export.split.one: {en: "One file", ja: "1つのファイル"}
+export.split.top_level: {en: "One per top-level item", ja: "最上位の項目ごと"}
+export.split.second_level: {en: "One per item at depth 2", ja: "2階層目の項目ごと"}
+export.split.document: {en: "One per document", ja: "文書ごと"}
+export.names: {en: "File names", ja: "ファイル名"}
+export.names_hint: {en: "{n} is the file’s number, {title} its title, {parent} the title above it", ja: "{n}は番号、{title}はタイトル、{parent}は一つ上の項目のタイトルになります"}
+export.names_empty: {en: "Type a file name", ja: "ファイル名を入力してください"}
+export.titles: {en: "Titles", ja: "タイトル"}
+export.titles.omit: {en: "Omit", ja: "書かない"}
+export.titles.file: {en: "File’s title as its first line", ja: "ファイルのタイトルを先頭行に"}
+export.titles.every: {en: "Every document’s title", ja: "文書ごとのタイトル"}
+export.separator: {en: "Between documents", ja: "文書の区切り"}
+export.blank_lines: {en: "Blank lines", ja: "空行"}
+export.line: {en: "Line", ja: "区切り線"}
+export.line_endings: {en: "Line endings", ja: "改行コード"}
+export.encoding: {en: "Encoding", ja: "文字コード"}
+export.bom: {en: "UTF-8 with BOM", ja: "UTF-8（BOM付き）"}
+export.reading: {en: "Reading documents…", ja: "文書を読み込み中…"}
+export.nothing: {en: "Nothing to export: only documents in the manuscript that have text and are included in export are written", ja: "書き出すものがありません。原稿の中で、本文があり書き出しに含める文書だけが書き出されます"}
+export.summary: {en: "{n} files, {chars}", ja: "{n}個のファイル、{chars}"}
+export.problems: {en: "{n} problems", ja: "{n}件の問題"}
+export.confirm: {en: "Export…", ja: "書き出す…"}
+export.pick: {en: "Export here", ja: "ここに書き出す"}
+export.overwrite: {en: "{n} of the files already exist in {path}. Replace them?", ja: "{path}にはすでに同じ名前のファイルが{n}個あります。置き換えますか？"}
+export.overwrite_go: {en: "Replace", ja: "置き換える"}
+export.inside_project: {en: "Choose a folder outside the project: export does not write into it", ja: "プロジェクトの外のフォルダを選んでください。プロジェクトの中には書き出せません"}
+export.open_folder: {en: "Open folder", ja: "フォルダを開く"}
 
 # Settings
 settings.title: {en: "Settings", ja: "設定"}

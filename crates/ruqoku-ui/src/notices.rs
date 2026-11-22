@@ -1,6 +1,7 @@
 //! Notices: brief messages in a corner of the project window, some with
 //! "Show" links into the text (EX-3). Every part of the window posts here.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -35,16 +36,19 @@ pub struct Notice {
 }
 
 /// What a notice's button does; whoever posts the notice carries it out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoticeAction {
     /// Writes what loading or rescanning repaired in memory (AS-20).
     SaveRepairs,
+    /// Opens the folder an export wrote to (EX-7).
+    OpenFolder(PathBuf),
 }
 
 impl NoticeAction {
-    pub fn key(self) -> &'static str {
+    pub fn key(&self) -> &'static str {
         match self {
             NoticeAction::SaveRepairs => "load.save_repairs",
+            NoticeAction::OpenFolder(_) => "export.open_folder",
         }
     }
 }
@@ -164,6 +168,16 @@ impl Render for Notices {
                                 .on_click(cx.listener(move |n, _, _, cx| n.dismiss(id, cx))),
                         ),
                 );
+            // An export of a whole manuscript can list many; they scroll.
+            let mut detail = div()
+                .id(SharedString::from(format!("notice-detail-{id}")))
+                .max_h(px(240.0))
+                .overflow_y_scroll()
+                // The wheel scrolls the list, not the text under it.
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap_1();
             for (k, (text, jump)) in n.detail.iter().enumerate() {
                 let mut row =
                     div().flex().gap_2().text_xs().text_color(c.muted).child(div().flex_1().child(text.clone()));
@@ -177,9 +191,12 @@ impl Render for Notices {
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(NoticeEvent::Show(j.clone())))),
                     );
                 }
-                card = card.child(row);
+                detail = detail.child(row);
             }
-            if let Some(a) = n.action {
+            if !n.detail.is_empty() {
+                card = card.child(detail);
+            }
+            if let Some(a) = n.action.clone() {
                 card = card.child(
                     div().pt_1().flex().justify_end().child(
                         Button::new(SharedString::from(format!("notice-action-{id}")))
@@ -187,7 +204,7 @@ impl Render for Notices {
                             .label(cx.t(a.key()))
                             .on_click(cx.listener(move |n, _, _, cx| {
                                 n.dismiss(id, cx);
-                                cx.emit(NoticeEvent::Action(a));
+                                cx.emit(NoticeEvent::Action(a.clone()));
                             })),
                     ),
                 );

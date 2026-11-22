@@ -1,7 +1,9 @@
 //! Export profiles and copy for posting (§13, Appendix C).
 
+use crate::count::{self, CountBasis};
 use crate::doc::{Document, Mark, Paragraph, SpanKind};
 use crate::text::{self, BAR, OPEN_RUBY};
+use crate::util;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,7 +56,7 @@ impl Site {
 }
 
 /// Project options that affect conversion (EX-13, EX-15, EX-8).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportOptions {
     pub keep_explicit_marks: bool,
     pub narou_emphasis: char,
@@ -276,31 +278,37 @@ pub fn check_document(doc_index: usize, d: &Document, profile: Profile) -> Vec<P
 pub fn convert_documents(docs: &[&Document], profile: Profile, opts: &ExportOptions) -> (String, Vec<Problem>) {
     let mut lines: Vec<String> = Vec::new();
     let mut problems = Vec::new();
-    let mut first = true;
     for (i, d) in docs.iter().enumerate() {
         if d.is_empty() {
             continue;
         }
-        if !first {
-            let n = opts.separator_blank_lines.max(if opts.separator_line.is_empty() { 0 } else { 1 });
-            lines.extend(std::iter::repeat_n(String::new(), n));
-            if !opts.separator_line.is_empty() {
-                lines.push(opts.separator_line.clone());
-                lines.extend(std::iter::repeat_n(String::new(), n));
-            }
+        if !lines.is_empty() {
+            push_separator(&mut lines, opts);
         }
-        first = false;
-        for p in d.paragraphs() {
-            lines.push(convert_paragraph(p, profile, opts));
-        }
+        lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
         problems.extend(check_document(i, d, profile));
     }
+    (finish(&lines, opts), problems)
+}
+
+/// The stitch separator between two documents (EX-8).
+fn push_separator(lines: &mut Vec<String>, opts: &ExportOptions) {
+    let n = opts.separator_blank_lines.max(if opts.separator_line.is_empty() { 0 } else { 1 });
+    lines.extend(std::iter::repeat_n(String::new(), n));
+    if !opts.separator_line.is_empty() {
+        lines.push(opts.separator_line.clone());
+        lines.extend(std::iter::repeat_n(String::new(), n));
+    }
+}
+
+/// Lines as one text, with the line endings and byte order mark chosen.
+fn finish(lines: &[String], opts: &ExportOptions) -> String {
     let nl = if opts.crlf { "\r\n" } else { "\n" };
     let mut s = lines.join(nl);
     if opts.bom {
         s.insert(0, '\u{FEFF}');
     }
-    (s, problems)
+    s
 }
 
 /// Length estimate check for Narou episodes (Appendix C, *verify*).
@@ -310,6 +318,234 @@ pub fn length_problems(site: Site, chars: usize) -> Option<ProblemKind> {
         Site::Narou if chars > 70_000 => Some(ProblemKind::TooLong { len: chars, max: 70_000 }),
         _ => None,
     }
+}
+
+// ------------------------------------------------------------ export to files (§13.3)
+
+/// What Export… writes (EX-5). Collections join these with M4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Manuscript,
+    Selection,
+    Document,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 3] = [Scope::Manuscript, Scope::Selection, Scope::Document];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Scope::Manuscript => "export.scope.manuscript",
+            Scope::Selection => "export.scope.selection",
+            Scope::Document => "export.scope.document",
+        }
+    }
+}
+
+/// How a scope is cut into files (EX-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Split {
+    One,
+    TopLevel,
+    SecondLevel,
+    PerDocument,
+}
+
+impl Split {
+    pub const ALL: [Split; 4] = [Split::One, Split::TopLevel, Split::SecondLevel, Split::PerDocument];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Split::One => "export.split.one",
+            Split::TopLevel => "export.split.top_level",
+            Split::SecondLevel => "export.split.second_level",
+            Split::PerDocument => "export.split.document",
+        }
+    }
+
+    /// The deepest level at which each member begins a file. A member
+    /// above it is a file of its own text only.
+    fn level(self) -> usize {
+        match self {
+            Split::One => 0,
+            Split::TopLevel => 1,
+            Split::SecondLevel => 2,
+            Split::PerDocument => usize::MAX,
+        }
+    }
+}
+
+/// Which titles a file holds (EX-5). A title is a line of its own, with a
+/// blank line after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Titles {
+    Omit,
+    /// The file's title, as `{title}` gives it, as its first line.
+    File,
+    /// Each document's title before its text.
+    Every,
+}
+
+impl Titles {
+    pub const ALL: [Titles; 3] = [Titles::Omit, Titles::File, Titles::Every];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Titles::Omit => "export.titles.omit",
+            Titles::File => "export.titles.file",
+            Titles::Every => "export.titles.every",
+        }
+    }
+}
+
+/// The file name template Export… starts with (EX-5).
+pub const DEFAULT_TEMPLATE: &str = "{n}_{title}.txt";
+
+/// How a scope becomes files (EX-5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Files {
+    pub split: Split,
+    /// The file name, with `{n}`, `{title}` and `{parent}` to replace.
+    pub template: String,
+    pub titles: Titles,
+}
+
+/// A member of an export's scope, in the order of §3.4.
+#[derive(Clone, Copy, Debug)]
+pub struct Member<'a> {
+    pub title: &'a str,
+    /// Its parent's title, for `{parent}`.
+    pub parent: &'a str,
+    /// Its depth in the scope, as `Project::members_at_depth` gives it.
+    pub depth: usize,
+    /// Its text; None for an item without text, or with "Include in
+    /// export" off (EX-6).
+    pub doc: Option<&'a Document>,
+}
+
+/// A file an export writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutFile {
+    pub name: String,
+    pub text: String,
+    /// Its documents' count on the basis asked for.
+    pub chars: usize,
+    /// What the profile check found (EX-3). Each problem's `doc` is the
+    /// index of a member.
+    pub problems: Vec<Problem>,
+}
+
+/// The files an export writes (EX-5 to EX-8): the members cut where the
+/// split says, and each file named by the template. Empty documents are
+/// skipped, and so is a file left with no text.
+pub fn export_files(
+    members: &[Member],
+    profile: Profile,
+    opts: &ExportOptions,
+    files: &Files,
+    basis: CountBasis,
+) -> Vec<OutFile> {
+    let text = |i: usize| members[i].doc.filter(|d| !d.is_empty());
+    // Each file: the member it stands for, and the members it holds.
+    let level = files.split.level();
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (i, m) in members.iter().enumerate() {
+        match groups.last_mut() {
+            Some((_, held)) if m.depth > level => held.push(i),
+            _ => groups.push((i, vec![i])),
+        }
+    }
+    groups.retain(|(_, held)| held.iter().any(|&i| text(i).is_some()));
+    let width = groups.len().to_string().len().max(2);
+    let title_line = |t: &str| convert_paragraph(&Paragraph::new(t), profile, opts);
+    let mut taken = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(groups.len());
+    for (k, (head, held)) in groups.iter().enumerate() {
+        let head = &members[*head];
+        let mut lines = Vec::new();
+        if files.titles == Titles::File {
+            lines.extend([title_line(head.title), String::new()]);
+        }
+        let (mut problems, mut chars, mut first) = (Vec::new(), 0, None);
+        for &i in held {
+            let Some(d) = text(i) else { continue };
+            if first.is_some() {
+                push_separator(&mut lines, opts);
+            }
+            first = first.or(Some(i));
+            if files.titles == Titles::Every {
+                lines.extend([title_line(members[i].title), String::new()]);
+            }
+            lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
+            problems.extend(check_document(i, d, profile));
+            chars += count::count_document(d).primary(basis);
+        }
+        if let Some(site) = profile.site()
+            && let Some(kind) = length_problems(site, chars)
+        {
+            problems.push(Problem { doc: first.unwrap_or_default(), para: 0, off: 0, kind });
+        }
+        let n = format!("{:0width$}", k + 1);
+        let name = unique_name(file_name(&files.template, &n, head.title, head.parent), &mut taken);
+        out.push(OutFile { name, text: finish(&lines, opts), chars, problems });
+    }
+    out
+}
+
+/// A file name from a template (EX-5): `{n}`, `{title}` and `{parent}`
+/// replaced, and characters a file name cannot hold replaced too.
+pub fn file_name(template: &str, n: &str, title: &str, parent: &str) -> String {
+    let part = |s: &str| if s.trim().is_empty() { String::new() } else { util::sanitize_folder_name(s) };
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let (value, len) = if rest.starts_with("{n}") {
+            (n.to_string(), 3)
+        } else if rest.starts_with("{title}") {
+            (part(title), 7)
+        } else if rest.starts_with("{parent}") {
+            (part(parent), 8)
+        } else {
+            ("{".to_string(), 1)
+        };
+        out.push_str(&value);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    let name = util::sanitize_folder_name(&out);
+    if name.len() <= MAX_NAME {
+        return name;
+    }
+    let ext = name.rfind('.').filter(|&i| i > 0 && name.len() - i <= 16).map_or("", |i| &name[i..]);
+    let mut end = MAX_NAME - ext.len();
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    util::sanitize_folder_name(&format!("{}{ext}", &name[..end]))
+}
+
+/// The longest name [`file_name`] gives, in bytes. File systems take 255,
+/// and a name needs room for a duplicate's number and for the temporary
+/// name the file is written under first.
+const MAX_NAME: usize = 200;
+
+/// `name`, or with a number before its extension when another file of the
+/// export has it already. Names that differ only in case are the same on
+/// some file systems.
+fn unique_name(name: String, taken: &mut std::collections::HashSet<String>) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name.as_str(), ""),
+    };
+    let mut candidate = name.clone();
+    let mut k = 2;
+    while !taken.insert(candidate.to_lowercase()) {
+        candidate = format!("{stem} ({k}){ext}");
+        k += 1;
+    }
+    candidate
 }
 
 #[cfg(test)]
@@ -361,6 +597,118 @@ mod tests {
         assert!(matches!(n[0].kind, ProblemKind::RubyBaseTooLong { len: 11, max: 10 }));
         let d = read_document("｜A&B《えー》");
         assert_eq!(check_document(0, &d, Profile::Narou)[0].kind, ProblemKind::RubySymbol);
+    }
+
+    /// A manuscript of two chapters and a story, as a scope of one item:
+    /// the root at 0, its children at 1.
+    fn manuscript(docs: &[Document]) -> Vec<Member<'_>> {
+        let rows: [(&str, &str, usize, Option<usize>); 8] = [
+            ("作品", "", 0, None),
+            ("第一章", "作品", 1, Some(0)),
+            ("第一話", "第一章", 2, Some(1)),
+            ("場面", "第一話", 3, Some(2)),
+            ("第二話", "第一章", 2, Some(3)),
+            ("第二章", "作品", 1, None),
+            ("第三話", "第二章", 2, Some(4)),
+            ("短編", "作品", 1, Some(5)),
+        ];
+        rows.iter()
+            .map(|&(title, parent, depth, doc)| Member { title, parent, depth, doc: doc.map(|i| &docs[i]) })
+            .collect()
+    }
+
+    fn files(split: Split, template: &str, titles: Titles) -> Files {
+        Files { split, template: template.into(), titles }
+    }
+
+    #[test]
+    fn files_are_cut_at_the_chosen_level() {
+        let docs: Vec<Document> = ["序", "あ", "い", "う", "え", "お"].map(read_document).into();
+        let members = manuscript(&docs);
+        let o = ExportOptions::default();
+        let names = |split| -> Vec<(String, String)> {
+            export_files(&members, Profile::PlainText, &o, &files(split, DEFAULT_TEMPLATE, Titles::Omit), CountBasis::All)
+                .into_iter()
+                .map(|f| (f.name, f.text))
+                .collect()
+        };
+        assert_eq!(names(Split::One), [("01_作品.txt".into(), "序\n\nあ\n\nい\n\nう\n\nえ\n\nお".into())]);
+        assert_eq!(
+            names(Split::TopLevel),
+            [
+                ("01_第一章.txt".to_string(), "序\n\nあ\n\nい\n\nう".to_string()),
+                ("02_第二章.txt".into(), "え".into()),
+                ("03_短編.txt".into(), "お".into()),
+            ]
+        );
+        // A chapter's own text is a file before its episodes'.
+        let second: Vec<String> = names(Split::SecondLevel).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(second, ["01_第一章.txt", "02_第一話.txt", "03_第二話.txt", "04_第三話.txt", "05_短編.txt"]);
+        assert_eq!(names(Split::SecondLevel)[1].1, "あ\n\nい", "a scene stays in its episode");
+        let each: Vec<String> = names(Split::PerDocument).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(each, ["01_第一章.txt", "02_第一話.txt", "03_場面.txt", "04_第二話.txt", "05_第三話.txt", "06_短編.txt"]);
+    }
+
+    #[test]
+    fn files_skip_what_has_no_text() {
+        let docs: Vec<Document> = ["", "あ", "", "", "", "い"].map(read_document).into();
+        let mut members = manuscript(&docs);
+        members[4].doc = None;
+        let o = ExportOptions::default();
+        let f = export_files(&members, Profile::PlainText, &o, &files(Split::TopLevel, "{n}.txt", Titles::Omit), CountBasis::All);
+        let got: Vec<(&str, &str)> = f.iter().map(|f| (f.name.as_str(), f.text.as_str())).collect();
+        assert_eq!(got, [("01.txt", "あ"), ("02.txt", "い")], "the second chapter has no text left");
+    }
+
+    #[test]
+    fn files_write_titles() {
+        let docs: Vec<Document> = ["序", "あ", "い", "う", "え", "お"].map(read_document).into();
+        let members = manuscript(&docs);
+        let o = ExportOptions { separator_line: "＊".into(), ..Default::default() };
+        let first = |titles| {
+            export_files(&members, Profile::PlainText, &o, &files(Split::TopLevel, "{n}", titles), CountBasis::All)
+                .swap_remove(1)
+                .text
+        };
+        assert_eq!(first(Titles::File), "第二章\n\nえ");
+        let f = export_files(&members[1..5], Profile::PlainText, &o, &files(Split::One, "{n}", Titles::Every), CountBasis::All);
+        assert_eq!(f[0].text, "第一章\n\n序\n\n＊\n\n第一話\n\nあ\n\n＊\n\n場面\n\nい\n\n＊\n\n第二話\n\nう");
+        // A title is written for the site, so that it is not read as ruby.
+        let doc = read_document("本文");
+        let m = [Member { title: "《序》", parent: "", depth: 0, doc: Some(&doc) }];
+        let f = export_files(&m, Profile::Kakuyomu, &o, &files(Split::One, "{n}", Titles::File), CountBasis::All);
+        assert_eq!(f[0].text, "｜《序》\n\n本文");
+    }
+
+    #[test]
+    fn file_names_follow_the_template() {
+        assert_eq!(file_name("{n}_{parent}_{title}.txt", "07", "第一話", "第一章"), "07_第一章_第一話.txt");
+        assert_eq!(file_name("{title}.txt", "01", "a/b: {parent}?", "x"), "a_b_ {parent}_.txt", "values are not read as placeholders");
+        assert_eq!(file_name("{x}{n}{", "01", "", ""), "{x}01{");
+        assert_eq!(file_name("{parent}{title}.txt", "01", "CON", " "), "_CON.txt");
+        let long = file_name(DEFAULT_TEMPLATE, "01", &"長".repeat(100), "");
+        assert!(long.len() <= MAX_NAME && long.starts_with("01_長長") && long.ends_with("長.txt"), "{long}");
+        assert_eq!(file_name(&format!(".{}x", " ".repeat(199)), "01", "", ""), "_", "still a name once shortened");
+        let docs: Vec<Document> = (0..100).map(|i| read_document(&format!("本文{i}"))).collect();
+        let m: Vec<Member> = docs.iter().map(|d| Member { title: "同じ", parent: "", depth: 1, doc: Some(d) }).collect();
+        let o = ExportOptions::default();
+        let f = export_files(&m, Profile::PlainText, &o, &files(Split::PerDocument, "{title}.txt", Titles::Omit), CountBasis::All);
+        assert_eq!((f[0].name.as_str(), f[1].name.as_str(), f[99].name.as_str()), ("同じ.txt", "同じ (2).txt", "同じ (100).txt"));
+        let f = export_files(&m, Profile::PlainText, &o, &files(Split::PerDocument, "{n}", Titles::Omit), CountBasis::All);
+        assert_eq!((f[0].name.as_str(), f[99].name.as_str()), ("001", "100"), "numbers are as wide as the last");
+    }
+
+    #[test]
+    fn files_carry_their_problems_and_counts() {
+        let docs: Vec<Document> = ["序", "｜一二三四五六七八九十一《じゅういち》", "い", "う", "え", "お"].map(read_document).into();
+        let members = manuscript(&docs);
+        let o = ExportOptions { crlf: true, bom: true, ..Default::default() };
+        let f = export_files(&members, Profile::Narou, &o, &files(Split::TopLevel, "{n}", Titles::Omit), CountBasis::All);
+        let kinds: Vec<(usize, &ProblemKind)> = f[0].problems.iter().map(|p| (p.doc, &p.kind)).collect();
+        assert_eq!(kinds, [(2, &ProblemKind::RubyBaseTooLong { len: 11, max: 10 }), (1, &ProblemKind::TooShort { len: 14, min: 200 })]);
+        assert_eq!(f[0].chars, 14, "readings are not counted");
+        assert!(f[1].text.starts_with('\u{FEFF}'));
+        assert!(f[0].text.contains("\r\n\r\n"));
     }
 
     #[test]

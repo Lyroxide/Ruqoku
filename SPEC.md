@@ -1211,6 +1211,8 @@ The fastest path for a web-novel author: finish an episode, copy, paste into the
 | Line endings | LF, CRLF | LF (CRLF on Windows) |
 | Encoding | UTF-8, UTF-8 with BOM | UTF-8 |
 
+  The top level of a scope is the manuscript's children, or the selected items or the current document themselves; a root selected in the tree is like the whole manuscript, its children the top level. An item above the level files are cut at makes a file of its own text only, so a chapter's own text comes before its episodes'. A file's title is that of the item it is cut at (for one file of the whole manuscript, the project title), and `{parent}` is the title above it. `{n}` has as many digits as the number of files, and at least two; files that would have the same name get a number after it, and a name too long for file systems is shortened. A title is a line of its own, followed by a blank line. Export does not write into the project's folder. Collections join the scopes with M4.
+
 - **EX-6** Items with "Include in export" off are skipped. Empty documents are skipped. Research is never exported.
 - **EX-7** The dialog shows a summary before writing (number of files, total characters, problems found by the profile check) and, after writing, offers to open the destination folder. Existing files are overwritten only after confirmation.
 - **EX-8** The **stitch separator** placed between consecutive documents within one output is a project setting: *N* blank lines (default 1), or a custom line such as `＊＊＊` surrounded by blank lines.

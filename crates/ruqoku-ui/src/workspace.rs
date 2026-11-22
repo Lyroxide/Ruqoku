@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::doc::Document;
-use ruqoku_core::export::Profile;
+use ruqoku_core::export::{self, Files, Profile, Split, Titles};
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{
@@ -43,12 +43,13 @@ use ruqoku_editor::keymap::{self, context::WORKSPACE};
 use crate::actions::*;
 use crate::compare::{Aligned, Comparison};
 use crate::finder::{Finder, FinderEvent, FinderKind};
+use crate::export_dialog::{self, ExportDialog, ExportEvent, Pending, ScopeMember};
 use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::inspector::{Inspector, InspectorEvent};
 use crate::notices::{Jump, NoticeAction, NoticeEvent, Notices};
 use crate::pane::{Pane, PaneEvent};
 use crate::placement;
-use crate::posting::{self, Chooser, ChooserEvent, Purpose};
+use crate::posting::{self, Chooser, ChooserEvent};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{ItemText, SearchEvent, SearchPanel, SidebarTab, TextSource, text_range};
@@ -165,6 +166,8 @@ pub struct Workspace {
     /// with the document being edited when it was asked for, which the
     /// documents go after.
     import: Option<(Entity<ImportDialog>, Option<ItemId>, Subscription)>,
+    /// "Export…" (§13.3).
+    export: Option<(Entity<ExportDialog>, Subscription)>,
     notices: Entity<Notices>,
     chooser: Option<(Entity<Chooser>, Subscription)>,
     save_seen: u64,
@@ -229,6 +232,7 @@ impl Workspace {
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
                 NoticeEvent::Action(NoticeAction::SaveRepairs) => ws.save_repairs(cx),
+                NoticeEvent::Action(NoticeAction::OpenFolder(dir)) => cx.open_with_system(dir),
             }),
             // The title bar shows the project title, the status bar the manuscript count.
             cx.observe(&project, |_, _, cx| cx.notify()),
@@ -265,6 +269,7 @@ impl Workspace {
             finder: None,
             snapshot_prompt: None,
             import: None,
+            export: None,
             notices,
             chooser: None,
             save_seen: u64::MAX,
@@ -440,6 +445,10 @@ impl Workspace {
 
     pub fn import_dialog(&self) -> Option<&Entity<ImportDialog>> {
         self.import.as_ref().map(|(d, ..)| d)
+    }
+
+    pub fn export_dialog(&self) -> Option<&Entity<ExportDialog>> {
+        self.export.as_ref().map(|(d, _)| d)
     }
 
     /// What the import dialog was last left at in this project.
@@ -897,8 +906,8 @@ impl Workspace {
         match command {
             TreeCommand::Snapshot => self.take_snapshots(items, "", window, cx),
             TreeCommand::Merge => self.merge_items(items, window, cx),
-            TreeCommand::CopyForPosting => self.open_chooser_for(Purpose::Copy, items, window, cx),
-            TreeCommand::Export => self.open_chooser_for(Purpose::Export, items, window, cx),
+            TreeCommand::CopyForPosting => self.open_chooser_for(items, window, cx),
+            TreeCommand::Export => self.open_export(Some(items), window, cx),
             TreeCommand::EmptyTrash => self.delete_for_good(None, window, cx),
             TreeCommand::Duplicate => self.duplicate_items(items, window, cx),
             TreeCommand::DeletePermanently => self.delete_for_good(Some(items), window, cx),
@@ -2097,12 +2106,12 @@ impl Workspace {
         pane.item().cloned().into_iter().collect()
     }
 
-    fn open_chooser(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let subject = self.subject(true, window, cx);
-        self.open_chooser_for(purpose, subject, window, cx);
+        self.open_chooser_for(subject, window, cx);
     }
 
-    fn open_chooser_for(&mut self, purpose: Purpose, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_chooser_for(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         if subject.is_empty() {
             self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
             return;
@@ -2110,12 +2119,12 @@ impl Workspace {
         let anchor = self.active_pane().update(cx, |p, cx| p.caret_anchor(cx));
         let manifest = self.project.read(cx).project().manifest().clone();
         let last = self.state.last_profile;
-        let chooser = cx.new(|cx| Chooser::new(purpose, subject, &manifest, last, anchor, cx));
+        let chooser = cx.new(|cx| Chooser::new(subject, &manifest, last, anchor, cx));
         let sub = cx.subscribe_in(&chooser, window, |ws: &mut Self, _, ev: &ChooserEvent, window, cx| match ev {
-            ChooserEvent::Picked { profile, purpose, subject } => {
-                let (profile, purpose, subject) = (*profile, *purpose, subject.clone());
+            ChooserEvent::Picked { profile, subject } => {
+                let (profile, subject) = (*profile, subject.clone());
                 ws.close_chooser(window, cx);
-                ws.run_profile(profile, purpose, subject, window, cx);
+                ws.copy(profile, subject, window, cx);
             }
             ChooserEvent::Dismissed => ws.close_chooser(window, cx),
         });
@@ -2137,17 +2146,10 @@ impl Workspace {
             self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
             return;
         }
-        self.run_profile(profile, Purpose::Copy, subject, window, cx);
+        self.copy(profile, subject, window, cx);
     }
 
-    fn run_profile(
-        &mut self,
-        profile: Profile,
-        purpose: Purpose,
-        subject: Vec<ItemId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn copy(&mut self, profile: Profile, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         // AS-2: flush before copy and export. Open documents are converted
         // as they are in memory, so nothing here waits for the writes.
         let lang = cx.lang();
@@ -2155,7 +2157,7 @@ impl Workspace {
         let model = self.project.read(cx);
         model.queue().flush_soon();
         let converted = match model.documents_of(&subject, cx) {
-            Ok(docs) => posting::convert(&docs, profile, purpose, model.project().manifest(), lang),
+            Ok(docs) => posting::convert(&docs, profile, model.project().manifest(), lang),
             Err((id, e)) => {
                 let title = model.project().item(&id).map(|it| display_title(it, lang)).unwrap_or_default();
                 let msg = lang.t_args("export.read_failed", &[("title", &title), ("error", &e.message(lang))]);
@@ -2163,45 +2165,202 @@ impl Workspace {
                 return;
             }
         };
-        let export_name =
-            subject.first().and_then(|s| model.project().item(s)).map(|it| display_title(it, lang)).unwrap_or_default();
         self.state.last_profile = Some(profile);
         self.save_state(cx);
-        let pname = lang.t(profile.key());
         let sticky = !converted.detail.is_empty();
-        match purpose {
-            Purpose::Copy => {
-                cx.write_to_clipboard(ClipboardItem::new_string(converted.text));
-                let msg =
-                    lang.t_args("copy.done", &[("n", &lang.format_chars(converted.chars)), ("profile", &pname)]);
-                self.notices.update(cx, |n, cx| n.post(msg, converted.detail, false, sticky, cx));
+        cx.write_to_clipboard(ClipboardItem::new_string(converted.text));
+        let msg = lang.t_args(
+            "copy.done",
+            &[("n", &lang.format_chars(converted.chars)), ("profile", &lang.t(profile.key()))],
+        );
+        self.notices.update(cx, |n, cx| n.post(msg, converted.detail, false, sticky, cx));
+    }
+
+    /// EX-5: "Export…", set to the whole manuscript, or to `selection` when
+    /// the tree's menu asked for it. The tree's selection and the active
+    /// pane's document are the other scopes.
+    fn open_export(&mut self, selection: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        // AS-2: flush before export. Open documents are exported as they are in memory.
+        self.commit_compositions(window, cx);
+        let initial = if selection.is_some() { export::Scope::Selection } else { export::Scope::Manuscript };
+        let selection = selection.unwrap_or_else(|| self.tree.read(cx).selection(cx));
+        let document = self.active_pane().read(cx).item().cloned();
+        let model = self.project.read(cx);
+        model.queue().flush_soon();
+        let p = model.project();
+        let m = p.manifest();
+        let title = |id: &ItemId| match p.item(id) {
+            _ if *id == m.manuscript => m.title.clone(),
+            Some(it) => display_title(it, lang),
+            None => String::new(),
+        };
+        let subjects = [
+            (export::Scope::Manuscript, vec![m.manuscript.clone()]),
+            (export::Scope::Selection, selection),
+            (export::Scope::Document, Vec::from_iter(document)),
+        ];
+        let mut texts = HashMap::new();
+        let mut scopes = Vec::new();
+        for (scope, subject) in subjects {
+            if subject.is_empty() {
+                continue;
             }
-            Purpose::Export => {
-                let name = format!("{}.txt", ruqoku_core::util::sanitize_folder_name(&export_name));
-                let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
-                let rx = cx.prompt_for_new_path(&dir, Some(&name));
-                let (text, detail) = (converted.text, converted.detail);
-                cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(path))) = rx.await {
-                        // EX-9: export never changes the project; the file is written atomically.
-                        let r = fsx::write_atomic(&path, text.as_bytes());
-                        let _ = this.update(cx, |ws: &mut Workspace, cx| {
-                            ws.notices.update(cx, |n, cx| match r {
-                                Ok(()) => {
-                                    let msg = lang.t_args(
-                                        "export.done",
-                                        &[("path", &path.display().to_string()), ("profile", &pname)],
-                                    );
-                                    n.post(msg, detail, false, sticky, cx)
-                                }
-                                Err(e) => n.error(lang.t_args("export.failed", &[("error", &e.to_string())]), cx),
-                            })
+            let mut members = Vec::new();
+            // EX-6: research is never exported.
+            for (id, depth) in p.members_at_depth(&subject).into_iter().filter(|(id, _)| p.in_manuscript(id)) {
+                let Some(it) = p.item(&id) else { continue };
+                let text = it.kind.has_text() && it.include_in_export;
+                if text && !texts.contains_key(&id) {
+                    texts.insert(id.clone(), model.export_text(&id, cx));
+                }
+                let parent = it.parent.as_ref().map(&title).unwrap_or_default();
+                members.push(ScopeMember { title: title(&id), parent, depth, text, id });
+            }
+            scopes.push((scope, members));
+        }
+        let profiles = posting::ordered_profiles(m);
+        let profile = self.state.last_profile.filter(|p| profiles.contains(p)).unwrap_or(profiles[0]);
+        let mut opts = m.export_options();
+        opts.crlf = cfg!(target_os = "windows");
+        let files = Files { split: Split::TopLevel, template: export::DEFAULT_TEMPLATE.into(), titles: Titles::Omit };
+        let choice = export_dialog::Choice { scope: initial, profile, files, opts };
+        let basis = m.primary_count;
+        let texts: Vec<_> = texts.into_iter().collect();
+        let dialog = cx.new(|cx| ExportDialog::new(scopes, texts, choice, profiles, basis, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, dialog, ev: &ExportEvent, window, cx| match ev {
+            ExportEvent::Choose(pending) => ws.choose_export_folder(dialog.clone(), pending.clone(), window, cx),
+            ExportEvent::Cancel => ws.close_export(window, cx),
+        });
+        dialog.read(cx).focus_handle(cx).focus(window, cx);
+        self.export = Some((dialog, sub));
+        cx.notify();
+    }
+
+    fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether `dialog` is still the export dialog open: an answer to a
+    /// question it asked is dropped once it was cancelled.
+    fn is_export(&self, dialog: &Entity<ExportDialog>) -> bool {
+        self.export.as_ref().is_some_and(|(d, _)| d == dialog)
+    }
+
+    fn choose_export_folder(
+        &mut self,
+        dialog: Entity<ExportDialog>,
+        pending: Pending,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = Some(cx.t("export.pick").into());
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt });
+        cx.spawn_in(window, async move |ws, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| ws.export_to(dialog, dir, pending, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Writes the files `dialog` showed into `dir`, asking first when that
+    /// replaces files there (EX-7). The project's own folder is refused, so
+    /// that export cannot write over the project (EX-9).
+    fn export_to(
+        &mut self,
+        dialog: Entity<ExportDialog>,
+        dir: PathBuf,
+        pending: Pending,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_export(&dialog) {
+            return;
+        }
+        let root = self.project.read(cx).project().root().to_path_buf();
+        let paths: Vec<PathBuf> = pending.files.iter().map(|f| dir.join(&f.name)).collect();
+        let target = dir.clone();
+        let check = cx.background_spawn(async move {
+            let inside = target.canonicalize().ok().zip(root.canonicalize().ok()).is_some_and(|(d, r)| d.starts_with(r));
+            // A link is replaced too, even one to nothing.
+            (inside, paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).count())
+        });
+        cx.spawn_in(window, async move |ws, cx| {
+            let (inside, existing) = check.await;
+            let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
+                let lang = cx.lang();
+                if !ws.is_export(&dialog) {
+                    return;
+                }
+                if inside {
+                    ws.notices.update(cx, |n, cx| n.error(lang.t("export.inside_project"), cx));
+                    return;
+                }
+                if existing == 0 {
+                    ws.write_export(dir, pending, window, cx);
+                    return;
+                }
+                let msg = lang.t_args(
+                    "export.overwrite",
+                    &[("n", &i18n::format_int(existing)), ("path", &dir.display().to_string())],
+                );
+                let answers = [lang.t("export.overwrite_go"), lang.t("common.cancel")];
+                let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+                let rx = window.prompt(PromptLevel::Warning, &msg, None, &answers, cx);
+                cx.spawn_in(window, async move |ws, cx| {
+                    if let Ok(0) = rx.await {
+                        let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
+                            if ws.is_export(&dialog) {
+                                ws.write_export(dir, pending, window, cx);
+                            }
                         });
                     }
                 })
                 .detach();
+            });
+        })
+        .detach();
+    }
+
+    fn write_export(&mut self, dir: PathBuf, pending: Pending, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        self.close_export(window, cx);
+        self.state.last_profile = Some(pending.profile);
+        self.save_state(cx);
+        let (files, to) = (pending.files.clone(), dir.clone());
+        let write = cx.background_spawn(async move {
+            for f in files.iter() {
+                // EX-9: export never changes the project; each file is written atomically.
+                fsx::write_atomic(&to.join(&f.name), f.text.as_bytes()).map_err(|e| format!("{}: {e}", f.name))?;
             }
-        }
+            Ok::<(), String>(())
+        });
+        cx.spawn(async move |ws, cx| {
+            let r = write.await;
+            let _ = ws.update(cx, |ws: &mut Workspace, cx| {
+                ws.notices.update(cx, |n, cx| match r {
+                    Ok(()) => {
+                        let msg = lang.t_args(
+                            "export.done",
+                            &[
+                                ("n", &i18n::format_int(pending.files.len())),
+                                ("path", &dir.display().to_string()),
+                                ("profile", &lang.t(pending.profile.key())),
+                            ],
+                        );
+                        n.post_with(msg, pending.detail, false, true, Some(NoticeAction::OpenFolder(dir)), cx)
+                    }
+                    Err(e) => n.error(lang.t_args("export.failed", &[("error", &e)]), cx),
+                })
+            });
+        })
+        .detach();
     }
 
     // ------------------------------------------------------------ rendering
@@ -2530,6 +2689,7 @@ impl Render for Workspace {
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
         let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
         let import = self.import.as_ref().map(|(d, ..)| d.clone());
+        let export = self.export.as_ref().map(|(d, _)| d.clone());
         let status = self.render_status_bar(&c, cx);
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
         let replace = self.replace.as_ref().map(|r| r.preview.clone());
@@ -2584,8 +2744,8 @@ impl Render for Workspace {
                 Platform::Mac => ws.find_in_project(w, cx),
                 Platform::Other => ws.find(true, w, cx),
             }))
-            .on_action(cx.listener(|ws, _: &CopyForPosting, window, cx| ws.open_chooser(Purpose::Copy, window, cx)))
-            .on_action(cx.listener(|ws, _: &Export, window, cx| ws.open_chooser(Purpose::Export, window, cx)))
+            .on_action(cx.listener(|ws, _: &CopyForPosting, window, cx| ws.open_chooser(window, cx)))
+            .on_action(cx.listener(|ws, _: &Export, window, cx| ws.open_export(None, window, cx)))
             .on_action(cx.listener(|ws, _: &ImportTextFiles, window, cx| ws.import_text_files(window, cx)))
             .on_action(cx.listener(Self::next_warning))
             .on_action(cx.listener(|ws, _: &CopyKakuyomu, window, cx| ws.copy_direct(Profile::Kakuyomu, window, cx)))
@@ -2625,6 +2785,7 @@ impl Render for Workspace {
             .when_some(finder, |d, f| d.child(f))
             .when_some(snapshot_prompt, |d, p| d.child(p))
             .when_some(import, |d, p| d.child(p))
+            .when_some(export, |d, p| d.child(p))
             .when_some(compare, |d, r| d.child(r))
             .when_some(recovery, |d, r| d.child(r))
     }

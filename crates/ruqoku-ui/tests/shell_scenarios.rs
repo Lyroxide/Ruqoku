@@ -1895,6 +1895,84 @@ fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// EX-5 to EX-7, EX-9: "Export…" lists the files its choice writes and
+/// writes them where asked, open text as it is in memory. Research and
+/// items left out of export are not written (EX-6), and nothing is written
+/// into the project's folder. A file already there is replaced only when the
+/// writer says so, and the notice offers the folder.
+#[gpui::test]
+fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
+    use ruqoku_core::export::{Scope, Split, Titles};
+    setup(cx);
+    let f = fixture();
+    {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
+        let n = p.create_item(ItemKind::Text, "N", Place::LastIn(research)).unwrap();
+        let c = p.create_item(ItemKind::Text, "C", Place::LastIn(ms)).unwrap();
+        p.save_text(&n, notation::read_document("資料"), Vec::new());
+        p.save_text(&c, notation::read_document("六"), Vec::new());
+        p.set_meta(&[c], MetaChange::IncludeInExport(false)).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+    }
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.press(cx, "end");
+    win.type_text(cx, "四");
+    win.press(cx, "ctrl-shift-e");
+    let dialog = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned());
+    let names = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        dialog(cx).expect("the dialog is open").read_with(cx, |d, _| d.names()).expect("the files are made")
+    };
+    assert_eq!(names(cx), ["01_A.txt", "02_B.txt"], "the whole manuscript, a file per top-level item");
+    dialog(cx).unwrap().update(cx, |d, cx| {
+        d.set_split(Split::One, cx);
+        d.set_titles(Titles::Every, cx);
+        d.set_crlf(false, cx);
+    });
+    assert_eq!(names(cx), ["01_t.txt"], "named after the project");
+    let out = tempfile::TempDir::new().unwrap();
+    let dir = out.path().to_path_buf();
+    // Enter in the dialog asks for a folder.
+    let export_to = |cx: &mut TestAppContext, to: &Path| {
+        win.press(cx, "enter");
+        let to = to.to_path_buf();
+        cx.simulate_path_prompt_response(move |_| Some(vec![to]));
+        cx.run_until_parked();
+    };
+    export_to(cx, &dir);
+    assert!(dialog(cx).is_none(), "the dialog closes");
+    assert_eq!(fs::read_to_string(dir.join("01_t.txt")).unwrap(), "A\n\n一二三四\n\nB\n\n四五");
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let action = notices.read_with(cx, |n, _| n.list().iter().find_map(|n| n.action.clone()));
+    assert_eq!(action, Some(NoticeAction::OpenFolder(dir.clone())));
+
+    // From the tree's menu, the items it was opened on.
+    fs::write(dir.join("01_B.txt"), "old").unwrap();
+    emit(cx, &win, TreeEvent::Run(TreeCommand::Export, vec![f.b.clone()]));
+    assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.choice().scope), Scope::Selection);
+    assert_eq!(names(cx), ["01_B.txt"]);
+    // Not into the project's own folder (EX-9).
+    export_to(cx, &f.root.join("items"));
+    assert!(!f.root.join("items").join("01_B.txt").exists());
+    let refused = cx.update(|cx| cx.t("export.inside_project"));
+    assert!(notices.read_with(cx, |n, _| n.list().iter().any(|n| n.text == refused)));
+    assert!(dialog(cx).is_some());
+    let (replace, cancel) = cx.update(|cx| (cx.t("export.overwrite_go"), cx.t("common.cancel")));
+    export_to(cx, &dir);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(&cancel);
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(dir.join("01_B.txt")).unwrap(), "old", "Cancel keeps it");
+    assert!(dialog(cx).is_some());
+    export_to(cx, &dir);
+    cx.simulate_prompt_answer(&replace);
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(dir.join("01_B.txt")).unwrap(), "四五");
+    win.close(cx);
+}
+
 /// MD-9: "Include in export" off for a whole subtree in one step.
 #[gpui::test]
 fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
@@ -2381,7 +2459,7 @@ fn repairs_are_saved_from_the_report(cx: &mut TestAppContext) {
     fs::write(dir.join("item.toml"), &toml).unwrap();
     let win = open(cx, &f.root);
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
-    let action = notices.read_with(cx, |n, _| n.list().iter().find_map(|n| n.action));
+    let action = notices.read_with(cx, |n, _| n.list().iter().find_map(|n| n.action.clone()));
     assert_eq!(action, Some(NoticeAction::SaveRepairs));
     notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(NoticeAction::SaveRepairs)));
     cx.run_until_parked();
@@ -2409,7 +2487,7 @@ fn outside_items_needing_repair_are_reported(cx: &mut TestAppContext) {
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let report = notices.read_with(cx, |n, cx| {
         let want = cx.t("rescan.repaired");
-        n.list().iter().find(|n| n.text == want).map(|n| (n.action, n.detail.len()))
+        n.list().iter().find(|n| n.text == want).map(|n| (n.action.clone(), n.detail.len()))
     });
     assert_eq!(report, Some((Some(NoticeAction::SaveRepairs), 1)));
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());

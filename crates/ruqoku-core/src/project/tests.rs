@@ -1263,6 +1263,11 @@ fn members_of_a_subject() {
         p.members(&[s3.clone(), s21.clone(), ch1.clone()]),
         [ch1.clone(), s1.clone(), s2.clone(), s21.clone(), s3.clone()]
     );
+    // The subject's items are its top level; a root's children are.
+    let depths = |subject: &[ItemId]| -> Vec<usize> { p.members_at_depth(subject).into_iter().map(|(_, d)| d).collect() };
+    assert_eq!(depths(std::slice::from_ref(&ch1)), [1, 2, 2, 3]);
+    assert_eq!(depths(&[s3.clone(), s21.clone(), ch1.clone()]), [1, 2, 2, 3, 1]);
+    assert_eq!(depths(std::slice::from_ref(&ms)), [0, 1, 2, 2, 3, 1, 2]);
     assert_eq!(p.members(std::slice::from_ref(&ms)).len(), 7, "the root and its six untrashed items");
     assert!(p.members(std::slice::from_ref(&gone)).is_empty(), "trashed items are never members");
     assert_eq!(p.members(std::slice::from_ref(&research)), [research.clone(), img]);

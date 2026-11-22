@@ -748,27 +748,43 @@ impl ProjectModel {
                 if !it.kind.has_text() || (&id != s && !it.include_in_export) {
                     continue;
                 }
-                let doc = match self.docs.get(&id) {
-                    Some(m) => {
-                        let m = m.read(cx);
-                        // TA-9: the unconfirmed indent is written blank.
-                        let mut paras: Vec<Paragraph> = m.doc().paragraphs().iter().map(|p| (**p).clone()).collect();
-                        for b in m.buffer().blank_on_save() {
-                            if let Some(p) = paras.get_mut(b) {
-                                *p = Paragraph::default();
-                            }
-                        }
-                        Document::from_paragraphs(paras)
-                    }
-                    None => match self.project.read_body(&id) {
-                        Ok(b) => b.doc,
-                        Err(e) => return Err((id, e)),
-                    },
-                };
-                out.push((id, doc));
+                match self.export_text(&id, cx).read() {
+                    Ok(doc) => out.push((id, doc)),
+                    Err(e) => return Err((id, e)),
+                }
             }
         }
         Ok(out)
+    }
+
+    /// A document's text as export takes it, to read on any thread: an open
+    /// one's as it is now, another's from its file.
+    pub fn export_text(&self, id: &ItemId, cx: &App) -> ExportText {
+        let Some(m) = self.docs.get(id) else { return ExportText::File(self.project.body_file(id)) };
+        let m = m.read(cx);
+        // TA-9: the unconfirmed indent is written blank.
+        let mut paras: Vec<Paragraph> = m.doc().paragraphs().iter().map(|p| (**p).clone()).collect();
+        for b in m.buffer().blank_on_save() {
+            if let Some(p) = paras.get_mut(b) {
+                *p = Paragraph::default();
+            }
+        }
+        ExportText::Open(Document::from_paragraphs(paras))
+    }
+}
+
+/// A document's text for export ([`ProjectModel::export_text`]).
+pub enum ExportText {
+    Open(Document),
+    File(BodyFile),
+}
+
+impl ExportText {
+    pub fn read(self) -> Result<Document, ReadError> {
+        match self {
+            ExportText::Open(d) => Ok(d),
+            ExportText::File(f) => f.read().map(|b| b.doc),
+        }
     }
 }
 
