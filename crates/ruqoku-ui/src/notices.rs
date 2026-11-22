@@ -73,26 +73,15 @@ impl EventEmitter<NoticeEvent> for Notices {}
 impl Notices {
     /// A message that goes by itself.
     pub fn text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.post(text.into(), Vec::new(), false, false, cx);
+        self.post_with(text.into(), Vec::new(), false, false, None, cx);
     }
 
     /// An error, shown until dismissed.
     pub fn error(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.post(text.into(), Vec::new(), true, true, cx);
+        self.post_with(text.into(), Vec::new(), true, true, None, cx);
     }
 
-    pub fn post(
-        &mut self,
-        text: String,
-        detail: Vec<(String, Option<Jump>)>,
-        error: bool,
-        sticky: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.post_with(text, detail, error, sticky, None, cx);
-    }
-
-    /// A notice with a button that acts on what it reports.
+    /// A notice, with a button that acts on what it reports when there is an `action`.
     pub fn post_with(
         &mut self,
         text: String,

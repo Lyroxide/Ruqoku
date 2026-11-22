@@ -280,10 +280,7 @@ impl Inspector {
                         this.texts_of = Some(id);
                         this.apply_reveal(window, cx);
                     }
-                    (Err(e), _) | (_, Err(e)) => {
-                        let msg = cx.t_args("doc.read_failed", &[("error", &e.message(cx.lang()))]);
-                        this.notices.update(cx, |n, cx| n.error(msg, cx));
-                    }
+                    (Err(e), _) | (_, Err(e)) => this.read_failed(&e, cx),
                 }
                 cx.notify();
             });
@@ -379,6 +376,11 @@ impl Inspector {
     fn refused(&mut self, e: StoreError, cx: &mut Context<Self>) {
         let msg = cx.t(e.key());
         self.notices.update(cx, |n, cx| n.text(msg, cx));
+    }
+
+    fn read_failed(&mut self, e: &ruqoku_core::project::ReadError, cx: &mut Context<Self>) {
+        let msg = cx.t_args("doc.read_failed", &[("error", &e.message(cx.lang()))]);
+        self.notices.update(cx, |n, cx| n.error(msg, cx));
     }
 
     /// MD-4: Enter adds the keyword typed, creating it when the project
@@ -483,10 +485,7 @@ impl Inspector {
                     this.notices.update(cx, |n, cx| n.text(cx.t("snapshot.taken"), cx));
                     cx.notify();
                 }
-                Err(e) => {
-                    let msg = cx.t_args("doc.read_failed", &[("error", &e.message(cx.lang()))]);
-                    this.notices.update(cx, |n, cx| n.error(msg, cx));
-                }
+                Err(e) => this.read_failed(&e, cx),
             });
         })
         .detach();
@@ -529,11 +528,7 @@ impl Inspector {
             let _ = this.update_in(cx, |this: &mut Inspector, window, cx| {
                 let (current, snapshot) = match r {
                     Ok(t) => t,
-                    Err(e) => {
-                        let msg = cx.t_args("doc.read_failed", &[("error", &e.message(cx.lang()))]);
-                        this.notices.update(cx, |n, cx| n.error(msg, cx));
-                        return;
-                    }
+                    Err(e) => return this.read_failed(&e, cx),
                 };
                 // The open text may have changed during the read: that one is kept.
                 let current = this.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone()).unwrap_or(current);

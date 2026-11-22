@@ -2132,7 +2132,7 @@ impl Workspace {
             "copy.done",
             &[("n", &lang.format_chars(converted.chars)), ("profile", &lang.t(profile.key()))],
         );
-        self.notices.update(cx, |n, cx| n.post(msg, converted.detail, false, sticky, cx));
+        self.notices.update(cx, |n, cx| n.post_with(msg, converted.detail, false, sticky, None, cx));
     }
 
     /// EX-5: "Export…", set to the whole manuscript, or to `selection` when

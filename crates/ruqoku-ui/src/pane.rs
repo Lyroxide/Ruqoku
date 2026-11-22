@@ -469,11 +469,7 @@ impl Pane {
     /// The item whose title the header can edit: the document shown, or
     /// the one item the Continuous view stitches. A fixed root keeps its name.
     pub fn titled_item(&self, cx: &App) -> Option<ItemId> {
-        let id = match self.continuous.as_slice() {
-            [] => self.item.clone()?,
-            [one] => one.clone(),
-            _ => return None,
-        };
+        let (id, _) = self.subject_view()?;
         let p = self.project.read(cx).project();
         (p.item(&id).is_some() && !p.is_fixed_root(&id)).then_some(id)
     }
