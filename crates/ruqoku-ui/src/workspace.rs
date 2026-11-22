@@ -1193,13 +1193,7 @@ impl Workspace {
             }
         }
         if !reps.is_empty() {
-            let result = self.project.update(cx, |m, cx| {
-                let r = m.command(cx, |p| p.replace_in_project(&reps));
-                if let Ok(o) = &r {
-                    m.apply_texts(&o.texts, cx);
-                }
-                r
-            });
+            let result = self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.replace_in_project(&reps)));
             match result {
                 Ok(_) => {
                     let (n, items) = (i18n::format_int(n), i18n::format_int(reps.len()));
@@ -1352,13 +1346,7 @@ impl Workspace {
             let original = p.item(&id).map(|it| display_title(it, lang)).unwrap_or_default();
             (sel.head.pos, lang.t_args("split.new_title", &[("title", &original)]))
         };
-        let r = self.project.update(cx, |m, cx| {
-            let r = m.command(cx, |p| p.split(&id, &current, at, &title));
-            if let Ok(o) = &r {
-                m.apply_texts(&o.texts, cx);
-            }
-            r
-        });
+        let r = self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.split(&id, &current, at, &title)));
         match r {
             Ok(o) => {
                 if let Some(new) = o.subject {
@@ -1389,16 +1377,27 @@ impl Workspace {
             Ok(p) => p,
             Err(e) => return self.refused(e, cx),
         };
+        let read = self.read_texts(&plan, cx);
+        cx.spawn_in(window, async move |ws, cx| {
+            let texts = read.await;
+            let _ = ws.update_in(cx, |ws, window, cx| ws.finish_merge(plan, texts, window, cx));
+        })
+        .detach();
+    }
+
+    /// Reads in the background (AR-21) each item's synopsis and notes, and
+    /// its body unless it is open. None when one of them cannot be read.
+    fn read_texts(&self, items: &[ItemId], cx: &App) -> Task<Option<Vec<(Option<Document>, String, String)>>> {
         let m = self.project.read(cx);
         let p = m.project();
-        let files: Vec<_> = plan
+        let files: Vec<_> = items
             .iter()
             .map(|id| {
                 let body = m.open_doc(id).is_none().then(|| p.body_file(id));
                 (body, p.plain_file(id, TextKind::Synopsis), p.plain_file(id, TextKind::Notes))
             })
             .collect();
-        let read = cx.background_spawn(async move {
+        cx.background_spawn(async move {
             let mut texts = Vec::new();
             for (body, synopsis, notes) in files {
                 let body = match body {
@@ -1408,12 +1407,7 @@ impl Workspace {
                 texts.push((body, synopsis.read().ok()?, notes.read().ok()?));
             }
             Some(texts)
-        });
-        cx.spawn_in(window, async move |ws, cx| {
-            let texts = read.await;
-            let _ = ws.update_in(cx, |ws, window, cx| ws.finish_merge(plan, texts, window, cx));
         })
-        .detach();
     }
 
     /// Merges once the texts are read; open documents give theirs as they
@@ -1437,13 +1431,7 @@ impl Workspace {
             input.synopses.push(synopsis);
             input.notes.push(notes);
         }
-        let r = self.project.update(cx, |m, cx| {
-            let r = m.command(cx, |p| p.merge(&plan, input));
-            if let Ok(o) = &r {
-                m.apply_texts(&o.texts, cx);
-            }
-            r
-        });
+        let r = self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.merge(&plan, input)));
         match r {
             Ok(o) => {
                 if let Some(s) = o.subject {
@@ -1613,26 +1601,7 @@ impl Workspace {
             Ok(p) => p,
             Err(e) => return self.refused(e, cx),
         };
-        let m = self.project.read(cx);
-        let p = m.project();
-        let files: Vec<_> = plan
-            .iter()
-            .map(|id| {
-                let body = m.open_doc(id).is_none().then(|| p.body_file(id));
-                (id.clone(), body, p.plain_file(id, TextKind::Synopsis), p.plain_file(id, TextKind::Notes))
-            })
-            .collect();
-        let read = cx.background_spawn(async move {
-            let mut texts = Vec::new();
-            for (id, body, synopsis, notes) in files {
-                if let Some(f) = body {
-                    texts.push((id.clone(), TextKind::Body, Text::Body(f.read().ok()?.doc)));
-                }
-                texts.push((id.clone(), TextKind::Synopsis, Text::Plain(synopsis.read().ok()?)));
-                texts.push((id, TextKind::Notes, Text::Plain(notes.read().ok()?)));
-            }
-            Some(texts)
-        });
+        let read = self.read_texts(&plan, cx);
         cx.spawn_in(window, async move |ws, cx| {
             let texts = read.await;
             let _ = ws.update_in(cx, |ws, window, cx| ws.finish_duplicate(items, plan, texts, window, cx));
@@ -1644,11 +1613,19 @@ impl Workspace {
         &mut self,
         items: Vec<ItemId>,
         plan: Vec<ItemId>,
-        texts: Option<Vec<(ItemId, TextKind, Text)>>,
+        read: Option<Vec<(Option<Document>, String, String)>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut texts) = texts else { return self.refused(StoreError::TextUnavailable, cx) };
+        let Some(read) = read else { return self.refused(StoreError::TextUnavailable, cx) };
+        let mut texts = Vec::new();
+        for (id, (body, synopsis, notes)) in plan.iter().zip(read) {
+            if let Some(doc) = body {
+                texts.push((id.clone(), TextKind::Body, Text::Body(doc)));
+            }
+            texts.push((id.clone(), TextKind::Synopsis, Text::Plain(synopsis)));
+            texts.push((id.clone(), TextKind::Notes, Text::Plain(notes)));
+        }
         // Typing went on during the read: a composition begun meanwhile is part of the text.
         self.commit_compositions(window, cx);
         for id in &plan {

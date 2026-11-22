@@ -172,6 +172,20 @@ impl ProjectModel {
         r
     }
 
+    /// Runs a command that writes texts, as [`Self::command`] does, and gives
+    /// open documents the texts it wrote.
+    pub fn command_with_texts(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Project) -> Result<Outcome, StoreError>,
+    ) -> Result<Outcome, StoreError> {
+        let r = self.command(cx, f);
+        if let Ok(o) = &r {
+            self.apply_texts(&o.texts, cx);
+        }
+        r
+    }
+
     /// Adds a label, status or keyword to the project and returns its ID (MD-4).
     pub fn add_value(&mut self, kind: ValueKind, name: &str, color: &str, cx: &mut Context<Self>) -> String {
         self.values(cx, |p| p.add_value(kind, name, color))
@@ -210,13 +224,18 @@ impl ProjectModel {
     /// Closes the documents open from items and their descendants, which are
     /// about to be deleted, so that nothing writes their files again.
     fn close_for_good(&mut self, ids: &[ItemId]) {
-        for id in ids.iter().flat_map(|i| self.project.subtree(i)) {
-            self.docs.remove(&id);
-            self.doc_subs.remove(&id);
-            self.counts.open.remove(&id);
-            self.counts.disk.remove(&id);
-            self.hidden.retain(|h| *h != id);
+        for id in ids.iter().flat_map(|i| self.project.subtree(i)).collect::<Vec<_>>() {
+            self.forget(&id);
         }
+    }
+
+    /// Forgets an item that is gone: its open document and its counts.
+    fn forget(&mut self, id: &ItemId) {
+        self.docs.remove(id);
+        self.doc_subs.remove(id);
+        self.counts.open.remove(id);
+        self.counts.disk.remove(id);
+        self.hidden.retain(|h| h != id);
     }
 
     /// Changes project settings (§15) and queues the manifest.
@@ -323,11 +342,7 @@ impl ProjectModel {
         let reported = self.project.repairs().len();
         let r = self.project.apply_scan(scan, cx.lang());
         for id in &r.removed {
-            self.docs.remove(id);
-            self.doc_subs.remove(id);
-            self.counts.open.remove(id);
-            self.counts.disk.remove(id);
-            self.hidden.retain(|h| h != id);
+            self.forget(id);
         }
         for t in &r.texts {
             match (&t.text, self.docs.get(&t.id).cloned()) {

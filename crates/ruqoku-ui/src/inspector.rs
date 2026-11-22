@@ -538,11 +538,7 @@ impl Inspector {
                 // The open text may have changed during the read: that one is kept.
                 let current = this.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone()).unwrap_or(current);
                 let r = this.project.update(cx, |m, cx| {
-                    let r = m.command(cx, |p| p.restore_snapshot(&id, &current, snapshot));
-                    if let Ok(o) = &r {
-                        m.apply_texts(&o.texts, cx);
-                    }
-                    r
+                    m.command_with_texts(cx, |p| p.restore_snapshot(&id, &current, snapshot))
                 });
                 match r {
                     Ok(_) => {
