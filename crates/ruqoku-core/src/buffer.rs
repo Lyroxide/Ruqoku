@@ -204,19 +204,10 @@ impl Buffer {
         mode: InsertMode,
         before: Selection,
     ) -> Option<Edit> {
-        if self.read_only {
-            return None;
-        }
-        let e = edit::replace(&mut self.doc, range, frag, mode);
-        let after = Selection::caret(e.inserted_end);
-        if !e.change.is_noop() {
-            self.assist.map_through(&e.change);
-            self.history.close_group();
-            let seq = self.history.record(kind, vec![e.change.clone()], before, after, AssistUndoInfo::default());
-            self.history.close_group();
-            self.applied(Cause::Edit { kind, seq }, vec![e.change.clone()]);
-        }
-        Some(e)
+        self.command(kind, before, |doc| {
+            let e = edit::replace(doc, range, frag, mode);
+            (vec![e.change.clone()], Selection::caret(e.inserted_end), e)
+        })
     }
 
     /// Runs a command that edits the document and returns its changes (span

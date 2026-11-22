@@ -521,15 +521,12 @@ fn non_ruby_clusters(p: &Paragraph, range: Range<usize>) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Toggles emphasis over a selection (RB-8): one decision for the whole
-/// selection, applied paragraph by paragraph.
-pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
-    let (a, b) = (sel.start.min(sel.end), sel.start.max(sel.end));
-    let mut out = EmphasisOutcome::default();
-    let emphasised = |p: &Paragraph, g: &Range<usize>| {
-        p.spans.iter().any(|s| !s.kind.is_ruby() && s.start <= g.start && g.end <= s.end)
-    };
+/// Each paragraph from `a` to `b` with the part of it selected, when not
+/// empty, and the grapheme clusters there that carry no ruby; and whether
+/// any selected cluster carries ruby (ED-2).
+fn selected_clusters(doc: &Document, a: Pos, b: Pos) -> (Vec<(usize, Range<usize>, Vec<Range<usize>>)>, bool) {
     let mut parts = Vec::new();
+    let mut skipped_ruby = false;
     for para in a.para..=b.para {
         let p = doc.para(para);
         let r = if para == a.para { a.off } else { 0 }..if para == b.para { b.off } else { p.len() };
@@ -538,12 +535,23 @@ pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
         }
         let clusters = non_ruby_clusters(p, r.clone());
         if clusters.len() < text::grapheme_count(&p.text[r.clone()]) {
-            out.skipped_ruby = true;
+            skipped_ruby = true;
         }
-        if !clusters.is_empty() {
-            parts.push((para, r, clusters));
-        }
+        parts.push((para, r, clusters));
     }
+    (parts, skipped_ruby)
+}
+
+/// Toggles emphasis over a selection (RB-8): one decision for the whole
+/// selection, applied paragraph by paragraph.
+pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
+    let (a, b) = (sel.start.min(sel.end), sel.start.max(sel.end));
+    let emphasised = |p: &Paragraph, g: &Range<usize>| {
+        p.spans.iter().any(|s| !s.kind.is_ruby() && s.start <= g.start && g.end <= s.end)
+    };
+    let (mut parts, skipped_ruby) = selected_clusters(doc, a, b);
+    parts.retain(|(_, _, clusters)| !clusters.is_empty());
+    let mut out = EmphasisOutcome { changes: Vec::new(), skipped_ruby };
     let all = parts.iter().all(|(para, _, clusters)| clusters.iter().all(|g| emphasised(doc.para(*para), g)));
     for (para, r, clusters) in parts {
         let p = doc.para(para).clone();
@@ -593,17 +601,10 @@ pub fn set_emphasis_mark(doc: &mut Document, sel: Range<Pos>, mark: Mark) -> Emp
         }
         return out;
     }
-    for para in a.para..=b.para {
-        let p = doc.para(para).clone();
-        let r = if para == a.para { a.off } else { 0 }..if para == b.para { b.off } else { p.len() };
-        if r.is_empty() {
-            continue;
-        }
-        let clusters = non_ruby_clusters(&p, r.clone());
-        if clusters.len() < text::grapheme_count(&p.text[r.clone()]) {
-            out.skipped_ruby = true;
-        }
-        let mut spans = subtract(&p.spans, &r, |s| !s.kind.is_ruby());
+    let (parts, skipped_ruby) = selected_clusters(doc, a, b);
+    out.skipped_ruby = skipped_ruby;
+    for (para, r, clusters) in parts {
+        let mut spans = subtract(&doc.para(para).spans, &r, |s| !s.kind.is_ruby());
         for g in clusters {
             spans.push(Span::new(g.start, g.end, SpanKind::Emphasis(mark)));
         }
