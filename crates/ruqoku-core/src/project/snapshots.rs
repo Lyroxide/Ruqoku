@@ -267,4 +267,27 @@ mod tests {
         assert!(SnapshotId::parse("../x").is_none());
         assert!(SnapshotId::parse(&util::new_ulid()).is_some());
     }
+
+    #[test]
+    fn pruning_keeps_manual_snapshots() {
+        let d = tempfile::TempDir::new().unwrap();
+        let s = Snapshots::new(d.path().to_path_buf());
+        fs::create_dir_all(s.dir()).unwrap();
+        let mut autos = Vec::new();
+        for k in 0..5 {
+            let kind = if k == 0 { SnapshotKind::Manual } else { SnapshotKind::Auto };
+            let i = SnapshotInfo::new(SnapshotId::generate(), kind, "", None, 0);
+            fs::write(s.body_path(&i.id), "x\n").unwrap();
+            fs::write(s.description_path(&i.id), i.to_toml()).unwrap();
+            if kind == SnapshotKind::Auto {
+                autos.push(i.id);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        prune(d.path(), 2).unwrap();
+        let left: Vec<SnapshotId> = s.list().into_iter().map(|i| i.id).collect();
+        assert_eq!(left.len(), 3);
+        assert!(left.contains(&autos[3]) && left.contains(&autos[2]) && !left.contains(&autos[0]));
+        assert_eq!(fs::read_dir(s.dir()).unwrap().count(), 6);
+    }
 }

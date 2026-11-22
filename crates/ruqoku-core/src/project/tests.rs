@@ -446,6 +446,33 @@ fn stale_undo_refused() {
     assert!(p.in_trash(&a));
 }
 
+/// Steps composed in one transaction see each other's results, as split
+/// and merge do (ED-43 to ED-45), and undo as one command.
+#[test]
+fn compound_steps_see_each_other() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let rs = p.manifest().research.clone();
+    let x = text(&mut p, ItemKind::Text, "X", Place::LastIn(rs.clone()));
+    let y = text(&mut p, ItemKind::Text, "Y", Place::LastIn(rs.clone()));
+    let ((a, b), changed) = p
+        .run(|p| {
+            let a = p.create_in(ItemKind::Text, "A", &Place::LastIn(ms.clone()))?;
+            let b = p.create_in(ItemKind::Text, "B", &Place::After(a.clone()))?;
+            p.move_in(std::slice::from_ref(&x), &Place::LastIn(a.clone()))?;
+            p.move_in(std::slice::from_ref(&y), &Place::LastIn(a.clone()))?;
+            Ok((a, b))
+        })
+        .unwrap();
+    p.record(Some(a.clone()), changed);
+    assert_eq!(p.children(&ms), &[a.clone(), b.clone()]);
+    assert_eq!(p.children(&a), &[x.clone(), y.clone()]);
+    assert_eq!(reopen(&p).children(&a), &[x.clone(), y.clone()]);
+    p.undo().unwrap().unwrap();
+    assert!(p.in_trash(&a) && p.in_trash(&b));
+    assert_eq!(p.children(&rs), &[x, y]);
+}
+
 #[test]
 fn history_depth() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -460,7 +487,8 @@ fn history_depth() {
         n += 1;
     }
     assert!(n >= 100, "{n}");
-    assert_eq!(p.item(&a).unwrap().title, (249 - n).to_string());
+    assert_eq!(n, 200);
+    assert_eq!(p.item(&a).unwrap().title, "49");
 }
 
 #[test]

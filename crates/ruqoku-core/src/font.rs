@@ -92,4 +92,10 @@ mod tests {
             assert_eq!(id.to_string(), s);
         }
     }
+
+    #[test]
+    fn defaults_per_mode() {
+        assert_eq!(FamilyId::default_for(WritingMode::Vertical).to_string(), "noto-serif-jp");
+        assert_eq!(FamilyId::default_for(WritingMode::Horizontal).to_string(), "noto-sans-jp");
+    }
 }

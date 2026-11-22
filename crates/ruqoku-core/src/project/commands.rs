@@ -291,7 +291,7 @@ impl Project {
     /// Runs `f` as one transaction. On success every changed item is written
     /// (AS-3) and the states before are returned; on failure they are put
     /// back.
-    fn run<R>(
+    pub(super) fn run<R>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<R, StoreError>,
     ) -> Result<(R, Touched), StoreError> {
@@ -383,7 +383,7 @@ impl Project {
     }
 
     /// Records a finished command on the undo stack.
-    fn record(&mut self, subject: Option<ItemId>, changed: Touched) {
+    pub(super) fn record(&mut self, subject: Option<ItemId>, changed: Touched) {
         self.record_with_texts(subject, changed, Vec::new());
     }
 
