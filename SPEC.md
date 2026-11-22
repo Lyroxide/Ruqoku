@@ -1427,6 +1427,9 @@ Caret movement keys are listed in §5.5.
 
 - **SH-20** Settings ▸ Keyboard lists every command with its context and current shortcuts, searchable by command name (in either language) or by pressing a key combination.
 - **SH-21** A shortcut is changed by selecting the command and pressing the new keys. A command may have several shortcuts. A conflict within the same context is shown before it is accepted, with the choice to reassign or cancel.
+
+  A command is listed once for each context its keys are in, so a caret movement appears for each writing mode. A new shortcut is recorded as one key press with its modifiers, and `Esc` cancels the recording; sequences of key presses are written in `keymap.toml`. While `keymap.toml` cannot be read, the editor shows why and changes nothing, so the file is never overwritten.
+
 - **SH-22** Each command, and the whole keymap, can be reset to defaults.
 - **SH-23** User bindings are stored as overrides in `keymap.toml` (§19.9); defaults stay in the application, so new commands in later versions get their defaults automatically.
 - **SH-24** Changing a shortcut updates menus, tooltips and the palette at once.

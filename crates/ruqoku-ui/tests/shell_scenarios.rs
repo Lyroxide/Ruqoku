@@ -2,8 +2,10 @@
 //! project entity between them, driven through their key bindings in a
 //! headless window over a real project on disk.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,12 +17,13 @@ use gpui_kit::{
 use ruqoku_core::doc::Pos;
 use ruqoku_core::export::Site;
 use ruqoku_core::i18n::Lang;
-use ruqoku_core::keymap::{Keymap, Overrides, command};
+use ruqoku_core::keymap::{Keymap, Keys, Overrides, Scope, command};
 use ruqoku_core::notation;
 use ruqoku_core::project::{
     DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotKind, Template, TextKind, ValueKind,
     WritingMode,
 };
+use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
 use ruqoku_core::workspace::{WindowState, WorkspaceState};
@@ -34,7 +37,8 @@ use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
 use ruqoku_ui::search::{SearchEvent, SidebarTab};
-use ruqoku_ui::settings_page::SettingsPage;
+use ruqoku_ui::settings_page::{AppFiles, SettingsEvent, SettingsPage};
+use ruqoku_ui::shortcuts::{Recording, Row};
 use ruqoku_ui::tree::{TreeCommand, TreeEvent};
 use ruqoku_ui::workspace::{MAX_PANES, Workspace};
 
@@ -2507,4 +2511,233 @@ fn recovery_shows_whole_texts(cx: &mut TestAppContext) {
     let win = open(cx, &f.root);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.recovery()), [(f.a.clone(), 40)]);
     win.close(cx);
+}
+
+/// SH-20 to SH-24: Settings ▸ Keyboard finds commands by name in either
+/// language or by keys, takes keys by their being pressed, shows a conflict
+/// before reassigning, removes and resets keys, and writes the changes to
+/// keymap.toml; they apply at once.
+#[gpui::test]
+fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let file = dir.path().join("keymap.toml");
+    let queue = Arc::new(SaveQueue::new());
+    let files = AppFiles { queue: queue.clone(), settings: dir.path().join("settings.toml"), keymap: file.clone() };
+    cx.update(|cx| cx.set_global(files));
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let page = cx.open_window(size(px(900.0), px(1600.0)), |w, cx| SettingsPage::new(None, w, cx));
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    let closed = Rc::new(Cell::new(false));
+    let entity = page.update(cx, |p, _, cx| {
+        p.show_keyboard(cx);
+        cx.entity()
+    });
+    let c = closed.clone();
+    cx.update(|cx| {
+        cx.subscribe(&entity.unwrap(), move |_, ev: &SettingsEvent, _| {
+            c.set(c.get() || matches!(ev, SettingsEvent::Close))
+        })
+        .detach()
+    });
+    let editor = page.read_with(cx, |p, _| p.shortcuts().clone()).unwrap();
+    let in_settings = |cx: &mut TestAppContext| {
+        sw.with(cx, |w, cx| {
+            w.activate_window();
+            frame(w, cx);
+        })
+    };
+    let in_project = |cx: &mut TestAppContext| win.with(cx, |w, _| w.activate_window());
+    in_settings(cx);
+    let (split, close) = (command("ruqoku::SplitRight").unwrap(), command("ruqoku::ClosePane").unwrap());
+    let row = |command| Row { command, scope: Scope::Workspace };
+    let record = |cx: &mut TestAppContext, what| {
+        sw.with(cx, |w, cx| editor.update(cx, |e, cx| e.record(what, w, cx)));
+        sw.with(cx, frame);
+    };
+    let keys_of = |cx: &mut TestAppContext, c| {
+        cx.update(|cx| {
+            let k = cx.global::<ActiveKeymap>().keymap();
+            k.keys_of(c, Scope::Workspace).iter().map(Keys::to_string).collect::<Vec<_>>()
+        })
+    };
+    let shown = |cx: &mut TestAppContext| {
+        editor.read_with(cx, |e, cx| e.rows(cx).iter().map(|r| r.command.id).collect::<Vec<_>>())
+    };
+    let query = |cx: &mut TestAppContext, q: &str| {
+        let input = editor.read_with(cx, |e, _| e.query().clone());
+        sw.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value(q.to_string(), w, cx)));
+        sw.with(cx, frame);
+    };
+
+    // SH-20: by name in either language.
+    query(cx, "ペインを右");
+    assert_eq!(shown(cx), [split.id]);
+    query(cx, "split pane r");
+    assert_eq!(shown(cx), [split.id]);
+    query(cx, "");
+
+    // SH-21: Esc while recording cancels and leaves the page open.
+    record(cx, Recording::Add(row(split)));
+    sw.press(cx, "escape");
+    assert_eq!(editor.read_with(cx, |e, _| e.recording()), None);
+    assert!(!closed.get(), "Esc went to the recording, not to the page");
+    assert_eq!(keys_of(cx, split), ["ctrl-\\"]);
+    // Keys pressed are added, and work at once (SH-24).
+    record(cx, Recording::Add(row(split)));
+    sw.press(cx, "f7");
+    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f7"]);
+    in_project(cx);
+    win.press(cx, "f7");
+    assert_eq!(win.panes(cx).len(), 2);
+
+    // Keys another command has are shown first; Cancel leaves both.
+    in_settings(cx);
+    record(cx, Recording::Add(row(close)));
+    sw.press(cx, "f7");
+    assert_eq!(editor.read_with(cx, |e, _| e.conflict().map(|c| c.with.clone())), Some(vec![row(split)]));
+    editor.update(cx, |e, cx| e.cancel(cx));
+    assert_eq!(keys_of(cx, close), ["ctrl-w"]);
+    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f7"]);
+    // Reassign moves them.
+    record(cx, Recording::Add(row(close)));
+    sw.press(cx, "f7");
+    editor.update(cx, |e, cx| e.reassign(cx));
+    assert_eq!(keys_of(cx, split), ["ctrl-\\"]);
+    assert_eq!(keys_of(cx, close), ["ctrl-w", "f7"]);
+    in_project(cx);
+    win.press(cx, "f7");
+    assert_eq!(win.panes(cx).len(), 1);
+
+    // SH-23: written to keymap.toml as overrides.
+    queue.flush(Duration::from_secs(5)).unwrap();
+    let (saved, problem) = Overrides::load_from(&file);
+    assert!(problem.is_none());
+    let k = Keymap::new(cx.update(|cx| keymap::platform(cx)), &saved);
+    let saved_keys = |c| k.keys_of(c, Scope::Workspace).iter().map(Keys::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        (saved_keys(split), saved_keys(close)),
+        (vec!["ctrl-\\".to_string()], vec!["ctrl-w".into(), "f7".into()])
+    );
+
+    // SH-20: by keys.
+    in_settings(cx);
+    record(cx, Recording::Search);
+    sw.press(cx, "ctrl-r");
+    assert_eq!(shown(cx), ["rq_editor::Ruby"]);
+    editor.update(cx, |e, cx| e.clear_search_keys(cx));
+    assert!(shown(cx).len() > 100);
+
+    // Recording ends when the focus moves, so typing in the search field
+    // types there.
+    record(cx, Recording::Add(row(split)));
+    let input = editor.read_with(cx, |e, _| e.query().clone());
+    sw.with(cx, |w, cx| {
+        input.update(cx, |s, cx| s.focus(w, cx));
+        frame(w, cx);
+    });
+    assert_eq!(editor.read_with(cx, |e, _| e.recording()), None);
+    sw.type_text(cx, "z");
+    assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "z");
+    assert_eq!(keys_of(cx, split), ["ctrl-\\"]);
+    query(cx, "");
+
+    // A key the row has already changes nothing.
+    record(cx, Recording::Add(row(close)));
+    sw.press(cx, "f7");
+    assert_eq!(editor.read_with(cx, |e, _| e.recording()), None);
+    assert_eq!(keys_of(cx, close), ["ctrl-w", "f7"]);
+    assert!(editor.read_with(cx, |e, _| e.conflict().is_none()));
+
+    // SH-22: a reset that would put back keys another command has been
+    // given since shows them first (SH-21).
+    record(cx, Recording::Add(row(split)));
+    sw.press(cx, "ctrl-w");
+    editor.update(cx, |e, cx| e.reassign(cx));
+    assert_eq!(
+        (keys_of(cx, split), keys_of(cx, close)),
+        (vec!["ctrl-\\".to_string(), "ctrl-w".into()], vec!["f7".into()])
+    );
+    editor.update(cx, |e, cx| e.reset(row(close), cx));
+    let conflict = editor.read_with(cx, |e, _| e.conflict().map(|c| (c.row, c.with.clone())));
+    assert_eq!(conflict, Some((row(close), vec![row(split)])), "shown under the row whose reset was clicked");
+    assert_eq!(keys_of(cx, close), ["f7"], "nothing changes before the choice");
+    editor.update(cx, |e, cx| e.cancel(cx));
+    assert_eq!(keys_of(cx, split), ["ctrl-\\", "ctrl-w"]);
+    editor.update(cx, |e, cx| e.reset(row(close), cx));
+    editor.update(cx, |e, cx| e.reassign(cx));
+    assert_eq!((keys_of(cx, split), keys_of(cx, close)), (vec!["ctrl-\\".to_string()], vec!["ctrl-w".into()]));
+
+    // SH-21, SH-22: a key removed, then the command reset.
+    let ctrl_w = Keys::parse("ctrl-w", cx.update(|cx| keymap::platform(cx))).unwrap();
+    editor.update(cx, |e, cx| e.remove(row(close), &ctrl_w, cx));
+    assert!(keys_of(cx, close).is_empty());
+    in_project(cx);
+    win.press(cx, "ctrl-\\ ctrl-w");
+    assert_eq!(win.panes(cx).len(), 2, "Ctrl+W no longer closes");
+    editor.update(cx, |e, cx| e.reset(row(close), cx));
+    assert_eq!(keys_of(cx, close), ["ctrl-w"]);
+    win.press(cx, "ctrl-w");
+    assert_eq!(win.panes(cx).len(), 1);
+
+    // SH-22: Reset all asks first.
+    in_settings(cx);
+    record(cx, Recording::Add(row(split)));
+    sw.press(cx, "f8");
+    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f8"]);
+    let (reset, cancel) = cx.update(|cx| (cx.t("shortcuts.reset_all"), cx.t("common.cancel")));
+    sw.with(cx, |w, cx| editor.update(cx, |e, cx| e.reset_all(w, cx)));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&cancel);
+    cx.run_until_parked();
+    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f8"]);
+    sw.with(cx, |w, cx| editor.update(cx, |e, cx| e.reset_all(w, cx)));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&reset);
+    cx.run_until_parked();
+    assert_eq!(keys_of(cx, split), ["ctrl-\\"]);
+    assert!(cx.update(|cx| cx.global::<ActiveKeymap>().keymap().overrides().is_empty()));
+    queue.flush(Duration::from_secs(5)).unwrap();
+    assert!(Overrides::load_from(&file).0.is_empty());
+
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+/// SH-23, AR-18: a keymap.toml that cannot be read is not overwritten from
+/// the shortcut editor.
+#[gpui::test]
+fn an_unreadable_keymap_is_kept(cx: &mut TestAppContext) {
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let file = dir.path().join("keymap.toml");
+    let queue = Arc::new(SaveQueue::new());
+    let files = AppFiles { queue: queue.clone(), settings: dir.path().join("settings.toml"), keymap: file.clone() };
+    cx.update(|cx| {
+        cx.set_global(files);
+        let mut k = Keymap::defaults(keymap::platform(cx));
+        k.report(Overrides::parse("[editor").unwrap_err());
+        keymap::install(k, cx);
+    });
+    let page = cx.open_window(size(px(900.0), px(1600.0)), |w, cx| SettingsPage::new(None, w, cx));
+    page.update(cx, |p, _, cx| p.show_keyboard(cx)).unwrap();
+    let window: AnyWindowHandle = page.into();
+    let with = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
+        cx.update_window(window, |_, w, cx| f(w, cx)).unwrap()
+    };
+    with(cx, &|w, cx| {
+        w.activate_window();
+        frame(w, cx);
+    });
+    let editor = page.read_with(cx, |p, _| p.shortcuts().clone()).unwrap();
+    let split = command("ruqoku::SplitRight").unwrap();
+    let row = Row { command: split, scope: Scope::Workspace };
+    with(cx, &|w, cx| editor.update(cx, |e, cx| e.record(Recording::Add(row), w, cx)));
+    assert_eq!(editor.read_with(cx, |e, _| e.recording()), None, "no keys are taken");
+    editor.update(cx, |e, cx| e.reset(row, cx));
+    queue.flush(Duration::from_secs(5)).unwrap();
+    assert!(!file.exists());
+    with(cx, &|w, _| w.remove_window());
 }

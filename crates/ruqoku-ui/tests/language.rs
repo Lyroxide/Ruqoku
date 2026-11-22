@@ -46,7 +46,8 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
         let english = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
         cx.set_global(EditorConfig::new(english, Arc::new(FontRegistry::new(fonts))));
         keymap::install_defaults(cx);
-        cx.set_global(AppFiles { queue: Arc::new(SaveQueue::new()), settings: settings.clone() });
+        let keymap_file = dir.path().join("config").join("keymap.toml");
+        cx.set_global(AppFiles { queue: Arc::new(SaveQueue::new()), settings: settings.clone(), keymap: keymap_file });
     });
 
     // A project made in English, holding a document with no title yet.

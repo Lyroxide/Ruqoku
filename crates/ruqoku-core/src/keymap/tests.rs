@@ -301,3 +301,91 @@ fn overrides_round_trip() {
     let (none, p) = Overrides::load_from(&dir.join("absent.toml"));
     assert!(none.is_empty() && p.is_none());
 }
+
+/// SH-20: the shortcut editor lists a command in each scope its keys are in,
+/// or in its own scope; a scope the user emptied stays listed.
+#[test]
+fn commands_are_listed_in_the_scopes_of_their_keys() {
+    let (pc, mac) = (Platform::Other, Platform::Mac);
+    let scopes = |k: &Keymap, id: &str| k.scopes_of(command(id).unwrap());
+    let k = Keymap::defaults(pc);
+    assert_eq!(scopes(&k, "rq_editor::Ruby"), [Scope::Editor]);
+    assert_eq!(scopes(&k, "rq_editor::PrevChar"), [Scope::EditorHorizontal, Scope::EditorVertical]);
+    assert_eq!(scopes(&k, "rq_editor::LineStart"), [Scope::Editor]);
+    assert_eq!(
+        scopes(&Keymap::defaults(mac), "rq_editor::LineStart"),
+        [Scope::Editor, Scope::EditorHorizontal, Scope::EditorVertical]
+    );
+    assert_eq!(scopes(&k, "ruqoku::CopyKakuyomu"), [Scope::Workspace], "no keys: its own scope");
+    let k = user("[editor-horizontal]\n\"rq_editor::PrevChar\" = []\n[tree]\n\"rq_editor::Ruby\" = []\n", pc);
+    assert_eq!(scopes(&k, "rq_editor::PrevChar"), [Scope::EditorHorizontal, Scope::EditorVertical]);
+    assert_eq!(scopes(&k, "rq_editor::Ruby"), [Scope::Editor, Scope::Tree]);
+    let o = k.overrides();
+    assert!(o.has(Scope::Tree, command("rq_editor::Ruby").unwrap()));
+    assert!(!o.has(Scope::Editor, command("rq_editor::Ruby").unwrap()));
+}
+
+/// SH-21: adding keys keeps the command's others and takes them from the
+/// commands they compete with; removing takes one away.
+#[test]
+fn keys_are_added_reassigned_and_removed() {
+    let pc = Platform::Other;
+    let k = Keymap::defaults(pc);
+    let (split, close, ruby) = (
+        command("ruqoku::SplitRight").unwrap(),
+        command("ruqoku::ClosePane").unwrap(),
+        command("rq_editor::Ruby").unwrap(),
+    );
+    let w = Scope::Workspace;
+
+    let f7 = keys("f7", pc);
+    assert!(k.rivals(split, w, &f7).is_empty());
+    let k = Keymap::new(pc, &k.adding(split, w, &f7));
+    assert_eq!(bound(&k, split.id, w), ["ctrl-\\", "f7"]);
+
+    // The same keys for another command compete; reassigning moves them.
+    let rivals: Vec<&str> = k.rivals(close, w, &f7).iter().map(|b| b.command.id).collect();
+    assert_eq!(rivals, [split.id]);
+    let k = Keymap::new(pc, &k.adding(close, w, &f7));
+    assert_eq!(bound(&k, split.id, w), ["ctrl-\\"]);
+    assert_eq!(bound(&k, close.id, w), ["ctrl-w", "f7"]);
+    // Keys the command has already are not added twice, nor its own rivals.
+    assert!(k.rivals(close, w, &f7).is_empty());
+    assert_eq!(Keymap::new(pc, &k.adding(close, w, &f7)).keys_of(close, w), k.keys_of(close, w));
+
+    // Every rival binding of one command goes at once.
+    let o = Overrides::parse("[workspace]\n\"ruqoku::SplitDown\" = [\"f8 a\", \"f8 b\", \"f9\"]\n").unwrap();
+    let k = Keymap::new(pc, &o);
+    let f8 = keys("f8", pc);
+    assert_eq!(k.rivals(split, w, &f8).len(), 2);
+    let k = Keymap::new(pc, &k.adding(split, w, &f8));
+    assert_eq!(bound(&k, "ruqoku::SplitDown", w), ["f9"]);
+    assert_eq!(bound(&k, split.id, w), ["ctrl-\\", "f8"]);
+
+    // Removing the last key unbinds the command there.
+    let k = Keymap::new(pc, &k.removing(ruby, Scope::Editor, &keys("ctrl-r", pc)));
+    assert!(bound(&k, ruby.id, Scope::Editor).is_empty());
+    assert!(k.overrides().has(Scope::Editor, ruby));
+    assert!(k.overrides().text().contains("\"rq_editor::Ruby\" = []"), "{}", k.overrides().text());
+}
+
+/// SH-21, SH-22: a reset puts back defaults another command may have been
+/// given since; those keys are its rivals, and yielding takes them back.
+#[test]
+fn a_reset_can_find_its_keys_taken() {
+    let pc = Platform::Other;
+    let (split, close) = (command("ruqoku::SplitRight").unwrap(), command("ruqoku::ClosePane").unwrap());
+    let w = Scope::Workspace;
+    let k = Keymap::defaults(pc);
+    let k = Keymap::new(pc, &k.adding(split, w, &keys("ctrl-w", pc)));
+    assert!(k.rivals_of(close).is_empty(), "Close pane has no keys left");
+    let mut o = k.overrides().clone();
+    o.reset(close);
+    let k = Keymap::new(pc, &o);
+    let rivals: Vec<(&str, String)> = k.rivals_of(close).iter().map(|b| (b.command.id, b.keys.to_string())).collect();
+    assert_eq!(rivals, [(split.id, "ctrl-w".to_string())]);
+    let k = Keymap::new(pc, &k.without(&k.rivals_of(close)));
+    assert_eq!(bound(&k, split.id, w), ["ctrl-\\"]);
+    assert_eq!(bound(&k, close.id, w), ["ctrl-w"]);
+    assert!(!k.overrides().has(w, close), "the reset command keeps its defaults");
+}

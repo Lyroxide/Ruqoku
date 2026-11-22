@@ -67,6 +67,16 @@ impl Overrides {
         self.doc.is_empty()
     }
 
+    /// The file's text, for writing through the save queue (AR-21).
+    pub fn text(&self) -> String {
+        self.doc.to_string()
+    }
+
+    /// Whether `command` has an entry in `scope`, an empty one included.
+    pub fn has(&self, scope: Scope, command: &Command) -> bool {
+        self.doc.get(scope.id()).and_then(Item::as_table_like).is_some_and(|t| t.contains_key(command.id))
+    }
+
     /// Gives `command` exactly `keys` in `scope`; none unbinds it there (SH-21).
     pub fn set(&mut self, scope: Scope, command: &Command, keys: &[Keys]) {
         if !self.doc.get(scope.id()).is_some_and(Item::is_table_like) {

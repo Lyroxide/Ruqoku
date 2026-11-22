@@ -292,6 +292,24 @@ settings.tree_click_scrolls: {en: "Clicking a document in the tree scrolls to it
 settings.snapshot_daily: {en: "Take an automatic snapshot at the first edit of each day", ja: "その日最初の編集の前に自動スナップショットを撮る"}
 settings.snapshot_limit: {en: "Automatic snapshots kept per document", ja: "文書ごとに残す自動スナップショットの数"}
 settings.no_project: {en: "Open a project to change its settings", ja: "プロジェクトを開くと設定を変更できます"}
+settings.keyboard: {en: "Keyboard", ja: "キーボード"}
+
+# The shortcut editor (§16.3)
+shortcuts.search: {en: "Search commands", ja: "コマンドを検索"}
+shortcuts.by_keys: {en: "Search by keys", ja: "キーで検索"}
+shortcuts.clear_keys: {en: "Search by name again", ja: "名前で検索に戻る"}
+shortcuts.press: {en: "Press keys… (Esc to cancel)", ja: "キーを押してください（Escで取り消し）"}
+shortcuts.add: {en: "Add shortcut", ja: "ショートカットを追加"}
+shortcuts.remove: {en: "Remove shortcut", ja: "ショートカットを削除"}
+shortcuts.reset: {en: "Reset to default", ja: "既定に戻す"}
+shortcuts.reset_all: {en: "Reset all shortcuts", ja: "すべてのショートカットを既定に戻す"}
+shortcuts.reset_all_confirm: {en: "Reset every shortcut to its default?", ja: "すべてのショートカットを既定に戻しますか？"}
+shortcuts.conflict: {en: "{keys} is used by {commands}.", ja: "{keys} は「{commands}」で使われています。"}
+shortcuts.list_sep: {en: ", ", ja: "」「"}
+shortcuts.reassign: {en: "Reassign", ja: "割り当て直す"}
+shortcuts.nothing: {en: "No commands match", ja: "一致するコマンドはありません"}
+shortcuts.problems: {en: "Not applied from keymap.toml", ja: "keymap.toml のうち適用されなかった項目"}
+shortcuts.locked: {en: "keymap.toml could not be read. To change shortcuts here, fix or remove the file and restart Ruqoku.", ja: "keymap.toml を読み込めませんでした。ここでショートカットを変更するには、ファイルを直すか削除してから Ruqoku を再起動してください。"}
 settings.language: {en: "Interface language", ja: "表示言語"}
 settings.reopen_last: {en: "Reopen last project on launch", ja: "起動時に前回のプロジェクトを開く"}
 settings.accent: {en: "Accent colour", ja: "アクセントカラー"}

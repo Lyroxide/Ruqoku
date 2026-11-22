@@ -18,6 +18,7 @@ use ruqoku_core::count::CountBasis;
 use ruqoku_core::doc::ExplicitMark;
 use ruqoku_core::export::Site;
 use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::keymap::Overrides;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
@@ -30,6 +31,7 @@ use ruqoku_editor::keymap::context::SETTINGS;
 
 use crate::actions::*;
 use crate::project::ProjectModel;
+use crate::shortcuts::ShortcutEditor;
 use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
 
@@ -41,6 +43,7 @@ enum Category {
     Assists,
     Structure,
     Snapshots,
+    Keyboard,
     Project,
 }
 
@@ -53,6 +56,7 @@ impl Category {
             Category::Assists => "settings.assists",
             Category::Structure => "settings.structure",
             Category::Snapshots => "inspector.snapshots",
+            Category::Keyboard => "settings.keyboard",
             Category::Project => "settings.project",
         }
     }
@@ -76,6 +80,7 @@ pub struct SettingsPage {
     separator: Option<Entity<InputState>>,
     /// Labels, statuses and keywords (§7).
     values: Option<Entity<ValueSettings>>,
+    shortcuts: Entity<ShortcutEditor>,
     _subs: Vec<Subscription>,
 }
 
@@ -94,12 +99,14 @@ pub struct AppFiles {
     pub queue: Arc<SaveQueue>,
     /// Where the settings are written (§15).
     pub settings: PathBuf,
+    /// Where the user's keys are written (SH-23).
+    pub keymap: PathBuf,
 }
 
 impl AppFiles {
     /// The files in the application folders (§19.9).
     pub fn new() -> Self {
-        AppFiles { queue: Arc::new(SaveQueue::new()), settings: AppSettings::path() }
+        AppFiles { queue: Arc::new(SaveQueue::new()), settings: AppSettings::path(), keymap: Overrides::path() }
     }
 }
 
@@ -179,6 +186,7 @@ impl SettingsPage {
             author,
             separator,
             values,
+            shortcuts: cx.new(|cx| ShortcutEditor::new(window, cx)),
             _subs: subs,
         }
     }
@@ -233,7 +241,22 @@ impl SettingsPage {
     /// Shows the Project category, which holds the labels, statuses and
     /// keywords (the Project menu's "Labels and statuses", §4.9).
     pub fn show_project(&mut self, cx: &mut Context<Self>) {
-        self.category = Category::Project;
+        self.show(Category::Project, cx);
+    }
+
+    /// Shows the shortcut editor (§16.3).
+    pub fn show_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.show(Category::Keyboard, cx);
+    }
+
+    pub fn shortcuts(&self) -> &Entity<ShortcutEditor> {
+        &self.shortcuts
+    }
+
+    fn show(&mut self, category: Category, cx: &mut Context<Self>) {
+        // Keys pressed elsewhere are not for a list no longer shown.
+        self.shortcuts.update(cx, |s, cx| s.stop(cx));
+        self.category = category;
         cx.notify();
     }
 
@@ -826,6 +849,7 @@ impl Render for SettingsPage {
             Category::Assists,
             Category::Structure,
             Category::Snapshots,
+            Category::Keyboard,
             Category::Project,
         ];
         let mut nav = div()
@@ -852,10 +876,7 @@ impl Render for SettingsPage {
                     .when(sel, |d| d.bg(c.selected))
                     .when(!sel, |d| d.hover(|d| d.bg(c.hover)))
                     .child(lang.t(k.key()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.category = k;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(k, cx))),
             );
         }
         let rows = match self.category {
@@ -865,6 +886,7 @@ impl Render for SettingsPage {
             Category::Assists => self.assists(&c, cx),
             Category::Structure => self.structure(&c, cx),
             Category::Snapshots => self.snapshots(&c, cx),
+            Category::Keyboard => vec![self.shortcuts.clone().into_any_element()],
             Category::Project => self.project(&c, cx),
         };
         let body = div()

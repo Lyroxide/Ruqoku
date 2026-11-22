@@ -165,6 +165,8 @@ pub struct Keymap {
     platform: Platform,
     bindings: Vec<Binding>,
     problems: Vec<Problem>,
+    /// What it was made from, which the shortcut editor changes (SH-21).
+    overrides: Overrides,
 }
 
 impl Keymap {
@@ -201,11 +203,85 @@ impl Keymap {
                 bindings.extend(keys.iter().map(|k| Binding { command, scope: *scope, keys: k.clone(), user: true }));
             }
         }
-        Keymap { platform, bindings, problems }
+        Keymap { platform, bindings, problems, overrides: overrides.clone() }
     }
 
     pub fn platform(&self) -> Platform {
         self.platform
+    }
+
+    pub fn overrides(&self) -> &Overrides {
+        &self.overrides
+    }
+
+    /// The scopes the shortcut editor lists `command` in (SH-20): those its
+    /// default keys are in and those the user gave it keys in, or its own
+    /// scope when there are none.
+    pub fn scopes_of(&self, command: &Command) -> Vec<Scope> {
+        let listed: Vec<Scope> = Scope::ALL
+            .into_iter()
+            .filter(|&s| command.defaults(self.platform).any(|(d, _)| d == s) || self.overrides.has(s, command))
+            .collect();
+        if listed.is_empty() { vec![command.scope] } else { listed }
+    }
+
+    /// The keys of `command` in `scope`, in order.
+    pub fn keys_of(&self, command: &Command, scope: Scope) -> Vec<Keys> {
+        self.bindings_for(command.id).filter(|b| b.scope == scope).map(|b| b.keys.clone()).collect()
+    }
+
+    /// The bindings of other commands that `keys` for `command` in `scope`
+    /// would compete with, shown before the keys are accepted (SH-21).
+    pub fn rivals<'a>(&'a self, command: &'a Command, scope: Scope, keys: &'a Keys) -> Vec<&'a Binding> {
+        self.clashes(scope, keys).filter(|b| b.command.id != command.id).collect()
+    }
+
+    /// The overrides that give `command` `keys` in `scope` beside the keys
+    /// it has there, taking them from its [`rivals`](Self::rivals) (SH-21,
+    /// "Reassign").
+    pub fn adding(&self, command: &Command, scope: Scope, keys: &Keys) -> Overrides {
+        let mut o = self.without(&self.rivals(command, scope, keys));
+        let mut mine = self.keys_of(command, scope);
+        if !mine.contains(keys) {
+            mine.push(keys.clone());
+        }
+        o.set(scope, command, &mine);
+        o
+    }
+
+    /// The bindings of other commands that compete with any of `command`'s,
+    /// as a reset can leave them (SH-21, SH-22).
+    pub fn rivals_of<'a>(&'a self, command: &'a Command) -> Vec<&'a Binding> {
+        let mut out: Vec<&Binding> = Vec::new();
+        for b in self.bindings_for(command.id) {
+            for r in self.rivals(command, b.scope, &b.keys) {
+                if !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    }
+
+    /// The overrides with each of `taken` gone from its command's keys in
+    /// its scope.
+    pub fn without(&self, taken: &[&Binding]) -> Overrides {
+        let mut o = self.overrides.clone();
+        for r in taken {
+            let gone =
+                |k: &Keys| taken.iter().any(|x| x.command.id == r.command.id && x.scope == r.scope && x.keys == *k);
+            let rest: Vec<Keys> = self.keys_of(r.command, r.scope).into_iter().filter(|k| !gone(k)).collect();
+            o.set(r.scope, r.command, &rest);
+        }
+        o
+    }
+
+    /// The overrides that take `keys` from `command` in `scope` (SH-21).
+    pub fn removing(&self, command: &Command, scope: Scope, keys: &Keys) -> Overrides {
+        let rest: Vec<Keys> = self.keys_of(command, scope).into_iter().filter(|k| k != keys).collect();
+        let mut o = self.overrides.clone();
+        o.set(scope, command, &rest);
+        o
     }
 
     pub fn bindings(&self) -> &[Binding] {
