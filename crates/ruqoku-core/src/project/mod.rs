@@ -241,11 +241,6 @@ impl BodyFile {
         Ok(body_from(bytes.as_deref().unwrap_or_default()))
     }
 
-    /// Whether the file still holds what Ruqoku last read or wrote (AS-18).
-    pub fn changed_on_disk(&self) -> bool {
-        self.seen.check(&self.path) == crate::save_queue::OnDisk::Changed
-    }
-
     pub fn path(&self) -> &Path {
         &self.path
     }
