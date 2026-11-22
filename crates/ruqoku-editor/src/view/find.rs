@@ -184,10 +184,7 @@ impl EditorView {
         let range = m.start.pos..m.end.pos;
         let line = &self.doc(src, cx).para(range.start.para).text;
         let with = f.query.matcher.replacement(line, range.start.off..range.end.off, template);
-        let before = match self.sel.in_one() {
-            Some((s, sel)) if s == src => sel,
-            _ => Selection::new(range.start, range.end),
-        };
+        let before = self.sel_in(src).unwrap_or(Selection::new(range.start, range.end));
         let edit = self.edit_doc(src, cx, |b| {
             b.replace(StepKind::Command, range, &[Paragraph::new(with)], InsertMode::Typed, before)
         });
@@ -232,10 +229,7 @@ impl EditorView {
         let mut n = 0;
         for &(src, _) in &per {
             let local = within.as_ref().map(|w| self.part_in(w, src, cx));
-            let before = match self.sel.in_one() {
-                Some((s, sel)) if s == src => sel,
-                _ => Selection::default(),
-            };
+            let before = self.sel_in(src).unwrap_or_default();
             let done = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Command, before, |d| {
                     let changes = search::replace_all(d, &matcher, template, local);
@@ -251,7 +245,7 @@ impl EditorView {
     }
 
     /// The part of a range of the view in one document.
-    fn part_in(&self, r: &Range<DocPos>, src: usize, cx: &App) -> Range<Pos> {
+    pub(super) fn part_in(&self, r: &Range<DocPos>, src: usize, cx: &App) -> Range<Pos> {
         let start = if r.start.src == src { r.start.pos } else { Pos::default() };
         let end = if r.end.src == src { r.end.pos } else { self.doc(src, cx).end() };
         start..end

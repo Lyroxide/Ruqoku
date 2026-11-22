@@ -396,7 +396,7 @@ impl EditorView {
 
     fn apply_ruby(&mut self, src: usize, target: RubyTarget, text: String, cx: &mut Context<Self>) {
         let caret = Selection::caret(Pos::new(target.para, target.range.end));
-        let before = self.sel.in_one().filter(|(s, _)| *s == src).map_or(caret, |(_, sel)| sel);
+        let before = self.sel_in(src).unwrap_or(caret);
         let res = self.edit_doc(src, cx, |b| {
             b.command(StepKind::Span, before, |d| match edit::apply_ruby(d, &target, &text) {
                 Ok(c) => (vec![c], caret, Ok(())),
@@ -481,7 +481,7 @@ impl EditorView {
             if closing.is_empty() {
                 continue;
             }
-            let before = self.sel.in_one().filter(|(s, _)| *s == src).map_or_else(Selection::default, |(_, sel)| sel);
+            let before = self.sel_in(src).unwrap_or_default();
             self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Command, before, |d| {
                     let ws = warnings::document_warnings(d, &closing);
@@ -535,7 +535,7 @@ impl EditorView {
             };
             // SN-3: over a whole document, its text before is kept as a snapshot.
             let whole = range.start == 0 && range.end >= text.len();
-            let before = self.sel.in_one().filter(|(s, _)| *s == src).map_or_else(Selection::default, |(_, sel)| sel);
+            let before = self.sel_in(src).unwrap_or_default();
             let r = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Command, before, |d| {
                     let (ch, after) = edit::format_indentation(d, range, &sup, before);

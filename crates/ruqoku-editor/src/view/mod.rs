@@ -451,10 +451,12 @@ impl EditorView {
 
     /// The part of the selection in one document.
     fn range_in(&self, src: usize, cx: &App) -> Range<Pos> {
-        let (a, b) = (self.sel.start(), self.sel.end());
-        let start = if a.src == src { a.pos } else { Pos::default() };
-        let end = if b.src == src { b.pos } else { self.doc(src, cx).end() };
-        start..end
+        self.part_in(&(self.sel.start()..self.sel.end()), src, cx)
+    }
+
+    /// The selection in one document, when it lies in that document alone.
+    fn sel_in(&self, src: usize) -> Option<Selection> {
+        self.sel.in_one().filter(|&(s, _)| s == src).map(|(_, sel)| sel)
     }
 
     pub fn is_composing(&self) -> bool {
@@ -572,10 +574,7 @@ impl EditorView {
             return;
         }
         // The plan maps the selection through its change; one in another document is unaffected.
-        let local = match self.sel.in_one() {
-            Some((s, sel)) if s == src => sel,
-            _ => Selection::caret(Pos::new(para, 0)),
-        };
+        let local = self.sel_in(src).unwrap_or(Selection::caret(Pos::new(para, 0)));
         let plan = assists::on_caret_leave(m.doc(), para, local, m.buffer().assist_state(), &m.config().assist);
         // A plan that changes no text only moves the assist state on.
         self.edit_doc(src, cx, |b| b.run(plan, local));
