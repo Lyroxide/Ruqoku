@@ -18,21 +18,18 @@
 #![allow(clippy::print_stdout, reason = "a benchmark reports its timings")]
 #![allow(clippy::exit, reason = "the exit code reports a missed budget; nothing is pending")]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::notation;
-use ruqoku_core::project::{BodyFile, ItemKind, Place, PlainFile, Project, Template, TextKind, WritingMode};
-use ruqoku_core::search::{self, Field, ItemTexts, Matcher, Query};
+use ruqoku_core::project::{ItemKind, Place, Project, Template, TextKind, WritingMode};
+use ruqoku_core::search::{self, BATCH, Field, Matcher, PARALLEL, Query, TextSource};
 
 const CHARS: usize = 1_000_000;
 const ITEMS: usize = 2_000;
 const PER_FOLDER: usize = 20;
-/// As the Search tab.
-const BATCH: usize = 32;
-const PARALLEL: usize = 4;
 
 const SENTENCES: [&str; 6] = [
     "吾輩は猫である。",
@@ -89,48 +86,14 @@ fn project(dir: &std::path::Path) -> Project {
     p
 }
 
-/// What the UI thread hands the background for one item.
-struct Job {
-    title: String,
-    body: Option<BodyFile>,
-    synopsis: PlainFile,
-    notes: PlainFile,
-}
-
-fn search_batch(m: &Matcher, batch: Vec<Job>) -> usize {
-    let mut hits = 0;
-    for j in batch {
-        let body = j.body.map(|f| f.read().unwrap().doc);
-        let (synopsis, notes) = (j.synopsis.read().unwrap(), j.notes.read().unwrap());
-        let texts = ItemTexts {
-            title: &j.title,
-            body: body.as_ref(),
-            synopsis: &synopsis,
-            notes: &notes,
-            keywords: Vec::new(),
-        };
-        hits += search::search_item(m, &texts, &Field::ALL).len();
-    }
-    hits
-}
-
 /// One search as the Search tab runs it: when the first match is
 /// delivered, if any, when the search is done, and the matches found.
 fn search(p: &Project, query: &Query) -> (Option<Duration>, Duration, usize) {
     let start = Instant::now();
     let m = Matcher::new(query).unwrap();
-    let trash = p.manifest().trash.clone();
-    let mut jobs: Vec<Job> = Vec::new();
-    for root in p.roots().into_iter().filter(|r| *r != trash) {
-        for id in p.subtree(&root).into_iter().skip(1) {
-            jobs.push(Job {
-                title: p.item(&id).unwrap().title.clone(),
-                body: p.is_document(&id).then(|| p.body_file(&id)),
-                synopsis: p.plain_file(&id, TextKind::Synopsis),
-                notes: p.plain_file(&id, TextKind::Notes),
-            });
-        }
-    }
+    let skip = HashSet::from([p.manifest().trash.clone()]);
+    let mut jobs: Vec<TextSource> =
+        search::candidates(p, &skip).iter().filter_map(|id| TextSource::new(p, id, &Field::ALL, || None)).collect();
     let mut batches = VecDeque::new();
     while !jobs.is_empty() {
         let rest = jobs.split_off(jobs.len().min(BATCH));
@@ -146,7 +109,9 @@ fn search(p: &Project, query: &Query) -> (Option<Duration>, Duration, usize) {
                 loop {
                     // Not in the loop's head, which would hold the lock for the whole batch.
                     let Some((k, batch)) = queue.lock().unwrap().pop_front() else { break };
-                    tx.send((k, search_batch(m, batch))).unwrap();
+                    let (found, failed) = search::search_batch(batch, m, &Field::ALL);
+                    assert_eq!(failed, 0, "every text reads");
+                    tx.send((k, found.iter().map(|r| r.hits.len()).sum::<usize>())).unwrap();
                 }
             });
         }

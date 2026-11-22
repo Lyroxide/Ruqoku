@@ -24,21 +24,16 @@ use gpui_kit::{
     Styled, StyledText, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
-use ruqoku_core::doc::{Document, Pos};
+use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
-use ruqoku_core::project::{BodyFile, ItemId, ItemKind, PlainFile, Project, TextKind, display_title};
-use ruqoku_core::search::{self, Field, Hit, ItemTexts, Matcher, Query};
+use ruqoku_core::project::{ItemId, display_title};
+use ruqoku_core::search::{
+    self, BATCH, Field, Hit, ItemResult, Matcher, PARALLEL, Query, TextSource, candidates, search_batch,
+};
 use ruqoku_editor::Translate;
 
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::chrome;
-
-/// Items searched in one background batch.
-const BATCH: usize = 32;
-
-/// Batches searched at once, at most (SR-7). The results still arrive in
-/// tree order. `cargo bench -p ruqoku-core --bench search` measures the same.
-const PARALLEL: usize = 4;
 
 /// Past this many matches the search stops, and says so.
 pub const MAX_HITS: usize = 10_000;
@@ -85,134 +80,13 @@ pub fn sidebar_tabs<T: 'static>(
 
 // ------------------------------------------------------------ reading texts
 
-enum Body {
-    None,
-    Open(Document),
-    File(BodyFile),
-}
-
-/// The texts of an item that a search or a replace needs: open documents
-/// as they are now, the rest to be read from their files, or from what the
-/// save queue is about to write there, on a background thread (AR-21).
-pub struct TextSource {
-    id: ItemId,
-    title: String,
-    keywords: Vec<String>,
-    body: Body,
-    synopsis: Option<PlainFile>,
-    notes: Option<PlainFile>,
-}
-
-/// An item's texts once read.
-#[derive(Clone, Debug)]
-pub struct ItemText {
-    pub id: ItemId,
-    pub title: String,
-    pub keywords: Vec<String>,
-    pub body: Option<Document>,
-    pub synopsis: String,
-    pub notes: String,
-}
-
-impl ItemText {
-    pub fn texts(&self) -> ItemTexts<'_> {
-        ItemTexts {
-            title: &self.title,
-            body: self.body.as_ref(),
-            synopsis: &self.synopsis,
-            notes: &self.notes,
-            keywords: self.keywords.iter().map(String::as_str).collect(),
-        }
-    }
-}
-
-impl TextSource {
-    /// What of an item the fields look in; None for a root, which is never
-    /// a result.
-    pub fn new(m: &ProjectModel, id: &ItemId, fields: &[Field], cx: &App) -> Option<TextSource> {
-        let p = m.project();
-        let it = p.item(id)?;
-        if it.kind == ItemKind::Root {
-            return None;
-        }
-        let wants = |f: Field| fields.contains(&f);
-        let body = match m.open_doc(id) {
-            _ if !wants(Field::Text) || !p.is_document(id) => Body::None,
-            Some(d) => Body::Open(d.read(cx).doc().clone()),
-            None => Body::File(p.body_file(id)),
-        };
-        let keywords = match wants(Field::Keywords) {
-            true => it.keywords.iter().filter_map(|k| p.manifest().keyword(k)).map(|k| k.name.clone()).collect(),
-            false => Vec::new(),
-        };
-        Some(TextSource {
-            id: id.clone(),
-            title: it.title.clone(),
-            keywords,
-            body,
-            synopsis: wants(Field::Synopsis).then(|| p.plain_file(id, TextKind::Synopsis)),
-            notes: wants(Field::Notes).then(|| p.plain_file(id, TextKind::Notes)),
-        })
-    }
-
-    /// Reads what is not in memory. A text that cannot be read is left out,
-    /// and the answer says so.
-    pub fn read(self) -> (ItemText, bool) {
-        let mut failed = false;
-        let body = match self.body {
-            Body::None => None,
-            Body::Open(d) => Some(d),
-            Body::File(f) => match f.read() {
-                Ok(b) => Some(b.doc),
-                Err(_) => {
-                    failed = true;
-                    None
-                }
-            },
-        };
-        let mut plain = |f: Option<PlainFile>| match f.map(|f| f.read()) {
-            Some(Ok(s)) => s,
-            Some(Err(_)) => {
-                failed = true;
-                String::new()
-            }
-            None => String::new(),
-        };
-        let synopsis = plain(self.synopsis);
-        let notes = plain(self.notes);
-        (ItemText { id: self.id, title: self.title, keywords: self.keywords, body, synopsis, notes }, failed)
-    }
-}
-
-/// Reads and searches a batch of items; also says how many could not be read.
-fn search_batch(batch: Vec<TextSource>, m: &Matcher, fields: &[Field]) -> (Vec<ItemResult>, usize) {
-    let mut out = Vec::new();
-    let mut failed = 0;
-    for s in batch {
-        let (t, bad) = s.read();
-        failed += usize::from(bad);
-        let hits = search::search_item(m, &t.texts(), fields);
-        if !hits.is_empty() {
-            out.push(ItemResult { id: t.id, hits });
-        }
-    }
-    (out, failed)
-}
-
-/// The items searched, in tree order: those under the roots not left out
-/// (SR-2).
-fn candidates(p: &Project, skip: &HashSet<ItemId>) -> Vec<ItemId> {
-    p.roots().into_iter().filter(|r| !skip.contains(r)).flat_map(|r| p.subtree(&r).into_iter().skip(1)).collect()
+/// What of an item the fields look in ([`TextSource::new`]), with an open
+/// document as it is now.
+pub fn text_source(m: &ProjectModel, id: &ItemId, fields: &[Field], cx: &App) -> Option<TextSource> {
+    TextSource::new(m.project(), id, fields, || m.open_doc(id).map(|d| d.read(cx).doc().clone()))
 }
 
 // ------------------------------------------------------------ the panel
-
-/// An item's matches.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ItemResult {
-    pub id: ItemId,
-    pub hits: Vec<Hit>,
-}
 
 #[derive(Clone, Debug)]
 pub enum SearchEvent {
@@ -445,7 +319,7 @@ impl SearchPanel {
         let mut jobs: VecDeque<TextSource> = {
             let app: &App = cx;
             let m = self.project.read(app);
-            candidates(m.project(), &self.skip).iter().filter_map(|id| TextSource::new(m, id, &fields, app)).collect()
+            candidates(m.project(), &self.skip).iter().filter_map(|id| text_source(m, id, &fields, app)).collect()
         };
         self.searched = Some((query, fields.clone()));
         self.revision = self.project.read(cx).project().revision();
@@ -541,7 +415,7 @@ impl SearchPanel {
             let app: &App = cx;
             let m = self.project.read(app);
             let searched: HashSet<ItemId> = candidates(m.project(), &self.skip).into_iter().collect();
-            let source = |id: &ItemId| searched.contains(id).then(|| TextSource::new(m, id, &fields, app)).flatten();
+            let source = |id: &ItemId| searched.contains(id).then(|| text_source(m, id, &fields, app)).flatten();
             self.dirty
                 .drain()
                 .map(|id| {

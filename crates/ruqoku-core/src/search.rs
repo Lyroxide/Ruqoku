@@ -6,12 +6,14 @@
 //! (AR-27). Every query, literal or not, is compiled for the `regex` crate,
 //! whose engine runs in linear time (AR-28).
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use regex::{Regex, RegexBuilder};
 
 use crate::doc::{Document, Paragraph, Pos, SpanKind};
 use crate::edit::{self, Change, InsertMode};
+use crate::project::{BodyFile, ItemId, ItemKind, PlainFile, Project, TextKind};
 
 /// What to look for and how (ED-34).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -538,6 +540,150 @@ pub fn replace_plain(s: &str, m: &Matcher, template: &str) -> String {
         out.push_str(&line[last..]);
     }
     out
+}
+
+// ------------------------------------------------------------ searching a project
+
+/// Items searched in one background batch.
+pub const BATCH: usize = 32;
+
+/// Batches searched at once, at most (SR-7). The results still arrive in
+/// tree order. `cargo bench -p ruqoku-core --bench search` measures the same.
+pub const PARALLEL: usize = 4;
+
+enum Body {
+    None,
+    Open(Document),
+    File(BodyFile),
+}
+
+/// The texts of an item that a search or a replace needs: open documents
+/// as they are now, the rest to be read from their files, or from what the
+/// save queue is about to write there, on a background thread (AR-21).
+pub struct TextSource {
+    id: ItemId,
+    title: String,
+    keywords: Vec<String>,
+    body: Body,
+    synopsis: Option<PlainFile>,
+    notes: Option<PlainFile>,
+}
+
+/// An item's texts once read.
+#[derive(Clone, Debug)]
+pub struct ItemText {
+    pub id: ItemId,
+    pub title: String,
+    pub keywords: Vec<String>,
+    pub body: Option<Document>,
+    pub synopsis: String,
+    pub notes: String,
+}
+
+impl ItemText {
+    pub fn texts(&self) -> ItemTexts<'_> {
+        ItemTexts {
+            title: &self.title,
+            body: self.body.as_ref(),
+            synopsis: &self.synopsis,
+            notes: &self.notes,
+            keywords: self.keywords.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+impl TextSource {
+    /// What of an item the fields look in; None for a root, which is never
+    /// a result. `open` gives the item's document as it is now when it is
+    /// open, and is asked only when the text is looked in.
+    pub fn new(
+        p: &Project,
+        id: &ItemId,
+        fields: &[Field],
+        open: impl FnOnce() -> Option<Document>,
+    ) -> Option<TextSource> {
+        let it = p.item(id)?;
+        if it.kind == ItemKind::Root {
+            return None;
+        }
+        let wants = |f: Field| fields.contains(&f);
+        let body = if !wants(Field::Text) || !p.is_document(id) {
+            Body::None
+        } else {
+            match open() {
+                Some(d) => Body::Open(d),
+                None => Body::File(p.body_file(id)),
+            }
+        };
+        let keywords = match wants(Field::Keywords) {
+            true => it.keywords.iter().filter_map(|k| p.manifest().keyword(k)).map(|k| k.name.clone()).collect(),
+            false => Vec::new(),
+        };
+        Some(TextSource {
+            id: id.clone(),
+            title: it.title.clone(),
+            keywords,
+            body,
+            synopsis: wants(Field::Synopsis).then(|| p.plain_file(id, TextKind::Synopsis)),
+            notes: wants(Field::Notes).then(|| p.plain_file(id, TextKind::Notes)),
+        })
+    }
+
+    /// Reads what is not in memory. A text that cannot be read is left out,
+    /// and the answer says so.
+    pub fn read(self) -> (ItemText, bool) {
+        let mut failed = false;
+        let body = match self.body {
+            Body::None => None,
+            Body::Open(d) => Some(d),
+            Body::File(f) => match f.read() {
+                Ok(b) => Some(b.doc),
+                Err(_) => {
+                    failed = true;
+                    None
+                }
+            },
+        };
+        let mut plain = |f: Option<PlainFile>| match f.map(|f| f.read()) {
+            Some(Ok(s)) => s,
+            Some(Err(_)) => {
+                failed = true;
+                String::new()
+            }
+            None => String::new(),
+        };
+        let synopsis = plain(self.synopsis);
+        let notes = plain(self.notes);
+        (ItemText { id: self.id, title: self.title, keywords: self.keywords, body, synopsis, notes }, failed)
+    }
+}
+
+/// An item's matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemResult {
+    pub id: ItemId,
+    pub hits: Vec<Hit>,
+}
+
+/// Reads and searches a batch of items; also says how many could not be read.
+pub fn search_batch(batch: Vec<TextSource>, m: &Matcher, fields: &[Field]) -> (Vec<ItemResult>, usize) {
+    let mut out = Vec::new();
+    let mut failed = 0;
+    for s in batch {
+        let (t, bad) = s.read();
+        failed += usize::from(bad);
+        let hits = search_item(m, &t.texts(), fields);
+        if !hits.is_empty() {
+            out.push(ItemResult { id: t.id, hits });
+        }
+    }
+    (out, failed)
+}
+
+/// The items searched, in tree order: those under the roots not left out
+/// (SR-2).
+pub fn candidates(p: &Project, skip: &HashSet<ItemId>) -> Vec<ItemId> {
+    p.roots().into_iter().filter(|r| !skip.contains(r)).flat_map(|r| p.subtree(&r).into_iter().skip(1)).collect()
 }
 
 #[cfg(test)]

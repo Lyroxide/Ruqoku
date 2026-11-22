@@ -31,7 +31,7 @@ use ruqoku_core::project::{
     ItemId, ItemKind, MANIFEST, MergeInput, Project, Repair, Replacement, Scan, SnapshotKind, StoreError, Text, TextKind,
     WritingMode, display_title, title_from_selection,
 };
-use ruqoku_core::search::{self as rsearch, Field, Hit, Matcher, Query};
+use ruqoku_core::search::{self as rsearch, Field, Hit, ItemText, Matcher, Query, TextSource};
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
 use ruqoku_core::layout::{self, Layout, MAX_PANES, Node};
 use ruqoku_core::recovery::{self, RecoveredText};
@@ -52,7 +52,7 @@ use crate::placement;
 use crate::posting::{self, Chooser, ChooserEvent};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
-use crate::search::{ItemText, SearchEvent, SearchPanel, SidebarTab, TextSource, text_range};
+use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
 use crate::snapshot_prompt::{SnapshotPrompt, SnapshotPromptEvent};
 use crate::theme::{Chrome, chrome};
 use crate::tree::{TreeCommand, TreeEvent, TreeView};
@@ -1110,7 +1110,7 @@ impl Workspace {
         let sources: Vec<TextSource> = {
             let app: &App = cx;
             let m = self.project.read(app);
-            items.iter().filter_map(|id| TextSource::new(m, id, &fields, app)).collect()
+            items.iter().filter_map(|id| text_source(m, id, &fields, app)).collect()
         };
         let read = cx.background_spawn(async move { sources.into_iter().map(TextSource::read).collect::<Vec<_>>() });
         cx.spawn_in(window, async move |ws, cx| {
