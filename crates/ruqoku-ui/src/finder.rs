@@ -246,7 +246,6 @@ impl Render for Finder {
             .absolute()
             .inset_0()
             .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(FinderEvent::Dismissed)));
-        let _ = self.kind;
         div()
             .absolute()
             .inset_0()

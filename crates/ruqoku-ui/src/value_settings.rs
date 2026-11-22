@@ -254,7 +254,6 @@ impl ValueSettings {
         let id = project.update(cx, |p, cx| {
             let m = p.project().manifest();
             let (name, color) = (m.fresh_name(kind, &base), m.fresh_color(kind));
-            let color = if kind == ValueKind::Status { "" } else { color };
             p.values(cx, |p| p.add_value(kind, &name, color))
         });
         self.sync_rows(window, cx);

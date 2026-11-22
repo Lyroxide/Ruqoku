@@ -357,11 +357,6 @@ impl SearchPanel {
         &self.results
     }
 
-    /// The search is still running.
-    pub fn is_searching(&self) -> bool {
-        self.searching
-    }
-
     /// The query the results are of.
     pub fn searched(&self) -> Option<&Query> {
         self.searched.as_ref().map(|(q, _)| q)

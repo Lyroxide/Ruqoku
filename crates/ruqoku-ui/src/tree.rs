@@ -302,11 +302,6 @@ impl TreeView {
         }
     }
 
-    /// The row the keyboard is on.
-    pub fn selected(&self) -> Option<&ItemId> {
-        self.cursor.as_ref()
-    }
-
     /// The selected items in tree order (TR-5).
     pub fn selection(&self, cx: &App) -> Vec<ItemId> {
         self.project.read(cx).project().in_tree_order(&self.selection)
@@ -317,11 +312,6 @@ impl TreeView {
         let mut v: Vec<ItemId> = self.expanded.iter().cloned().collect();
         v.sort();
         v
-    }
-
-    /// Whether an inline rename is in progress (TR-2).
-    pub fn is_renaming(&self) -> bool {
-        self.renaming.is_some()
     }
 
     /// Follows the active pane: the document holding its caret is marked

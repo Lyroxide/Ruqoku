@@ -433,13 +433,7 @@ impl SettingsPage {
             families.iter().enumerate().map(|(i, f)| (Some(i), f.name.clone())).collect();
         let font_cur = families.iter().position(|f| f.id == ap.font);
         let font_ids: std::rc::Rc<[_]> = families.into_iter().map(|f| f.id).collect();
-        let palettes = |cur: Palette| -> Vec<(Palette, String)> {
-            let _ = cur;
-            [Palette::White, Palette::Paper, Palette::Sepia, Palette::Dark, Palette::Black]
-                .iter()
-                .map(|p| (*p, lang.t(p.key())))
-                .collect()
-        };
+        let palettes: Vec<(Palette, String)> = Palette::ALL.iter().map(|p| (*p, lang.t(p.key()))).collect();
         let mut out = vec![
             Self::row(
                 c,
@@ -510,14 +504,14 @@ impl SettingsPage {
         out.push(Self::row(
             c,
             lang.t("settings.palette_light"),
-            self.choice("pal-l", palettes(s.palette_light), s.palette_light, cx, |this, p, cx| {
+            self.choice("pal-l", palettes.clone(), s.palette_light, cx, |this, p, cx| {
                 this.set(cx, |s| s.palette_light = p)
             }),
         ));
         out.push(Self::row(
             c,
             lang.t("settings.palette_dark"),
-            self.choice("pal-d", palettes(s.palette_dark), s.palette_dark, cx, |this, p, cx| {
+            self.choice("pal-d", palettes, s.palette_dark, cx, |this, p, cx| {
                 this.set(cx, |s| s.palette_dark = p)
             }),
         ));

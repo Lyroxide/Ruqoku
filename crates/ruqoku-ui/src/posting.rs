@@ -63,7 +63,7 @@ impl Chooser {
     }
 
     fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
-        let profile = self.profiles[index.min(self.profiles.len() - 1)];
+        let profile = self.profiles[index];
         cx.emit(ChooserEvent::Picked { profile, subject: self.subject.clone() });
     }
 }

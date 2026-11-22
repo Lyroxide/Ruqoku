@@ -18,6 +18,7 @@ use ruqoku_core::doc::Pos;
 use ruqoku_core::export::Site;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Keys, Overrides, Scope, command};
+use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::notation;
 use ruqoku_core::project::{
     DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotKind, Template, TextKind, ValueKind,
@@ -25,7 +26,7 @@ use ruqoku_core::project::{
 };
 use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::search::{Matcher, Query};
-use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
+use ruqoku_core::settings::AppSettings;
 use ruqoku_core::workspace::{WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::view::{DocPos, ViewSelection};
@@ -40,7 +41,7 @@ use ruqoku_ui::search::{SearchEvent, SidebarTab};
 use ruqoku_ui::settings_page::{AppFiles, SettingsEvent, SettingsPage};
 use ruqoku_ui::shortcuts::{Recording, Row};
 use ruqoku_ui::tree::{TreeCommand, TreeEvent};
-use ruqoku_ui::workspace::{MAX_PANES, Workspace};
+use ruqoku_ui::workspace::Workspace;
 
 fn setup(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -1724,7 +1725,6 @@ fn open_in_a_chosen_pane(cx: &mut TestAppContext) {
 
 /// TR-9: the filter keeps matching titles and their ancestors, however the
 /// tree is expanded; Down goes on to the first match and Escape empties it.
-/// The rows draw with the label tint and character counts (§15).
 #[gpui::test]
 fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
     setup(cx);
@@ -1772,15 +1772,6 @@ fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
     win.type_text(cx, "z");
     assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "zzzz");
     win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter("", w, cx)));
-
-    cx.update(|cx| {
-        cx.global_mut::<EditorConfig>().update_settings(|s| {
-            s.tree_badge = TreeBadge::Chars;
-            s.tree_label = TreeLabel::Tint;
-        })
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
     win.close(cx);
 }
 

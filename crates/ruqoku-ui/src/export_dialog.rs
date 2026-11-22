@@ -297,9 +297,6 @@ impl ExportDialog {
     pub fn pending(&self, cx: &App) -> Option<Pending> {
         let p = self.current()?;
         let files = p.files.as_ref().ok().filter(|f| !f.is_empty())?.clone();
-        if self.invalid().is_some() {
-            return None;
-        }
         let lang = cx.lang();
         let members = self.members(self.choice.scope)?;
         let detail = files

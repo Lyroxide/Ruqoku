@@ -29,8 +29,6 @@ pub struct Notice {
     pub text: String,
     pub detail: Vec<(String, Option<Jump>)>,
     pub error: bool,
-    /// Stays until dismissed; otherwise it goes after a few seconds.
-    pub sticky: bool,
     /// A button that acts on what the notice reports.
     pub action: Option<NoticeAction>,
 }
@@ -106,7 +104,7 @@ impl Notices {
     ) {
         self.next += 1;
         let id = self.next;
-        self.list.push(Notice { id, text, detail, error, sticky, action });
+        self.list.push(Notice { id, text, detail, error, action });
         if self.list.len() > SHOWN {
             self.list.remove(0);
         }

@@ -305,11 +305,10 @@ impl Pane {
     /// writer left it in this pane. A document not open yet is read in the
     /// background and shown when it arrives; one that cannot be read leaves
     /// a notice.
-    pub fn open(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn open(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(|e| e.continuous.is_empty() && e.item.as_ref() == Some(id), cx);
         self.reset(window, cx);
         self.load(id, window, cx);
-        true
     }
 
     /// Shows a document in the Editor view once it is read.
@@ -783,9 +782,9 @@ impl Pane {
     }
 
     /// Moves the caret to a place in a document the pane shows, now or once
-    /// it is read. False when the pane does not show it.
-    pub fn jump_to(&mut self, id: &ItemId, pos: Pos, cx: &mut Context<Self>) -> bool {
-        self.select_in(id, pos..pos, cx)
+    /// it is read.
+    pub fn jump_to(&mut self, id: &ItemId, pos: Pos, cx: &mut Context<Self>) {
+        self.select_in(id, pos..pos, cx);
     }
 
     /// Selects a range of a document the pane shows, now or once it is
@@ -811,8 +810,8 @@ impl Pane {
 
     /// CV-9: the caret goes to the start of a document the Continuous view
     /// shows, which scrolls it into view.
-    pub fn reveal(&mut self, id: &ItemId, cx: &mut Context<Self>) -> bool {
-        self.jump_to(id, Pos::default(), cx)
+    pub fn reveal(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        self.jump_to(id, Pos::default(), cx);
     }
 
     /// Moves to the next convention warning (TA-13, §4.7).

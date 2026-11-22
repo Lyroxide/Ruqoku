@@ -192,9 +192,7 @@ impl ProjectModel {
     pub fn empty_trash(&mut self, cx: &mut Context<Self>) -> usize {
         let trash = self.project.manifest().trash.clone();
         self.close_for_good(&[trash]);
-        let n = self.command(cx, |p| p.empty_trash());
-        cx.notify();
-        n
+        self.command(cx, |p| p.empty_trash())
     }
 
     /// Deletes items in the trash for good (§4.3), after the writer
@@ -206,9 +204,7 @@ impl ProjectModel {
             return Err(StoreError::NotInTrash);
         }
         self.close_for_good(ids);
-        let r = self.command(cx, |p| p.delete_from_trash(ids));
-        cx.notify();
-        r
+        self.command(cx, |p| p.delete_from_trash(ids))
     }
 
     /// Closes the documents open from items and their descendants, which are
@@ -233,17 +229,6 @@ impl ProjectModel {
     }
 
     // ------------------------------------------------------------ documents
-
-    /// The document's buffer, read from disk the first time. Every pane that
-    /// shows the document shares it (§3.4). This reads on the calling
-    /// thread; panes use [`Self::load_doc`].
-    pub fn doc(&mut self, id: &ItemId, cx: &mut Context<Self>) -> Result<Entity<DocModel>, ReadError> {
-        if let Some(m) = self.docs.get(id) {
-            return Ok(m.clone());
-        }
-        let body = self.project.read_body(id)?;
-        Ok(self.insert_doc(id, body.doc, body.invalid_utf8, cx))
-    }
 
     /// The document's buffer when it is open; otherwise it is read on the
     /// background executor and [`ProjectEvent::Loaded`] tells when it is,

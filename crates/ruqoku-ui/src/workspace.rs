@@ -33,7 +33,7 @@ use ruqoku_core::project::{
 };
 use ruqoku_core::search::{self as rsearch, Field, Hit, Matcher, Query};
 use ruqoku_core::save_queue::{Failure, SaveQueue, SaveStatus};
-use ruqoku_core::layout::{self, Layout, Node};
+use ruqoku_core::layout::{self, Layout, MAX_PANES, Node};
 use ruqoku_core::recovery::{self, RecoveredText};
 use ruqoku_core::keymap::{Platform, Scope, command};
 use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, ViewKind, WindowState, WorkspaceState};
@@ -63,8 +63,6 @@ pub enum WorkspaceEvent {
     /// The writer asked to close the project.
     Close,
 }
-
-pub use ruqoku_core::layout::MAX_PANES;
 
 /// The widths the tree can be dragged to (SH-2).
 pub const TREE_WIDTHS: (f32, f32) = (160.0, 480.0);
