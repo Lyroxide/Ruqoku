@@ -37,10 +37,11 @@ use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
+use ruqoku_ui::project::ProjectModel;
 use ruqoku_ui::search::{SearchEvent, SidebarTab};
 use ruqoku_ui::settings_page::{AppFiles, SettingsEvent, SettingsPage};
 use ruqoku_ui::shortcuts::{Recording, Row};
-use ruqoku_ui::tree::{TreeCommand, TreeEvent};
+use ruqoku_ui::tree::{TreeCommand, TreeEvent, TreeView};
 use ruqoku_ui::workspace::Workspace;
 
 fn setup(cx: &mut TestAppContext) {
@@ -208,7 +209,7 @@ impl Win {
     }
 
     fn focus_tree(&self, cx: &mut TestAppContext) {
-        let tree = self.ws.read_with(cx, |ws, _| ws.tree().clone());
+        let tree = self.tree(cx);
         self.with(cx, |w, cx| {
             tree.read(cx).focus_handle(cx).focus(w, cx);
             frame(w, cx);
@@ -221,6 +222,30 @@ impl Win {
             pane.update(cx, |p, cx| p.focus(w, cx));
             frame(w, cx);
         });
+    }
+
+    fn focus_input(&self, cx: &mut TestAppContext, input: &Entity<InputState>) {
+        self.with(cx, |w, cx| {
+            input.update(cx, |s, cx| s.focus(w, cx));
+            frame(w, cx);
+        });
+    }
+
+    /// Opens an item in the first pane, focused.
+    fn open_item(&self, cx: &mut TestAppContext, id: &ItemId) {
+        self.ws(cx, |ws, w, cx| ws.open_in(0, id, true, w, cx));
+    }
+
+    fn project(&self, cx: &mut TestAppContext) -> Entity<ProjectModel> {
+        self.ws.read_with(cx, |ws, _| ws.project().clone())
+    }
+
+    fn tree(&self, cx: &mut TestAppContext) -> Entity<TreeView> {
+        self.ws.read_with(cx, |ws, _| ws.tree().clone())
+    }
+
+    fn manuscript(&self, cx: &mut TestAppContext) -> ItemId {
+        self.project(cx).read_with(cx, |p, _| p.project().manifest().manuscript.clone())
     }
 
     /// What the inspector shows.
@@ -313,7 +338,7 @@ fn tree_opens_documents_in_the_active_pane(cx: &mut TestAppContext) {
 #[gpui::test]
 fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "end ctrl-\\");
     assert_eq!(win.caret(cx, 1), (0, 9), "a split starts where its source is");
     assert_eq!(win.doc(cx, 0), win.doc(cx, 1), "one buffer for both panes");
@@ -332,7 +357,7 @@ fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
 #[gpui::test]
 fn split_and_close_panes(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.focus_tree(cx);
     for _ in 0..MAX_PANES {
         win.press(cx, "ctrl-\\");
@@ -360,7 +385,7 @@ fn split_and_close_panes(cx: &mut TestAppContext) {
 #[gpui::test]
 fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let quick_open = |query: &str, key: &str, cx: &mut TestAppContext| {
         win.press(cx, "ctrl-p");
         win.type_text(cx, query);
@@ -387,7 +412,7 @@ fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
 #[gpui::test]
 fn layout_comes_back(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "end ctrl-\\ home");
     win.ws(cx, |ws, w, cx| ws.open_in(1, &f.b, true, w, cx));
     win.ws(cx, |ws, w, cx| ws.open_in(1, &f.a, true, w, cx));
@@ -489,7 +514,7 @@ fn an_open_window_takes_the_projects_size(cx: &mut TestAppContext) {
 #[gpui::test]
 fn renames_reach_open_documents(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
     assert_eq!(title(cx, &doc), "A");
 
@@ -514,24 +539,22 @@ fn renames_reach_open_documents(cx: &mut TestAppContext) {
 #[gpui::test]
 fn documents_are_made_and_moved_from_the_keyboard(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "ctrl-n");
     win.type_text(cx, "幕間");
     win.press(cx, "enter");
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let titles = |cx: &mut TestAppContext| project.read_with(cx, |p, _| manuscript_titles(p.project()));
-    assert_eq!(titles(cx), ["A", "幕間", "B"]);
+    assert_eq!(tree_titles(cx, &win), ["A", "幕間", "B"]);
     let new = win.items(cx)[0].clone().expect("a document");
     assert!(new != f.a && new != f.b, "the new document is open");
     assert!(win.editor_focused(cx, 0), "Enter goes on to its text");
 
     win.focus_tree(cx);
     win.press(cx, "ctrl-up");
-    assert_eq!(titles(cx), ["幕間", "A", "B"]);
+    assert_eq!(tree_titles(cx, &win), ["幕間", "A", "B"]);
     win.press(cx, "ctrl-down ctrl-down");
-    assert_eq!(titles(cx), ["A", "B", "幕間"]);
+    assert_eq!(tree_titles(cx, &win), ["A", "B", "幕間"]);
     win.press(cx, "ctrl-z");
-    assert_eq!(titles(cx), ["A", "幕間", "B"]);
+    assert_eq!(tree_titles(cx, &win), ["A", "幕間", "B"]);
     win.close(cx);
     assert_eq!(manuscript_titles(&Project::open_unlocked(&f.root, Lang::En).unwrap()), ["A", "幕間", "B"]);
 }
@@ -545,12 +568,12 @@ fn manuscript_titles(p: &Project) -> Vec<String> {
 #[gpui::test]
 fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
     let assist = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.config().assist.clone());
     assert!(assist(cx).indent, "indentation is on in the manuscript");
 
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     let a = f.a.clone();
     project.update(cx, |p, cx| {
         let research = p.project().manifest().research.clone();
@@ -572,7 +595,7 @@ fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
 fn manuscript_count_follows_typing(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), Some(5));
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.open_item(cx, &f.b);
     win.type_text(cx, "甲乙");
     assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), Some(7));
     win.close(cx);
@@ -596,7 +619,7 @@ fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
     let count = |cx: &mut TestAppContext| win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx));
     assert_eq!(count(cx), Some(5), "C is not in the manuscript");
 
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     let (ms, research) = project.read_with(cx, |p, _| {
         let m = p.project().manifest();
         (m.manuscript.clone(), m.research.clone())
@@ -616,7 +639,7 @@ fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
 #[gpui::test]
 fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.close(cx);
     fs::write(f.root.join("items").join(&f.a).join("text.txt"), b"a\xffb").unwrap();
 
@@ -666,7 +689,7 @@ fn user_keys_replace_the_defaults(cx: &mut TestAppContext) {
 
     let f = fixture();
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "ctrl-\\");
     assert_eq!(win.panes(cx).len(), 1, "the default keys no longer split");
     win.press(cx, "f7");
@@ -705,12 +728,12 @@ fn commands_and_actions_agree(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_tree_selects_several_items(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     assert_eq!(win.inspected(cx), [f.a.clone()]);
 
     win.focus_tree(cx);
     win.press(cx, "shift-down");
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let tree = win.tree(cx);
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.a.clone(), f.b.clone()]);
     assert_eq!(win.inspected(cx), [f.a.clone(), f.b.clone()]);
 
@@ -723,23 +746,22 @@ fn the_tree_selects_several_items(cx: &mut TestAppContext) {
 #[gpui::test]
 fn dropped_items_move_together(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
     let folder = project.update(cx, |p, cx| {
         p.command(cx, |s| s.create_item(ItemKind::Folder, "F", Place::LastIn(ms.clone()))).unwrap()
     });
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let tree = win.tree(cx);
     let (a, b) = (f.a.clone(), f.b.clone());
     tree.update(cx, |t, cx| t.drop_on(&folder, DropAt::Into, &[a, b], cx));
-    let titles = |cx: &mut TestAppContext| project.read_with(cx, |p, _| manuscript_titles(p.project()));
-    assert_eq!(titles(cx), ["F"]);
+    assert_eq!(tree_titles(cx, &win), ["F"]);
     let inside = project.read_with(cx, |p, _| p.project().children(&folder).to_vec());
     assert_eq!(inside, [f.a.clone(), f.b.clone()]);
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.a.clone(), f.b.clone()], "the moved items stay selected");
 
     win.focus_tree(cx);
     win.press(cx, "ctrl-z");
-    assert_eq!(titles(cx), ["A", "B", "F"]);
+    assert_eq!(tree_titles(cx, &win), ["A", "B", "F"]);
     win.close(cx);
 }
 
@@ -749,9 +771,9 @@ fn dropped_items_move_together(cx: &mut TestAppContext) {
 #[gpui::test]
 fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    win.open_item(cx, &ms);
     assert_eq!(win.continuous(cx, 0), [ms.clone()]);
     assert_eq!(win.sources(cx, 0), 2);
     assert_eq!(win.items(cx), [Some(f.a.clone())], "the caret starts in the first document");
@@ -775,7 +797,7 @@ fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-1");
     assert_eq!(win.continuous(cx, 0), [f.b.clone()]);
 
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    win.open_item(cx, &ms);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &c, false, w, cx));
     assert_eq!(win.items(cx), [Some(c.clone())]);
     win.close(cx);
@@ -793,24 +815,21 @@ fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
 fn items_dropped_on_a_pane_open_there(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let pane = win.pane(cx, 0);
+    let send = |cx: &mut TestAppContext, ev: PaneEvent| {
+        pane.update(cx, |_, cx| cx.emit(ev));
+        cx.run_until_parked();
+        win.with(cx, frame);
+    };
     let both = vec![f.a.clone(), f.b.clone()];
-    pane.update(cx, |_, cx| cx.emit(PaneEvent::Dropped(both.clone())));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    send(cx, PaneEvent::Dropped(both.clone()));
     assert_eq!(win.continuous(cx, 0), both);
     assert_eq!(win.sources(cx, 0), 2);
 
-    let b = f.b.clone();
-    pane.update(cx, |_, cx| cx.emit(PaneEvent::OpenAlone(b)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    send(cx, PaneEvent::OpenAlone(f.b.clone()));
     assert!(win.continuous(cx, 0).is_empty());
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
 
-    let a = vec![f.a.clone()];
-    pane.update(cx, |_, cx| cx.emit(PaneEvent::Dropped(a)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    send(cx, PaneEvent::Dropped(vec![f.a.clone()]));
     assert!(win.continuous(cx, 0).is_empty());
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
     win.close(cx);
@@ -823,12 +842,11 @@ fn items_dropped_on_a_pane_open_there(cx: &mut TestAppContext) {
 #[gpui::test]
 fn boundary_titles_and_tree_clicks(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let ms = win.manuscript(cx);
+    let tree = win.tree(cx);
     let selected = |cx: &mut TestAppContext| tree.read_with(cx, |t, cx| t.selection(cx));
     tree.update(cx, |t, cx| t.select_only(&ms, cx));
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    win.open_item(cx, &ms);
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
     assert_eq!(selected(cx), [ms.clone()], "the caret's document is inside the selection");
 
@@ -861,14 +879,14 @@ fn boundary_titles_and_tree_clicks(cx: &mut TestAppContext) {
 #[gpui::test]
 fn containers_open_in_the_view_last_used(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     let a = f.a.clone();
     project.update(cx, |p, cx| p.command(cx, |s| s.create_item(ItemKind::Text, "A1", Place::LastIn(a))).unwrap());
     cx.run_until_parked();
     let open_b_then_a = |cx: &mut TestAppContext| {
-        win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+        win.open_item(cx, &f.b);
         assert!(win.continuous(cx, 0).is_empty());
-        win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+        win.open_item(cx, &f.a);
     };
     open_b_then_a(cx);
     assert!(win.continuous(cx, 0).is_empty(), "a document opens in the Editor view at first");
@@ -886,12 +904,12 @@ fn containers_open_in_the_view_last_used(cx: &mut TestAppContext) {
     win.close(cx);
 
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.open_item(cx, &f.b);
     win.press(cx, "ctrl-1");
     assert_eq!(win.continuous(cx, 0), [f.b.clone()]);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     assert_eq!(win.continuous(cx, 0), [f.a.clone()], "remembered with the project");
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.open_item(cx, &f.b);
     assert!(win.continuous(cx, 0).is_empty(), "B has no children");
     win.close(cx);
 }
@@ -907,7 +925,7 @@ fn the_synopsis_is_saved_as_it_is_typed(cx: &mut TestAppContext) {
         p.queue().flush(Duration::from_secs(5)).unwrap();
     }
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     let synopsis = inspector.read_with(cx, |i, _| i.synopsis_input().clone());
     assert_eq!(synopsis.read_with(cx, |s, _| s.value().to_string()), "雨");
@@ -942,15 +960,15 @@ fn snapshots_of_the_selected_documents(cx: &mut TestAppContext) {
 #[gpui::test]
 fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let tree = win.tree(cx);
     let b = f.b.clone();
     tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&b), cx));
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     let in_trash = |cx: &mut TestAppContext| {
         project.read_with(cx, |p, _| p.project().children(&p.project().manifest().trash).len())
     };
     assert_eq!(in_trash(cx), 1);
-    tree.update(cx, |_, cx| cx.emit(ruqoku_ui::tree::TreeEvent::Run(ruqoku_ui::tree::TreeCommand::EmptyTrash, Vec::new())));
+    tree.update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::EmptyTrash, Vec::new())));
     cx.run_until_parked();
     assert!(cx.has_pending_prompt());
     let (empty, cancel) = cx.update(|cx| (cx.t("tree.empty_trash"), cx.t("common.cancel")));
@@ -958,7 +976,7 @@ fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(in_trash(cx), 1, "Cancel keeps it");
 
-    tree.update(cx, |_, cx| cx.emit(ruqoku_ui::tree::TreeEvent::Run(ruqoku_ui::tree::TreeCommand::EmptyTrash, Vec::new())));
+    tree.update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::EmptyTrash, Vec::new())));
     cx.run_until_parked();
     cx.simulate_prompt_answer(&empty);
     cx.run_until_parked();
@@ -972,9 +990,9 @@ fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
 #[gpui::test]
 fn splitting_in_the_continuous_view_keeps_it(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    win.open_item(cx, &ms);
     win.focus_pane(cx, 0);
     win.press(cx, "right ctrl-k");
     let children = project.read_with(cx, |p, _| p.project().children(&ms).to_vec());
@@ -990,16 +1008,15 @@ fn splitting_in_the_continuous_view_keeps_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_title_cannot_cross_documents(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    let ms = win.manuscript(cx);
+    win.open_item(cx, &ms);
     win.focus_pane(cx, 0);
     let pane = win.pane(cx, 0);
     let editor = pane.read_with(cx, |p, _| p.editor().expect("a view").clone());
     let across = ViewSelection::new(DocPos::new(0, Pos::new(0, 0)), DocPos::new(1, Pos::new(0, 3)));
     editor.update(cx, |e, cx| e.set_selection(across, cx));
     win.press(cx, "ctrl-shift-k");
-    assert_eq!(project.read_with(cx, |p, _| manuscript_titles(p.project())), ["A", "B"]);
+    assert_eq!(tree_titles(cx, &win), ["A", "B"]);
     win.close(cx);
 }
 
@@ -1026,6 +1043,14 @@ fn find_count(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Option<(Option<us
     pane.update(cx, |p, cx| p.find_count(cx))
 }
 
+/// Fills a pane's replace field and runs Replace all.
+fn replace_all(cx: &mut TestAppContext, win: &Win, pane: &Entity<Pane>, with: &'static str) {
+    let input = pane.read_with(cx, |p, _| p.replace_input().expect("the replace field").clone());
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value(with, w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.replace_all(w, cx)));
+    cx.run_until_parked();
+}
+
 /// ED-32: Mod+F opens the find bar; matches are found as the query is
 /// typed, Enter and F3 go through them round past the end, and Esc closes
 /// the bar with the current match selected.
@@ -1035,7 +1060,7 @@ fn the_find_bar_goes_through_matches(cx: &mut TestAppContext) {
     let f = fixture();
     set_texts(&f, "猫と犬と猫\n猫", "犬");
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let pane = win.pane(cx, 0);
     win.press(cx, "ctrl-f");
     assert!(pane.read_with(cx, |p, _| p.find_open()));
@@ -1081,14 +1106,11 @@ fn replace_all_is_one_undo_step(cx: &mut TestAppContext) {
     let f = fixture();
     set_texts(&f, "猫と猫\n猫", "犬");
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let pane = win.pane(cx, 0);
     win.press(cx, "ctrl-h");
     win.type_text(cx, "猫");
-    let with = pane.read_with(cx, |p, _| p.replace_input().expect("the replace field").clone());
-    win.with(cx, |w, cx| with.update(cx, |s, cx| s.set_value("狐", w, cx)));
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.replace_all(w, cx)));
-    cx.run_until_parked();
+    replace_all(cx, &win, &pane, "狐");
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "狐と狐\n狐");
 
@@ -1126,7 +1148,7 @@ fn formatting_a_whole_document_snapshots_it(cx: &mut TestAppContext) {
     let f = fixture();
     set_texts(&f, "一\n二", "犬");
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
     win.focus_pane(cx, 0);
     let format = |cx: &mut TestAppContext| {
@@ -1152,7 +1174,7 @@ fn formatting_a_whole_document_snapshots_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-end");
     win.type_text(cx, "あ");
@@ -1170,14 +1192,14 @@ fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
     win.close(cx);
 
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-end");
     win.type_text(cx, "え");
     cx.run_until_parked();
     assert_eq!(auto_snapshots(cx, &win, &f.a).len(), 1, "today's is on disk already");
     // Another document has its own first edit.
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.open_item(cx, &f.b);
     win.focus_pane(cx, 0);
     win.type_text(cx, "お");
     cx.run_until_parked();
@@ -1192,7 +1214,7 @@ fn snapshot_limit_setting_applies(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.snapshot_limit = 2));
     cx.run_until_parked();
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     for t in ["1", "2", "3"] {
         project.update(cx, |p, cx| p.auto_snapshot(&f.a, &notation::read_document(t), Reason::Replace, cx));
     }
@@ -1206,7 +1228,7 @@ fn snapshot_limit_setting_applies(cx: &mut TestAppContext) {
 #[gpui::test]
 fn snapshot_with_title(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.focus_pane(cx, 0);
     let ask = |cx: &mut TestAppContext| {
         win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::TakeSnapshotTitled), cx));
@@ -1248,7 +1270,7 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
 #[gpui::test]
 fn snapshot_with_title_from_the_palette(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     // Rows: Manuscript, A, B, Research, Trash; the tree is at A, which the pane shows.
     win.focus_tree(cx);
     win.press(cx, "up up up down shift-down ctrl-shift-p");
@@ -1285,7 +1307,7 @@ fn replace_all_within_the_selection(cx: &mut TestAppContext) {
     let f = fixture();
     set_texts(&f, "猫と猫\n猫と猫", "犬");
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let pane = win.pane(cx, 0);
     // Across paragraphs, so the selection is not taken as the query.
     pane.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(0, 3)..Pos::new(1, 9), cx)));
@@ -1295,10 +1317,7 @@ fn replace_all_within_the_selection(cx: &mut TestAppContext) {
     assert_eq!(find_count(cx, &pane).map(|c| c.1), Some(4));
     pane.update(cx, |p, cx| p.toggle_within(cx));
     assert_eq!(find_count(cx, &pane).map(|c| c.1), Some(3), "those in the selection only");
-    let with = pane.read_with(cx, |p, _| p.replace_input().expect("the replace field").clone());
-    win.with(cx, |w, cx| with.update(cx, |s, cx| s.set_value("狐", w, cx)));
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.replace_all(w, cx)));
-    cx.run_until_parked();
+    replace_all(cx, &win, &pane, "狐");
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "猫と狐\n狐と狐");
     win.close(cx);
@@ -1312,9 +1331,9 @@ fn replace_all_across_the_continuous_view(cx: &mut TestAppContext) {
     let f = fixture();
     set_texts(&f, "猫一", "猫二");
     let win = open(cx, &f.root);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    win.open_item(cx, &ms);
     let pane = win.pane(cx, 0);
     win.press(cx, "ctrl-f");
     win.type_text(cx, "猫");
@@ -1324,10 +1343,7 @@ fn replace_all_across_the_continuous_view(cx: &mut TestAppContext) {
     assert_eq!(win.items(cx), [Some(f.b.clone())], "the second match is in B");
 
     win.press(cx, "ctrl-h");
-    let with = pane.read_with(cx, |p, _| p.replace_input().expect("the replace field").clone());
-    win.with(cx, |w, cx| with.update(cx, |s, cx| s.set_value("狐", w, cx)));
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.replace_all(w, cx)));
-    cx.run_until_parked();
+    replace_all(cx, &win, &pane, "狐");
     let (a, b) = project.read_with(cx, |p, _| (p.open_doc(&f.a).unwrap().clone(), p.open_doc(&f.b).unwrap().clone()));
     assert_eq!((text(cx, &a), text(cx, &b)), ("狐一".to_string(), "狐二".to_string()));
 
@@ -1345,7 +1361,7 @@ fn readings_are_found_but_not_replaced(cx: &mut TestAppContext) {
     let f = fixture();
     set_texts(&f, "｜猫《ねこ》とねこ", "犬");
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
     let query = Query { include_ruby: true, ..Query::new("ねこ") };
     let found = editor.update(cx, |e, cx| {
@@ -1399,10 +1415,7 @@ fn project_search_opens_matches(cx: &mut TestAppContext) {
 
     // A query of the writer's own goes round in the item.
     let input = pane.read_with(cx, |p, _| p.find_input().expect("the find bar").clone());
-    win.with(cx, |w, cx| {
-        input.update(cx, |s, cx| s.focus(w, cx));
-        frame(w, cx);
-    });
+    win.focus_input(cx, &input);
     win.type_text(cx, "と");
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)), Some("猫と".to_string()));
@@ -1420,7 +1433,7 @@ fn project_search_results_follow_edits(cx: &mut TestAppContext) {
     let f = fixture();
     set_texts(&f, "猫と犬", "犬と猫");
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "猫");
     cx.run_until_parked();
@@ -1442,7 +1455,7 @@ fn project_search_results_follow_edits(cx: &mut TestAppContext) {
     win.press(cx, "enter");
     assert_eq!(selected(cx, &pane), ((0, 6), (0, 9)), "opened where the match is now");
 
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     project.update(cx, |p, cx| p.command(cx, |s| s.move_to_trash(&[f.b.clone()])).unwrap());
     cx.run_until_parked();
     assert_eq!(found(cx), [(f.a.clone(), vec![6..9])], "B in the trash is not searched");
@@ -1458,10 +1471,7 @@ fn the_title_bar_field_searches_or_runs_commands(cx: &mut TestAppContext) {
     set_texts(&f, "猫と犬", "犬");
     let win = open(cx, &f.root);
     let field = win.ws.read_with(cx, |ws, _| ws.title_search().clone());
-    win.with(cx, |w, cx| {
-        field.update(cx, |s, cx| s.focus(w, cx));
-        frame(w, cx);
-    });
+    win.focus_input(cx, &field);
     win.type_text(cx, "猫");
     cx.run_until_parked();
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Search);
@@ -1577,7 +1587,7 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     preview.update(cx, |p, cx| p.set_checked(0, false, cx));
     win.press(cx, "enter");
     assert!(win.ws.read_with(cx, |ws, _| ws.replace_preview().is_none()));
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     let body = |cx: &mut TestAppContext, id: &ItemId| {
         project.read_with(cx, |m, cx| m.current_body(id, cx).unwrap().plain_text())
     };
@@ -1603,12 +1613,12 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
 }
 
 fn tree_titles(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     project.read_with(cx, |p, _| manuscript_titles(p.project()))
 }
 
 fn emit(cx: &mut TestAppContext, win: &Win, ev: TreeEvent) {
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let tree = win.tree(cx);
     tree.update(cx, |_, cx| cx.emit(ev));
     cx.run_until_parked();
     win.with(cx, frame);
@@ -1620,15 +1630,15 @@ fn emit(cx: &mut TestAppContext, win: &Win, ev: TreeEvent) {
 #[gpui::test]
 fn duplicate_and_delete_permanently(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.type_text(cx, "甲");
     emit(cx, &win, TreeEvent::Run(TreeCommand::Duplicate, vec![f.a.clone()]));
     let copy_title = cx.update(|cx| cx.t_args("tree.copy_title", &[("title", "A")]));
     assert_eq!(tree_titles(cx, &win), ["A", copy_title.as_str(), "B"]);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
     let copy = project.read_with(cx, |p, _| p.project().children(&ms)[1].clone());
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let tree = win.tree(cx);
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [copy.clone()], "the copy is selected");
     let body = project.read_with(cx, |p, cx| p.current_body(&copy, cx).unwrap().plain_text());
     assert_eq!(body, "甲一二三", "the open document's text as it is now");
@@ -1677,8 +1687,8 @@ fn open_in_a_chosen_pane(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
     let (folder, rain) = project.update(cx, |p, cx| {
         p.command(cx, |s| {
             let folder = s.create_item(ItemKind::Folder, "章", Place::LastIn(ms.clone())).unwrap();
@@ -1686,7 +1696,7 @@ fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
             (folder, rain)
         })
     });
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let tree = win.tree(cx);
     let rows = |cx: &mut TestAppContext| -> Vec<ItemId> {
         tree.update(cx, |t, cx| t.visible_rows(cx)).into_iter().map(|(id, _)| id).collect()
     };
@@ -1695,20 +1705,14 @@ fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
 
     win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter("", w, cx)));
     let input = tree.read_with(cx, |t, _| t.filter_input().clone());
-    win.with(cx, |w, cx| {
-        input.update(cx, |s, cx| s.focus(w, cx));
-        frame(w, cx);
-    });
+    win.focus_input(cx, &input);
     win.type_text(cx, "B");
     assert_eq!(rows(cx), [ms.clone(), f.b.clone()]);
     // The manuscript's first child, A, is filtered out: Right goes to B.
     win.press(cx, "down left right enter");
     assert_eq!(win.items(cx), [Some(f.b.clone())], "Down went to the match, Right came back to it, Enter opened it");
 
-    win.with(cx, |w, cx| {
-        input.update(cx, |s, cx| s.focus(w, cx));
-        frame(w, cx);
-    });
+    win.focus_input(cx, &input);
     win.press(cx, "escape");
     assert!(!tree.read_with(cx, |t, _| t.filtering()));
     assert!(rows(cx).len() > 3);
@@ -1741,12 +1745,12 @@ fn text_files_dropped_on_the_tree_become_documents(cx: &mut TestAppContext) {
     fs::write(&txt, "雨が降る。\n｜駅《えき》\n").unwrap();
     let png = dir.path().join("map.png");
     fs::write(&png, b"not really").unwrap();
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let tree = win.tree(cx);
     tree.update(cx, |t, cx| t.import_files(&f.a, DropAt::After, vec![png.clone(), txt], cx));
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(tree_titles(cx, &win), ["A", "第三話", "B"]);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     let new = tree.read_with(cx, |t, cx| t.selection(cx));
     assert_eq!(new.len(), 1, "the new document is selected");
     let body = project.read_with(cx, |p, cx| p.current_body(&new[0], cx).unwrap());
@@ -1777,7 +1781,7 @@ fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     fs::write(&novel, bytes).unwrap();
     let png = dir.path().join("map.png");
     fs::write(&png, b"not really").unwrap();
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let tree = win.tree(cx);
     win.focus_tree(cx);
     tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(&f.a), cx));
     // From the Search tab, the tree comes back to show what was imported.
@@ -1814,7 +1818,7 @@ fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     assert!(win.ws.read_with(cx, |ws, _| ws.import_dialog().is_none()), "the dialog closes");
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
     assert_eq!(tree_titles(cx, &win), ["A", "連載", "第一話　出会い", "第二話", "B"]);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     let new = tree.read_with(cx, |t, cx| t.selection(cx));
     assert_eq!(new.len(), 3, "the new documents are selected");
     let bodies: Vec<String> = new
@@ -1863,7 +1867,7 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
         p.queue().flush(Duration::from_secs(5)).unwrap();
     }
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "end");
     win.type_text(cx, "四");
     win.press(cx, "ctrl-shift-e");
@@ -1924,9 +1928,9 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
 #[gpui::test]
 fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    let tree = win.tree(cx);
     tree.update(cx, |t, cx| t.include_with_descendants(std::slice::from_ref(&ms), false, cx));
     let included = |cx: &mut TestAppContext| {
         project.read_with(cx, |p, _| {
@@ -1948,7 +1952,7 @@ fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
 #[gpui::test]
 fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     let both = [f.a.clone(), f.b.clone()];
     let (red, orange, todo, night, yoru) = project.update(cx, |m, cx| {
         let night = m.add_value(ValueKind::Keyword, "夜", "#5B8DEF", cx);
@@ -2084,10 +2088,10 @@ fn panes_go_back_and_forward(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let pane = win.pane(cx, 0);
     let can = |cx: &mut TestAppContext| pane.read_with(cx, |p, _| (p.can_go_back(), p.can_go_forward()));
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     assert_eq!(can(cx), (false, false), "an empty pane is no place to go back to");
     win.press(cx, "end");
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.open_item(cx, &f.b);
     win.press(cx, "ctrl-shift-t");
     assert_eq!(mode(cx, &pane), Some(WritingMode::Vertical));
     assert_eq!(can(cx), (true, false));
@@ -2114,12 +2118,12 @@ fn panes_go_back_and_forward(cx: &mut TestAppContext) {
     // Going somewhere new from the middle drops what was ahead.
     win.press(cx, "alt-left alt-left");
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
+    win.open_item(cx, &f.b);
     assert_eq!(can(cx), (true, false));
 
     // B's Editor and Continuous places go with B.
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    let project = win.project(cx);
+    win.open_item(cx, &f.a);
     project.update(cx, |p, cx| {
         p.command(cx, |s| {
             s.move_to_trash(std::slice::from_ref(&f.b)).unwrap();
@@ -2138,7 +2142,7 @@ fn panes_go_back_and_forward(cx: &mut TestAppContext) {
 #[gpui::test]
 fn locked_panes_keep_what_they_show(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "ctrl-\\");
     assert_eq!(win.active(cx), 1);
     assert!(!win.pane(cx, 1).read_with(cx, |p, _| p.is_locked()));
@@ -2182,7 +2186,7 @@ fn locked_panes_keep_what_they_show(cx: &mut TestAppContext) {
 #[gpui::test]
 fn previous_and_next_document(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "alt-pagedown");
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
     assert!(win.editor_focused(cx, 0));
@@ -2191,9 +2195,8 @@ fn previous_and_next_document(cx: &mut TestAppContext) {
     win.press(cx, "alt-pageup");
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
 
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    let ms = win.manuscript(cx);
+    win.open_item(cx, &ms);
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
     win.press(cx, "alt-pagedown");
     assert_eq!(win.continuous(cx, 0), [ms.clone()], "the view stays");
@@ -2209,9 +2212,9 @@ fn previous_and_next_document(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let pane = win.pane(cx, 0);
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     let title_of = |cx: &mut TestAppContext| project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone());
     let edit = |cx: &mut TestAppContext| {
         win.with(cx, |w, cx| {
@@ -2246,8 +2249,8 @@ fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
     assert_eq!(title_of(cx), "yo");
 
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
+    let ms = win.manuscript(cx);
+    win.open_item(cx, &ms);
     assert_eq!(pane.read_with(cx, |p, cx| p.titled_item(cx)), None);
     win.close(cx);
 }
@@ -2278,7 +2281,7 @@ fn flush(cx: &mut TestAppContext, win: &Win) {
 #[gpui::test]
 fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "end");
     win.type_text(cx, "四");
     flush(cx, &win);
@@ -2293,7 +2296,7 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
     assert_eq!(text(cx, &doc), "前置き\n一二三四");
     assert_eq!(win.caret(cx, 0), (1, "一二三四".len()), "the caret stays on its text");
     assert!(!doc.read_with(cx, |m, _| m.buffer().history().can_undo()), "ED-54");
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.b).unwrap().title.clone()), "B from git");
     flush(cx, &win);
     assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), theirs, "a reload writes nothing");
@@ -2310,7 +2313,7 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
 #[gpui::test]
 fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     win.press(cx, "end");
     win.type_text(cx, "四");
     fs::write(text_path(&f, &f.a), "外の版\n").unwrap();
@@ -2338,7 +2341,7 @@ fn their_metadata_is_taken_on_use_theirs(cx: &mut TestAppContext) {
     let theirs = fs::read_to_string(&meta).unwrap().replace("title = \"A\"", "title = \"外\"");
     assert!(theirs.contains("外"), "{theirs}");
     fs::write(&meta, &theirs).unwrap();
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
     win.focus_tree(cx);
     win.press(cx, "f2");
@@ -2361,7 +2364,7 @@ fn their_metadata_is_taken_on_use_theirs(cx: &mut TestAppContext) {
 fn a_composition_is_not_reloaded_under(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler;
     let (f, win) = start(cx);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
     win.with(cx, |w, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "か", None, w, cx)));
     assert!(editor.read_with(cx, |e, _| e.is_composing()));
@@ -2415,7 +2418,7 @@ fn outside_items_needing_repair_are_reported(cx: &mut TestAppContext) {
         n.list().iter().find(|n| n.text == want).map(|n| (n.action.clone(), n.detail.len()))
     });
     assert_eq!(report, Some((Some(NoticeAction::SaveRepairs), 1)));
-    let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
+    let project = win.project(cx);
     assert!(project.read_with(cx, |p, _| p.project().item(&orphan).is_some()));
     win.close(cx);
 }
@@ -2448,7 +2451,7 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(files));
     let f = fixture();
     let win = open(cx, &f.root);
-    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
+    win.open_item(cx, &f.a);
     let page = cx.open_window(size(px(900.0), px(1600.0)), |w, cx| SettingsPage::new(None, w, cx));
     let sw = Win { window: page.into(), ws: win.ws.clone() };
     let closed = Rc::new(Cell::new(false));
@@ -2555,10 +2558,7 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     // types there.
     record(cx, Recording::Add(row(split)));
     let input = editor.read_with(cx, |e, _| e.query().clone());
-    sw.with(cx, |w, cx| {
-        input.update(cx, |s, cx| s.focus(w, cx));
-        frame(w, cx);
-    });
+    sw.focus_input(cx, &input);
     assert_eq!(editor.read_with(cx, |e, _| e.recording()), None);
     sw.type_text(cx, "z");
     assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "z");
