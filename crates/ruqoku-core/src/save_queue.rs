@@ -62,7 +62,7 @@ pub enum Folder {
 }
 
 impl Folder {
-    fn creates(self) -> bool {
+    pub(crate) fn creates(self) -> bool {
         matches!(self, Folder::Create | Folder::Item { create: true })
     }
 
@@ -1043,7 +1043,7 @@ fn worker(s: Arc<Shared>) {
 }
 
 fn write(path: &Path, folder: Folder, content: &Content, c: &dyn Committer, seen: &Fingerprints) -> Result<(), WriteError> {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = fsx::parent_dir(path);
     if matches!(folder, Folder::Item { .. }) && fsx::is_redirection(dir) {
         return Err(WriteError::Redirected);
     }

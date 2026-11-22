@@ -383,14 +383,14 @@ pub(crate) fn run(
 /// creates it, never written into through a redirection (SP-6). Returns
 /// the folder when this created it.
 fn ensure_folder(path: &Path, folder: Folder) -> Result<Option<PathBuf>, WriteError> {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = fsx::parent_dir(path);
     if matches!(folder, Folder::Item { .. }) && fsx::is_redirection(dir) {
         return Err(WriteError::Redirected);
     }
     if dir.is_dir() {
         return Ok(None);
     }
-    if !matches!(folder, Folder::Create | Folder::Item { create: true }) {
+    if !folder.creates() {
         return Err(WriteError::FolderRemoved);
     }
     fsx::create_dir_durable(dir)?;

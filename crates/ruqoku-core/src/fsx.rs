@@ -159,6 +159,11 @@ fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The folder `path` is in: `.` for a bare file name.
+pub(crate) fn parent_dir(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
 /// Atomically and durably replaces `target` with `data`, keeping the original
 /// file's permissions.
 pub fn write_atomic(target: &Path, data: &[u8]) -> io::Result<()> {
@@ -166,7 +171,6 @@ pub fn write_atomic(target: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 pub fn write_atomic_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::Result<()> {
-    let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let temp = temp_path(target);
     let cleanup = |e: io::Error| {
         let _ = fs::remove_file(&temp);
@@ -190,7 +194,7 @@ pub fn write_atomic_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::R
     })();
     result.map_err(cleanup)?;
     c.before(Step::FlushDir)?;
-    flush_dir(dir)?;
+    flush_dir(parent_dir(target))?;
     Ok(())
 }
 
@@ -202,8 +206,7 @@ pub fn commit_staged(staged: &Path, target: &Path) -> io::Result<()> {
         fs::set_permissions(staged, meta.permissions())?;
     }
     replace_file(staged, target)?;
-    let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    flush_dir(dir)
+    flush_dir(parent_dir(target))
 }
 
 /// Removes a file, durably; one already gone is not an error. A link is
@@ -214,8 +217,7 @@ pub fn remove_durable(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     }
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    flush_dir(dir)
+    flush_dir(parent_dir(path))
 }
 
 /// Removes a folder with everything in it, durably; one already gone is not
@@ -232,8 +234,7 @@ pub fn remove_dir_durable(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     }
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    flush_dir(dir)
+    flush_dir(parent_dir(path))
 }
 
 /// Reads a file with the size and modification time of what was read, from
