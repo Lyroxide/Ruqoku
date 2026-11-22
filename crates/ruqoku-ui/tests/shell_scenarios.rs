@@ -33,6 +33,7 @@ use ruqoku_editor::view::{DocPos, ViewSelection};
 use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, FindQuery, Translate};
 use ruqoku_text::FontRegistry;
 use gpui_kit::component::input::InputState;
+use ruqoku_ui::app::toggle_language;
 use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
@@ -45,12 +46,16 @@ use ruqoku_ui::tree::{TreeCommand, TreeEvent, TreeView};
 use ruqoku_ui::workspace::Workspace;
 
 fn setup(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
-        cx.set_global(EditorConfig::new(AppSettings::default(), Arc::new(FontRegistry::new(fonts))));
-        keymap::install_defaults(cx);
-    });
+    cx.update(|cx| install(AppSettings::default(), cx));
+}
+
+/// The component library, the editor's configuration with these settings,
+/// and the default keys.
+fn install(settings: AppSettings, cx: &mut App) {
+    gpui_kit::init(cx);
+    let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
+    cx.set_global(EditorConfig::new(settings, Arc::new(FontRegistry::new(fonts))));
+    keymap::install_defaults(cx);
 }
 
 /// A project whose manuscript holds documents A (一二三) and B (四五), in a
@@ -2661,4 +2666,69 @@ fn an_unreadable_keymap_is_kept(cx: &mut TestAppContext) {
     queue.flush(Duration::from_secs(5)).unwrap();
     assert!(!file.exists());
     with(cx, &|w, _| w.remove_window());
+}
+
+// ------------------------------------------------------------ the interface language (§17)
+
+/// The names a new project stores in the language it was made in (IN-7).
+fn stored_names(p: &Project) -> Vec<String> {
+    let m = p.manifest();
+    let mut names: Vec<String> =
+        [&m.manuscript, &m.research, &m.trash].iter().map(|id| p.item(id).unwrap().title.clone()).collect();
+    names.extend([m.label_title.clone(), m.status_title.clone()]);
+    names.extend(m.labels.iter().map(|l| l.name.clone()));
+    names.extend(m.statuses.iter().map(|s| s.name.clone()));
+    names
+}
+
+/// IN-2, IN-7: the interface language changes at once, without a restart, is
+/// remembered, and leaves the names stored in a project as they were.
+///
+/// The language is the application's, taken from its settings, so it is
+/// read through the app context rather than from anything global.
+#[gpui::test]
+fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let settings = dir.path().join("config").join("settings.toml");
+    cx.update(|cx| {
+        install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
+        let keymap_file = dir.path().join("config").join("keymap.toml");
+        cx.set_global(AppFiles { queue: Arc::new(SaveQueue::new()), settings: settings.clone(), keymap: keymap_file });
+    });
+
+    // A project made in English, holding a document with no title yet.
+    let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+    let untitled = {
+        let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let id = p.create_item(ItemKind::Text, "", Place::LastIn(ms)).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        id
+    };
+    let english = stored_names(&Project::open_unlocked(&root, Lang::En).unwrap());
+    let win = open(cx, &root);
+    win.open_item(cx, &untitled);
+    let doc = win.ws.read_with(cx, |ws, cx| ws.project().read(cx).open_doc(&untitled).unwrap().clone());
+    let title = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.title().to_string());
+    let lang = |cx: &mut TestAppContext| cx.update(|cx| cx.lang());
+    assert_eq!(title(cx), Lang::En.t("item.untitled"));
+
+    cx.update(toggle_language);
+    assert_eq!(lang(cx), Lang::Ja);
+    // IN-2: what the window shows follows at once.
+    assert_eq!(title(cx), Lang::Ja.t("item.untitled"));
+    win.with(cx, frame);
+    // The choice is saved where the application's settings go.
+    assert_eq!(cx.read_global::<EditorConfig, _>(|c, _| c.settings().language), Some(Lang::Ja));
+    cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
+    assert_eq!(AppSettings::load_from(&settings).0.language, Some(Lang::Ja));
+    // IN-7: names the project stored are its own, in the language they were written in.
+    assert_eq!(win.ws.read_with(cx, |ws, cx| stored_names(ws.project().read(cx).project())), english);
+
+    cx.update(toggle_language);
+    assert_eq!(lang(cx), Lang::En);
+    assert_eq!(title(cx), Lang::En.t("item.untitled"));
+    cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
+    assert_eq!(AppSettings::load_from(&settings).0.language, Some(Lang::En));
+    win.close(cx);
 }
