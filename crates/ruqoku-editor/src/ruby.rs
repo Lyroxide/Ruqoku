@@ -25,7 +25,6 @@ pub struct RubyPopover {
     sites: Vec<Site>,
     input: Entity<InputState>,
     anchor: Point<Pixels>,
-    vertical: bool,
     done: bool,
     _subs: Vec<Subscription>,
 }
@@ -44,7 +43,6 @@ impl RubyPopover {
         base: String,
         sites: Vec<Site>,
         anchor: Point<Pixels>,
-        vertical: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -64,7 +62,7 @@ impl RubyPopover {
             InputEvent::Blur => this.cancel(cx),
             InputEvent::Focus => {}
         }));
-        RubyPopover { target, base, sites, input, anchor, vertical, done: false, _subs: subs }
+        RubyPopover { target, base, sites, input, anchor, done: false, _subs: subs }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -142,7 +140,6 @@ impl Render for RubyPopover {
         if self.target.existing.is_some() {
             panel = panel.child(div().text_xs().text_color(rgb(muted)).child(cx.t("ruby.remove")));
         }
-        let _ = self.vertical;
         deferred(anchored().position(self.anchor).snap_to_window_with_margin(px(8.0)).child(panel)).with_priority(1)
     }
 }

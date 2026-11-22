@@ -11,32 +11,18 @@ use std::sync::Arc;
 use gpui_kit::{App, Font, FontFeatures, FontId, FontStyle, FontWeight, Global, SharedString, px};
 use read_fonts::model::glyph::outline::{DrawOptions, PathSink};
 
-use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::settings::AppSettings;
 use ruqoku_text::{Engine, Face, FaceId, FontRegistry};
 
-/// A face that failed registration or verification.
-#[derive(Clone, Debug)]
-pub struct FontProblem {
-    pub family: FamilyId,
-    pub reason: String,
-}
-
 #[derive(Default)]
 pub struct FontBridge {
     ids: HashMap<FaceId, FontId>,
-    problems: Vec<FontProblem>,
 }
 
 impl FontBridge {
     pub fn font_id(&self, face: FaceId) -> Option<FontId> {
         self.ids.get(&face).copied()
-    }
-
-    /// Faces the framework could not be given, or resolved otherwise (AR-10).
-    pub fn problems(&self) -> &[FontProblem] {
-        &self.problems
     }
 }
 
@@ -205,7 +191,6 @@ pub fn register_pending_fonts(cx: &mut App) {
             cfg.fonts.ids.insert(face.id, id);
         } else {
             tracing::error!(family = %face.family, %reason, "font failed verification");
-            cfg.fonts.problems.push(FontProblem { family: face.family.clone(), reason });
         }
     }
 }

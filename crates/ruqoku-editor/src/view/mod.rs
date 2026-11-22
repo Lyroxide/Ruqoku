@@ -73,7 +73,6 @@ pub enum EditorEvent {
     SelectionChanged,
     ModeChanged(WritingMode),
     ZoomChanged(f32),
-    Blurred,
     /// A document's boundary title was clicked: select it in the tree (CV-8).
     HeadingClicked(ruqoku_core::project::ItemId),
     /// A document's boundary title was double-clicked: open it alone (CV-8).
@@ -139,8 +138,8 @@ pub struct EditorView {
     lens16: Option<(usize, u64, Vec<usize>)>,
     blink_on: bool,
     last_input: Instant,
-    selecting: Option<Granularity>,
-    drag_origin: Option<Range<DocPos>>,
+    /// A drag under way: its granularity and the range it began on.
+    selecting: Option<(Granularity, Range<DocPos>)>,
     ruby: Option<Entity<RubyPopover>>,
     /// An edit across documents under way: its group and the sources it
     /// touches (ED-53).
@@ -163,11 +162,6 @@ impl Focusable for EditorView {
 const BLINK: Duration = Duration::from_millis(530);
 
 impl EditorView {
-    /// The Editor view of one document.
-    pub fn new(doc: Entity<DocModel>, mode: WritingMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_sources(vec![doc], mode, window, cx)
-    }
-
     /// A view of several documents in sequence (the Continuous view, AR-9).
     ///
     /// # Panics
@@ -216,7 +210,6 @@ impl EditorView {
             blink_on: true,
             last_input: Instant::now(),
             selecting: None,
-            drag_origin: None,
             ruby: None,
             group: None,
             find: None,
@@ -297,7 +290,7 @@ impl EditorView {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(BLINK).await;
-                let Ok(keep) = this.update(cx, |v: &mut EditorView, cx| {
+                let Ok(()) = this.update(cx, |v: &mut EditorView, cx| {
                     let blink = cx.global::<EditorConfig>().settings().caret_blink;
                     if v.last_input.elapsed() < BLINK || !blink {
                         if !v.blink_on {
@@ -308,13 +301,9 @@ impl EditorView {
                         v.blink_on = !v.blink_on;
                         cx.notify();
                     }
-                    true
                 }) else {
                     break;
                 };
-                if !keep {
-                    break;
-                }
             }
         })
         .detach();
@@ -384,7 +373,7 @@ impl EditorView {
         [&mut self.sel.anchor, &mut self.sel.head]
             .into_iter()
             .chain(replaces.into_iter().flat_map(|r| [&mut r.anchor, &mut r.head]))
-            .chain(self.drag_origin.as_mut().into_iter().flat_map(|r| [&mut r.start, &mut r.end]))
+            .chain(self.selecting.as_mut().into_iter().flat_map(|(_, r)| [&mut r.start, &mut r.end]))
             .chain(within.into_iter().flat_map(|r| [&mut r.start, &mut r.end]))
             .filter(move |p| p.src == src)
             .map(|p| &mut p.pos)
@@ -399,9 +388,7 @@ impl EditorView {
             let (version, doc) = (m.buffer().version(), m.doc());
             let heading = self.rows.heading_row(src);
             if self.rows.row(heading).para.text != m.title() {
-                self.anchor_change(heading, 1, |r| {
-                    r.set_title(src, m.title());
-                });
+                self.anchor_change(heading, 1, |r| r.set_title(src, m.title()));
             }
             if version == self.sources[src].version {
                 continue;
@@ -540,9 +527,7 @@ impl EditorView {
 
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // IM-5: losing focus commits the composition in place.
-        if self.composing.is_some() {
-            self.commit_composition(window, cx);
-        }
+        self.commit_composition(window, cx);
         // TA-9: a pane change counts as the caret leaving the paragraph.
         let h = self.sel.head;
         self.caret_leave(h.src, h.pos.para, cx);
@@ -550,7 +535,6 @@ impl EditorView {
             m.close_group();
             cx.emit(DocEvent::Flush);
         });
-        cx.emit(EditorEvent::Blurred);
         cx.notify();
     }
 

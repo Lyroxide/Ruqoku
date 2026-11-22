@@ -685,7 +685,6 @@ impl Pane {
                 EditorEvent::Snapshot { item, before, reason } => {
                     this.project.update(cx, |p, cx| p.auto_snapshot(item, before, *reason, cx));
                 }
-                EditorEvent::Blurred => {}
             }),
             // The header and footer show the caret's document, the count and the selection.
             cx.observe(&editor, |_, _, cx| cx.notify()),

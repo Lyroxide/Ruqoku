@@ -166,7 +166,6 @@ const KEEP_LAID_OUT: usize = 400;
 pub(crate) struct Splice {
     pub at: usize,
     pub removed: usize,
-    pub inserted: usize,
     /// Extent of the removed and the inserted rows.
     pub old_extent: f32,
     pub new_extent: f32,
@@ -301,17 +300,13 @@ impl Rows {
         (from..self.rows.len()).find(|&i| self.rows[i].layout.is_none() && self.rows[i].measured.is_none())
     }
 
-    /// Sets a heading's title; a changed title loses its layout.
-    pub fn set_title(&mut self, src: usize, title: &str) -> bool {
+    /// Sets a heading's title; the heading loses its layout.
+    pub fn set_title(&mut self, src: usize, title: &str) {
         let row = self.first[src];
-        if self.rows[row].para.text == title {
-            return false;
-        }
         let r = Row::new(Arc::new(Paragraph::new(title)));
         let e = self.est.heading(&r.para);
         self.rows[row] = r;
         self.ext.set(row, e);
-        true
     }
 
     /// Brings a source's paragraph rows up to date with its document.
@@ -348,7 +343,7 @@ impl Rows {
         for f in &mut self.first[src + 1..] {
             *f = (*f as isize + delta) as usize;
         }
-        Some(Splice { at, removed, inserted, old_extent, new_extent })
+        Some(Splice { at, removed, old_extent, new_extent })
     }
 }
 
@@ -438,7 +433,7 @@ mod tests {
         paras.splice(1..2, [Arc::new(Paragraph::new("二a")), Arc::new(Paragraph::new("二b"))]);
         a = Document::from_arcs(paras);
         let s = r.sync(0, &a).unwrap();
-        assert_eq!((s.at, s.removed, s.inserted), (2, 1, 2));
+        assert_eq!((s.at, s.removed), (2, 1));
         assert_eq!((s.old_extent, s.new_extent), (30.0, 60.0));
         assert_eq!(r.paras(0), 5);
         assert_eq!(r.heading_row(1), 6);
@@ -450,7 +445,8 @@ mod tests {
         // Removing every paragraph but one.
         let a = notation::read_document("x");
         let s = r.sync(0, &a).unwrap();
-        assert_eq!((s.at, s.removed, s.inserted), (1, 5, 1));
+        assert_eq!((s.at, s.removed), (1, 5));
+        assert_eq!(r.paras(0), 1);
         assert_eq!(r.heading_row(1), 2);
     }
 
@@ -460,8 +456,8 @@ mod tests {
         let mut r = Rows::new([("", &a)], est());
         assert_eq!(r.extent(0), 5.0);
         assert_eq!(r.extent(1), 60.0);
-        assert!(r.set_title(0, "題"));
-        assert!(!r.set_title(0, "題"));
+        r.set_title(0, "題");
+        assert_eq!(r.row(0).para.text, "題");
         assert_eq!(r.extent(0), 50.0);
         r.invalidate(Estimate { per_line: 20.0, ..est() });
         assert_eq!(r.extent(1), 30.0);

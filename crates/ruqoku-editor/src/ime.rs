@@ -290,6 +290,7 @@ mod tests {
         let m = Utf16Map::new(&doc, &lens, None);
         assert_eq!(m.len(), 2 + 1 + 4);
         assert_eq!(m.pos_to_u16(Pos::new(1, "う𠮷".len())), 3 + 3);
+        assert_eq!(m.pos_to_u16(Pos::new(1, 0)), 3);
         assert_eq!(m.text(0..7), "あい\nう𠮷え");
         // Compose "かんじ" in place of "い".
         let c = Composition { para: 0, range: 3..6, through: None, text: "かんじ".into(), selected: None };
@@ -300,9 +301,6 @@ mod tests {
         assert_eq!(m.u16_to_target(4), Target::Doc(Pos::new(0, 6)));
         assert_eq!(m.pos_to_u16(Pos::new(1, 0)), 5);
         assert_eq!(m.marked_to_u16(0), 1);
-        // Cancelling restores the original offsets.
-        let m = Utf16Map::new(&doc, &lens, None);
-        assert_eq!(m.pos_to_u16(Pos::new(1, 0)), 3);
     }
 
     #[test]
@@ -335,6 +333,5 @@ mod tests {
         assert_eq!(m.pos_to_u16(Pos::new(1, 2)), 3);
         assert_eq!(m.pos_to_u16(Pos::new(1, 0)), 1);
         assert_eq!(m.pos_to_u16(Pos::new(2, 1)), 5);
-        assert_eq!(doc.plain_text(), "ab\ncd\nef");
     }
 }

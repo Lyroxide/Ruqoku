@@ -13,10 +13,8 @@ use super::{EditorEvent, EditorView, Granularity, ViewSelection};
 
 impl EditorView {
     pub(super) fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composing.is_some() {
-            // IM-5: clicking elsewhere commits the composition in place.
-            self.commit_composition(window, cx);
-        }
+        // IM-5: clicking elsewhere commits the composition in place.
+        self.commit_composition(window, cx);
         self.focus.focus(window, cx);
         if ev.button == MouseButton::Middle {
             #[cfg(target_os = "linux")]
@@ -61,8 +59,7 @@ impl EditorView {
             1 => {
                 let sel =
                     if ev.modifiers.shift { ViewSelection::new(self.sel.anchor, p) } else { ViewSelection::caret(p) };
-                self.selecting = Some(Granularity::Char);
-                self.drag_origin = Some(p..p);
+                self.selecting = Some((Granularity::Char, p..p));
                 self.change_selection(sel, aff, cx);
                 if let Some(item) = heading_item.filter(|_| !ev.modifiers.shift) {
                     cx.emit(EditorEvent::HeadingClicked(item));
@@ -70,27 +67,24 @@ impl EditorView {
             }
             2 => {
                 let w = self.word_at(p, cx);
-                self.selecting = Some(Granularity::Word);
-                self.drag_origin = Some(w.clone());
+                self.selecting = Some((Granularity::Word, w.clone()));
                 self.change_selection(ViewSelection::new(w.start, w.end), Affinity::Downstream, cx);
             }
             _ => {
                 let r = self.para_range(p, cx);
-                self.selecting = Some(Granularity::Para);
-                self.drag_origin = Some(r.clone());
+                self.selecting = Some((Granularity::Para, r.clone()));
                 self.change_selection(ViewSelection::new(r.start, r.end), Affinity::Downstream, cx);
             }
         }
     }
 
     pub(super) fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(gr) = self.selecting else { return };
+        let Some((gr, origin)) = self.selecting.clone() else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
             self.selecting = None;
             return;
         }
         let Some((p, aff)) = self.hit(ev.position, cx) else { return };
-        let origin = self.drag_origin.clone().unwrap_or(p..p);
         let sel = match gr {
             Granularity::Char => ViewSelection::new(origin.start, p),
             Granularity::Word => {

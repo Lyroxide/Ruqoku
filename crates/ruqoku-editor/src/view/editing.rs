@@ -372,9 +372,8 @@ impl EditorView {
         let base = self.doc(src, cx).para(target.para).text[target.range.clone()].to_string();
         let sites = self.model(src).read(cx).config().sites.clone();
         let anchor = self.anchor_for(DocPos::new(src, Pos::new(target.para, target.range.end)), cx);
-        let vertical = self.mode == ruqoku_core::project::WritingMode::Vertical;
         let model = self.model(src).clone();
-        let pop = cx.new(|cx| RubyPopover::new(target, base, sites, anchor, vertical, window, cx));
+        let pop = cx.new(|cx| RubyPopover::new(target, base, sites, anchor, window, cx));
         cx.subscribe_in(&pop, window, move |this: &mut Self, _, ev: &RubyPopoverEvent, window, cx| {
             match ev {
                 RubyPopoverEvent::Confirm(target, text) => {
