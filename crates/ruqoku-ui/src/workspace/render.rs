@@ -1,0 +1,425 @@
+//! The workspace's `Render`: the title bar, the sidebar, the panes, the inspector, the status bar and the overlays.
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input as text_input;
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
+use gpui_kit::{
+    AnyElement, AppContext, Axis, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::*, px,
+};
+
+use ruqoku_core::export::Profile;
+use ruqoku_core::i18n;
+use ruqoku_core::project::{ItemKind, WritingMode};
+use ruqoku_core::save_queue::SaveStatus;
+use ruqoku_core::layout::{self, Node};
+use ruqoku_core::keymap::Platform;
+use ruqoku_core::workspace::WorkspaceState;
+use ruqoku_editor::Translate;
+use ruqoku_editor::keymap::{self, context::WORKSPACE};
+
+use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, Workspace, WorkspaceEvent};
+use crate::actions::*;
+use crate::finder::FinderKind;
+use crate::search::SidebarTab;
+use crate::theme::{Chrome, chrome};
+
+/// Below this window width the inspector overlays the panes (SH-3).
+const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
+
+impl Workspace {
+    fn render_title_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let title = self.title(cx);
+        let tree_visible = self.state.tree_visible;
+        let inspector_visible = self.state.inspector_visible;
+        // SH-5: centred, between two sides of equal width. A press in it
+        // edits the text rather than moving the window.
+        let search = div()
+            .flex_none()
+            .w(px(320.0))
+            .max_w(gpui_kit::relative(0.4))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // The field reports Enter and passes it on; taken here, so that
+            // it is not typed as text over a selection.
+            .on_action(|_: &text_input::Enter, _, _| {})
+            .child(text_input::Input::new(&self.title_search).small());
+        gpui_kit::component::TitleBar::new()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .overflow_hidden()
+                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("app.name")))
+                    .child(div().text_sm().text_color(c.muted).truncate().child(title)),
+            )
+            .child(search)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .gap_1()
+                    .pr_2()
+                    .child(
+                        Button::new("tb-tree")
+                            .ghost()
+                            .small()
+                            .icon(IconName::PanelLeft)
+                            .selected(tree_visible)
+                            .tooltip(lang.t("tree.toggle"))
+                            .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx))),
+                    )
+                    .child(
+                        Button::new("tb-inspector")
+                            .ghost()
+                            .small()
+                            .icon(IconName::PanelRight)
+                            .selected(inspector_visible)
+                            .tooltip(lang.t("inspector.toggle"))
+                            .on_click(
+                                cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("tb-settings")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Settings)
+                            .tooltip(lang.t("settings.title"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings))),
+                    )
+                    .child(
+                        Button::new("tb-close")
+                            .ghost()
+                            .small()
+                            .icon(IconName::FolderClosed)
+                            .tooltip(lang.t("project.close"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_panes(&self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        div().flex_1().min_w_0().h_full().flex().child(self.render_node(self.layout.root(), Vec::new(), c, cx)).into_any_element()
+    }
+
+    /// A split's two sides with a draggable divider between them (PN-3).
+    fn render_node(&self, node: &Node<Slot>, path: layout::Path, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let (axis, ratio, first, second) = match node {
+            Node::Pane(s) => return s.pane.clone().into_any_element(),
+            Node::Split { axis, ratio, first, second } => (*axis, *ratio, first, second),
+        };
+        let mut p1 = path.clone();
+        p1.push(false);
+        let mut p2 = path.clone();
+        p2.push(true);
+        let a = self.render_node(first, p1, c, cx);
+        let b = self.render_node(second, p2, c, cx);
+        let row = axis == layout::Axis::Row;
+        let id = format!("divider-{}", path.iter().map(|s| if *s { '1' } else { '0' }).collect::<String>());
+        let (drag_path, eq_path) = (path.clone(), path.clone());
+        let divider = div()
+            .id(gpui_kit::SharedString::from(id))
+            .flex_none()
+            .bg(c.border)
+            .when(row, |d| d.w(px(4.0)).h_full().cursor_col_resize())
+            .when(!row, |d| d.h(px(4.0)).w_full().cursor_row_resize())
+            .on_drag(ResizeSplit { path: path.clone() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .on_double_click(cx.listener(move |ws, _, _, cx| {
+                ws.layout.set_ratio(&eq_path, 0.5);
+                ws.save_state(cx);
+                cx.notify();
+            }));
+        let first_cell = div()
+            .flex()
+            .flex_none()
+            .min_w_0()
+            .min_h_0()
+            .when(row, |d| d.h_full().w(gpui_kit::relative(ratio)))
+            .when(!row, |d| d.w_full().h(gpui_kit::relative(ratio)))
+            .child(a);
+        let second_cell = div().flex().flex_1().min_w_0().min_h_0().child(b);
+        div()
+            .size_full()
+            .flex()
+            .when(!row, |d| d.flex_col())
+            .on_drag_move(cx.listener(move |ws, ev: &DragMoveEvent<ResizeSplit>, _, cx| {
+                ws.drag_divider(&drag_path, axis, ev, cx)
+            }))
+            .child(first_cell)
+            .child(divider)
+            .child(second_cell)
+            .into_any_element()
+    }
+
+    fn render_status_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let (save_text, save_color, failing) = match self.project.read(cx).queue().status() {
+            SaveStatus::Saved => (lang.t("save.saved"), c.muted, false),
+            SaveStatus::Saving => (lang.t("save.saving"), c.muted, false),
+            SaveStatus::Failed(f) => (lang.t_args("save.failed", &[("error", &f.error.message(lang))]), c.danger, true),
+            SaveStatus::Conflict(_) => (lang.t("save.conflict"), c.warning, false),
+        };
+        let conflict = match self.project.read(cx).queue().status() {
+            SaveStatus::Conflict(p) => Some(p),
+            _ => None,
+        };
+        let manuscript = match self.manuscript_chars(cx) {
+            Some(n) => lang.t_args("status.manuscript", &[("n", &lang.format_chars(n))]),
+            None => lang.t("status.counting"),
+        };
+        let pane = self.active_pane().clone();
+        let (item, mode) = {
+            let p = pane.read(cx);
+            (p.item().cloned(), p.mode(cx))
+        };
+        let warnings = item.map_or(0, |id| self.project.update(cx, |p, cx| p.warnings(&id, cx)));
+        let mut left = div().flex().items_center().gap_4().child(div().text_color(save_color).child(save_text));
+        if failing {
+            left = left.child(
+                div()
+                    .id("save-copy")
+                    .cursor_pointer()
+                    .text_color(c.accent)
+                    .child(lang.t("save.copy_elsewhere"))
+                    .on_click(cx.listener(|ws, _, window, cx| ws.save_copy_elsewhere(window, cx))),
+            );
+        }
+        if let Some(path) = conflict {
+            let (theirs, compare) = (path.clone(), path.clone());
+            left = left
+                .child(
+                    div()
+                        .id("conflict-mine")
+                        .cursor_pointer()
+                        .text_color(c.accent)
+                        .child(lang.t("save.keep_mine"))
+                        .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(path.clone(), true, cx))),
+                )
+                .child(
+                    div()
+                        .id("conflict-theirs")
+                        .cursor_pointer()
+                        .text_color(c.accent)
+                        .child(lang.t("save.use_theirs"))
+                        .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(theirs.clone(), false, cx))),
+                )
+                .child(
+                    div()
+                        .id("conflict-compare")
+                        .cursor_pointer()
+                        .text_color(c.accent)
+                        .child(lang.t("save.compare"))
+                        .on_click(cx.listener(move |ws, _, _, cx| ws.open_compare(compare.clone(), cx))),
+                );
+        }
+        left = left.child(div().child(manuscript));
+        if warnings > 0 {
+            left = left.child(
+                div()
+                    .id("status-warnings")
+                    .cursor_pointer()
+                    .text_color(c.warning)
+                    .child(lang.t_args("status.warnings", &[("n", &i18n::format_int(warnings))]))
+                    .on_click(cx.listener(|ws, _, window, cx| ws.next_warning(&NextWarning, window, cx))),
+            );
+        }
+        let mut right = div().flex().items_center().gap_4().child(
+            div()
+                .id("status-lang")
+                .cursor_pointer()
+                .child(lang.native_name())
+                .on_click(cx.listener(|_, _, _, cx| crate::app::toggle_language(cx))),
+        );
+        if let Some(m) = mode {
+            right = right.child(
+                div()
+                    .id("status-mode")
+                    .cursor_pointer()
+                    .child(match m {
+                        WritingMode::Vertical => lang.t("mode.vertical"),
+                        WritingMode::Horizontal => lang.t("mode.horizontal"),
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| pane.update(cx, |p, cx| p.toggle_mode(cx)))),
+            );
+        }
+        div()
+            .h(px(26.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_t_1()
+            .border_color(c.border)
+            .bg(c.sidebar)
+            .text_xs()
+            .text_color(c.muted)
+            .child(left)
+            .child(right)
+            .into_any_element()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = chrome(cx);
+        let title_bar = self.render_title_bar(&c, cx);
+        // SH-3: a narrow window has the inspector over the panes.
+        let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
+        let inspector = self.state.inspector_visible.then(|| {
+            div()
+                .w(px(self.inspector_width()))
+                .flex_none()
+                .h_full()
+                .when(overlay, |d| d.absolute().top_0().right_0().shadow_lg().occlude())
+                .when(!overlay, |d| d.relative())
+                // Like the tree, it re-renders only when it is notified.
+                .child(self.inspector.clone().cached(StyleRefinement::default().size_full()))
+                .child(
+                    resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
+                        .inside(HandleEdge::Leading)
+                        .on_drag(ResizeInspector, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_double_click(cx.listener(|ws, _, _, cx| {
+                            ws.state.inspector_width = WorkspaceState::default().inspector_width;
+                            ws.save_state(cx);
+                            cx.notify();
+                        })),
+                )
+        });
+        let tree = self.state.tree_visible.then(|| {
+            div()
+                .relative()
+                .w(px(self.tree_width()))
+                .flex_none()
+                .h_full()
+                .on_drag_move(cx.listener(Self::drag_tree_edge))
+                // The sidebar re-renders only when it is notified, not on every frame of the text.
+                .child(match self.sidebar {
+                    SidebarTab::Tree => self.tree.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
+                    SidebarTab::Search => {
+                        self.search.clone().cached(StyleRefinement::default().size_full()).into_any_element()
+                    }
+                })
+                // SH-2: its edge is dragged to resize it; a double click puts it back.
+                .child(
+                    resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
+                        .inside(HandleEdge::Trailing)
+                        .on_drag(ResizeTree, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_double_click(cx.listener(|ws, _, _, cx| ws.reset_tree_width(cx))),
+                )
+        });
+        let panes = self.render_panes(&c, cx);
+        let recovery = self.render_recovery(&c, cx);
+        let compare = self.render_compare(&c, cx);
+        let finder = self.finder.as_ref().map(|(f, _)| f.clone());
+        let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
+        let import = self.import.as_ref().map(|(d, ..)| d.clone());
+        let export = self.export.as_ref().map(|(d, _)| d.clone());
+        let status = self.render_status_bar(&c, cx);
+        let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
+        let replace = self.replace.as_ref().map(|r| r.preview.clone());
+        div()
+            .key_context(WORKSPACE)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::save_now))
+            .on_action(cx.listener(Self::toggle_tree))
+            // PN-1, PN-7: on the active pane, wherever focus is (PN-4).
+            .on_action(cx.listener(|ws, _: &SplitRight, window, cx| ws.split(ws.active, layout::Axis::Row, window, cx)))
+            .on_action(cx.listener(|ws, _: &SplitDown, window, cx| ws.split(ws.active, layout::Axis::Column, window, cx)))
+            .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_pane(ws.active, window, cx)))
+            .on_action(cx.listener(|ws, _: &FocusPaneLeft, w, cx| ws.focus_neighbour(layout::Dir::Left, w, cx)))
+            .on_action(cx.listener(|ws, _: &FocusPaneRight, w, cx| ws.focus_neighbour(layout::Dir::Right, w, cx)))
+            .on_action(cx.listener(|ws, _: &FocusPaneUp, w, cx| ws.focus_neighbour(layout::Dir::Up, w, cx)))
+            .on_action(cx.listener(|ws, _: &FocusPaneDown, w, cx| ws.focus_neighbour(layout::Dir::Down, w, cx)))
+            .on_action(cx.listener(|ws, _: &ToggleLockPane, w, cx| {
+                ws.with_active(w, cx, |p, _, cx| {
+                    let locked = !p.is_locked();
+                    p.set_locked(locked, cx);
+                })
+            }))
+            .on_action(cx.listener(|ws, _: &GoBack, w, cx| ws.with_active(w, cx, |p, w, cx| p.go(false, w, cx))))
+            .on_action(cx.listener(|ws, _: &GoForward, w, cx| ws.with_active(w, cx, |p, w, cx| p.go(true, w, cx))))
+            .on_action(cx.listener(|ws, _: &PreviousDocument, w, cx| {
+                ws.with_active(w, cx, |p, w, cx| p.step_document(false, w, cx))
+            }))
+            .on_action(cx.listener(|ws, _: &NextDocument, w, cx| {
+                ws.with_active(w, cx, |p, w, cx| p.step_document(true, w, cx))
+            }))
+            .on_action(cx.listener(|ws, _: &SplitAtCaret, w, cx| ws.split_document(false, w, cx)))
+            .on_action(cx.listener(|ws, _: &SplitWithTitle, w, cx| ws.split_document(true, w, cx)))
+            .on_action(cx.listener(|ws, _: &Merge, w, cx| ws.merge_documents(w, cx)))
+            .on_action(cx.listener(|ws, _: &TakeSnapshot, w, cx| {
+                let items = ws.subject(false, w, cx);
+                ws.take_snapshots(items, "", w, cx)
+            }))
+            .on_action(cx.listener(|ws, _: &TakeSnapshotTitled, w, cx| ws.ask_snapshot_title(w, cx)))
+            .on_action(cx.listener(Self::toggle_inspector))
+            .on_action(cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.toggle_continuous(w, cx)))
+            .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
+            .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))
+            .on_action(cx.listener(|ws, _: &Find, w, cx| ws.find(false, w, cx)))
+            .on_action(cx.listener(|ws, _: &Replace, w, cx| ws.find(true, w, cx)))
+            .on_action(cx.listener(|ws, _: &FindNext, w, cx| ws.find_step(true, w, cx)))
+            .on_action(cx.listener(|ws, _: &FindPrevious, w, cx| ws.find_step(false, w, cx)))
+            .on_action(cx.listener(|ws, _: &FindInProject, w, cx| ws.find_in_project(w, cx)))
+            // A text field takes these keys first, and hands them on when it
+            // does not search itself: Mod+F, and Ctrl+H, or Cmd+Shift+F on macOS.
+            .on_action(cx.listener(|ws, _: &text_input::Search, w, cx| ws.find(false, w, cx)))
+            .on_action(cx.listener(|ws, _: &text_input::Replace, w, cx| match keymap::platform(cx) {
+                Platform::Mac => ws.find_in_project(w, cx),
+                Platform::Other => ws.find(true, w, cx),
+            }))
+            .on_action(cx.listener(|ws, _: &CopyForPosting, window, cx| ws.open_chooser(window, cx)))
+            .on_action(cx.listener(|ws, _: &Export, window, cx| ws.open_export(None, window, cx)))
+            .on_action(cx.listener(|ws, _: &ImportTextFiles, window, cx| ws.import_text_files(window, cx)))
+            .on_action(cx.listener(Self::next_warning))
+            .on_action(cx.listener(|ws, _: &CopyKakuyomu, window, cx| ws.copy_direct(Profile::Kakuyomu, window, cx)))
+            .on_action(cx.listener(|ws, _: &CopyNarou, window, cx| ws.copy_direct(Profile::Narou, window, cx)))
+            .on_action(
+                cx.listener(|ws, _: &CopyPlainReadings, window, cx| ws.copy_direct(Profile::PlainReadings, window, cx)),
+            )
+            .on_action(cx.listener(|ws, _: &CopyPlainText, window, cx| ws.copy_direct(Profile::PlainText, window, cx)))
+            .on_action(cx.listener(|ws, _: &NewDocument, window, cx| ws.create(ItemKind::Text, window, cx)))
+            .on_action(cx.listener(|ws, _: &NewFolder, window, cx| ws.create(ItemKind::Folder, window, cx)))
+            .on_action(cx.listener(|ws, _: &DismissNotices, _, cx| ws.notices.update(cx, |n, cx| n.clear(cx))))
+            // Wherever the pointer is let go after dragging the tree's edge.
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_tree_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_tree_drag))
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(c.bg)
+            .text_color(c.fg)
+            .child(title_bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .relative()
+                    .on_drag_move(cx.listener(Self::drag_inspector_edge))
+                    .when_some(tree, |d, t| d.child(t))
+                    .child(panes)
+                    .when_some(inspector, |d, i| d.child(i)),
+            )
+            .child(status)
+            .child(self.notices.clone())
+            .when_some(chooser, |d, ch| d.child(ch))
+            .when_some(replace, |d, r| d.child(r))
+            .when_some(finder, |d, f| d.child(f))
+            .when_some(snapshot_prompt, |d, p| d.child(p))
+            .when_some(import, |d, p| d.child(p))
+            .when_some(export, |d, p| d.child(p))
+            .when_some(compare, |d, r| d.child(r))
+            .when_some(recovery, |d, r| d.child(r))
+    }
+}
