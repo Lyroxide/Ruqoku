@@ -14,7 +14,6 @@ ruqoku-core.workspace = true
 ruqoku-text.workspace = true
 ruqoku-editor.workspace = true
 gpui-kit.workspace = true
-dirs.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
