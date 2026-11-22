@@ -49,6 +49,17 @@ enum Category {
 }
 
 impl Category {
+    const ALL: [Category; 8] = [
+        Category::General,
+        Category::Editor,
+        Category::Typesetting,
+        Category::Assists,
+        Category::Structure,
+        Category::Snapshots,
+        Category::Keyboard,
+        Category::Project,
+    ];
+
     fn key(self) -> &'static str {
         match self {
             Category::General => "settings.general",
@@ -132,6 +143,11 @@ pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
         Err(e) => tracing::error!(error = %e, "could not save settings"),
     }
     cx.refresh_windows();
+}
+
+/// The writing modes, as a choice offers them.
+fn modes(lang: Lang) -> Vec<(WritingMode, String)> {
+    vec![(WritingMode::Vertical, lang.t("mode.vertical")), (WritingMode::Horizontal, lang.t("mode.horizontal"))]
 }
 
 impl SettingsPage {
@@ -299,7 +315,6 @@ impl SettingsPage {
     }
 
     fn choice<T: Copy + PartialEq + 'static>(
-        &self,
         id: &str,
         options: Vec<(T, String)>,
         current: T,
@@ -313,7 +328,6 @@ impl SettingsPage {
     }
 
     fn toggle(
-        &self,
         id: &str,
         checked: bool,
         cx: &mut Context<Self>,
@@ -332,7 +346,6 @@ impl SettingsPage {
     }
 
     fn stepper(
-        &self,
         id: &str,
         value: String,
         cx: &mut Context<Self>,
@@ -359,6 +372,49 @@ impl SettingsPage {
                     .on_click(cx.listener(move |this, _, _, cx| on2(this, 1, cx))),
             )
             .into_any_element()
+    }
+
+    /// A row labelled with the text key `key` whose choices `id` show `current`
+    /// and write the setting with `write`.
+    fn choice_row<T: Copy + PartialEq + 'static>(
+        c: &Chrome,
+        key: &str,
+        id: &str,
+        options: Vec<(T, String)>,
+        current: T,
+        cx: &mut Context<Self>,
+        write: impl Fn(&mut AppSettings, T) + Clone + 'static,
+    ) -> AnyElement {
+        let control = Self::choice(id, options, current, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
+        Self::row(c, cx.t(key), control)
+    }
+
+    /// A row labelled with the text key `key` whose switch `id` shows `on` and
+    /// writes the setting with `write`.
+    fn toggle_row(
+        c: &Chrome,
+        key: &str,
+        id: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+        write: impl Fn(&mut AppSettings, bool) + 'static,
+    ) -> AnyElement {
+        let control = Self::toggle(id, on, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
+        Self::row(c, cx.t(key), control)
+    }
+
+    /// A row labelled with the text key `key` whose stepper `id` shows `value`
+    /// and changes the setting with `write`, by -1 or 1.
+    fn stepper_row(
+        c: &Chrome,
+        key: &str,
+        id: &str,
+        value: String,
+        cx: &mut Context<Self>,
+        write: impl Fn(&mut AppSettings, i32) + Clone + 'static,
+    ) -> AnyElement {
+        let control = Self::stepper(id, value, cx, move |this, d, cx| this.set(cx, |s| write(s, d)));
+        Self::row(c, cx.t(key), control)
     }
 
     // ------------------------------------------------------------ categories
@@ -389,23 +445,11 @@ impl SettingsPage {
             );
         }
         vec![
-            Self::row(
-                c,
-                lang.t("settings.language"),
-                // IN-2: the configuration takes the language from the settings, and every window redraws.
-                self.choice("lang", langs, lang, cx, |this, l, cx| this.set(cx, |s| s.language = Some(l))),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.reopen_last"),
-                self.toggle("reopen", s.reopen_last, cx, |this, v, cx| this.set(cx, |s| s.reopen_last = v)),
-            ),
+            // IN-2: the configuration takes the language from the settings, and every window redraws.
+            Self::choice_row(c, "settings.language", "lang", langs, lang, cx, |s, l| s.language = Some(l)),
+            Self::toggle_row(c, "settings.reopen_last", "reopen", s.reopen_last, cx, |s, v| s.reopen_last = v),
             Self::row(c, lang.t("settings.accent"), accents),
-            Self::row(
-                c,
-                lang.t("settings.theme"),
-                self.choice("theme", themes, s.theme, cx, |this, v, cx| this.set(cx, |s| s.theme = v)),
-            ),
+            Self::choice_row(c, "settings.theme", "theme", themes, s.theme, cx, |s, v| s.theme = v),
         ]
     }
 
@@ -414,10 +458,6 @@ impl SettingsPage {
         let s = cx.global::<EditorConfig>().settings().clone();
         let mode = self.mode;
         let ap = s.appearance(mode).clone();
-        let modes = vec![
-            (WritingMode::Vertical, lang.t("mode.vertical")),
-            (WritingMode::Horizontal, lang.t("mode.horizontal")),
-        ];
         // Every family the registry has; a stored family it lacks selects none (FN-16).
         let families = cx.global::<EditorConfig>().engine().fonts.families();
         let fonts: Vec<(Option<usize>, String)> =
@@ -425,11 +465,11 @@ impl SettingsPage {
         let font_cur = families.iter().position(|f| f.id == ap.font);
         let font_ids: std::rc::Rc<[_]> = families.into_iter().map(|f| f.id).collect();
         let palettes: Vec<(Palette, String)> = Palette::ALL.iter().map(|p| (*p, lang.t(p.key()))).collect();
-        let mut out = vec![
+        vec![
             Self::row(
                 c,
                 lang.t("settings.mode_for"),
-                self.choice("emode", modes, mode, cx, |this, m, cx| {
+                Self::choice("emode", modes(lang), mode, cx, |this, m, cx| {
                     this.mode = m;
                     cx.notify();
                 }),
@@ -437,108 +477,62 @@ impl SettingsPage {
             Self::row(
                 c,
                 lang.t("settings.font"),
-                self.choice("font", fonts, font_cur, cx, move |this, i, cx| {
+                Self::choice("font", fonts, font_cur, cx, move |this, i, cx| {
                     if let Some(id) = i.and_then(|i| font_ids.get(i)).cloned() {
                         this.set(cx, |s| s.appearance_mut(mode).font = id)
                     }
                 }),
             ),
-            Self::row(
+            Self::stepper_row(c, "settings.size", "size", format!("{}px", ap.size), cx, move |s, d| {
+                s.appearance_mut(mode).size += d as f32
+            }),
+            Self::stepper_row(c, "settings.line_spacing", "lsp", format!("{:.1}", ap.line_spacing), cx, move |s, d| {
+                let a = s.appearance_mut(mode);
+                a.line_spacing = ((a.line_spacing + d as f32 * 0.1) * 10.0).round() / 10.0;
+            }),
+            Self::stepper_row(
                 c,
-                lang.t("settings.size"),
-                self.stepper("size", format!("{}px", ap.size), cx, move |this, d, cx| {
-                    this.set(cx, |s| s.appearance_mut(mode).size += d as f32)
-                }),
+                "settings.letter_spacing",
+                "lts",
+                format!("{:.2}", ap.letter_spacing),
+                cx,
+                move |s, d| {
+                    let a = s.appearance_mut(mode);
+                    a.letter_spacing = ((a.letter_spacing + d as f32 * 0.05) * 100.0).round() / 100.0;
+                },
             ),
-            Self::row(
+            Self::stepper_row(
                 c,
-                lang.t("settings.line_spacing"),
-                self.stepper("lsp", format!("{:.1}", ap.line_spacing), cx, move |this, d, cx| {
-                    this.set(cx, |s| {
-                        let a = s.appearance_mut(mode);
-                        a.line_spacing = ((a.line_spacing + d as f32 * 0.1) * 10.0).round() / 10.0;
-                    })
-                }),
+                "settings.line_length",
+                "llen",
+                lang.t_args("settings.chars_n", &[("n", &ap.line_length.to_string())]),
+                cx,
+                move |s, d| {
+                    let a = s.appearance_mut(mode);
+                    a.line_length = (a.line_length as i32 + d).max(1) as u32;
+                },
             ),
-            Self::row(
-                c,
-                lang.t("settings.letter_spacing"),
-                self.stepper("lts", format!("{:.2}", ap.letter_spacing), cx, move |this, d, cx| {
-                    this.set(cx, |s| {
-                        let a = s.appearance_mut(mode);
-                        a.letter_spacing = ((a.letter_spacing + d as f32 * 0.05) * 100.0).round() / 100.0;
-                    })
-                }),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.line_length"),
-                self.stepper(
-                    "llen",
-                    lang.t_args("settings.chars_n", &[("n", &ap.line_length.to_string())]),
-                    cx,
-                    move |this, d, cx| {
-                        this.set(cx, |s| {
-                            let a = s.appearance_mut(mode);
-                            a.line_length = (a.line_length as i32 + d).max(1) as u32;
-                        })
-                    },
-                ),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.fit"),
-                self.toggle("fit", ap.fit, cx, move |this, v, cx| this.set(cx, |s| s.appearance_mut(mode).fit = v)),
-            ),
+            Self::toggle_row(c, "settings.fit", "fit", ap.fit, cx, move |s, v| s.appearance_mut(mode).fit = v),
             Self::heading(c, lang.t("settings.palette")),
-        ];
-        out.push(Self::row(
-            c,
-            lang.t("settings.palette_light"),
-            self.choice("pal-l", palettes.clone(), s.palette_light, cx, |this, p, cx| {
-                this.set(cx, |s| s.palette_light = p)
+            Self::choice_row(c, "settings.palette_light", "pal-l", palettes.clone(), s.palette_light, cx, |s, p| {
+                s.palette_light = p
             }),
-        ));
-        out.push(Self::row(
-            c,
-            lang.t("settings.palette_dark"),
-            self.choice("pal-d", palettes, s.palette_dark, cx, |this, p, cx| {
-                this.set(cx, |s| s.palette_dark = p)
+            Self::choice_row(c, "settings.palette_dark", "pal-d", palettes, s.palette_dark, cx, |s, p| {
+                s.palette_dark = p
             }),
-        ));
-        out.push(Self::heading(c, lang.t("settings.caret")));
-        out.push(Self::row(
-            c,
-            lang.t("settings.caret_blink"),
-            self.toggle("blink", s.caret_blink, cx, |this, v, cx| this.set(cx, |s| s.caret_blink = v)),
-        ));
-        out.push(Self::row(
-            c,
-            lang.t("settings.caret_width"),
-            self.stepper("cw", format!("{}px", s.caret_width), cx, |this, d, cx| {
-                this.set(cx, |s| s.caret_width = (s.caret_width + d as f32).clamp(1.0, 4.0))
+            Self::heading(c, lang.t("settings.caret")),
+            Self::toggle_row(c, "settings.caret_blink", "blink", s.caret_blink, cx, |s, v| s.caret_blink = v),
+            Self::stepper_row(c, "settings.caret_width", "cw", format!("{}px", s.caret_width), cx, |s, d| {
+                s.caret_width = (s.caret_width + d as f32).clamp(1.0, 4.0)
             }),
-        ));
-        out.push(Self::row(
-            c,
-            lang.t("settings.highlight_line"),
-            self.toggle("hline", s.highlight_current_line, cx, |this, v, cx| {
-                this.set(cx, |s| s.highlight_current_line = v)
+            Self::toggle_row(c, "settings.highlight_line", "hline", s.highlight_current_line, cx, |s, v| {
+                s.highlight_current_line = v
             }),
-        ));
-        out.push(Self::row(
-            c,
-            lang.t("settings.show_title"),
-            self.toggle("stitle", s.show_title, cx, |this, v, cx| this.set(cx, |s| s.show_title = v)),
-        ));
-        out.push(Self::row(
-            c,
-            lang.t("settings.typewriter"),
-            self.toggle("typewriter", s.typewriter_scrolling, cx, |this, v, cx| {
-                this.set(cx, |s| s.typewriter_scrolling = v)
+            Self::toggle_row(c, "settings.show_title", "stitle", s.show_title, cx, |s, v| s.show_title = v),
+            Self::toggle_row(c, "settings.typewriter", "typewriter", s.typewriter_scrolling, cx, |s, v| {
+                s.typewriter_scrolling = v
             }),
-        ));
-        out
+        ]
     }
 
     fn typesetting(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -556,35 +550,15 @@ impl SettingsPage {
         ];
         let marks: Vec<(ExplicitMark, String)> = ExplicitMark::ALL.iter().map(|m| (*m, m.char().to_string())).collect();
         vec![
-            Self::row(
-                c,
-                lang.t("settings.strictness"),
-                self.choice("strict", strict, s.strictness, cx, |this, v, cx| this.set(cx, |s| s.strictness = v)),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.hanging"),
-                self.toggle("hang", s.hanging, cx, |this, v, cx| this.set(cx, |s| s.hanging = v)),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.tcy"),
-                self.choice("tcy", tcy, s.tcy, cx, |this, v, cx| this.set(cx, |s| s.tcy = v)),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.mark_vertical"),
-                self.choice("mv", marks.clone(), s.standard_mark_vertical, cx, |this, v, cx| {
-                    this.set(cx, |s| s.standard_mark_vertical = v)
-                }),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.mark_horizontal"),
-                self.choice("mh", marks, s.standard_mark_horizontal, cx, |this, v, cx| {
-                    this.set(cx, |s| s.standard_mark_horizontal = v)
-                }),
-            ),
+            Self::choice_row(c, "settings.strictness", "strict", strict, s.strictness, cx, |s, v| s.strictness = v),
+            Self::toggle_row(c, "settings.hanging", "hang", s.hanging, cx, |s, v| s.hanging = v),
+            Self::choice_row(c, "settings.tcy", "tcy", tcy, s.tcy, cx, |s, v| s.tcy = v),
+            Self::choice_row(c, "settings.mark_vertical", "mv", marks.clone(), s.standard_mark_vertical, cx, |s, v| {
+                s.standard_mark_vertical = v
+            }),
+            Self::choice_row(c, "settings.mark_horizontal", "mh", marks, s.standard_mark_horizontal, cx, |s, v| {
+                s.standard_mark_horizontal = v
+            }),
         ]
     }
 
@@ -597,60 +571,34 @@ impl SettingsPage {
             (TabInserts::Nothing, lang.t("settings.tab_nothing")),
         ];
         vec![
-            Self::row(
-                c,
-                lang.t("settings.bracket_pairing"),
-                self.toggle("pairing", a.bracket_pairing, cx, |this, v, cx| {
-                    this.set(cx, |s| s.assists.bracket_pairing = v)
-                }),
-            ),
+            Self::toggle_row(c, "settings.bracket_pairing", "pairing", a.bracket_pairing, cx, |s, v| {
+                s.assists.bracket_pairing = v
+            }),
             Self::row(c, lang.t("settings.pairs"), div().w(px(200.0)).child(Input::new(&self.pairs).xsmall())),
-            Self::row(
-                c,
-                lang.t("settings.wrap_selection"),
-                self.toggle("wrap", a.wrap_selection, cx, |this, v, cx| this.set(cx, |s| s.assists.wrap_selection = v)),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.convert_notation"),
-                self.toggle("conv", a.convert_notation, cx, |this, v, cx| {
-                    this.set(cx, |s| s.assists.convert_notation = v)
-                }),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.indent_manuscript"),
-                self.toggle("indm", a.indent_manuscript, cx, |this, v, cx| {
-                    this.set(cx, |s| s.assists.indent_manuscript = v)
-                }),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.indent_elsewhere"),
-                self.toggle("inde", a.indent_elsewhere, cx, |this, v, cx| {
-                    this.set(cx, |s| s.assists.indent_elsewhere = v)
-                }),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.indent_pasted"),
-                self.toggle("indp", a.indent_pasted, cx, |this, v, cx| this.set(cx, |s| s.assists.indent_pasted = v)),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.warn_period"),
-                self.toggle("warn", a.warn_period, cx, |this, v, cx| this.set(cx, |s| s.assists.warn_period = v)),
-            ),
+            Self::toggle_row(c, "settings.wrap_selection", "wrap", a.wrap_selection, cx, |s, v| {
+                s.assists.wrap_selection = v
+            }),
+            Self::toggle_row(c, "settings.convert_notation", "conv", a.convert_notation, cx, |s, v| {
+                s.assists.convert_notation = v
+            }),
+            Self::toggle_row(c, "settings.indent_manuscript", "indm", a.indent_manuscript, cx, |s, v| {
+                s.assists.indent_manuscript = v
+            }),
+            Self::toggle_row(c, "settings.indent_elsewhere", "inde", a.indent_elsewhere, cx, |s, v| {
+                s.assists.indent_elsewhere = v
+            }),
+            Self::toggle_row(c, "settings.indent_pasted", "indp", a.indent_pasted, cx, |s, v| {
+                s.assists.indent_pasted = v
+            }),
+            Self::toggle_row(c, "settings.warn_period", "warn", a.warn_period, cx, |s, v| s.assists.warn_period = v),
             Self::row(
                 c,
                 lang.t("settings.warn_closing"),
                 div().w(px(200.0)).child(Input::new(&self.closing).xsmall()),
             ),
-            Self::row(
-                c,
-                lang.t("settings.tab_inserts"),
-                self.choice("tab", tabs, a.tab_inserts, cx, |this, v, cx| this.set(cx, |s| s.assists.tab_inserts = v)),
-            ),
+            Self::choice_row(c, "settings.tab_inserts", "tab", tabs, a.tab_inserts, cx, |s, v| {
+                s.assists.tab_inserts = v
+            }),
         ]
     }
 
@@ -677,59 +625,43 @@ impl SettingsPage {
         ];
         vec![
             Self::heading(c, lang.t("pane.view_continuous")),
-            Self::row(
+            Self::toggle_row(c, "settings.continuous_titles", "cv-titles", s.continuous_titles, cx, |s, v| {
+                s.continuous_titles = v
+            }),
+            Self::choice_row(
                 c,
-                lang.t("settings.continuous_titles"),
-                self.toggle("cv-titles", s.continuous_titles, cx, |this, v, cx| {
-                    this.set(cx, |s| s.continuous_titles = v)
-                }),
+                "settings.continuous_boundary",
+                "cv-boundary",
+                boundaries,
+                s.continuous_boundary,
+                cx,
+                |s, v| s.continuous_boundary = v,
             ),
-            Self::row(
-                c,
-                lang.t("settings.continuous_boundary"),
-                self.choice("cv-boundary", boundaries, s.continuous_boundary, cx, |this, v, cx| {
-                    this.set(cx, |s| s.continuous_boundary = v)
-                }),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.tree_click_scrolls"),
-                self.toggle("cv-tree-scrolls", s.tree_click_scrolls, cx, |this, v, cx| {
-                    this.set(cx, |s| s.tree_click_scrolls = v)
-                }),
-            ),
+            Self::toggle_row(c, "settings.tree_click_scrolls", "cv-tree-scrolls", s.tree_click_scrolls, cx, |s, v| {
+                s.tree_click_scrolls = v
+            }),
             Self::heading(c, lang.t("tree.title")),
-            Self::row(
-                c,
-                lang.t("settings.tree_label"),
-                self.choice("tree-label", labels, s.tree_label, cx, |this, v, cx| this.set(cx, |s| s.tree_label = v)),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.tree_badge"),
-                self.choice("tree-badge", badges, s.tree_badge, cx, |this, v, cx| this.set(cx, |s| s.tree_badge = v)),
-            ),
+            Self::choice_row(c, "settings.tree_label", "tree-label", labels, s.tree_label, cx, |s, v| s.tree_label = v),
+            Self::choice_row(c, "settings.tree_badge", "tree-badge", badges, s.tree_badge, cx, |s, v| s.tree_badge = v),
         ]
     }
 
     /// Snapshots (§9): the one before the first edit of the day (SN-3), and
     /// how many automatic ones each document keeps (SN-4).
     fn snapshots(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
         let (min, max) = SNAPSHOT_LIMIT;
         vec![
-            Self::row(
+            Self::toggle_row(c, "settings.snapshot_daily", "snap-daily", s.snapshot_daily, cx, |s, v| {
+                s.snapshot_daily = v
+            }),
+            Self::stepper_row(
                 c,
-                lang.t("settings.snapshot_daily"),
-                self.toggle("snap-daily", s.snapshot_daily, cx, |this, v, cx| this.set(cx, |s| s.snapshot_daily = v)),
-            ),
-            Self::row(
-                c,
-                lang.t("settings.snapshot_limit"),
-                self.stepper("snap-limit", i18n::format_int(s.snapshot_limit as usize), cx, move |this, d, cx| {
-                    this.set(cx, |s| s.snapshot_limit = s.snapshot_limit.saturating_add_signed(d).clamp(min, max))
-                }),
+                "settings.snapshot_limit",
+                "snap-limit",
+                i18n::format_int(s.snapshot_limit as usize),
+                cx,
+                move |s, d| s.snapshot_limit = s.snapshot_limit.saturating_add_signed(d).clamp(min, max),
             ),
         ]
     }
@@ -742,10 +674,6 @@ impl SettingsPage {
             ];
         };
         let m = p.read(cx).project().manifest().clone();
-        let modes = vec![
-            (WritingMode::Vertical, lang.t("mode.vertical")),
-            (WritingMode::Horizontal, lang.t("mode.horizontal")),
-        ];
         let bases =
             vec![(CountBasis::NoWhitespace, lang.t("count.no_whitespace")), (CountBasis::All, lang.t("count.all"))];
         let mut narou: Vec<(char, String)> = vec![('・', "・".to_string())];
@@ -760,14 +688,14 @@ impl SettingsPage {
         out.push(Self::row(
             c,
             lang.t("settings.default_mode"),
-            self.choice("pmode", modes, m.default_mode, cx, |this, v, cx| {
+            Self::choice("pmode", modes(lang), m.default_mode, cx, |this, v, cx| {
                 this.update_project(cx, |m| m.default_mode = v)
             }),
         ));
         out.push(Self::row(
             c,
             lang.t("settings.primary_count"),
-            self.choice("pcount", bases, m.primary_count, cx, |this, v, cx| {
+            Self::choice("pcount", bases, m.primary_count, cx, |this, v, cx| {
                 this.update_project(cx, |m| m.primary_count = v)
             }),
         ));
@@ -776,7 +704,7 @@ impl SettingsPage {
             out.push(Self::row(
                 c,
                 lang.t_args("settings.posting_site", &[("site", &lang.t(site.key()))]),
-                self.toggle(&format!("site-{}", util::name_of(&site)), on, cx, move |this, v, cx| {
+                Self::toggle(&format!("site-{}", util::name_of(&site)), on, cx, move |this, v, cx| {
                     this.update_project(cx, |m| {
                         m.sites.retain(|s| *s != site);
                         if v {
@@ -789,21 +717,21 @@ impl SettingsPage {
         out.push(Self::row(
             c,
             lang.t("settings.keep_marks"),
-            self.toggle("keep", m.keep_explicit_marks, cx, |this, v, cx| {
+            Self::toggle("keep", m.keep_explicit_marks, cx, |this, v, cx| {
                 this.update_project(cx, |m| m.keep_explicit_marks = v)
             }),
         ));
         out.push(Self::row(
             c,
             lang.t("settings.narou_emphasis"),
-            self.choice("narou", narou, m.narou_emphasis, cx, |this, v, cx| {
+            Self::choice("narou", narou, m.narou_emphasis, cx, |this, v, cx| {
                 this.update_project(cx, |m| m.narou_emphasis = v)
             }),
         ));
         out.push(Self::row(
             c,
             lang.t("settings.separator_blank"),
-            self.stepper("sep", m.separator_blank_lines.to_string(), cx, |this, d, cx| {
+            Self::stepper("sep", m.separator_blank_lines.to_string(), cx, |this, d, cx| {
                 this.update_project(cx, |m| {
                     m.separator_blank_lines = (m.separator_blank_lines as i32 + d).clamp(0, 5) as usize
                 })
@@ -827,16 +755,6 @@ impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let cats = [
-            Category::General,
-            Category::Editor,
-            Category::Typesetting,
-            Category::Assists,
-            Category::Structure,
-            Category::Snapshots,
-            Category::Keyboard,
-            Category::Project,
-        ];
         let mut nav = div()
             .w(px(200.0))
             .flex_none()
@@ -847,7 +765,7 @@ impl Render for SettingsPage {
             .border_r_1()
             .border_color(c.border)
             .bg(c.sidebar);
-        for (i, k) in cats.iter().enumerate() {
+        for (i, k) in Category::ALL.iter().enumerate() {
             let k = *k;
             let sel = self.category == k;
             nav = nav.child(
