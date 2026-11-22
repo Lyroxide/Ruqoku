@@ -500,6 +500,10 @@ pub fn apply_ruby(doc: &mut Document, target: &RubyTarget, ruby: &str) -> Result
     }
     spans = subtract(&spans, &r, |s| !s.kind.is_ruby());
     spans.push(Span::new(r.start, r.end, SpanKind::Ruby(ruby.to_string())));
+    // A target can end inside a grapheme cluster. Normalising then snaps the
+    // new span and what is left of an old one onto the same range, and the
+    // earlier of two equal spans wins, so the new one must come first.
+    spans.sort_by_key(|s| s.start);
     Ok(set_spans(doc, target.para, spans))
 }
 
@@ -857,6 +861,18 @@ mod tests {
         let t = ruby_target(&d, pos(0)..pos(3)).unwrap();
         apply_ruby(&mut d, &t, "きょう").unwrap();
         assert_eq!(p0(&d), "｜強《きょう》《《調》》");
+    }
+
+    /// A target that ends inside a grapheme cluster (in-pane find selects by
+    /// character) still takes the new mark: what is left of the old emphasis
+    /// snaps onto the same cluster, and the mark asked for wins.
+    #[test]
+    fn a_mark_on_part_of_a_cluster_replaces_its_emphasis() {
+        let mut d = doc("《《a\u{301}》》");
+        let target = RubyTarget { para: 0, range: 0..1, existing: None };
+        apply_ruby(&mut d, &target, "●").unwrap();
+        let mark = ExplicitMark::from_ruby_text("●").unwrap();
+        assert_eq!(d.para(0).spans, [Span::new(0, 3, SpanKind::Emphasis(Mark::Explicit(mark)))]);
     }
 
     #[test]
