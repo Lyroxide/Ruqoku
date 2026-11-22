@@ -816,7 +816,9 @@ fn snapshots_restore_and_prune() {
     }
     flush(&p);
     let list = p.snapshots(&a).list();
-    assert_eq!(list.iter().filter(|s| s.kind == SnapshotKind::Auto).count(), 2);
+    let auto = list.iter().filter(|s| s.kind == SnapshotKind::Auto);
+    let kept: Vec<String> = auto.map(|s| p.snapshots(&a).read(&s.id).unwrap().plain_text()).collect();
+    assert_eq!(kept, ["2", "1"], "the oldest automatic snapshots go first");
     assert!(list.iter().any(|s| s.id == manual.id));
     p.delete_snapshot(&a, &manual.id);
     flush(&p);
