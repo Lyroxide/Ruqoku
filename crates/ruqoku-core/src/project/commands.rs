@@ -342,15 +342,14 @@ impl Project {
     fn write_changed(&mut self, mut op: Operation, changed: &Touched, texts: &[(ItemId, TextKind, Text)]) {
         if op.is_empty() && texts.is_empty() && changed.len() <= 1 {
             for (id, _) in changed {
-                self.queue_item(id);
+                for (path, folder, bytes) in self.item_writes(id) {
+                    self.queue.write_now(&path, folder, bytes);
+                }
             }
             return;
         }
         for (id, _) in changed {
-            op.involve(id.as_str());
-            for (path, folder, bytes) in self.item_writes(id) {
-                op.write(path, folder, Content::Bytes(Arc::new(bytes)));
-            }
+            self.item_steps(&mut op, id);
         }
         for (id, kind, text) in texts {
             op.involve(id.as_str());
@@ -403,6 +402,20 @@ impl Project {
             self.history.undo.pop_front();
         }
         self.history.redo.clear();
+    }
+
+    /// Writes what a command changed and the texts `done` lists, and records
+    /// it with `undo`, each text it changed as (item, kind, before, after).
+    fn finish(
+        &mut self,
+        op: Operation,
+        changed: Touched,
+        undo: Vec<(ItemId, TextKind, Text, Text)>,
+        done: Outcome,
+    ) -> Outcome {
+        self.write_changed(op, &changed, &done.texts);
+        self.record_with_texts(done.subject.clone(), changed, undo);
+        done
     }
 
     /// Undoes the last tree command (TR-11). `None` when there is nothing to
@@ -862,15 +875,10 @@ impl Project {
         self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &original, Some(Reason::Split));
         let texts =
             vec![(new.clone(), TextKind::Body, Text::Body(tail.clone())), (id.clone(), TextKind::Body, Text::Body(head.clone()))];
-        self.write_changed(op, &changed, &texts);
         let items = changed.iter().map(|(i, _)| i.clone()).collect();
         // The new document goes to the trash on undo, keeping its text.
-        self.record_with_texts(
-            Some(new.clone()),
-            changed,
-            vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(head))],
-        );
-        Ok(Outcome { subject: Some(new), items, texts })
+        let undo = vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(head))];
+        Ok(self.finish(op, changed, undo, Outcome { subject: Some(new), items, texts }))
     }
 
     /// The documents a merge of `ids` joins, in tree order, the survivor
@@ -949,10 +957,8 @@ impl Project {
                 undo.push((survivor.clone(), kind, Text::Plain(parts[0].clone()), Text::Plain(joined)));
             }
         }
-        self.write_changed(op, &changed, &texts);
         let items = changed.iter().map(|(i, _)| i.clone()).collect();
-        self.record_with_texts(Some(survivor.clone()), changed, undo);
-        Ok(Outcome { subject: Some(survivor), items, texts })
+        Ok(self.finish(op, changed, undo, Outcome { subject: Some(survivor), items, texts }))
     }
 
     /// Adds a label, status or keyword with a fresh ID and returns the ID
@@ -1208,10 +1214,8 @@ impl Project {
         })?;
         let texts: Vec<(ItemId, TextKind, Text)> =
             ids.iter().zip(docs).filter(|(_, (_, d))| !d.is_empty()).map(|(id, (_, d))| (id.clone(), TextKind::Body, Text::Body(d))).collect();
-        self.write_changed(Operation::journaled(&self.root, "import"), &changed, &texts);
-        let first = ids.first().cloned();
-        self.record(first.clone(), changed);
-        Ok(Outcome { subject: first, items: ids, texts })
+        let done = Outcome { subject: ids.first().cloned(), items: ids, texts };
+        Ok(self.finish(Operation::journaled(&self.root, "import"), changed, Vec::new(), done))
     }
 
     /// Replaces a document's text with a snapshot's (SN-5), after taking an
@@ -1225,13 +1229,8 @@ impl Project {
         let mut op = Operation::journaled(&self.root, "restore_snapshot");
         self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &title, Some(Reason::Restore));
         let texts = vec![(id.clone(), TextKind::Body, Text::Body(snapshot.clone()))];
-        self.write_changed(op, &Vec::new(), &texts);
-        self.record_with_texts(
-            Some(id.clone()),
-            Vec::new(),
-            vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(snapshot))],
-        );
-        Ok(Outcome { subject: Some(id.clone()), items: vec![id.clone()], texts })
+        let undo = vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(snapshot))];
+        Ok(self.finish(op, Vec::new(), undo, Outcome { subject: Some(id.clone()), items: vec![id.clone()], texts }))
     }
 }
 
@@ -1303,11 +1302,9 @@ impl Project {
             })
             .filter_map(|(o, kind, t)| Some((copy_of(o)?, *kind, t.clone())))
             .collect();
-        self.write_changed(Operation::journaled(&self.root, "duplicate"), &changed, &new_texts);
         let items = self.in_tree_order(&copies.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>());
-        let subject = copies.first().map(|(_, c)| c.clone());
-        self.record(subject.clone(), changed);
-        Ok(Outcome { subject, items, texts: new_texts })
+        let done = Outcome { subject: copies.first().map(|(_, c)| c.clone()), items, texts: new_texts };
+        Ok(self.finish(Operation::journaled(&self.root, "duplicate"), changed, Vec::new(), done))
     }
 
     /// A new item at `place` like `from`, titled `title`.
@@ -1360,7 +1357,6 @@ impl Project {
         }
         let texts: Vec<(ItemId, TextKind, Text)> =
             items.iter().flat_map(|r| r.texts.iter().map(|(k, _, after)| (r.id.clone(), *k, after.clone()))).collect();
-        self.write_changed(op, &changed, &texts);
         let mut ids: Vec<ItemId> = changed.iter().map(|(i, _)| i.clone()).collect();
         for r in items {
             if !ids.contains(&r.id) && (r.title.is_some() || !r.texts.is_empty()) {
@@ -1371,8 +1367,7 @@ impl Project {
             .iter()
             .flat_map(|r| r.texts.iter().map(|(k, before, after)| (r.id.clone(), *k, before.clone(), after.clone())))
             .collect();
-        self.record_with_texts(None, changed, undo);
-        Ok(Outcome { subject: None, items: ids, texts })
+        Ok(self.finish(op, changed, undo, Outcome { subject: None, items: ids, texts }))
     }
 }
 

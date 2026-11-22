@@ -175,6 +175,14 @@ pub struct Body {
     pub invalid_utf8: bool,
 }
 
+/// A body from a file's bytes: invalid UTF-8 reads as U+FFFD (PF-14).
+fn body_from(bytes: &[u8]) -> Body {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Body { doc: notation::read_document(s), invalid_utf8: false },
+        Err(_) => Body { doc: notation::read_document(&String::from_utf8_lossy(bytes)), invalid_utf8: true },
+    }
+}
+
 /// The text files of an item (§19.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextKind {
@@ -229,11 +237,7 @@ impl BodyFile {
             Read::Pending(c) => c.recoverable(),
             Read::File(b) => b,
         };
-        let Some(bytes) = bytes else { return Ok(Body { doc: Document::new(), invalid_utf8: false }) };
-        Ok(match String::from_utf8(bytes) {
-            Ok(s) => Body { doc: notation::read_document(&s), invalid_utf8: false },
-            Err(e) => Body { doc: notation::read_document(&String::from_utf8_lossy(e.as_bytes())), invalid_utf8: true },
-        })
+        Ok(body_from(bytes.as_deref().unwrap_or_default()))
     }
 
     /// Whether the file still holds what Ruqoku last read or wrote (AS-18).
@@ -899,9 +903,8 @@ impl Project {
     /// is not valid UTF-8 ([`Body::invalid_utf8`]) is reported once (PF-14,
     /// PF-15).
     pub fn body_loaded(&mut self, id: &ItemId, invalid_utf8: bool) {
-        let r = Repair { item: id.to_string(), kind: RepairKind::InvalidUtf8 };
-        if invalid_utf8 && !self.repairs.contains(&r) {
-            self.repairs.push(r);
+        if invalid_utf8 {
+            self.repaired(Repair { item: id.to_string(), kind: RepairKind::InvalidUtf8 });
         }
     }
 
@@ -1069,11 +1072,13 @@ impl Project {
         self.queue.write_now(&self.root.join(MANIFEST), Folder::Existing, self.manifest.to_toml().into_bytes());
     }
 
-    /// Queues an item's metadata (AS-3), after any memory-only ancestors so
-    /// that a repaired chain is saved with it (AS-20).
-    fn queue_item(&mut self, id: &ItemId) {
+    /// Adds the steps that save an item's metadata to `op`, after those of
+    /// any memory-only ancestors so that a repaired chain is saved with it
+    /// (AS-20).
+    fn item_steps(&mut self, op: &mut Operation, id: &ItemId) {
+        op.involve(id.as_str());
         for (path, folder, bytes) in self.item_writes(id) {
-            self.queue.write_now(&path, folder, bytes);
+            op.write(path, folder, Content::Bytes(Arc::new(bytes)));
         }
     }
 

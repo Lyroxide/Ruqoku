@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 
 use super::item::Item;
 use super::{ItemId, MANIFEST, Manifest, Project, Repair, RepairKind, Text, TextKind};
-use crate::doc::Document;
 use crate::fsx;
 use crate::i18n::Lang;
 use crate::notation;
@@ -252,18 +251,14 @@ impl Project {
         let mut ids: Vec<ItemId> = self.items.values().filter(|i| i.memory_only).map(|i| i.id.clone()).collect();
         ids.sort();
         let mut op = crate::journal::Operation::journaled(&self.root, "save_repairs");
-        let mut n = 0;
         for id in ids {
             // Written already, as an ancestor of one before it.
             if !self.items.get(&id).is_some_and(|i| i.memory_only) {
                 continue;
             }
-            op.involve(id.as_str());
-            for (path, folder, bytes) in self.item_writes(&id) {
-                op.write(path, folder, crate::save_queue::Content::Bytes(std::sync::Arc::new(bytes)));
-                n += 1;
-            }
+            self.item_steps(&mut op, &id);
         }
+        let n = op.steps().len();
         self.queue.run_op(op);
         n
     }
@@ -281,18 +276,14 @@ pub(super) fn from_disk(id: &ItemId, text: &str) -> Result<(Item, bool), ()> {
 
 impl Reload {
     fn new(id: ItemId, kind: TextKind, found: Found) -> Reload {
+        // A missing text is an empty one (PF-2).
         let bytes = found.bytes.as_deref().unwrap_or_default();
         let (text, invalid_utf8) = match kind {
-            TextKind::Body => match std::str::from_utf8(bytes) {
-                Ok(s) => (Text::Body(notation::read_document(s)), false),
-                Err(_) => (Text::Body(notation::read_document(&String::from_utf8_lossy(bytes))), true),
-            },
+            TextKind::Body => {
+                let b = super::body_from(bytes);
+                (Text::Body(b.doc), b.invalid_utf8)
+            }
             _ => (Text::Plain(notation::normalize_line_endings(&String::from_utf8_lossy(bytes))), false),
-        };
-        // A missing body is an empty one (PF-2).
-        let text = match (found.bytes.is_none(), text) {
-            (true, Text::Body(_)) => Text::Body(Document::new()),
-            (_, t) => t,
         };
         Reload { id, kind, text, invalid_utf8, found }
     }
