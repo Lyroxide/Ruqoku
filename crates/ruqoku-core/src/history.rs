@@ -78,8 +78,6 @@ pub enum StepKind {
 pub struct AssistUndoInfo {
     /// The paragraph whose indent this step added; undoing declines it.
     pub added_indent: Option<usize>,
-    /// Whether the step created a pending closing bracket.
-    pub created_pending: bool,
 }
 
 /// Links the steps one action made in several documents (ED-53).

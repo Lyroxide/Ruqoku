@@ -112,9 +112,6 @@ struct Op {
 }
 
 impl Op {
-    fn insert(at: Pos, s: &str) -> Op {
-        Op { range: at..at, frag: s.split('\n').map(Paragraph::new).collect(), mode: InsertMode::Typed }
-    }
     fn delete(range: Range<Pos>) -> Op {
         Op { range, frag: vec![Paragraph::default()], mode: InsertMode::Typed }
     }
@@ -220,13 +217,13 @@ pub fn on_insert(
         let mut w = Work::new(doc);
         let (mut s, mut e) = (sel.start(), sel.end());
         retain_containing(&mut st.pending, &(s..e));
-        w.apply(Op::insert(s, input), &mut [(&mut s, true), (&mut e, true)], &mut st.pending);
+        w.apply(Op::replace_text(s..s, input), &mut [(&mut s, true), (&mut e, true)], &mut st.pending);
         let event = std::mem::take(&mut w.changes);
         let after_event = if sel.anchor <= sel.head { Selection::new(s, e) } else { Selection::new(e, s) };
         let open_at = Pos::new(s.para, s.off - first.len_utf8());
         let mut open_at_m = open_at;
         w.apply(
-            Op::insert(e, &close.to_string()),
+            Op::replace_text(e..e, &close.to_string()),
             &mut [(&mut s, false), (&mut e, false), (&mut open_at_m, false)],
             &mut st.pending,
         );
@@ -254,9 +251,7 @@ pub fn on_insert(
         if let Some(i) = st.pending.iter().position(|p| p.close == caret && p.close_ch == first) {
             st.pending.remove(i);
             let next = Pos::new(caret.para, caret.off + first.len_utf8());
-            let mut plan = Plan::none(Selection::caret(next), &st);
-            plan.after_event = Selection::caret(next);
-            return plan;
+            return Plan::none(Selection::caret(next), &st);
         }
     }
 
@@ -301,9 +296,8 @@ pub fn on_insert(
         if ok {
             let open = Pos::new(caret.para, caret.off - last.len_utf8());
             let at = caret;
-            w.apply(Op::insert(at, &close.to_string()), &mut [(&mut caret, false)], &mut st.pending);
+            w.apply(Op::replace_text(at..at, &close.to_string()), &mut [(&mut caret, false)], &mut st.pending);
             st.pending.push(Pending { open, close: at, open_ch: last, close_ch: close });
-            info.created_pending = true;
         }
     }
 
@@ -320,7 +314,7 @@ pub fn on_insert(
 
     // TA-7: an indent-suppressing character erases the indent.
     if cfg.indent && cfg.is_suppressing(first) {
-        let first_line_len = input.split('\n').next().unwrap_or("").len();
+        let first_line_len = input.find('\n').unwrap_or(input.len());
         erase_indent(&mut w, ins, first_line_len, &mut [&mut caret], &mut st.pending);
     }
 
@@ -331,7 +325,11 @@ pub fn on_insert(
         && !cfg.is_suppressing(first)
         && st.declined != Some(ins.para)
     {
-        w.apply(Op::insert(Pos::new(ins.para, 0), "\u{3000}"), &mut [(&mut caret, true)], &mut st.pending);
+        w.apply(
+            Op::replace_text(Pos::new(ins.para, 0)..Pos::new(ins.para, 0), "\u{3000}"),
+            &mut [(&mut caret, true)],
+            &mut st.pending,
+        );
         info.added_indent = Some(ins.para);
     }
 
@@ -455,7 +453,7 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
 }
 
 /// Event: `Delete` (forward).
-pub fn on_delete(doc: &Document, sel: Selection, state: &AssistState, _cfg: &AssistConfig) -> Plan {
+pub fn on_delete(doc: &Document, sel: Selection, state: &AssistState) -> Plan {
     let mut st = state.clone();
     let mut w = Work::new(doc);
     let range = if !sel.is_empty() {
@@ -519,7 +517,11 @@ pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, c
             Some(c) => !c.is_whitespace() && !cfg.is_suppressing(c),
         };
         if add {
-            w.apply(Op::insert(Pos::new(caret.para, 0), "\u{3000}"), &mut [(&mut caret, true)], &mut st.pending);
+            w.apply(
+                Op::replace_text(Pos::new(caret.para, 0)..Pos::new(caret.para, 0), "\u{3000}"),
+                &mut [(&mut caret, true)],
+                &mut st.pending,
+            );
             st.provisional = Some(caret.para);
             info.added_indent = Some(caret.para);
         }
@@ -906,7 +908,7 @@ mod proptests {
                     Event::Type(s) => on_insert(buf.doc(), sel, s, false, buf.assist_state(), &cfg),
                     Event::Commit(ref s) => on_insert(buf.doc(), sel, s, true, buf.assist_state(), &cfg),
                     Event::Backspace => on_backspace(buf.doc(), sel, buf.assist_state(), &cfg),
-                    Event::Delete => on_delete(buf.doc(), sel, buf.assist_state(), &cfg),
+                    Event::Delete => on_delete(buf.doc(), sel, buf.assist_state()),
                     Event::Break => on_paragraph_break(buf.doc(), sel, buf.assist_state(), &cfg),
                 };
                 let before = (buf.doc().clone(), sel);

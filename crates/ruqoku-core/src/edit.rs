@@ -357,9 +357,7 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
                 }
             }
         }
-        let mut p = Paragraph { text, spans };
-        p.normalize();
-        new_paras.push(p);
+        new_paras.push(Paragraph::with_spans(text, spans));
     }
 
     let old: Vec<Arc<Paragraph>> = doc.paragraphs()[a.para..=b.para].to_vec();
@@ -383,8 +381,7 @@ pub fn delete(doc: &mut Document, range: Range<Pos>) -> Edit {
 /// Replaces a paragraph's spans wholesale (span commands). Text is unchanged.
 fn set_spans(doc: &mut Document, para: usize, spans: Vec<Span>) -> Change {
     let old = doc.para_arc(para).clone();
-    let mut p = Paragraph { text: old.text.clone(), spans };
-    p.normalize();
+    let p = Paragraph::with_spans(old.text.clone(), spans);
     let change = Change { start: para, old: vec![old], new: vec![Arc::new(p)] };
     change.apply(doc);
     change
@@ -503,7 +500,6 @@ pub fn apply_ruby(doc: &mut Document, target: &RubyTarget, ruby: &str) -> Result
     }
     spans = subtract(&spans, &r, |s| !s.kind.is_ruby());
     spans.push(Span::new(r.start, r.end, SpanKind::Ruby(ruby.to_string())));
-    spans.sort_by_key(|s| s.start);
     Ok(set_spans(doc, target.para, spans))
 }
 
@@ -558,7 +554,6 @@ pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
             for g in clusters.iter().filter(|g| !emphasised(&p, g)) {
                 spans.push(Span::new(g.start, g.end, SpanKind::Emphasis(Mark::Standard)));
             }
-            spans.sort_by_key(|s| s.start);
             spans
         };
         let c = set_spans(doc, para, spans);
@@ -612,7 +607,6 @@ pub fn set_emphasis_mark(doc: &mut Document, sel: Range<Pos>, mark: Mark) -> Emp
         for g in clusters {
             spans.push(Span::new(g.start, g.end, SpanKind::Emphasis(mark)));
         }
-        spans.sort_by_key(|s| s.start);
         let c = set_spans(doc, para, spans);
         if !c.is_noop() {
             out.changes.push(c);
@@ -622,16 +616,15 @@ pub fn set_emphasis_mark(doc: &mut Document, sel: Range<Pos>, mark: Mark) -> Emp
 }
 
 /// Format paragraph indentation (TA-11) over paragraphs `paras`.
-/// Returns the changes, the number of paragraphs changed and `sel` mapped
-/// through them (a selection keeps an indent added at its edges inside it).
+/// Returns the changes, one per paragraph changed, and `sel` mapped through
+/// them (a selection keeps an indent added at its edges inside it).
 pub fn format_indentation(
     doc: &mut Document,
     paras: Range<usize>,
     suppressing: &[char],
     sel: Selection,
-) -> (Vec<Change>, usize, Selection) {
+) -> (Vec<Change>, Selection) {
     let mut changes = Vec::new();
-    let mut count = 0;
     let (mut a, mut b) = (sel.start(), sel.end());
     let empty = sel.is_empty();
     for i in paras {
@@ -654,11 +647,10 @@ pub fn format_indentation(
             a = e.map(a, empty);
             b = e.map(b, true);
             changes.push(e.change);
-            count += 1;
         }
     }
     let sel = if sel.anchor <= sel.head { Selection::new(a, b) } else { Selection::new(b, a) };
-    (changes, count, sel)
+    (changes, sel)
 }
 
 #[cfg(test)]
@@ -682,17 +674,17 @@ mod tests {
         // Paste of "x\n　「x」" with the caret at the end: the suppressed indent is removed.
         let mut d = doc("x\n\u{3000}「x」");
         let end = Pos::new(1, "\u{3000}「x」".len());
-        let (ch, n, sel) = format_indentation(&mut d, 0..2, &['「'], Selection::caret(end));
-        assert_eq!((ch.len(), n), (2, 2));
+        let (ch, sel) = format_indentation(&mut d, 0..2, &['「'], Selection::caret(end));
+        assert_eq!(ch.len(), 2);
         assert_eq!(sel, Selection::caret(Pos::new(1, "「x」".len())));
         assert_eq!(d.clamp(sel.head), sel.head);
         // A caret at a paragraph start moves after the added indent.
         let mut d = doc("a\nb");
-        let (_, _, sel) = format_indentation(&mut d, 0..2, &[], Selection::caret(Pos::new(1, 0)));
+        let (_, sel) = format_indentation(&mut d, 0..2, &[], Selection::caret(Pos::new(1, 0)));
         assert_eq!(sel, Selection::caret(Pos::new(1, 3)));
         // A backward selection over both paragraphs keeps both indents inside it.
         let mut d = doc("a\nb");
-        let (_, _, sel) = format_indentation(&mut d, 0..2, &[], Selection::new(Pos::new(1, 1), Pos::new(0, 0)));
+        let (_, sel) = format_indentation(&mut d, 0..2, &[], Selection::new(Pos::new(1, 1), Pos::new(0, 0)));
         assert_eq!(sel, Selection::new(Pos::new(1, 4), Pos::new(0, 0)));
     }
 
@@ -900,8 +892,8 @@ mod tests {
     fn format_indent() {
         let mut d = doc("雨\n「はい」\n　「いいえ」\n\n　既に");
         let len = d.len();
-        let (_, n, _) = format_indentation(&mut d, 0..len, &['「', '『', '（', '【'], Selection::default());
-        assert_eq!(n, 2);
+        let (ch, _) = format_indentation(&mut d, 0..len, &['「', '『', '（', '【'], Selection::default());
+        assert_eq!(ch.len(), 2);
         assert_eq!(d.plain_text(), "　雨\n「はい」\n「いいえ」\n\n　既に");
     }
 

@@ -232,11 +232,10 @@ impl Paragraph {
                 resolved.push(s.clone());
             }
         }
-        let rubies = resolved.clone();
         let mut emphases: Vec<Span> = Vec::new();
         for s in spans.into_iter().filter(|s| !s.kind.is_ruby()) {
             let mut pieces = vec![s];
-            for blocker in rubies.iter().chain(emphases.clone().iter()) {
+            for blocker in resolved.iter().chain(emphases.iter()) {
                 let mut next = Vec::new();
                 for p in pieces {
                     if p.end <= blocker.start || p.start >= blocker.end {
@@ -284,7 +283,6 @@ impl Paragraph {
                 }
             }
         }
-        out.retain(|s| s.start < s.end);
         out.sort_by_key(|s| s.start);
         // Snap split pieces to grapheme boundaries again (a split char may sit in a cluster).
         for s in &mut out {
@@ -390,11 +388,7 @@ impl Document {
     }
 
     pub fn from_paragraphs(paras: Vec<Paragraph>) -> Self {
-        let mut paras: Vec<Arc<Paragraph>> = paras.into_iter().map(Arc::new).collect();
-        if paras.is_empty() {
-            paras.push(Arc::new(Paragraph::default()));
-        }
-        Document { paras }
+        Self::from_arcs(paras.into_iter().map(Arc::new).collect())
     }
 
     pub fn from_arcs(mut paras: Vec<Arc<Paragraph>>) -> Self {

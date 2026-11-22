@@ -153,7 +153,7 @@ impl EditorView {
         if self.sel.in_one().is_none() {
             return self.delete_selection(StepKind::Delete, cx);
         }
-        self.assisted(cx, assists::on_delete);
+        self.assisted(cx, |d, sel, st, _| assists::on_delete(d, sel, st));
     }
 
     fn delete_word(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -311,7 +311,7 @@ impl EditorView {
             // The step records the caret mapped through the indentation, so redo restores a valid one.
             let after = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Assist, at, |d| {
-                    let (ch, _, after) = edit::format_indentation(d, start_para..start_para + count, &sup, at);
+                    let (ch, after) = edit::format_indentation(d, start_para..start_para + count, &sup, at);
                     (ch, after, after)
                 })
             });
@@ -539,7 +539,8 @@ impl EditorView {
             let before = self.sel.in_one().filter(|(s, _)| *s == src).map_or_else(Selection::default, |(_, sel)| sel);
             let r = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Command, before, |d| {
-                    let (ch, count, after) = edit::format_indentation(d, range, &sup, before);
+                    let (ch, after) = edit::format_indentation(d, range, &sup, before);
+                    let count = ch.len();
                     (ch, after, (count, after))
                 })
             });

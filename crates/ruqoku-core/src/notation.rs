@@ -1,14 +1,12 @@
 //! Canonical notation (§5.2): reading and writing body text.
 
-use crate::doc::{Document, ExplicitMark, Mark, Paragraph, Span, SpanKind};
+use crate::doc::{Document, Mark, Paragraph, Span, SpanKind};
 use crate::text::{BAR, CLOSE_RUBY, OPEN_RUBY, is_bar, is_kanji};
 
 /// Parses one line (no line breaks) of canonical notation into a paragraph.
 pub fn read_paragraph(line: &str) -> Paragraph {
     let (text, raw) = parse_raw(line);
-    let mut p = Paragraph { text, spans: raw.into_iter().map(|(s, _)| s).collect() };
-    p.normalize();
-    p
+    Paragraph::with_spans(text, raw.into_iter().map(|(s, _)| s).collect())
 }
 
 /// Parses a line and returns the base text and every span found, each with
@@ -63,17 +61,6 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
     };
 
     let mut spans: Vec<(Span, std::ops::Range<usize>)> = Vec::new();
-    let push_span = |spans: &mut Vec<(Span, std::ops::Range<usize>)>,
-                     start: usize,
-                     end: usize,
-                     ruby: &str,
-                     src: std::ops::Range<usize>| {
-        let kind = match ExplicitMark::from_ruby_text(ruby) {
-            Some(m) => SpanKind::Emphasis(Mark::Explicit(m)),
-            None => SpanKind::Ruby(ruby.to_string()),
-        };
-        spans.push((Span::new(start, end, kind), src));
-    };
 
     let mut i = 0;
     while i < n {
@@ -115,7 +102,7 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
                 let ruby = &line[byte(j + 1)..byte(k)];
                 let start = text.len();
                 text.push_str(&line[byte(i + 1)..byte(j)]);
-                push_span(&mut spans, start, text.len(), ruby, byte(i)..byte(k + 1));
+                spans.push((Span::new(start, text.len(), SpanKind::Ruby(ruby.to_string())), byte(i)..byte(k + 1)));
                 i = k + 1;
                 continue;
             }
@@ -137,7 +124,7 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
                 let ruby = &line[byte(j + 1)..byte(k)];
                 let start = text.len();
                 text.push_str(&line[byte(i)..byte(j)]);
-                push_span(&mut spans, start, text.len(), ruby, byte(i)..byte(k + 1));
+                spans.push((Span::new(start, text.len(), SpanKind::Ruby(ruby.to_string())), byte(i)..byte(k + 1)));
                 i = k + 1;
                 continue;
             }
@@ -248,6 +235,7 @@ pub fn write_fragment(paras: &[Paragraph]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::ExplicitMark;
 
     fn ruby(a: usize, b: usize, r: &str) -> Span {
         Span::new(a, b, SpanKind::Ruby(r.into()))
@@ -354,6 +342,7 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     use super::*;
+    use crate::doc::ExplicitMark;
     use proptest::prelude::*;
 
     fn atom() -> impl Strategy<Value = String> {

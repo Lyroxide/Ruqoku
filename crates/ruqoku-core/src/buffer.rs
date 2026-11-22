@@ -254,10 +254,7 @@ impl Buffer {
             self.assist.map_through(c);
         }
         if step.kind == StepKind::Assist {
-            // TA-14: undoing an assist clears what it created and declines its indent.
-            if step.assist.created_pending {
-                self.assist.pending.clear();
-            }
+            // TA-14: undoing an assist declines its indent; map_through already dropped its pending brackets.
             if let Some(p) = step.assist.added_indent {
                 self.assist.declined = Some(p);
                 if self.assist.provisional == Some(p) {
@@ -313,10 +310,10 @@ mod tests {
     fn typing_assists_and_undo() {
         let mut b = buffer(Document::new(), false);
         let cfg = AssistConfig::default();
-        let mut sel = Selection::caret(Pos::new(0, 0));
+        let sel = Selection::caret(Pos::new(0, 0));
         // TA-8: the first character of an empty paragraph gains an indent.
         let p = assists::on_insert(b.doc(), sel, "雨", true, b.assist_state(), &cfg);
-        sel = b.run(p, sel);
+        b.run(p, sel);
         assert_eq!(b.doc().plain_text(), "\u{3000}雨");
         // Undo the assist: the typed text stays and the indent is declined.
         let s = b.undo().unwrap();
@@ -328,7 +325,6 @@ mod tests {
         b.redo();
         b.redo();
         assert_eq!(b.doc().plain_text(), "\u{3000}雨");
-        let _ = sel;
     }
 
     #[test]
@@ -341,7 +337,7 @@ mod tests {
         let before = Selection::caret(e.inserted_end);
         let after = b
             .command(StepKind::Assist, before, |d| {
-                let (ch, _, after) = edit::format_indentation(d, 0..2, &['「'], before);
+                let (ch, after) = edit::format_indentation(d, 0..2, &['「'], before);
                 (ch, after, after)
             })
             .unwrap();
