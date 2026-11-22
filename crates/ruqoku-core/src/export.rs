@@ -113,31 +113,38 @@ impl ProblemKind {
 }
 
 /// Site limits from Appendix C.
-pub struct Limits {
-    pub base_max: usize,
-    pub ruby_max: usize,
+struct Limits {
+    base_max: usize,
+    ruby_max: usize,
 }
 
-pub fn limits(site: Site) -> Limits {
+fn limits(site: Site) -> Limits {
     match site {
         Site::Kakuyomu => Limits { base_max: 20, ruby_max: 50 },
         Site::Narou => Limits { base_max: 10, ruby_max: 10 },
     }
 }
 
+/// What a ruby over `base` breaks of a site's rules (Appendix C).
+fn ruby_problems(site: Site, base: &str, ruby: &str) -> Vec<ProblemKind> {
+    let l = limits(site);
+    let (bl, rl) = (text::grapheme_count(base), text::grapheme_count(ruby));
+    let mut out = Vec::new();
+    if bl > l.base_max {
+        out.push(ProblemKind::RubyBaseTooLong { len: bl, max: l.base_max });
+    }
+    if rl > l.ruby_max {
+        out.push(ProblemKind::RubyTextTooLong { len: rl, max: l.ruby_max });
+    }
+    if site == Site::Narou && (base.contains(['&', '"', '<', '>']) || ruby.contains(['&', '"', '<', '>'])) {
+        out.push(ProblemKind::RubySymbol);
+    }
+    out
+}
+
 /// Sites among `sites` whose limits a ruby exceeds (RB-5 advisory).
 pub fn ruby_advisory(sites: &[Site], base: &str, ruby: &str) -> Vec<Site> {
-    let (bl, rl) = (text::grapheme_count(base), text::grapheme_count(ruby));
-    sites
-        .iter()
-        .copied()
-        .filter(|s| {
-            let l = limits(*s);
-            bl > l.base_max
-                || rl > l.ruby_max
-                || (*s == Site::Narou && (base.contains(['&', '"', '<', '>']) || ruby.contains(['&', '"', '<', '>'])))
-        })
-        .collect()
+    sites.iter().copied().filter(|s| !ruby_problems(*s, base, ruby).is_empty()).collect()
 }
 
 fn write_kakuyomu_or_narou(p: &Paragraph, profile: Profile, opts: &ExportOptions, out: &mut String) {
@@ -238,7 +245,6 @@ pub fn convert_paragraph(p: &Paragraph, profile: Profile, opts: &ExportOptions) 
 /// Checks a document against a profile's site rules (EX-3).
 pub fn check_document(doc_index: usize, d: &Document, profile: Profile) -> Vec<Problem> {
     let Some(site) = profile.site() else { return Vec::new() };
-    let l = limits(site);
     let mut out = Vec::new();
     for (pi, p) in d.paragraphs().iter().enumerate() {
         for (si, s) in p.spans.iter().enumerate() {
@@ -246,16 +252,8 @@ pub fn check_document(doc_index: usize, d: &Document, profile: Profile) -> Vec<P
             let push =
                 |out: &mut Vec<Problem>, kind| out.push(Problem { doc: doc_index, para: pi, off: s.start, kind });
             if let SpanKind::Ruby(r) = &s.kind {
-                let bl = text::grapheme_count(base);
-                let rl = text::grapheme_count(r);
-                if bl > l.base_max {
-                    push(&mut out, ProblemKind::RubyBaseTooLong { len: bl, max: l.base_max });
-                }
-                if rl > l.ruby_max {
-                    push(&mut out, ProblemKind::RubyTextTooLong { len: rl, max: l.ruby_max });
-                }
-                if site == Site::Narou && (base.contains(['&', '"', '<', '>']) || r.contains(['&', '"', '<', '>'])) {
-                    push(&mut out, ProblemKind::RubySymbol);
+                for kind in ruby_problems(site, base, r) {
+                    push(&mut out, kind);
                 }
             }
             // A literal bar directly before Standard emphasis (`｜《《…》》`).
