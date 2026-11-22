@@ -390,7 +390,8 @@ impl Inspector {
         if name.is_empty() {
             return;
         }
-        let existing = self.project.read(cx).project().manifest().keywords.iter().find(|k| k.name == name).map(|k| k.id.clone());
+        let existing =
+            self.project.read(cx).project().manifest().value_named(ValueKind::Keyword, &name).map(str::to_string);
         let id = match existing {
             Some(id) => id,
             None => {

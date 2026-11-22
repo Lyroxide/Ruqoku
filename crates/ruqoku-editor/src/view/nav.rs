@@ -78,11 +78,7 @@ impl EditorView {
     }
 
     fn word_bounds(&self, src: usize, para: usize, cx: &App) -> Vec<usize> {
-        let t = &self.doc(src, cx).para(para).text;
-        if t.is_empty() {
-            return vec![0];
-        }
-        icu_segmenter::WordSegmenter::new_auto(Default::default()).segment_str(t).collect()
+        text::word_boundaries(&self.doc(src, cx).para(para).text)
     }
 
     pub(super) fn prev_word(&self, p: DocPos, cx: &App) -> DocPos {

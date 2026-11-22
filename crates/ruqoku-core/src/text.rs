@@ -6,7 +6,7 @@
 
 use icu_properties::props::{BinaryProperty, Emoji, EmojiPresentation, Script};
 use icu_properties::{CodePointMapData, CodePointSetData};
-use icu_segmenter::{GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed};
+use icu_segmenter::{GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, WordSegmenter};
 
 /// U+3000 IDEOGRAPHIC SPACE, the paragraph indent.
 pub const FULLWIDTH_SPACE: char = '\u{3000}';
@@ -36,6 +36,15 @@ fn boundaries_after_start(s: &str) -> impl Iterator<Item = usize> + '_ {
 /// Byte offsets of every grapheme-cluster boundary in `s`, including 0 and `s.len()`.
 pub fn grapheme_boundaries(s: &str) -> Vec<usize> {
     std::iter::once(0).chain(boundaries_after_start(s)).collect()
+}
+
+/// Byte offsets of every word boundary in `s`, including 0 and `s.len()`.
+/// The segmenter is built at each call: its constructor is not `const`.
+pub fn word_boundaries(s: &str) -> Vec<usize> {
+    if s.is_empty() {
+        return vec![0];
+    }
+    WordSegmenter::new_auto(Default::default()).segment_str(s).collect()
 }
 
 /// Iterates over the grapheme clusters of `s` as `(start, cluster)`.
