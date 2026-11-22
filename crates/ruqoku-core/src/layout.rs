@@ -91,25 +91,6 @@ impl<T> Node<T> {
         }
     }
 
-    fn walk_mut<'a>(&'a mut self, out: &mut Vec<&'a mut T>) {
-        match self {
-            Node::Pane(t) => out.push(t),
-            Node::Split { first, second, .. } => {
-                first.walk_mut(out);
-                second.walk_mut(out);
-            }
-        }
-    }
-
-    fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Node<U> {
-        match self {
-            Node::Pane(t) => Node::Pane(f(t)),
-            Node::Split { axis, ratio, first, second } => {
-                Node::Split { axis, ratio, first: Box::new(first.map(f)), second: Box::new(second.map(f)) }
-            }
-        }
-    }
-
     fn map_ref<U>(&self, f: &mut impl FnMut(&T) -> U) -> Node<U> {
         match self {
             Node::Pane(t) => Node::Pane(f(t)),
@@ -213,17 +194,6 @@ impl<T> Layout<T> {
         Layout { root: Some(Node::Pane(t)) }
     }
 
-    /// Panes side by side, evenly, in order: the layout of earlier
-    /// versions, which saved a list (SH-4).
-    pub fn row(mut panes: Vec<T>) -> Option<Layout<T>> {
-        let last = Node::Pane(panes.pop()?);
-        let root = panes.into_iter().rev().fold(last, |second, p| {
-            let n = second.count() as f32;
-            Node::Split { axis: Axis::Row, ratio: 1.0 / (n + 1.0), first: Box::new(Node::Pane(p)), second: Box::new(second) }
-        });
-        Some(Layout { root: Some(root) })
-    }
-
     /// The tree, to lay out (the view walks it to place dividers).
     pub fn root(&self) -> &Node<T> {
         self.root.as_ref().expect("a layout always has a root")
@@ -240,21 +210,8 @@ impl<T> Layout<T> {
         out
     }
 
-    pub fn panes_mut(&mut self) -> Vec<&mut T> {
-        let mut out = Vec::new();
-        if let Some(r) = &mut self.root {
-            r.walk_mut(&mut out);
-        }
-        out
-    }
-
     pub fn get(&self, i: usize) -> Option<&T> {
         self.panes().get(i).copied()
-    }
-
-    /// The same layout holding `f` of each pane.
-    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Layout<U> {
-        Layout { root: self.root.map(|r| r.map(&mut f)) }
     }
 
     /// The same layout holding `f` of a reference to each pane.
@@ -411,15 +368,5 @@ mod tests {
         assert_eq!(good.count(), MAX_PANES);
         assert!(good.rects().iter().all(|r| r.w > 0.0 && r.h > 0.0 && r.w < 1.0), "{:?}", good.rects());
         assert_eq!(serde_json::from_str::<Layout<u8>>("null").unwrap().sanitized(), None);
-    }
-
-    #[test]
-    fn a_saved_list_becomes_an_even_row() {
-        let l = Layout::row(vec!['a', 'b', 'c']).unwrap();
-        let r = l.rects();
-        for (i, x) in [0.0, 1.0 / 3.0, 2.0 / 3.0].iter().enumerate() {
-            assert!((r[i].x - x).abs() < 1e-5 && (r[i].w - 1.0 / 3.0).abs() < 1e-5, "{r:?}");
-        }
-        assert_eq!(Layout::<char>::row(vec![]), None);
     }
 }

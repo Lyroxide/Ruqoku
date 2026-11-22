@@ -1222,7 +1222,6 @@ impl Workspace {
     pub fn save_state(&mut self, cx: &mut Context<Self>) {
         let app: &App = cx;
         self.state.layout = Some(self.layout.map_ref(|s| s.pane.read(app).state(app)));
-        self.state.panes.clear();
         self.state.active_pane = self.active;
         self.state.expanded = self.tree.read(cx).expanded();
         let inspector = self.inspector.read(cx);

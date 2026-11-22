@@ -110,10 +110,6 @@ pub struct WorkspaceState {
     /// [`WorkspaceState::layout`].
     #[serde(deserialize_with = "known_or_none")]
     pub layout: Option<Layout<PaneState>>,
-    /// The panes from left to right, as earlier versions saved them; read
-    /// when there is no layout, never written.
-    #[serde(skip_serializing)]
-    pub panes: Vec<PaneState>,
     /// The active pane's number in reading order (PN-4).
     pub active_pane: usize,
     pub window: Option<WindowState>,
@@ -187,7 +183,6 @@ impl Default for WorkspaceState {
             tree_width: 240.0,
             expanded: Vec::new(),
             layout: None,
-            panes: Vec::new(),
             active_pane: 0,
             window: None,
             last_profile: None,
@@ -211,14 +206,13 @@ impl WorkspaceState {
         std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
-    /// The saved layout, mended, or the panes earlier versions saved as a
-    /// row. None when there is neither.
+    /// The saved layout, mended. None when there is none.
     pub fn layout(&self) -> Option<Layout<PaneState>> {
-        self.layout.clone().and_then(Layout::sanitized).or_else(|| Layout::row(self.panes.clone())?.sanitized())
+        self.layout.clone().and_then(Layout::sanitized)
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec_pretty(self).unwrap_or_default()
+        serde_json::to_vec_pretty(self).expect("workspace state serialises")
     }
 }
 
@@ -239,16 +233,6 @@ mod tests {
         let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
         assert_eq!(back, s);
         assert_eq!(back.layout().unwrap().panes()[0], &pane);
-    }
-
-    /// A list of panes saved by an earlier version becomes a row (SH-4).
-    #[test]
-    fn saved_pane_lists_become_a_row() {
-        let s: WorkspaceState = serde_json::from_str(r#"{"panes": [{"zoom": 1.5}, {"zoom": 2.0}], "active_pane": 1}"#).unwrap();
-        let l = s.layout().unwrap();
-        assert_eq!(l.panes().iter().map(|p| p.zoom).collect::<Vec<_>>(), [1.5, 2.0]);
-        assert_eq!(l.rects()[1].x, 0.5);
-        assert!(!String::from_utf8(s.to_bytes()).unwrap().contains("\"panes\""));
         let s: WorkspaceState = serde_json::from_str(r#"{"layout": {"bad": 1}}"#).unwrap();
         assert_eq!(s.layout(), None);
     }
