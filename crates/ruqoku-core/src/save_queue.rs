@@ -476,7 +476,7 @@ impl State {
             return None;
         }
         self.op_running = true;
-        let op = self.ops.pop_front()?.op;
+        let op = self.ops.pop_front().expect("the first operation was just read").op;
         for (path, content) in op_contents(&op) {
             self.writing.insert(path, content);
         }
@@ -778,7 +778,7 @@ impl SaveQueue {
             let pending = st.jobs.keys().chain(st.in_flight.iter()).cloned().collect::<Vec<_>>();
             let ops = st.ops.iter().filter_map(|o| o.op.paths().next().map(Path::to_path_buf));
             for p in pending.into_iter().chain(ops) {
-                if !st.failures.contains_key(&p) && !f.iter().any(|x| x.path == p) {
+                if !f.iter().any(|x| x.path == p) {
                     f.push(Failure { path: p, error: WriteError::TimedOut });
                 }
             }
@@ -794,11 +794,6 @@ impl SaveQueue {
     /// A counter that changes whenever the status may have changed.
     pub fn version(&self) -> u64 {
         self.shared.state().version
-    }
-
-    /// Whether any write is failing (AS-7).
-    pub fn is_failing(&self) -> bool {
-        !self.shared.state().failures.is_empty()
     }
 
     /// Whether `path` has a write waiting, under way or held: its content in
@@ -1317,7 +1312,7 @@ mod tests {
             let r = q.flush(Duration::from_secs(5));
             assert!(r.is_err(), "{step:?}");
             assert!(matches!(q.status(), SaveStatus::Failed(_)));
-            assert!(q.is_failing());
+            assert!(!q.failing_paths().is_empty());
             assert_eq!(std::fs::read_to_string(&p).unwrap(), "old\n");
             // The text is kept; it is out of reach only while a retry is writing it.
             wait_until(&format!("{step:?}: text not kept"), || q.pending_bytes(&p).is_some_and(|b| b == b"new\n"));

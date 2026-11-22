@@ -276,7 +276,7 @@ fn failed_write_is_kept_and_retried() {
     assert_eq!(p.children(&ms), std::slice::from_ref(&a));
     let failures = p.queue().flush(Duration::from_secs(5)).unwrap_err();
     assert_eq!(failures[0].path, d.join("item.toml"));
-    assert!(p.queue().is_failing());
+    assert!(!p.queue().failing_paths().is_empty());
     assert!(Project::open_unlocked(&dir, Lang::En).unwrap().in_trash(&a));
     fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
     flush(&p);

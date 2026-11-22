@@ -42,7 +42,9 @@ pub struct Real;
 impl Committer for Real {}
 
 /// Fails at a chosen step.
+#[cfg(test)]
 pub struct FailAt(pub Step);
+#[cfg(test)]
 impl Committer for FailAt {
     fn before(&self, step: Step) -> io::Result<()> {
         if step == self.0 { Err(io::Error::other(format!("injected failure at {step:?}"))) } else { Ok(()) }

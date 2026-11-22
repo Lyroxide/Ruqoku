@@ -52,7 +52,7 @@ impl Drop for ProjectLock {
 }
 
 #[allow(unsafe_code, reason = "gethostname has no safe wrapper in std")]
-pub fn hostname() -> String {
+fn hostname() -> String {
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];
@@ -138,7 +138,7 @@ fn acquire_as(
     alive: impl Fn(&LockInfo) -> bool,
 ) -> Result<ProjectLock, LockError> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(LockError::Io)?;
+        fs::create_dir_all(dir)?;
     }
     let body = serde_json::to_string_pretty(&info).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -146,7 +146,7 @@ fn acquire_as(
         if Instant::now() > deadline {
             return Err(LockError::Busy);
         }
-        if publish(path, body.as_bytes()).map_err(LockError::Io)? {
+        if publish(path, body.as_bytes())? {
             return Ok(ProjectLock { path: path.to_path_buf(), info });
         }
         // Removed meanwhile: try again.

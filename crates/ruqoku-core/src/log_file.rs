@@ -14,9 +14,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// A file is rotated before it passes this size (AR-31).
-pub const MAX_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// How many files are kept, the current one included (AR-31).
-pub const KEEP: usize = 5;
+const KEEP: usize = 5;
 
 pub struct LogFile {
     path: PathBuf,

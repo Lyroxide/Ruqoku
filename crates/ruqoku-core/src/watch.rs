@@ -131,7 +131,7 @@ fn classify(root: &Path, git: Option<&Path>, path: &Path) -> Seen {
 /// The git folder of the repository `root` is in, if any: a `.git` folder
 /// in it or above it, or the folder a `.git` file names (a linked worktree
 /// or a submodule).
-pub fn git_dir(root: &Path) -> Option<PathBuf> {
+fn git_dir(root: &Path) -> Option<PathBuf> {
     for dir in root.ancestors() {
         let dot = dir.join(".git");
         let Ok(meta) = fs::symlink_metadata(&dot) else { continue };

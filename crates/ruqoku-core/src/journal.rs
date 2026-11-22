@@ -199,7 +199,7 @@ impl Operation {
 }
 
 /// Where a project keeps its journal records.
-pub fn journal_dir(root: &Path) -> PathBuf {
+pub(crate) fn journal_dir(root: &Path) -> PathBuf {
     root.join(".ruqoku").join("journal")
 }
 
@@ -606,15 +606,9 @@ mod tests {
     /// staged; one that fails after it is finished by the next run.
     #[test]
     fn failures_before_and_after_the_commit_point() {
-        struct FailRename;
-        impl Committer for FailRename {
-            fn before(&self, step: fsx::Step) -> io::Result<()> {
-                if step == fsx::Step::Rename { Err(io::Error::other("disk full")) } else { Ok(()) }
-            }
-        }
         let d = setup();
         let mut op = split_op(d.path());
-        assert!(matches!(run(&mut op, &FailRename, &mut Vec::new()), Err(OpError::Failed(_))));
+        assert!(matches!(run(&mut op, &fsx::FailAt(fsx::Step::Rename), &mut Vec::new()), Err(OpError::Failed(_))));
         let (a, b, _, left) = state(d.path());
         assert_eq!((a.as_deref(), b), (Some("head\ntail\n"), None));
         assert!(left.is_empty(), "{left:?}");
