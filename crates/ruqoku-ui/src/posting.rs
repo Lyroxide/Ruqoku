@@ -6,7 +6,6 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
-use ruqoku_core::count;
 use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::export::{self, Problem, ProblemKind, Profile, Site};
 use ruqoku_core::i18n::{self, Lang};
@@ -151,22 +150,18 @@ pub struct Converted {
 pub fn convert(docs: &[(ItemId, Document)], profile: Profile, manifest: &Manifest, lang: Lang) -> Converted {
     let opts = manifest.export_options();
     let refs: Vec<&Document> = docs.iter().map(|(_, d)| d).collect();
-    let (text, mut problems) = export::convert_documents(&refs, profile, &opts);
-    let chars: usize = refs.iter().map(|d| count::count_document(d).primary(manifest.primary_count)).sum();
-    if let Some(site) = profile.site()
-        && let Some(k) = export::length_problems(site, chars)
-    {
-        problems.push(Problem { doc: 0, para: 0, off: 0, kind: k });
-    }
+    let (text, problems, chars) = export::convert_documents(&refs, profile, &opts, manifest.primary_count);
     let detail = problems
         .iter()
         .take(20)
-        .map(|p| {
-            let jump = docs.get(p.doc).map(|(id, _)| Jump { item: id.clone(), pos: Pos::new(p.para, p.off) });
-            (problem_text(&p.kind, lang), jump)
-        })
+        .map(|p| problem_line(p, docs.get(p.doc).map(|(id, _)| id), lang))
         .collect();
     Converted { text, chars, detail }
+}
+
+/// A problem as a notice tells of it, with a link to where it is in `item`.
+pub(crate) fn problem_line(p: &Problem, item: Option<&ItemId>, lang: Lang) -> (String, Option<Jump>) {
+    (problem_text(&p.kind, lang), item.map(|id| Jump { item: id.clone(), pos: Pos::new(p.para, p.off) }))
 }
 
 pub(crate) fn problem_text(k: &ProblemKind, lang: Lang) -> String {

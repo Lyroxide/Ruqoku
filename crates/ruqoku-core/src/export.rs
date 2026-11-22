@@ -269,8 +269,14 @@ pub fn check_document(doc_index: usize, d: &Document, profile: Profile) -> Vec<P
 }
 
 /// Converts a subject (documents in §3.4 order) to one text, joined by the
-/// stitch separator (EX-4, EX-8).
-pub fn convert_documents(docs: &[&Document], profile: Profile, opts: &ExportOptions) -> (String, Vec<Problem>) {
+/// stitch separator (EX-4, EX-8), with what the site's rules find (EX-3)
+/// and the subject's count on `basis`.
+pub fn convert_documents(
+    docs: &[&Document],
+    profile: Profile,
+    opts: &ExportOptions,
+    basis: CountBasis,
+) -> (String, Vec<Problem>, usize) {
     let mut lines: Vec<String> = Vec::new();
     let mut problems = Vec::new();
     for (i, d) in docs.iter().enumerate() {
@@ -283,7 +289,13 @@ pub fn convert_documents(docs: &[&Document], profile: Profile, opts: &ExportOpti
         lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
         problems.extend(check_document(i, d, profile));
     }
-    (finish(&lines, opts), problems)
+    let chars = docs.iter().map(|d| count::count_document(d).primary(basis)).sum();
+    if let Some(site) = profile.site()
+        && let Some(kind) = length_problems(site, chars)
+    {
+        problems.push(Problem { doc: 0, para: 0, off: 0, kind });
+    }
+    (finish(&lines, opts), problems, chars)
 }
 
 /// The stitch separator between two documents (EX-8).
@@ -307,7 +319,7 @@ fn finish(lines: &[String], opts: &ExportOptions) -> String {
 }
 
 /// Length estimate check for Narou episodes (Appendix C, *verify*).
-pub fn length_problems(site: Site, chars: usize) -> Option<ProblemKind> {
+fn length_problems(site: Site, chars: usize) -> Option<ProblemKind> {
     match site {
         Site::Narou if chars < 200 => Some(ProblemKind::TooShort { len: chars, min: 200 }),
         Site::Narou if chars > 70_000 => Some(ProblemKind::TooLong { len: chars, max: 70_000 }),
@@ -550,7 +562,7 @@ mod tests {
 
     fn conv(s: &str, p: Profile, o: &ExportOptions) -> String {
         let d = read_document(s);
-        convert_documents(&[&d], p, o).0
+        convert_documents(&[&d], p, o, CountBasis::All).0
     }
 
     #[test]
@@ -712,8 +724,8 @@ mod tests {
         let b = read_document("い");
         let e = read_document("");
         let o = ExportOptions::default();
-        assert_eq!(convert_documents(&[&a, &e, &b], Profile::PlainText, &o).0, "あ\n\nい");
+        assert_eq!(convert_documents(&[&a, &e, &b], Profile::PlainText, &o, CountBasis::All).0, "あ\n\nい");
         let o = ExportOptions { separator_line: "＊＊＊".into(), crlf: true, ..Default::default() };
-        assert_eq!(convert_documents(&[&a, &b], Profile::PlainText, &o).0, "あ\r\n\r\n＊＊＊\r\n\r\nい");
+        assert_eq!(convert_documents(&[&a, &b], Profile::PlainText, &o, CountBasis::All).0, "あ\r\n\r\n＊＊＊\r\n\r\nい");
     }
 }

@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::count::CountBasis;
-use ruqoku_core::doc::{Document, Pos};
+use ruqoku_core::doc::Document;
 use ruqoku_core::export::{self, ExportOptions, Files, Member, OutFile, Profile, Scope, Split, Titles};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::ItemId;
@@ -29,7 +29,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::notices::Jump;
-use crate::posting::problem_text;
+use crate::posting::{problem_line, problem_text};
 use crate::project::ExportText;
 use crate::theme::chrome;
 use crate::widgets;
@@ -264,10 +264,7 @@ impl ExportDialog {
         let detail = files
             .iter()
             .flat_map(|f| &f.problems)
-            .map(|pr| {
-                let jump = members.get(pr.doc).map(|m| Jump { item: m.id.clone(), pos: Pos::new(pr.para, pr.off) });
-                (problem_text(&pr.kind, lang), jump)
-            })
+            .map(|pr| problem_line(pr, members.get(pr.doc).map(|m| &m.id), lang))
             .collect();
         Some(Pending { files, profile: self.choice.profile, detail })
     }
