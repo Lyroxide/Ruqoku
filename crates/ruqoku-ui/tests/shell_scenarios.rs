@@ -96,6 +96,14 @@ fn open(cx: &mut TestAppContext, root: &Path) -> Win {
     win
 }
 
+/// The fixture, open in a window.
+fn start(cx: &mut TestAppContext) -> (Fixture, Win) {
+    setup(cx);
+    let f = fixture();
+    let win = open(cx, &f.root);
+    (f, win)
+}
+
 impl Win {
     fn with<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
         cx.update_window(self.window, |_, window, cx| f(window, cx)).unwrap()
@@ -275,9 +283,7 @@ fn title(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
 /// active pane is the one last focused.
 #[gpui::test]
 fn tree_opens_documents_in_the_active_pane(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     assert_eq!(win.items(cx), [None]);
     // Rows: Manuscript, A, B, Research, Trash.
     win.focus_tree(cx);
@@ -306,9 +312,7 @@ fn tree_opens_documents_in_the_active_pane(cx: &mut TestAppContext) {
 /// §3.4: a document in two panes is one document; each pane keeps its caret.
 #[gpui::test]
 fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "end ctrl-\\");
     assert_eq!(win.caret(cx, 1), (0, 9), "a split starts where its source is");
@@ -327,9 +331,7 @@ fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
 /// keys act on the active pane wherever focus is (PN-4).
 #[gpui::test]
 fn split_and_close_panes(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.focus_tree(cx);
     for _ in 0..MAX_PANES {
@@ -357,9 +359,7 @@ fn split_and_close_panes(cx: &mut TestAppContext) {
 /// the next one, splitting when there is only one (TR-1).
 #[gpui::test]
 fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     let quick_open = |query: &str, key: &str, cx: &mut TestAppContext| {
         win.press(cx, "ctrl-p");
@@ -386,9 +386,7 @@ fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
 /// pane at its own place in a document (ED-22).
 #[gpui::test]
 fn layout_comes_back(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "end ctrl-\\ home");
     win.ws(cx, |ws, w, cx| ws.open_in(1, &f.b, true, w, cx));
@@ -409,9 +407,7 @@ fn layout_comes_back(cx: &mut TestAppContext) {
 /// first width.
 #[gpui::test]
 fn the_tree_is_resized_by_its_edge(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     assert_eq!(win.tree_width(cx), 240.0);
     // The edge is the tree's last few pixels.
     win.drag(cx, 238.0, &[250.0, 300.0, 330.0]);
@@ -443,9 +439,7 @@ fn the_tree_is_resized_by_its_edge(cx: &mut TestAppContext) {
 /// Ruqoku reads them when it next opens the project.
 #[gpui::test]
 fn the_window_place_is_kept(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     cx.simulate_window_resize(win.window, size(px(1400.0), px(900.0)));
     cx.run_until_parked();
     let s = win.ws.read_with(cx, |ws, _| ws.window_state()).expect("the window's place");
@@ -478,9 +472,7 @@ fn the_window_opens_where_the_project_left_it(cx: &mut TestAppContext) {
 /// kept on the display.
 #[gpui::test]
 fn an_open_window_takes_the_projects_size(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (_f, win) = start(cx);
     let at = |width, height| WindowState { x: 300.0, y: 200.0, width, height, maximized: false };
     win.with(cx, |w, cx| placement::restore_size(at(1400.0, 900.0), w, cx));
     assert_eq!(win.with(cx, |w, _| w.bounds().size), size(px(1400.0), px(900.0)));
@@ -496,9 +488,7 @@ fn an_open_window_takes_the_projects_size(cx: &mut TestAppContext) {
 /// open document without anyone telling it.
 #[gpui::test]
 fn renames_reach_open_documents(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     let doc = win.doc(cx, 0);
     assert_eq!(title(cx, &doc), "A");
@@ -523,9 +513,7 @@ fn renames_reach_open_documents(cx: &mut TestAppContext) {
 /// they did is on disk.
 #[gpui::test]
 fn documents_are_made_and_moved_from_the_keyboard(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "ctrl-n");
     win.type_text(cx, "幕間");
@@ -556,9 +544,7 @@ fn manuscript_titles(p: &Project) -> Vec<String> {
 /// project settings.
 #[gpui::test]
 fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     let doc = win.doc(cx, 0);
     let assist = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.config().assist.clone());
@@ -584,9 +570,7 @@ fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
 /// §10.1: the manuscript count follows typing.
 #[gpui::test]
 fn manuscript_count_follows_typing(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), Some(5));
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, true, w, cx));
     win.type_text(cx, "甲乙");
@@ -631,9 +615,7 @@ fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
 /// also when a pane shows it as the project opens.
 #[gpui::test]
 fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.close(cx);
     fs::write(f.root.join("items").join(&f.a).join("text.txt"), b"a\xffb").unwrap();
@@ -652,9 +634,7 @@ fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
 /// EX-3: a notice's "Show" link opens the document in the active pane at the place.
 #[gpui::test]
 fn show_links_jump_to_the_place(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let jump = Jump { item: f.b.clone(), pos: Pos::new(0, 3) };
     notices.update(cx, |_, cx| cx.emit(NoticeEvent::Show(jump)));
@@ -724,9 +704,7 @@ fn commands_and_actions_agree(cx: &mut TestAppContext) {
 /// the pane has focus again.
 #[gpui::test]
 fn the_tree_selects_several_items(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     assert_eq!(win.inspected(cx), [f.a.clone()]);
 
@@ -744,9 +722,7 @@ fn the_tree_selects_several_items(cx: &mut TestAppContext) {
 /// TR-4: items dropped in the tree move together, and one undo puts them back.
 #[gpui::test]
 fn dropped_items_move_together(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     let folder = project.update(cx, |p, cx| {
@@ -772,9 +748,7 @@ fn dropped_items_move_together(cx: &mut TestAppContext) {
 /// Mod+1 switches views; the view comes back with the project (SH-4).
 #[gpui::test]
 fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
@@ -817,9 +791,7 @@ fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
 /// in the Continuous view; CV-8: a boundary title opens its document alone.
 #[gpui::test]
 fn items_dropped_on_a_pane_open_there(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let pane = win.pane(cx, 0);
     let both = vec![f.a.clone(), f.b.clone()];
     pane.update(cx, |_, cx| cx.emit(PaneEvent::Dropped(both.clone())));
@@ -850,9 +822,7 @@ fn items_dropped_on_a_pane_open_there(cx: &mut TestAppContext) {
 /// view; the container itself still stays where it is.
 #[gpui::test]
 fn boundary_titles_and_tree_clicks(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
@@ -890,9 +860,7 @@ fn boundary_titles_and_tree_clicks(cx: &mut TestAppContext) {
 /// the Editor view, and is not remembered.
 #[gpui::test]
 fn containers_open_in_the_view_last_used(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
     let a = f.a.clone();
     project.update(cx, |p, cx| p.command(cx, |s| s.create_item(ItemKind::Text, "A1", Place::LastIn(a))).unwrap());
@@ -959,9 +927,7 @@ fn the_synopsis_is_saved_as_it_is_typed(cx: &mut TestAppContext) {
 /// SN-1: in the tree, Take snapshot applies to every selected document.
 #[gpui::test]
 fn snapshots_of_the_selected_documents(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     // Rows: Manuscript, A, B, Research, Trash.
     win.focus_tree(cx);
     win.press(cx, "down down shift-down ctrl-shift-s");
@@ -975,9 +941,7 @@ fn snapshots_of_the_selected_documents(cx: &mut TestAppContext) {
 /// TR-10: emptying the trash asks first, then deletes for good.
 #[gpui::test]
 fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
     let b = f.b.clone();
     tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&b), cx));
@@ -1007,9 +971,7 @@ fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
 /// and the caret goes to the start of the new document.
 #[gpui::test]
 fn splitting_in_the_continuous_view_keeps_it(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (_f, win) = start(cx);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
@@ -1027,9 +989,7 @@ fn splitting_in_the_continuous_view_keeps_it(cx: &mut TestAppContext) {
 /// ED-44, CV-5: a selection that crosses documents is no title; nothing is split.
 #[gpui::test]
 fn a_title_cannot_cross_documents(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (_f, win) = start(cx);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     win.ws(cx, |ws, w, cx| ws.open_in(0, &ms, true, w, cx));
@@ -1191,9 +1151,7 @@ fn formatting_a_whole_document_snapshots_it(cx: &mut TestAppContext) {
 /// before it, once, even across a restart. Off, it keeps nothing.
 #[gpui::test]
 fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-end");
@@ -1231,9 +1189,7 @@ fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
 /// reaches the open project.
 #[gpui::test]
 fn snapshot_limit_setting_applies(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.snapshot_limit = 2));
     cx.run_until_parked();
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
@@ -1249,9 +1205,7 @@ fn snapshot_limit_setting_applies(cx: &mut TestAppContext) {
 /// Esc leaves without one.
 #[gpui::test]
 fn snapshot_with_title(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.focus_pane(cx, 0);
     let ask = |cx: &mut TestAppContext| {
@@ -1293,9 +1247,7 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
 /// still applies to the pane's text.
 #[gpui::test]
 fn snapshot_with_title_from_the_palette(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     // Rows: Manuscript, A, B, Research, Trash; the tree is at A, which the pane shows.
     win.focus_tree(cx);
@@ -1667,9 +1619,7 @@ fn emit(cx: &mut TestAppContext, win: &Win, ev: TreeEvent) {
 /// deletes only what was chosen from the trash.
 #[gpui::test]
 fn duplicate_and_delete_permanently(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.type_text(cx, "甲");
     emit(cx, &win, TreeEvent::Run(TreeCommand::Duplicate, vec![f.a.clone()]));
@@ -1704,9 +1654,7 @@ fn duplicate_and_delete_permanently(cx: &mut TestAppContext) {
 /// the Continuous view there. Each pane is offered by what it shows.
 #[gpui::test]
 fn open_in_a_chosen_pane(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     emit(cx, &win, TreeEvent::OpenIn { items: vec![f.b.clone()], pane: None });
     assert_eq!(win.items(cx), [None, Some(f.b.clone())]);
     assert_eq!(win.active(cx), 1);
@@ -1728,9 +1676,7 @@ fn open_in_a_chosen_pane(cx: &mut TestAppContext) {
 /// The rows draw with the label tint and character counts (§15).
 #[gpui::test]
 fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     let (folder, rain) = project.update(cx, |p, cx| {
@@ -1789,9 +1735,7 @@ fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
 /// in one undo step; other files are left out.
 #[gpui::test]
 fn text_files_dropped_on_the_tree_become_documents(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let dir = tempfile::TempDir::new().unwrap();
     let txt = dir.path().join("第三話.TXT");
     fs::write(&txt, "雨が降る。\n｜駅《えき》\n").unwrap();
@@ -1824,9 +1768,7 @@ fn text_files_dropped_on_the_tree_become_documents(cx: &mut TestAppContext) {
 #[gpui::test]
 fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     use ruqoku_core::import::{Choice, Source, Split};
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let dir = tempfile::TempDir::new().unwrap();
     let novel = dir.path().join("連載.txt");
     let text = "前書き\r\n第一話　出会い\r\n\r\n今日（きょう）は晴れ。\r\n\r\n第二話\r\n｜大《・》｜事《・》な話。\r\n";
@@ -1981,9 +1923,7 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
 /// MD-9: "Include in export" off for a whole subtree in one step.
 #[gpui::test]
 fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
@@ -2007,9 +1947,7 @@ fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
 /// text is selected keeps the text.
 #[gpui::test]
 fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
     let both = [f.a.clone(), f.b.clone()];
     let (red, orange, todo, night, yoru) = project.update(cx, |m, cx| {
@@ -2143,9 +2081,7 @@ fn mode(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Option<WritingMode> {
 /// those ahead; one whose item is gone is passed over.
 #[gpui::test]
 fn panes_go_back_and_forward(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let pane = win.pane(cx, 0);
     let can = |cx: &mut TestAppContext| pane.read_with(cx, |p, _| (p.can_go_back(), p.can_go_forward()));
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
@@ -2201,9 +2137,7 @@ fn panes_go_back_and_forward(cx: &mut TestAppContext) {
 /// stays locked when the project opens again; a split from it does not.
 #[gpui::test]
 fn locked_panes_keep_what_they_show(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "ctrl-\\");
     assert_eq!(win.active(cx), 1);
@@ -2247,9 +2181,7 @@ fn locked_panes_keep_what_they_show(cx: &mut TestAppContext) {
 /// the next and previous document in it.
 #[gpui::test]
 fn previous_and_next_document(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "alt-pagedown");
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
@@ -2276,9 +2208,7 @@ fn previous_and_next_document(cx: &mut TestAppContext) {
 /// the old title. A fixed root keeps its name.
 #[gpui::test]
 fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     let pane = win.pane(cx, 0);
     let project = win.ws.read_with(cx, |ws, _| ws.project().clone());
@@ -2347,9 +2277,7 @@ fn flush(cx: &mut TestAppContext, win: &Win) {
 /// not written back. Items changed outside follow in the tree.
 #[gpui::test]
 fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "end");
     win.type_text(cx, "四");
@@ -2381,9 +2309,7 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
 /// is held as a conflict, and "Compare" shows both versions (AS-12).
 #[gpui::test]
 fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     win.press(cx, "end");
     win.type_text(cx, "四");
@@ -2407,9 +2333,7 @@ fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
 /// the tree, though the batch that saw it came and went while it was held.
 #[gpui::test]
 fn their_metadata_is_taken_on_use_theirs(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let meta = f.root.join("items").join(&f.a).join("item.toml");
     let theirs = fs::read_to_string(&meta).unwrap().replace("title = \"A\"", "title = \"外\"");
     assert!(theirs.contains("外"), "{theirs}");
@@ -2436,9 +2360,7 @@ fn their_metadata_is_taken_on_use_theirs(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_composition_is_not_reloaded_under(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler;
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, true, w, cx));
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
     win.with(cx, |w, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "か", None, w, cx)));
@@ -2480,9 +2402,7 @@ fn repairs_are_saved_from_the_report(cx: &mut TestAppContext) {
 /// is reported, with "Save repairs".
 #[gpui::test]
 fn outside_items_needing_repair_are_reported(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let win = open(cx, &f.root);
+    let (f, win) = start(cx);
     let orphan = ItemId::generate();
     let dir = f.root.join("items").join(&orphan);
     fs::create_dir_all(&dir).unwrap();
