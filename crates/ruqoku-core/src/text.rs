@@ -68,6 +68,7 @@ pub fn floor_boundary(s: &str, off: usize) -> usize {
 }
 
 /// Rounds `off` up to a grapheme boundary.
+#[cfg(test)]
 pub fn ceil_boundary(s: &str, off: usize) -> usize {
     let off = off.min(s.len());
     if off == 0 {

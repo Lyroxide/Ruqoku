@@ -538,12 +538,6 @@ impl EditorView {
         Some(self.anchor_for(p, cx))
     }
 
-    /// The emphasis mark at the caret (RB-11 tick).
-    pub fn current_mark(&self, cx: &App) -> Option<Mark> {
-        let h = self.sel.head;
-        ruqoku_core::edit::current_mark(self.doc(h.src, cx), h.pos)
-    }
-
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // IM-5: losing focus commits the composition in place.
         if self.composing.is_some() {

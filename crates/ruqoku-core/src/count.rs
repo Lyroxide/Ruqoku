@@ -45,7 +45,7 @@ pub enum CountBasis {
     All,
 }
 
-pub fn count_str(s: &str) -> (usize, usize) {
+fn count_str(s: &str) -> (usize, usize) {
     let mut ns = 0;
     let mut all = 0;
     for (_, g) in text::graphemes(s) {
@@ -81,11 +81,6 @@ pub fn count_range(d: &Document, a: Pos, b: Pos) -> Counts {
         c.add(&count_paragraph(&Paragraph::new(&t[s..e])));
     }
     c
-}
-
-/// Reading time in minutes (Appendix D).
-pub fn reading_minutes(c: &Counts, chars_per_minute: usize) -> usize {
-    c.no_whitespace.div_ceil(chars_per_minute.max(1))
 }
 
 #[cfg(test)]

@@ -211,19 +211,6 @@ impl History {
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
-    /// The sequence number of the latest undoable step (CV-7).
-    pub fn latest_seq(&self) -> Option<u64> {
-        self.undo.last().map(|s| s.seq)
-    }
-
-    /// The sequence number of the step redo would restore (CV-7).
-    pub fn next_redo_seq(&self) -> Option<u64> {
-        self.redo.last().map(|s| s.seq)
-    }
 
     /// Ends the open typing group (caret movement, focus change).
     pub fn close_group(&mut self) {
@@ -296,10 +283,6 @@ impl History {
         seq
     }
 
-    pub fn last_kind(&self) -> Option<StepKind> {
-        self.undo.last().map(|s| s.kind)
-    }
-
     /// Undoes the latest step; returns it for the caller to restore state.
     pub fn undo(&mut self, doc: &mut Document) -> Option<Step> {
         let step = self.undo.pop()?;
@@ -320,6 +303,7 @@ impl History {
         Some(step)
     }
 
+    #[cfg(test)]
     pub fn undo_len(&self) -> usize {
         self.undo.len()
     }

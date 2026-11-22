@@ -73,6 +73,7 @@ impl Delta {
         }
     }
 
+    #[cfg(test)]
     pub fn map(&self, mut p: Pos, after: bool) -> Pos {
         self.map_all([&mut p], after);
         p
@@ -376,7 +377,7 @@ mod tests {
         assert_eq!((d.from, d.to), (0, b.version()));
         // The typed text and the indent assist after it (TA-14), each with its step.
         let causes: Vec<Cause> = d.applied.iter().map(|a| a.cause).collect();
-        let seq = b.history().latest_seq().unwrap();
+        let seq = b.history().undo_top().unwrap().0;
         assert!(
             matches!(causes[..], [Cause::Edit { kind: StepKind::Ime, seq: s0 }, Cause::Edit { kind: StepKind::Assist, seq: s1 }] if s0 < s1 && s1 == seq),
             "{causes:?}"

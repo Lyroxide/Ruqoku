@@ -366,7 +366,7 @@ fn erase_indent(w: &mut Work, at: Pos, len: usize, tracked: &mut [&mut Pos], pen
 
 /// Finds a ruby or emphasis construct in the literal text ending at `caret`
 /// (TA-20). Returns the notation's byte range and the replacement fragment.
-pub fn find_construct(p: &Paragraph, caret: usize) -> Option<(Range<usize>, Paragraph)> {
+fn find_construct(p: &Paragraph, caret: usize) -> Option<(Range<usize>, Paragraph)> {
     let region_start = p.spans.iter().filter(|s| s.end <= caret).map(|s| s.end).max().unwrap_or(0);
     let sub = &p.text[region_start..caret];
     if !sub.ends_with(text::CLOSE_RUBY) {

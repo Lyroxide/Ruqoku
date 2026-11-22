@@ -1,6 +1,6 @@
 //! Canonical notation (§5.2): reading and writing body text.
 
-use crate::doc::{Document, ExplicitMark, Mark, Paragraph, Span, SpanKind, valid_ruby_text};
+use crate::doc::{Document, ExplicitMark, Mark, Paragraph, Span, SpanKind};
 use crate::text::{BAR, CLOSE_RUBY, OPEN_RUBY, is_bar, is_kanji};
 
 /// Parses one line (no line breaks) of canonical notation into a paragraph.
@@ -243,11 +243,6 @@ pub fn parse_fragment(s: &str) -> Vec<Paragraph> {
 /// Writes a fragment as notation lines joined by `\n` (no trailing newline).
 pub fn write_fragment(paras: &[Paragraph]) -> String {
     paras.iter().map(write_paragraph).collect::<Vec<_>>().join("\n")
-}
-
-/// Whether ruby text is acceptable to the ruby command (ED-4).
-pub fn is_valid_ruby(s: &str) -> bool {
-    valid_ruby_text(s)
 }
 
 #[cfg(test)]

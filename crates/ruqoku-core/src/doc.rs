@@ -140,7 +140,7 @@ pub fn allowed_in_ruby_base(c: char) -> bool {
 }
 
 /// Whether `c` may appear in emphasised text with `mark` (ED-48).
-pub fn allowed_in_emphasis(c: char, mark: Mark) -> bool {
+fn allowed_in_emphasis(c: char, mark: Mark) -> bool {
     match mark {
         Mark::Standard => c != OPEN_RUBY && c != CLOSE_RUBY,
         Mark::Explicit(_) => allowed_in_ruby_base(c),
@@ -171,16 +171,6 @@ impl Paragraph {
 
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
-    }
-
-    /// The span containing byte `off` strictly inside (start < off < end).
-    pub fn span_strictly_containing(&self, off: usize) -> Option<usize> {
-        self.spans.iter().position(|s| s.start < off && off < s.end)
-    }
-
-    /// The span covering the character starting at `off` (start <= off < end).
-    pub fn span_at(&self, off: usize) -> Option<usize> {
-        self.spans.iter().position(|s| s.start <= off && off < s.end)
     }
 
     /// Extracts the sub-paragraph `range` (spans clipped; a clipped ruby is dropped,

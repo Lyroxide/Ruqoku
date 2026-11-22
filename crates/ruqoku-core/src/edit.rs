@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::doc::{Document, ExplicitMark, Mark, Paragraph, Pos, Span, SpanKind, allowed_in_ruby_base};
+use crate::doc::{Document, Mark, Paragraph, Pos, Span, SpanKind, allowed_in_ruby_base};
 use crate::history::Selection;
 use crate::text;
 
@@ -200,7 +200,7 @@ impl Edit {
     }
 }
 
-pub fn map_pos(p: Pos, range: &Range<Pos>, ins_end: Pos, after: bool) -> Pos {
+fn map_pos(p: Pos, range: &Range<Pos>, ins_end: Pos, after: bool) -> Pos {
     let (a, b) = (range.start, range.end);
     if p < a || (p == a && !after) {
         return p;
@@ -570,7 +570,7 @@ pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
 }
 
 /// The emphasis span containing or touching the caret (RB-9, RB-11).
-pub fn emphasis_at(doc: &Document, caret: Pos) -> Option<Span> {
+fn emphasis_at(doc: &Document, caret: Pos) -> Option<Span> {
     doc.para(caret.para).spans.iter().find(|s| !s.kind.is_ruby() && s.start <= caret.off && caret.off <= s.end).cloned()
 }
 
@@ -621,11 +621,6 @@ pub fn set_emphasis_mark(doc: &mut Document, sel: Range<Pos>, mark: Mark) -> Emp
     out
 }
 
-/// The mark of the emphasis at the caret, for ticking the menu (RB-11).
-pub fn current_mark(doc: &Document, caret: Pos) -> Option<Mark> {
-    emphasis_at(doc, caret).and_then(|s| s.kind.mark())
-}
-
 /// Format paragraph indentation (TA-11) over paragraphs `paras`.
 /// Returns the changes, the number of paragraphs changed and `sel` mapped
 /// through them (a selection keeps an indent added at its edges inside it).
@@ -666,16 +661,10 @@ pub fn format_indentation(
     (changes, count, sel)
 }
 
-/// All explicit marks plus Standard, in menu order (RB-11).
-pub fn all_marks() -> Vec<Mark> {
-    let mut v = vec![Mark::Standard];
-    v.extend(ExplicitMark::ALL.into_iter().map(Mark::Explicit));
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::ExplicitMark;
     use crate::notation::{read_paragraph, write_paragraph};
 
     fn doc(s: &str) -> Document {
