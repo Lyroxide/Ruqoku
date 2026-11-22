@@ -145,10 +145,7 @@ impl ExportDialog {
                 // The field reports a change also when Enter leaves its text as it was.
                 InputEvent::Change => {
                     let text = input.read(cx).value().to_string();
-                    if text != this.choice.files.template {
-                        this.choice.files.template = text;
-                        this.changed(cx);
-                    }
+                    this.choose(cx, |c| c.files.template = text);
                 }
                 InputEvent::PressEnter { .. } => this.confirm(cx),
                 _ => {}
@@ -156,10 +153,7 @@ impl ExportDialog {
             cx.subscribe_in(&separator, window, |this: &mut Self, input, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => {
                     let text = input.read(cx).value().to_string();
-                    if text != this.choice.opts.separator_line {
-                        this.choice.opts.separator_line = text;
-                        this.changed(cx);
-                    }
+                    this.choose(cx, |c| c.opts.separator_line = text);
                 }
                 InputEvent::PressEnter { .. } => this.confirm(cx),
                 _ => {}
@@ -209,52 +203,19 @@ impl ExportDialog {
         Some(files.iter().map(|f| f.name.clone()).collect())
     }
 
+    /// Changes the choice with `f`, and makes the files again if that
+    /// changed it.
+    pub fn choose(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Choice)) {
+        let before = self.choice.clone();
+        f(&mut self.choice);
+        if self.choice != before {
+            self.changed(cx);
+        }
+    }
+
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        if self.choice.scope != scope && self.members(scope).is_some() {
-            self.choice.scope = scope;
-            self.changed(cx);
-        }
-    }
-
-    pub fn set_profile(&mut self, profile: Profile, cx: &mut Context<Self>) {
-        if self.choice.profile != profile {
-            self.choice.profile = profile;
-            self.changed(cx);
-        }
-    }
-
-    pub fn set_split(&mut self, split: Split, cx: &mut Context<Self>) {
-        if self.choice.files.split != split {
-            self.choice.files.split = split;
-            self.changed(cx);
-        }
-    }
-
-    pub fn set_titles(&mut self, titles: Titles, cx: &mut Context<Self>) {
-        if self.choice.files.titles != titles {
-            self.choice.files.titles = titles;
-            self.changed(cx);
-        }
-    }
-
-    pub fn set_blank_lines(&mut self, n: usize, cx: &mut Context<Self>) {
-        if self.choice.opts.separator_blank_lines != n {
-            self.choice.opts.separator_blank_lines = n;
-            self.changed(cx);
-        }
-    }
-
-    pub fn set_crlf(&mut self, crlf: bool, cx: &mut Context<Self>) {
-        if self.choice.opts.crlf != crlf {
-            self.choice.opts.crlf = crlf;
-            self.changed(cx);
-        }
-    }
-
-    pub fn set_bom(&mut self, bom: bool, cx: &mut Context<Self>) {
-        if self.choice.opts.bom != bom {
-            self.choice.opts.bom = bom;
-            self.changed(cx);
+        if self.members(scope).is_some() {
+            self.choose(cx, |c| c.scope = scope);
         }
     }
 
@@ -438,42 +399,42 @@ impl Render for ExportDialog {
         // The project's posting sites come first (EX-16).
         let profiles: Vec<(Profile, String, bool)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()), true)).collect();
         let profile = widgets::choices("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
-            this.set_profile(v, cx)
+            this.choose(cx, |choice| choice.profile = v)
         });
         let split = widgets::choices(
             "export-split",
             Split::ALL.map(|s| (s, lang.t(s.key()), true)),
             self.choice.files.split,
             cx,
-            |this, v, _, cx| this.set_split(v, cx),
+            |this, v, _, cx| this.choose(cx, |choice| choice.files.split = v),
         );
         let titles = widgets::choices(
             "export-titles",
             Titles::ALL.map(|t| (t, lang.t(t.key()), true)),
             self.choice.files.titles,
             cx,
-            |this, v, _, cx| this.set_titles(v, cx),
+            |this, v, _, cx| this.choose(cx, |choice| choice.files.titles = v),
         );
         let blank = widgets::choices(
             "export-blank",
             self.blank_lines.iter().map(|n| (*n, n.to_string(), true)).collect::<Vec<_>>(),
             self.choice.opts.separator_blank_lines,
             cx,
-            |this, v, _, cx| this.set_blank_lines(v, cx),
+            |this, v, _, cx| this.choose(cx, |choice| choice.opts.separator_blank_lines = v),
         );
         let endings = widgets::choices(
             "export-endings",
             [(false, "LF".to_string(), true), (true, "CRLF".to_string(), true)],
             self.choice.opts.crlf,
             cx,
-            |this, v, _, cx| this.set_crlf(v, cx),
+            |this, v, _, cx| this.choose(cx, |choice| choice.opts.crlf = v),
         );
         let encoding = widgets::choices(
             "export-encoding",
             [(false, "UTF-8".to_string(), true), (true, lang.t("export.bom"), true)],
             self.choice.opts.bom,
             cx,
-            |this, v, _, cx| this.set_bom(v, cx),
+            |this, v, _, cx| this.choose(cx, |choice| choice.opts.bom = v),
         );
         let names = div()
             .flex_1()

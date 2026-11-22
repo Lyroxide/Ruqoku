@@ -120,8 +120,15 @@ impl StartScreen {
         let lang = cx.lang();
         let c = chrome(cx);
         let f = self.form.as_ref().unwrap();
-        let seg = |id: &'static str, label: String, on: bool| {
-            Button::new(id).small().label(label).selected(on).when(!on, |b| b.ghost())
+        let seg = |id: &'static str, label: String, on: bool, set: fn(&mut NewForm)| {
+            Button::new(id).small().label(label).selected(on).when(!on, |b| b.ghost()).on_click(cx.listener(
+                move |s, _, _, cx| {
+                    if let Some(f) = &mut s.form {
+                        set(f);
+                    }
+                    cx.notify();
+                },
+            ))
         };
         let field = |label: String, body: AnyElement| {
             div().flex().flex_col().gap_1().child(div().text_xs().text_color(c.muted).child(label)).child(body)
@@ -161,22 +168,12 @@ impl StartScreen {
                 div()
                     .flex()
                     .gap_1()
-                    .child(seg("tpl-web", lang.t("template.web_novel"), f.template == Template::WebNovel).on_click(
-                        cx.listener(|s, _, _, cx| {
-                            if let Some(f) = &mut s.form {
-                                f.template = Template::WebNovel;
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    .child(seg("tpl-blank", lang.t("template.blank"), f.template == Template::Blank).on_click(
-                        cx.listener(|s, _, _, cx| {
-                            if let Some(f) = &mut s.form {
-                                f.template = Template::Blank;
-                            }
-                            cx.notify();
-                        }),
-                    ))
+                    .child(seg("tpl-web", lang.t("template.web_novel"), f.template == Template::WebNovel, |f| {
+                        f.template = Template::WebNovel
+                    }))
+                    .child(seg("tpl-blank", lang.t("template.blank"), f.template == Template::Blank, |f| {
+                        f.template = Template::Blank
+                    }))
                     .into_any_element(),
             ))
             .child(field(
@@ -184,22 +181,12 @@ impl StartScreen {
                 div()
                     .flex()
                     .gap_1()
-                    .child(seg("mode-v", lang.t("mode.vertical"), f.mode == WritingMode::Vertical).on_click(
-                        cx.listener(|s, _, _, cx| {
-                            if let Some(f) = &mut s.form {
-                                f.mode = WritingMode::Vertical;
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    .child(seg("mode-h", lang.t("mode.horizontal"), f.mode == WritingMode::Horizontal).on_click(
-                        cx.listener(|s, _, _, cx| {
-                            if let Some(f) = &mut s.form {
-                                f.mode = WritingMode::Horizontal;
-                            }
-                            cx.notify();
-                        }),
-                    ))
+                    .child(seg("mode-v", lang.t("mode.vertical"), f.mode == WritingMode::Vertical, |f| {
+                        f.mode = WritingMode::Vertical
+                    }))
+                    .child(seg("mode-h", lang.t("mode.horizontal"), f.mode == WritingMode::Horizontal, |f| {
+                        f.mode = WritingMode::Horizontal
+                    }))
                     .into_any_element(),
             ))
             .when_some(f.error.clone(), |d, e| d.child(div().text_sm().text_color(c.danger).child(e)))

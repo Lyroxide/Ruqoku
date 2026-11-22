@@ -1932,9 +1932,9 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
     };
     assert_eq!(names(cx), ["01_A.txt", "02_B.txt"], "the whole manuscript, a file per top-level item");
     dialog(cx).unwrap().update(cx, |d, cx| {
-        d.set_split(Split::One, cx);
-        d.set_titles(Titles::Every, cx);
-        d.set_crlf(false, cx);
+        d.choose(cx, |c| c.files.split = Split::One);
+        d.choose(cx, |c| c.files.titles = Titles::Every);
+        d.choose(cx, |c| c.opts.crlf = false);
     });
     assert_eq!(names(cx), ["01_t.txt"], "named after the project");
     let out = tempfile::TempDir::new().unwrap();

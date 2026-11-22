@@ -603,9 +603,7 @@ impl TreeView {
         let place = self.new_item_place(editing, cx);
         match self.command(cx, |s| s.create_item(kind, "", place)) {
             Ok(id) => {
-                self.reveal(&id, cx);
-                self.select_only(&id, cx);
-                self.scroll_to(&id, cx);
+                self.select_and_show(&id, cx);
                 if kind == ItemKind::Text {
                     cx.emit(TreeEvent::Open { item: id.clone(), focus: false });
                 }
@@ -731,9 +729,7 @@ impl TreeView {
     /// Selects an item and starts renaming it: a document a split just made
     /// (ED-43).
     pub fn rename_new(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
-        self.reveal(id, cx);
-        self.select_only(id, cx);
-        self.scroll_to(id, cx);
+        self.select_and_show(id, cx);
         self.start_rename(id, window, cx);
     }
 
@@ -744,9 +740,7 @@ impl TreeView {
             Some(Ok(o)) => {
                 let p = self.project.read(cx).project();
                 if let Some(s) = o.subject.filter(|s| p.item(s).is_some() && !p.in_trash(s)) {
-                    self.reveal(&s, cx);
-                    self.select_only(&s, cx);
-                    self.scroll_to(&s, cx);
+                    self.select_and_show(&s, cx);
                     cx.emit(TreeEvent::Changed);
                 }
             }
