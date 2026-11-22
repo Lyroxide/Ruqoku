@@ -1,12 +1,14 @@
 //! Pieces the shell's dialogs and pages share.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::{
     App, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, PromptLevel,
     SharedString, Styled, Window, div, prelude::*, px,
 };
 
+use ruqoku_core::project::MetaChange;
 use ruqoku_editor::Translate;
 
 use crate::theme::Chrome;
@@ -82,6 +84,35 @@ pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
         );
     }
     d
+}
+
+/// The value `f` gives every one of `items`, or None when they differ
+/// (SH-9).
+pub fn shared<I, T: PartialEq>(items: &[I], f: impl Fn(&I) -> T) -> Option<T> {
+    let first = f(&items[0]);
+    items.iter().all(|it| f(it) == first).then_some(first)
+}
+
+/// `menu` with "none" and then each of `values`, an id and a name, for a
+/// label or a status: picking one calls `pick` with `kind` of its id, or of
+/// None. The value `now` names, when given, is checked.
+pub fn value_menu(
+    menu: PopupMenu,
+    none: &str,
+    values: &[(String, String)],
+    now: Option<&Option<String>>,
+    kind: fn(Option<String>) -> MetaChange,
+    pick: impl Fn(MetaChange, &mut App) + Clone + 'static,
+) -> PopupMenu {
+    let p = pick.clone();
+    let none = PopupMenuItem::new(none.to_string()).checked(now == Some(&None));
+    let mut menu = menu.item(none.on_click(move |_, _, cx| p(kind(None), cx)));
+    for (id, name) in values {
+        let (pick, value) = (pick.clone(), Some(id.clone()));
+        let item = PopupMenuItem::new(name.clone()).checked(now == Some(&value));
+        menu = menu.item(item.on_click(move |_, _, cx| pick(kind(value.clone()), cx)));
+    }
+    menu
 }
 
 /// Asks `msg`, with `detail` under it, as a warning offering the answer

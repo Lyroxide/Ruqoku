@@ -14,10 +14,10 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    AnyElement, App, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement,
     MouseButton, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, prelude::*, px,
@@ -645,13 +645,8 @@ impl Inspector {
         let m = p.manifest().clone();
         let mixed = lang.t("meta.mixed");
         let none = lang.t("meta.none");
-        // Shared values, or None when they differ (SH-9).
-        let shared = |f: &dyn Fn(&ruqoku_core::project::Item) -> Option<String>| {
-            let first = f(&items[0]);
-            items.iter().all(|it| f(it) == first).then_some(first)
-        };
-        let label_now = shared(&|it| it.label.clone());
-        let status_now = shared(&|it| it.status.clone());
+        let label_now = widgets::shared(&items, |it| it.label.clone());
+        let status_now = widgets::shared(&items, |it| it.status.clone());
         let label_text = match &label_now {
             None => mixed.clone(),
             Some(None) => none.clone(),
@@ -663,33 +658,18 @@ impl Inspector {
             Some(Some(s)) => m.status(s).map(|s| s.name.clone()).unwrap_or_else(|| none.clone()),
         };
         let weak = cx.entity().downgrade();
-        let (w1, labels, none1) = (weak.clone(), m.labels.clone(), none.clone());
+        let pick = move |change: MetaChange, cx: &mut App| {
+            let _ = weak.update(cx, |i, cx| i.set_meta(change, cx));
+        };
+        // The buttons show the values, so no item is checked.
+        let (pick1, none1) = (pick.clone(), none.clone());
+        let labels: Vec<_> = m.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
         let label_menu = Button::new("insp-label").ghost().small().label(label_text).dropdown_menu(move |menu, _, _| {
-            let w = w1.clone();
-            let mut menu = menu.item(PopupMenuItem::new(none1.clone()).on_click(move |_, _, cx| {
-                let _ = w.update(cx, |i, cx| i.set_meta(MetaChange::Label(None), cx));
-            }));
-            for l in &labels {
-                let (w, id) = (w1.clone(), l.id.clone());
-                menu = menu.item(PopupMenuItem::new(l.name.clone()).on_click(move |_, _, cx| {
-                    let _ = w.update(cx, |i, cx| i.set_meta(MetaChange::Label(Some(id.clone())), cx));
-                }));
-            }
-            menu
+            widgets::value_menu(menu, &none1, &labels, None, MetaChange::Label, pick1.clone())
         });
-        let (w2, statuses, none2) = (weak.clone(), m.statuses.clone(), none.clone());
+        let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
         let status_menu = Button::new("insp-status").ghost().small().label(status_text).dropdown_menu(move |menu, _, _| {
-            let w = w2.clone();
-            let mut menu = menu.item(PopupMenuItem::new(none2.clone()).on_click(move |_, _, cx| {
-                let _ = w.update(cx, |i, cx| i.set_meta(MetaChange::Status(None), cx));
-            }));
-            for s in &statuses {
-                let (w, id) = (w2.clone(), s.id.clone());
-                menu = menu.item(PopupMenuItem::new(s.name.clone()).on_click(move |_, _, cx| {
-                    let _ = w.update(cx, |i, cx| i.set_meta(MetaChange::Status(Some(id.clone())), cx));
-                }));
-            }
-            menu
+            widgets::value_menu(menu, &none, &statuses, None, MetaChange::Status, pick.clone())
         });
         // Keywords every item has; a note when some have others (SH-9).
         let common: Vec<String> =
@@ -749,8 +729,8 @@ impl Inspector {
                     .on_click(cx.listener(move |this, _, window, cx| this.add_keyword(id.clone(), window, cx))),
             );
         }
-        let include = shared(&|it| Some(it.include_in_export.to_string()));
-        let include_on = include.as_ref().is_some_and(|v| v.as_deref() == Some("true"));
+        let include = widgets::shared(&items, |it| it.include_in_export);
+        let include_on = include == Some(true);
         // Counts: the item's own and with its descendants (§4.6).
         let basis = m.primary_count;
         let ids: Vec<ItemId> = self.items.clone();

@@ -41,6 +41,7 @@ use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::search::{SidebarTab, sidebar_tabs};
 use crate::theme::{chrome, parse_hex};
+use crate::widgets;
 
 /// What the workspace runs on items chosen in the tree's context menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1353,15 +1354,8 @@ fn context_menu(
     let subtree = with_descendants(p, &targets);
     let any_included = subtree.iter().any(|d| p.item(d).is_some_and(|i| i.include_in_export));
     let any_excluded = subtree.iter().any(|d| p.item(d).is_some_and(|i| !i.include_in_export));
-    let (label_now, status_now) = {
-        let label = |t: &ItemId| p.item(t).and_then(|i| i.label.clone());
-        let status = |t: &ItemId| p.item(t).and_then(|i| i.status.clone());
-        let same = |f: &dyn Fn(&ItemId) -> Option<String>| {
-            let first = f(&targets[0]);
-            targets.iter().all(|t| f(t) == first).then_some(first)
-        };
-        (same(&label), same(&status))
-    };
+    let label_now = widgets::shared(&targets, |t| p.item(t).and_then(|i| i.label.clone()));
+    let status_now = widgets::shared(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
     let panes: Vec<String> = t.read(cx).panes.as_ref().map(|f| f(cx)).unwrap_or_default();
     let dir = p.item_dir(id);
     let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
@@ -1394,43 +1388,19 @@ fn context_menu(
         })));
     }
     if !root {
-        let (tree1, ids1, labels) = (tree.clone(), targets.clone(), manifest.labels.clone());
+        let (tree, ids) = (tree.clone(), targets.clone());
+        let pick = move |change: MetaChange, cx: &mut App| {
+            let _ = tree.update(cx, |t, cx| t.set_meta(&ids, change, cx));
+        };
         let none = lang.t("meta.none");
+        let (pick1, none1) = (pick.clone(), none.clone());
+        let labels: Vec<_> = manifest.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
         menu = menu.separator().submenu(manifest.label_title.clone(), window, cx, move |m, _, _| {
-            let mut m = m.item(
-                PopupMenuItem::new(none.clone()).checked(label_now == Some(None)).on_click({
-                    let ids = ids1.clone();
-                    act(&tree1, move |t, _, cx| t.set_meta(&ids, MetaChange::Label(None), cx))
-                }),
-            );
-            for l in &labels {
-                let (ids, lid) = (ids1.clone(), l.id.clone());
-                m = m.item(
-                    PopupMenuItem::new(l.name.clone())
-                        .checked(label_now.as_ref() == Some(&Some(l.id.clone())))
-                        .on_click(act(&tree1, move |t, _, cx| t.set_meta(&ids, MetaChange::Label(Some(lid.clone())), cx))),
-                );
-            }
-            m
+            widgets::value_menu(m, &none1, &labels, label_now.as_ref(), MetaChange::Label, pick1.clone())
         });
-        let (tree2, ids2, statuses) = (tree.clone(), targets.clone(), manifest.statuses.clone());
-        let none = lang.t("meta.none");
+        let statuses: Vec<_> = manifest.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
         menu = menu.submenu(manifest.status_title.clone(), window, cx, move |m, _, _| {
-            let mut m = m.item(
-                PopupMenuItem::new(none.clone()).checked(status_now == Some(None)).on_click({
-                    let ids = ids2.clone();
-                    act(&tree2, move |t, _, cx| t.set_meta(&ids, MetaChange::Status(None), cx))
-                }),
-            );
-            for s in &statuses {
-                let (ids, sid) = (ids2.clone(), s.id.clone());
-                m = m.item(
-                    PopupMenuItem::new(s.name.clone())
-                        .checked(status_now.as_ref() == Some(&Some(s.id.clone())))
-                        .on_click(act(&tree2, move |t, _, cx| t.set_meta(&ids, MetaChange::Status(Some(sid.clone())), cx))),
-                );
-            }
-            m
+            widgets::value_menu(m, &none, &statuses, status_now.as_ref(), MetaChange::Status, pick.clone())
         });
     }
     // MD-9: "Include in export" over whole subtrees.
