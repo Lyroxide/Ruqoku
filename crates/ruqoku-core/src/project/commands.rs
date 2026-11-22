@@ -449,11 +449,7 @@ impl Project {
         if let Some(t) = current(id, kind) {
             return Ok(t);
         }
-        match kind {
-            TextKind::Body => self.body_file(id).read().map(|b| Text::Body(b.doc)),
-            k => self.plain_file(id, k).read().map(Text::Plain),
-        }
-        .map_err(|_| StoreError::TextUnavailable)
+        self.read_text(id, kind).map_err(|_| StoreError::TextUnavailable)
     }
 
     fn replay(

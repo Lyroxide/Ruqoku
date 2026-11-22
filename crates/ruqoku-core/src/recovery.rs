@@ -77,25 +77,12 @@ pub fn recovery_dir(root: &Path) -> PathBuf {
     root.join(".ruqoku").join("recovery")
 }
 
-fn kind_name(k: TextKind) -> &'static str {
-    match k {
-        TextKind::Body => "text",
-        TextKind::Synopsis => "synopsis",
-        TextKind::Notes => "notes",
-    }
-}
-
 /// The item and text a project file is, if it is a text of an item.
-fn text_of(root: &Path, path: &Path) -> Option<(ItemId, TextKind)> {
+pub(crate) fn text_of(root: &Path, path: &Path) -> Option<(ItemId, TextKind)> {
     let rel = path.strip_prefix(root.join("items")).ok()?;
     let mut parts = rel.iter();
     let id = ItemId::parse(&parts.next()?.to_string_lossy())?;
-    let kind = match parts.next()?.to_str()? {
-        "text.txt" => TextKind::Body,
-        "synopsis.txt" => TextKind::Synopsis,
-        "notes.txt" => TextKind::Notes,
-        _ => return None,
-    };
+    let kind = TextKind::from_file_name(parts.next()?.to_str()?)?;
     parts.next().is_none().then_some((id, kind))
 }
 
@@ -106,7 +93,7 @@ pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
     let mut n = 0;
     for (path, bytes) in unsaved {
         let Some((id, kind)) = text_of(root, path) else { continue };
-        let target = dir.join(format!("{id}.{}.txt", kind_name(kind)));
+        let target = dir.join(format!("{id}.{}", kind.file_name()));
         if fsx::create_dir_durable(&dir).and_then(|()| fsx::write_atomic(&target, bytes)).is_ok() {
             n += 1;
         }
@@ -143,11 +130,7 @@ pub fn pending(root: &Path) -> Vec<RecoveredText> {
         if fsx::is_redirection(&file) {
             continue;
         }
-        let doc = root.join("items").join(id.as_str()).join(match kind {
-            TextKind::Body => "text.txt",
-            TextKind::Synopsis => "synopsis.txt",
-            TextKind::Notes => "notes.txt",
-        });
+        let doc = root.join("items").join(id.as_str()).join(kind.file_name());
         if !root.join("items").join(id.as_str()).is_dir() {
             continue;
         }
@@ -171,14 +154,8 @@ fn modified(p: &Path) -> Option<SystemTime> {
 }
 
 fn parse_name(name: &str) -> Option<(ItemId, TextKind)> {
-    let stem = name.strip_suffix(".txt")?;
-    let (id, kind) = stem.split_once('.')?;
-    let kind = match kind {
-        "text" => TextKind::Body,
-        "synopsis" => TextKind::Synopsis,
-        "notes" => TextKind::Notes,
-        _ => return None,
-    };
+    let (id, file) = name.split_once('.')?;
+    let kind = TextKind::from_file_name(file)?;
     Some((ItemId::parse(id)?, kind))
 }
 

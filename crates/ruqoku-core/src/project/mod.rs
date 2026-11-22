@@ -187,12 +187,19 @@ pub enum TextKind {
 }
 
 impl TextKind {
+    pub const ALL: [TextKind; 3] = [TextKind::Body, TextKind::Synopsis, TextKind::Notes];
+
     pub fn file_name(self) -> &'static str {
         match self {
             TextKind::Body => "text.txt",
             TextKind::Synopsis => "synopsis.txt",
             TextKind::Notes => "notes.txt",
         }
+    }
+
+    /// The text a file of an item holds, by the file's name.
+    pub fn from_file_name(name: &str) -> Option<TextKind> {
+        TextKind::ALL.into_iter().find(|k| k.file_name() == name)
     }
 }
 
@@ -461,10 +468,7 @@ impl Project {
                         items.insert(id, it);
                     }
                     Err(_) => {
-                        if path.join("text.txt").is_file()
-                            || path.join("notes.txt").is_file()
-                            || path.join("synopsis.txt").is_file()
-                        {
+                        if TextKind::ALL.iter().any(|k| path.join(k.file_name()).is_file()) {
                             unreadable.push(id);
                         }
                         repairs.push(Repair { item: name, kind: RepairKind::UnreadableMetadata });
@@ -793,7 +797,12 @@ impl Project {
     }
 
     pub fn text_path(&self, id: &ItemId) -> PathBuf {
-        self.item_dir(id).join("text.txt")
+        self.item_dir(id).join(TextKind::Body.file_name())
+    }
+
+    /// The item and text a file of the project is, if it is a text of an item.
+    pub fn text_at(&self, path: &Path) -> Option<(ItemId, TextKind)> {
+        crate::recovery::text_of(&self.root, path)
     }
 
     pub fn workspace_path(&self) -> PathBuf {
@@ -876,6 +885,14 @@ impl Project {
 
     pub fn read_body(&self, id: &ItemId) -> Result<Body, ReadError> {
         self.body_file(id).read()
+    }
+
+    /// An item's text of `kind`, read through its [`BodyFile`] or [`PlainFile`].
+    fn read_text(&self, id: &ItemId, kind: TextKind) -> Result<Text, ReadError> {
+        match kind {
+            TextKind::Body => self.body_file(id).read().map(|b| Text::Body(b.doc)),
+            k => self.plain_file(id, k).read().map(Text::Plain),
+        }
     }
 
     /// Notes a body that was read, here or on a background thread: one that
@@ -1018,10 +1035,7 @@ impl Project {
             }
         } else {
             // What is on disk now counts as read (AS-19).
-            let _ = match kind {
-                TextKind::Body => self.body_file(id).read().map(|_| ()),
-                k => self.plain_file(id, k).read().map(|_| ()),
-            };
+            let _ = self.read_text(id, kind);
             match kind {
                 TextKind::Body => Text::Body(notation::read_document(&theirs)),
                 _ => Text::Plain(notation::normalize_line_endings(&theirs)),

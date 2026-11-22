@@ -102,11 +102,9 @@ struct Want {
 
 impl Want {
     fn all() -> Want {
-        Want { meta: true, kinds: vec![TextKind::Body, TextKind::Synopsis, TextKind::Notes] }
+        Want { meta: true, kinds: TextKind::ALL.to_vec() }
     }
 }
-
-const TEXTS: [TextKind; 3] = [TextKind::Body, TextKind::Synopsis, TextKind::Notes];
 
 impl Project {
     /// What a scan of a batch needs, to take to a background thread.
@@ -148,8 +146,8 @@ impl Project {
                         self.repaired(Repair { item: id.to_string(), kind: RepairKind::Redirection });
                     }
                     // Kept while Ruqoku is writing it, and kept if it lives in memory only.
-                    let writing =
-                        ["item.toml", "text.txt", "synopsis.txt", "notes.txt"].iter().any(|f| busy(self, &dir.join(f)));
+                    let writing = busy(self, &meta_path)
+                        || TextKind::ALL.iter().any(|k| busy(self, &dir.join(k.file_name())));
                     let on_disk = self.items.get(&id).is_some_and(|it| !(it.memory_only && it.toml.is_empty()));
                     if on_disk && !writing {
                         // Gone as the scan found it: a folder put back later is someone
@@ -342,7 +340,7 @@ impl Scanner {
                 None => *w = Want::all(),
                 Some("item.toml") => w.meta = true,
                 Some(f) => {
-                    if let Some(k) = TEXTS.into_iter().find(|k| k.file_name() == f)
+                    if let Some(k) = TextKind::from_file_name(f)
                         && !w.kinds.contains(&k)
                     {
                         w.kinds.push(k);
@@ -384,7 +382,7 @@ impl Scanner {
                         .iter()
                         .filter_map(|k| Some(Reload::new(id.clone(), *k, peek(&dir.join(k.file_name()))?)))
                         .collect();
-                    let has_text = TEXTS.iter().any(|k| dir.join(k.file_name()).is_file());
+                    let has_text = TextKind::ALL.iter().any(|k| dir.join(k.file_name()).is_file());
                     ItemScan::Present { meta, texts, has_text }
                 };
                 (id, s)

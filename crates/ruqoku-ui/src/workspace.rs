@@ -1769,28 +1769,13 @@ impl Workspace {
 
     // ------------------------------------------------------------ crash recovery (AS-10)
 
-    /// The item and text a project file is, for a conflict on it.
-    fn text_of(&self, path: &std::path::Path, cx: &App) -> Option<(ItemId, TextKind)> {
-        let p = self.project.read(cx).project();
-        let rel = path.strip_prefix(p.root().join("items")).ok()?;
-        let mut parts = rel.iter();
-        let id = ItemId::parse(&parts.next()?.to_string_lossy())?;
-        let kind = match parts.next()?.to_str()? {
-            "text.txt" => TextKind::Body,
-            "synopsis.txt" => TextKind::Synopsis,
-            "notes.txt" => TextKind::Notes,
-            _ => return None,
-        };
-        Some((id, kind))
-    }
-
     /// AS-12: keep this version of a file another program changed, or
     /// take the one on disk; the version given up becomes a snapshot.
     pub fn resolve_conflict(&mut self, path: PathBuf, keep_mine: bool, cx: &mut Context<Self>) {
         if self.compare.as_ref().is_some_and(|c| c.path == path) {
             self.compare = None;
         }
-        match self.text_of(&path, cx) {
+        match self.project.read(cx).project().text_at(&path) {
             Some((id, kind)) => {
                 self.project.update(cx, |m, cx| {
                     if let Some(t) = m.project().resolve_conflict(&id, kind, keep_mine) {
