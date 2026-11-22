@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{IconName, Selectable, Sizable};
+use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
@@ -34,6 +34,7 @@ use crate::project::ProjectModel;
 use crate::shortcuts::ShortcutEditor;
 use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
+use crate::widgets;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
@@ -305,20 +306,10 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
-        let mut d = div().flex().flex_wrap().gap_1().justify_end();
-        for (i, (v, label)) in options.into_iter().enumerate() {
-            let on = on.clone();
-            let sel = v == current;
-            d = d.child(
-                Button::new(SharedString::from(format!("{id}-{i}")))
-                    .xsmall()
-                    .label(label)
-                    .selected(sel)
-                    .when(!sel, |b| b.ghost())
-                    .on_click(cx.listener(move |this, _, _, cx| on(this, v, cx))),
-            );
-        }
-        d.into_any_element()
+        let options = options.into_iter().map(|(v, label)| (v, label, true));
+        widgets::choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
+            .justify_end()
+            .into_any_element()
     }
 
     fn toggle(

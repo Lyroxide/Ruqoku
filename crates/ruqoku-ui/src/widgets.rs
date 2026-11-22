@@ -1,9 +1,10 @@
-//! Pieces the shell's dialogs share.
+//! Pieces the shell's dialogs and pages share.
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::{
-    App, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Styled, Window, div,
-    prelude::*, px,
+    App, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, SharedString,
+    Styled, Window, div, prelude::*, px,
 };
 
 use crate::theme::Chrome;
@@ -52,4 +53,31 @@ pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm:
         .gap_2()
         .child(div().min_w_0().truncate().text_xs().text_color(if error { c.danger } else { c.muted }).child(summary))
         .child(div().flex().gap_2().child(cancel).child(confirm))
+}
+
+/// A row of small buttons, one for each option's value and label, with the
+/// value `current` selected and the options not enabled greyed out. Each
+/// button's id is `id` and its place; pressing it calls `on` with its value.
+pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &str,
+    options: impl IntoIterator<Item = (T, String, bool)>,
+    current: T,
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> Div {
+    let mut d = div().flex().flex_wrap().gap_1();
+    for (i, (v, label, enabled)) in options.into_iter().enumerate() {
+        let on = on.clone();
+        let sel = v == current;
+        d = d.child(
+            Button::new(SharedString::from(format!("{id}-{i}")))
+                .xsmall()
+                .label(label)
+                .selected(sel)
+                .disabled(!enabled)
+                .when(!sel, |b| b.ghost())
+                .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx))),
+        );
+    }
+    d
 }

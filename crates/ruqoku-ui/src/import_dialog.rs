@@ -12,11 +12,11 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    IntoElement, ParentElement, Render, Styled, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*,
+    px, uniform_list,
 };
 
 use ruqoku_core::count::{self, CountBasis};
@@ -278,30 +278,6 @@ impl ImportDialog {
         }
         out
     }
-
-    fn choices<T: Copy + PartialEq + 'static>(
-        &self,
-        id: &str,
-        options: impl IntoIterator<Item = (T, String)>,
-        current: T,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Clone + 'static,
-    ) -> AnyElement {
-        let mut d = div().flex().flex_wrap().gap_1();
-        for (i, (v, label)) in options.into_iter().enumerate() {
-            let on = on.clone();
-            let sel = v == current;
-            d = d.child(
-                Button::new(SharedString::from(format!("{id}-{i}")))
-                    .xsmall()
-                    .label(label)
-                    .selected(sel)
-                    .when(!sel, |b| b.ghost())
-                    .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx))),
-            );
-        }
-        d.into_any_element()
-    }
 }
 
 impl Preview {
@@ -382,16 +358,16 @@ impl Render for ImportDialog {
             .h(px(280.0))
             .py_1();
         let label = |key: &str| div().w(px(150.0)).flex_none().text_sm().text_color(c.muted).child(lang.t(key));
-        let source = self.choices(
+        let source = widgets::choices(
             "import-source",
-            Source::ALL.map(|s| (s, lang.t(s.key()))),
+            Source::ALL.map(|s| (s, lang.t(s.key()), true)),
             self.choice.source,
             cx,
             |this, v, _, cx| this.set_source(v, cx),
         );
-        let split = self.choices(
+        let split = widgets::choices(
             "import-split",
-            Split::ALL.map(|s| (s, lang.t(s.key()))),
+            Split::ALL.map(|s| (s, lang.t(s.key()), true)),
             self.choice.split,
             cx,
             |this, v, window, cx| this.set_split(v, window, cx),

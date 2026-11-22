@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Styled, Subscription, Task, UniformListScrollHandle, Window, div, px,
+    uniform_list,
 };
 
 use ruqoku_core::count::CountBasis;
@@ -350,31 +350,6 @@ impl ExportDialog {
         }
         out
     }
-
-    fn choices<T: Copy + PartialEq + 'static>(
-        &self,
-        id: &str,
-        options: impl IntoIterator<Item = (T, String, bool)>,
-        current: T,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
-    ) -> AnyElement {
-        let mut d = div().flex().flex_wrap().gap_1();
-        for (i, (v, label, enabled)) in options.into_iter().enumerate() {
-            let on = on.clone();
-            let sel = v == current;
-            d = d.child(
-                Button::new(SharedString::from(format!("{id}-{i}")))
-                    .xsmall()
-                    .label(label)
-                    .selected(sel)
-                    .disabled(!enabled)
-                    .when(!sel, |b| b.ghost())
-                    .on_click(cx.listener(move |this, _, _, cx| on(this, v, cx))),
-            );
-        }
-        d.into_any_element()
-    }
 }
 
 impl Preview {
@@ -452,51 +427,53 @@ impl Render for ExportDialog {
             .h(px(220.0))
             .py_1();
         let label = |key: &str| div().w(px(130.0)).flex_none().text_sm().text_color(c.muted).child(lang.t(key));
-        let row = |key: &str, content: AnyElement| div().flex().items_start().gap_2().child(label(key)).child(content);
-        let scope = self.choices(
+        let row = |key: &str, content: Div| div().flex().items_start().gap_2().child(label(key)).child(content);
+        let scope = widgets::choices(
             "export-scope",
             Scope::ALL.map(|s| (s, lang.t(s.key()), self.members(s).is_some())),
             self.choice.scope,
             cx,
-            |this, v, cx| this.set_scope(v, cx),
+            |this, v, _, cx| this.set_scope(v, cx),
         );
         // The project's posting sites come first (EX-16).
         let profiles: Vec<(Profile, String, bool)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()), true)).collect();
-        let profile = self.choices("export-profile", profiles, self.choice.profile, cx, |this, v, cx| this.set_profile(v, cx));
-        let split = self.choices(
+        let profile = widgets::choices("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
+            this.set_profile(v, cx)
+        });
+        let split = widgets::choices(
             "export-split",
             Split::ALL.map(|s| (s, lang.t(s.key()), true)),
             self.choice.files.split,
             cx,
-            |this, v, cx| this.set_split(v, cx),
+            |this, v, _, cx| this.set_split(v, cx),
         );
-        let titles = self.choices(
+        let titles = widgets::choices(
             "export-titles",
             Titles::ALL.map(|t| (t, lang.t(t.key()), true)),
             self.choice.files.titles,
             cx,
-            |this, v, cx| this.set_titles(v, cx),
+            |this, v, _, cx| this.set_titles(v, cx),
         );
-        let blank = self.choices(
+        let blank = widgets::choices(
             "export-blank",
             self.blank_lines.iter().map(|n| (*n, n.to_string(), true)).collect::<Vec<_>>(),
             self.choice.opts.separator_blank_lines,
             cx,
-            |this, v, cx| this.set_blank_lines(v, cx),
+            |this, v, _, cx| this.set_blank_lines(v, cx),
         );
-        let endings = self.choices(
+        let endings = widgets::choices(
             "export-endings",
             [(false, "LF".to_string(), true), (true, "CRLF".to_string(), true)],
             self.choice.opts.crlf,
             cx,
-            |this, v, cx| this.set_crlf(v, cx),
+            |this, v, _, cx| this.set_crlf(v, cx),
         );
-        let encoding = self.choices(
+        let encoding = widgets::choices(
             "export-encoding",
             [(false, "UTF-8".to_string(), true), (true, lang.t("export.bom"), true)],
             self.choice.opts.bom,
             cx,
-            |this, v, cx| this.set_bom(v, cx),
+            |this, v, _, cx| this.set_bom(v, cx),
         );
         let names = div()
             .flex_1()
@@ -504,8 +481,7 @@ impl Render for ExportDialog {
             .flex_col()
             .gap_1()
             .child(Input::new(&self.template).small())
-            .child(div().text_xs().text_color(c.muted).child(lang.t("export.names_hint")))
-            .into_any_element();
+            .child(div().text_xs().text_color(c.muted).child(lang.t("export.names_hint")));
         let separator = div()
             .flex_1()
             .flex()
@@ -514,8 +490,7 @@ impl Render for ExportDialog {
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.blank_lines")))
             .child(blank)
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.line")))
-            .child(div().flex_1().child(Input::new(&self.separator).small()))
-            .into_any_element();
+            .child(div().flex_1().child(Input::new(&self.separator).small()));
         let options = div()
             .px_3()
             .py_2()
