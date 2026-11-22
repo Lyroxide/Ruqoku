@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use ruqoku_core::project::{CreateError, Project, Template, WritingMode};
 use ruqoku_core::recent::RecentList;
+use ruqoku_core::settings::paths;
 use ruqoku_editor::Translate;
 
 use crate::theme::chrome;
@@ -39,10 +40,6 @@ pub struct StartScreen {
 
 impl EventEmitter<StartEvent> for StartScreen {}
 
-fn default_parent() -> PathBuf {
-    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."))
-}
-
 impl StartScreen {
     pub fn new(cx: &mut Context<Self>) -> Self {
         StartScreen { recent: RecentList::load(), form: None, focus: cx.focus_handle() }
@@ -64,7 +61,7 @@ impl StartScreen {
         title.update(cx, |s, cx| s.focus(window, cx));
         self.form = Some(NewForm {
             title,
-            parent: default_parent(),
+            parent: paths::documents_dir(),
             template: Template::WebNovel,
             mode: WritingMode::Vertical,
             error: None,

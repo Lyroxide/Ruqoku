@@ -40,6 +40,7 @@ use crate::lock::{self, LockError, ProjectLock};
 use crate::notation;
 use crate::order;
 use crate::save_queue::{Content, Fingerprints, Folder, SaveQueue};
+use crate::timestamp::Timestamp;
 use crate::workspace::WorkspaceState;
 
 pub const FORMAT: i64 = 1;
@@ -800,6 +801,18 @@ impl Project {
         self.root.join("items").join(id)
     }
 
+    /// The latest modification time among the files of the item in `dir`,
+    /// its [`item_dir`](Self::item_dir) (MD-10). It reads only the disk,
+    /// so any thread can ask.
+    pub fn latest_change(dir: &Path) -> Option<Timestamp> {
+        std::iter::once("item.toml")
+            .chain(TextKind::ALL.map(TextKind::file_name))
+            .filter_map(|n| fs::metadata(dir.join(n)).ok()?.modified().ok())
+            .max()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| Timestamp::from_unix(d.as_secs() as i64))
+    }
+
     pub fn text_path(&self, id: &ItemId) -> PathBuf {
         self.item_dir(id).join(TextKind::Body.file_name())
     }
@@ -816,6 +829,11 @@ impl Project {
     /// Whether `id` is a text-bearing item that is not a root.
     pub fn is_document(&self, id: &ItemId) -> bool {
         self.items.get(id).is_some_and(|i| i.kind.has_text())
+    }
+
+    /// Whether a pane can show an item: one with text or children, not the trash.
+    pub fn opens_in_pane(&self, id: &ItemId) -> bool {
+        *id != self.manifest.trash && self.items.get(id).is_some_and(|it| it.kind.can_have_children())
     }
 
     /// The indentation assist for a document (§5.8.2): on under Manuscript by default.

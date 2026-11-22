@@ -8,7 +8,6 @@
 //! Files are read on the background executor (AR-21).
 
 use std::ops::Range;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -25,7 +24,7 @@ use gpui_kit::{
 
 use ruqoku_core::i18n;
 use ruqoku_core::project::{
-    ItemId, ItemKind, MetaChange, SnapshotId, SnapshotInfo, SnapshotKind, StoreError, TextKind, ValueKind,
+    ItemId, ItemKind, MetaChange, Project, SnapshotId, SnapshotInfo, SnapshotKind, StoreError, TextKind, ValueKind,
     display_title,
 };
 use ruqoku_core::timestamp::Timestamp;
@@ -414,7 +413,7 @@ impl Inspector {
             return;
         }
         let dir = self.project.read(cx).project().item_dir(&id);
-        let read = cx.background_spawn(async move { latest_change(&dir) });
+        let read = cx.background_spawn(async move { Project::latest_change(&dir) });
         cx.spawn(async move |this, cx| {
             let t = read.await;
             let _ = this.update(cx, |this: &mut Inspector, cx| {
@@ -906,18 +905,6 @@ impl Inspector {
 /// A short message in place of a tab's content.
 fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
     div().p_3().text_sm().text_color(c.muted).child(msg).into_any_element()
-}
-
-/// The latest modification time among an item's files (MD-10).
-fn latest_change(dir: &std::path::Path) -> Option<Timestamp> {
-    let names = ["item.toml", "text.txt", "synopsis.txt", "notes.txt"];
-    names
-        .iter()
-        .map(|n| PathBuf::from(dir).join(n))
-        .filter_map(|p| std::fs::metadata(p).ok()?.modified().ok())
-        .max()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .and_then(|d| Timestamp::from_unix(d.as_secs() as i64))
 }
 
 impl Render for Inspector {

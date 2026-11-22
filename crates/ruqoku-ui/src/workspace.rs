@@ -628,7 +628,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.inspect_result = None;
-        if !opens_in_pane(self.project.read(cx).project(), id) {
+        if !self.project.read(cx).project().opens_in_pane(id) {
             return;
         }
         let view = self.view_for(id, cx);
@@ -868,7 +868,7 @@ impl Workspace {
     fn on_tree_event(&mut self, _: &Entity<TreeView>, ev: &TreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             TreeEvent::Open { item, focus } => {
-                if !opens_in_pane(self.project.read(cx).project(), item) {
+                if !self.project.read(cx).project().opens_in_pane(item) {
                     return;
                 }
                 // A locked pane still takes the writer back to what it shows.
@@ -1977,7 +1977,7 @@ impl Workspace {
                 .unwrap_or_else(|| "text".into());
             (path, bytes, name)
         };
-        let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
+        let dir = ruqoku_core::settings::paths::documents_dir();
         let rx = cx.prompt_for_new_path(&dir, Some(&format!("{name}.txt")));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(p))) = rx.await {
@@ -2015,7 +2015,7 @@ impl Workspace {
     /// it (EX-11, EX-12, EX-14). The documents go where a new document
     /// would (TR-3): after `editing` when it is set.
     pub fn open_import(&mut self, paths: Vec<PathBuf>, editing: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
-        if !paths.iter().any(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))) {
+        if !paths.iter().any(|p| ruqoku_core::import::is_text_file(p)) {
             self.notices.update(cx, |n, cx| n.text(cx.t("tree.import_txt_only"), cx));
             return;
         }
@@ -2557,11 +2557,6 @@ impl Workspace {
             .child(right)
             .into_any_element()
     }
-}
-
-/// Whether a pane can show an item: one with text or children, not the trash.
-fn opens_in_pane(p: &Project, id: &ItemId) -> bool {
-    *id != p.manifest().trash && p.item(id).is_some_and(|it| it.kind.can_have_children())
 }
 
 /// Whether an item is a container (§6): one with children, or a folder or

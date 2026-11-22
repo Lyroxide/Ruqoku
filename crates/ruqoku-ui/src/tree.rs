@@ -840,10 +840,7 @@ impl TreeView {
         self.drop = None;
         self.hover = None;
         cx.notify();
-        let txt: Vec<PathBuf> = paths
-            .into_iter()
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")))
-            .collect();
+        let txt: Vec<PathBuf> = paths.into_iter().filter(|p| import::is_text_file(p)).collect();
         if txt.is_empty() {
             self.notices.update(cx, |n, cx| n.text(cx.t("tree.import_txt_only"), cx));
             return;
@@ -859,13 +856,8 @@ impl TreeView {
             let options = import::Options::default();
             txt.into_iter()
                 .map(|path| {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let title = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let docs = std::fs::read(&path).map(|bytes| {
-                        let (text, _) = import::decode(&bytes);
-                        import::read(&text, &title, &options)
-                    });
-                    (name, docs.map_err(|e| e.to_string()))
+                    let f = import::read_file(&path);
+                    (f.name, f.read.map(|(text, _)| import::read(&text, &f.title, &options)))
                 })
                 .collect::<Vec<_>>()
         });
@@ -1018,9 +1010,7 @@ impl TreeView {
     /// with no text expand instead.
     fn open(&mut self, _: &TreeOpen, _: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.cursor.clone() else { return };
-        let p = self.project.read(cx).project();
-        let opens = s != p.manifest().trash && p.item(&s).is_some_and(|it| it.kind.can_have_children());
-        if opens {
+        if self.project.read(cx).project().opens_in_pane(&s) {
             cx.emit(TreeEvent::Open { item: s, focus: true });
         } else {
             self.toggle_expanded(&s, cx);

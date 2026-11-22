@@ -54,6 +54,12 @@ pub mod paths {
     pub fn fonts_dir() -> PathBuf {
         config_dir().join("fonts")
     }
+
+    /// The folder a new project or a saved copy is offered first: the
+    /// documents folder, else the home folder, else the current one.
+    pub fn documents_dir() -> PathBuf {
+        dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]

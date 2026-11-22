@@ -4,6 +4,8 @@
 //! the site it comes from, optionally cut into several documents at
 //! separator lines, and handed to the project as titled documents.
 
+use std::path::Path;
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -201,6 +203,35 @@ fn plausibility(s: &str) -> f32 {
         }
     }
     if all == 0 { 0.0 } else { good as f32 / all as f32 }
+}
+
+/// Whether import reads a file (EX-10): one named `.txt`, in any case.
+pub fn is_text_file(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+}
+
+/// A file's name, as messages give it.
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// A file chosen for import, as read from disk.
+pub struct TextFile {
+    /// Its name, as messages give it.
+    pub name: String,
+    /// The title of its first document: the name without its extension (EX-10).
+    pub title: String,
+    /// Its text, decoded, and how; or why it could not be read.
+    pub read: Result<(String, Encoding), String>,
+}
+
+/// Reads and decodes a file chosen for import.
+pub fn read_file(path: &Path) -> TextFile {
+    TextFile {
+        name: file_name(path),
+        title: path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        read: std::fs::read(path).map(|bytes| decode(&bytes)).map_err(|e| e.to_string()),
+    }
 }
 
 /// One document made from a file.

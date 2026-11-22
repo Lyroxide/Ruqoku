@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use ruqoku_core::count::{self, CountBasis};
 use ruqoku_core::i18n;
-use ruqoku_core::import::{self, Choice, Encoding, Imported, Source, Split};
+use ruqoku_core::import::{self, Choice, Encoding, Imported, Source, Split, TextFile};
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::CHOOSER;
 
@@ -30,15 +30,6 @@ use crate::theme::chrome;
 use crate::widgets;
 
 const ROW: f32 = 24.0;
-
-/// A file chosen for import, as read from disk.
-struct File {
-    /// Its name, as messages give it.
-    name: String,
-    /// The title of its first document: the name without its extension (EX-10).
-    title: String,
-    read: Result<(Arc<str>, Encoding), String>,
-}
 
 /// What a file becomes with the current choice.
 type Outcome = Result<Vec<(Imported, usize)>, String>;
@@ -68,7 +59,7 @@ pub enum ImportEvent {
 pub struct ImportDialog {
     focus: FocusHandle,
     /// None until the files have been read.
-    files: Option<Arc<Vec<File>>>,
+    files: Option<Arc<Vec<TextFile>>>,
     /// Files left out because they are not `.txt`.
     skipped: Vec<String>,
     choice: Choice,
@@ -95,9 +86,8 @@ impl ImportDialog {
     /// A dialog for `paths`, set to `choice`. Files that are not `.txt` are
     /// listed as left out (EX-10, TR-8).
     pub fn new(paths: Vec<PathBuf>, choice: Choice, basis: CountBasis, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (txt, other): (Vec<PathBuf>, Vec<PathBuf>) =
-            paths.into_iter().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")));
-        let skipped = other.iter().map(|p| file_name(p)).collect();
+        let (txt, other): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
+        let skipped = other.iter().map(|p| import::file_name(p)).collect();
         let placeholder = cx.t("import.pattern_hint");
         let pattern =
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(choice.pattern.clone()));
@@ -113,21 +103,7 @@ impl ImportDialog {
             InputEvent::PressEnter { .. } => this.confirm(cx),
             _ => {}
         })];
-        let load = cx.background_spawn(async move {
-            txt.into_iter()
-                .map(|path| {
-                    let name = file_name(&path);
-                    let title = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let read = std::fs::read(&path)
-                        .map(|bytes| {
-                            let (text, enc) = import::decode(&bytes);
-                            (Arc::<str>::from(text), enc)
-                        })
-                        .map_err(|e| e.to_string());
-                    File { name, title, read }
-                })
-                .collect::<Vec<_>>()
-        });
+        let load = cx.background_spawn(async move { txt.iter().map(|p| import::read_file(p)).collect::<Vec<_>>() });
         let reading = cx.spawn(async move |this, cx| {
             let files = load.await;
             let _ = this.update(cx, |d: &mut Self, cx| {
@@ -297,7 +273,7 @@ impl Preview {
 }
 
 /// Reads every file into documents, each with its count.
-fn read_all(files: &[File], options: &import::Options, basis: CountBasis) -> Vec<Outcome> {
+fn read_all(files: &[TextFile], options: &import::Options, basis: CountBasis) -> Vec<Outcome> {
     files
         .iter()
         .map(|f| {
@@ -311,10 +287,6 @@ fn read_all(files: &[File], options: &import::Options, basis: CountBasis) -> Vec
                 .collect())
         })
         .collect()
-}
-
-fn file_name(p: &std::path::Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn encoding_name(e: Encoding) -> &'static str {
