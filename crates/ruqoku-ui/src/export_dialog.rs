@@ -15,8 +15,8 @@ use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Task, UniformListScrollHandle,
-    Window, div, prelude::*, px, uniform_list,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::count::CountBasis;
@@ -32,6 +32,7 @@ use crate::notices::Jump;
 use crate::posting::problem_text;
 use crate::project::ExportText;
 use crate::theme::chrome;
+use crate::widgets;
 
 const ROW: f32 = 24.0;
 
@@ -547,67 +548,32 @@ impl Render for ExportDialog {
             .border_color(c.border)
             .rounded(px(8.0))
             .shadow_lg()
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .text_sm()
-                    .child(lang.t("cmd.export")),
-            )
+            .child(widgets::header(&c, lang.t("cmd.export")))
             .child(options)
             .child(div().border_t_1().border_color(c.border).child(list))
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(c.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(if error { c.danger } else { c.muted })
-                            .child(summary),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("export-cancel")
-                                    .small()
-                                    .label(lang.t("common.cancel"))
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
-                            )
-                            .child(
-                                Button::new("export-confirm")
-                                    .primary()
-                                    .small()
-                                    .disabled(!ready)
-                                    .label(lang.t("export.confirm"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-                            ),
-                    ),
-            );
+            .child(widgets::footer(
+                &c,
+                summary,
+                error,
+                Button::new("export-cancel")
+                    .small()
+                    .label(lang.t("common.cancel"))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
+                Button::new("export-confirm")
+                    .primary()
+                    .small()
+                    .disabled(!ready)
+                    .label(lang.t("export.confirm"))
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+            ));
         // Clicking outside cancels.
-        let backdrop = div()
-            .id("export-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(gpui_kit::black().opacity(0.2))
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel)));
-        div()
-            .absolute()
-            .inset_0()
-            .child(backdrop)
-            .child(div().absolute().top(px(40.0)).left_0().right_0().flex().justify_center().child(panel))
+        widgets::modal(
+            "export-backdrop",
+            40.0,
+            true,
+            true,
+            cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel)),
+            panel,
+        )
     }
 }

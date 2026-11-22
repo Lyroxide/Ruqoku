@@ -13,6 +13,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::theme::chrome;
+use crate::widgets;
 
 #[derive(Clone, Debug)]
 pub enum SnapshotPromptEvent {
@@ -81,14 +82,13 @@ impl Render for SnapshotPrompt {
             .text_sm()
             .child(div().text_xs().text_color(c.muted).child(cx.t("cmd.take_snapshot_titled")))
             .child(Input::new(&self.input));
-        let backdrop = div().id("snapshot-prompt-backdrop").absolute().inset_0().occlude().on_mouse_down(
-            gpui_kit::MouseButton::Left,
+        widgets::modal(
+            "snapshot-prompt-backdrop",
+            64.0,
+            true,
+            false,
             cx.listener(|_, _, _, cx| cx.emit(SnapshotPromptEvent::Dismissed)),
-        );
-        div()
-            .absolute()
-            .inset_0()
-            .child(backdrop)
-            .child(div().absolute().top(px(64.0)).left_0().right_0().flex().justify_center().child(panel))
+            panel,
+        )
     }
 }

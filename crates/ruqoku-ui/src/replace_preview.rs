@@ -8,8 +8,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StrikethroughStyle, Styled, StyledText, UniformListScrollHandle,
-    Window, div, prelude::*, px, uniform_list,
+    ParentElement, Render, SharedString, StrikethroughStyle, Styled, StyledText, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::i18n;
@@ -20,6 +20,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::theme::chrome;
+use crate::widgets;
 
 const ROW: f32 = 24.0;
 
@@ -213,16 +214,13 @@ impl Render for ReplacePreview {
                     ),
             );
         // Clicking outside cancels.
-        let backdrop = div()
-            .id("replace-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(gpui_kit::black().opacity(0.2))
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Cancel)));
-        div()
-            .absolute()
-            .inset_0()
-            .child(backdrop)
-            .child(div().absolute().top(px(64.0)).left_0().right_0().flex().justify_center().child(panel))
+        widgets::modal(
+            "replace-backdrop",
+            64.0,
+            false,
+            true,
+            cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Cancel)),
+            panel,
+        )
     }
 }

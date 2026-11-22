@@ -22,6 +22,7 @@ pub mod start;
 pub mod theme;
 pub mod tree;
 pub mod value_settings;
+pub mod widgets;
 pub mod workspace;
 
 pub use app::run;

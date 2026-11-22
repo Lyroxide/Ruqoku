@@ -20,6 +20,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 use crate::actions::*;
 use crate::project::ProjectModel;
 use crate::theme::chrome;
+use crate::widgets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinderKind {
@@ -241,15 +242,13 @@ impl Render for Finder {
             .text_sm()
             .child(Input::new(&self.input))
             .child(list);
-        let backdrop = div()
-            .id("finder-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(FinderEvent::Dismissed)));
-        div()
-            .absolute()
-            .inset_0()
-            .child(backdrop)
-            .child(div().absolute().top(px(64.0)).left_0().right_0().flex().justify_center().child(panel))
+        widgets::modal(
+            "finder-backdrop",
+            64.0,
+            false,
+            false,
+            cx.listener(|_, _, _, cx| cx.emit(FinderEvent::Dismissed)),
+            panel,
+        )
     }
 }

@@ -1,0 +1,55 @@
+//! Pieces the shell's dialogs share.
+
+use gpui_kit::component::button::Button;
+use gpui_kit::{
+    App, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Styled, Window, div,
+    prelude::*, px,
+};
+
+use crate::theme::Chrome;
+
+/// `panel` over the window, `top` from its top and centred across it, over a
+/// backdrop that calls `on_cancel` when pressed. `occlude` keeps the press
+/// from what lies under the backdrop, and `dim` darkens it.
+pub fn modal(
+    id: &'static str,
+    top: f32,
+    occlude: bool,
+    dim: bool,
+    on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    panel: impl IntoElement,
+) -> Div {
+    let backdrop = div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .when(occlude, |d| d.occlude())
+        .when(dim, |d| d.bg(gpui_kit::black().opacity(0.2)))
+        .on_mouse_down(MouseButton::Left, on_cancel);
+    div()
+        .absolute()
+        .inset_0()
+        .child(backdrop)
+        .child(div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel))
+}
+
+/// A dialog's head: its title over a line.
+pub fn header(c: &Chrome, title: String) -> Div {
+    div().px_3().py_2().border_b_1().border_color(c.border).text_sm().child(title)
+}
+
+/// A dialog's foot: `summary`, cut short when long and in the danger colour
+/// when it tells of an `error`, then the `cancel` and `confirm` buttons.
+pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm: Button) -> Div {
+    div()
+        .px_3()
+        .py_2()
+        .border_t_1()
+        .border_color(c.border)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(div().min_w_0().truncate().text_xs().text_color(if error { c.danger } else { c.muted }).child(summary))
+        .child(div().flex().gap_2().child(cancel).child(confirm))
+}

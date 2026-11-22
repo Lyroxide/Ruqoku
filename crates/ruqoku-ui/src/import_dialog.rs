@@ -15,8 +15,8 @@ use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Task, UniformListScrollHandle,
-    Window, div, prelude::*, px, uniform_list,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::count::{self, CountBasis};
@@ -27,6 +27,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::theme::chrome;
+use crate::widgets;
 
 const ROW: f32 = 24.0;
 
@@ -448,68 +449,33 @@ impl Render for ImportDialog {
             .border_color(c.border)
             .rounded(px(8.0))
             .shadow_lg()
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .text_sm()
-                    .child(lang.t("cmd.import_text_files")),
-            )
+            .child(widgets::header(&c, lang.t("cmd.import_text_files")))
             .child(options)
             .children(skipped)
             .child(div().border_t_1().border_color(c.border).child(list))
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(c.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(if error.is_some() { c.danger } else { c.muted })
-                            .child(summary),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("import-cancel")
-                                    .small()
-                                    .label(lang.t("replace.cancel"))
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
-                            )
-                            .child(
-                                Button::new("import-confirm")
-                                    .primary()
-                                    .small()
-                                    .disabled(!ready)
-                                    .label(lang.t("import.confirm"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-                            ),
-                    ),
-            );
+            .child(widgets::footer(
+                &c,
+                summary,
+                error.is_some(),
+                Button::new("import-cancel")
+                    .small()
+                    .label(lang.t("common.cancel"))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
+                Button::new("import-confirm")
+                    .primary()
+                    .small()
+                    .disabled(!ready)
+                    .label(lang.t("import.confirm"))
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+            ));
         // Clicking outside cancels.
-        let backdrop = div()
-            .id("import-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(gpui_kit::black().opacity(0.2))
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel)));
-        div()
-            .absolute()
-            .inset_0()
-            .child(backdrop)
-            .child(div().absolute().top(px(64.0)).left_0().right_0().flex().justify_center().child(panel))
+        widgets::modal(
+            "import-backdrop",
+            64.0,
+            true,
+            true,
+            cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel)),
+            panel,
+        )
     }
 }
