@@ -839,6 +839,15 @@ impl Workspace {
         }
     }
 
+    /// After an overlay was taken down: if it was open, focus goes back
+    /// where the writer works and the window is drawn again.
+    fn overlay_closed(&mut self, was_open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if was_open {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
     /// A "Show" link: the place in the active pane, in the Continuous view
     /// when that view shows the document.
     pub fn jump(&mut self, j: Jump, window: &mut Window, cx: &mut Context<Self>) {
@@ -1455,10 +1464,8 @@ impl Workspace {
         self.commit_compositions(window, cx);
         let prompt = cx.new(|cx| SnapshotPrompt::new(window, cx));
         let sub = cx.subscribe_in(&prompt, window, move |ws: &mut Self, _, ev: &SnapshotPromptEvent, window, cx| {
-            if ws.snapshot_prompt.take().is_some() {
-                ws.restore_focus(window, cx);
-                cx.notify();
-            }
+            let open = ws.snapshot_prompt.take().is_some();
+            ws.overlay_closed(open, window, cx);
             if let SnapshotPromptEvent::Take(title) = ev {
                 ws.take_snapshots(items.clone(), title, window, cx);
             }
@@ -1738,10 +1745,8 @@ impl Workspace {
     }
 
     fn close_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finder.take().is_some() {
-            self.restore_focus(window, cx);
-            cx.notify();
-        }
+        let open = self.finder.take().is_some();
+        self.overlay_closed(open, window, cx);
     }
 
     // ------------------------------------------------------------ crash recovery (AS-10)
@@ -2034,10 +2039,8 @@ impl Workspace {
                 cx.notify();
             }
             ImportEvent::Cancel => {
-                if ws.import.take().is_some() {
-                    ws.restore_focus(window, cx);
-                    cx.notify();
-                }
+                let open = ws.import.take().is_some();
+                ws.overlay_closed(open, window, cx);
             }
         });
         dialog.read(cx).focus_handle(cx).focus(window, cx);
@@ -2093,10 +2096,8 @@ impl Workspace {
     }
 
     fn close_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chooser.take().is_some() {
-            self.restore_focus(window, cx);
-            cx.notify();
-        }
+        let open = self.chooser.take().is_some();
+        self.overlay_closed(open, window, cx);
     }
 
     fn copy_direct(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
@@ -2197,10 +2198,8 @@ impl Workspace {
     }
 
     fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.export.take().is_some() {
-            self.restore_focus(window, cx);
-            cx.notify();
-        }
+        let open = self.export.take().is_some();
+        self.overlay_closed(open, window, cx);
     }
 
     /// Whether `dialog` is still the export dialog open: an answer to a
