@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Runs target/debug/ruqoku with its own settings and state, and drives it
+# through Hyprland without taking focus. See AGENTS.md, "Trying the app".
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+BIN="$ROOT/target/debug/ruqoku"
+RUN=${RUQOKU_TRY_DIR:-${TMPDIR:-/tmp}/ruqoku-try-$(id -u)}
+WORKSPACE=${RUQOKU_TRY_WORKSPACE:-4}
+SAMPLE="$RUN/projects/サンプル"
+
+usage() {
+    cat <<EOF
+usage: scripts/app <command>
+
+  start [--fresh] [--stale] [project]
+                             launch the app on project, or on a sample project
+                             (a short episode with ruby and emphasis, and a
+                             100,000-character document named 長編). --fresh
+                             first deletes the sample, settings and state.
+  key KEY...                 send keys, each one like ctrl+s, ctrl+shift+t,
+                             Return, End, a
+  paste TEXT                 paste TEXT through the clipboard, which is
+                             restored afterwards (IME input is not simulated)
+  shot [file]                screenshot the window, by default to $RUN/shot.png
+  log [lines]                show the end of the app's log
+  stop                       quit the app with ctrl+q, as a user would
+  dir                        print the folder holding settings, state and the
+                             sample project
+
+The app runs on Hyprland workspace $WORKSPACE (RUQOKU_TRY_WORKSPACE), so it
+never takes focus. start refuses a binary older than the sources unless given
+--stale: run cargo test --workspace first, which links it.
+EOF
+}
+
+die() { echo "scripts/app: $*" >&2; exit 1; }
+
+pid() {
+    local p
+    p=$(cat "$RUN/pid" 2>/dev/null) || return 1
+    [[ -n $p && -d /proc/$p && $(cat /proc/$p/comm 2>/dev/null) == ruqoku ]] && echo "$p"
+}
+
+need_pid() { pid || die "the app isn't running. Use scripts/app start."; }
+
+need_hyprland() {
+    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null \
+        || die "this needs a Hyprland session, for hyprctl."
+}
+
+# The window's position and size as grim wants them, or nothing while it has none.
+geometry() {
+    hyprctl clients -j | python3 -c '
+import json, sys
+for c in json.load(sys.stdin):
+    if c["pid"] == int(sys.argv[1]):
+        print("%d,%d %dx%d" % (*c["at"], *c["size"]))
+        break' "$1" || true
+}
+
+dispatch() {
+    local out
+    out=$(hyprctl dispatch "$1")
+    [[ $out == ok ]] || die "hyprctl dispatch $1: $out"
+}
+
+send_key() {
+    local p=$1 spec=$2 mods="" key
+    key=${spec##*+}
+    if [[ $spec == *+* ]]; then
+        mods=${spec%+*}
+        mods=${mods//+/ }
+        mods=${mods^^}
+    fi
+    dispatch "hl.dsp.send_shortcut({ mods = \"$mods\", key = \"$key\", window = \"pid:$p\" })"
+    sleep 0.15
+}
+
+stale_source() {
+    find "$ROOT/crates" "$ROOT/assets" "$ROOT/Cargo.lock" -newer "$BIN" -type f \
+        -not -path '*/tests/*' -not -path '*/benches/*' -print -quit
+}
+
+start() {
+    local stale=0 fresh=0 project=""
+    while (($#)); do
+        case $1 in
+            --stale) stale=1 ;;
+            --fresh) fresh=1 ;;
+            -*) die "unknown option $1" ;;
+            *) project=$(realpath "$1") ;;
+        esac
+        shift
+    done
+    [[ -x $BIN ]] || die "$BIN is missing. Run cargo test --workspace, which links it."
+    if ((!stale)); then
+        local newer
+        newer=$(stale_source)
+        [[ -z $newer ]] || die "$BIN is older than ${newer#"$ROOT"/}. Run cargo test --workspace, or pass --stale."
+    fi
+    need_hyprland
+    if pid >/dev/null; then stop; fi
+    if ((fresh)); then rm -rf "$RUN/config" "$RUN/state" "$SAMPLE"; fi
+
+    mkdir -p "$RUN/config" "$RUN/state"
+    if [[ -z $project ]]; then
+        if [[ ! -d $SAMPLE ]]; then
+            (cd "$ROOT" && cargo run -q -p ruqoku-core --example sample_project -- "$RUN/projects" 100000 >/dev/null)
+        fi
+        project=$SAMPLE
+    fi
+    python3 - "$RUN/state/recent.json" "$project" <<'EOF'
+import json, os, sys
+path, project = sys.argv[1], sys.argv[2]
+try:
+    data = json.load(open(path))
+except (OSError, ValueError):
+    data = {"projects": []}
+rest = [p for p in data.get("projects", []) if p.get("path") != project]
+top = {"path": project, "title": os.path.basename(project), "last_opened": "2026-01-01T00:00:00Z", "manuscript_chars": 0}
+json.dump({"projects": [top] + rest}, open(path, "w"), ensure_ascii=False, indent=2)
+EOF
+
+    RUQOKU_CONFIG_DIR="$RUN/config" RUQOKU_STATE_DIR="$RUN/state" RUQOKU_LOG=${RUQOKU_LOG:-info} \
+        setsid "$BIN" >"$RUN/app.log" 2>&1 </dev/null &
+    local p=$!
+    echo "$p" >"$RUN/pid"
+
+    local geom=""
+    for _ in $(seq 1 80); do
+        [[ -d /proc/$p ]] || { tail -20 "$RUN/app.log" >&2; die "the app exited during startup. Its log is above."; }
+        geom=$(geometry "$p")
+        [[ -n $geom ]] && break
+        sleep 0.25
+    done
+    [[ -n $geom ]] || die "no window appeared within 20 seconds. See scripts/app log."
+    dispatch "hl.dsp.window.move({ workspace = \"$WORKSPACE\", follow = false, window = \"pid:$p\" })"
+    sleep 1.5
+    echo "pid $p, project $project, window $(geometry "$p")"
+}
+
+stop() {
+    local p
+    p=$(pid) || { echo "the app isn't running"; return 0; }
+    (send_key "$p" ctrl+q) || true
+    for _ in $(seq 1 40); do
+        [[ -d /proc/$p ]] || { rm -f "$RUN/pid"; echo "stopped"; return 0; }
+        sleep 0.25
+    done
+    kill "$p"
+    rm -f "$RUN/pid"
+    echo "ctrl+q didn't quit it within 10 seconds, so it was killed"
+}
+
+cmd=${1:-help}
+(($#)) && shift
+case $cmd in
+    start) start "$@" ;;
+    key)
+        need_hyprland
+        p=$(need_pid)
+        (($#)) || die "key needs at least one key"
+        for k in "$@"; do send_key "$p" "$k"; done
+        ;;
+    paste)
+        need_hyprland
+        p=$(need_pid)
+        (($#)) || die "paste needs the text"
+        saved=$(mktemp)
+        had=0
+        wl-paste -n >"$saved" 2>/dev/null && had=1
+        printf '%s' "$*" | wl-copy
+        sleep 0.1
+        send_key "$p" ctrl+v
+        sleep 0.2
+        if ((had)); then wl-copy <"$saved"; else wl-copy --clear; fi
+        rm -f "$saved"
+        ;;
+    shot)
+        need_hyprland
+        p=$(need_pid)
+        out=${1:-$RUN/shot.png}
+        sleep 0.3
+        grim -g "$(geometry "$p")" "$out"
+        echo "$out"
+        ;;
+    log) tail -n "${1:-30}" "$RUN/app.log" | sed 's/\x1b\[[0-9;]*m//g' ;;
+    stop) stop ;;
+    dir) echo "$RUN" ;;
+    help | -h | --help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac
