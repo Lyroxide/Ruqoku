@@ -218,6 +218,7 @@ impl Matcher {
     }
 
     /// The matches in a document's base text, paragraph by paragraph.
+    #[cfg(test)]
     pub fn find_in_document(&self, d: &Document) -> Vec<Range<Pos>> {
         let mut out = Vec::new();
         for (i, p) in d.paragraphs().iter().enumerate() {
@@ -230,6 +231,7 @@ impl Matcher {
 
     /// Matches inside ruby text, when "Include ruby text" is on (ED-35):
     /// (paragraph, span index, range in the ruby text). Replace skips them.
+    #[cfg(test)]
     pub fn find_in_ruby(&self, d: &Document) -> Vec<(usize, usize, Range<usize>)> {
         let mut out = Vec::new();
         for (i, p) in d.paragraphs().iter().enumerate() {

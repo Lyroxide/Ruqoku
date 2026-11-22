@@ -143,9 +143,8 @@ pub fn ruby_advisory(sites: &[Site], base: &str, ruby: &str) -> Vec<Site> {
 fn write_kakuyomu_or_narou(p: &Paragraph, profile: Profile, opts: &ExportOptions, out: &mut String) {
     let narou = profile == Profile::Narou;
     let mut pos = 0;
-    let literal = |out: &mut String, s: &str, before_span: bool| {
-        let chars: Vec<(usize, char)> = s.char_indices().collect();
-        for (k, &(i, c)) in chars.iter().enumerate() {
+    let literal = |out: &mut String, s: &str| {
+        for (i, c) in s.char_indices() {
             if c == OPEN_RUBY {
                 out.push(BAR);
                 out.push(c);
@@ -167,12 +166,11 @@ fn write_kakuyomu_or_narou(p: &Paragraph, profile: Profile, opts: &ExportOptions
                     }
                 }
             }
-            let _ = (k, before_span);
             out.push(c);
         }
     };
     for s in &p.spans {
-        literal(out, &p.text[pos..s.start], true);
+        literal(out, &p.text[pos..s.start]);
         let base = &p.text[s.start..s.end];
         match &s.kind {
             SpanKind::Ruby(r) => {
@@ -210,7 +208,7 @@ fn write_kakuyomu_or_narou(p: &Paragraph, profile: Profile, opts: &ExportOptions
         }
         pos = s.end;
     }
-    literal(out, &p.text[pos..], false);
+    literal(out, &p.text[pos..]);
 }
 
 /// Converts one paragraph to a profile.
@@ -273,8 +271,7 @@ pub fn check_document(doc_index: usize, d: &Document, profile: Profile) -> Vec<P
 }
 
 /// Converts a subject (documents in §3.4 order) to one text, joined by the
-/// stitch separator (EX-4, EX-8). `blank` gives, per document, paragraphs to
-/// write blank (TA-9).
+/// stitch separator (EX-4, EX-8).
 pub fn convert_documents(docs: &[&Document], profile: Profile, opts: &ExportOptions) -> (String, Vec<Problem>) {
     let mut lines: Vec<String> = Vec::new();
     let mut problems = Vec::new();
@@ -483,7 +480,7 @@ pub fn export_files(
         if let Some(site) = profile.site()
             && let Some(kind) = length_problems(site, chars)
         {
-            problems.push(Problem { doc: first.unwrap_or_default(), para: 0, off: 0, kind });
+            problems.push(Problem { doc: first.expect("a kept group holds text"), para: 0, off: 0, kind });
         }
         let n = format!("{:0width$}", k + 1);
         let name = unique_name(file_name(&files.template, &n, head.title, head.parent), &mut taken);

@@ -17,7 +17,7 @@ impl Timestamp {
     /// Now, to the second.
     pub fn now() -> Timestamp {
         let now = OffsetDateTime::now_utc();
-        Timestamp(now.replace_nanosecond(0).unwrap_or(now))
+        Timestamp(now.replace_nanosecond(0).expect("0 ns is valid"))
     }
 
     /// An RFC 3339 date and time with an offset; anything else is refused.

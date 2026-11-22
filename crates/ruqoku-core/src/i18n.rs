@@ -137,7 +137,7 @@ fn sys_locale() -> Option<String> {
         .map(str::to_string)
 }
 
-/// All keys, for tests and the command palette.
+/// All keys, for tests.
 pub fn keys() -> impl Iterator<Item = &'static String> {
     catalogue().keys()
 }
