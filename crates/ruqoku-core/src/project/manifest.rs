@@ -193,7 +193,7 @@ impl Manifest {
         (1..)
             .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
             .find(|name| self.value_named(kind, name).is_none())
-            .unwrap_or_default()
+            .expect("a free name")
     }
 
     /// The colour a new label or keyword takes (MD-1, MD-4): the first of

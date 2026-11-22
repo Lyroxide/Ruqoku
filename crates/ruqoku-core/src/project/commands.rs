@@ -75,27 +75,6 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    pub const ALL: [StoreError; 18] = [
-        StoreError::NoSuchItem,
-        StoreError::Root,
-        StoreError::FixedRoot,
-        StoreError::CannotHold,
-        StoreError::IntoItself,
-        StoreError::NotForManuscript,
-        StoreError::InTrash,
-        StoreError::BadPlace,
-        StoreError::UnknownValue,
-        StoreError::Changed,
-        StoreError::NotSiblings,
-        StoreError::NothingToMerge,
-        StoreError::NotText,
-        StoreError::TextUnavailable,
-        StoreError::NotDuplicable,
-        StoreError::NotInTrash,
-        StoreError::EmptyName,
-        StoreError::NameTaken,
-    ];
-
     /// The catalogue key of the explanation shown to the writer.
     pub fn key(self) -> &'static str {
         match self {
@@ -188,24 +167,6 @@ impl DropAt {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CommandKind {
-    Create,
-    Rename,
-    Move,
-    Trash,
-    Restore,
-    Metadata,
-    Split,
-    Merge,
-    /// A snapshot's text replaced the document's (SN-5).
-    SnapshotRestore,
-    Import,
-    /// Replace in project (SR-5).
-    Replace,
-    Duplicate,
-}
-
 /// A text of an item: a body, or a synopsis or notes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Text {
@@ -226,7 +187,6 @@ impl Text {
 /// What a command, an undo or a redo did, so that the tree can show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
-    pub kind: CommandKind,
     /// The item the command was about: for a split, the new document.
     pub subject: Option<ItemId>,
     /// Every item that changed.
@@ -290,7 +250,6 @@ struct TextRestore {
 }
 
 struct Entry {
-    kind: CommandKind,
     subject: Option<ItemId>,
     restores: Vec<Restore>,
     texts: Vec<TextRestore>,
@@ -332,7 +291,7 @@ impl Project {
     /// Runs `f` as one transaction. On success every changed item is written
     /// (AS-3) and the states before are returned; on failure they are put
     /// back.
-    pub(super) fn run<R>(
+    fn run<R>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<R, StoreError>,
     ) -> Result<(R, Touched), StoreError> {
@@ -408,13 +367,7 @@ impl Project {
 
     /// An entry for `changed`; `texts` lists each text the command wrote as
     /// (item, kind, text before, text after).
-    fn entry(
-        &self,
-        kind: CommandKind,
-        subject: Option<ItemId>,
-        changed: Touched,
-        texts: Vec<(ItemId, TextKind, Text, Text)>,
-    ) -> Entry {
+    fn entry(&self, subject: Option<ItemId>, changed: Touched, texts: Vec<(ItemId, TextKind, Text, Text)>) -> Entry {
         let restores = changed
             .into_iter()
             .map(|(id, before)| Restore {
@@ -427,17 +380,16 @@ impl Project {
             .into_iter()
             .map(|(id, kind, before, after)| TextRestore { id, kind, expect: after, target: before })
             .collect();
-        Entry { kind, subject, restores, texts }
+        Entry { subject, restores, texts }
     }
 
     /// Records a finished command on the undo stack.
-    pub(super) fn record(&mut self, kind: CommandKind, subject: Option<ItemId>, changed: Touched) {
-        self.record_with_texts(kind, subject, changed, Vec::new());
+    fn record(&mut self, subject: Option<ItemId>, changed: Touched) {
+        self.record_with_texts(subject, changed, Vec::new());
     }
 
     fn record_with_texts(
         &mut self,
-        kind: CommandKind,
         subject: Option<ItemId>,
         changed: Touched,
         texts: Vec<(ItemId, TextKind, Text, Text)>,
@@ -445,7 +397,7 @@ impl Project {
         if changed.is_empty() && texts.is_empty() {
             return;
         }
-        let e = self.entry(kind, subject, changed, texts);
+        let e = self.entry(subject, changed, texts);
         self.history.undo.push_back(e);
         if self.history.undo.len() > DEPTH {
             self.history.undo.pop_front();
@@ -457,10 +409,12 @@ impl Project {
     /// undo. An entry whose items changed since is dropped with
     /// [`StoreError::Changed`]. Texts the entry puts back are compared with
     /// the files; see [`Self::undo_with`] for documents open in panes.
+    #[cfg(test)]
     pub fn undo(&mut self) -> Option<Result<Outcome, StoreError>> {
         self.undo_with(&|_, _| None)
     }
 
+    #[cfg(test)]
     pub fn redo(&mut self) -> Option<Result<Outcome, StoreError>> {
         self.redo_with(&|_, _| None)
     }
@@ -540,9 +494,9 @@ impl Project {
                 items.push(t.id.clone());
             }
         }
-        let outcome = Outcome { kind: e.kind, subject: e.subject.clone(), items, texts };
+        let outcome = Outcome { subject: e.subject.clone(), items, texts };
         let swapped = e.texts.into_iter().map(|t| (t.id, t.kind, t.expect, t.target)).collect();
-        Ok((self.entry(e.kind, e.subject, changed, swapped), outcome))
+        Ok((self.entry(e.subject, changed, swapped), outcome))
     }
 
     // ------------------------------------------------------------ places and keys
@@ -670,7 +624,7 @@ impl Project {
     /// written with its first text.
     pub fn create_item(&mut self, kind: ItemKind, title: &str, place: Place) -> Result<ItemId, StoreError> {
         let (id, changed) = self.run(|p| p.create_in(kind, title, &place))?;
-        self.record(CommandKind::Create, Some(id.clone()), changed);
+        self.record(Some(id.clone()), changed);
         Ok(id)
     }
 
@@ -695,9 +649,8 @@ impl Project {
 
     /// Applies one property change to every item in `ids` as one command (SH-9, MD-9).
     pub fn set_meta(&mut self, ids: &[ItemId], change: MetaChange) -> Result<(), StoreError> {
-        let kind = if matches!(change, MetaChange::Title(_)) { CommandKind::Rename } else { CommandKind::Metadata };
         let ((), changed) = self.run(|p| p.set_meta_in(ids, &change))?;
-        self.record(kind, ids.first().cloned(), changed);
+        self.record(ids.first().cloned(), changed);
         Ok(())
     }
 
@@ -756,7 +709,7 @@ impl Project {
     /// An item moved out of the trash is restored there.
     pub fn move_items(&mut self, ids: &[ItemId], place: Place) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| p.move_in(ids, &place))?;
-        self.record(CommandKind::Move, ids.first().cloned(), changed);
+        self.record(ids.first().cloned(), changed);
         Ok(())
     }
 
@@ -826,7 +779,7 @@ impl Project {
     /// remembers where each came from.
     pub fn move_to_trash(&mut self, ids: &[ItemId]) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| p.trash_in(ids))?;
-        self.record(CommandKind::Trash, ids.first().cloned(), changed);
+        self.record(ids.first().cloned(), changed);
         Ok(())
     }
 
@@ -860,7 +813,7 @@ impl Project {
     /// a trashed item) is left alone.
     pub fn restore_from_trash(&mut self, id: &ItemId) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| p.restore_in(id))?;
-        self.record(CommandKind::Restore, Some(id.clone()), changed);
+        self.record(Some(id.clone()), changed);
         Ok(())
     }
 
@@ -917,12 +870,11 @@ impl Project {
         let items = changed.iter().map(|(i, _)| i.clone()).collect();
         // The new document goes to the trash on undo, keeping its text.
         self.record_with_texts(
-            CommandKind::Split,
             Some(new.clone()),
             changed,
             vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(head))],
         );
-        Ok(Outcome { kind: CommandKind::Split, subject: Some(new), items, texts })
+        Ok(Outcome { subject: Some(new), items, texts })
     }
 
     /// The documents a merge of `ids` joins, in tree order, the survivor
@@ -1003,8 +955,8 @@ impl Project {
         }
         self.write_changed(op, &changed, &texts);
         let items = changed.iter().map(|(i, _)| i.clone()).collect();
-        self.record_with_texts(CommandKind::Merge, Some(survivor.clone()), changed, undo);
-        Ok(Outcome { kind: CommandKind::Merge, subject: Some(survivor), items, texts })
+        self.record_with_texts(Some(survivor.clone()), changed, undo);
+        Ok(Outcome { subject: Some(survivor), items, texts })
     }
 
     /// Adds a label, status or keyword with a fresh ID and returns the ID
@@ -1245,7 +1197,7 @@ impl Project {
     /// the trash. The outcome lists the new documents.
     pub fn import_documents(&mut self, docs: Vec<(String, Document)>, place: Place) -> Result<Outcome, StoreError> {
         if docs.is_empty() {
-            return Ok(Outcome { kind: CommandKind::Import, subject: None, items: Vec::new(), texts: Vec::new() });
+            return Ok(Outcome { subject: None, items: Vec::new(), texts: Vec::new() });
         }
         let (ids, changed) = self.transact(|p| {
             let mut ids: Vec<ItemId> = Vec::new();
@@ -1262,8 +1214,8 @@ impl Project {
             ids.iter().zip(docs).filter(|(_, (_, d))| !d.is_empty()).map(|(id, (_, d))| (id.clone(), TextKind::Body, Text::Body(d))).collect();
         self.write_changed(Operation::journaled(&self.root, "import"), &changed, &texts);
         let first = ids.first().cloned();
-        self.record(CommandKind::Import, first.clone(), changed);
-        Ok(Outcome { kind: CommandKind::Import, subject: first, items: ids, texts })
+        self.record(first.clone(), changed);
+        Ok(Outcome { subject: first, items: ids, texts })
     }
 
     /// Replaces a document's text with a snapshot's (SN-5), after taking an
@@ -1279,12 +1231,11 @@ impl Project {
         let texts = vec![(id.clone(), TextKind::Body, Text::Body(snapshot.clone()))];
         self.write_changed(op, &Vec::new(), &texts);
         self.record_with_texts(
-            CommandKind::SnapshotRestore,
             Some(id.clone()),
             Vec::new(),
             vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(snapshot))],
         );
-        Ok(Outcome { kind: CommandKind::SnapshotRestore, subject: Some(id.clone()), items: vec![id.clone()], texts })
+        Ok(Outcome { subject: Some(id.clone()), items: vec![id.clone()], texts })
     }
 }
 
@@ -1359,8 +1310,8 @@ impl Project {
         self.write_changed(Operation::journaled(&self.root, "duplicate"), &changed, &new_texts);
         let items = self.in_tree_order(&copies.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>());
         let subject = copies.first().map(|(_, c)| c.clone());
-        self.record(CommandKind::Duplicate, subject.clone(), changed);
-        Ok(Outcome { kind: CommandKind::Duplicate, subject, items, texts: new_texts })
+        self.record(subject.clone(), changed);
+        Ok(Outcome { subject, items, texts: new_texts })
     }
 
     /// A new item at `place` like `from`, titled `title`.
@@ -1424,8 +1375,8 @@ impl Project {
             .iter()
             .flat_map(|r| r.texts.iter().map(|(k, before, after)| (r.id.clone(), *k, before.clone(), after.clone())))
             .collect();
-        self.record_with_texts(CommandKind::Replace, None, changed, undo);
-        Ok(Outcome { kind: CommandKind::Replace, subject: None, items: ids, texts })
+        self.record_with_texts(None, changed, undo);
+        Ok(Outcome { subject: None, items: ids, texts })
     }
 }
 

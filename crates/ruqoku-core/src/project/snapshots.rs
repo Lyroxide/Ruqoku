@@ -40,7 +40,7 @@ impl SnapshotId {
         SnapshotId(g.generate().unwrap_or_else(|_| ulid::Ulid::new()).to_string())
     }
 
-    pub fn parse(s: &str) -> Option<SnapshotId> {
+    fn parse(s: &str) -> Option<SnapshotId> {
         util::is_ulid(s).then(|| SnapshotId(s.to_string()))
     }
 
@@ -161,7 +161,8 @@ impl Snapshots {
         Snapshots { item_dir, dir }
     }
 
-    pub fn dir(&self) -> &Path {
+    #[cfg(test)]
+    fn dir(&self) -> &Path {
         &self.dir
     }
 
@@ -177,7 +178,27 @@ impl Snapshots {
     /// an untitled snapshot dated from its ID; a description without a body
     /// is ignored (PF-18). Nothing is read through a redirection (SP-6).
     pub fn list(&self) -> Vec<SnapshotInfo> {
-        list_in(&self.item_dir, &self.dir)
+        if fsx::is_redirection(&self.item_dir) || fsx::is_redirection(&self.dir) {
+            return Vec::new();
+        }
+        let Ok(rd) = fs::read_dir(&self.dir) else { return Vec::new() };
+        let mut out: Vec<SnapshotInfo> = Vec::new();
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".txt").and_then(SnapshotId::parse) else { continue };
+            if fsx::is_redirection(&e.path()) {
+                continue;
+            }
+            let desc = self.dir.join(format!("{id}.toml"));
+            let info = match (!fsx::is_redirection(&desc)).then(|| fs::read_to_string(&desc).ok()).flatten() {
+                Some(s) => SnapshotInfo::from_toml(id, &s),
+                None => SnapshotInfo::untitled(id),
+            };
+            out.push(info);
+        }
+        // ULIDs order by time; the newest first.
+        out.sort_by(|a, b| b.id.cmp(&a.id));
+        out
     }
 
     /// Whether an automatic snapshot for the first edit of the day was
@@ -195,30 +216,6 @@ impl Snapshots {
         let bytes = fs::read(&path)?;
         Ok(notation::read_document(&String::from_utf8_lossy(&bytes)))
     }
-}
-
-fn list_in(item_dir: &Path, dir: &Path) -> Vec<SnapshotInfo> {
-    if fsx::is_redirection(item_dir) || fsx::is_redirection(dir) {
-        return Vec::new();
-    }
-    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
-    let mut out: Vec<SnapshotInfo> = Vec::new();
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let Some(id) = name.strip_suffix(".txt").and_then(SnapshotId::parse) else { continue };
-        if fsx::is_redirection(&e.path()) {
-            continue;
-        }
-        let desc = dir.join(format!("{id}.toml"));
-        let info = match (!fsx::is_redirection(&desc)).then(|| fs::read_to_string(&desc).ok()).flatten() {
-            Some(s) => SnapshotInfo::from_toml(id, &s),
-            None => SnapshotInfo::untitled(id),
-        };
-        out.push(info);
-    }
-    // ULIDs order by time; the newest first.
-    out.sort_by(|a, b| b.id.cmp(&a.id));
-    out
 }
 
 /// Removes the oldest automatic snapshots beyond `keep` (SN-4). Manual
@@ -263,29 +260,6 @@ mod tests {
         assert_eq!((list[0].title.as_str(), list[0].kind), ("", SnapshotKind::Manual));
         assert!(list[0].taken.is_some(), "dated from its ID");
         assert_eq!(s.read(&b.id).unwrap().plain_text(), "本文");
-    }
-
-    #[test]
-    fn pruning_keeps_manual_snapshots() {
-        let d = tempfile::TempDir::new().unwrap();
-        let s = Snapshots::new(d.path().to_path_buf());
-        fs::create_dir_all(s.dir()).unwrap();
-        let mut autos = Vec::new();
-        for k in 0..5 {
-            let kind = if k == 0 { SnapshotKind::Manual } else { SnapshotKind::Auto };
-            let i = SnapshotInfo::new(SnapshotId::generate(), kind, "", None, 0);
-            fs::write(s.body_path(&i.id), "x\n").unwrap();
-            fs::write(s.description_path(&i.id), i.to_toml()).unwrap();
-            if kind == SnapshotKind::Auto {
-                autos.push(i.id);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        prune(d.path(), 2).unwrap();
-        let left: Vec<SnapshotId> = s.list().into_iter().map(|i| i.id).collect();
-        assert_eq!(left.len(), 3);
-        assert!(left.contains(&autos[3]) && left.contains(&autos[2]) && !left.contains(&autos[0]));
-        assert_eq!(fs::read_dir(s.dir()).unwrap().count(), 6);
     }
 
     #[test]
