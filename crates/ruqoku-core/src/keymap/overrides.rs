@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, Item, value};
 
 use super::{Command, Keys, Platform, Problem, Scope, UserKeys, command};
-use crate::fsx;
 use crate::settings::paths;
 
 /// The user's keys, kept apart from the defaults so that commands added in
@@ -52,15 +51,12 @@ impl Overrides {
         Overrides::load_from(&Overrides::path())
     }
 
+    #[cfg(test)]
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        fsx::write_atomic(path, self.doc.to_string().as_bytes())
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        self.save_to(&Overrides::path())
+        crate::fsx::write_atomic(path, self.doc.to_string().as_bytes())
     }
 
     pub fn is_empty(&self) -> bool {

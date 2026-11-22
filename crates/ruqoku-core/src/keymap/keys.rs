@@ -70,6 +70,7 @@ impl Keys {
         Ok(Keys(strokes))
     }
 
+    #[cfg(test)]
     pub fn strokes(&self) -> &[Keystroke] {
         &self.0
     }

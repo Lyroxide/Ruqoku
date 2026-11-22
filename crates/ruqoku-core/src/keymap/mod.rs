@@ -18,7 +18,7 @@ mod tests;
 use std::collections::BTreeMap;
 
 pub use commands::{COMMANDS, Command, command};
-pub use keys::{BadKeys, Keys, Keystroke};
+pub use keys::Keys;
 pub use overrides::Overrides;
 
 /// The platform whose conventions the defaults follow (§16.1).
@@ -301,6 +301,7 @@ impl Keymap {
     }
 
     /// Every pair of bindings of different commands that compete.
+    #[cfg(test)]
     pub fn conflicts(&self) -> Vec<(&Binding, &Binding)> {
         let mut out = Vec::new();
         for (i, a) in self.bindings.iter().enumerate() {

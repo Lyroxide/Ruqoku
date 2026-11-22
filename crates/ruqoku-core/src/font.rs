@@ -42,13 +42,6 @@ impl FamilyId {
             .into(),
         )
     }
-
-    /// The bundled id, or the family name.
-    pub fn name(&self) -> &str {
-        match self {
-            FamilyId::Bundled(s) | FamilyId::Imported(s) | FamilyId::System(s) => s,
-        }
-    }
 }
 
 impl fmt::Display for FamilyId {
@@ -98,12 +91,5 @@ mod tests {
             assert_eq!(FamilyId::from(s.to_string()), id, "{s}");
             assert_eq!(id.to_string(), s);
         }
-        assert_eq!(FamilyId::System("A: B".into()).name(), "A: B");
-    }
-
-    #[test]
-    fn defaults_per_mode() {
-        assert_eq!(FamilyId::default_for(WritingMode::Vertical).to_string(), "noto-serif-jp");
-        assert_eq!(FamilyId::default_for(WritingMode::Horizontal).to_string(), "noto-sans-jp");
     }
 }

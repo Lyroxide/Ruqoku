@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::assists::AssistConfig;
 use crate::doc::ExplicitMark;
 use crate::font::FamilyId;
-use crate::fsx;
 use crate::i18n::Lang;
 use crate::project::WritingMode;
 use crate::text::Strictness;
@@ -50,15 +49,6 @@ pub mod paths {
         return home().join("Library/Logs/Ruqoku");
         #[cfg(not(target_os = "macos"))]
         return state_dir().join("logs");
-    }
-
-    pub fn cache_dir() -> PathBuf {
-        #[cfg(target_os = "macos")]
-        return home().join("Library/Caches/Ruqoku");
-        #[cfg(target_os = "windows")]
-        return dirs::data_local_dir().unwrap_or_else(home).join("Ruqoku").join("cache");
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        return dirs::cache_dir().unwrap_or_else(|| home().join(".cache")).join("ruqoku");
     }
 
     pub fn fonts_dir() -> PathBuf {
@@ -369,7 +359,6 @@ pub struct AppSettings {
     pub standard_mark_vertical: ExplicitMark,
     pub standard_mark_horizontal: ExplicitMark,
     pub assists: AssistSettings,
-    pub reading_speed: u32,
     pub tree_label: TreeLabel,
     pub tree_badge: TreeBadge,
     /// CV-2: each document's title on its boundary in the Continuous view.
@@ -406,7 +395,6 @@ impl Default for AppSettings {
             standard_mark_vertical: ExplicitMark::SesameFilled,
             standard_mark_horizontal: ExplicitMark::DotFilled,
             assists: AssistSettings::default(),
-            reading_speed: 500,
             tree_label: TreeLabel::Dot,
             tree_badge: TreeBadge::None,
             continuous_titles: true,
@@ -456,18 +444,18 @@ impl AppSettings {
         Ok(toml::to_string_pretty(self)?)
     }
 
+    #[cfg(test)]
     pub fn save_to(&self, path: &Path) -> Result<(), SettingsError> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        Ok(fsx::write_atomic(path, self.to_toml()?.as_bytes())?)
+        Ok(crate::fsx::write_atomic(path, self.to_toml()?.as_bytes())?)
     }
 
     pub fn sanitized(mut self) -> Self {
         self.vertical = self.vertical.clamped();
         self.horizontal = self.horizontal.clamped();
         self.caret_width = finite_or(self.caret_width, 2.0).clamp(1.0, 4.0);
-        self.reading_speed = self.reading_speed.clamp(100, 3000);
         self.snapshot_limit = self.snapshot_limit.clamp(SNAPSHOT_LIMIT.0, SNAPSHOT_LIMIT.1);
         self
     }

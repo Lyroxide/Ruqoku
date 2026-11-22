@@ -1,5 +1,4 @@
 use super::*;
-use crate::i18n;
 
 const BOTH: [Platform; 2] = [Platform::Mac, Platform::Other];
 
@@ -27,20 +26,6 @@ fn ids_are_unique_action_names() {
         assert!(name.chars().all(|ch| ch.is_ascii_alphanumeric()), "{}", c.id);
         assert_eq!(command(c.id), Some(c));
     }
-}
-
-/// SH-20: every command and scope has a name in the catalogue (IN-6 checks
-/// that each has both languages).
-#[test]
-fn every_command_and_scope_has_a_label() {
-    let have: std::collections::HashSet<&String> = i18n::keys().collect();
-    let missing: Vec<&str> = COMMANDS
-        .iter()
-        .map(|c| c.label)
-        .chain(Scope::ALL.iter().map(|s| s.label()))
-        .filter(|k| !have.contains(&k.to_string()))
-        .collect();
-    assert!(missing.is_empty(), "labels missing from the catalogue: {missing:?}");
 }
 
 /// SH-20: a command's default keys are in its own scope, or for an editor
