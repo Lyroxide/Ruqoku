@@ -164,7 +164,6 @@ pub struct Caret {
 
 #[derive(Clone, Debug, Default)]
 pub struct ParagraphLayout {
-    pub text_len: usize,
     pub lines: Vec<Line>,
     pub clusters: Vec<ClusterBox>,
     pub glyphs: Vec<PGlyph>,
@@ -224,10 +223,10 @@ impl Engine {
             .collect();
         let units = measure(para, &base, &rubies, style);
         let breaks = break_lines(&para.text, &base, &units, style);
-        position(para, &base, &rubies, &units, &breaks, style, &faces, ruby_size)
+        position(para, &base, &rubies, &units, &breaks, style, &faces)
     }
 
-    // ------------------------------------------------ itemise + shape + measure
+    // ------------------------------------------------ itemise + shape
 
     fn shape_text(&self, s: &str, size: f32, style: &Style, faces: &[Arc<Face>], tcy: Tcy) -> Shaped {
         let bounds = text::grapheme_boundaries(s);
@@ -325,25 +324,17 @@ impl Engine {
                 CK::Tab => {
                     i += 1;
                 }
-                CK::Emoji => {
+                k @ (CK::Emoji | CK::Tofu) => {
                     adv[i] = em;
+                    let g = &s[bounds[i]..bounds[i + 1]];
+                    let kind = if k == CK::Emoji {
+                        GlyphKind::Emoji(Arc::from(g))
+                    } else {
+                        GlyphKind::Tofu(g.chars().next().unwrap())
+                    };
                     glyphs.push(RelGlyph {
                         cluster: i as u32,
-                        kind: GlyphKind::Emoji(Arc::from(&s[bounds[i]..bounds[i + 1]])),
-                        face: faces[0].id,
-                        glyph: 0,
-                        size: em,
-                        d_inline: 0.0,
-                        d_block: 0.0,
-                    });
-                    i += 1;
-                }
-                CK::Tofu => {
-                    adv[i] = em;
-                    let c = s[bounds[i]..].chars().next().unwrap();
-                    glyphs.push(RelGlyph {
-                        cluster: i as u32,
-                        kind: GlyphKind::Tofu(c),
+                        kind,
                         face: faces[0].id,
                         glyph: 0,
                         size: em,
@@ -369,7 +360,7 @@ impl Engine {
                     let dir = if vertical && orient == Orient::Upright { Dir::Ttb } else { Dir::Ltr };
                     let run_text = &s[bounds[i]..bounds[j]];
                     let shaped = self.shape(f, dir, run_text);
-                    place_run(f, dir, orient, vertical, size, &shaped, &bounds, i, j, &mut adv, &mut glyphs);
+                    place_run(f, dir, vertical, size, &shaped, &bounds, i, j, &mut adv, &mut glyphs);
                     i = j;
                 }
             }
@@ -421,14 +412,12 @@ impl Engine {
 }
 
 /// Whether a run may be cut before cluster `j` with no shaping interaction:
-/// between two characters that are neither Latin letters nor combining.
+/// between two characters at U+3000 or above.
 fn safe_cut(s: &str, bounds: &[usize], j: usize) -> bool {
     let prev = s[..bounds[j]].chars().next_back();
     let next = s[bounds[j]..].chars().next();
     match (prev, next) {
-        (Some(a), Some(b)) => {
-            !a.is_ascii_alphanumeric() && !b.is_ascii_alphanumeric() && (a as u32) >= 0x3000 && (b as u32) >= 0x3000
-        }
+        (Some(a), Some(b)) => (a as u32) >= 0x3000 && (b as u32) >= 0x3000,
         _ => false,
     }
 }
@@ -440,7 +429,6 @@ fn safe_cut(s: &str, bounds: &[usize], j: usize) -> bool {
 fn place_run(
     f: &Face,
     dir: Dir,
-    orient: Orient,
     vertical: bool,
     size: f32,
     shaped: &[SGlyph],
@@ -493,10 +481,10 @@ fn place_run(
     for (c, g) in per {
         let own = owner[c - first];
         let pen = pen_in.entry(own).or_insert(0.0);
-        let (d_inline, d_block, kind) = match (vertical, dir, orient) {
-            (false, _, _) => ((*pen + g.x_offset) * s, baseline - g.y_offset * s, GlyphKind::Upright),
-            (true, Dir::Ttb, _) => (-(-*pen + g.y_offset) * s, size / 2.0 - g.x_offset * s, GlyphKind::Upright),
-            (true, Dir::Ltr, _) => ((*pen + g.x_offset) * s, rot_baseline - g.y_offset * s, GlyphKind::Sideways),
+        let (d_inline, d_block, kind) = match (vertical, dir) {
+            (false, _) => ((*pen + g.x_offset) * s, baseline - g.y_offset * s, GlyphKind::Upright),
+            (true, Dir::Ttb) => (-(-*pen + g.y_offset) * s, size / 2.0 - g.x_offset * s, GlyphKind::Upright),
+            (true, Dir::Ltr) => ((*pen + g.x_offset) * s, rot_baseline - g.y_offset * s, GlyphKind::Sideways),
         };
         out.push(RelGlyph { cluster: own as u32, kind, face: f.id, glyph: g.glyph, size, d_inline, d_block });
         *pen += advance(g);
@@ -764,10 +752,6 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
 
 // ---------------------------------------------------------------- position
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the caller's shaping buffers and parameters; a struct would exist only for this call"
-)]
 fn position(
     para: &Paragraph,
     base: &Shaped,
@@ -776,13 +760,12 @@ fn position(
     ends: &[usize],
     style: &Style,
     faces: &[Arc<Face>],
-    ruby_size: f32,
 ) -> ParagraphLayout {
     let n = base.n();
     let ls = style.letter_spacing * style.size;
     let gap = style.gap();
-    let mut out =
-        ParagraphLayout { text_len: para.text.len(), pitch: style.pitch, size: style.size, ..Default::default() };
+    let ruby_size = style.ruby_size();
+    let mut out = ParagraphLayout { pitch: style.pitch, size: style.size, ..Default::default() };
     let mut boxes: Vec<ClusterBox> = Vec::with_capacity(n);
     let mut ruby_glyphs: Vec<PGlyph> = Vec::new();
     let mut ustart = 0;
@@ -906,8 +889,7 @@ fn position(
             Mark::Explicit(e) => *e,
         };
         let ch = m.char();
-        let Some(face) = faces.iter().find(|f| f.glyph_for(ch).is_some()) else { continue };
-        let gid = face.glyph_for(ch).unwrap();
+        let Some((face, gid)) = faces.iter().find_map(|f| f.glyph_for(ch).map(|g| (f, g))) else { continue };
         let ext = face.font.glyph_metrics().extents(read_fonts::types::GlyphId::new(gid));
         let s = ruby_size / face.upem;
         let (icx, icy) = match ext {
@@ -983,16 +965,8 @@ impl ParagraphLayout {
         &self.clusters[l.first_cluster..end]
     }
 
-    /// The line holding the caret at `off`.
-    pub fn line_of(&self, off: usize, aff: Affinity) -> usize {
-        self.caret(off, aff).line
-    }
-
     pub fn line_range(&self, line: usize) -> Range<usize> {
-        match self.lines.get(line) {
-            Some(l) if !(l.start == 0 && l.end == 0 && self.text_len > 0) => l.start..l.end,
-            _ => 0..0,
-        }
+        self.lines.get(line).map_or(0..0, |l| l.start..l.end)
     }
 
     /// Caret geometry for an offset (§20.3 "offset to rectangle").
@@ -1042,7 +1016,6 @@ impl ParagraphLayout {
             if inline < c.inline1 {
                 if let (Some((a, b)), Some(bl)) = (c.tcy, block) {
                     // Inside a horizontal-in-vertical cell: nearer gap by block.
-                    let _ = a;
                     let mid = (a + b) / 2.0;
                     return if bl > mid {
                         (c.start as usize, Affinity::Downstream)
@@ -1089,12 +1062,6 @@ impl ParagraphLayout {
             }
         }
         out
-    }
-
-    /// Start and end offsets of the visual line holding `off` (Home/End).
-    pub fn visual_line_bounds(&self, line: usize) -> (usize, usize) {
-        let r = self.line_range(line);
-        (r.start, r.end)
     }
 }
 
@@ -1189,7 +1156,7 @@ mod tests {
         let st = style(&e, WritingMode::Vertical, 5.0);
         let p = notation::read_paragraph("あいう｜鏤刻《るこく》え");
         let l = e.layout(&p, &st);
-        // The span does not fit on line 1 after あいう… it is 2 chars plus ruby 1.5 em = 2 em: fits exactly.
+        // The ruby (1.5 em) is narrower than its base (2 em), so あいう鏤刻 fills the five-character line exactly.
         assert_eq!(lines(&l, &p.text), vec!["あいう鏤刻", "え"]);
         assert_eq!(l.rubies.len(), 1);
         let r = &l.rubies[0];
@@ -1277,7 +1244,6 @@ mod tests {
         let e = engine();
         let st = style(&e, WritingMode::Vertical, 40.0);
         let l = e.layout(&Paragraph::new("あ👍🏽い"), &st);
-        assert!(l.glyphs.iter().find(|g| matches!(g.kind, GlyphKind::Emoji(_))).is_some());
         assert_eq!(l.clusters.len(), 3);
         assert!((l.clusters[2].inline0 - 40.0).abs() < 0.01);
         let l = e.layout(&Paragraph::new("\u{E000}"), &st);

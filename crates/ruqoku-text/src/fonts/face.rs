@@ -2,7 +2,6 @@
 //! and measured (AR-10, FN-14).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use read_fonts::model::Font;
 use read_fonts::{FileRef, FontRef, TableProvider, types::Tag};
@@ -50,8 +49,6 @@ pub struct Face {
     pub descender: f32,
     pub has_vert: bool,
     pub has_vmtx: bool,
-    /// Set once the framework's text system has the face and it passed verification.
-    pub verified: AtomicBool,
 }
 
 impl std::fmt::Debug for Face {
@@ -97,7 +94,6 @@ impl Face {
             descender: desc / upem,
             has_vert,
             has_vmtx,
-            verified: AtomicBool::new(false),
         })
     }
 
@@ -123,10 +119,6 @@ impl Face {
     pub fn baseline_in_em(&self) -> f32 {
         let total = self.ascender - self.descender;
         if total > 0.0 { self.ascender / total } else { 0.88 }
-    }
-
-    pub fn is_verified(&self) -> bool {
-        self.verified.load(Ordering::Relaxed)
     }
 }
 

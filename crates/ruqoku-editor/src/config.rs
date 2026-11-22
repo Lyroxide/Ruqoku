@@ -202,7 +202,6 @@ pub fn register_pending_fonts(cx: &mut App) {
     let cfg = cx.global_mut::<EditorConfig>();
     for (face, id, ok, reason) in results {
         if ok {
-            face.verified.store(true, std::sync::atomic::Ordering::Relaxed);
             cfg.fonts.ids.insert(face.id, id);
         } else {
             tracing::error!(family = %face.family, %reason, "font failed verification");
