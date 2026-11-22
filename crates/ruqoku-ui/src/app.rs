@@ -27,6 +27,7 @@ use crate::placement;
 use crate::settings_page::{AppFiles, SettingsEvent, SettingsPage, update_settings};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
+use crate::widgets;
 use crate::workspace::{Workspace, WorkspaceEvent};
 
 enum Screen {
@@ -186,13 +187,11 @@ impl RuqokuApp {
                     "open.locked_other",
                     &[("host", &info.host), ("time", &lang.format_timestamp(info.time))],
                 );
-                let answers = [lang.t("open.anyway"), lang.t("common.cancel")];
-                let answers: Vec<&str> = answers.iter().map(|s| s.as_str()).collect();
-                let rx =
-                    window.prompt(PromptLevel::Warning, &msg, Some(&lang.t("open.locked_other_detail")), &answers, cx);
+                let detail = lang.t("open.locked_other_detail");
+                let confirmed = widgets::confirm(&msg, Some(&detail), "open.anyway", window, cx);
                 let root = root.clone();
                 cx.spawn_in(window, async move |this, cx| {
-                    if rx.await == Ok(0) {
+                    if confirmed.await {
                         let _ = this
                             .update_in(cx, |app: &mut RuqokuApp, window, cx| app.open_path(&root, true, window, cx));
                     }

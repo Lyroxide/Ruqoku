@@ -14,8 +14,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, PromptLevel, Render, SharedString,
-    Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::fuzzy;
@@ -27,6 +27,7 @@ use ruqoku_editor::keymap::{self, ActiveKeymap};
 
 use crate::settings_page::{AppFiles, SettingsPage};
 use crate::theme::{Chrome, chrome};
+use crate::widgets;
 
 /// A command in one scope: a row of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,11 +250,10 @@ impl ShortcutEditor {
     /// Puts every key back to its default, once the writer confirms.
     pub fn reset_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
-        let answers = [lang.t("shortcuts.reset_all"), lang.t("common.cancel")];
-        let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-        let rx = window.prompt(PromptLevel::Warning, &lang.t("shortcuts.reset_all_confirm"), None, &answers, cx);
+        let confirmed =
+            widgets::confirm(&lang.t("shortcuts.reset_all_confirm"), None, "shortcuts.reset_all", window, cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(0) = rx.await {
+            if confirmed.await {
                 let _ = this.update(cx, |this: &mut Self, cx| this.apply(Overrides::default(), cx));
             }
         })

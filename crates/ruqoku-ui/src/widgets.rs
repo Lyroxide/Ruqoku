@@ -3,9 +3,11 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::{
-    App, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, SharedString,
-    Styled, Window, div, prelude::*, px,
+    App, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, PromptLevel,
+    SharedString, Styled, Window, div, prelude::*, px,
 };
+
+use ruqoku_editor::Translate;
 
 use crate::theme::Chrome;
 
@@ -80,4 +82,21 @@ pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
         );
     }
     d
+}
+
+/// Asks `msg`, with `detail` under it, as a warning offering the answer
+/// that the text key `yes` names, and Cancel. The future tells whether the
+/// writer chose `yes`.
+pub fn confirm(
+    msg: &str,
+    detail: Option<&str>,
+    yes: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = bool> + use<> {
+    let lang = cx.lang();
+    let answers = [lang.t(yes), lang.t("common.cancel")];
+    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+    let rx = window.prompt(PromptLevel::Warning, msg, detail, &answers, cx);
+    async move { rx.await == Ok(0) }
 }

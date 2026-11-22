@@ -16,8 +16,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, PromptLevel, Render, SharedString,
-    Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -27,6 +27,7 @@ use ruqoku_editor::Translate;
 use crate::project::ProjectModel;
 use crate::settings_page::SettingsPage;
 use crate::theme::{Chrome, chrome, parse_hex, to_hex};
+use crate::widgets;
 
 const KINDS: [ValueKind; 3] = [ValueKind::Label, ValueKind::Status, ValueKind::Keyword];
 
@@ -291,11 +292,9 @@ impl ValueSettings {
         let lang = cx.lang();
         let msg = lang.t_args("settings.delete_value", &[("name", &name)]);
         let detail = lang.t_args("settings.delete_detail", &[("n", &i18n::format_int(users))]);
-        let answers = [lang.t("inspector.delete"), lang.t("common.cancel")];
-        let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-        let rx = window.prompt(PromptLevel::Warning, &msg, Some(&detail), &answers, cx);
+        let confirmed = widgets::confirm(&msg, Some(&detail), "inspector.delete", window, cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(0) = rx.await {
+            if confirmed.await {
                 let _ = this.update(cx, |this: &mut Self, cx| this.remove(kind, &id, cx));
             }
         })
@@ -324,11 +323,9 @@ impl ValueSettings {
         let msg = lang.t_args("settings.merge_confirm", &names);
         let n = i18n::format_int(users);
         let detail = lang.t_args("settings.merge_detail", &[names[0], names[1], ("n", n.as_str())]);
-        let answers = [lang.t("settings.merge"), lang.t("common.cancel")];
-        let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-        let rx = window.prompt(PromptLevel::Warning, &msg, Some(&detail), &answers, cx);
+        let confirmed = widgets::confirm(&msg, Some(&detail), "settings.merge", window, cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(0) = rx.await {
+            if confirmed.await {
                 let _ = this.update(cx, |this: &mut Self, cx| {
                     let Some(project) = this.project.upgrade() else { return };
                     if let Err(e) = project.update(cx, |p, cx| p.values(cx, |p| p.merge_keywords(&from, &into))) {

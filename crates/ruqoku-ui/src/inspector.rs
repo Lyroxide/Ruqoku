@@ -19,7 +19,7 @@ use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement,
-    MouseButton, MouseUpEvent, ParentElement, PromptLevel, Render, SharedString, StatefulInteractiveElement, Styled,
+    MouseButton, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, prelude::*, px,
 };
 
@@ -35,6 +35,7 @@ use ruqoku_editor::Translate;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
+use crate::widgets;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InspectorEvent {
@@ -551,11 +552,9 @@ impl Inspector {
     fn delete_snapshot(&mut self, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.one().cloned() else { return };
         let lang = cx.lang();
-        let answers = [lang.t("inspector.delete"), lang.t("common.cancel")];
-        let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-        let rx = window.prompt(PromptLevel::Warning, &lang.t("inspector.delete_snapshot"), None, &answers, cx);
+        let confirmed = widgets::confirm(&lang.t("inspector.delete_snapshot"), None, "inspector.delete", window, cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(0) = rx.await {
+            if confirmed.await {
                 let _ = this.update(cx, |this: &mut Inspector, cx| {
                     this.project.read(cx).project().delete_snapshot(&id, &snap);
                     this.snapshots.retain(|s| s.id != snap);

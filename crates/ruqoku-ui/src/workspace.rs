@@ -19,7 +19,7 @@ use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement,
-    PathPromptOptions, PromptLevel, Render,
+    PathPromptOptions, Render,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
@@ -56,6 +56,7 @@ use crate::search::{ItemText, SearchEvent, SearchPanel, SidebarTab, TextSource, 
 use crate::snapshot_prompt::{SnapshotPrompt, SnapshotPromptEvent};
 use crate::theme::{Chrome, chrome};
 use crate::tree::{TreeCommand, TreeEvent, TreeView};
+use crate::widgets;
 
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
@@ -1575,12 +1576,10 @@ impl Workspace {
     ) {
         let lang = cx.lang();
         let msg = lang.t_args("trash.confirm", &[("n", &i18n::format_int(n)), ("chars", &lang.format_chars(chars))]);
-        let go = lang.t(if items.is_some() { "tree.delete_permanently" } else { "tree.empty_trash" });
-        let answers = [go, lang.t("common.cancel")];
-        let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-        let rx = window.prompt(PromptLevel::Warning, &msg, Some(&lang.t("trash.confirm_detail")), &answers, cx);
+        let go = if items.is_some() { "tree.delete_permanently" } else { "tree.empty_trash" };
+        let confirmed = widgets::confirm(&msg, Some(&lang.t("trash.confirm_detail")), go, window, cx);
         cx.spawn(async move |ws, cx| {
-            if let Ok(0) = rx.await {
+            if confirmed.await {
                 let _ = ws.update(cx, |ws: &mut Workspace, cx| {
                     let removed = ws.project.update(cx, |m, cx| match &items {
                         None => Ok(m.empty_trash(cx)),
@@ -2268,11 +2267,9 @@ impl Workspace {
                     "export.overwrite",
                     &[("n", &i18n::format_int(existing)), ("path", &dir.display().to_string())],
                 );
-                let answers = [lang.t("export.overwrite_go"), lang.t("common.cancel")];
-                let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-                let rx = window.prompt(PromptLevel::Warning, &msg, None, &answers, cx);
+                let confirmed = widgets::confirm(&msg, None, "export.overwrite_go", window, cx);
                 cx.spawn_in(window, async move |ws, cx| {
-                    if let Ok(0) = rx.await {
+                    if confirmed.await {
                         let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
                             if ws.is_export(&dialog) {
                                 ws.write_export(dir, pending, window, cx);
