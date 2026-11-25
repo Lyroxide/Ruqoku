@@ -1,5 +1,3 @@
-//! Interface theme, accent colour and the editor palette (§4.11).
-
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, Window, WindowAppearance, rgb};
 
@@ -10,8 +8,6 @@ fn is_dark_appearance(a: WindowAppearance) -> bool {
     matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
-/// Applies the theme choice and accent from the settings and records whether
-/// the editor should use its dark palette.
 pub fn apply(window: Option<&Window>, cx: &mut App) {
     let (choice, accent) = {
         let s = cx.global::<EditorConfig>().settings();
@@ -43,7 +39,6 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Colours used by the shell that the component theme does not name.
 pub struct Chrome {
     pub bg: Hsla,
     pub surround: Hsla,
@@ -79,13 +74,11 @@ pub fn chrome(cx: &App) -> Chrome {
     }
 }
 
-/// A label or keyword colour stored as `#RRGGBB` (MD-1, MD-4).
 pub fn parse_hex(s: &str) -> Option<Hsla> {
     let v = u32::from_str_radix(s.strip_prefix('#')?, 16).ok()?;
     (s.len() == 7).then(|| rgb(v).into())
 }
 
-/// A colour as it is stored, `#RRGGBB`, without its alpha.
 pub fn to_hex(c: Hsla) -> String {
     let c = gpui_kit::Rgba::from(c);
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;

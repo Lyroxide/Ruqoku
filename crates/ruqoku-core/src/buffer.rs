@@ -16,11 +16,8 @@ pub struct Buffer {
     doc: Document,
     history: History,
     assist: AssistState,
-    /// Incremented on every change of the text.
     version: u64,
-    /// Opened read-only (invalid UTF-8, PF-14).
     read_only: bool,
-    /// What changed since [`Buffer::take_delta`] last asked, from `outbox_from`.
     outbox: Vec<Applied>,
     outbox_from: u64,
 }
@@ -30,9 +27,7 @@ pub struct Buffer {
 pub enum Cause {
     /// A new edit, recorded as undo step `seq` or merged into it (ED-29).
     Edit { kind: StepKind, seq: u64 },
-    /// Undo of step `seq`.
     Undo { kind: StepKind, seq: u64 },
-    /// Redo of step `seq`.
     Redo { kind: StepKind, seq: u64 },
     /// Replaced from outside its editing: reload, restore (ED-54).
     Reset,
@@ -151,8 +146,6 @@ impl Buffer {
         Some(Delta { from, to: self.version, applied: std::mem::take(&mut self.outbox) })
     }
 
-    /// Notes changes already made to the text: a new version, and an entry
-    /// for [`Buffer::take_delta`].
     fn applied(&mut self, cause: Cause, mut changes: Vec<Change>) {
         changes.retain(|c| !c.is_noop());
         if !changes.is_empty() {
@@ -176,17 +169,29 @@ impl Buffer {
             return before;
         }
         self.apply_all(&plan.event);
-        let seq =
-            self.history.record(plan.event_kind, plan.event.clone(), before, plan.after_event, AssistUndoInfo::default());
-        self.applied(Cause::Edit { kind: plan.event_kind, seq }, plan.event);
+        if let Some(seq) = self.history.record(
+            plan.event_kind,
+            plan.event.clone(),
+            before,
+            plan.after_event,
+            AssistUndoInfo::default(),
+        ) {
+            self.applied(Cause::Edit { kind: plan.event_kind, seq }, plan.event);
+        }
         self.apply_all(&plan.assists);
         let changed_as = plan.assists.iter().any(|c| !c.is_noop());
         if changed_as {
             self.history.close_group();
         }
-        let seq =
-            self.history.record(StepKind::Assist, plan.assists.clone(), plan.after_event, plan.after, plan.assist_info);
-        self.applied(Cause::Edit { kind: StepKind::Assist, seq }, plan.assists);
+        if let Some(seq) = self.history.record(
+            StepKind::Assist,
+            plan.assists.clone(),
+            plan.after_event,
+            plan.after,
+            plan.assist_info,
+        ) {
+            self.applied(Cause::Edit { kind: StepKind::Assist, seq }, plan.assists);
+        }
         if changed_as {
             self.history.close_group();
         }
@@ -227,9 +232,10 @@ impl Buffer {
                 self.assist.map_through(c);
             }
             self.history.close_group();
-            let seq = self.history.record(kind, changes.clone(), before, after, AssistUndoInfo::default());
-            self.history.close_group();
-            self.applied(Cause::Edit { kind, seq }, changes);
+            if let Some(seq) = self.history.record(kind, changes.clone(), before, after, AssistUndoInfo::default()) {
+                self.history.close_group();
+                self.applied(Cause::Edit { kind, seq }, changes);
+            }
         }
         Some(out)
     }
@@ -245,7 +251,6 @@ impl Buffer {
             self.assist.map_through(c);
         }
         if step.kind == StepKind::Assist {
-            // TA-14: undoing an assist declines its indent; map_through already dropped its pending brackets.
             if let Some(p) = step.assist.added_indent {
                 self.assist.declined = Some(p);
                 if self.assist.provisional == Some(p) {
@@ -302,11 +307,9 @@ mod tests {
         let mut b = buffer(Document::new(), false);
         let cfg = AssistConfig::default();
         let sel = Selection::caret(Pos::new(0, 0));
-        // TA-8: the first character of an empty paragraph gains an indent.
         let p = assists::on_insert(b.doc(), sel, "雨", true, b.assist_state(), &cfg);
         b.run(p, sel);
         assert_eq!(b.doc().plain_text(), "\u{3000}雨");
-        // Undo the assist: the typed text stays and the indent is declined.
         let s = b.undo().unwrap();
         assert_eq!(b.doc().plain_text(), "雨");
         assert_eq!(b.assist_state().declined, Some(0));
@@ -320,7 +323,6 @@ mod tests {
 
     #[test]
     fn pasted_indent_redo_restores_a_valid_caret() {
-        // TA-12 after a paste of "x\n　「x」" into an empty document (the view's sequence).
         let mut b = buffer(Document::new(), false);
         let at = Selection::caret(Pos::new(0, 0));
         let frag = notation::parse_fragment("x\n\u{3000}「x」");
@@ -338,7 +340,6 @@ mod tests {
         let redone = b.redo().unwrap();
         assert_eq!(redone, after);
         assert_eq!(b.doc().clamp(redone.head), redone.head);
-        // The ruby command at the redone caret used to slice past the paragraph end.
         let _ = edit::ruby_target(b.doc(), redone.range());
     }
 
@@ -362,7 +363,6 @@ mod tests {
         b.run(p, sel);
         let d = b.take_delta().unwrap();
         assert_eq!((d.from, d.to), (0, b.version()));
-        // The typed text and the indent assist after it (TA-14), each with its step.
         let causes: Vec<Cause> = d.applied.iter().map(|a| a.cause).collect();
         let seq = b.history().undo_top().unwrap().0;
         assert!(
@@ -374,7 +374,6 @@ mod tests {
         let d = b.take_delta().unwrap();
         assert_eq!(d.applied.len(), 1);
         assert_eq!(d.applied[0].cause, Cause::Undo { kind: StepKind::Assist, seq });
-        // The undo's change runs from the text before it to the text after.
         let c = &d.applied[0].changes[0];
         assert_eq!((c.old[0].text.as_str(), c.new[0].text.as_str()), ("\u{3000}雨", "雨"));
         b.redo();
@@ -406,11 +405,9 @@ mod tests {
         b.replace(StepKind::Delete, Pos::new(1, 3)..Pos::new(1, 6), &[Paragraph::default()], InsertMode::Typed, at);
         let d = b.take_delta().unwrap();
         assert_eq!(b.doc().plain_text(), "一あ\nい三\n四五六");
-        // 三 and 六 keep the positions before them; 二, deleted, takes its place.
         assert_eq!(d.map(Pos::new(0, 6), false), Pos::new(1, 3));
         assert_eq!(d.map(Pos::new(1, 6), false), Pos::new(2, 6));
         assert_eq!(d.map(Pos::new(0, 3), false), Pos::new(0, 3));
-        // Undo brings them back.
         b.undo();
         b.undo();
         let d = b.take_delta().unwrap();

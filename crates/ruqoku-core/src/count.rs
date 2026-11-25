@@ -3,7 +3,6 @@
 use crate::doc::{Document, Paragraph, Pos};
 use crate::text;
 
-/// Body counts of some text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Grapheme clusters excluding whitespace (the default primary count).
@@ -92,9 +91,7 @@ mod tests {
     fn appendix_d() {
         let d = read_document("｜鏤刻《るこく》の街\n\n　《注》 x\t");
         let c = count_document(&d);
-        // 鏤刻の街 = 4; 《注》x = 4; ruby text and delimiters not counted.
         assert_eq!(c.no_whitespace, 8);
-        // Plus full-width space, half-width space, tab.
         assert_eq!(c.all, 11);
         assert_eq!(c.paragraphs, 2);
         assert_eq!(c.paper_lines, 3);

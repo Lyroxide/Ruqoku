@@ -1,17 +1,3 @@
-//! Project search (§8.2): the sidebar's Search tab. Results appear as the
-//! query is typed (SR-1), grouped by item, in tree order. The search runs on
-//! a background thread in batches, so the first results show while the rest
-//! of the project is still searched (SR-7), and the results of the query
-//! before stay until the first batch of the new one arrives.
-//!
-//! The results follow the project: an item whose text changes is searched
-//! again on its own, and a change to the items (a rename, a move, a new
-//! keyword) searches the project again, so that a result opens at the text
-//! as it is now.
-//!
-//! Opening a result and replacing in project are the workspace's: the panel
-//! says which result or which items, with the query they were found by.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
@@ -28,7 +14,7 @@ use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, display_title};
 use ruqoku_core::search::{
-    self, BATCH, Field, Hit, ItemResult, Matcher, PARALLEL, Query, TextSource, candidates, search_batch,
+    self, BATCH, Field, Hit, ItemResult, Matcher, PARALLEL, Query, QueryOptions, TextSource, candidates, search_batch,
 };
 use ruqoku_editor::Translate;
 
@@ -38,14 +24,10 @@ use crate::theme::chrome;
 /// Past this many matches the search stops, and says so.
 pub const MAX_HITS: usize = 10_000;
 
-/// The height of a result row.
 const ROW: f32 = 24.0;
 
-/// Characters of context kept before a match in a result row, so that the
-/// match shows in a narrow sidebar.
 const LEAD: usize = 8;
 
-/// The sidebar's tabs (§4.3). Collections come with M4.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidebarTab {
     #[default]
@@ -78,25 +60,19 @@ pub fn sidebar_tabs<T: 'static>(
         .child(tab("sidebar-search", lang.t("search.title"), SidebarTab::Search, cx))
 }
 
-// ------------------------------------------------------------ reading texts
-
 /// What of an item the fields look in ([`TextSource::new`]), with an open
 /// document as it is now.
 pub fn text_source(m: &ProjectModel, id: &ItemId, fields: &[Field], cx: &App) -> Option<TextSource> {
     TextSource::new(m.project(), id, fields, || m.open_doc(id).map(|d| d.read(cx).doc().clone()))
 }
 
-// ------------------------------------------------------------ the panel
-
 #[derive(Clone, Debug)]
 pub enum SearchEvent {
-    /// Open the item at the match (SR-4).
     Open {
         item: ItemId,
         hit: Hit,
         query: Query,
     },
-    /// Replace the matches of these items (SR-5), after a preview.
     Replace {
         query: Query,
         fields: Vec<Field>,
@@ -104,7 +80,6 @@ pub enum SearchEvent {
         with: String,
     },
     ShowTree,
-    /// A search for this text started, wherever it was typed.
     Searched(String),
 }
 
@@ -120,33 +95,20 @@ pub struct SearchPanel {
     query: Entity<InputState>,
     with: Entity<InputState>,
     replacing: bool,
-    /// The options (SR-3); its text is unused.
-    opts: Query,
-    /// The fields searched, in the order of [`Field::ALL`] (SR-2).
+    opts: QueryOptions,
     fields: Vec<Field>,
-    /// The roots left out; the trash at first (SR-2).
     skip: HashSet<ItemId>,
     results: Vec<ItemResult>,
     rows: Vec<Row>,
-    /// The query and fields the results are of.
     searched: Option<(Query, Vec<Field>)>,
-    /// The request waiting for its first batch. Until then navigation uses `searched`.
     pending: Option<(Query, Vec<Field>)>,
-    /// The result last opened.
     current: Option<(usize, usize)>,
-    /// The item and match of the result last opened, kept while the same
-    /// query is searched again.
     keep: Option<(ItemId, usize)>,
-    /// The project's revision when the current request started.
     revision: u64,
-    /// Items whose texts changed since they were searched.
     dirty: HashSet<ItemId>,
-    /// Those items being searched again.
     updating: Option<Task<()>>,
     searching: bool,
-    /// Items whose texts could not be read.
     unreadable: usize,
-    /// The search stopped at [`MAX_HITS`].
     truncated: bool,
     error: Option<String>,
     task: Option<Task<()>>,
@@ -197,7 +159,7 @@ impl SearchPanel {
             query,
             with,
             replacing: false,
-            opts: Query::default(),
+            opts: QueryOptions::default(),
             fields: Field::ALL.to_vec(),
             skip: HashSet::from([trash]),
             results: Vec::new(),
@@ -255,8 +217,6 @@ impl SearchPanel {
         self.search(cx);
     }
 
-    /// The title bar's field (SH-5): the query is what it holds, searched
-    /// as it is typed there.
     pub fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.query.read(cx).value().as_ref() != text {
             self.query.update(cx, |q, cx| q.set_value(text.to_string(), window, cx));
@@ -305,13 +265,11 @@ impl SearchPanel {
         }
     }
 
-    /// Starts the search for what the field holds (SR-1). The results of
-    /// the search before stay until the first batch of this one arrives.
     fn search(&mut self, cx: &mut Context<Self>) {
         let text = self.query.read(cx).value().to_string();
         cx.emit(SearchEvent::Searched(text.clone()));
         self.error = None;
-        let query = Query { text, ..self.opts.clone() };
+        let query = self.opts.into_query(text);
         let matcher = match Matcher::new(&query) {
             Ok(m) => m,
             Err(e) => {
@@ -335,16 +293,16 @@ impl SearchPanel {
         self.dirty.clear();
         self.updating = None;
         self.keep = None;
+        if jobs.is_empty() {
+            self.add_results((Vec::new(), 0), true, cx);
+            return;
+        }
         self.searching = true;
         let width = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, PARALLEL);
         self.task = Some(cx.spawn(async move |this, cx| {
-            // Batches under way, oldest first; one even when there is nothing
-            // to search, so that the results of the query before go.
             let mut running = VecDeque::new();
-            let mut started = false;
             loop {
-                while running.len() < width && (!jobs.is_empty() || !started) {
-                    started = true;
+                while running.len() < width && !jobs.is_empty() {
                     let batch: Vec<TextSource> = jobs.drain(..jobs.len().min(BATCH)).collect();
                     let (m, f) = (matcher.clone(), fields.clone());
                     running.push_back(cx.background_executor().spawn(async move { search_batch(batch, &m, &f) }));
@@ -361,7 +319,6 @@ impl SearchPanel {
         cx.notify();
     }
 
-    /// A batch of results; false once the search should stop.
     fn add_results(&mut self, (found, failed): (Vec<ItemResult>, usize), last: bool, cx: &mut Context<Self>) -> bool {
         if let Some(request) = self.pending.take() {
             self.searched = Some(request);
@@ -403,8 +360,6 @@ impl SearchPanel {
         self.searching
     }
 
-    /// An item's text changed: it is searched again on its own, after the
-    /// search under way.
     fn item_changed(&mut self, id: ItemId, cx: &mut Context<Self>) {
         if self.requested().is_some() {
             self.dirty.insert(id);
@@ -412,8 +367,6 @@ impl SearchPanel {
         }
     }
 
-    /// Searches the items whose texts changed, one lot at a time, in the
-    /// background (AR-21); what changes meanwhile waits for the next lot.
     fn update_dirty(&mut self, cx: &mut Context<Self>) {
         if self.searching || self.updating.is_some() || self.dirty.is_empty() {
             return;
@@ -449,8 +402,6 @@ impl SearchPanel {
         }));
     }
 
-    /// Puts items' new matches in place of their old, in tree order. Past
-    /// [`MAX_HITS`], only the items shown are.
     fn replace_results(&mut self, found: Vec<(ItemId, Vec<Hit>)>, cx: &mut Context<Self>) {
         let keep = self.current.and_then(|(i, k)| self.results.get(i).map(|r| (r.id.clone(), k)));
         let order: HashMap<ItemId, usize> = {
@@ -483,7 +434,6 @@ impl SearchPanel {
         }
     }
 
-    /// Opens a result (SR-4): an item row opens at its first match.
     fn open_result(&mut self, i: usize, k: usize, cx: &mut Context<Self>) {
         let (Some(r), Some((query, _))) = (self.results.get(i), &self.searched) else { return };
         let Some(hit) = r.hits.get(k) else { return };
@@ -492,8 +442,6 @@ impl SearchPanel {
         cx.notify();
     }
 
-    /// `Enter` and `Shift+Enter` in the query, or in the title bar's field
-    /// (SH-5): the next or previous match in the results.
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let hits: Vec<(usize, usize)> =
             self.rows.iter().filter_map(|r| if let Row::Hit(i, k) = *r { Some((i, k)) } else { None }).collect();
@@ -545,9 +493,6 @@ impl SearchPanel {
         Some((self.results[i].id.clone(), self.results[i].hits[k].clone()))
     }
 
-    /// "Replace all" (SR-5): asks for the preview of replacing every result.
-    /// Not while the results are incomplete: still coming, or cut short
-    /// at [`MAX_HITS`], which would leave matches out unseen.
     fn replace(&mut self, cx: &mut Context<Self>) {
         if self.searching || self.truncated || self.results.is_empty() {
             return;
@@ -558,7 +503,7 @@ impl SearchPanel {
         cx.emit(SearchEvent::Replace { query, fields, items, with });
     }
 
-    fn toggle_option(&mut self, f: fn(&mut Query), cx: &mut Context<Self>) {
+    fn toggle_option(&mut self, f: fn(&mut QueryOptions), cx: &mut Context<Self>) {
         f(&mut self.opts);
         self.search(cx);
     }
@@ -578,8 +523,6 @@ impl SearchPanel {
         }
         self.search(cx);
     }
-
-    // ------------------------------------------------------------ rendering
 
     fn status(&self, cx: &App) -> Option<(String, bool)> {
         let lang = cx.lang();
@@ -651,8 +594,6 @@ impl SearchPanel {
     }
 }
 
-/// Keeps at most `keep` characters before the highlight, after an
-/// ellipsis, so that the match shows at the start of a narrow row.
 fn trim_lead(excerpt: &str, hl: Range<usize>, keep: usize) -> (String, Range<usize>) {
     let lead = &excerpt[..hl.start];
     let n = lead.chars().count();
@@ -683,7 +624,7 @@ impl Render for SearchPanel {
         let replacing = self.replacing;
         let o = &self.opts;
         let toggle =
-            |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut Query), cx: &mut Context<Self>| {
+            |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
                 Button::new(id)
                     .ghost()
                     .xsmall()

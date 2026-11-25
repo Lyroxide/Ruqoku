@@ -60,7 +60,6 @@ impl Lang {
         self.t_args("unit.chars", &[("n", &format_int(n))])
     }
 
-    /// A date (IN-4).
     pub fn format_date(self, year: i32, month: u8, day: u8) -> String {
         match self {
             Lang::Ja => format!("{year}年{month}月{day}日"),
@@ -137,7 +136,6 @@ fn sys_locale() -> Option<String> {
         .map(str::to_string)
 }
 
-/// All keys, for tests.
 pub fn keys() -> impl Iterator<Item = &'static String> {
     catalogue().keys()
 }
@@ -159,7 +157,6 @@ pub fn format_int(n: usize) -> String {
 mod tests {
     use super::*;
 
-    /// IN-6: every key has every language.
     #[test]
     fn every_key_has_both_languages() {
         let mut missing = Vec::new();
@@ -173,8 +170,6 @@ mod tests {
         assert!(missing.is_empty(), "missing translations: {missing:?}");
     }
 
-    /// A translation names the same placeholders as the others, so that
-    /// `t_args` fills in every language alike.
     #[test]
     fn placeholders_agree_between_languages() {
         fn placeholders(s: &str) -> std::collections::BTreeSet<&str> {

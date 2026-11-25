@@ -1,13 +1,3 @@
-//! Labels, statuses and keywords in Project settings (§7.1 to §7.3, §15):
-//! the titles of the label and status fields (MD-2); labels and statuses
-//! added, renamed, recoloured, reordered and deleted (MD-1, MD-3); keywords
-//! with how many items have each, recoloured, renamed, merged and deleted
-//! (MD-4, MD-5).
-//!
-//! Names are taken when their field loses the focus or Enter is pressed. A
-//! deletion that takes a value off items, and every merge, asks first.
-//! Neither is undone from the tree: the core drops the tree's undo history.
-
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -31,10 +21,8 @@ use crate::widgets;
 
 const KINDS: [ValueKind; 3] = [ValueKind::Label, ValueKind::Status, ValueKind::Keyword];
 
-/// The fields one value is edited with.
 struct Row {
     name: Entity<InputState>,
-    /// Labels and keywords only.
     color: Option<Entity<ColorPickerState>>,
     _subs: Vec<Subscription>,
 }
@@ -44,7 +32,6 @@ pub struct ValueSettings {
     label_title: Entity<InputState>,
     status_title: Entity<InputState>,
     rows: HashMap<(ValueKind, String), Row>,
-    /// Why a change was refused, shown under the value it was about.
     error: Option<(ValueKind, String, String)>,
     _subs: Vec<Subscription>,
 }
@@ -56,7 +43,6 @@ impl ValueSettings {
         let label_title = cx.new(|cx| InputState::new(window, cx).default_value(label));
         let status_title = cx.new(|cx| InputState::new(window, cx).default_value(status));
         let mut subs = vec![
-            // Values added or removed elsewhere get or lose their fields.
             cx.observe_in(project, window, |this: &mut Self, _, window, cx| {
                 this.sync_rows(window, cx);
                 cx.notify();
@@ -81,12 +67,10 @@ impl ValueSettings {
         this
     }
 
-    /// The field a value's name is typed in.
     pub fn name_field(&self, kind: ValueKind, id: &str) -> Option<Entity<InputState>> {
         self.rows.get(&(kind, id.to_string())).map(|r| r.name.clone())
     }
 
-    /// The field the label or status field's own title is typed in (MD-2).
     pub fn title_field(&self, kind: ValueKind) -> Entity<InputState> {
         match kind {
             ValueKind::Status => self.status_title.clone(),
@@ -94,13 +78,10 @@ impl ValueSettings {
         }
     }
 
-    /// The explanation shown for the last change refused.
     pub fn error(&self) -> Option<&str> {
         self.error.as_ref().map(|(_, _, msg)| msg.as_str())
     }
 
-    /// Takes what the fields hold that was not taken yet, when the settings
-    /// close. A keyword renamed to another's name is not merged this way.
     pub fn commit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_title(ValueKind::Label, window, cx);
         self.commit_title(ValueKind::Status, window, cx);
@@ -110,8 +91,6 @@ impl ValueSettings {
         }
     }
 
-    /// Gives each value of the project its fields, and drops those of
-    /// values that are gone.
     fn sync_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.upgrade() else { return };
         let m = project.read(cx).project().manifest();
@@ -170,7 +149,6 @@ impl ValueSettings {
         Row { name: input, color, _subs: subs }
     }
 
-    /// MD-2: the field's title as typed. An empty one is the default again.
     fn commit_title(&mut self, kind: ValueKind, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.upgrade() else { return };
         let input = self.title_field(kind);
@@ -197,9 +175,6 @@ impl ValueSettings {
         }
     }
 
-    /// Renames a value to what its field holds. Refused, the field shows the
-    /// name kept and says why, except that a keyword given another's name
-    /// may be merged into it when `offer_merge`.
     pub fn commit_name(
         &mut self,
         kind: ValueKind,
@@ -228,7 +203,6 @@ impl ValueSettings {
                     (StoreError::NameTaken, Some(into)) if kind == ValueKind::Keyword && offer_merge => {
                         self.merge(id.to_string(), into, window, cx)
                     }
-                    // An empty name keeps the one it had, as the project title does.
                     (StoreError::EmptyName, _) => {}
                     (e, _) => self.error = Some((kind, id.to_string(), cx.t(e.key()))),
                 }
@@ -247,8 +221,6 @@ impl ValueSettings {
         cx.notify();
     }
 
-    /// Adds a label or status with a name and colour no other has, and puts
-    /// the focus in its name with the name selected, to type over.
     pub fn add(&mut self, kind: ValueKind, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let project = self.project.upgrade()?;
         let base = cx.t(if kind == ValueKind::Status { "settings.new_status" } else { "settings.new_label" });
@@ -268,7 +240,6 @@ impl ValueSettings {
         Some(id)
     }
 
-    /// Moves a label or status `by` places up (negative) or down.
     pub fn shift(&mut self, kind: ValueKind, id: &str, by: isize, cx: &mut Context<Self>) {
         let Some(project) = self.project.upgrade() else { return };
         let at = project.read(cx).project().manifest().values(kind).iter().position(|v| v.0 == id);
@@ -277,7 +248,6 @@ impl ValueSettings {
         cx.notify();
     }
 
-    /// Deletes a value, after the writer confirms when items have it (MD-1).
     pub fn delete(&mut self, kind: ValueKind, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.upgrade() else { return };
         let p = project.read(cx).project();
@@ -310,8 +280,6 @@ impl ValueSettings {
         cx.notify();
     }
 
-    /// Merges keyword `from` into keyword `into` after the writer confirms
-    /// (MD-5).
     pub fn merge(&mut self, from: String, into: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.upgrade() else { return };
         let p = project.read(cx).project();
@@ -344,10 +312,6 @@ impl ValueSettings {
         }
     }
 
-    // ------------------------------------------------------------ rendering
-
-    /// The value at `index` of `values` (ID, name): its colour, its name
-    /// and what can be done with it.
     fn render_value(
         &self,
         kind: ValueKind,

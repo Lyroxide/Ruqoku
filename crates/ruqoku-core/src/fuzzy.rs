@@ -10,9 +10,6 @@
 
 use crate::search::{fold_kana, fold_width, voiced};
 
-/// Characters as matching sees them, each with the index in `cs` of the
-/// character it comes from. A half-width voicing mark joins the kana
-/// before it, as in a search.
 fn folded(cs: &[char]) -> Vec<(char, usize)> {
     let mut out = Vec::with_capacity(cs.len());
     let mut i = 0;
@@ -29,13 +26,10 @@ fn folded(cs: &[char]) -> Vec<(char, usize)> {
     out
 }
 
-/// A text as matching sees it.
 fn fold_str(s: &str) -> Vec<char> {
     folded(&s.chars().collect::<Vec<_>>()).into_iter().map(|(c, _)| c).collect()
 }
 
-/// Where a word starts: after a space or punctuation, or where the script
-/// changes between kanji, kana and Latin.
 fn word_start(prev: Option<char>, c: char) -> bool {
     let Some(p) = prev else { return true };
     let class = |c: char| -> u8 {
@@ -69,8 +63,6 @@ pub fn score(query: &str, candidate: &str) -> Option<Match> {
     }
     let cand: Vec<char> = candidate.chars().collect();
     let folded = folded(&cand);
-    // Greedy from each possible start of the first character; keep the best.
-    // `hits` index `folded`.
     let mut best: Option<(i32, Vec<usize>)> = None;
     for start in (0..folded.len()).filter(|&i| folded[i].0 == q[0]) {
         let mut hits = vec![start];
@@ -104,7 +96,6 @@ pub fn score(query: &str, candidate: &str) -> Option<Match> {
             best = Some((s, hits));
         }
     }
-    // Back to the candidate's characters, a voicing mark with its kana.
     let end = |k: usize| folded.get(k + 1).map_or(cand.len(), |f| f.1);
     best.map(|(score, hits)| Match { score, positions: hits.iter().flat_map(|&k| folded[k].1..end(k)).collect() })
 }

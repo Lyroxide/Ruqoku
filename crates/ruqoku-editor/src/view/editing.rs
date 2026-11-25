@@ -1,6 +1,3 @@
-//! Commands that change text (§5.8 to §5.11). Every edit is applied to the
-//! document that owns the text, and none joins two documents (CV-3, CV-4).
-
 use gpui_kit::{App, AppContext, ClipboardEntry, ClipboardItem, Context, Window};
 
 use ruqoku_core::assists::{self, Plan};
@@ -21,8 +18,6 @@ use crate::config::{EditorConfig, Translate};
 use crate::ruby::{RubyPopover, RubyPopoverEvent};
 
 impl EditorView {
-    /// Runs an edit on one document's buffer, then brings the view's
-    /// positions and rows up to date.
     pub(super) fn edit_doc<R>(&mut self, src: usize, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> R) -> R {
         let (r, delta) = self.sources[src].model.clone().update(cx, |m, cx| m.edit(cx, f));
         if let Some(d) = delta {
@@ -32,36 +27,35 @@ impl EditorView {
         r
     }
 
-    /// The document an edit applies to, and the selection in it. A selection
-    /// that crosses boundaries first loses its parts in the later documents —
-    /// they are emptied, never joined — and the edit then applies to the
-    /// first document's part (CV-4). None when that document is read-only.
-    fn begin_edit(&mut self, cx: &mut Context<Self>) -> Option<(usize, Selection)> {
+    fn clear_trailing_docs_in_undo_group(&mut self, start: DocPos, end: DocPos, cx: &mut Context<Self>) {
+        let sequence = self.model(start.src).read(cx).buffer().history().sequence().clone();
+        let g = Group::new(&sequence, end.src - start.src + 1);
+        for src in start.src..=end.src {
+            self.model(src).update(cx, |m, _| m.set_group(Some(g)));
+        }
+        self.group = Some((g, start.src..=end.src));
+        for src in (start.src + 1..=end.src).rev() {
+            let range = self.range_in(src, cx);
+            let before = Selection::new(range.start, range.end);
+            self.edit_doc(src, cx, |b| {
+                b.replace(StepKind::Delete, range, &[Paragraph::default()], InsertMode::Typed, before)
+            });
+        }
+        let first_end = DocPos::new(start.src, self.doc(start.src, cx).end());
+        self.sel = if self.sel.anchor <= self.sel.head {
+            ViewSelection::new(start, first_end)
+        } else {
+            ViewSelection::new(first_end, start)
+        };
+    }
+
+    fn collapse_cross_doc_selection_for_edit(&mut self, cx: &mut Context<Self>) -> Option<(usize, Selection)> {
         let (start, end) = (self.sel.start(), self.sel.end());
         if self.read_only(start.src, cx) {
             return None;
         }
         if start.src != end.src {
-            // ED-53: one action, one step in each document, linked as a group.
-            let sequence = self.model(start.src).read(cx).buffer().history().sequence().clone();
-            let g = Group::new(&sequence, end.src - start.src + 1);
-            for src in start.src..=end.src {
-                self.model(src).update(cx, |m, _| m.set_group(Some(g)));
-            }
-            self.group = Some((g, start.src..=end.src));
-            for src in (start.src + 1..=end.src).rev() {
-                let range = self.range_in(src, cx);
-                let before = Selection::new(range.start, range.end);
-                self.edit_doc(src, cx, |b| {
-                    b.replace(StepKind::Delete, range, &[Paragraph::default()], InsertMode::Typed, before)
-                });
-            }
-            let first_end = DocPos::new(start.src, self.doc(start.src, cx).end());
-            self.sel = if self.sel.anchor <= self.sel.head {
-                ViewSelection::new(start, first_end)
-            } else {
-                ViewSelection::new(first_end, start)
-            };
+            self.clear_trailing_docs_in_undo_group(start, end, cx);
         }
         self.sel.in_one()
     }
@@ -74,16 +68,14 @@ impl EditorView {
         self.touch(cx);
     }
 
-    /// Runs the assists' plan for an event at the selection.
     fn assisted(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&ruqoku_core::doc::Document, Selection, &assists::AssistState, &assists::AssistConfig) -> Plan,
     ) {
         let crossed = self.sel.in_one().is_none();
-        let Some((src, sel)) = self.begin_edit(cx) else { return };
+        let Some((src, sel)) = self.collapse_cross_doc_selection_for_edit(cx) else { return };
         let m = self.model(src).read(cx);
-        // A selection crossing documents is replaced, never wrapped (CV-4).
         let unwrapped;
         let cfg = if crossed {
             unwrapped = assists::AssistConfig { wrap_selection: false, ..m.config().assist.clone() };
@@ -96,8 +88,6 @@ impl EditorView {
         self.end_group(cx);
     }
 
-    /// Ends the group of an edit across documents: each member learns how
-    /// many documents took a step in it.
     pub(super) fn end_group(&mut self, cx: &mut Context<Self>) {
         let Some((g, range)) = self.group.take() else { return };
         let members: Vec<usize> =
@@ -116,7 +106,6 @@ impl EditorView {
         self.assisted(cx, |d, sel, st, cfg| assists::on_insert(d, sel, &s, from_ime, st, cfg));
     }
 
-    /// Replaces the selection with a fragment, without assists.
     fn replace_selection(
         &mut self,
         kind: StepKind,
@@ -124,7 +113,7 @@ impl EditorView {
         mode: InsertMode,
         cx: &mut Context<Self>,
     ) -> Option<(usize, Selection, Edit)> {
-        let Some((src, before)) = self.begin_edit(cx) else {
+        let Some((src, before)) = self.collapse_cross_doc_selection_for_edit(cx) else {
             self.end_group(cx);
             return None;
         };
@@ -142,7 +131,6 @@ impl EditorView {
     }
 
     pub(super) fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        // Across documents the selection alone goes, even where its first part is empty.
         if self.sel.in_one().is_none() {
             return self.delete_selection(StepKind::Delete, cx);
         }
@@ -160,7 +148,6 @@ impl EditorView {
         if self.sel.is_empty() {
             let h = self.sel.head;
             let p = if forward { self.next_word(h, cx) } else { self.prev_word(h, cx) };
-            // CV-4: deleting never reaches into the neighbouring document.
             if p.src != h.src {
                 return;
             }
@@ -191,14 +178,6 @@ impl EditorView {
         }
     }
 
-    // ------------------------------------------------------------ undo
-
-    /// The document whose step comes next: the latest undoable step, or the
-    /// earliest redoable one, among the documents shown (CV-7). Each
-    /// document keeps its own history, so an edit made in another pane is
-    /// undone in its turn.
-    /// A step that belongs to a group goes with the rest of it while every
-    /// member is still the latest step of its document.
     fn history_turn(&self, redo: bool, cx: &App) -> Vec<usize> {
         let tops: Vec<_> = (0..self.sources.len())
             .map(|src| {
@@ -211,7 +190,6 @@ impl EditorView {
 
     fn step(&mut self, redo: bool, cx: &mut Context<Self>) {
         let srcs = self.history_turn(redo, cx);
-        // The caret goes to the first document's step.
         let mut caret = None;
         for &src in &srcs {
             if let Some(s) = self.edit_doc(src, cx, |b| if redo { b.redo() } else { b.undo() })
@@ -234,9 +212,6 @@ impl EditorView {
         self.step(true, cx);
     }
 
-    // ------------------------------------------------------------ clipboard
-
-    /// The selected text; documents are joined with one blank line (CV-5).
     pub(super) fn selected_fragment(&self, cx: &App) -> Vec<Paragraph> {
         let mut out = Vec::new();
         for (k, (src, range)) in self.selected_ranges(cx).into_iter().enumerate() {
@@ -253,7 +228,6 @@ impl EditorView {
             return None;
         }
         let s = notation::write_fragment(&self.selected_fragment(cx));
-        // ED-24: plain text in canonical notation plus the private format.
         Some(ClipboardItem::new_string_with_json_metadata(
             s.clone(),
             serde_json::json!({ "format": "ruqoku/1", "notation": s }),
@@ -290,7 +264,6 @@ impl EditorView {
                 {
                     return Some(notation::parse_fragment(n));
                 }
-                // ED-25: plain text from elsewhere is read as canonical notation.
                 return Some(notation::parse_fragment(&notation::normalize_line_endings(s.text())));
             }
         }
@@ -303,12 +276,10 @@ impl EditorView {
         let Some((src, before, _)) = self.replace_selection(StepKind::Paste, &frag, InsertMode::Paste, cx) else {
             return;
         };
-        // TA-12: optionally indent pasted paragraphs.
         if count > 1 && self.model(src).read(cx).config().indent_pasted {
             let start_para = before.start().para;
             let sup = self.model(src).read(cx).config().assist.indent_suppressing.clone();
             let Some((_, at)) = self.sel.in_one() else { return };
-            // The step records the caret mapped through the indentation, so redo restores a valid one.
             let after = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Assist, at, |d| {
                     let (ch, after) = edit::format_indentation(d, start_para..start_para + count, &sup, at);
@@ -328,16 +299,12 @@ impl EditorView {
     }
 
     pub(super) fn paste_without_assists(&mut self, _: &PasteWithoutAssists, _: &mut Window, cx: &mut Context<Self>) {
-        // TA-18: no assist or conversion of any kind — the text is inserted literally.
         let Some(item) = cx.read_from_clipboard() else { return };
         let Some(t) = item.text() else { return };
         let frag: Vec<Paragraph> = notation::normalize_line_endings(&t).split('\n').map(Paragraph::new).collect();
         self.replace_selection(StepKind::Paste, &frag, InsertMode::Paste, cx);
     }
 
-    // ------------------------------------------------------------ span commands
-
-    /// The selection for a span command, which works inside one document.
     fn span_selection(&mut self, cx: &mut Context<Self>) -> Option<(usize, Selection)> {
         if self.composing.is_some() {
             return None;
@@ -364,7 +331,6 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Select the target so it is visible while editing.
         self.sel = ViewSelection::local(
             src,
             Selection::new(Pos::new(target.para, target.range.start), Pos::new(target.para, target.range.end)),
@@ -377,7 +343,6 @@ impl EditorView {
         cx.subscribe_in(&pop, window, move |this: &mut Self, _, ev: &RubyPopoverEvent, window, cx| {
             match ev {
                 RubyPopoverEvent::Confirm(target, text) => {
-                    // The document may have moved in the view meanwhile.
                     if let Some(src) = this.sources.iter().position(|s| s.model == model) {
                         this.apply_ruby(src, target.clone(), text.clone(), cx);
                     }
@@ -416,7 +381,6 @@ impl EditorView {
     pub(super) fn emphasis(&mut self, _: &Emphasis, _: &mut Window, cx: &mut Context<Self>) {
         let Some((src, before)) = self.span_selection(cx) else { return };
         if before.is_empty() {
-            // RB-9: remove the span at the caret, or hint.
             let caret = before.head;
             let r = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Span, before, |d| match edit::remove_emphasis_at(d, caret) {
@@ -451,8 +415,6 @@ impl EditorView {
         });
         self.touch(cx);
     }
-
-    // ------------------------------------------------------------ warnings and formatting
 
     pub(super) fn quick_fix(&mut self, _: &QuickFix, _: &mut Window, cx: &mut Context<Self>) {
         let h = self.sel.head;
@@ -497,11 +459,9 @@ impl EditorView {
         self.touch(cx);
     }
 
-    /// Moves the caret to the next convention warning, in this document or a later one (TA-15).
     pub fn goto_next_warning(&mut self, cx: &mut Context<Self>) {
         let h = self.sel.head;
         let n = self.sources.len();
-        // The caret's document after the caret, the following documents, then from the top.
         for k in 0..=n {
             let src = (h.src + k) % n;
             let m = self.model(src).read(cx);
@@ -521,7 +481,6 @@ impl EditorView {
     }
 
     pub(super) fn format_indentation(&mut self, _: &FormatIndentation, _: &mut Window, cx: &mut Context<Self>) {
-        // The selected paragraphs, or every paragraph shown.
         let parts: Vec<(usize, std::ops::Range<usize>)> = if self.sel.is_empty() {
             (0..self.sources.len()).map(|src| (src, 0..self.rows.paras(src))).collect()
         } else {
@@ -533,7 +492,6 @@ impl EditorView {
                 let m = self.model(src).read(cx);
                 (m.config().assist.indent_suppressing.clone(), m.doc().clone(), m.item().clone())
             };
-            // SN-3: over a whole document, its text before is kept as a snapshot.
             let whole = range.start == 0 && range.end >= text.len();
             let before = self.sel_in(src).unwrap_or_default();
             let r = self.edit_doc(src, cx, |b| {
@@ -558,8 +516,6 @@ impl EditorView {
         }
         self.touch(cx);
     }
-
-    // ------------------------------------------------------------ view commands
 
     pub(super) fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
         self.set_zoom(self.zoom + 0.1, cx);

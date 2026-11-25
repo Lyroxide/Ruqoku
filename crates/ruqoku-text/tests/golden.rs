@@ -1,18 +1,3 @@
-//! §20.10 "Text engine": golden tests. The engine's positioned output for a
-//! corpus of paragraphs is compared, in both writing modes, with the results
-//! stored in `tests/golden/`.
-//!
-//! When a change to the engine moves glyphs on purpose, check the difference
-//! the failure shows, then store the new results:
-//!
-//! ```text
-//! RUQOKU_BLESS=1 cargo test -p ruqoku-text --test golden
-//! ```
-//!
-//! The stored results name the font files they were made with. Fonts fetched
-//! again from a newer upstream release give other glyphs; the failure then
-//! says so first.
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,10 +11,8 @@ use ruqoku_core::text::Strictness;
 use ruqoku_text::layout::{ClusterBox, PGlyph, RubyBox};
 use ruqoku_text::{Engine, FontRegistry, GlyphKind, Layer, ParagraphLayout, Style};
 
-/// Line length in characters: short, so that the corpus meets line edges.
 const CHARS: f32 = 8.0;
 
-/// Paragraphs in notation (§5.2), each named for what it exercises.
 fn corpus() -> Vec<(String, String)> {
     let mut c: Vec<(String, String)> = [
         ("plain text across lines", "あいうえおかきくけこさしすせそたちつてと"),
@@ -75,8 +58,7 @@ fn style(e: &Engine, mode: WritingMode) -> Style {
     }
 }
 
-/// A number as stored: two decimals, and no negative zero.
-fn n(x: f32) -> String {
+fn format_coord(x: f32) -> String {
     let x = if x.abs() < 0.005 { 0.0 } else { x };
     format!("{x:.2}")
 }
@@ -92,7 +74,8 @@ fn render(e: &Engine, mode: WritingMode) -> String {
         let f = e.fonts.face(id);
         writeln!(out, "face {i}: {} {}", f.family, f.private_name).unwrap();
     }
-    writeln!(out, "size {} pitch {} line {}", n(st.size), n(st.pitch), n(st.line_length)).unwrap();
+    writeln!(out, "size {} pitch {} line {}", format_coord(st.size), format_coord(st.pitch), format_coord(st.line_length))
+        .unwrap();
     for (name, text) in corpus() {
         let p = notation::read_paragraph(&text);
         let l = e.layout(&p, &st);
@@ -104,14 +87,22 @@ fn render(e: &Engine, mode: WritingMode) -> String {
 
 fn paragraph(out: &mut String, text: &str, l: &ParagraphLayout, face_no: &dyn Fn(ruqoku_text::FaceId) -> String) {
     for (i, line) in l.lines.iter().enumerate() {
-        writeln!(out, "line {i} {}..{} {:?} extent {}", line.start, line.end, &text[line.start..line.end], n(line.extent))
-            .unwrap();
+        writeln!(
+            out,
+            "line {i} {}..{} {:?} extent {}",
+            line.start,
+            line.end,
+            &text[line.start..line.end],
+            format_coord(line.extent)
+        )
+        .unwrap();
     }
     for c in &l.clusters {
         let ClusterBox { start, end, line, inline0, inline1, tcy } = *c;
-        write!(out, "cluster {start}..{end} line {line} inline {}..{}", n(inline0), n(inline1)).unwrap();
+        write!(out, "cluster {start}..{end} line {line} inline {}..{}", format_coord(inline0), format_coord(inline1))
+            .unwrap();
         if let Some((b0, b1)) = tcy {
-            write!(out, " cell {}..{}", n(b0), n(b1)).unwrap();
+            write!(out, " cell {}..{}", format_coord(b0), format_coord(b1)).unwrap();
         }
         out.push('\n');
     }
@@ -128,18 +119,25 @@ fn paragraph(out: &mut String, text: &str, l: &ParagraphLayout, face_no: &dyn Fn
             GlyphKind::Emoji(s) => format!("emoji {s}"),
             GlyphKind::Tofu(c) => format!("tofu U+{:04X}", *c as u32),
         };
-        writeln!(out, "glyph {layer} {kind} face {} #{glyph} size {} at {} {}", face_no(*face), n(*size), n(*inline), n(*block))
-            .unwrap();
+        writeln!(
+            out,
+            "glyph {layer} {kind} face {} #{glyph} size {} at {} {}",
+            face_no(*face),
+            format_coord(*size),
+            format_coord(*inline),
+            format_coord(*block)
+        )
+        .unwrap();
     }
     for r in &l.rubies {
         let RubyBox { span, line, inline0, inline1, block0, block1, truncated } = *r;
         writeln!(
             out,
             "ruby span {span} line {line} inline {}..{} block {}..{}{}",
-            n(inline0),
-            n(inline1),
-            n(block0),
-            n(block1),
+            format_coord(inline0),
+            format_coord(inline1),
+            format_coord(block0),
+            format_coord(block1),
             if truncated { " truncated" } else { "" }
         )
         .unwrap();
@@ -192,8 +190,6 @@ fn horizontal_layout_matches_the_stored_results() {
     check(WritingMode::Horizontal, "horizontal.txt");
 }
 
-/// The corpus covers what §20.10 asks of it: each of the ten marks becomes
-/// an emphasis span, and ruby is read as ruby.
 #[test]
 fn the_corpus_is_read_as_meant() {
     use ruqoku_core::doc::{Mark, SpanKind};

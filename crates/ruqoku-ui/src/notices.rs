@@ -1,6 +1,3 @@
-//! Notices: brief messages in a corner of the project window, some with
-//! "Show" links into the text (EX-3). Every part of the window posts here.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -17,7 +14,6 @@ use ruqoku_editor::Translate;
 
 use crate::theme::chrome;
 
-/// A place in a document, for "Show" links (EX-3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Jump {
     pub item: ItemId,
@@ -29,16 +25,12 @@ pub struct Notice {
     pub text: String,
     pub detail: Vec<(String, Option<Jump>)>,
     pub error: bool,
-    /// A button that acts on what the notice reports.
     pub action: Option<NoticeAction>,
 }
 
-/// What a notice's button does; whoever posts the notice carries it out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoticeAction {
-    /// Writes what loading or rescanning repaired in memory (AS-20).
     SaveRepairs,
-    /// Opens the folder an export wrote to (EX-7).
     OpenFolder(PathBuf),
 }
 
@@ -52,13 +44,11 @@ impl NoticeAction {
 }
 
 pub enum NoticeEvent {
-    /// The writer followed a "Show" link.
     Show(Jump),
     /// The writer pressed a notice's button; the notice goes.
     Action(NoticeAction),
 }
 
-/// At most this many notices are shown; a new one pushes out the oldest.
 const SHOWN: usize = 4;
 const LINGER: Duration = Duration::from_secs(5);
 
@@ -81,7 +71,6 @@ impl Notices {
         self.post_with(text.into(), Vec::new(), true, true, None, cx);
     }
 
-    /// A notice, with a button that acts on what it reports when there is an `action`.
     pub fn post_with(
         &mut self,
         text: String,
@@ -155,12 +144,10 @@ impl Render for Notices {
                                 .on_click(cx.listener(move |n, _, _, cx| n.dismiss(id, cx))),
                         ),
                 );
-            // An export of a whole manuscript can list many; they scroll.
             let mut detail = div()
                 .id(SharedString::from(format!("notice-detail-{id}")))
                 .max_h(px(240.0))
                 .overflow_y_scroll()
-                // The wheel scrolls the list, not the text under it.
                 .occlude()
                 .flex()
                 .flex_col()

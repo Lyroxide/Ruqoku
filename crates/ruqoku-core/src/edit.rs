@@ -27,7 +27,6 @@ pub struct Change {
     pub new: Vec<Arc<Paragraph>>,
 }
 
-/// Whether `doc` has `paras` from paragraph `start`.
 fn holds(doc: &Document, start: usize, paras: &[Arc<Paragraph>]) -> bool {
     doc.paragraphs()
         .get(start..start + paras.len())
@@ -92,7 +91,6 @@ impl Change {
     /// replaces nothing.
     pub fn replacement(&self) -> Replacement {
         let (old, new, start) = (&self.old, &self.new, self.start);
-        // Whole paragraphs inserted or removed; the engine does not make these.
         if old.is_empty() || new.is_empty() {
             let at = Pos::new(start, 0);
             return Replacement {
@@ -100,8 +98,6 @@ impl Change {
                 inserted_end: Pos::new(start + new.len(), 0),
             };
         }
-        // The texts are read as old and new paragraphs joined by line feeds;
-        // the difference lies between their common prefix and suffix.
         let mut i = 0;
         while i + 1 < old.len() && i + 1 < new.len() && old[i].text == new[i].text {
             i += 1;
@@ -117,7 +113,6 @@ impl Change {
             if k < o.len() || k < n.len() || io == 1 || inn == 1 {
                 break;
             }
-            // Whole paragraphs alike: the line feed before them is shared too.
             suffix += 1;
             io -= 1;
             inn -= 1;
@@ -132,12 +127,10 @@ impl Change {
     }
 }
 
-/// The length of paragraphs' texts joined by line feeds.
 fn joined_len(paras: &[Arc<Paragraph>]) -> usize {
     paras.iter().map(|p| p.text.len() + 1).sum::<usize>().saturating_sub(1)
 }
 
-/// The paragraph and offset of byte `x` of paragraphs' texts joined by line feeds.
 fn locate(paras: &[Arc<Paragraph>], mut x: usize) -> (usize, usize) {
     for (i, p) in paras.iter().enumerate() {
         if x <= p.text.len() {
@@ -148,7 +141,6 @@ fn locate(paras: &[Arc<Paragraph>], mut x: usize) -> (usize, usize) {
     unreachable!("offset beyond the paragraphs")
 }
 
-/// The bytes `a` and `b` share at their start, ending on a character boundary.
 fn common_prefix(a: &str, b: &str) -> usize {
     let mut n = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
     while !a.is_char_boundary(n) {
@@ -157,7 +149,6 @@ fn common_prefix(a: &str, b: &str) -> usize {
     n
 }
 
-/// The bytes `a` and `b` share at their end, starting on a character boundary.
 fn common_suffix(a: &str, b: &str) -> usize {
     let mut n = a.bytes().rev().zip(b.bytes().rev()).take_while(|(x, y)| x == y).count();
     while !a.is_char_boundary(a.len() - n) {
@@ -182,7 +173,6 @@ impl Replacement {
     }
 }
 
-/// The result of an edit.
 #[derive(Clone, Debug)]
 pub struct Edit {
     pub change: Change,
@@ -212,7 +202,6 @@ fn map_pos(p: Pos, range: &Range<Pos>, ins_end: Pos, after: bool) -> Pos {
         let delta = ins_end.para as isize - b.para as isize;
         return Pos::new((p.para as isize + delta) as usize, p.off);
     }
-    // Inside the replaced range.
     if after { ins_end } else { a }
 }
 
@@ -234,8 +223,6 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
     let ins_nonempty = ins_len > 0;
     let multi = frag.len() > 1;
 
-    // The host: a span the edit lands inside (§5.1 "Insert text strictly inside",
-    // "Delete part of the text").
     let host: Option<Span> = if same {
         pa.spans
             .iter()
@@ -251,7 +238,6 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
         None
     };
 
-    // Left and right remainders with their spans clipped.
     let mut left_spans: Vec<Span> = Vec::new();
     for s in &pa.spans {
         if Some(s) == host.as_ref() {
@@ -260,9 +246,8 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
         if s.end <= a.off {
             left_spans.push(s.clone());
         } else if s.start < a.off {
-            // Partial overlap from the left.
             if s.kind.is_ruby() && ins_nonempty {
-                continue; // "Replace a range that partly overlaps the span": ruby removed.
+                continue;
             }
             left_spans.push(Span::new(s.start, a.off, s.kind.clone()));
         }
@@ -282,7 +267,6 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
         }
     }
 
-    // Inserted content's own spans, per mode and host.
     let host_kind = host.as_ref().map(|h| h.kind.clone());
     let frag_spans = |p: &Paragraph| -> Vec<Span> {
         match (mode, &host_kind) {
@@ -291,8 +275,6 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
             (InsertMode::Paste, _) => p.spans.clone(),
         }
     };
-    // Coverage of inserted text by a host emphasis: the inserted text minus
-    // pasted spans (pasted ruby keeps its ruby, pasted emphasis its mark).
     let host_cover = |p: &Paragraph, own: &[Span]| -> Vec<Range<usize>> {
         let mut out = Vec::new();
         let mut pos = 0;
@@ -334,15 +316,12 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
             match &h.kind {
                 SpanKind::Ruby(r) => {
                     if !multi {
-                        // Joins the base; reading unchanged. A forbidden character
-                        // removes the ruby (normalize).
                         let start = h.start;
                         let end = ins_end + h_right_len;
                         if text[start..end].chars().all(allowed_in_ruby_base) {
                             spans.push(Span::new(start, end, SpanKind::Ruby(r.clone())));
                         }
                     }
-                    // A paragraph break inside a ruby removes it; base text stays.
                 }
                 SpanKind::Emphasis(_) => {
                     if i == 0 && !h_left.is_empty() {
@@ -378,7 +357,6 @@ pub fn delete(doc: &mut Document, range: Range<Pos>) -> Edit {
     replace(doc, range, &[Paragraph::default()], InsertMode::Typed)
 }
 
-/// Replaces a paragraph's spans wholesale (span commands). Text is unchanged.
 fn set_spans(doc: &mut Document, para: usize, spans: Vec<Span>) -> Change {
     let old = doc.para_arc(para).clone();
     let p = Paragraph::with_spans(old.text.clone(), spans);
@@ -443,13 +421,11 @@ pub fn ruby_target(doc: &Document, sel: Range<Pos>) -> Result<RubyTarget, SpanCo
     let p = doc.para(a.para);
     if a.off == b.off {
         let off = a.off;
-        // Inside or directly beside a ruby span (RB-2).
         if let Some(s) = p.spans.iter().find(|s| s.kind.is_ruby() && s.start <= off && off <= s.end)
             && let SpanKind::Ruby(r) = &s.kind
         {
             return Ok(RubyTarget { para: a.para, range: s.range(), existing: Some(r.clone()) });
         }
-        // Directly after a run of kanji (RB-3), not crossing a ruby.
         let before = &p.text[..off];
         let mut start = off;
         for (i, c) in before.char_indices().rev() {
@@ -464,7 +440,6 @@ pub fn ruby_target(doc: &Document, sel: Range<Pos>) -> Result<RubyTarget, SpanCo
         return Ok(RubyTarget { para: a.para, range: start..off, existing: None });
     }
     let r = a.off..b.off;
-    // A selection that cuts through a ruby span disables the command (RB-4).
     for s in &p.spans {
         if s.kind.is_ruby() && s.start < r.end && r.start < s.end && !(r.start <= s.start && s.end <= r.end) {
             return Err(SpanCommandError::CutsThroughRuby);
@@ -483,12 +458,20 @@ pub fn ruby_target(doc: &Document, sel: Range<Pos>) -> Result<RubyTarget, SpanCo
 /// Applies (or with empty `ruby`, removes) ruby over a target (RB-1, RB-2, RB-4, ED-2).
 pub fn apply_ruby(doc: &mut Document, target: &RubyTarget, ruby: &str) -> Result<Change, SpanCommandError> {
     let p = doc.para(target.para);
-    let r = target.range.clone();
+    let bounds = text::grapheme_boundaries(&p.text);
+    let snap_floor = |o: usize| match bounds.binary_search(&o.min(p.text.len())) {
+        Ok(_) => o.min(p.text.len()),
+        Err(i) => bounds[i - 1],
+    };
+    let snap_ceil = |o: usize| match bounds.binary_search(&o.min(p.text.len())) {
+        Ok(_) => o.min(p.text.len()),
+        Err(i) => bounds[i],
+    };
+    let r = snap_floor(target.range.start)..snap_ceil(target.range.end);
     if !p.text[r.clone()].chars().all(allowed_in_ruby_base) {
         return Err(SpanCommandError::ForbiddenCharacter);
     }
     let ruby = ruby.trim_matches(['\n', '\r']);
-    // Remove fully contained rubies (replaced by the new one) and emphasis on the range.
     let mut spans: Vec<Span> =
         p.spans.iter().filter(|s| !(s.kind.is_ruby() && r.start <= s.start && s.end <= r.end)).cloned().collect();
     if ruby.is_empty() {
@@ -500,14 +483,9 @@ pub fn apply_ruby(doc: &mut Document, target: &RubyTarget, ruby: &str) -> Result
     }
     spans = subtract(&spans, &r, |s| !s.kind.is_ruby());
     spans.push(Span::new(r.start, r.end, SpanKind::Ruby(ruby.to_string())));
-    // A target can end inside a grapheme cluster. Normalising then snaps the
-    // new span and what is left of an old one onto the same range, and the
-    // earlier of two equal spans wins, so the new one must come first.
-    spans.sort_by_key(|s| s.start);
     Ok(set_spans(doc, target.para, spans))
 }
 
-/// Result of an emphasis command.
 #[derive(Clone, Debug, Default)]
 pub struct EmphasisOutcome {
     pub changes: Vec<Change>,
@@ -515,7 +493,6 @@ pub struct EmphasisOutcome {
     pub skipped_ruby: bool,
 }
 
-/// Grapheme ranges of `range` in `p` that carry no ruby.
 fn non_ruby_clusters(p: &Paragraph, range: Range<usize>) -> Vec<Range<usize>> {
     let b = text::grapheme_boundaries(&p.text);
     b.windows(2)
@@ -525,9 +502,6 @@ fn non_ruby_clusters(p: &Paragraph, range: Range<usize>) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Each paragraph from `a` to `b` with the part of it selected, when not
-/// empty, and the grapheme clusters there that carry no ruby; and whether
-/// any selected cluster carries ruby (ED-2).
 fn selected_clusters(doc: &Document, a: Pos, b: Pos) -> (Vec<(usize, Range<usize>, Vec<Range<usize>>)>, bool) {
     let mut parts = Vec::new();
     let mut skipped_ruby = false;
@@ -576,7 +550,6 @@ pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
     out
 }
 
-/// The emphasis span containing or touching the caret (RB-9, RB-11).
 fn emphasis_at(doc: &Document, caret: Pos) -> Option<Span> {
     doc.para(caret.para).spans.iter().find(|s| !s.kind.is_ruby() && s.start <= caret.off && caret.off <= s.end).cloned()
 }
@@ -676,24 +649,20 @@ mod tests {
 
     #[test]
     fn format_indentation_maps_the_selection() {
-        // Paste of "x\n　「x」" with the caret at the end: the suppressed indent is removed.
         let mut d = doc("x\n\u{3000}「x」");
         let end = Pos::new(1, "\u{3000}「x」".len());
         let (ch, sel) = format_indentation(&mut d, 0..2, &['「'], Selection::caret(end));
         assert_eq!(ch.len(), 2);
         assert_eq!(sel, Selection::caret(Pos::new(1, "「x」".len())));
         assert_eq!(d.clamp(sel.head), sel.head);
-        // A caret at a paragraph start moves after the added indent.
         let mut d = doc("a\nb");
         let (_, sel) = format_indentation(&mut d, 0..2, &[], Selection::caret(Pos::new(1, 0)));
         assert_eq!(sel, Selection::caret(Pos::new(1, 3)));
-        // A backward selection over both paragraphs keeps both indents inside it.
         let mut d = doc("a\nb");
         let (_, sel) = format_indentation(&mut d, 0..2, &[], Selection::new(Pos::new(1, 1), Pos::new(0, 0)));
         assert_eq!(sel, Selection::new(Pos::new(1, 4), Pos::new(0, 0)));
     }
 
-    // One test per row of "How edits affect spans" (§5.1).
     #[test]
     fn insert_strictly_inside() {
         let mut d = doc("｜漢字《かんじ》");
@@ -736,7 +705,6 @@ mod tests {
         let mut d = doc("《《強調》》");
         delete(&mut d, pos(0)..pos(3));
         assert_eq!(p0(&d), "《《調》》");
-        // Deleting past the edge shrinks the base too.
         let mut d = doc("｜漢字《かんじ》です");
         delete(&mut d, pos(3)..pos(9));
         assert_eq!(p0(&d), "｜漢《かんじ》す");
@@ -795,7 +763,6 @@ mod tests {
         let mut d = doc("《《強調》》");
         replace(&mut d, pos(3)..pos(3), &frag, InsertMode::Paste);
         assert_eq!(p0(&d), "《《強》》｜東京《とうきょう》《《と強調》》");
-        // Pasted emphasis with another mark keeps its mark.
         let frag = vec![read_paragraph("｜点《●》")];
         let mut d = doc("《《強調》》");
         replace(&mut d, pos(3)..pos(3), &frag, InsertMode::Paste);
@@ -856,16 +823,12 @@ mod tests {
         assert_eq!(p0(&d), "｜東京へ《とうきょうへ》");
         let d = doc("あ｜い");
         assert_eq!(ruby_target(&d, pos(0)..pos(9)), Err(SpanCommandError::ForbiddenCharacter));
-        // Ruby removes emphasis on its range.
         let mut d = doc("《《強調》》");
         let t = ruby_target(&d, pos(0)..pos(3)).unwrap();
         apply_ruby(&mut d, &t, "きょう").unwrap();
         assert_eq!(p0(&d), "｜強《きょう》《《調》》");
     }
 
-    /// A target that ends inside a grapheme cluster (in-pane find selects by
-    /// character) still takes the new mark: what is left of the old emphasis
-    /// snaps onto the same cluster, and the mark asked for wins.
     #[test]
     fn a_mark_on_part_of_a_cluster_replaces_its_emphasis() {
         let mut d = doc("《《a\u{301}》》");
@@ -883,23 +846,18 @@ mod tests {
         assert_eq!(p0(&d), "《《強調》》する");
         toggle_emphasis(&mut d, pos(0)..pos(6));
         assert_eq!(p0(&d), "強調する");
-        // Mixed: keeps existing marks.
         let mut d = doc("｜強《●》調");
         toggle_emphasis(&mut d, pos(0)..pos(6));
         assert_eq!(p0(&d), "｜強《●》《《調》》");
-        // Several paragraphs: one decision for the whole selection.
         let mut d = doc("《《強調》》\n普通");
         toggle_emphasis(&mut d, Pos::new(0, 0)..Pos::new(1, 6));
         assert_eq!(crate::notation::write_document(&d), "《《強調》》\n《《普通》》\n");
-        // Skips ruby.
         let mut d = doc("｜漢《かん》字");
         let o = toggle_emphasis(&mut d, pos(0)..pos(6));
         assert!(o.skipped_ruby);
         assert_eq!(p0(&d), "｜漢《かん》《《字》》");
-        // Remove at caret.
         remove_emphasis_at(&mut d, pos(4)).unwrap();
         assert_eq!(p0(&d), "｜漢《かん》字");
-        // Set mark.
         let mut d = doc("《《強調》》");
         set_emphasis_mark(&mut d, pos(3)..pos(3), Mark::Explicit(ExplicitMark::TriangleOpen));
         assert_eq!(p0(&d), "｜強調《△》");
@@ -914,7 +872,6 @@ mod tests {
         assert_eq!(d.plain_text(), "　雨\n「はい」\n「いいえ」\n\n　既に");
     }
 
-    /// The replacement of the edit that replaces `range` in `text` with `ins`.
     fn replacement_of(text: &str, range: Range<Pos>, ins: &str) -> Replacement {
         let mut d = Document::from_plain(text);
         let frag: Vec<Paragraph> = ins.split('\n').map(Paragraph::new).collect();
@@ -924,30 +881,25 @@ mod tests {
     #[test]
     fn replacement_narrows_to_the_differing_text() {
         let p = Pos::new;
-        // Typing inside a paragraph.
         let r = replacement_of("一二\n三四五\n六", p(1, 3)..p(1, 3), "あい");
         assert_eq!(r, Replacement { range: p(1, 3)..p(1, 3), inserted_end: p(1, 9) });
         assert_eq!(r.map(p(1, 6), false), p(1, 12));
         assert_eq!(r.map(p(1, 3), false), p(1, 3));
         assert_eq!(r.map(p(1, 3), true), p(1, 9));
         assert_eq!(r.map(p(2, 3), false), p(2, 3));
-        // A paragraph break moves the rest of the paragraph and the paragraphs after it.
         let r = replacement_of("一二\n三四五\n六", p(1, 3)..p(1, 3), "\n");
         assert_eq!(r.map(p(1, 6), false), p(2, 3));
         assert_eq!(r.map(p(2, 0), false), p(3, 0));
         assert_eq!(r.map(p(0, 6), false), p(0, 6));
-        // Deleting across paragraphs: positions inside go to its start.
         let r = replacement_of("一二\n三四五\n六", p(0, 3)..p(1, 6), "");
         assert_eq!(r.range, p(0, 3)..p(1, 6));
         assert_eq!(r.map(p(1, 3), false), p(0, 3));
         assert_eq!(r.map(p(1, 9), false), p(0, 6));
         assert_eq!(r.map(p(2, 3), false), p(1, 3));
-        // Replacing with the same text replaces nothing.
         let r = replacement_of("一二三", p(0, 3)..p(0, 6), "二");
         assert!(r.range.is_empty());
         assert_eq!(r.map(p(0, 3), false), p(0, 3));
         assert_eq!(r.map(p(0, 6), false), p(0, 6));
-        // A repeated character: the difference is placed last.
         let r = replacement_of("ああ", p(0, 0)..p(0, 0), "あ");
         assert_eq!(r, Replacement { range: p(0, 6)..p(0, 6), inserted_end: p(0, 9) });
     }
@@ -964,12 +916,10 @@ mod tests {
     #[test]
     fn whole_paragraph_changes_map_like_line_edits() {
         let para = |s: &str| Arc::new(Paragraph::new(s));
-        // Two paragraphs inserted before paragraph 1.
         let c = Change { start: 1, old: vec![], new: vec![para("x"), para("y")] };
         let r = c.replacement();
         assert_eq!(r.map(Pos::new(1, 2), false), Pos::new(3, 2));
         assert_eq!(r.map(Pos::new(0, 2), false), Pos::new(0, 2));
-        // Paragraphs 1 and 2 removed.
         let c = Change { start: 1, old: vec![para("x"), para("y")], new: vec![] };
         let r = c.replacement();
         assert_eq!(r.map(Pos::new(2, 1), false), Pos::new(1, 0));
@@ -987,7 +937,6 @@ mod proptests {
             .prop_map(|v| v.concat())
     }
 
-    /// The position at byte `x` of a document's text joined by line feeds, and back.
     fn pos_at(d: &Document, mut x: usize) -> Pos {
         for (i, p) in d.paragraphs().iter().enumerate() {
             if x <= p.text.len() {
@@ -1007,8 +956,6 @@ mod proptests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(3000))]
 
-        /// The narrowed replacement describes the edit exactly, and positions
-        /// keep the text on their side of it.
         #[test]
         fn replacement_describes_the_edit(t in text(), a in 0usize..40, b in 0usize..40, ins in text()) {
             let before = Document::from_plain(&t);
@@ -1032,7 +979,6 @@ mod proptests {
                 } else {
                     prop_assert_eq!(m, ra);
                 }
-                // Paragraphs the change does not touch move exactly as the edit says.
                 if p.para < e.change.start || p.para >= e.change.start + e.change.old.len() {
                     prop_assert_eq!(r.map(p, false), e.map(p, false));
                 }

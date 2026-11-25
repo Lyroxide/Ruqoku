@@ -1,6 +1,3 @@
-//! Editor commands (§5, AR-17). Their labels and default keys are in
-//! `ruqoku_core::keymap`, and `crate::keymap` binds them.
-
 gpui_kit::actions!(
     rq_editor,
     [

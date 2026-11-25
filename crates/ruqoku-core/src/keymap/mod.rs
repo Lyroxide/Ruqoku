@@ -117,7 +117,6 @@ impl Scope {
     }
 }
 
-/// Keys that run a command in a scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
     pub command: &'static Command,
@@ -140,13 +139,10 @@ pub enum Problem {
     /// The file could not be read or is not TOML, so none of it applies.
     #[error("keymap.toml could not be read: {0}")]
     Unreadable(String),
-    /// A table whose name is not a scope.
     #[error("[{0}] is not a scope")]
     UnknownScope(String),
-    /// A scope given a value that is not a table of commands.
     #[error("{} should be a table of commands", .0.id())]
     NotATable(Scope),
-    /// An entry naming no command.
     #[error("[{}] {command} is not a command", scope.id())]
     UnknownCommand { scope: Scope, command: String },
     /// An entry that is not a list of keys, or has keys that do not parse.
@@ -165,7 +161,6 @@ pub struct Keymap {
     platform: Platform,
     bindings: Vec<Binding>,
     problems: Vec<Problem>,
-    /// What it was made from, which the shortcut editor changes (SH-21).
     overrides: Overrides,
 }
 
@@ -300,7 +295,6 @@ impl Keymap {
         self.bindings.iter().filter(move |b| b.competes(scope, keys))
     }
 
-    /// Every pair of bindings of different commands that compete.
     #[cfg(test)]
     pub fn conflicts(&self) -> Vec<(&Binding, &Binding)> {
         let mut out = Vec::new();
@@ -324,5 +318,4 @@ impl Keymap {
     }
 }
 
-/// Keys from `keymap.toml` by scope and command id.
 type UserKeys = BTreeMap<(Scope, &'static str), Vec<Keys>>;

@@ -37,7 +37,6 @@ struct Key {
     text: Box<str>,
 }
 
-/// A two-generation cache: an approximation of LRU with O(1) operations.
 pub struct ShapeCache {
     young: HashMap<Key, Arc<[SGlyph]>>,
     old: HashMap<Key, Arc<[SGlyph]>>,
@@ -107,7 +106,6 @@ pub fn shape(face: &Face, dir: Dir, text: &str) -> Vec<SGlyph> {
         }
         Dir::Ttb => {
             buf.set_direction(Direction::TopToBottom);
-            // vert is on by default for vertical text; vrt2 where present.
             const F: [Feature; 2] = [
                 Feature { tag: Tag::new(b"vert"), value: 1, start: 0, end: u32::MAX },
                 Feature { tag: Tag::new(b"vrt2"), value: 1, start: 0, end: u32::MAX },
@@ -133,16 +131,19 @@ pub fn shape(face: &Face, dir: Dir, text: &str) -> Vec<SGlyph> {
         })
         .collect();
     if dir == Dir::Ttb && !face.has_vmtx {
-        // TY-22: no vertical metrics — one em per glyph, centred in the cell.
-        let asc = face.ascender * face.upem;
-        for g in &mut out {
-            let w = face.h_advance(g.glyph);
-            g.y_advance = -face.upem;
-            g.x_offset = -w / 2.0;
-            g.y_offset = -asc;
-        }
+        synthesize_vertical_metrics(face, &mut out);
     }
     out
+}
+
+fn synthesize_vertical_metrics(face: &Face, glyphs: &mut [SGlyph]) {
+    let asc = face.ascender * face.upem;
+    for g in glyphs {
+        let w = face.h_advance(g.glyph);
+        g.y_advance = -face.upem;
+        g.x_offset = -w / 2.0;
+        g.y_offset = -asc;
+    }
 }
 
 #[cfg(test)]

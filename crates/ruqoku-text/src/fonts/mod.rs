@@ -15,7 +15,6 @@ mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use ruqoku_core::font::FamilyId;
@@ -35,7 +34,6 @@ pub enum FontClass {
     Sans,
 }
 
-/// Why a family or a face cannot be used, to show beside the font (FN-6, FN-15).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FontError {
     #[error("no such font family")]
@@ -54,13 +52,11 @@ pub enum FontError {
     Rewrite(String),
 }
 
-/// One face of a family: a face in a font file (§18.3, FN-14).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FaceSource {
     pub path: PathBuf,
     /// Its place in a collection file; 0 in a single-face file.
     pub index: u32,
-    /// The weight the face is chosen by.
     pub weight: u16,
 }
 
@@ -70,25 +66,21 @@ impl FaceSource {
     }
 }
 
-/// A family the editor can use (§18).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Family {
     pub id: FamilyId,
     /// The name font menus show.
     pub name: String,
-    /// For the fallback chain (§18.6).
     pub class: FontClass,
     pub faces: Vec<FaceSource>,
 }
 
 impl Family {
-    /// The face closest to `weight`.
     fn nearest(&self, weight: u16) -> Option<&FaceSource> {
         self.faces.iter().min_by_key(|f| f.weight.abs_diff(weight))
     }
 }
 
-/// A family that ships with the application (§18.2).
 #[derive(Debug)]
 pub struct BundledFamily {
     pub id: &'static str,
@@ -159,11 +151,9 @@ pub const BUNDLED: &[BundledFamily] = &[
     BundledFamily { id: "klee-one", name: "Klee One", class: FontClass::Serif, files: &[(400, "KleeOne-Regular.ttf")] },
 ];
 
-/// The bundled faces every chain falls back to (§18.6).
 const SERIF_FALLBACK: &str = "noto-serif-jp";
 const SANS_FALLBACK: &str = "noto-sans-jp";
 
-/// Finds the application's asset folder.
 pub fn assets_dir() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("RUQOKU_ASSETS") {
@@ -184,15 +174,11 @@ pub fn assets_dir() -> Option<PathBuf> {
 
 #[derive(Default)]
 struct Inner {
-    /// The bundled families in the order of §18.2, then the others in the order added.
+    next_face: u32,
     families: Vec<Family>,
     faces: HashMap<FaceId, Arc<Face>>,
-    /// Loaded faces by file content and index, so a face is loaded once
-    /// however many paths lead to it.
     by_content: HashMap<ContentKey, FaceId>,
-    /// What each (path, index) of the current families loaded as, failures included.
     sources: HashMap<(PathBuf, u32), Result<FaceId, FontError>>,
-    /// Faces loaded but not yet given to the framework's text system.
     unregistered: Vec<FaceId>,
 }
 
@@ -201,18 +187,14 @@ impl Inner {
         self.families.iter().find(|f| &f.id == id)
     }
 
-    /// Forgets what a family's sources loaded as, so the files are read
-    /// again next time. Unchanged files lead back to the faces already loaded.
-    fn forget(&mut self, family: &Family) {
+    fn invalidate_source_cache(&mut self, family: &Family) {
         for s in &family.faces {
             self.sources.remove(&s.key());
         }
     }
 }
 
-/// The families and faces in use, shared by the text engine and the painter.
 pub struct FontRegistry {
-    next_face: AtomicU32,
     inner: RwLock<Inner>,
 }
 
@@ -221,7 +203,7 @@ impl FontRegistry {
     /// `bundled_dir` (the asset folder's `fonts`).
     pub fn new(bundled_dir: PathBuf) -> Self {
         let families = BUNDLED.iter().map(|b| b.family(&bundled_dir)).collect();
-        FontRegistry { next_face: AtomicU32::new(0), inner: RwLock::new(Inner { families, ..Inner::default() }) }
+        FontRegistry { inner: RwLock::new(Inner { families, ..Inner::default() }) }
     }
 
     /// The registry over the bundled fonts in the asset folder, if the folder can be found.
@@ -257,12 +239,11 @@ impl FontRegistry {
             return Err(FontError::NoFaces);
         }
         let mut inner = self.write();
-        // Its files may have changed since they were last read.
-        inner.forget(&family);
+        inner.invalidate_source_cache(&family);
         Ok(match inner.families.iter().position(|f| f.id == family.id) {
             Some(i) => {
                 let old = std::mem::replace(&mut inner.families[i], family);
-                inner.forget(&old);
+                inner.invalidate_source_cache(&old);
                 Some(old)
             }
             None => {
@@ -281,7 +262,7 @@ impl FontRegistry {
         let mut inner = self.write();
         let i = inner.families.iter().position(|f| &f.id == id).ok_or(FontError::UnknownFamily)?;
         let old = inner.families.remove(i);
-        inner.forget(&old);
+        inner.invalidate_source_cache(&old);
         Ok(old)
     }
 
@@ -312,7 +293,6 @@ impl FontRegistry {
             tracing::warn!(%family, path = %source.path.display(), error = %e, "font failed to load");
         }
         let mut inner = self.write();
-        // Only while the family still lists the source: it may have been removed meanwhile.
         if inner.family(family).is_some_and(|f| f.faces.contains(&source)) {
             inner.sources.insert(source.key(), result.clone());
         }
@@ -325,14 +305,14 @@ impl FontRegistry {
         if let Some(&id) = self.read().by_content.get(&key) {
             return Ok(id);
         }
-        // Parsed without the lock held; a number lost to a failure or a race is skipped.
-        let id = FaceId(self.next_face.fetch_add(1, Ordering::Relaxed));
-        let face = Face::parse(&file, key, id, family.clone())?;
+        let parsed = Face::parse(&file, key, family.clone())?;
         let mut inner = self.write();
         if let Some(&id) = inner.by_content.get(&key) {
             return Ok(id);
         }
-        inner.faces.insert(id, Arc::new(face));
+        let id = FaceId(inner.next_face);
+        inner.next_face += 1;
+        inner.faces.insert(id, Arc::new(parsed.into_face(id)));
         inner.by_content.insert(key, id);
         inner.unregistered.push(id);
         Ok(id)

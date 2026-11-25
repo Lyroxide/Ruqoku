@@ -1,5 +1,3 @@
-//! `keymap.toml`: the user's changes to the default keys (SH-23, §19.9).
-
 use std::path::{Path, PathBuf};
 
 use toml_edit::{Array, DocumentMut, Item, value};
@@ -103,7 +101,6 @@ impl Overrides {
         self.doc = DocumentMut::new();
     }
 
-    /// The entries that apply on `platform`; the rest go to `problems`.
     pub(super) fn entries(&self, platform: Platform, problems: &mut Vec<Problem>) -> UserKeys {
         let mut out = UserKeys::new();
         for (name, item) in self.doc.iter() {
@@ -132,7 +129,6 @@ impl Overrides {
     }
 }
 
-/// The keys of one entry, or the text that is not keys.
 fn keys_of(item: &Item, platform: Platform) -> Result<Vec<Keys>, String> {
     let Some(list) = item.as_array() else {
         return Err(item.to_string().trim().to_string());

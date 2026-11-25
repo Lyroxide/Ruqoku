@@ -1,26 +1,3 @@
-//! Tree commands and their undo stack (TR-3, TR-4, TR-6, TR-10, TR-11).
-//!
-//! Every change to items runs as a transaction: the command changes items in
-//! memory through [`Project::item_mut`], which records each item's state
-//! before its first change. On success the changed items are queued for
-//! writing and the recorded states become an undo entry; on failure they are
-//! put back and nothing is written. Undoing an entry is itself a transaction,
-//! and what it records becomes the redo entry, so undo and redo are the same
-//! mechanism and both survive rebalancing (PF-19).
-//!
-//! An item that did not exist before a command is undone by moving it to the
-//! trash, never by deleting it: the writer may have typed into it since.
-//!
-//! Compound commands (split and merge, ED-43 to ED-46) compose the `*_in`
-//! steps inside one transaction. Each structural step leaves the children
-//! index current, so the next step sees its result.
-//!
-//! What changes more than one file is written as one journaled operation
-//! (AS-15, AS-16): the item files, the texts, and the automatic snapshots
-//! taken first (SN-3). Entries that change texts carry them, the text they
-//! leave and the text they put back, so undo checks that the writer has not
-//! typed into the document since.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -100,7 +77,6 @@ impl StoreError {
     }
 }
 
-/// Where items go: next to a sibling, or at either end of a container.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
     Before(ItemId),
@@ -140,7 +116,6 @@ pub enum MetaChange {
     Kind(ItemKind),
 }
 
-/// Where on a tree row a dragged item is let go (TR-4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropAt {
     Before,
@@ -167,7 +142,6 @@ impl DropAt {
     }
 }
 
-/// A text of an item: a body, or a synopsis or notes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Text {
     Body(Document),
@@ -196,7 +170,6 @@ pub struct Outcome {
     pub texts: Vec<(ItemId, TextKind, Text)>,
 }
 
-/// The kinds of value an item can be given from the manifest (§7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueKind {
     Label,
@@ -222,29 +195,22 @@ pub struct Replacement {
     pub texts: Vec<(TextKind, Text, Text)>,
 }
 
-/// At least 100 steps (TR-11).
 const DEPTH: usize = 200;
 
 enum Target {
     State(Box<Item>),
-    /// The item did not exist: it goes to the trash.
     Trash,
 }
 
 struct Restore {
     id: ItemId,
-    /// The item file as the entry left it; anything else means the item
-    /// changed since, and the entry no longer applies.
     expect: String,
     target: Target,
 }
 
-/// A text an entry puts back.
 struct TextRestore {
     id: ItemId,
     kind: TextKind,
-    /// The text as the entry left it; anything else means the writer typed
-    /// since, and the entry no longer applies.
     expect: Text,
     target: Text,
 }
@@ -261,13 +227,10 @@ pub(super) struct History {
     redo: Vec<Entry>,
 }
 
-/// The state of each item a transaction touched, before its first change.
 pub(super) type Touched = Vec<(ItemId, Option<Item>)>;
 
 impl Project {
-    // ------------------------------------------------------------ transactions
 
-    /// The item, recording its state for the open transaction.
     pub(super) fn item_mut(&mut self, id: &ItemId) -> Option<&mut Item> {
         self.touch(id);
         self.items.get_mut(id)
@@ -288,9 +251,6 @@ impl Project {
         }
     }
 
-    /// Runs `f` as one transaction. On success every changed item is written
-    /// (AS-3) and the states before are returned; on failure they are put
-    /// back.
     pub(super) fn run<R>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<R, StoreError>,
@@ -301,7 +261,6 @@ impl Project {
         Ok((v, changed))
     }
 
-    /// Runs `f` as one transaction without writing anything.
     fn transact<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, StoreError>) -> Result<(R, Touched), StoreError> {
         assert!(self.tx.is_none(), "nested transaction");
         self.tx = Some(Vec::new());
@@ -335,10 +294,6 @@ impl Project {
         }
     }
 
-    /// Writes what a transaction changed. One changed item is simply queued
-    /// (AS-3); more, or any text, go into `op` after what it holds, then the
-    /// texts in the order given, and the whole is one journaled operation
-    /// (AS-15, AS-16).
     fn write_changed(&mut self, mut op: Operation, changed: &Touched, texts: &[(ItemId, TextKind, Text)]) {
         if op.is_empty() && texts.is_empty() && changed.len() <= 1 {
             for (id, _) in changed {
@@ -364,8 +319,6 @@ impl Project {
         }
     }
 
-    /// An entry for `changed`; `texts` lists each text the command wrote as
-    /// (item, kind, text before, text after).
     fn entry(&self, subject: Option<ItemId>, changed: Touched, texts: Vec<(ItemId, TextKind, Text, Text)>) -> Entry {
         let restores = changed
             .into_iter()
@@ -382,7 +335,6 @@ impl Project {
         Entry { subject, restores, texts }
     }
 
-    /// Records a finished command on the undo stack.
     pub(super) fn record(&mut self, subject: Option<ItemId>, changed: Touched) {
         self.record_with_texts(subject, changed, Vec::new());
     }
@@ -404,8 +356,6 @@ impl Project {
         self.history.redo.clear();
     }
 
-    /// Writes what a command changed and the texts `done` lists, and records
-    /// it with `undo`, each text it changed as (item, kind, before, after).
     fn finish(
         &mut self,
         op: Operation,
@@ -418,10 +368,6 @@ impl Project {
         done
     }
 
-    /// Undoes the last tree command (TR-11). `None` when there is nothing to
-    /// undo. An entry whose items changed since is dropped with
-    /// [`StoreError::Changed`]. Texts the entry puts back are compared with
-    /// the files; see [`Self::undo_with`] for documents open in panes.
     #[cfg(test)]
     pub fn undo(&mut self) -> Option<Result<Outcome, StoreError>> {
         self.undo_with(&|_, _| None)
@@ -451,8 +397,6 @@ impl Project {
         }))
     }
 
-    /// The current text of an item: from a pane, from the save queue, or
-    /// from its file.
     fn current_text(
         &self,
         id: &ItemId,
@@ -508,10 +452,6 @@ impl Project {
         Ok((self.entry(e.subject, changed, swapped), outcome))
     }
 
-    // ------------------------------------------------------------ places and keys
-
-    /// The parent a place is in and the index among its children, not
-    /// counting `moving`.
     fn locate(&self, place: &Place, moving: &[ItemId]) -> Result<(ItemId, usize), StoreError> {
         let sibling = |a: &ItemId| -> Result<(ItemId, usize), StoreError> {
             let it = self.items.get(a).ok_or(StoreError::NoSuchItem)?;
@@ -534,9 +474,6 @@ impl Project {
         self.children(parent).iter().filter(|c| !moving.contains(c)).cloned().collect()
     }
 
-    /// `k` order keys for items placed at `idx` among the children of
-    /// `parent` (not counting `moving`), rebalancing the siblings when no
-    /// keys fit (PF-19).
     fn alloc_keys(&mut self, parent: &ItemId, idx: usize, k: usize, moving: &[ItemId]) -> Vec<String> {
         let sibs = self.siblings(parent, moving);
         let order_of = |p: &Project, i: usize| p.items[&sibs[i]].order.clone();
@@ -565,7 +502,6 @@ impl Project {
         spread[idx..idx + k].to_vec()
     }
 
-    /// `ids` without repeats and without items inside another of them, in tree order.
     fn top_level(&self, ids: &[ItemId]) -> Result<Vec<ItemId>, StoreError> {
         let mut out: Vec<ItemId> = Vec::new();
         for id in ids {
@@ -594,7 +530,6 @@ impl Project {
         v
     }
 
-    /// Sibling indices from the top level down: sorting by it is tree order.
     fn tree_path(&self, id: &ItemId) -> Vec<usize> {
         let mut path = Vec::new();
         let mut cur = self.items.get(id);
@@ -612,7 +547,6 @@ impl Project {
         path
     }
 
-    /// Whether `parent` may hold items of `kinds` (§3.2, §3.3).
     fn check_container(&self, parent: &ItemId, kinds: impl IntoIterator<Item = ItemKind>) -> Result<(), StoreError> {
         let p = self.items.get(parent).ok_or(StoreError::NoSuchItem)?;
         if !p.kind.can_have_children() {
@@ -626,8 +560,6 @@ impl Project {
         }
         Ok(())
     }
-
-    // ------------------------------------------------------------ commands
 
     /// Creates an item at `place` (TR-3). It starts empty: its text file is
     /// written with its first text.
@@ -808,7 +740,6 @@ impl Project {
         let deleted = Some(Timestamp::now());
         for (id, key) in moving.iter().zip(keys) {
             let it = self.item_mut(id).unwrap();
-            // Only roots have no parent, and they were refused above.
             let from_parent = it.parent.replace(trash.clone()).ok_or(StoreError::Root)?;
             let from_order = std::mem::replace(&mut it.order, key);
             it.trash = Some(TrashInfo { from_parent, from_order, deleted });
@@ -850,7 +781,6 @@ impl Project {
         self.rebuild_children();
         Ok(())
     }
-    // ------------------------------------------------------------ texts (§6.6, §9)
 
     /// Splits a document at `at` (ED-43, ED-44): the text from `at` on moves
     /// into a new document placed directly after it, at the same level,
@@ -876,7 +806,6 @@ impl Project {
         let texts =
             vec![(new.clone(), TextKind::Body, Text::Body(tail.clone())), (id.clone(), TextKind::Body, Text::Body(head.clone()))];
         let items = changed.iter().map(|(i, _)| i.clone()).collect();
-        // The new document goes to the trash on undo, keeping its text.
         let undo = vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(head))];
         Ok(self.finish(op, changed, undo, Outcome { subject: Some(new), items, texts }))
     }
@@ -886,7 +815,6 @@ impl Project {
     pub fn merge_plan(&self, ids: &[ItemId]) -> Result<Vec<ItemId>, StoreError> {
         let mut plan = self.top_level(ids)?;
         if plan.len() != ids.iter().collect::<std::collections::HashSet<_>>().len() {
-            // An item inside another selected one: not siblings.
             return Err(StoreError::NotSiblings);
         }
         if let [one] = plan.as_slice() {
@@ -1013,11 +941,14 @@ impl Project {
                 *n = name.to_string();
             }
         });
-        // What an item is found by holds its keywords' names.
+        self.bump_revision_for_keyword_index(kind);
+        Ok(())
+    }
+
+    fn bump_revision_for_keyword_index(&mut self, kind: ValueKind) {
         if kind == ValueKind::Keyword {
             self.revision += 1;
         }
-        Ok(())
     }
 
     /// Recolours a label or keyword (MD-1, MD-4) to `color`, `#RRGGBB`.
@@ -1110,10 +1041,6 @@ impl Project {
         }
     }
 
-    /// Changes each item that has value `id` of `kind` with `item`, and the
-    /// manifest with `manifest`, and writes them as one journaled operation
-    /// (AS-15). This is not on the tree's undo stack, and the entries there,
-    /// which may name the value, are dropped.
     fn rewrite_users(
         &mut self,
         kind: ValueKind,
@@ -1281,7 +1208,6 @@ impl Project {
             for (top, title) in tops.iter().zip(&titles) {
                 let copy = p.copy_in(top, &Place::After(top.clone()), title)?;
                 copies.push((top.clone(), copy));
-                // Depth first, so that each parent's copy exists before its children's.
                 for d in p.subtree(top).into_iter().skip(1) {
                     let parent = p.items[&d].parent.clone().ok_or(StoreError::Root)?;
                     let into = copies.iter().find(|(o, _)| *o == parent).map(|(_, c)| c.clone());
@@ -1307,7 +1233,6 @@ impl Project {
         Ok(self.finish(Operation::journaled(&self.root, "duplicate"), changed, Vec::new(), done))
     }
 
-    /// A new item at `place` like `from`, titled `title`.
     fn copy_in(&mut self, from: &ItemId, place: &Place, title: &str) -> Result<ItemId, StoreError> {
         let src = self.items.get(from).ok_or(StoreError::NoSuchItem)?.clone();
         let id = self.create_in(src.kind, title, place)?;
@@ -1317,7 +1242,6 @@ impl Project {
         it.label = src.label;
         it.status = src.status;
         it.keywords = src.keywords;
-        // Properties this version does not know, such as a target, come along (PF-8).
         it.toml = src.toml;
         Ok(id)
     }
@@ -1337,7 +1261,6 @@ impl Project {
                 return Err(StoreError::NotText);
             }
         }
-        // Snapshots are named as the documents were before.
         let titles: Vec<String> = items.iter().map(|r| self.items[&r.id].title.clone()).collect();
         let ((), changed) = self.transact(|p| {
             for r in items {
@@ -1371,9 +1294,6 @@ impl Project {
     }
 }
 
-/// The text before and after `at`. At the start of a paragraph the head
-/// ends with the paragraph before; at the end of one the tail starts with
-/// the next, so neither gains an empty line.
 fn split_at(d: &Document, at: Pos) -> (Document, Document) {
     let (head_end, tail_start) = if at.para > 0 && at.off == 0 {
         (Pos::new(at.para - 1, d.para(at.para - 1).len()), at)
@@ -1388,8 +1308,6 @@ fn split_at(d: &Document, at: Pos) -> (Document, Document) {
     )
 }
 
-/// Bodies joined with one blank line between them (ED-45); empty ones are
-/// left out.
 fn join_bodies(bodies: &[Document]) -> Document {
     let mut paras: Vec<Arc<Paragraph>> = Vec::new();
     for b in bodies.iter().filter(|b| !b.is_empty()) {
@@ -1401,7 +1319,6 @@ fn join_bodies(bodies: &[Document]) -> Document {
     Document::from_arcs(paras)
 }
 
-/// Plain texts joined like bodies.
 fn join_plain(parts: &[String]) -> String {
     let parts: Vec<&str> = parts.iter().map(|p| p.trim_end_matches('\n')).filter(|p| !p.is_empty()).collect();
     parts.join("\n\n")

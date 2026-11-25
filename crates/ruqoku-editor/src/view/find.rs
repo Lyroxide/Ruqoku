@@ -1,19 +1,10 @@
-//! Find and replace in the view (ED-32 to ED-37). The view finds a query's
-//! matches in every document it shows, so in the Continuous view the whole
-//! stitched text (ED-37). It keeps them current as the text changes, paints
-//! them, and replaces them following the span rules of §5.1 (ED-36).
-//!
-//! Matches are cached per paragraph, keyed by the paragraph's address. An
-//! edit makes new paragraphs only where it changes text and shares the rest,
-//! so a keystroke searches one paragraph again, not every document.
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::{App, Context, EntityId};
 
-use ruqoku_core::doc::{Paragraph, Pos, SpanKind};
+use ruqoku_core::doc::{ParaKey, Paragraph, Pos, SpanKind};
 use ruqoku_core::edit::InsertMode;
 use ruqoku_core::history::{Group, Selection, StepKind};
 use ruqoku_core::search::{self, Matcher};
@@ -21,7 +12,6 @@ use ruqoku_text::Affinity;
 
 use super::{DocPos, EditorView, ViewSelection};
 
-/// What the view looks for.
 #[derive(Clone, Debug)]
 pub struct FindQuery {
     pub matcher: Matcher,
@@ -40,17 +30,13 @@ pub struct FindMatch {
     pub ruby: Option<usize>,
 }
 
-/// A paragraph's matches: byte ranges, each with the ruby span whose
-/// reading matched, if it was a reading.
 type ParaMatches = Arc<[(Range<usize>, Option<usize>)]>;
 
 pub(super) struct Find {
     pub(super) query: FindQuery,
-    /// Each source's model and buffer version when `matches` was found.
     seen: Vec<(EntityId, u64)>,
     pub(super) matches: Vec<FindMatch>,
-    /// The Arc keeps each address from being reused while it is a key.
-    paras: HashMap<usize, (Arc<Paragraph>, ParaMatches)>,
+    paras: HashMap<ParaKey, ParaMatches>,
 }
 
 impl Find {
@@ -58,14 +44,10 @@ impl Find {
         Find { query, seen: Vec::new(), matches: Vec::new(), paras: HashMap::new() }
     }
 
-    /// Forgets which texts the matches were found in, after the documents
-    /// shown changed.
     pub(super) fn invalidate(&mut self) {
         self.seen.clear();
     }
 
-    /// The query's matches in one paragraph: in its text, and in readings
-    /// when the query includes ruby text, in order.
     fn search(m: &Matcher, p: &Paragraph) -> ParaMatches {
         let mut out: Vec<(Range<usize>, Option<usize>)> = m.find_in(&p.text).into_iter().map(|r| (r, None)).collect();
         if m.includes_ruby() {
@@ -83,8 +65,6 @@ impl Find {
 }
 
 impl EditorView {
-    /// Starts or stops looking for a query (ED-32). Its matches are
-    /// highlighted until it stops.
     pub fn set_find(&mut self, query: Option<FindQuery>, cx: &mut Context<Self>) {
         self.find = query.map(Find::new);
         cx.notify();
@@ -94,7 +74,6 @@ impl EditorView {
         self.find.as_ref().map(|f| &f.query)
     }
 
-    /// Brings the matches up to date with every source's text.
     pub(super) fn refresh_find(&mut self, cx: &App) {
         let Some(f) = &mut self.find else { return };
         let seen: Vec<(EntityId, u64)> =
@@ -107,9 +86,9 @@ impl EditorView {
         let within = f.query.within.clone();
         for (src, s) in self.sources.iter().enumerate() {
             for (i, p) in s.model.read(cx).doc().paragraphs().iter().enumerate() {
-                let key = Arc::as_ptr(p) as usize;
+                let key = ParaKey::new(p);
                 let found = match old.remove(&key) {
-                    Some((_, found)) => found,
+                    Some(found) => found,
                     None => Find::search(&f.query.matcher, p),
                 };
                 for (r, ruby) in found.iter() {
@@ -118,7 +97,7 @@ impl EditorView {
                         matches.push(FindMatch { start, end, ruby: *ruby });
                     }
                 }
-                f.paras.insert(key, (p.clone(), found));
+                f.paras.insert(key, found);
             }
         }
         f.matches = matches;
@@ -155,7 +134,6 @@ impl EditorView {
         search::step(self.matches(cx), |m| m.start, from, true).map(|(i, _)| i)
     }
 
-    /// Selects a match and scrolls it into view.
     pub fn select_match(&mut self, i: usize, cx: &mut Context<Self>) {
         self.refresh_find(cx);
         let Some(m) = self.find.as_ref().and_then(|f| f.matches.get(i)).cloned() else { return };
@@ -163,7 +141,6 @@ impl EditorView {
         self.change_selection(ViewSelection::new(m.start, m.end), Affinity::Downstream, cx);
     }
 
-    /// Selects a range of one document and scrolls it into view (SR-4).
     pub fn select_range(&mut self, src: usize, range: Range<Pos>, cx: &mut Context<Self>) {
         let (a, b) = (self.clamp(DocPos::new(src, range.start), cx), self.clamp(DocPos::new(src, range.end), cx));
         self.goal = None;
@@ -244,7 +221,6 @@ impl EditorView {
         n
     }
 
-    /// The part of a range of the view in one document.
     pub(super) fn part_in(&self, r: &Range<DocPos>, src: usize, cx: &App) -> Range<Pos> {
         let start = if r.start.src == src { r.start.pos } else { Pos::default() };
         let end = if r.end.src == src { r.end.pos } else { self.doc(src, cx).end() };

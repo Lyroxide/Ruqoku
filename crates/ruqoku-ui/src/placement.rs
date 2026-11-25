@@ -10,7 +10,6 @@ use gpui_kit::{App, Bounds, Pixels, Size, Window, WindowBounds, point, px, size}
 
 use ruqoku_core::workspace::{MIN_WINDOW, WindowState};
 
-/// The size of a window with no place to go back to.
 pub const DEFAULT_SIZE: (f32, f32) = (1280.0, 820.0);
 
 /// The window's place now. For a maximised or full-screen window, the place
@@ -69,7 +68,6 @@ pub fn restore_size(saved: WindowState, window: &mut Window, cx: &App) {
     }
 }
 
-/// `want`, made no larger than `room` and no smaller than the minimum (SH-3).
 fn fit(want: Size<Pixels>, room: Size<Pixels>) -> Size<Pixels> {
     size(want.width.min(room.width).max(px(MIN_WINDOW.0)), want.height.min(room.height).max(px(MIN_WINDOW.1)))
 }

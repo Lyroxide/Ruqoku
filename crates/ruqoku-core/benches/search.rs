@@ -1,24 +1,7 @@
-//! SR-7 (§20.11): project search over a one-million-character project
-//! returns its first results within 100 ms and completes within 500 ms.
-//!
-//! This measures the work the Search tab does off the UI thread
-//! (`ruqoku-ui`'s `SearchPanel`): every item outside the trash, in tree
-//! order and in batches of 32, read from its files and searched in every
-//! field, with up to four batches at once, delivered in tree order. "First
-//! results" is when the first match is delivered. The run fails when a
-//! measure is over budget:
-//!
-//! ```text
-//! cargo bench -p ruqoku-core --bench search
-//! ```
-//!
-//! The project is written once to a temporary folder, so the files are in
-//! the operating system's cache, as they are in a project being worked on.
-
 #![allow(clippy::print_stdout, reason = "a benchmark reports its timings")]
-#![allow(clippy::exit, reason = "the exit code reports a missed budget; nothing is pending")]
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::process::ExitCode;
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -40,8 +23,6 @@ const SENTENCES: [&str; 6] = [
     "しかもあとで聞くとそれは書生という人間中で一番獰悪な種族であったそうだ。",
 ];
 
-/// Text in notation of about `chars` characters, in paragraphs of about
-/// 200, starting at sentence `from`.
 fn manuscript(chars: usize, from: usize) -> String {
     let mut out = String::new();
     let (mut total, mut para) = (0, 0);
@@ -61,9 +42,6 @@ fn manuscript(chars: usize, from: usize) -> String {
     out
 }
 
-/// A project of [`ITEMS`] documents holding [`CHARS`] characters, in
-/// folders of [`PER_FOLDER`], each with a short synopsis. The last one
-/// ends with 鳩時計, found nowhere else.
 fn project(dir: &std::path::Path) -> Project {
     let root = Project::create(dir, "bench", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
     let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
@@ -86,8 +64,10 @@ fn project(dir: &std::path::Path) -> Project {
     p
 }
 
-/// One search as the Search tab runs it: when the first match is
-/// delivered, if any, when the search is done, and the matches found.
+fn next_batch(queue: &Mutex<VecDeque<(usize, Vec<TextSource>)>>) -> Option<(usize, Vec<TextSource>)> {
+    queue.lock().unwrap().pop_front()
+}
+
 fn search(p: &Project, query: &Query) -> (Option<Duration>, Duration, usize) {
     let start = Instant::now();
     let m = Matcher::new(query).unwrap();
@@ -106,9 +86,7 @@ fn search(p: &Project, query: &Query) -> (Option<Duration>, Duration, usize) {
         for _ in 0..PARALLEL {
             let (tx, queue, m) = (tx.clone(), &queue, &m);
             s.spawn(move || {
-                loop {
-                    // Not in the loop's head, which would hold the lock for the whole batch.
-                    let Some((k, batch)) = queue.lock().unwrap().pop_front() else { break };
+                while let Some((k, batch)) = next_batch(queue) {
                     let (found, failed) = search::search_batch(batch, m, &Field::ALL);
                     assert_eq!(failed, 0, "every text reads");
                     tx.send((k, found.iter().map(|r| r.hits.len()).sum::<usize>())).unwrap();
@@ -116,7 +94,6 @@ fn search(p: &Project, query: &Query) -> (Option<Duration>, Duration, usize) {
             });
         }
         drop(tx);
-        // Delivered in tree order.
         let (mut done, mut next) = (BTreeMap::new(), 0);
         for (k, n) in rx {
             done.insert(k, n);
@@ -132,7 +109,7 @@ fn search(p: &Project, query: &Query) -> (Option<Duration>, Duration, usize) {
     (first, start.elapsed(), hits)
 }
 
-fn main() {
+fn main() -> ExitCode {
     let dir = tempfile::TempDir::new().unwrap();
     let t = Instant::now();
     let p = project(dir.path());
@@ -149,7 +126,7 @@ fn main() {
     let mut over = 0;
     println!("{:<30} {:>8} {:>12} {:>12}  {:>14}", "SR-7, worst of 5", "matches", "first", "complete", "budget");
     for (name, q) in &queries {
-        search(&p, q); // Code paged in, as in a running application.
+        search(&p, q);
         let runs: Vec<_> = (0..RUNS).map(|_| search(&p, q)).collect();
         let first = runs.iter().filter_map(|r| r.0).max();
         let done = runs.iter().map(|r| r.1).max().unwrap();
@@ -168,6 +145,7 @@ fn main() {
     }
     if over > 0 {
         println!("{over} measure(s) over budget");
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }

@@ -37,11 +37,9 @@ pub trait Committer: Send + Sync {
     }
 }
 
-/// The real committer.
 pub struct Real;
 impl Committer for Real {}
 
-/// Fails at a chosen step.
 #[cfg(test)]
 pub struct FailAt(pub Step);
 #[cfg(test)]
@@ -51,8 +49,6 @@ impl Committer for FailAt {
     }
 }
 
-/// Stops a multi-file operation before its step `n`, as a crash would; from
-/// then on every write fails, as nothing runs after a crash.
 #[cfg(test)]
 pub struct CrashAt(pub usize, pub std::sync::atomic::AtomicBool);
 #[cfg(test)]
@@ -138,6 +134,8 @@ fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
 fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
     let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let (from, to) = (wide(temp), wide(target));
     // A sharing violation (another program holding the file) is retried with back-off (AS-17).
@@ -149,8 +147,7 @@ fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
             return Ok(());
         }
         let err = io::Error::last_os_error();
-        // ERROR_SHARING_VIOLATION = 32, ERROR_ACCESS_DENIED = 5 (often transient).
-        if !matches!(err.raw_os_error(), Some(32) | Some(5)) || attempt == 7 {
+        if !matches!(err.raw_os_error(), Some(ERROR_SHARING_VIOLATION) | Some(ERROR_ACCESS_DENIED)) || attempt == 7 {
             return Err(err);
         }
         std::thread::sleep(delay);
@@ -159,7 +156,6 @@ fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The folder `path` is in: `.` for a bare file name.
 pub(crate) fn parent_dir(path: &Path) -> &Path {
     path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
@@ -287,10 +283,10 @@ pub fn is_redirection(p: &Path) -> bool {
             #[cfg(windows)]
             {
                 use std::os::windows::fs::MetadataExt;
-                // FILE_ATTRIBUTE_REPARSE_POINT: junctions and other reparse points.
-                return m.file_attributes() & 0x400 != 0;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                return m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
             }
-            #[allow(unreachable_code, reason = "the Windows branch above returns first")]
+            #[cfg(not(windows))]
             false
         }
         Err(_) => false,
@@ -326,8 +322,6 @@ mod tests {
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
     }
 
-    /// A failure at any step leaves either the complete old file or the
-    /// complete new one, and no temporary file behind (AS-4).
     #[test]
     fn failure_at_every_step() {
         for step in STEPS {

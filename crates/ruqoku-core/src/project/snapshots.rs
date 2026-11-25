@@ -1,11 +1,3 @@
-//! Snapshots of document bodies (§9, PF-18).
-//!
-//! A snapshot is two files in the item's `snapshots/` folder, named by the
-//! snapshot's ULID: the body in canonical notation, and a description. The
-//! body is written first and the description second, so a crash between
-//! them leaves an untitled snapshot, never a description with nothing to
-//! restore. Listing and reading run on any thread (AR-21).
-
 use std::fmt;
 use std::fs;
 use std::io;
@@ -33,8 +25,6 @@ impl SnapshotId {
         SnapshotId(util::new_ulid())
     }
 
-    /// The next ID from `ids`, which keeps IDs taken within one millisecond
-    /// in order, so the list stays newest first (SN-2).
     pub(super) fn next(ids: &std::sync::Mutex<ulid::Generator>) -> SnapshotId {
         let mut g = ids.lock().unwrap_or_else(|e| e.into_inner());
         SnapshotId(g.generate().unwrap_or_else(|_| ulid::Ulid::new()).to_string())
@@ -48,7 +38,6 @@ impl SnapshotId {
         &self.0
     }
 
-    /// When the ID was made: the moment of an untitled snapshot (PF-18).
     fn taken(&self) -> Option<Timestamp> {
         Timestamp::from_unix((util::ulid_millis(&self.0)? / 1000) as i64)
     }
@@ -69,7 +58,6 @@ pub enum SnapshotKind {
     Auto,
 }
 
-/// Why an automatic snapshot was taken (SN-3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
@@ -99,7 +87,6 @@ impl Reason {
     }
 }
 
-/// What the snapshots list shows of one snapshot (SN-2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotInfo {
     pub id: SnapshotId,
@@ -142,7 +129,6 @@ impl SnapshotInfo {
         }
     }
 
-    /// The description of a body with none: untitled, dated from its ID.
     fn untitled(id: SnapshotId) -> SnapshotInfo {
         SnapshotInfo { taken: id.taken(), kind: SnapshotKind::Manual, title: String::new(), reason: None, chars: 0, id }
     }
@@ -196,7 +182,6 @@ impl Snapshots {
             };
             out.push(info);
         }
-        // ULIDs order by time; the newest first.
         out.sort_by(|a, b| b.id.cmp(&a.id));
         out
     }
@@ -207,7 +192,6 @@ impl Snapshots {
         self.list().iter().any(|s| s.reason == Some(Reason::Daily) && s.taken.is_some_and(|t| t.local_date() == day))
     }
 
-    /// A snapshot's text.
     pub fn read(&self, id: &SnapshotId) -> Result<Document, ReadError> {
         let path = self.body_path(id);
         if fsx::is_redirection(&self.item_dir) || fsx::is_redirection(&self.dir) || fsx::is_redirection(&path) {
@@ -218,13 +202,10 @@ impl Snapshots {
     }
 }
 
-/// Removes the oldest automatic snapshots beyond `keep` (SN-4). Manual
-/// snapshots are never pruned.
 pub(super) fn prune(item_dir: &Path, keep: usize) -> io::Result<()> {
     let s = Snapshots::new(item_dir.to_path_buf());
     let autos: Vec<SnapshotInfo> = s.list().into_iter().filter(|i| i.kind == SnapshotKind::Auto).collect();
     for old in autos.iter().skip(keep) {
-        // The body first: a crash leaves a description without a body, which is ignored.
         fsx::remove_durable(&s.body_path(&old.id))?;
         fsx::remove_durable(&s.description_path(&old.id))?;
     }
@@ -248,7 +229,6 @@ mod tests {
             fs::write(s.body_path(&i.id), "本文\n").unwrap();
             fs::write(s.description_path(&i.id), i.to_toml()).unwrap();
         }
-        // A body alone, and a description alone.
         std::thread::sleep(std::time::Duration::from_millis(2));
         let c = SnapshotId::generate();
         fs::write(s.body_path(&c), "x\n").unwrap();

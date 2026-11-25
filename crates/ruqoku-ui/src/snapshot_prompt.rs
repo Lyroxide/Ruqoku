@@ -1,7 +1,3 @@
-//! "Take snapshot with title" (SN-1): a field for the snapshot's short
-//! description, over the window. Enter takes the snapshot; Esc or a click
-//! outside leaves without one.
-
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -17,7 +13,6 @@ use crate::widgets;
 
 #[derive(Clone, Debug)]
 pub enum SnapshotPromptEvent {
-    /// Take the snapshot with this title, trimmed; it may be empty.
     Take(String),
     Dismissed,
 }
@@ -49,7 +44,6 @@ impl SnapshotPrompt {
         SnapshotPrompt { input, focus: cx.focus_handle(), _subs: subs }
     }
 
-    /// Takes the snapshot with what is typed.
     pub fn take(&mut self, cx: &mut Context<Self>) {
         let title = self.input.read(cx).value().trim().to_string();
         cx.emit(SnapshotPromptEvent::Take(title));
@@ -67,7 +61,6 @@ impl Render for SnapshotPrompt {
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(SnapshotPromptEvent::Dismissed)))
             // The field passes Enter on once it has taken it; nothing below may act on it.
             .on_action(|_: &Enter, _, _| {})
-            // Clicks on the panel are its own, not the backdrop's.
             .occlude()
             .w(px(420.0))
             .p_3()

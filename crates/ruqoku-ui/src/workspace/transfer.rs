@@ -1,5 +1,3 @@
-//! Import (§13.5), copy for posting and export (§13).
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -20,7 +18,6 @@ use crate::search::SidebarTab;
 use crate::widgets;
 
 impl Workspace {
-    /// EX-10: "Import text files…" asks for the files, then how to read them.
     pub(super) fn import_text_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editing = self.editing(window, cx);
         let prompt = Some(cx.t("import.pick").into());
@@ -33,9 +30,6 @@ impl Workspace {
         .detach();
     }
 
-    /// The import dialog for `paths`, set as this project's last import left
-    /// it (EX-11, EX-12, EX-14). The documents go where a new document
-    /// would (TR-3): after `editing` when it is set.
     pub fn open_import(&mut self, paths: Vec<PathBuf>, editing: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         if !paths.iter().any(|p| ruqoku_core::import::is_text_file(p)) {
             self.notices.update(cx, |n, cx| n.text(cx.t("tree.import_txt_only"), cx));
@@ -46,14 +40,13 @@ impl Workspace {
         let dialog = cx.new(|cx| ImportDialog::new(paths, choice, basis, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, _, ev: &ImportEvent, window, cx| match ev {
             ImportEvent::Import { files, choice } => {
-                let Some((_, editing, _)) = ws.import.take() else { return };
+                let Some(pending) = ws.import.take() else { return };
                 ws.state.last_import = Some(choice.clone());
                 let files = files.clone();
                 ws.tree.update(cx, |t, cx| {
-                    let place = t.new_item_place(editing, cx);
+                    let place = t.new_item_place(pending.editing, cx);
                     t.finish_import(files, place, cx);
                 });
-                // The new documents are selected in the tree, and Mod+Z there takes them back.
                 ws.show_sidebar(SidebarTab::Tree, window, cx);
                 ws.tree.read(cx).focus_handle(cx).focus(window, cx);
                 ws.save_state(cx);
@@ -65,13 +58,10 @@ impl Workspace {
             }
         });
         dialog.read(cx).focus_handle(cx).focus(window, cx);
-        self.import = Some((dialog, editing, sub));
+        self.import = Some(super::PendingImport { dialog, editing, _sub: sub });
         cx.notify();
     }
 
-    /// What a command acts on (EX-1, ED-45, SN-1): the tree's selection
-    /// when the tree has focus; otherwise the document holding the active
-    /// pane's caret, or with `whole_view` all that its Continuous view shows.
     pub(super) fn subject(&self, whole_view: bool, window: &Window, cx: &App) -> Vec<ItemId> {
         let tree = self.tree.read(cx);
         if tree.focus_handle(cx).contains_focused(window, cx) {
@@ -129,8 +119,6 @@ impl Workspace {
     }
 
     fn copy(&mut self, profile: Profile, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
-        // AS-2: flush before copy and export. Open documents are converted
-        // as they are in memory, so nothing here waits for the writes.
         let lang = cx.lang();
         self.commit_compositions(window, cx);
         let model = self.project.read(cx);
@@ -155,12 +143,8 @@ impl Workspace {
         self.notices.update(cx, |n, cx| n.post_with(msg, converted.detail, false, sticky, None, cx));
     }
 
-    /// EX-5: "Export…", set to the whole manuscript, or to `selection` when
-    /// the tree's menu asked for it. The tree's selection and the active
-    /// pane's document are the other scopes.
     pub(super) fn open_export(&mut self, selection: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
-        // AS-2: flush before export. Open documents are exported as they are in memory.
         self.commit_compositions(window, cx);
         let initial = if selection.is_some() { export::Scope::Selection } else { export::Scope::Manuscript };
         let selection = selection.unwrap_or_else(|| self.tree.read(cx).selection(cx));
@@ -186,7 +170,6 @@ impl Workspace {
                 continue;
             }
             let mut members = Vec::new();
-            // EX-6: research is never exported.
             for (id, depth) in p.members_at_depth(&subject).into_iter().filter(|(id, _)| p.in_manuscript(id)) {
                 let Some(it) = p.item(&id) else { continue };
                 let text = it.kind.has_text() && it.include_in_export;
@@ -194,7 +177,7 @@ impl Workspace {
                     texts.insert(id.clone(), model.export_text(&id, cx));
                 }
                 let parent = it.parent.as_ref().map(&title).unwrap_or_default();
-                members.push(ScopeMember { title: title(&id), parent, depth, text, id });
+                members.push(ScopeMember { title: title(&id), parent, depth, exportable_text: text, id });
             }
             scopes.push((scope, members));
         }
@@ -221,8 +204,6 @@ impl Workspace {
         self.overlay_closed(open, window, cx);
     }
 
-    /// Whether `dialog` is still the export dialog open: an answer to a
-    /// question it asked is dropped once it was cancelled.
     fn is_export(&self, dialog: &Entity<ExportDialog>) -> bool {
         self.export.as_ref().is_some_and(|(d, _)| d == dialog)
     }
@@ -246,9 +227,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Writes the files `dialog` showed into `dir`, asking first when that
-    /// replaces files there (EX-7). The project's own folder is refused, so
-    /// that export cannot write over the project (EX-9).
     fn export_to(
         &mut self,
         dialog: Entity<ExportDialog>,
@@ -311,7 +289,6 @@ impl Workspace {
         let (files, to) = (pending.files.clone(), dir.clone());
         let write = cx.background_spawn(async move {
             for f in files.iter() {
-                // EX-9: export never changes the project; each file is written atomically.
                 fsx::write_atomic(&to.join(&f.name), f.text.as_bytes()).map_err(|e| format!("{}: {e}", f.name))?;
             }
             Ok::<(), String>(())

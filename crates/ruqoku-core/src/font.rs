@@ -82,9 +82,7 @@ mod tests {
             ("noto-serif-jp", FamilyId::Bundled("noto-serif-jp".into())),
             ("imported:Source Han Serif", FamilyId::Imported("Source Han Serif".into())),
             ("system:ヒラギノ明朝 ProN", FamilyId::System("ヒラギノ明朝 ProN".into())),
-            // Only the first colon separates.
             ("system:A: B", FamilyId::System("A: B".into())),
-            // Unknown prefixes are kept as they are.
             ("download:X", FamilyId::Bundled("download:X".into())),
             ("", FamilyId::Bundled(String::new())),
         ] {

@@ -7,7 +7,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-/// A calendar day.
 pub type Day = time::Date;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -25,7 +24,6 @@ impl Timestamp {
         OffsetDateTime::parse(s, &Rfc3339).ok().map(Timestamp)
     }
 
-    /// Seconds since the Unix epoch, in UTC.
     pub fn from_unix(secs: i64) -> Option<Timestamp> {
         OffsetDateTime::from_unix_timestamp(secs).ok().map(Timestamp)
     }
@@ -48,7 +46,6 @@ impl Timestamp {
         (day, ends)
     }
 
-    /// As a TOML date-time.
     pub fn to_toml(self) -> toml_edit::Item {
         match toml_edit::Datetime::from_str(&self.to_string()) {
             Ok(dt) => toml_edit::value(dt),
@@ -104,7 +101,6 @@ mod tests {
         let s = now.to_string();
         assert!(s.ends_with('Z'), "{s}");
         assert_eq!(Timestamp::parse(&s), Some(now));
-        // Another offset names the same moment, and is written in UTC.
         let t = Timestamp::parse("2026-11-11T18:00:00+09:00").unwrap();
         assert_eq!(t.to_string(), "2026-11-11T09:00:00Z");
         assert_eq!(serde_json::to_string(&t).unwrap(), "\"2026-11-11T09:00:00Z\"");

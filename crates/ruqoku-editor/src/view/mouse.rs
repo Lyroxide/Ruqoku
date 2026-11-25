@@ -1,5 +1,3 @@
-//! Pointer and wheel (§5.5, §5.6).
-
 use gpui_kit::{
     Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Window, px,
 };
@@ -13,7 +11,6 @@ use super::{EditorEvent, EditorView, Granularity, ViewSelection};
 
 impl EditorView {
     pub(super) fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // IM-5: clicking elsewhere commits the composition in place.
         self.commit_composition(window, cx);
         self.focus.focus(window, cx);
         if ev.button == MouseButton::Middle {
@@ -29,9 +26,6 @@ impl EditorView {
         if ev.button != MouseButton::Left {
             return;
         }
-        // CV-8: a boundary title selects its document in the tree, and a
-        // double click opens the document alone. Without titles, the band
-        // between documents is only space.
         let titles = self.sources.len() > 1 && self.geom.as_ref().is_some_and(|g| g.show_title);
         let heading = if titles { self.heading_at(ev.position, cx) } else { None };
         let heading_item = heading.map(|src| self.model(src).read(cx).item().clone());
@@ -42,14 +36,13 @@ impl EditorView {
             return;
         }
         if ev.click_count == 2
-            && let Some((src, para, span)) = self.ruby_at_point(ev.position, cx)
+            && let Some(hit) = self.ruby_at_point(ev.position, cx)
         {
-            // ED-15: double-click on ruby text opens the popover for that span.
-            let doc = self.doc(src, cx);
-            let sp = &doc.para(para).spans[span];
-            let range = Pos::new(para, sp.start)..Pos::new(para, sp.end);
+            let doc = self.doc(hit.src, cx);
+            let sp = &doc.para(hit.para).spans[hit.span];
+            let range = Pos::new(hit.para, sp.start)..Pos::new(hit.para, sp.end);
             if let Ok(t) = edit::ruby_target(doc, range) {
-                self.open_ruby_popover(src, t, window, cx);
+                self.open_ruby_popover(hit.src, t, window, cx);
             }
             return;
         }
@@ -118,8 +111,6 @@ impl EditorView {
         let d = ev.delta.pixel_delta(px(pitch));
         let delta = match self.mode {
             WritingMode::Horizontal => -d.y.as_f32(),
-            // ED-19: in vertical writing the wheel's vertical axis scrolls horizontally;
-            // wheel down moves forward (leftward). A horizontal gesture scrolls naturally.
             WritingMode::Vertical => {
                 if d.x.as_f32().abs() > d.y.as_f32().abs() {
                     d.x.as_f32()

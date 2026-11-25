@@ -1,8 +1,3 @@
-//! Scenario tests for the editor view through its real input paths: key
-//! bindings, the platform input handler and the IME protocol (§20.10 "Editor").
-//! They run headless; glyphs are not painted, but the text engine lays out
-//! with the bundled fonts, so caret movement and scrolling are real.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -36,7 +31,6 @@ fn setup(cx: &mut TestAppContext) {
     });
 }
 
-/// Assists off, so typed text is inserted literally.
 fn plain_assists() -> AssistConfig {
     AssistConfig {
         bracket_pairing: false,
@@ -47,10 +41,8 @@ fn plain_assists() -> AssistConfig {
     }
 }
 
-/// The undo sequence the documents of a test share, as those of one project do (ED-53).
 static PROJECT: std::sync::LazyLock<Sequence> = std::sync::LazyLock::new(Sequence::new);
 
-/// A document of the test's project.
 fn doc_model(cx: &mut TestAppContext, item: &str, title: &str, text: &str, assist: AssistConfig) -> Entity<DocModel> {
     let doc = notation::read_document(text);
     let (item, title) = (ItemId::parse(item).unwrap(), title.to_string());
@@ -69,7 +61,6 @@ fn frame(window: &mut Window, cx: &mut App) {
     window.draw(cx).clear(cx);
 }
 
-/// The platform's text-input protocol, driven directly (no OS input method).
 struct Ime<'a> {
     handler: ElementInputHandler<EditorView>,
     window: &'a mut Window,
@@ -130,7 +121,6 @@ impl Ed {
         }
     }
 
-    /// Types characters one key at a time, as a keyboard without an IME does.
     fn type_text(&self, cx: &mut TestAppContext, text: &str) {
         for c in text.chars() {
             let s = c.to_string();
@@ -158,7 +148,6 @@ impl Ed {
         self.clicks(cx, position, 1);
     }
 
-    /// A single click, or the clicks of a double or triple click.
     fn clicks(&self, cx: &mut TestAppContext, position: Point<Pixels>, count: usize) {
         self.with(cx, |w, cx| {
             let modifiers = Modifiers::default();
@@ -175,14 +164,12 @@ impl Ed {
         });
     }
 
-    /// (anchor, head) as (para, off) pairs, in a view of one document.
     fn sel(&self, cx: &mut TestAppContext) -> ((usize, usize), (usize, usize)) {
         let (a, h) = self.dsel(cx);
         assert_eq!((a.0, h.0), (0, 0), "selection outside the first document");
         ((a.1, a.2), (h.1, h.2))
     }
 
-    /// (anchor, head) as (source, para, off).
     fn dsel(&self, cx: &mut TestAppContext) -> ((usize, usize, usize), (usize, usize, usize)) {
         self.view.read_with(cx, |v, _| {
             let s = v.selection();
@@ -198,8 +185,6 @@ impl Ed {
         self.view.read_with(cx, |v, _| v.scroll())
     }
 
-    /// The caret's place on screen, as the input method is told it: the em
-    /// box of the character after the caret.
     fn caret_rect(&self, cx: &mut TestAppContext) -> Bounds<Pixels> {
         self.ime(cx, |ime, cx| {
             let s = ime.selected_text_range(cx).expect("a selection");
@@ -208,8 +193,6 @@ impl Ed {
         })
     }
 
-    /// Where the caret's line sits along the block axis: the centre of its
-    /// glyphs, as y in horizontal writing and x in vertical writing.
     fn caret_line_at(&self, cx: &mut TestAppContext, mode: WritingMode) -> f32 {
         let c = self.caret_rect(cx).center();
         match mode {
@@ -218,8 +201,6 @@ impl Ed {
         }
     }
 
-    /// Hairlines painted in a new frame: quads at most 1.5 px thick and
-    /// longer than 100 px, as a boundary's line is (CV-2).
     fn hairlines(&self, cx: &mut TestAppContext) -> usize {
         self.with(cx, |w, cx| {
             frame(w, cx);
@@ -232,8 +213,6 @@ impl Ed {
         })
     }
 
-    /// Bands painted in the last frame, as (x, y, width, height) in logical
-    /// pixels: quads longer than a caret that do not cover the whole view.
     fn bands(&self, cx: &mut TestAppContext) -> Vec<(f32, f32, f32, f32)> {
         self.with(cx, |w, cx| {
             frame(w, cx);
@@ -296,8 +275,6 @@ fn undo_and_redo_restore_text_and_caret(cx: &mut TestAppContext) {
     assert_eq!(ed.caret(cx), (1, 3));
 }
 
-/// ED-29: typed characters are undone a group at a time; moving the caret
-/// ends the group, and each IME commit is a step of its own.
 #[gpui::test]
 fn undo_takes_typing_a_group_at_a_time(cx: &mut TestAppContext) {
     setup(cx);
@@ -324,8 +301,6 @@ fn undo_takes_typing_a_group_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(text(cx, &m), "あいう");
 }
 
-/// TA-14, TA-20: assists that follow an IME commit are undone before it,
-/// on their own.
 #[gpui::test]
 fn assists_on_commit_are_undone_on_their_own(cx: &mut TestAppContext) {
     setup(cx);
@@ -339,19 +314,15 @@ fn assists_on_commit_are_undone_on_their_own(cx: &mut TestAppContext) {
     let written = |cx: &mut TestAppContext| m.read_with(cx, |m, _| notation::write_document(m.doc()));
     assert_eq!(written(cx), "\u{3000}｜鏤刻《るこく》\n");
     assert_eq!(ed.caret(cx), (0, "\u{3000}鏤刻".len()));
-    // The indent and the conversion go together, leaving the text as committed.
     ed.press(cx, "ctrl-z");
     assert_eq!(text(cx, &m), "｜鏤刻《るこく》");
     assert_eq!(ed.caret(cx), (0, "｜鏤刻《るこく》".len()));
     ed.press(cx, "ctrl-z");
     assert_eq!(text(cx, &m), "");
-    // Redo brings back both steps.
     ed.press(cx, "ctrl-shift-z ctrl-shift-z");
     assert_eq!(written(cx), "\u{3000}｜鏤刻《るこく》\n");
 }
 
-/// ED-12: moving to the next or previous line keeps the position along it,
-/// across the soft wraps of one paragraph, in both writing modes.
 #[gpui::test]
 fn line_moves_keep_the_position_in_both_modes(cx: &mut TestAppContext) {
     setup(cx);
@@ -370,7 +341,6 @@ fn line_moves_keep_the_position_in_both_modes(cx: &mut TestAppContext) {
         assert_eq!(ed.caret(cx), (0, 3 * (2 * per_line + 2)), "{mode:?}");
         ed.press(cx, &format!("{prev} {prev}"));
         assert_eq!(ed.caret(cx), (0, 6), "{mode:?}");
-        // Past the last line the caret goes to the end of the text.
         ed.press(cx, &vec![next; 120 / per_line + 1].join(" "));
         assert_eq!(ed.caret(cx), (0, 360), "{mode:?}");
     }
@@ -381,7 +351,6 @@ fn indent_assist_on_typing(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "", AssistConfig::default());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
-    // TA-8 for an IME commit; a bracket suppresses it and is paired (TA-1).
     ed.ime(cx, |i, cx| i.commit_text("雨", cx));
     assert_eq!(text(cx, &m), "\u{3000}雨");
     ed.press(cx, "enter");
@@ -400,7 +369,6 @@ fn selection_movement_and_replacement(cx: &mut TestAppContext) {
     assert_eq!(ed.sel(cx), ((0, 2), (0, 4)));
     ed.type_text(cx, "X");
     assert_eq!(text(cx, &m), "abXdef\nghi");
-    // Down moves to the next paragraph keeping the goal position.
     ed.press(cx, "down");
     assert_eq!(ed.caret(cx).0, 1);
     ed.press(cx, "ctrl-end");
@@ -418,7 +386,6 @@ fn vertical_keys_follow_the_writing_mode(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "あいう\nえお", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
-    // In vertical writing "down" is the next character and "left" the next line.
     ed.press(cx, "down down");
     assert_eq!(ed.caret(cx), (0, 6));
     ed.press(cx, "left");
@@ -433,11 +400,9 @@ fn composition_commit_and_cancel(cx: &mut TestAppContext) {
     let m = model(cx, "前後", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
     ed.press(cx, "down");
-    // Compose: the document is unchanged while the marked text is shown.
     ed.ime(cx, |i, cx| {
         i.compose_text("かんじ", Some(3..3), cx);
         assert_eq!(i.marked_text_range(cx), Some(1..4));
-        // Document-relative: 前 then the caret after かんじ.
         let s = i.selected_text_range(cx).unwrap();
         assert_eq!(s.range, 4..4);
     });
@@ -445,7 +410,6 @@ fn composition_commit_and_cancel(cx: &mut TestAppContext) {
     ed.ime(cx, |i, cx| i.commit_text("漢字", cx));
     assert_eq!(text(cx, &m), "前漢字後");
     assert_eq!(ed.caret(cx), (0, "前漢字".len()));
-    // Cancel: an empty preedit restores the original offsets.
     ed.ime(cx, |i, cx| {
         i.compose_text("か", None, cx);
         i.compose_text("", None, cx);
@@ -480,7 +444,6 @@ fn input_handler_reports_utf16_offsets(cx: &mut TestAppContext) {
     ed.press(cx, "ctrl-end");
     ed.ime(cx, |i, cx| {
         let s = i.selected_text_range(cx).unwrap();
-        // あ (1) + 𠮷 (2) + line feed (1) + い (1).
         assert_eq!(s.range, 5..5);
     });
 }
@@ -497,7 +460,6 @@ fn two_views_share_one_document(cx: &mut TestAppContext) {
     a.press(cx, "backspace backspace");
     assert_eq!(text(cx, &m), "一二三");
     b.with(cx, frame);
-    // The other view's caret stays inside the shortened text.
     assert_eq!(b.caret(cx), (0, 9));
 }
 
@@ -507,26 +469,20 @@ fn another_pane_editing_keeps_the_caret_on_its_text(cx: &mut TestAppContext) {
     let m = model(cx, "一二三四五", plain_assists());
     let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
     let b = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
-    // B's caret after 三.
     b.press(cx, "ctrl-end left left");
     assert_eq!(b.caret(cx), (0, 9));
-    // Typing before it in A moves it along.
     a.press(cx, "ctrl-home");
     a.type_text(cx, "あい");
     assert_eq!(b.caret(cx), (0, 15));
-    // A paragraph break before it carries it to the new paragraph.
     a.press(cx, "enter");
     assert_eq!(text(cx, &m), "あい\n一二三四五");
     assert_eq!(b.caret(cx), (1, 9));
-    // Typing after it leaves it alone.
     a.press(cx, "ctrl-end");
     a.type_text(cx, "六");
     assert_eq!(b.caret(cx), (1, 9));
-    // Undo in A is an edit like any other.
     a.press(cx, "ctrl-z ctrl-z");
     assert_eq!(text(cx, &m), "あい一二三四五");
     assert_eq!(b.caret(cx), (0, 15));
-    // Deleting the text around it leaves it where the text was.
     a.press(cx, "ctrl-home shift-end backspace");
     assert_eq!(text(cx, &m), "");
     assert_eq!(b.caret(cx), (0, 0));
@@ -538,14 +494,12 @@ fn another_pane_editing_keeps_the_selection_on_its_text(cx: &mut TestAppContext)
     let m = model(cx, "一二三\n四五六", plain_assists());
     let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
     let b = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
-    // B selects 五六.
     b.press(cx, "ctrl-end shift-left shift-left");
     assert_eq!(b.sel(cx), ((1, 9), (1, 3)));
     a.press(cx, "ctrl-home enter");
     a.type_text(cx, "序");
     assert_eq!(text(cx, &m), "\n序一二三\n四五六");
     assert_eq!(b.sel(cx), ((2, 9), (2, 3)));
-    // Joining its paragraph to the one before moves it into that paragraph.
     a.press(cx, "down home backspace");
     assert_eq!(text(cx, &m), "\n序一二三四五六");
     assert_eq!(b.sel(cx), ((1, 21), (1, 15)));
@@ -560,16 +514,12 @@ fn another_pane_pasting_with_indentation_keeps_the_caret_on_its_text(cx: &mut Te
     let b = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
     b.press(cx, "ctrl-end");
     assert_eq!(b.caret(cx), (0, 3));
-    // TA-12: the paste and the indentation after it are two edits in one update.
     cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("\n\u{3000}「".to_string())));
     a.press(cx, "ctrl-home ctrl-v");
     assert_eq!(text(cx, &m), "\n「abc");
     assert_eq!(b.caret(cx), (1, 6));
 }
 
-/// SN-3: a document watching from a moment that has come tells its first
-/// edit with the text before it, once; one watching from a later moment
-/// tells nothing yet.
 #[gpui::test]
 fn the_first_edit_is_told_from_its_moment(cx: &mut TestAppContext) {
     use ruqoku_editor::DocEvent;
@@ -589,11 +539,11 @@ fn the_first_edit_is_told_from_its_moment(cx: &mut TestAppContext) {
         .detach()
     });
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
-    m.update(cx, |m, _| m.watch_first_edit(Some(i64::MAX)));
+    m.update(cx, |m, _| m.watch_first_edit(Some(ruqoku_editor::FirstEditWatch::After(i64::MAX))));
     ed.press(cx, "end");
     ed.type_text(cx, "が");
     assert!(heard.borrow().is_empty(), "its moment has not come");
-    m.update(cx, |m, _| m.watch_first_edit(Some(0)));
+    m.update(cx, |m, _| m.watch_first_edit(Some(ruqoku_editor::FirstEditWatch::Immediately)));
     ed.type_text(cx, "降");
     ed.type_text(cx, "る");
     assert_eq!(*heard.borrow(), ["雨が"]);
@@ -621,7 +571,6 @@ fn edits_are_announced_with_what_changed(cx: &mut TestAppContext) {
         .detach()
     });
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
-    // Nothing to delete: no edit, so nothing to save.
     ed.press(cx, "backspace delete");
     assert!(heard.borrow().is_empty());
     ed.type_text(cx, "雨");
@@ -666,10 +615,8 @@ fn clicking_places_the_caret(cx: &mut TestAppContext) {
     let m = model(cx, "あいうえお\nかきくけこ", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
     ed.press(cx, "ctrl-end");
-    // Far below the text: the caret goes to the last paragraph.
     ed.click(cx, gpui_kit::point(px(400.0), px(580.0)));
     assert_eq!(ed.caret(cx).0, 1);
-    // Top-left of the text area: the first paragraph.
     ed.click(cx, gpui_kit::point(px(5.0), px(5.0)));
     assert_eq!(ed.caret(cx), (0, 0));
 }
@@ -694,7 +641,6 @@ fn the_title_sits_above_the_text(cx: &mut TestAppContext) {
     let m = doc_model(cx, "doc", "題名", "本文", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
     ed.press(cx, "ctrl-end");
-    // A click on the title puts the caret at the start of the text.
     ed.click(cx, gpui_kit::point(px(400.0), px(30.0)));
     assert_eq!(ed.caret(cx), (0, 0));
     ed.type_text(cx, "x");
@@ -716,14 +662,10 @@ fn wheel_scrolls_without_moving_the_caret(cx: &mut TestAppContext) {
         w.dispatch_event(ev.to_platform_input(), cx);
         frame(w, cx);
     });
-    // ED-19: the vertical wheel scrolls a vertical text forward.
     assert!(ed.scroll(cx) > 400.0, "scrolled: {}", ed.scroll(cx));
     assert_eq!(ed.caret(cx), (0, 0));
 }
 
-/// ED-21: with typewriter scrolling the caret's line stays at the centre, in
-/// either writing mode: on the first line, as the caret moves, on the last
-/// line and while typing there. Turned off, the view scrolls as before.
 #[gpui::test]
 fn typewriter_scrolling_keeps_the_line_in_the_middle(cx: &mut TestAppContext) {
     setup(cx);
@@ -754,8 +696,6 @@ fn typewriter_scrolling_keeps_the_line_in_the_middle(cx: &mut TestAppContext) {
     assert_eq!(ed.scroll(cx), 0.0);
 }
 
-/// ED-21: a click does not scroll the text from under the pointer; the line
-/// comes to the centre once the writer types.
 #[gpui::test]
 fn typewriter_scrolling_waits_for_typing_after_a_click(cx: &mut TestAppContext) {
     setup(cx);
@@ -773,9 +713,6 @@ fn typewriter_scrolling_waits_for_typing_after_a_click(cx: &mut TestAppContext) 
     assert!((at - SIZE.1 / 2.0).abs() < 1.0, "typing brings the line to the centre: {at}");
 }
 
-/// §5.13: "Highlight current line" puts a band behind the caret's line,
-/// along the whole line, in either writing mode. It follows the caret and
-/// is not drawn under a selection.
 #[gpui::test]
 fn the_current_line_is_highlighted(cx: &mut TestAppContext) {
     setup(cx);
@@ -797,7 +734,6 @@ fn the_current_line_is_highlighted(cx: &mut TestAppContext) {
     settings(cx, |s| s.highlight_current_line = false);
 }
 
-/// The one band painted, which must hold the caret and run along its line.
 fn band_at_caret(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode) -> (f32, f32, f32, f32) {
     let bands = ed.bands(cx);
     assert_eq!(bands.len(), 1, "{mode:?}: {bands:?}");
@@ -816,8 +752,6 @@ fn band_at_caret(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode) -> (f32, f
     assert!(along > 300.0, "{mode:?}: the band runs along the line, not {along}px of it");
     bands[0]
 }
-
-// ---------------------------------------------------------------- several documents (AR-9, §6.1)
 
 fn titled(cx: &mut TestAppContext, title: &str, text: &str) -> Entity<DocModel> {
     doc_model(cx, title, title, text, plain_assists())
@@ -872,7 +806,6 @@ fn boundaries_survive_backspace_and_delete(cx: &mut TestAppContext) {
     let a = titled(cx, "A", "一");
     let b = titled(cx, "B", "二");
     let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
-    // CV-4: Backspace at the start of a document and Delete at its end do nothing.
     ed.select(cx, (1, 0, 0), (1, 0, 0));
     ed.press(cx, "backspace");
     ed.select(cx, (0, 0, 3), (0, 0, 3));
@@ -888,11 +821,9 @@ fn a_selection_across_documents_is_replaced_without_joining(cx: &mut TestAppCont
     let c = titled(cx, "C", "mno");
     let ed = open(cx, &[a.clone(), b.clone(), c.clone()], WritingMode::Horizontal);
     ed.select(cx, (0, 0, 1), (2, 0, 2));
-    // CV-5: copied text joins the documents with one blank line.
     ed.press(cx, "ctrl-c");
     let copied = cx.read_from_clipboard().and_then(|i| i.text());
     assert_eq!(copied.as_deref(), Some("bc\ndef\n\nghi\njkl\n\nmn"));
-    // CV-4: each document loses its part; the text typed goes into the first.
     ed.type_text(cx, "X");
     assert_eq!(text(cx, &a), "aX");
     assert_eq!(text(cx, &b), "");
@@ -911,7 +842,6 @@ fn undo_follows_the_order_of_edits_across_documents(cx: &mut TestAppContext) {
     ed.type_text(cx, "2");
     ed.press(cx, "ctrl-home");
     ed.type_text(cx, "3");
-    // CV-7: the latest step among the documents shown, each from its own history.
     ed.press(cx, "ctrl-z");
     assert_eq!((text(cx, &a), text(cx, &b)), ("1".into(), "2".into()));
     ed.press(cx, "ctrl-z");
@@ -935,7 +865,6 @@ fn reordering_keeps_the_caret_on_its_text(cx: &mut TestAppContext) {
     assert_eq!(ed.dsel(cx).1, (0, 0, 3));
     ed.type_text(cx, "x");
     assert_eq!(text(cx, &b), "三x四");
-    // A document no longer shown loses the caret to the start.
     ed.view.update(cx, |v, cx| v.set_sources(vec![a.clone()], cx));
     ed.with(cx, frame);
     assert_eq!(ed.dsel(cx).1, (0, 0, 0));
@@ -952,19 +881,14 @@ fn another_view_editing_above_keeps_this_view_still(cx: &mut TestAppContext) {
     let before = deep.scroll(cx);
     let caret = deep.caret(cx);
     assert!(before > 1000.0);
-    // AR-6: a paragraph added above the viewport moves the scroll position with the text.
     top.press(cx, "ctrl-home enter");
     deep.with(cx, frame);
     let after = deep.scroll(cx);
     assert!(after > before, "{before} -> {after}");
     assert!(after - before < 100.0, "{before} -> {after}");
-    // And the caret with it.
     assert_eq!(deep.caret(cx), (caret.0 + 1, caret.1));
 }
 
-/// CV-2: the boundaries between documents follow their own settings, not
-/// the Editor view's title setting: a hairline or extra space only, each
-/// with or without the document's title.
 #[gpui::test]
 fn boundaries_follow_their_settings(cx: &mut TestAppContext) {
     setup(cx);
@@ -992,10 +916,6 @@ fn boundaries_follow_their_settings(cx: &mut TestAppContext) {
     assert_eq!(ed.hairlines(cx), 0);
 }
 
-/// CV-8: a click on a boundary puts the caret at the start of its document
-/// and asks for the document to be selected in the tree; a double click
-/// asks for it to be opened alone. A click in the text asks for neither,
-/// nor does one on a boundary without a title.
 #[gpui::test]
 fn boundary_titles_answer_clicks(cx: &mut TestAppContext) {
     setup(cx);
@@ -1013,7 +933,6 @@ fn boundary_titles_answer_clicks(cx: &mut TestAppContext) {
     });
     let id = |s: &str| ItemId::parse(s).unwrap();
     ed.select(cx, (1, 0, 3), (1, 0, 3));
-    // The first document's boundary band, at the top of the view.
     let boundary = gpui_kit::point(px(SIZE.0 / 2.0), px(30.0));
     ed.click(cx, boundary);
     assert_eq!(ed.dsel(cx).1, (0, 0, 0));
@@ -1026,7 +945,6 @@ fn boundary_titles_answer_clicks(cx: &mut TestAppContext) {
     assert_eq!(ed.dsel(cx).1.0, 1);
     assert!(events.take().is_empty());
 
-    // Without titles the band is only space: a click there places the caret.
     settings(cx, |s| s.continuous_titles = false);
     ed.with(cx, frame);
     ed.select(cx, (0, 0, 3), (0, 0, 3));
@@ -1056,7 +974,6 @@ fn deleting_a_selection_across_documents_deletes_only_the_selection(cx: &mut Tes
     let a = titled(cx, "A", "abc");
     let b = titled(cx, "B", "def");
     let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
-    // The selection's part in the first document is empty: nothing more goes.
     ed.select(cx, (0, 0, 3), (1, 0, 1));
     ed.press(cx, "backspace");
     assert_eq!((text(cx, &a), text(cx, &b)), ("abc".into(), "ef".into()));
@@ -1097,7 +1014,6 @@ fn reflow_keeps_the_text_at_the_top_of_the_view(cx: &mut TestAppContext) {
     ed.click(cx, top);
     let before = ed.caret(cx).0;
     assert!(before > 20, "{before}");
-    // A narrower pane rewraps every paragraph (fit to pane).
     cx.simulate_window_resize(ed.window, size(px(400.0), px(SIZE.1)));
     ed.with(cx, frame);
     ed.click(cx, gpui_kit::point(px(100.0), px(150.0)));
@@ -1105,9 +1021,6 @@ fn reflow_keeps_the_text_at_the_top_of_the_view(cx: &mut TestAppContext) {
     assert!(after.abs_diff(before) <= 1, "{before} -> {after}");
 }
 
-/// SH-23: a user's keys replace a command's defaults in their scope, win
-/// over a later command's default on the same keys (Ruby's), and leave every
-/// other command alone.
 #[gpui::test]
 fn user_keys_replace_the_defaults(cx: &mut TestAppContext) {
     setup(cx);
@@ -1126,9 +1039,6 @@ fn user_keys_replace_the_defaults(cx: &mut TestAppContext) {
     assert_eq!(text(cx, &m), "雨", "redo keeps its defaults");
 }
 
-/// AR-18: every editor command builds its action by id, and every editor
-/// action is in the command table. Application commands have no actions in
-/// this binary; the shell's tests check those.
 #[gpui::test]
 fn editor_commands_and_actions_agree(cx: &mut TestAppContext) {
     setup(cx);
@@ -1151,9 +1061,6 @@ fn editor_commands_and_actions_agree(cx: &mut TestAppContext) {
     });
 }
 
-/// §18.3, FN-5: a family added while the editor runs is used at once and
-/// given to the framework (AR-10); removing it mid-edit falls back without
-/// disturbing the text, sideways Latin included.
 #[gpui::test]
 fn fonts_added_and_removed_while_editing(cx: &mut TestAppContext) {
     setup(cx);
@@ -1176,7 +1083,6 @@ fn fonts_added_and_removed_while_editing(cx: &mut TestAppContext) {
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
     cx.update(|cx| {
         let fonts = &cx.global::<EditorConfig>().engine().fonts;
-        // Faces load only for a chain that needs them (FN-17).
         assert!(fonts.faces().iter().any(|f| f.family == mine.id), "the view did not use the family");
         assert!(fonts.take_unregistered().is_empty(), "the view did not register the face");
     });

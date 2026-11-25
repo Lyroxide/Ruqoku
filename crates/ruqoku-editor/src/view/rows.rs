@@ -1,24 +1,12 @@
-//! The rows of the view (AR-6, AR-9).
-//!
-//! The view shows its sources — one document in the Editor view, several in
-//! the Continuous view — as one sequence of rows: each source contributes a
-//! heading row (its title or boundary) followed by one row per paragraph.
-//! Every row has a block extent, exact once the row is laid out and estimated
-//! before. The extents live in a Fenwick tree, so "which row is at this
-//! offset", "where does this row start" and "what is the total extent" take
-//! logarithmic time however long the manuscript is.
-
 use std::ops::Range;
 use std::sync::Arc;
 
 use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_text::layout::ParagraphLayout;
 
-/// Prefix sums over non-negative extents.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Extents {
     values: Vec<f32>,
-    /// One-based Fenwick tree; sums in `f64` so repeated updates do not drift.
     tree: Vec<f64>,
 }
 
@@ -63,7 +51,6 @@ impl Extents {
         }
     }
 
-    /// The sum of the extents before `i`.
     pub fn start(&self, i: usize) -> f32 {
         let mut s = 0.0;
         let mut k = i.min(self.len());
@@ -78,9 +65,6 @@ impl Extents {
         self.start(self.len())
     }
 
-    /// The index at `offset`: the last one starting at or before it, so an
-    /// empty entry is never chosen over the non-empty one that follows it.
-    /// Offsets before the start give 0, offsets past the end the last index.
     pub fn at(&self, offset: f32) -> usize {
         let n = self.len();
         if n == 0 {
@@ -99,20 +83,16 @@ impl Extents {
         pos.min(n - 1)
     }
 
-    /// Replaces the entries in `range` by `values`; linear in the length.
     pub fn splice(&mut self, range: Range<usize>, values: impl IntoIterator<Item = f32>) {
         self.values.splice(range, values);
         self.rebuild();
     }
 }
 
-/// How unlaid rows are estimated (AR-6): character count over characters per
-/// line, rounded up, which is exact for pure full-width text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Estimate {
     pub per_line: f32,
     pub pitch: f32,
-    /// A heading with a title, and one without.
     pub heading: f32,
     pub bare_heading: f32,
 }
@@ -133,7 +113,6 @@ impl Estimate {
     }
 }
 
-/// Where a row is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowRef {
     Heading(usize),
@@ -141,12 +120,8 @@ pub(crate) enum RowRef {
 }
 
 pub(crate) struct Row {
-    /// The paragraph shown, or for a heading row the title.
     pub para: Arc<Paragraph>,
-    /// The layout under the current style, once laid out. Rows far from
-    /// the viewport give theirs up and keep only its extent.
     pub layout: Option<Arc<ParagraphLayout>>,
-    /// The extent measured under the current style, kept when the layout goes.
     measured: Option<f32>,
     chars: u32,
 }
@@ -158,15 +133,12 @@ impl Row {
     }
 }
 
-/// How many rows beyond those near the viewport keep their layouts.
 const KEEP_LAID_OUT: usize = 400;
 
-/// A change to the rows of one source, in row indices before the change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Splice {
     pub at: usize,
     pub removed: usize,
-    /// Extent of the removed and the inserted rows.
     pub old_extent: f32,
     pub new_extent: f32,
 }
@@ -174,13 +146,11 @@ pub(crate) struct Splice {
 pub(crate) struct Rows {
     rows: Vec<Row>,
     ext: Extents,
-    /// The heading row of each source, then the row count.
     first: Vec<usize>,
     est: Estimate,
 }
 
 impl Rows {
-    /// Rows for sources given as (title, document), all estimated.
     pub fn new<'a>(sources: impl IntoIterator<Item = (&'a str, &'a Document)>, est: Estimate) -> Rows {
         let mut rows = Vec::new();
         let mut first = Vec::new();
@@ -199,7 +169,6 @@ impl Rows {
         if self.first.binary_search(&i).is_ok() { self.est.heading(&row.para) } else { self.est.para(row.chars) }
     }
 
-    /// Drops every layout and re-estimates (a change of style).
     pub fn invalidate(&mut self, est: Estimate) {
         self.est = est;
         for r in &mut self.rows {
@@ -226,7 +195,6 @@ impl Rows {
         self.first[src] + 1 + para
     }
 
-    /// Number of paragraphs of a source.
     pub fn paras(&self, src: usize) -> usize {
         self.first[src + 1] - self.first[src] - 1
     }
@@ -248,10 +216,6 @@ impl Rows {
         self.rows[row].layout = Some(l);
     }
 
-    /// Gives up the layouts of rows outside `keep`, other than the caret's,
-    /// once more than [`KEEP_LAID_OUT`] rows hold one, keeping their
-    /// extents: idle layout measures every row, but only rows near the
-    /// viewport need glyphs.
     pub fn evict_layouts(&mut self, keep: Range<usize>, caret: usize) {
         let held = self.rows.iter().filter(|r| r.layout.is_some()).count();
         if held <= keep.len() + 1 + KEEP_LAID_OUT {
@@ -276,7 +240,6 @@ impl Rows {
         self.ext.total()
     }
 
-    /// The row at a block offset.
     pub fn at(&self, block: f32) -> usize {
         self.ext.at(block)
     }
@@ -285,7 +248,6 @@ impl Rows {
         self.ext.set(row, v);
     }
 
-    /// A paragraph row's own extent: its layout's, or the estimate.
     pub fn natural_extent(&self, row: usize) -> f32 {
         let r = &self.rows[row];
         match (&r.layout, r.measured) {
@@ -295,12 +257,10 @@ impl Rows {
         }
     }
 
-    /// The first row after `from` that has not been laid out.
     pub fn next_unlaid(&self, from: usize) -> Option<usize> {
         (from..self.rows.len()).find(|&i| self.rows[i].layout.is_none() && self.rows[i].measured.is_none())
     }
 
-    /// Sets a heading's title; the heading loses its layout.
     pub fn set_title(&mut self, src: usize, title: &str) {
         let row = self.first[src];
         let r = Row::new(Arc::new(Paragraph::new(title)));
@@ -309,11 +269,6 @@ impl Rows {
         self.ext.set(row, e);
     }
 
-    /// Brings a source's paragraph rows up to date with its document.
-    /// A document changes by replacing paragraphs, never by mutating a
-    /// shared one, and the rows hold the ones they show, so the same
-    /// allocation is the same text: rows before and after the changed stretch
-    /// keep their layouts.
     pub fn sync(&mut self, src: usize, doc: &Document) -> Option<Splice> {
         let base = self.first[src] + 1;
         let old = &self.rows[base..self.first[src + 1]];
@@ -428,7 +383,6 @@ mod tests {
         let mut r = Rows::new([("", &a), ("", &b)], est());
         r.set_extent(1, 90.0);
         r.set_extent(4, 60.0);
-        // Split the second paragraph in two.
         let mut paras: Vec<Arc<Paragraph>> = a.paragraphs().to_vec();
         paras.splice(1..2, [Arc::new(Paragraph::new("二a")), Arc::new(Paragraph::new("二b"))]);
         a = Document::from_arcs(paras);
@@ -438,11 +392,9 @@ mod tests {
         assert_eq!(r.paras(0), 5);
         assert_eq!(r.heading_row(1), 6);
         assert_eq!(r.locate(7), RowRef::Para(1, 0));
-        // Unchanged rows keep their extents.
         assert_eq!(r.extent(1), 90.0);
         assert_eq!(r.extent(5), 60.0);
         assert_eq!(r.sync(0, &a), None);
-        // Removing every paragraph but one.
         let a = notation::read_document("x");
         let s = r.sync(0, &a).unwrap();
         assert_eq!((s.at, s.removed), (1, 5));

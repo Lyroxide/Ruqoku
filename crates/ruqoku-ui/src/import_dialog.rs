@@ -1,10 +1,3 @@
-//! "Import text files…" (§13.5, EX-10 to EX-12, EX-14): where the text
-//! comes from, how it is read and where files are cut, with the documents
-//! each file would become listed before anything is made.
-//!
-//! The files are read and decoded once, in the background; the documents
-//! are read again in the background whenever a choice changes (AR-21).
-
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,10 +24,8 @@ use crate::widgets;
 
 const ROW: f32 = 24.0;
 
-/// What a file becomes with the current choice.
 type Outcome = Result<Vec<(Imported, usize)>, String>;
 
-/// The documents every file becomes, read with one choice.
 struct Preview {
     generation: u64,
     files: Vec<Outcome>,
@@ -58,15 +49,11 @@ pub enum ImportEvent {
 
 pub struct ImportDialog {
     focus: FocusHandle,
-    /// None until the files have been read.
     files: Option<Arc<Vec<TextFile>>>,
-    /// Files left out because they are not `.txt`.
     skipped: Vec<String>,
     choice: Choice,
     pattern: Entity<InputState>,
     basis: CountBasis,
-    /// Counts the choices made, so that a preview read with an older one is
-    /// not taken for the current one.
     generation: u64,
     preview: Option<Preview>,
     reading: Task<()>,
@@ -162,12 +149,10 @@ impl ImportDialog {
         }
     }
 
-    /// The preview, when it was read with the current choice.
     fn current(&self) -> Option<&Preview> {
         self.preview.as_ref().filter(|p| p.generation == self.generation)
     }
 
-    /// Reads the files again with the current choice.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         cx.notify();
@@ -272,7 +257,6 @@ impl Preview {
     }
 }
 
-/// Reads every file into documents, each with its count.
 fn read_all(files: &[TextFile], options: &import::Options, basis: CountBasis) -> Vec<Outcome> {
     files
         .iter()
@@ -312,7 +296,6 @@ impl Render for ImportDialog {
                 &[("n", &i18n::format_int(p.docs)), ("chars", &lang.format_chars(p.chars))],
             ),
             (None, None, None) => lang.t("import.reading"),
-            // A new choice is being read: the last counts stay until it is.
             (None, None, Some(_)) => self
                 .preview
                 .as_ref()
@@ -416,7 +399,6 @@ impl Render for ImportDialog {
                     .label(lang.t("import.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             ));
-        // Clicking outside cancels.
         widgets::modal(
             "import-backdrop",
             64.0,

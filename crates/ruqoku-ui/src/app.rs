@@ -1,6 +1,3 @@
-//! The application: startup, the window and switching between the start
-//! screen, a project and the settings page (§4.10, §14.4, AS-7).
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,25 +32,19 @@ enum Screen {
     Project(Entity<Workspace>),
 }
 
-/// What to do once the open project's writes are flushed.
 type Then = Box<dyn FnOnce(&mut RuqokuApp, &mut Window, &mut Context<RuqokuApp>)>;
 
 pub struct RuqokuApp {
     screen: Screen,
     settings: Option<Entity<SettingsPage>>,
     focus: FocusHandle,
-    /// The writer chose to quit without the failing writes (AS-7).
     discard_ok: bool,
-    /// A flush is under way; this runs when it succeeds.
     after_flush: Option<Then>,
-    /// The project folder whose place the window opened at (SH-4), until a
-    /// project is open.
     placed: Option<PathBuf>,
     _subs: Vec<Subscription>,
     screen_subs: Vec<Subscription>,
 }
 
-/// Switches between the two interface languages (status bar shortcut).
 pub fn toggle_language(cx: &mut App) {
     let next = match cx.lang() {
         Lang::En => Lang::Ja,
@@ -63,8 +54,6 @@ pub fn toggle_language(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// SH-18: the project to reopen on launch, if the setting is on and the
-/// last project is still there.
 fn project_to_reopen(cx: &App) -> Option<PathBuf> {
     if !cx.global::<EditorConfig>().settings().reopen_last {
         return None;
@@ -73,8 +62,6 @@ fn project_to_reopen(cx: &App) -> Option<PathBuf> {
 }
 
 impl RuqokuApp {
-    /// The application in a window opened where `reopen`, the project it
-    /// opens, left it.
     fn new(reopen: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let start = cx.new(StartScreen::new);
         let mut app = RuqokuApp {
@@ -114,10 +101,7 @@ impl RuqokuApp {
         }
     }
 
-    // ------------------------------------------------------------ opening
-
     fn open_project(&mut self, _: &OpenProject, window: &mut Window, cx: &mut Context<Self>) {
-        // SH-17: a project folder or its manifest file.
         let prompt = Some(cx.t("start.open").into());
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: false, prompt });
         cx.spawn_in(window, async move |this, cx| {
@@ -140,7 +124,6 @@ impl RuqokuApp {
             if ws.read(cx).root(cx) == root {
                 return;
             }
-            // The project open now is closed first, once its writes are flushed.
             self.flush_then(
                 move |app, window, cx| {
                     app.show_start(window, cx);
@@ -155,14 +138,11 @@ impl RuqokuApp {
             Ok(project) => {
                 let title = project.manifest().title.clone();
                 let ws = cx.new(|cx| Workspace::new(project, window, cx));
-                // SH-4: the window opened at this project's place already, or
-                // takes as much of it as an open window can.
                 if self.placed.take().as_ref() != Some(&root)
                     && let Some(s) = ws.read(cx).window_state()
                 {
                     placement::restore_size(s, window, cx);
                 }
-                // Not known yet: the manuscript is counted in the background (AR-22).
                 let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
                 let mut recent = RecentList::load();
                 recent.touch(&root, &title, chars);
@@ -182,7 +162,6 @@ impl RuqokuApp {
                 cx.notify();
             }
             Err(OpenError::Locked(LockError::OtherHost(info))) => {
-                // AS-14: another computer's lock; "Open anyway" after a warning.
                 let msg = lang.t_args(
                     "open.locked_other",
                     &[("host", &info.host), ("time", &lang.format_timestamp(info.time))],
@@ -199,7 +178,6 @@ impl RuqokuApp {
                 .detach();
             }
             Err(OpenError::Locked(LockError::HeldHere(info))) => {
-                // SH-19: refused, naming the lock holder.
                 let msg = lang.t_args(
                     "open.locked",
                     &[
@@ -222,7 +200,6 @@ impl RuqokuApp {
                     cx,
                 );
             }
-            // The headline is the writer's; what the file holds wrong is for whoever repairs it.
             Err(OpenError::Manifest(e)) => {
                 self.show_message(PromptLevel::Critical, lang.t("open.corrupt"), Some(e.to_string()), window, cx)
             }
@@ -251,13 +228,6 @@ impl RuqokuApp {
         drop(window.prompt(level, &msg, detail.as_deref(), &[ok.as_str()], cx));
     }
 
-    // ------------------------------------------------------------ closing (AS-7, AS-8)
-
-    /// Flushes the open project on the background executor (AR-21), then
-    /// runs `then`; with no project open, runs it at once. While writes fail
-    /// it asks first (AS-7): save a copy elsewhere, discard them and go on, or
-    /// stay. A request made while a flush is under way replaces that flush's
-    /// `then`, so the latest one wins.
     fn flush_then(
         &mut self,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -265,7 +235,6 @@ impl RuqokuApp {
         cx: &mut Context<Self>,
     ) {
         let Some(ws) = self.workspace().cloned() else { return then(self, window, cx) };
-        // What is being typed in the settings is the project's too.
         if let Some(page) = self.settings.clone() {
             page.update(cx, |p, cx| p.commit_pending(window, cx));
         }
@@ -291,10 +260,8 @@ impl RuqokuApp {
         cx: &mut Context<Self>,
     ) {
         let Some(then) = self.after_flush.take() else { return };
-        // A composition started while the flush ran is committed and queued too (AS-8).
         ws.update(cx, |w, cx| w.commit_compositions(window, cx));
         match r {
-            // Typing went on during the flush: flush that too before going on.
             Ok(()) if ws.read(cx).queue(cx).status() != SaveStatus::Saved => self.flush_then(then, window, cx),
             Ok(()) => then(self, window, cx),
             Err(failures) => self.ask_failing(ws, &failures, then, window, cx),
@@ -336,8 +303,6 @@ impl RuqokuApp {
         .detach();
     }
 
-    /// The start screen in place of the project. Dropping the project
-    /// releases its lock; its writes were flushed before.
     fn show_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspace().cloned() {
             let (root, title, chars) = ws.update(cx, |w, cx| (w.root(cx), w.title(cx), w.manuscript_chars(cx)));
@@ -389,8 +354,6 @@ impl RuqokuApp {
         );
     }
 
-    // ------------------------------------------------------------ settings
-
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             return;
@@ -402,8 +365,7 @@ impl RuqokuApp {
             window,
             |this: &mut Self, _, ev: &SettingsEvent, window, cx| match ev {
                 SettingsEvent::Close => this.close_settings(&CloseSettings, window, cx),
-                // Open documents follow the settings through the project (AR-20).
-                SettingsEvent::Changed => {
+                SettingsEvent::AppSettingsChanged => {
                     theme::apply(Some(window), cx);
                     cx.notify();
                 }
@@ -451,12 +413,9 @@ impl Render for RuqokuApp {
     }
 }
 
-/// The interface font family (§18.5).
 pub struct UiFont(pub gpui_kit::SharedString);
 impl gpui_kit::Global for UiFont {}
 
-/// Installs the default keys with the user's from `keymap.toml` on top
-/// (SH-23). What cannot be applied is logged and kept for Settings (AR-18).
 fn install_keymap(cx: &mut App) {
     let (overrides, unreadable) = Overrides::load();
     let mut resolved = Keymap::new(keymap::platform(cx), &overrides);
@@ -475,7 +434,6 @@ pub struct EmergencyWriter(pub ruqoku_core::recovery::Emergency);
 
 impl gpui_kit::Global for EmergencyWriter {}
 
-/// Starts the application.
 pub fn run() {
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     app.run(|cx: &mut App| {
@@ -487,7 +445,6 @@ pub fn run() {
         let registry = match FontRegistry::bundled() {
             Some(r) => Arc::new(r),
             None => {
-                // FN-1: the bundled fonts are part of the application; without them nothing can be typeset.
                 tracing::error!("the asset folder with the bundled fonts was not found");
                 #[allow(clippy::print_stderr, reason = "the app quits next; stderr is all a terminal user sees")]
                 {
@@ -499,7 +456,6 @@ pub fn run() {
         };
         cx.set_global(EditorConfig::new(settings, registry));
         cx.set_global(AppFiles::new());
-        // AS-9: a panic on this, the UI thread, first writes unsaved text for recovery.
         let emergency = ruqoku_core::recovery::Emergency::new();
         emergency.install(std::thread::current().id());
         cx.set_global(EmergencyWriter(emergency));
@@ -517,7 +473,6 @@ pub fn run() {
         install_keymap(cx);
         theme::apply(None, cx);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-        // SH-4: the window opens where the project it reopens left it.
         let reopen = project_to_reopen(cx);
         let saved = reopen
             .as_deref()

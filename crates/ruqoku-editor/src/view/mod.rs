@@ -1,25 +1,3 @@
-//! The editor view (§5): documents shown as one text in one writing mode,
-//! painted by a custom element (§20.4) and fed by the platform input handler
-//! (§20.5).
-//!
-//! The view shows a sequence of **sources**, each a shared [`DocModel`]. The
-//! Editor view is the view of one source; the Continuous view is the same
-//! view over several, with a heading between them, and adds no second layout
-//! path (AR-9). Positions are qualified by source ([`DocPos`]), every edit is
-//! applied to the document that owns the text (CV-3), and the rows of all
-//! sources share one extent tree (AR-6).
-//!
-//! - `rows`: the row index and extent tree
-//! - `pos`: positions and selections across documents
-//! - `geom`: mapping between layout coordinates and the screen
-//! - `frame`: style, layout and building a frame
-//! - `nav`: positions, hit testing and caret movement
-//! - `editing`: commands that change text
-//! - `find`: find and replace (§5.12)
-//! - `mouse`: pointer and wheel
-//! - `input`: the platform input handler and composition (§5.7)
-//! - `element`: painting
-
 mod editing;
 mod element;
 mod find;
@@ -64,18 +42,13 @@ use element::EditorElement;
 use geom::Geom;
 use rows::{Estimate, Rows};
 
-/// Events for the surrounding shell.
 #[derive(Clone, Debug)]
 pub enum EditorEvent {
-    /// A brief hint to show (RB-3, RB-9).
     Hint(String),
-    /// Caret or selection moved.
     SelectionChanged,
     ModeChanged(WritingMode),
     ZoomChanged(f32),
-    /// A document's boundary title was clicked: select it in the tree (CV-8).
     HeadingClicked(ruqoku_core::project::ItemId),
-    /// A document's boundary title was double-clicked: open it alone (CV-8).
     OpenAlone(ruqoku_core::project::ItemId),
     /// A command changed all of a document: `before` is to be kept as an
     /// automatic snapshot (SN-3).
@@ -93,22 +66,16 @@ enum Granularity {
     Para,
 }
 
-/// A document the view shows.
 struct Source {
     model: Entity<DocModel>,
-    /// The buffer version the rows were last brought up to.
     version: u64,
-    /// The buffer version the view's positions in the document refer to.
     mapped: u64,
 }
 
-/// A composition in progress (AR-16), in one document.
 #[derive(Clone, Debug)]
 struct Composing {
     src: usize,
     comp: Composition,
-    /// The selection the commit replaces when it spans paragraphs or
-    /// documents; until then nothing changes (IM-4, IM-8).
     replaces: Option<ViewSelection>,
 }
 
@@ -124,29 +91,18 @@ pub struct EditorView {
     scroll: f32,
     autoscroll: bool,
     composing: Option<Composing>,
-    /// The composed paragraph's layout, for the composition and paragraph it was made from.
     comp_layout: Option<(Composition, usize, Arc<ParagraphLayout>)>,
-    /// Rows whose shown extent the composition overrides.
     comp_rows: Vec<usize>,
-    /// The style and settings the rows are laid out for.
     layout_key: u64,
-    /// Where idle layout resumes (AR-7).
     idle_row: usize,
-    /// Shared so events can hold it while they borrow the view.
     geom: Option<Rc<Geom>>,
-    /// UTF-16 paragraph lengths of one source at one version (AR-15).
     lens16: Option<(usize, u64, Vec<usize>)>,
     blink_on: bool,
     last_input: Instant,
-    /// A drag under way: its granularity and the range it began on.
     selecting: Option<(Granularity, Range<DocPos>)>,
     ruby: Option<Entity<RubyPopover>>,
-    /// An edit across documents under way: its group and the sources it
-    /// touches (ED-53).
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
-    /// The query whose matches are highlighted (§5.12).
     find: Option<find::Find>,
-    cfg_gen: u64,
     source_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -177,12 +133,8 @@ impl EditorView {
         let focus = cx.focus_handle();
         let mut subs = Vec::new();
         subs.push(cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
-            let g = cx.global::<EditorConfig>().generation();
-            if g != this.cfg_gen {
-                this.cfg_gen = g;
-                this.autoscroll = true;
-                cx.notify();
-            }
+            this.autoscroll = true;
+            cx.notify();
         }));
         subs.push(cx.on_blur(&focus, window, |this: &mut Self, window, cx| this.on_blur(window, cx)));
         subs.push(cx.on_focus(&focus, window, |this: &mut Self, _, cx| {
@@ -213,7 +165,6 @@ impl EditorView {
             ruby: None,
             group: None,
             find: None,
-            cfg_gen: cx.global::<EditorConfig>().generation(),
             source_subs: Vec::new(),
             _subs: subs,
         };
@@ -260,7 +211,7 @@ impl EditorView {
                         cx.notify();
                     }),
                     cx.subscribe(d, move |this: &mut Self, _, ev: &DocEvent, cx| {
-                        if let DocEvent::Edited(delta) = ev {
+                        if let DocEvent::Edited(delta) | DocEvent::Reset(delta) = ev {
                             this.follow(src, delta, cx);
                             this.sync(cx);
                             cx.notify();
@@ -277,7 +228,6 @@ impl EditorView {
             })
             .collect();
         let models: Vec<&DocModel> = self.sources.iter().map(|s| s.model.read(cx)).collect();
-        // Estimated for now; the first frame knows the style and re-estimates.
         self.rows = Rows::new(models.iter().map(|m| (m.title(), m.doc())), Estimate::default());
         self.layout_key = 0;
         self.idle_row = 0;
@@ -309,8 +259,6 @@ impl EditorView {
         .detach();
     }
 
-    // ------------------------------------------------------------ sources
-
     pub fn source_count(&self) -> usize {
         self.sources.len()
     }
@@ -319,7 +267,6 @@ impl EditorView {
         &self.sources[src].model
     }
 
-    /// The document holding the caret (CV-8: the tree and inspector follow it).
     pub fn caret_source(&self) -> &Entity<DocModel> {
         &self.sources[self.sel.head.src].model
     }
@@ -336,14 +283,9 @@ impl EditorView {
         self.sources[src].model.read(cx).buffer().is_read_only()
     }
 
-    /// Moves this view's positions in one document through an edit made to
-    /// it, so that each stays on its text: a pane keeps its own caret while
-    /// another pane edits the same document (§3.4). A position at an
-    /// insertion point stays before the inserted text.
     fn follow(&mut self, src: usize, delta: &Delta, cx: &App) {
         let mapped = &mut self.sources[src].mapped;
         if delta.to <= *mapped {
-            // Already followed: this view made the edit.
             return;
         }
         let continues = delta.from == *mapped;
@@ -351,12 +293,12 @@ impl EditorView {
         if continues {
             delta.map_all(self.positions_in(src), false);
         }
-        // Positions are kept inside the text once every edit so far is
-        // followed: until then a later delta of the same update (a paste,
-        // then its indentation) still maps them. After a missed edit they
-        // are only kept inside the text.
+        self.clamp_if_caught_up(src, delta.to, cx);
+    }
+
+    fn clamp_if_caught_up(&mut self, src: usize, version: u64, cx: &App) {
         let m = self.sources[src].model.read(cx);
-        if m.buffer().version() == delta.to {
+        if m.buffer().version() == version {
             let doc = m.doc();
             for p in self.positions_in(src) {
                 *p = doc.clamp(*p);
@@ -364,9 +306,6 @@ impl EditorView {
         }
     }
 
-    /// The view's positions in one document: the selection, the text a
-    /// composition replaces, where a drag began and the range a search is
-    /// kept within.
     fn positions_in(&mut self, src: usize) -> impl Iterator<Item = &mut Pos> {
         let replaces = self.composing.as_mut().and_then(|c| c.replaces.as_mut());
         let within = self.find.as_mut().and_then(|f| f.query.within.as_mut());
@@ -379,9 +318,6 @@ impl EditorView {
             .map(|p| &mut p.pos)
     }
 
-    /// Brings the rows up to date with every source's text and title. An
-    /// edit above the viewport does not move the text on screen (AR-6); the
-    /// view's positions follow edits in `follow`.
     fn sync(&mut self, cx: &App) {
         for src in 0..self.sources.len() {
             let m = self.sources[src].model.read(cx);
@@ -394,7 +330,6 @@ impl EditorView {
                 continue;
             }
             self.sources[src].version = version;
-            // Overrides are re-applied by the next frame, at the rows' new indices.
             self.restore_comp_rows();
             let anchor = self.anchor_row();
             if let Some(s) = self.rows.sync(src, doc) {
@@ -404,20 +339,15 @@ impl EditorView {
                 self.idle_row = self.idle_row.min(s.at);
             }
             if self.composing.as_ref().is_some_and(|c| c.src == src) {
-                // The text under a composition changed: it no longer applies.
                 self.composing = None;
             }
         }
     }
 
-    /// The row the top of the viewport is anchored to, unless the view is at
-    /// the top or about to scroll to the caret.
     fn anchor_row(&self) -> Option<usize> {
         (self.scroll > 0.0 && !self.autoscroll).then(|| self.rows.at(self.scroll))
     }
 
-    /// Runs `f`, which may change the extents of `count` rows from `row`, and
-    /// keeps the text at the top of the viewport in place if they lie above it.
     fn anchor_change(&mut self, row: usize, count: usize, f: impl FnOnce(&mut Rows)) {
         let above = self.anchor_row().is_some_and(|a| row + count <= a);
         let before = self.rows.start(row + count);
@@ -427,14 +357,11 @@ impl EditorView {
         }
     }
 
-    /// Sets a row's shown extent, keeping the viewport anchored (AR-6).
     fn set_row_extent(&mut self, row: usize, v: f32) {
         if self.rows.extent(row) != v {
             self.anchor_change(row, 1, |r| r.set_extent(row, v));
         }
     }
-
-    // ------------------------------------------------------------ state access
 
     pub fn selection(&self) -> ViewSelection {
         self.sel
@@ -449,12 +376,10 @@ impl EditorView {
         (a.src..=b.src).map(|src| (src, self.range_in(src, cx))).collect()
     }
 
-    /// The part of the selection in one document.
     fn range_in(&self, src: usize, cx: &App) -> Range<Pos> {
         self.part_in(&(self.sel.start()..self.sel.end()), src, cx)
     }
 
-    /// The selection in one document, when it lies in that document alone.
     fn sel_in(&self, src: usize) -> Option<Selection> {
         self.sel.in_one().filter(|&(s, _)| s == src).map(|(_, sel)| sel)
     }
@@ -514,13 +439,11 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Moves the caret to a position and scrolls it into view (jump links, EX-3).
     pub fn jump_to(&mut self, p: DocPos, cx: &mut Context<Self>) {
         let p = self.clamp(p, cx);
         self.change_selection(ViewSelection::caret(p), Affinity::Downstream, cx);
     }
 
-    /// A screen point beside the caret for choosers (EX-1).
     pub fn caret_anchor(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::Point<gpui_kit::Pixels>> {
         self.geom.as_ref()?;
         let p = self.sel.head;
@@ -528,9 +451,7 @@ impl EditorView {
     }
 
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // IM-5: losing focus commits the composition in place.
         self.commit_composition(window, cx);
-        // TA-9: a pane change counts as the caret leaving the paragraph.
         let h = self.sel.head;
         self.caret_leave(h.src, h.pos.para, cx);
         self.model(h.src).update(cx, |m, cx| {
@@ -564,7 +485,6 @@ impl EditorView {
         }
     }
 
-    /// TA-9 when the caret leaves a paragraph.
     fn caret_leave(&mut self, src: usize, para: usize, cx: &mut Context<Self>) {
         if src >= self.sources.len() {
             return;
@@ -573,10 +493,8 @@ impl EditorView {
         if m.buffer().is_read_only() || para >= m.doc().len() {
             return;
         }
-        // The plan maps the selection through its change; one in another document is unaffected.
         let local = self.sel_in(src).unwrap_or(Selection::caret(Pos::new(para, 0)));
         let plan = assists::on_caret_leave(m.doc(), para, local, m.buffer().assist_state(), &m.config().assist);
-        // A plan that changes no text only moves the assist state on.
         self.edit_doc(src, cx, |b| b.run(plan, local));
     }
 

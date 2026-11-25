@@ -1,8 +1,3 @@
-//! Quick open and the command palette (§4.8, SH-11, SH-12): a query field
-//! over a fuzzy-ranked list. Quick open lists item titles; the palette lists
-//! every command with its current shortcut, findable by its name in either
-//! interface language.
-
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -24,15 +19,12 @@ use crate::widgets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinderKind {
-    /// Item titles across the project (SH-12).
     Items,
-    /// Every command (SH-11).
     Commands,
 }
 
 #[derive(Clone, Debug)]
 pub enum FinderEvent {
-    /// Open an item; `other_pane` for `Alt+Enter` (SH-12).
     Open { item: ItemId, other_pane: bool },
     /// Run a command by its action name.
     Run(&'static str),
@@ -48,21 +40,16 @@ enum Target {
 #[derive(Clone)]
 struct Entry {
     target: Target,
-    /// What is shown.
     label: String,
-    /// What is shown beside it, muted: the item's place or the shortcut.
     detail: String,
-    /// What the query is matched against.
     search: String,
 }
 
-/// The most rows shown.
 const ROWS: usize = 50;
 
 pub struct Finder {
     kind: FinderKind,
     entries: Vec<Entry>,
-    /// Indices into `entries`, best first, with the matched characters of the label.
     shown: Vec<(usize, Vec<usize>)>,
     index: usize,
     input: Entity<InputState>,
@@ -111,7 +98,6 @@ impl Finder {
         self.input.read(cx).value().to_string()
     }
 
-    /// Starts with `text` typed, as from the title bar's field (SH-5).
     pub fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
         self.refilter(cx);
@@ -124,7 +110,6 @@ impl Finder {
             .into_iter()
             .take(ROWS)
             .map(|(i, m)| {
-                // Highlight only what lies in the label.
                 let n = self.entries[i].label.chars().count();
                 (i, m.positions.into_iter().filter(|&p| p < n).collect())
             })

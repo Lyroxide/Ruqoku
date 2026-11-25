@@ -9,10 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The most panes the pane area holds (PN-1).
 pub const MAX_PANES: usize = 4;
 
-/// The smallest share of a split either side keeps.
 const MIN_RATIO: f32 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -125,7 +123,6 @@ impl<T> Node<T> {
         }
     }
 
-    /// The node without pane `i`, None when nothing is left, and the pane.
     fn remove(self, i: usize) -> (Option<Node<T>>, Option<T>) {
         match self {
             Node::Pane(t) if i == 0 => (None, Some(t)),
@@ -181,7 +178,6 @@ impl<T> Node<T> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Layout<T> {
-    /// Always present between calls; taken only while the tree is rebuilt.
     root: Option<Node<T>>,
 }
 
@@ -341,7 +337,6 @@ mod tests {
 
     #[test]
     fn neighbours_prefer_the_most_shared_edge() {
-        // a | b over c, with b taller than c.
         let mut l = Layout::single('a');
         l.split(0, Axis::Row, 'b').unwrap();
         l.split(1, Axis::Column, 'c').unwrap();
@@ -359,7 +354,6 @@ mod tests {
         l.set_ratio(&[], 0.3);
         let s = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<Layout<u8>>(&s).unwrap(), l);
-        // Five panes and ratios out of range, as in a file edited by hand.
         let row = |a: u8, b: &str| format!(r#"{{"split": {{"axis": "row", "ratio": 7.0, "first": {{"pane": {a}}}, "second": {b}}}}}"#);
         let json = row(0, &row(1, &row(2, &row(3, r#"{"pane": 4}"#))));
         let bad: Layout<u8> = serde_json::from_str(&json).unwrap();

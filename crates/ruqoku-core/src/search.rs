@@ -15,7 +15,44 @@ use crate::doc::{Document, Paragraph, Pos, SpanKind};
 use crate::edit::{self, Change, InsertMode};
 use crate::project::{BodyFile, ItemId, ItemKind, PlainFile, Project, TextKind};
 
-/// What to look for and how (ED-34).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryOptions {
+    /// Latin letters match only in the same case.
+    pub match_case: bool,
+    /// Full-width and half-width forms match each other.
+    pub fold_width: bool,
+    /// Hiragana and katakana match each other.
+    pub fold_kana: bool,
+    pub regex: bool,
+    /// Ruby text is searched too; such matches are never replaced (ED-35).
+    pub include_ruby: bool,
+}
+
+impl Default for QueryOptions {
+    fn default() -> Self {
+        QueryOptions {
+            match_case: false,
+            fold_width: true,
+            fold_kana: false,
+            regex: false,
+            include_ruby: false,
+        }
+    }
+}
+
+impl QueryOptions {
+    pub fn into_query(self, text: String) -> Query {
+        Query {
+            text,
+            match_case: self.match_case,
+            fold_width: self.fold_width,
+            fold_kana: self.fold_kana,
+            regex: self.regex,
+            include_ruby: self.include_ruby,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
     pub text: String,
@@ -32,14 +69,7 @@ pub struct Query {
 
 impl Default for Query {
     fn default() -> Self {
-        Query {
-            text: String::new(),
-            match_case: false,
-            fold_width: true,
-            fold_kana: false,
-            regex: false,
-            include_ruby: false,
-        }
+        QueryOptions::default().into_query(String::new())
     }
 }
 
@@ -47,13 +77,22 @@ impl Query {
     pub fn new(text: &str) -> Query {
         Query { text: text.to_string(), ..Query::default() }
     }
+
+    pub fn options(&self) -> QueryOptions {
+        QueryOptions {
+            match_case: self.match_case,
+            fold_width: self.fold_width,
+            fold_kana: self.fold_kana,
+            regex: self.regex,
+            include_ruby: self.include_ruby,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum QueryError {
     #[error("the search text is empty")]
     Empty,
-    /// The regular expression does not compile; the message says why.
     #[error("invalid regular expression: {0}")]
     Invalid(String),
 }
@@ -67,24 +106,19 @@ impl QueryError {
     }
 }
 
-/// A compiled query.
 #[derive(Clone, Debug)]
 pub struct Matcher {
     re: Regex,
-    /// A regular expression, whose replacements may name its groups.
     regex: bool,
     fold_width: bool,
     fold_kana: bool,
     include_ruby: bool,
 }
 
-/// How many characters an excerpt shows either side of a match (SR-1).
 const CONTEXT: usize = 20;
 
-/// A text folded for matching, with the way back to the original (AR-27).
 struct Shadow {
     text: String,
-    /// For each byte of `text`, the original range of the character it came from.
     from: Vec<(u32, u32)>,
 }
 
@@ -98,7 +132,6 @@ impl Shadow {
             let mut out = c;
             if width {
                 out = fold_width(c);
-                // A half-width voicing mark joins the kana before it.
                 if let Some(&(j, next)) = chars.peek()
                     && let Some(v) = voiced(out, next)
                 {
@@ -119,7 +152,6 @@ impl Shadow {
         Shadow { text, from }
     }
 
-    /// The original range of shadow range `r`.
     fn original(&self, r: Range<usize>) -> Range<usize> {
         if r.start >= self.from.len() {
             let end = self.from.last().map_or(0, |f| f.1 as usize);
@@ -131,8 +163,6 @@ impl Shadow {
     }
 }
 
-/// Full-width ASCII and the ideographic space to ASCII; half-width katakana
-/// to full width.
 pub(crate) fn fold_width(c: char) -> char {
     match c {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c),
@@ -142,14 +172,12 @@ pub(crate) fn fold_width(c: char) -> char {
     }
 }
 
-/// Half-width katakana U+FF61 to U+FF9F, as full-width characters.
 const HALF_KANA: [char; 63] = [
     '。', '「', '」', '、', '・', 'ヲ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ャ', 'ュ', 'ョ', 'ッ', 'ー', 'ア', 'イ', 'ウ', 'エ', 'オ', 'カ',
     'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ', 'ソ', 'タ', 'チ', 'ツ', 'テ', 'ト', 'ナ', 'ニ', 'ヌ', 'ネ', 'ノ', 'ハ', 'ヒ', 'フ',
     'ヘ', 'ホ', 'マ', 'ミ', 'ム', 'メ', 'モ', 'ヤ', 'ユ', 'ヨ', 'ラ', 'リ', 'ル', 'レ', 'ロ', 'ワ', 'ン', '\u{3099}', '\u{309A}',
 ];
 
-/// A kana with a half-width voicing mark after it, as one character.
 pub(crate) fn voiced(base: char, mark: char) -> Option<char> {
     let k = base as u32;
     match mark {
@@ -160,7 +188,6 @@ pub(crate) fn voiced(base: char, mark: char) -> Option<char> {
     }
 }
 
-/// Katakana to hiragana.
 pub(crate) fn fold_kana(c: char) -> char {
     match c {
         '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
@@ -168,28 +195,31 @@ pub(crate) fn fold_kana(c: char) -> char {
     }
 }
 
+fn fold_regex_pattern_escaping_folded_ascii(text: &str, fold_w: bool, fold_k: bool) -> String {
+    let mut pattern = String::new();
+    for c in text.chars() {
+        let w = if fold_w { fold_width(c) } else { c };
+        let k = if fold_k { fold_kana(w) } else { w };
+        if w != c && k.is_ascii() {
+            pattern.push_str(&regex::escape(&k.to_string()));
+        } else {
+            pattern.push(k);
+        }
+    }
+    pattern
+}
+
 impl Matcher {
     pub fn new(q: &Query) -> Result<Matcher, QueryError> {
         if q.text.is_empty() {
             return Err(QueryError::Empty);
         }
-        let mut pattern = String::new();
-        if q.regex {
-            // Folding the pattern must not turn a full-width character into
-            // a regex operator: what folding made ASCII is escaped.
-            for c in q.text.chars() {
-                let w = if q.fold_width { fold_width(c) } else { c };
-                let k = if q.fold_kana { fold_kana(w) } else { w };
-                if w != c && k.is_ascii() {
-                    pattern.push_str(&regex::escape(&k.to_string()));
-                } else {
-                    pattern.push(k);
-                }
-            }
+        let pattern = if q.regex {
+            fold_regex_pattern_escaping_folded_ascii(&q.text, q.fold_width, q.fold_kana)
         } else {
             let folded = Shadow::new(&q.text, q.fold_width, q.fold_kana).text;
-            pattern = regex::escape(&folded);
-        }
+            regex::escape(&folded)
+        };
         let re = RegexBuilder::new(&pattern)
             .case_insensitive(!q.match_case)
             .size_limit(1 << 22)
@@ -204,7 +234,6 @@ impl Matcher {
         })
     }
 
-    /// Whether ruby text is searched too (ED-35).
     pub fn includes_ruby(&self) -> bool {
         self.include_ruby
     }
@@ -219,7 +248,6 @@ impl Matcher {
         self.re.find_iter(&sh.text).filter(|m| !m.is_empty()).map(|m| sh.original(m.range())).collect()
     }
 
-    /// The matches in a document's base text, paragraph by paragraph.
     #[cfg(test)]
     pub fn find_in_document(&self, d: &Document) -> Vec<Range<Pos>> {
         let mut out = Vec::new();
@@ -231,8 +259,6 @@ impl Matcher {
         out
     }
 
-    /// Matches inside ruby text, when "Include ruby text" is on (ED-35):
-    /// (paragraph, span index, range in the ruby text). Replace skips them.
     #[cfg(test)]
     pub fn find_in_ruby(&self, d: &Document) -> Vec<(usize, usize, Range<usize>)> {
         let mut out = Vec::new();
@@ -254,7 +280,6 @@ impl Matcher {
             return template.to_string();
         }
         let sh = self.shadow(s);
-        // The shadow range of the match: the bytes whose source lies in it.
         let a = sh.from.iter().position(|f| f.0 as usize >= range.start).unwrap_or(sh.text.len());
         let Some(caps) = self.re.captures_at(&sh.text, a) else { return template.to_string() };
         let group = |name: &str| -> String {
@@ -307,14 +332,12 @@ pub fn replace_all(d: &mut Document, m: &Matcher, template: &str, within: Option
                 continue;
             }
             let with = m.replacement(&p.text, r.clone(), template);
-            // A match replaced by itself is left alone, with any span over it.
             if with != p.text[r] {
                 edits.push((range, with));
             }
         }
     }
     let mut changes = Vec::with_capacity(edits.len());
-    // From the end, so that earlier positions stay valid.
     for (range, with) in edits.into_iter().rev() {
         let e = edit::replace(d, range, &[Paragraph::new(with)], InsertMode::Typed);
         changes.push(e.change);
@@ -356,7 +379,6 @@ pub fn excerpt(s: &str, r: Range<usize>, context: usize) -> (String, Range<usize
     (out, r.start - start + shift..r.end - start + shift)
 }
 
-/// What project search looks in (SR-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
     Title,
@@ -380,7 +402,6 @@ impl Field {
     }
 }
 
-/// One match in an item (SR-1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub field: Field,
@@ -395,7 +416,6 @@ pub struct Hit {
     pub ruby: bool,
 }
 
-/// The texts of one item that project search looks in.
 #[derive(Clone, Debug, Default)]
 pub struct ItemTexts<'a> {
     pub title: &'a str,
@@ -406,8 +426,6 @@ pub struct ItemTexts<'a> {
     pub keywords: Vec<&'a str>,
 }
 
-/// The lines of one field: a paragraph each of the text, a line each of
-/// the synopsis and the notes, and a keyword each.
 fn field_lines<'a>(t: &ItemTexts<'a>, f: Field) -> Vec<&'a str> {
     match f {
         Field::Title => vec![t.title],
@@ -441,8 +459,6 @@ pub fn search_item(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field]) -> Vec<Hit>
     out
 }
 
-/// One hit for each ruby whose reading matches: its base is the range, and
-/// the excerpt shows the reading after it.
 fn ruby_hits(m: &Matcher, d: &Document) -> Vec<Hit> {
     let mut out = Vec::new();
     for (para, p) in d.paragraphs().iter().enumerate() {
@@ -496,7 +512,6 @@ pub fn plan_replace(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: 
         for (para, line) in field_lines(t, field).into_iter().enumerate() {
             for range in m.find_in(line) {
                 let with = m.replacement(line, range.clone(), template);
-                // A match replaced by itself changes nothing.
                 if with == line[range.clone()] {
                     continue;
                 }
@@ -542,8 +557,6 @@ pub fn replace_plain(s: &str, m: &Matcher, template: &str) -> String {
     out
 }
 
-// ------------------------------------------------------------ searching a project
-
 /// Items searched in one background batch.
 pub const BATCH: usize = 32;
 
@@ -569,7 +582,6 @@ pub struct TextSource {
     notes: Option<PlainFile>,
 }
 
-/// An item's texts once read.
 #[derive(Clone, Debug)]
 pub struct ItemText {
     pub id: ItemId,
@@ -658,7 +670,6 @@ impl TextSource {
     }
 }
 
-/// An item's matches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ItemResult {
     pub id: ItemId,
@@ -702,11 +713,9 @@ mod tests {
         assert_eq!(find(q.clone(), "xＡＢＣx abc"), ["ＡＢＣ", "abc"]);
         assert_eq!(find(Query { match_case: true, ..q.clone() }, "ＡＢＣ abc"), ["ＡＢＣ"]);
         assert_eq!(find(Query { fold_width: false, ..q }, "ＡＢＣ ABC"), ["ABC"]);
-        // Half-width katakana with voicing marks.
         assert_eq!(find(Query::new("ガッコウ"), "ｶﾞｯｺｳへ"), ["ｶﾞｯｺｳ"]);
         assert_eq!(find(Query::new("パン"), "ﾊﾟﾝ"), ["ﾊﾟﾝ"]);
         assert_eq!(find(Query::new("ベル"), "ﾍﾞﾙ"), ["ﾍﾞﾙ"]);
-        // Kana folding is off by default.
         assert!(find(Query::new("ねこ"), "ネコ").is_empty());
         assert_eq!(find(Query { fold_kana: true, ..Query::new("ねこ") }, "ネコとねこ"), ["ネコ", "ねこ"]);
     }
@@ -714,7 +723,6 @@ mod tests {
     #[test]
     fn regex_is_linear_and_folds_safely() {
         let q = Query { regex: true, ..Query::new("（.）") };
-        // The full-width parentheses stay literal.
         assert_eq!(find(q, "(あ)（い）"), ["(あ)", "（い）"]);
         assert!(matches!(Matcher::new(&Query { regex: true, ..Query::new("(") }), Err(QueryError::Invalid(_))));
         assert_eq!(Matcher::new(&Query::new("")).unwrap_err(), QueryError::Empty);
@@ -745,7 +753,6 @@ mod tests {
         let s = "２０２６年";
         let r = m.find_in(s)[0].clone();
         assert_eq!(m.replacement(s, r, "$1/$$"), "２０２６/$");
-        // Without a regular expression, a replacement is taken as it is.
         let m = Matcher::new(&Query::new("年")).unwrap();
         assert_eq!(m.replacement(s, m.find_in(s)[0].clone(), "$10"), "$10");
         let mut d = notation::read_document("一年\n二年");
@@ -782,8 +789,6 @@ mod tests {
         assert_eq!(step(&[] as &[Range<i32>], start, 0, true), None);
     }
 
-    /// ED-36: replacing inside a span keeps it, partly over a ruby removes
-    /// the ruby, and partly over emphasis trims the emphasis.
     #[test]
     fn replacement_follows_the_span_rules() {
         let cases = [
@@ -798,8 +803,6 @@ mod tests {
         }
     }
 
-    /// SR-3, ED-35: with ruby text included, a reading that matches is a hit
-    /// on its base, shown with the reading.
     #[test]
     fn project_search_finds_readings_when_asked() {
         let body = notation::read_document("昔、｜東京《とうきょう》にて");
@@ -817,8 +820,6 @@ mod tests {
         assert_eq!(&h.excerpt[h.highlight.clone()], "東京《とうきょう》");
     }
 
-    /// SR-5: a plan replaces in the title, text, synopsis and notes, never in
-    /// keywords or readings, and lists each change.
     #[test]
     fn replace_in_project_is_planned_per_field() {
         let body = notation::read_document("猫が鳴く。\n｜子猫《こねこ》");
@@ -837,8 +838,6 @@ mod tests {
         assert_eq!((only_title.body, only_title.lines.len()), (None, 1));
     }
 
-    /// A match replaced by the same text is no change: an item whose matches
-    /// all stay as they are is left alone, and so is its undo history.
     #[test]
     fn a_match_replaced_by_itself_is_no_change() {
         let m = Matcher::new(&Query { match_case: false, ..Query::new("cat") }).unwrap();

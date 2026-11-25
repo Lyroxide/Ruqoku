@@ -1,5 +1,3 @@
-//! Small shared helpers: identifiers and the names of stored enums.
-
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -21,7 +19,6 @@ pub fn from_name<T: DeserializeOwned>(name: &str) -> Option<T> {
     T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name)).ok()
 }
 
-/// A new ULID (PF-4).
 pub fn new_ulid() -> String {
     ulid::Ulid::new().to_string()
 }

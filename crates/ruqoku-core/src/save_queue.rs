@@ -66,8 +66,6 @@ impl Folder {
         matches!(self, Folder::Create | Folder::Item { create: true })
     }
 
-    /// The policy for a write that replaces `self`'s content: a folder still
-    /// to be created stays to be created.
     pub(crate) fn then(self, newer: Folder) -> Folder {
         match (self, newer) {
             (Folder::Item { create: a }, Folder::Item { create: b }) => Folder::Item { create: a || b },
@@ -76,7 +74,6 @@ impl Folder {
     }
 }
 
-/// What a write carries.
 #[derive(Clone)]
 pub enum Content {
     Bytes(Arc<Vec<u8>>),
@@ -90,7 +87,6 @@ pub enum Content {
 }
 
 impl Content {
-    /// The file's content; empty for [`Content::Absent`].
     pub(crate) fn bytes(&self) -> Vec<u8> {
         match self {
             Content::Bytes(b) => b.as_ref().clone(),
@@ -99,8 +95,6 @@ impl Content {
         }
     }
 
-    /// The text a writer would want back after a crash (AS-9): a body or
-    /// plain text, not a removal.
     pub(crate) fn recoverable(&self) -> Option<Vec<u8>> {
         match self {
             Content::Absent => None,
@@ -116,28 +110,19 @@ struct Job {
     last: Instant,
     immediate: bool,
     retry_at: Option<Instant>,
-    /// Incremented on each submit; a failed write is put back only if no newer
-    /// content arrived meanwhile.
     generation: u64,
 }
 
-/// Why a write did not land.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WriteError {
-    /// An item folder that is a redirection is never written into (SP-6, PF-17).
     #[error("the folder is a link, which is not followed")]
     Redirected,
-    /// The folder the file belongs in is gone, and is not silently recreated.
     #[error("the folder was removed")]
     FolderRemoved,
-    /// The write was still pending or under way when a flush stopped waiting.
     #[error("the write did not finish in time")]
     TimedOut,
-    /// Someone else changed the file since Ruqoku read or wrote it, so it was
-    /// not overwritten (AS-12, AS-19).
     #[error("the file was changed outside Ruqoku")]
     Conflict,
-    /// What the system reported.
     #[error("{message}")]
     Io { kind: io::ErrorKind, message: String },
 }
@@ -168,7 +153,6 @@ pub struct Failure {
     pub error: WriteError,
 }
 
-/// The save state shown in the status bar (AS-6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SaveStatus {
     Saved,
@@ -178,9 +162,6 @@ pub enum SaveStatus {
     Conflict(PathBuf),
 }
 
-// ------------------------------------------------------------------ fingerprints (AS-19)
-
-/// What Ruqoku last saw of a file, read or written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Seen {
     Absent,
@@ -205,7 +186,6 @@ pub struct Fingerprints(Arc<Mutex<Book>>);
 #[derive(Default)]
 struct Book {
     seen: HashMap<PathBuf, Seen>,
-    /// When each file was last noted or forgotten, as an [`Fingerprints::epoch`].
     noted: HashMap<PathBuf, u64>,
     epoch: u64,
 }
@@ -234,7 +214,6 @@ impl Fingerprints {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Records what Ruqoku now knows of a file; None forgets it.
     fn set(&self, path: &Path, seen: Option<Seen>) {
         let mut b = self.lock();
         b.epoch += 1;
@@ -259,7 +238,6 @@ impl Fingerprints {
         }
     }
 
-    /// Notes what Ruqoku just wrote, or removed (`None`).
     fn note_written(&self, path: &Path, bytes: Option<&[u8]>) {
         let seen = match bytes {
             Some(b) => {
@@ -304,7 +282,6 @@ impl Fingerprints {
             Err(e) => return Err(e),
         };
         match (&known, &meta) {
-            // No file, and none before, or never seen: nothing to take.
             (Some(Seen::Absent) | None, None) => return Ok(None),
             (Some(Seen::Present { len, modified, .. }), Some(m)) if *len == m.len() && *modified == m.modified().ok() => {
                 return Ok(None);
@@ -319,7 +296,6 @@ impl Fingerprints {
         let seen = seen_of(read.as_ref().map(|(b, m)| (b.as_slice(), m)));
         match (&known, &seen) {
             (Some(Seen::Absent) | None, Seen::Absent) => return Ok(None),
-            // Touched but not changed.
             (Some(Seen::Present { hash: a, .. }), Seen::Present { hash: b, .. }) if a == b => return Ok(None),
             _ => {}
         }
@@ -340,7 +316,6 @@ impl Fingerprints {
         let now = match fsx::read_with_meta(path) {
             Ok(r) => Some(r),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            // Unreadable now: the write reports whatever is wrong.
             Err(_) => return OnDisk::Unchanged,
         };
         match (&seen, now) {
@@ -351,7 +326,6 @@ impl Fingerprints {
                     return OnDisk::Unchanged;
                 }
                 if *blake3::hash(&bytes).as_bytes() == *hash {
-                    // Touched but not changed: remember the new time.
                     self.note_read(path, Some((&bytes, &meta)));
                     OnDisk::Unchanged
                 } else {
@@ -362,42 +336,26 @@ impl Fingerprints {
     }
 }
 
-// ------------------------------------------------------------------ the queue's state
-
-/// An operation waiting to run, or to run again.
 struct OpJob {
     op: Operation,
     retry_at: Option<Instant>,
-    /// Files another program changed since Ruqoku last saw them: the
-    /// operation waits until the writer settles each (AS-19, AS-12).
     held: Vec<PathBuf>,
 }
 
-/// The queue's bookkeeping. It takes the time as an argument and does no
-/// I/O, so its timing is tested with made-up instants; the worker thread
-/// does the writing.
 #[derive(Default)]
 struct State {
     jobs: HashMap<PathBuf, Job>,
-    /// Paths being written right now.
     in_flight: Vec<PathBuf>,
-    /// What the writes and the operation under way put in each file, so that
-    /// a read meanwhile sees it (AS-18).
     writing: HashMap<PathBuf, Content>,
     failures: HashMap<PathBuf, WriteError>,
-    /// Writes held because someone else changed the file (AS-12). Newer
-    /// content for the file replaces the held content.
     conflicts: HashMap<PathBuf, Job>,
-    /// Operations in the order submitted; the first may be running.
     ops: VecDeque<OpJob>,
     op_running: bool,
     shutdown: bool,
     generation: u64,
-    /// Bumped whenever the status may have changed; the UI polls it.
     version: u64,
 }
 
-/// A write taken from the queue to be done.
 struct Write {
     path: PathBuf,
     content: Content,
@@ -410,7 +368,6 @@ impl State {
         self.generation += 1;
         let generation = self.generation;
         self.version += 1;
-        // A held write keeps the newest content for when the writer decides.
         if let Some(j) = self.conflicts.get_mut(path) {
             j.content = content;
             j.folder = j.folder.then(folder);
@@ -432,11 +389,7 @@ impl State {
         }
     }
 
-    /// Queues an operation. Pending writes to its files are superseded: the
-    /// operation carries the newer content.
     fn submit_op(&mut self, mut op: Operation) {
-        // A superseded write that was to create its item's folder hands
-        // that on to the operation.
         for (p, j) in &self.jobs {
             if op.touches(p) {
                 op.inherit_folder(p, j.folder);
@@ -449,7 +402,6 @@ impl State {
         self.version += 1;
     }
 
-    /// Makes every pending write due now, failing ones included.
     fn kick(&mut self) {
         for j in self.jobs.values_mut() {
             j.immediate = true;
@@ -461,12 +413,10 @@ impl State {
         self.version += 1;
     }
 
-    /// Whether a pending operation changes `p`: a write to it waits.
     fn held_by_op(&self, p: &Path) -> bool {
         self.ops.iter().any(|o| o.op.touches(p))
     }
 
-    /// Takes the operation due at `now`, if any: the first one, alone.
     fn take_op(&mut self, now: Instant) -> Option<Operation> {
         if self.op_running {
             return None;
@@ -483,9 +433,6 @@ impl State {
         Some(op)
     }
 
-    /// Puts back an operation taken by [`State::take_op`] that would write
-    /// over `changed`, files someone else wrote: it waits for the writer,
-    /// and the operations after it wait too.
     fn hold_op(&mut self, op: Operation, changed: Vec<PathBuf>) {
         tracing::warn!(op = op.name(), "a file changed outside Ruqoku; the operation is held");
         self.op_running = false;
@@ -496,13 +443,10 @@ impl State {
         self.ops.push_front(OpJob { op, retry_at: None, held: changed });
     }
 
-    /// The operation held for a file someone else wrote, if any.
     fn held_op(&mut self, path: &Path) -> Option<&mut OpJob> {
         self.ops.front_mut().filter(|o| o.held.iter().any(|p| p == path))
     }
 
-    /// The content `path` will have once everything queued is written, if
-    /// anything queued writes it: newest first.
     fn pending(&self, path: &Path) -> Option<Content> {
         if let Some(j) = self.jobs.get(path).or_else(|| self.conflicts.get(path)) {
             return Some(j.content.clone());
@@ -515,8 +459,6 @@ impl State {
         self.writing.get(path).cloned()
     }
 
-    /// Takes the writes due at `now`, those that create their folder first,
-    /// and marks them in flight. Also returns when the next write falls due.
     fn take_due(&mut self, now: Instant, timing: &Timing) -> (Vec<Write>, Option<Instant>) {
         let mut due = Vec::new();
         let mut next: Option<Instant> = None;
@@ -541,7 +483,6 @@ impl State {
                 next = Some(next.map_or(at, |n| n.min(at)));
             }
         }
-        // A new item's folder is made before its other files are written.
         due.sort_by_key(|w| !w.folder.creates());
         for w in &due {
             self.jobs.remove(&w.path);
@@ -551,7 +492,6 @@ impl State {
         (due, next)
     }
 
-    /// Records how a write taken by [`State::take_due`] went.
     fn finish(&mut self, w: Write, result: Result<(), WriteError>, now: Instant, timing: &Timing) {
         if let Some(i) = self.in_flight.iter().position(|p| *p == w.path) {
             self.in_flight.swap_remove(i);
@@ -565,8 +505,6 @@ impl State {
             }
             Err(e) => e,
         };
-        // An operation submitted meanwhile carries newer content for the
-        // file, and checks it again itself.
         if let Some(o) = self.ops.iter_mut().find(|o| o.op.touches(&w.path)) {
             o.op.inherit_folder(&w.path, w.folder);
             self.failures.remove(&w.path);
@@ -574,7 +512,6 @@ impl State {
         }
         if e == WriteError::Conflict {
             tracing::warn!("a file changed outside Ruqoku; the write is held");
-            // Newer content submitted meanwhile is held instead.
             let newer = self.jobs.remove(&w.path).filter(|n| n.generation > w.generation);
             let held = newer.unwrap_or(Job {
                 content: w.content,
@@ -591,7 +528,6 @@ impl State {
         }
         tracing::warn!(error = %e, "write failed");
         self.failures.insert(w.path.clone(), e);
-        // Keep the content (AS-6) unless newer content superseded it.
         let retry_at = now + timing.retry;
         match self.jobs.get_mut(&w.path) {
             Some(newer) if newer.generation > w.generation => {
@@ -613,8 +549,6 @@ impl State {
         }
     }
 
-    /// Records how an operation taken by [`State::take_op`] went. One that
-    /// stopped short goes back to the front, to be tried again.
     fn finish_op(&mut self, op: Operation, result: Result<(), OpError>, now: Instant, timing: &Timing) {
         self.op_running = false;
         self.version += 1;
@@ -642,8 +576,6 @@ impl State {
         }
     }
 
-    /// Whether every write has been attempted: nothing is in flight, and
-    /// whatever is pending waits only to be retried.
     fn attempted(&self) -> bool {
         self.in_flight.is_empty()
             && !self.op_running
@@ -804,7 +736,6 @@ impl SaveQueue {
             || st.in_flight.iter().any(|p| p == path)
             || st.conflicts.contains_key(path)
             || st.held_by_op(path)
-            // An operation under way, before or after its check (AS-19).
             || st.writing.contains_key(path)
     }
 
@@ -837,8 +768,6 @@ impl SaveQueue {
         st.failures.clear();
         st.version += 1;
     }
-
-    // ------------------------------------------------------------ conflicts (AS-12)
 
     /// Files whose write is held because someone else changed them.
     pub fn conflicts(&self) -> Vec<PathBuf> {
@@ -885,11 +814,9 @@ impl SaveQueue {
                 self.shared.seen.forget(path);
             } else {
                 o.op.drop_path(path);
-                // What was typed while the operation waited goes with it.
                 st.jobs.remove(path);
                 st.failures.remove(path);
             }
-            // The held operation has not begun: `first` can go before it.
             if !first.is_empty() {
                 st.ops.push_front(OpJob { op: first, retry_at: None, held: Vec::new() });
             }
@@ -898,8 +825,6 @@ impl SaveQueue {
         drop(st);
         self.shared.cv.notify_all();
     }
-
-    // ------------------------------------------------------------ emergency (AS-9)
 
     /// Every text waiting to be written — writes pending, held as conflicts
     /// or part of an operation not yet done — for the emergency write after
@@ -930,7 +855,6 @@ impl SaveQueue {
         }
         paths.sort();
         paths.dedup();
-        // The newest content of each, as a read would see it.
         paths.into_iter().filter_map(|p| Some((p.clone(), st.pending(p)?.recoverable()?))).collect()
     }
 }
@@ -962,7 +886,6 @@ fn due_at(j: &Job, t: &Timing) -> Instant {
     (j.last + t.idle).min(j.first + t.max)
 }
 
-/// The content each file of an operation ends with, in step order.
 fn op_contents(op: &Operation) -> Vec<(PathBuf, Content)> {
     op.steps()
         .iter()
@@ -974,7 +897,6 @@ fn op_contents(op: &Operation) -> Vec<(PathBuf, Content)> {
         .collect()
 }
 
-/// The files an operation writes or removes that someone else changed.
 fn changed_targets(op: &Operation, seen: &Fingerprints) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = Vec::new();
     for s in op.steps() {
@@ -988,20 +910,43 @@ fn changed_targets(op: &Operation, seen: &Fingerprints) -> Vec<PathBuf> {
     v
 }
 
+enum NextWork {
+    Writes(Vec<Write>),
+    Op(Operation),
+    Wait(Option<Instant>),
+    Shutdown,
+}
+
+fn take_next_work(st: &mut State, now: Instant, timing: &Timing) -> NextWork {
+    if st.shutdown {
+        return NextWork::Shutdown;
+    }
+    let (due, next) = st.take_due(now, timing);
+    if !due.is_empty() {
+        return NextWork::Writes(due);
+    }
+    if let Some(op) = st.take_op(now) {
+        return NextWork::Op(op);
+    }
+    NextWork::Wait(next)
+}
+
 fn worker(s: Arc<Shared>) {
     let mut st = s.state();
     loop {
-        if st.shutdown {
-            return;
-        }
         let now = Instant::now();
-        // Writes already due go first: an operation may write into the folder
-        // of an item whose metadata was queued just before it.
-        let (due, next) = st.take_due(now, &s.timing);
-        if due.is_empty() {
-            if let Some(mut op) = st.take_op(now) {
+        match take_next_work(&mut st, now, &s.timing) {
+            NextWork::Shutdown => return,
+            NextWork::Wait(next) => {
+                st = match next {
+                    Some(n) => {
+                        s.cv.wait_timeout(st, n.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0
+                    }
+                    None => s.cv.wait(st).unwrap_or_else(|e| e.into_inner()),
+                };
+            }
+            NextWork::Op(mut op) => {
                 drop(st);
-                // AS-19: an operation not begun yet never writes over someone else's version.
                 let changed = if op.committed() { Vec::new() } else { changed_targets(&op, &s.seen) };
                 if !changed.is_empty() {
                     st = s.state();
@@ -1017,28 +962,24 @@ fn worker(s: Arc<Shared>) {
                 st = s.state();
                 st.finish_op(op, r, Instant::now(), &s.timing);
                 s.done.notify_all();
-                continue;
             }
-            st = match next {
-                Some(n) => s.cv.wait_timeout(st, n.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0,
-                None => s.cv.wait(st).unwrap_or_else(|e| e.into_inner()),
-            };
-            continue;
+            NextWork::Writes(due) => {
+                drop(st);
+                let results: Vec<_> = due
+                    .into_iter()
+                    .map(|w| {
+                        let r = write(&w.path, w.folder, &w.content, s.committer.as_ref(), &s.seen);
+                        (w, r)
+                    })
+                    .collect();
+                st = s.state();
+                let now = Instant::now();
+                for (w, r) in results {
+                    st.finish(w, r, now, &s.timing);
+                }
+                s.done.notify_all();
+            }
         }
-        drop(st);
-        let results: Vec<_> = due
-            .into_iter()
-            .map(|w| {
-                let r = write(&w.path, w.folder, &w.content, s.committer.as_ref(), &s.seen);
-                (w, r)
-            })
-            .collect();
-        st = s.state();
-        let now = Instant::now();
-        for (w, r) in results {
-            st.finish(w, r, now, &s.timing);
-        }
-        s.done.notify_all();
     }
 }
 
@@ -1047,7 +988,6 @@ fn write(path: &Path, folder: Folder, content: &Content, c: &dyn Committer, seen
     if matches!(folder, Folder::Item { .. }) && fsx::is_redirection(dir) {
         return Err(WriteError::Redirected);
     }
-    // AS-19: never over someone else's version.
     if seen.check(path) == OnDisk::Changed {
         return Err(WriteError::Conflict);
     }
@@ -1068,7 +1008,6 @@ fn write(path: &Path, folder: Folder, content: &Content, c: &dyn Committer, seen
     Ok(())
 }
 
-/// The queue's timing, over made-up instants.
 #[cfg(test)]
 mod timing_tests {
     use super::*;
@@ -1091,8 +1030,6 @@ mod timing_tests {
         PathBuf::from(name)
     }
 
-    /// AS-2: text is written once it has been still for the idle delay, with
-    /// the latest content only.
     #[test]
     fn text_waits_for_the_idle_delay_and_coalesces() {
         let (t0, t) = (Instant::now(), timing());
@@ -1112,7 +1049,6 @@ mod timing_tests {
         assert_eq!(st.status(), SaveStatus::Saved);
     }
 
-    /// AS-2: continuous typing is written at least every max delay.
     #[test]
     fn continuous_changes_are_written_by_the_max_delay() {
         let (t0, t) = (Instant::now(), timing());
@@ -1129,8 +1065,6 @@ mod timing_tests {
         assert_eq!(first_write, Some(200 * MS));
     }
 
-    /// AS-3: structure and metadata are due at once; a flush makes
-    /// everything due, writes waiting for a retry included.
     #[test]
     fn immediate_writes_and_kicks() {
         let (t0, t) = (Instant::now(), timing());
@@ -1148,8 +1082,6 @@ mod timing_tests {
         assert_eq!(paths, [path("item.toml"), path("text.txt")]);
     }
 
-    /// AS-6, AS-7: a failed write keeps its content, reports the failure and
-    /// is tried again after the retry delay; success clears the failure.
     #[test]
     fn failed_writes_are_kept_and_retried() {
         let (t0, t) = (Instant::now(), timing());
@@ -1169,8 +1101,6 @@ mod timing_tests {
         assert_eq!(st.status(), SaveStatus::Saved);
     }
 
-    /// Content submitted while a write is in flight replaces it if that write
-    /// fails, and keeps the folder the failed write was to create.
     #[test]
     fn newer_content_supersedes_a_failed_write() {
         let (t0, t) = (Instant::now(), timing());
@@ -1184,8 +1114,6 @@ mod timing_tests {
         assert_eq!(due[0].folder, Folder::Item { create: true });
     }
 
-    /// A failed write that an operation superseded meanwhile is not tried
-    /// again after it: the operation carries the newer content.
     #[test]
     fn an_operation_supersedes_a_failed_write() {
         let (t0, t) = (Instant::now(), timing());
@@ -1201,7 +1129,6 @@ mod timing_tests {
         assert!(matches!(op.steps(), [journal::OpStep::Write { folder: Folder::Item { create: true }, .. }]));
     }
 
-    /// Writes that create their folder go before the files written into it.
     #[test]
     fn folders_are_created_first() {
         let (t0, t) = (Instant::now(), timing());
@@ -1232,8 +1159,6 @@ mod tests {
         Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_millis(10) }
     }
 
-    /// Waits for a condition the worker thread brings about; gives up after
-    /// a generous time, so a slow machine does not fail the test.
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
         let t = Instant::now();
         while !done() {
@@ -1242,7 +1167,6 @@ mod tests {
         }
     }
 
-    /// The worker writes by itself once the text is still.
     #[test]
     fn text_is_written_without_a_flush() {
         let d = TempDir::new().unwrap();
@@ -1254,8 +1178,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "一二\n");
     }
 
-    /// `flush_soon` returns at once and the write still lands without the
-    /// idle delay.
     #[test]
     fn flush_soon_writes_without_waiting() {
         let d = TempDir::new().unwrap();
@@ -1279,7 +1201,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "あ\n\n");
     }
 
-    /// Fails every write at a chosen step until told to stop.
     #[derive(Clone)]
     struct Flaky {
         failing: Arc<AtomicBool>,
@@ -1294,14 +1215,11 @@ mod tests {
         }
     }
 
-    /// No data loss under failure injection: whatever step fails, the file
-    /// holds the old or the new content, the queue reports the failure, keeps
-    /// the text and retries by itself until it succeeds (AS-4, AS-6).
     #[test]
     fn failure_keeps_text_and_retries() {
         for step in fsx::STEPS {
             if step == Step::FlushDir {
-                continue; // after the rename; the content is already in place
+                continue;
             }
             let d = TempDir::new().unwrap();
             let p = d.path().join("text.txt");
@@ -1314,9 +1232,7 @@ mod tests {
             assert!(matches!(q.status(), SaveStatus::Failed(_)));
             assert!(!q.failing_paths().is_empty());
             assert_eq!(std::fs::read_to_string(&p).unwrap(), "old\n");
-            // The text is kept; it is out of reach only while a retry is writing it.
             wait_until(&format!("{step:?}: text not kept"), || q.pending_bytes(&p).is_some_and(|b| b == b"new\n"));
-            // Newer text during the failure is not lost either.
             q.text_changed(&p, Folder::Existing, notation::read_document("newer"), vec![]);
             disk.failing.store(false, Ordering::SeqCst);
             wait_until(&format!("{step:?}: never recovered"), || q.status() == SaveStatus::Saved);
@@ -1326,7 +1242,6 @@ mod tests {
         }
     }
 
-    /// Holds every write before its first step until opened.
     #[derive(Clone, Default)]
     struct Gate(Arc<(Mutex<bool>, Condvar)>);
 
@@ -1347,7 +1262,6 @@ mod tests {
         }
     }
 
-    /// A flush that times out while a write is still in progress is not a success (AS-7).
     #[test]
     fn flush_timeout_with_write_in_flight_is_an_error() {
         let d = TempDir::new().unwrap();
@@ -1356,7 +1270,7 @@ mod tests {
         let q = SaveQueue::with(fast(), Box::new(gate.clone()));
         q.text_changed(&p, Folder::Existing, notation::read_document("x"), vec![]);
         let (r, status) = (q.flush(Duration::from_millis(50)), q.status());
-        gate.open(); // before any assert, so that a failure does not leave the worker held
+        gate.open();
         assert_eq!(r.map_err(|f| f.into_iter().map(|f| f.path).collect::<Vec<_>>()), Err(vec![p.clone()]));
         assert_eq!(status, SaveStatus::Saving);
         q.flush(Duration::from_secs(5)).unwrap();
@@ -1377,8 +1291,6 @@ mod tests {
         }
     }
 
-    /// A new item's folder and the state folder are created; the text written
-    /// into a new item in the same batch lands after its folder exists.
     #[test]
     fn folders_created_when_asked() {
         let d = TempDir::new().unwrap();
@@ -1388,7 +1300,6 @@ mod tests {
         let item = d.path().join("items").join("A");
         q.text_changed(&item.join("text.txt"), Folder::Item { create: false }, notation::read_document("本文"), vec![]);
         q.write_now(&item.join("item.toml"), Folder::Item { create: true }, b"kind = \"text\"\n".to_vec());
-        // A rename before the first write lands must not lose the folder creation.
         q.write_now(&item.join("item.toml"), Folder::Item { create: false }, b"kind = \"folder\"\n".to_vec());
         q.flush(Duration::from_secs(5)).unwrap();
         assert_eq!(std::fs::read_to_string(&state).unwrap(), "{}");
@@ -1396,8 +1307,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(item.join("text.txt")).unwrap(), "本文\n");
     }
 
-    /// An operation supersedes writes to its files submitted before it, and
-    /// holds back writes to them submitted after it until it is done.
     #[test]
     fn operations_supersede_and_hold_back_writes() {
         let d = TempDir::new().unwrap();
@@ -1419,8 +1328,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(crate::journal::journal_dir(d.path())).unwrap().count(), 0);
     }
 
-    /// A file an operation is writing is pending: a rescan does not take it
-    /// as someone else's change (AS-18).
     #[test]
     fn a_running_operation_is_pending() {
         let d = TempDir::new().unwrap();
@@ -1443,8 +1350,6 @@ mod tests {
         assert!(!q.is_pending(&a));
     }
 
-    /// AS-19, AS-12: a file changed by someone else is not overwritten; the
-    /// write is held, takes newer content, and goes ahead on "Keep mine".
     #[test]
     fn a_file_changed_elsewhere_is_not_overwritten() {
         let d = TempDir::new().unwrap();
@@ -1453,13 +1358,11 @@ mod tests {
         let q = SaveQueue::with(fast(), Box::new(fsx::Real));
         let (bytes, meta) = fsx::read_with_meta(&p).unwrap();
         q.fingerprints().note_read(&p, Some((&bytes, &meta)));
-        // Touched but unchanged is not a conflict.
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&p, "mine\n").unwrap();
         q.text_changed(&p, Folder::Existing, notation::read_document("edited"), vec![]);
         q.flush(Duration::from_secs(5)).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "edited\n");
-        // Someone else writes: our next write is held.
         std::fs::write(&p, "their version\n").unwrap();
         q.text_changed(&p, Folder::Existing, notation::read_document("again"), vec![]);
         q.flush(Duration::from_secs(5)).unwrap();
@@ -1473,7 +1376,6 @@ mod tests {
         q.flush(Duration::from_secs(5)).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "latest\n");
         assert_eq!(q.status(), SaveStatus::Saved);
-        // "Use theirs" drops what was held.
         std::fs::write(&p, "theirs again\n").unwrap();
         q.text_changed(&p, Folder::Existing, notation::read_document("dropped"), vec![]);
         q.flush(Duration::from_secs(5)).unwrap();
@@ -1482,8 +1384,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs again\n");
     }
 
-    /// AS-19: an operation does not write over a file someone else changed
-    /// either; it waits, and the operations after it wait too.
     #[test]
     fn an_operation_waits_on_a_file_changed_elsewhere() {
         let d = TempDir::new().unwrap();
@@ -1508,7 +1408,6 @@ mod tests {
         assert!(!b.exists() && !d.path().join("c.txt").exists());
         assert_eq!(q.status(), SaveStatus::Conflict(a.clone()));
         assert_eq!(q.conflicts(), [a.clone()]);
-        // "Use theirs" leaves that file out, with what was typed meanwhile; the rest goes ahead.
         q.text_changed(&a, Folder::Existing, notation::read_document("typed while held"), vec![]);
         q.use_theirs(&a);
         q.flush(Duration::from_secs(5)).unwrap();
@@ -1516,7 +1415,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "their version\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "tail\n");
         assert_eq!(std::fs::read_to_string(d.path().join("c.txt")).unwrap(), "c\n");
-        // "Keep mine" writes over theirs.
         let (bytes, meta) = fsx::read_with_meta(&a).unwrap();
         q.fingerprints().note_read(&a, Some((&bytes, &meta)));
         std::fs::write(&a, "theirs again\n").unwrap();
@@ -1528,7 +1426,6 @@ mod tests {
         assert_eq!(q.status(), SaveStatus::Saved);
     }
 
-    /// PF-2: empty plain text removes its file.
     #[test]
     fn empty_plain_text_removes_the_file() {
         let d = TempDir::new().unwrap();
@@ -1542,7 +1439,6 @@ mod tests {
         assert!(!p.exists());
     }
 
-    /// AS-9: what is still to be written is at hand for an emergency write.
     #[test]
     fn unsaved_texts_are_listed() {
         let d = TempDir::new().unwrap();
@@ -1556,7 +1452,6 @@ mod tests {
         assert_eq!(u, [(p, "未保存\n".as_bytes().to_vec())]);
     }
 
-    /// An item folder that is a link is never written into (SP-6, PF-17).
     #[cfg(unix)]
     #[test]
     fn redirected_item_folder_refused() {

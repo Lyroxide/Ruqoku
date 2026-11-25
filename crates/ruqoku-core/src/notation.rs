@@ -20,7 +20,6 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
 
     let mut text = String::with_capacity(line.len());
 
-    // Rule 1: 《《 content 》》 at char index i; returns (content start, content end, next index).
     let emphasis_at = |i: usize| -> Option<(usize, usize, usize)> {
         if at(i) != Some(OPEN_RUBY) || at(i + 1) != Some(OPEN_RUBY) {
             return None;
@@ -41,7 +40,6 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
         }
         Some((i + 2, j, j + 2))
     };
-    // Ruby text starting at char index i (just after a 《): returns (end index of 》).
     let ruby_text_at = |i: usize| -> Option<usize> {
         let mut j = i;
         while j < n {
@@ -65,7 +63,6 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
     let mut i = 0;
     while i < n {
         let c = chars[i].1;
-        // Rule 1.
         if let Some((cs, ce, next)) = emphasis_at(i) {
             let start = text.len();
             text.push_str(&line[byte(cs)..byte(ce)]);
@@ -74,19 +71,16 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
             continue;
         }
         if is_bar(c) {
-            // Rule 2: bar + emphasis construct → literal bar.
             if emphasis_at(i + 1).is_some() {
                 text.push(c);
                 i += 1;
                 continue;
             }
-            // Rule 3: bar + 《 → literal 《.
             if at(i + 1) == Some(OPEN_RUBY) {
                 text.push(OPEN_RUBY);
                 i += 2;
                 continue;
             }
-            // Rule 4: bar, base, 《, ruby, 》.
             let mut j = i + 1;
             while j < n {
                 let d = chars[j].1;
@@ -106,17 +100,12 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
                 i = k + 1;
                 continue;
             }
-            // Rule 6: a bar that starts nothing.
             text.push(c);
             i += 1;
             continue;
         }
-        // Rule 5: kanji run + 《ruby》.
         if is_kanji(c) {
-            let mut j = i;
-            while j < n && is_kanji(chars[j].1) {
-                j += 1;
-            }
+            let j = consume_kanji_run(&chars, i);
             if at(j) == Some(OPEN_RUBY)
                 && at(j + 1) != Some(OPEN_RUBY)
                 && let Some(k) = ruby_text_at(j + 1)
@@ -128,17 +117,21 @@ pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
                 i = k + 1;
                 continue;
             }
-            // The run is literal; emit it whole so a later kanji in it is not
-            // mistaken for the start of a shorter run.
             text.push_str(&line[byte(i)..byte(j)]);
             i = j;
             continue;
         }
-        // Rule 6.
         text.push(c);
         i += 1;
     }
     (text, spans)
+}
+
+fn consume_kanji_run(chars: &[(usize, char)], mut i: usize) -> usize {
+    while i < chars.len() && is_kanji(chars[i].1) {
+        i += 1;
+    }
+    i
 }
 
 /// Writes one paragraph in canonical notation (ED-5, ED-6, ED-49, ED-55).
@@ -264,19 +257,15 @@ mod tests {
 
     #[test]
     fn worked_cases() {
-        // `｜｜《` is a literal bar followed by a literal `《`.
         let p = read_paragraph("｜｜《");
         assert_eq!(p.text, "｜《");
         assert!(p.spans.is_empty());
-        // `｜《《強》》` is a literal bar followed by emphasised 強.
         let p = read_paragraph("｜《《強》》");
         assert_eq!(p.text, "｜強");
         assert_eq!(p.spans, vec![emph(3, 6)]);
-        // `｜《《《強》》` is a literal `《` followed by emphasised 強.
         let p = read_paragraph("｜《《《強》》");
         assert_eq!(p.text, "《強");
         assert_eq!(p.spans, vec![emph(3, 6)]);
-        // `｜漢｜《かん》` is the literal text ｜漢《かん》 with no ruby.
         let p = read_paragraph("｜漢｜《かん》");
         assert_eq!(p.text, "｜漢《かん》");
         assert!(p.spans.is_empty());
@@ -290,10 +279,8 @@ mod tests {
         let p = read_paragraph("その魔法《まほう》");
         assert_eq!(p.text, "その魔法");
         assert_eq!(p.spans, vec![ruby(6, 12, "まほう")]);
-        // Half-width bar.
         let p = read_paragraph("|東京《とうきょう》");
         assert_eq!(p.spans, vec![ruby(0, 6, "とうきょう")]);
-        // Not after kanji: literal.
         let p = read_paragraph("かな《かな》");
         assert_eq!(p.text, "かな《かな》");
     }
@@ -374,8 +361,6 @@ mod proptests {
         )
     }
 
-    /// Generates documents with bars, double angle brackets and kanji in every
-    /// position relative to spans (ED-7).
     fn paragraph() -> impl Strategy<Value = Paragraph> {
         prop::collection::vec(piece(), 0..6).prop_map(|pieces| {
             let mut text = String::new();
@@ -421,7 +406,6 @@ mod proptests {
         fn any_text_reads(s in "[｜|《》漢かa\\n●　]{0,40}") {
             let d = read_document(&s);
             prop_assert!(d.check_invariants().is_ok());
-            // Reading what we write is stable.
             let w = write_document(&d);
             prop_assert_eq!(read_document(&w), d);
         }

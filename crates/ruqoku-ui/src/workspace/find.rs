@@ -1,5 +1,3 @@
-//! Find in a pane, project search and the replace preview (§5.12, §8.2).
-
 use std::collections::HashSet;
 
 use gpui_kit::{App, AppContext, Context, Entity, EntityInputHandler, Focusable, Window};
@@ -16,7 +14,6 @@ use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
 
 impl Workspace {
-    /// `Mod+F` and `Mod+H` (ED-32, ED-33): the active pane's find bar.
     pub(super) fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
         if pane.read(cx).editor().is_some() {
@@ -24,7 +21,6 @@ impl Workspace {
         }
     }
 
-    /// `F3` and `Shift+F3` (ED-32): the next or previous match in the active pane.
     pub(super) fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
         if pane.read(cx).editor().is_some() {
@@ -32,15 +28,12 @@ impl Workspace {
         }
     }
 
-    /// `Mod+Shift+F` (SR-1): the Search tab, with the selection as its query
-    /// when it lies within one paragraph.
     pub(super) fn find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.active_pane().read(cx).selected_phrase(cx);
         self.show_sidebar(SidebarTab::Search, window, cx);
         self.search.update(cx, |s, cx| s.open(text, false, window, cx));
     }
 
-    /// Shows a tab of the sidebar, and the sidebar if it is hidden (§4.3).
     pub(super) fn show_sidebar(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.state.tree_visible {
             self.state.tree_visible = true;
@@ -56,10 +49,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// SH-5: what is typed in the title bar's field is searched for in the
-    /// sidebar's Search tab as it is typed, the focus staying in the field,
-    /// where `Enter` opens the results in turn. A leading `>` opens the
-    /// command palette with what follows, once no composition is under way.
     pub(super) fn title_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.title_search.clone();
         let (text, composing) =
@@ -91,17 +80,14 @@ impl Workspace {
     pub(super) fn on_search_event(&mut self, _: &Entity<SearchPanel>, ev: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             SearchEvent::Open { item, hit, query } => {
-                let was = self.active;
                 let Some(i) = self.unlocked_pane(window, cx) else { return };
                 self.open_result(i, item, hit, query, window, cx);
-                self.follow(was, window, cx);
+                self.activate_pane(i, window, cx);
             }
             SearchEvent::Replace { query, fields, items, with } => {
                 self.preview_replace(query, fields.clone(), items, with.clone(), window, cx)
             }
             SearchEvent::ShowTree => self.show_sidebar(SidebarTab::Tree, window, cx),
-            // SH-5: the title bar's field shows the query searched, so that
-            // Enter there goes through the results shown.
             SearchEvent::Searched(text) => {
                 if self.title_search.read(cx).value().as_ref() != text.as_str() {
                     self.title_search.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
@@ -111,9 +97,6 @@ impl Workspace {
         }
     }
 
-    /// SR-4: a result opens in a pane with every match of the query
-    /// highlighted and the one chosen selected. A match in the synopsis or
-    /// the notes shows in the inspector.
     fn open_result(&mut self, i: usize, item: &ItemId, hit: &Hit, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
         self.open_in(i, item, false, window, cx);
         let Some(pane) = self.pane_at(i) else { return };
@@ -146,8 +129,6 @@ impl Workspace {
         }
     }
 
-    /// SR-4: F3 past the last match of a result goes on into the next item
-    /// with results.
     pub(super) fn find_beyond(&mut self, i: usize, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.pane_at(i) else { return };
         let from = pane.read(cx).item().cloned();
@@ -158,8 +139,6 @@ impl Workspace {
         }
     }
 
-    /// SR-5: the texts of the items are read in the background (AR-21),
-    /// and the changes shown for the writer to confirm.
     fn preview_replace(
         &mut self,
         query: &Query,
@@ -234,10 +213,6 @@ impl Workspace {
         }
     }
 
-    /// SR-5: replaces in the items chosen, after an automatic snapshot of
-    /// every document it changes; one step on the tree's undo stack. An open
-    /// document is replaced in as it is now, typing since the preview
-    /// included.
     fn confirm_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self.replace.take() else { return };
         self.commit_compositions(window, cx);

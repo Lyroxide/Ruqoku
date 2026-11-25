@@ -1,5 +1,3 @@
-//! The ruby popover (RB-1 to RB-5).
-
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Point, Render, Subscription,
@@ -117,7 +115,6 @@ impl Render for RubyPopover {
             .rounded_md()
             .shadow_lg()
             .child(div().text_xs().text_color(rgb(muted)).child(cx.t("ruby.title")))
-            // Live preview (RB-5): the base with its ruby above.
             .child(
                 div()
                     .flex()

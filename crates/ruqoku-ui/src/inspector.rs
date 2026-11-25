@@ -1,12 +1,3 @@
-//! The inspector (§4.6): the synopsis and notes, the metadata and the
-//! snapshots of the inspected item. The workspace decides what is
-//! inspected: the document holding the caret in the active pane, or what
-//! is selected in the tree when the tree was used last (SH-9).
-//!
-//! Synopsis and notes are plain text saved like document text (SH-8).
-//! Metadata changes are tree commands, undone from the tree (TR-11).
-//! Files are read on the background executor (AR-21).
-
 use std::ops::Range;
 use std::time::Duration;
 
@@ -43,7 +34,6 @@ pub enum InspectorEvent {
     Changed,
 }
 
-/// The drag of the divider between the synopsis and the notes.
 #[derive(Clone)]
 struct ResizeShare;
 
@@ -53,35 +43,33 @@ impl Render for ResizeShare {
     }
 }
 
+struct PendingReveal {
+    id: ItemId,
+    kind: TextKind,
+    line: usize,
+    range: Range<usize>,
+    shown_while: FocusHandle,
+}
+
 pub struct Inspector {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
-    /// The items inspected; several only from a multi-selection (SH-9).
     items: Vec<ItemId>,
     tab: InspectorTab,
-    /// The synopsis's share of the Synopsis tab's height.
     share: f32,
     resizing: bool,
     synopsis: Entity<TextareaState>,
     notes: Entity<TextareaState>,
-    /// The item whose synopsis and notes the boxes hold, once read.
     texts_of: Option<ItemId>,
-    /// A search match to select in the synopsis or notes once they are
-    /// read (SR-3): the item, the text, its line, the range in it, and the
-    /// focus that keeps the selection shown.
-    reveal: Option<(ItemId, TextKind, usize, Range<usize>, FocusHandle)>,
-    /// The match selected last, to select again once its text is laid out.
+    reveal: Option<PendingReveal>,
     revealed: Option<(TextKind, Range<usize>)>,
     reading: Option<Task<()>>,
     keyword: Entity<InputState>,
     snapshot_title: Entity<InputState>,
-    /// The inspected document's snapshots, newest first (SN-2), and whose they are.
     snapshots: Vec<SnapshotInfo>,
     snapshots_of: Option<ItemId>,
     listing: Option<Task<()>>,
-    /// The project revision the snapshots were listed at.
     listed_at: Option<u64>,
-    /// When the inspected item's files last changed (MD-10).
     modified: Option<(ItemId, Option<Timestamp>)>,
     _subs: Vec<Subscription>,
 }
@@ -105,7 +93,6 @@ impl Inspector {
         let subs = vec![
             cx.subscribe(&synopsis, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
                 InputEvent::Change => this.save_plain(TextKind::Synopsis, cx),
-                // Its own focus shows the selection from here on.
                 InputEvent::Focus => input.update(cx, |s, cx| s.set_selection_focus(None, cx)),
                 _ => {}
             }),
@@ -126,7 +113,6 @@ impl Inspector {
             }),
             cx.subscribe_in(&project, window, Self::on_project_event),
             cx.observe_in(&project, window, |this: &mut Self, _, window, cx| {
-                // Snapshots taken by a split, a merge or a restore show up (SN-3).
                 if this.tab == InspectorTab::Snapshots
                     && this.listed_at.is_some()
                     && this.listed_at != Some(this.project.read(cx).project().revision())
@@ -172,12 +158,10 @@ impl Inspector {
         self.share
     }
 
-    /// The synopsis box, which tests type into.
     pub fn synopsis_input(&self) -> &Entity<TextareaState> {
         &self.synopsis
     }
 
-    /// The one item inspected, when there is one.
     fn one(&self) -> Option<&ItemId> {
         match self.items.as_slice() {
             [one] => Some(one),
@@ -185,13 +169,11 @@ impl Inspector {
         }
     }
 
-    /// Inspects other items. Their texts, snapshots and dates are read in
-    /// the background.
     pub fn set_items(&mut self, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         if items == self.items {
             return;
         }
-        self.reveal.take_if(|(id, ..)| !items.contains(id));
+        self.reveal.take_if(|r| !items.contains(&r.id));
         self.unreveal(cx);
         self.items = items;
         self.texts_of = None;
@@ -214,8 +196,6 @@ impl Inspector {
         }
     }
 
-    /// What the tab shown needs: the counts and dates for Metadata, the list
-    /// for Snapshots.
     fn load_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.tab {
             InspectorTab::Synopsis => {}
@@ -248,15 +228,11 @@ impl Inspector {
                 }
             }
             ProjectEvent::Counted => cx.notify(),
-            // Listed again, as the oldest may have been pruned (SN-4).
             ProjectEvent::SnapshotTaken(id, _) if self.one() == Some(id) => self.list_snapshots(window, cx),
             _ => {}
         }
     }
 
-    // ------------------------------------------------------------ synopsis and notes (SH-8)
-
-    /// Reads the synopsis and notes of the one item inspected.
     fn load_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         let Some(id) = self.one().filter(|id| p.item(id).is_some_and(|it| it.kind != ItemKind::Root)).cloned() else {
@@ -301,15 +277,15 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reveal = Some((id, kind, line, range, shown_while));
+        self.reveal = Some(PendingReveal { id, kind, line, range, shown_while });
         self.apply_reveal(window, cx);
     }
 
     fn apply_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reveal.as_ref().is_none_or(|(id, ..)| self.texts_of.as_ref() != Some(id)) {
+        if self.reveal.as_ref().is_none_or(|r| self.texts_of.as_ref() != Some(&r.id)) {
             return;
         }
-        let Some((_, kind, line, range, shown_while)) = self.reveal.take() else { return };
+        let Some(PendingReveal { kind, line, range, shown_while, .. }) = self.reveal.take() else { return };
         self.unreveal(cx);
         let input = if kind == TextKind::Synopsis { &self.synopsis } else { &self.notes };
         let range = input.update(cx, |st, cx| {
@@ -339,14 +315,12 @@ impl Inspector {
         });
     }
 
-    /// Stops showing a revealed match without the inputs' own focus.
     fn unreveal(&self, cx: &mut Context<Self>) {
         for input in [&self.synopsis, &self.notes] {
             input.update(cx, |s, cx| s.set_selection_focus(None, cx));
         }
     }
 
-    /// Typing in the synopsis or notes is saved like document text (SH-8).
     fn save_plain(&mut self, kind: TextKind, cx: &mut Context<Self>) {
         let Some(id) = self.texts_of.clone() else { return };
         let input = if kind == TextKind::Synopsis { &self.synopsis } else { &self.notes };
@@ -354,8 +328,6 @@ impl Inspector {
         self.project.update(cx, |m, cx| m.save_plain(&id, kind, &text, cx));
         self.modified = Some((id, Some(Timestamp::now())));
     }
-
-    // ------------------------------------------------------------ metadata (§7, SH-9)
 
     fn set_meta(&mut self, change: MetaChange, cx: &mut Context<Self>) {
         let ids = self.items.clone();
@@ -383,8 +355,6 @@ impl Inspector {
         self.notices.update(cx, |n, cx| n.error(msg, cx));
     }
 
-    /// MD-4: Enter adds the keyword typed, creating it when the project
-    /// has none of that name.
     fn add_typed_keyword(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.keyword.read(cx).value().trim().to_string();
         if name.is_empty() {
@@ -407,7 +377,6 @@ impl Inspector {
         self.keyword.update(cx, |s, cx| s.set_value("", window, cx));
     }
 
-    /// MD-10: the latest change to any of the item's files.
     fn load_modified(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.one().cloned() else { return };
         if self.modified.as_ref().is_some_and(|(m, _)| *m == id) {
@@ -427,10 +396,6 @@ impl Inspector {
         .detach();
     }
 
-    // ------------------------------------------------------------ snapshots (SN-1 to SN-5)
-
-    /// Lists the snapshots once the writes queued so far are done, so that
-    /// one just taken is among them.
     fn list_snapshots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         self.listed_at = Some(p.revision());
@@ -456,7 +421,6 @@ impl Inspector {
         }));
     }
 
-    /// SN-1: a snapshot of the document as it is now, with the title typed, if any.
     fn take_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.one().cloned() else { return };
         if !self.project.read(cx).project().is_document(&id) {
@@ -509,8 +473,6 @@ impl Inspector {
         }
     }
 
-    /// SN-5: the snapshot's text replaces the document's, after an automatic
-    /// snapshot of the text now. Undoable from the tree.
     fn restore_snapshot(&mut self, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.one().cloned() else { return };
         let p = self.project.read(cx).project();
@@ -531,7 +493,6 @@ impl Inspector {
                     Ok(t) => t,
                     Err(e) => return this.read_failed(&e, cx),
                 };
-                // The open text may have changed during the read: that one is kept.
                 let current = this.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone()).unwrap_or(current);
                 let r = this.project.update(cx, |m, cx| {
                     m.command_with_texts(cx, |p| p.restore_snapshot(&id, &current, snapshot))
@@ -548,7 +509,6 @@ impl Inspector {
         .detach();
     }
 
-    /// Deletes a snapshot after the writer confirms.
     fn delete_snapshot(&mut self, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.one().cloned() else { return };
         let lang = cx.lang();
@@ -564,8 +524,6 @@ impl Inspector {
         })
         .detach();
     }
-
-    // ------------------------------------------------------------ rendering
 
     fn drag_divider(&mut self, ev: &DragMoveEvent<ResizeShare>, _: &mut Window, cx: &mut Context<Self>) {
         let b = ev.bounds;
@@ -645,8 +603,8 @@ impl Inspector {
         let m = p.manifest().clone();
         let mixed = lang.t("meta.mixed");
         let none = lang.t("meta.none");
-        let label_now = widgets::shared(&items, |it| it.label.clone());
-        let status_now = widgets::shared(&items, |it| it.status.clone());
+        let label_now = widgets::common_value(&items, |it| it.label.clone());
+        let status_now = widgets::common_value(&items, |it| it.status.clone());
         let label_text = match &label_now {
             None => mixed.clone(),
             Some(None) => none.clone(),
@@ -661,17 +619,15 @@ impl Inspector {
         let pick = move |change: MetaChange, cx: &mut App| {
             let _ = weak.update(cx, |i, cx| i.set_meta(change, cx));
         };
-        // The buttons show the values, so no item is checked.
         let (pick1, none1) = (pick.clone(), none.clone());
         let labels: Vec<_> = m.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
         let label_menu = Button::new("insp-label").ghost().small().label(label_text).dropdown_menu(move |menu, _, _| {
-            widgets::value_menu(menu, &none1, &labels, None, MetaChange::Label, pick1.clone())
+            widgets::value_menu(menu, &none1, &labels, widgets::MenuCheck::Mixed, MetaChange::Label, pick1.clone())
         });
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
         let status_menu = Button::new("insp-status").ghost().small().label(status_text).dropdown_menu(move |menu, _, _| {
-            widgets::value_menu(menu, &none, &statuses, None, MetaChange::Status, pick.clone())
+            widgets::value_menu(menu, &none, &statuses, widgets::MenuCheck::Mixed, MetaChange::Status, pick.clone())
         });
-        // Keywords every item has; a note when some have others (SH-9).
         let common: Vec<String> =
             items[0].keywords.iter().filter(|k| items.iter().all(|it| it.keywords.contains(k))).cloned().collect();
         let some_differ = items.iter().any(|it| it.keywords.iter().any(|k| !common.contains(k)));
@@ -707,7 +663,6 @@ impl Inspector {
         if some_differ {
             chips = chips.child(div().text_xs().text_color(c.muted).child(mixed.clone()));
         }
-        // MD-4: typing suggests the project's keywords.
         let typed = self.keyword.read(cx).value().trim().to_lowercase();
         let suggestions: Vec<(String, String)> = if typed.is_empty() {
             Vec::new()
@@ -729,9 +684,8 @@ impl Inspector {
                     .on_click(cx.listener(move |this, _, window, cx| this.add_keyword(id.clone(), window, cx))),
             );
         }
-        let include = widgets::shared(&items, |it| it.include_in_export);
+        let include = widgets::common_value(&items, |it| it.include_in_export);
         let include_on = include == Some(true);
-        // Counts: the item's own and with its descendants (§4.6).
         let basis = m.primary_count;
         let ids: Vec<ItemId> = self.items.clone();
         let members = p.members(&ids);
@@ -814,7 +768,6 @@ impl Inspector {
             list = list.child(div().text_xs().text_color(c.muted).child(lang.t("inspector.no_snapshots")));
         }
         for s in &self.snapshots {
-            // An automatic snapshot is labelled with its reason (SN-3).
             let title = if let Some(r) = s.reason {
                 if s.title.is_empty() { lang.t(r.key()) } else { format!("{} · {}", lang.t(r.key()), s.title) }
             } else if !s.title.is_empty() {
@@ -903,7 +856,6 @@ impl Inspector {
     }
 }
 
-/// A short message in place of a tab's content.
 fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
     div().p_3().text_sm().text_color(c.muted).child(msg).into_any_element()
 }

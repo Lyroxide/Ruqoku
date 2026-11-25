@@ -15,7 +15,6 @@ pub struct Sequence(Arc<AtomicU64>);
 
 impl Default for Sequence {
     fn default() -> Self {
-        // 0 is never issued: it stands for "no step".
         Sequence(Arc::new(AtomicU64::new(1)))
     }
 }
@@ -31,7 +30,6 @@ impl Sequence {
     }
 }
 
-/// A selection: anchor and head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Selection {
     pub anchor: Pos,
@@ -148,13 +146,10 @@ pub struct Step {
 pub struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
-    /// Where step numbers come from: the project's sequence (ED-53).
     sequence: Sequence,
-    /// The group new steps join, while an action over several documents runs.
     group: Option<Group>,
 }
 
-/// The typing-group pause (ED-29).
 pub const GROUP_PAUSE: Duration = Duration::from_millis(800);
 
 impl History {
@@ -226,7 +221,7 @@ impl History {
         before: Selection,
         after: Selection,
         assist: AssistUndoInfo,
-    ) -> u64 {
+    ) -> Option<u64> {
         self.record_at(kind, changes, before, after, assist, Instant::now())
     }
 
@@ -238,10 +233,10 @@ impl History {
         after: Selection,
         assist: AssistUndoInfo,
         now: Instant,
-    ) -> u64 {
+    ) -> Option<u64> {
         let changes: Vec<Change> = changes.into_iter().filter(|c| !c.is_noop()).collect();
         if changes.is_empty() {
-            return 0;
+            return None;
         }
         self.redo.clear();
         if kind == StepKind::Typing
@@ -259,7 +254,7 @@ impl History {
             last.changes[0] = c;
             last.after = after;
             last.at = now;
-            return last.seq;
+            return Some(last.seq);
         }
         if let Some(last) = self.undo.last_mut() {
             last.open = false;
@@ -267,7 +262,6 @@ impl History {
         let seq = self.sequence.issue();
         self.undo.push(Step {
             seq,
-            // What the assists did is undone on its own first (TA-14), outside the group.
             group: if kind == StepKind::Assist { None } else { self.group },
             kind,
             changes,
@@ -275,10 +269,9 @@ impl History {
             after,
             assist,
             at: now,
-            // Only typing stays open for merging; an IME commit is always its own step.
             open: kind == StepKind::Typing,
         });
-        seq
+        Some(seq)
     }
 
     /// Undoes the latest step; returns it for the caller to restore state.
@@ -333,7 +326,6 @@ mod tests {
             caret = after;
         }
         assert_eq!(h.undo_len(), 1);
-        // A pause starts a new step.
         let e = insert_text(&mut d, caret..caret, "え");
         h.record_at(
             StepKind::Typing,
@@ -353,7 +345,6 @@ mod tests {
         assert_eq!(d.plain_text(), "あいうえ");
     }
 
-    /// ED-53: documents of one project number their steps from one sequence.
     #[test]
     fn documents_share_the_project_sequence() {
         let seq = Sequence::new();
@@ -363,22 +354,18 @@ mod tests {
             let e = insert_text(d, Pos::new(0, 0)..Pos::new(0, 0), s);
             h.record(StepKind::Paste, vec![e.change], Selection::default(), Selection::default(), Default::default())
         };
-        let first = step(&mut a, &mut d, "一");
-        let second = step(&mut b, &mut d, "二");
-        let third = step(&mut a, &mut d, "三");
+        let first = step(&mut a, &mut d, "一").unwrap();
+        let second = step(&mut b, &mut d, "二").unwrap();
+        let third = step(&mut a, &mut d, "三").unwrap();
         assert!(first < second && second < third);
-        // Another project counts on its own.
-        assert_eq!(step(&mut History::default(), &mut d, "四"), 1);
+        assert_eq!(step(&mut History::default(), &mut d, "四"), Some(1));
     }
 
-    /// CV-7: the latest step goes first; a group goes whole only while every
-    /// member is still the latest of its document.
     #[test]
     fn group_plans() {
         let g = Some(Group { id: 10, members: 2 });
         assert_eq!(undo_plan(&[Some((3, None)), Some((5, None)), None]), [1]);
         assert_eq!(undo_plan(&[Some((7, g)), Some((8, g)), Some((2, None))]), [0, 1]);
-        // One member was undone separately, or is in a document not shown.
         assert_eq!(undo_plan(&[Some((7, g)), Some((4, None))]), [0]);
         assert_eq!(undo_plan(&[Some((7, g)), Some((9, None))]), [1]);
         assert_eq!(redo_plan(&[Some((7, g)), Some((8, g)), Some((9, None))]), [0, 1]);
@@ -386,7 +373,6 @@ mod tests {
         assert!(undo_plan(&[None, None]).is_empty());
     }
 
-    /// Steps recorded while a group is set carry it and never merge.
     #[test]
     fn grouped_steps() {
         let seq = Sequence::new();
@@ -405,15 +391,12 @@ mod tests {
         let tops = [a.undo_top(), b.undo_top()];
         assert_eq!(tops[0].unwrap().1, Some(g));
         assert_eq!(undo_plan(&tops), [0, 1]);
-        // Typing after the action is a step of its own.
         let e = insert_text(&mut da, Pos::new(0, 2)..Pos::new(0, 2), "z");
         a.record(StepKind::Typing, vec![e.change], Selection::default(), Selection::default(), Default::default());
         assert_eq!(a.undo_len(), 3);
         assert_eq!(a.undo_top().unwrap().1, None);
     }
 
-    /// TA-14: what the assists did stays outside the group, to be undone
-    /// first and alone; the document is still a member.
     #[test]
     fn assist_steps_stay_outside_groups() {
         let seq = Sequence::new();

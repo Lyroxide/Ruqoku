@@ -81,7 +81,6 @@ impl ExplicitMark {
     }
 }
 
-/// An emphasis span's mark (TY-27).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mark {
     Standard,
@@ -129,17 +128,14 @@ impl Span {
     }
 }
 
-/// Whether ruby text is valid (ED-4).
 pub fn valid_ruby_text(s: &str) -> bool {
     !s.is_empty() && !s.contains([OPEN_RUBY, CLOSE_RUBY, '\n', '\r'])
 }
 
-/// Whether `c` may appear in a ruby base (ED-48).
 pub fn allowed_in_ruby_base(c: char) -> bool {
     !(text::is_bar(c) || c == OPEN_RUBY || c == CLOSE_RUBY)
 }
 
-/// Whether `c` may appear in emphasised text with `mark` (ED-48).
 fn allowed_in_emphasis(c: char, mark: Mark) -> bool {
     match mark {
         Mark::Standard => c != OPEN_RUBY && c != CLOSE_RUBY,
@@ -224,7 +220,6 @@ impl Paragraph {
             }
             spans.push(s);
         }
-        // Ruby wins overlaps (ED-2): accept readings first, earlier ones first.
         spans.sort_by_key(|s| s.start);
         let mut resolved: Vec<Span> = Vec::new();
         for s in spans.iter().filter(|s| s.kind.is_ruby()) {
@@ -254,7 +249,6 @@ impl Paragraph {
             emphases.extend(pieces);
         }
         resolved.extend(emphases);
-        // Representability (ED-48).
         let mut out: Vec<Span> = Vec::new();
         for s in resolved {
             let seg = &text[s.start..s.end];
@@ -265,16 +259,21 @@ impl Paragraph {
                     }
                 }
                 SpanKind::Emphasis(m) => {
-                    // Split around characters the span may not contain.
                     let mut run_start: Option<usize> = None;
-                    for (i, c) in seg.char_indices() {
-                        let abs = s.start + i;
-                        if allowed_in_emphasis(c, *m) {
+                    for w in bounds.windows(2) {
+                        let (a, b) = (w[0], w[1]);
+                        if b <= s.start {
+                            continue;
+                        }
+                        if a >= s.end {
+                            break;
+                        }
+                        if text[a..b].chars().all(|c| allowed_in_emphasis(c, *m)) {
                             if run_start.is_none() {
-                                run_start = Some(abs);
+                                run_start = Some(a);
                             }
                         } else if let Some(rs) = run_start.take() {
-                            out.push(Span::new(rs, abs, s.kind.clone()));
+                            out.push(Span::new(rs, a, s.kind.clone()));
                         }
                     }
                     if let Some(rs) = run_start {
@@ -284,13 +283,6 @@ impl Paragraph {
             }
         }
         out.sort_by_key(|s| s.start);
-        // Snap split pieces to grapheme boundaries again (a split char may sit in a cluster).
-        for s in &mut out {
-            s.start = ceil(s.start);
-            s.end = floor(s.end);
-        }
-        out.retain(|s| s.start < s.end);
-        // Merge touching emphasis with the same mark.
         let mut merged: Vec<Span> = Vec::with_capacity(out.len());
         for s in out {
             if let Some(last) = merged.last_mut()
@@ -306,7 +298,6 @@ impl Paragraph {
         self.spans = merged;
     }
 
-    /// Checks the invariants; used by tests and debug assertions.
     pub fn check_invariants(&self) -> Result<(), String> {
         let mut prev_end = 0;
         let mut prev: Option<&Span> = None;
@@ -353,6 +344,31 @@ impl Paragraph {
             return Err("line break in paragraph".into());
         }
         Ok(())
+    }
+}
+
+/// Pointer-identity map key that retains its `Arc<Paragraph>` so the address
+/// cannot be reused while cached.
+#[derive(Clone, Debug)]
+pub struct ParaKey(Arc<Paragraph>);
+
+impl ParaKey {
+    pub fn new(para: &Arc<Paragraph>) -> Self {
+        ParaKey(Arc::clone(para))
+    }
+}
+
+impl PartialEq for ParaKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ParaKey {}
+
+impl std::hash::Hash for ParaKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
     }
 }
 
@@ -440,7 +456,6 @@ impl Document {
         Pos::new(p.para, text::floor_boundary(t, p.off.min(t.len())))
     }
 
-    /// Replaces paragraphs `range` by `new` (used by undo and the editing engine).
     pub fn splice(&mut self, range: Range<usize>, new: Vec<Arc<Paragraph>>) {
         self.paras.splice(range, new);
         if self.paras.is_empty() {

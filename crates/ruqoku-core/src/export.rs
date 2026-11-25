@@ -112,7 +112,6 @@ impl ProblemKind {
     }
 }
 
-/// Site limits from Appendix C.
 struct Limits {
     base_max: usize,
     ruby_max: usize,
@@ -125,7 +124,6 @@ fn limits(site: Site) -> Limits {
     }
 }
 
-/// What a ruby over `base` breaks of a site's rules (Appendix C).
 fn ruby_problems(site: Site, base: &str, ruby: &str) -> Vec<ProblemKind> {
     let l = limits(site);
     let (bl, rl) = (text::grapheme_count(base), text::grapheme_count(ruby));
@@ -218,7 +216,6 @@ fn write_kakuyomu_or_narou(p: &Paragraph, profile: Profile, opts: &ExportOptions
     literal(out, &p.text[pos..]);
 }
 
-/// Converts one paragraph to a profile.
 pub fn convert_paragraph(p: &Paragraph, profile: Profile, opts: &ExportOptions) -> String {
     let mut out = String::with_capacity(p.text.len() + 8);
     match profile {
@@ -256,7 +253,6 @@ pub fn check_document(doc_index: usize, d: &Document, profile: Profile) -> Vec<P
                     push(&mut out, kind);
                 }
             }
-            // A literal bar directly before Standard emphasis (`｜《《…》》`).
             if site == Site::Kakuyomu && matches!(s.kind, SpanKind::Emphasis(Mark::Standard)) {
                 let prev_end = if si > 0 { p.spans[si - 1].end } else { 0 };
                 if s.start > prev_end && p.text[..s.start].chars().last().is_some_and(text::is_bar) {
@@ -298,7 +294,6 @@ pub fn convert_documents(
     (finish(&lines, opts), problems, chars)
 }
 
-/// The stitch separator between two documents (EX-8).
 fn push_separator(lines: &mut Vec<String>, opts: &ExportOptions) {
     let n = opts.separator_blank_lines.max(if opts.separator_line.is_empty() { 0 } else { 1 });
     lines.extend(std::iter::repeat_n(String::new(), n));
@@ -308,7 +303,6 @@ fn push_separator(lines: &mut Vec<String>, opts: &ExportOptions) {
     }
 }
 
-/// Lines as one text, with the line endings and byte order mark chosen.
 fn finish(lines: &[String], opts: &ExportOptions) -> String {
     let nl = if opts.crlf { "\r\n" } else { "\n" };
     let mut s = lines.join(nl);
@@ -318,7 +312,6 @@ fn finish(lines: &[String], opts: &ExportOptions) -> String {
     s
 }
 
-/// Length estimate check for Narou episodes (Appendix C, *verify*).
 fn length_problems(site: Site, chars: usize) -> Option<ProblemKind> {
     match site {
         Site::Narou if chars < 200 => Some(ProblemKind::TooShort { len: chars, min: 200 }),
@@ -327,9 +320,6 @@ fn length_problems(site: Site, chars: usize) -> Option<ProblemKind> {
     }
 }
 
-// ------------------------------------------------------------ export to files (§13.3)
-
-/// What Export… writes (EX-5). Collections join these with M4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Manuscript,
@@ -370,8 +360,6 @@ impl Split {
         }
     }
 
-    /// The deepest level at which each member begins a file. A member
-    /// above it is a file of its own text only.
     fn level(self) -> usize {
         match self {
             Split::One => 0,
@@ -405,7 +393,6 @@ impl Titles {
     }
 }
 
-/// The file name template Export… starts with (EX-5).
 pub const DEFAULT_TEMPLATE: &str = "{n}_{title}.txt";
 
 /// How a scope becomes files (EX-5).
@@ -430,7 +417,6 @@ pub struct Member<'a> {
     pub doc: Option<&'a Document>,
 }
 
-/// A file an export writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutFile {
     pub name: String,
@@ -453,7 +439,6 @@ pub fn export_files(
     basis: CountBasis,
 ) -> Vec<OutFile> {
     let text = |i: usize| members[i].doc.filter(|d| !d.is_empty());
-    // Each file: the member it stands for, and the members it holds.
     let level = files.split.level();
     let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
     for (i, m) in members.iter().enumerate() {
@@ -606,8 +591,6 @@ mod tests {
         assert_eq!(check_document(0, &d, Profile::Narou)[0].kind, ProblemKind::RubySymbol);
     }
 
-    /// A manuscript of two chapters and a story, as a scope of one item:
-    /// the root at 0, its children at 1.
     fn manuscript(docs: &[Document]) -> Vec<Member<'_>> {
         let rows: [(&str, &str, usize, Option<usize>); 8] = [
             ("作品", "", 0, None),
@@ -648,7 +631,6 @@ mod tests {
                 ("03_短編.txt".into(), "お".into()),
             ]
         );
-        // A chapter's own text is a file before its episodes'.
         let second: Vec<String> = names(Split::SecondLevel).into_iter().map(|(n, _)| n).collect();
         assert_eq!(second, ["01_第一章.txt", "02_第一話.txt", "03_第二話.txt", "04_第三話.txt", "05_短編.txt"]);
         assert_eq!(names(Split::SecondLevel)[1].1, "あ\n\nい", "a scene stays in its episode");
@@ -680,7 +662,6 @@ mod tests {
         assert_eq!(first(Titles::File), "第二章\n\nえ");
         let f = export_files(&members[1..5], Profile::PlainText, &o, &files(Split::One, "{n}", Titles::Every), CountBasis::All);
         assert_eq!(f[0].text, "第一章\n\n序\n\n＊\n\n第一話\n\nあ\n\n＊\n\n場面\n\nい\n\n＊\n\n第二話\n\nう");
-        // A title is written for the site, so that it is not read as ruby.
         let doc = read_document("本文");
         let m = [Member { title: "《序》", parent: "", depth: 0, doc: Some(&doc) }];
         let f = export_files(&m, Profile::Kakuyomu, &o, &files(Split::One, "{n}", Titles::File), CountBasis::All);

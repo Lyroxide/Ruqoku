@@ -1,6 +1,3 @@
-//! The settings page (§15). Changes apply immediately and are saved at once,
-//! through the application's save queue (AR-21, AR-23).
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -74,10 +71,16 @@ impl Category {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ProjectField {
+    Title,
+    Author,
+    Separator,
+}
+
 pub enum SettingsEvent {
     Close,
-    /// Language, theme or assist settings changed.
-    Changed,
+    AppSettingsChanged,
 }
 
 pub struct SettingsPage {
@@ -90,7 +93,6 @@ pub struct SettingsPage {
     title: Option<Entity<InputState>>,
     author: Option<Entity<InputState>>,
     separator: Option<Entity<InputState>>,
-    /// Labels, statuses and keywords (§7).
     values: Option<Entity<ValueSettings>>,
     shortcuts: Entity<ShortcutEditor>,
     _subs: Vec<Subscription>,
@@ -104,19 +106,13 @@ impl Focusable for SettingsPage {
     }
 }
 
-/// The application's own files: the queue they are written through, so that
-/// the UI thread never waits for a write (AR-21, AR-23), and where they go.
-/// The queue is flushed when the application quits.
 pub struct AppFiles {
     pub queue: Arc<SaveQueue>,
-    /// Where the settings are written (§15).
     pub settings: PathBuf,
-    /// Where the user's keys are written (SH-23).
     pub keymap: PathBuf,
 }
 
 impl AppFiles {
-    /// The files in the application folders (§19.9).
     pub fn new() -> Self {
         AppFiles { queue: Arc::new(SaveQueue::new()), settings: AppSettings::path(), keymap: Overrides::path() }
     }
@@ -130,8 +126,6 @@ impl Default for AppFiles {
 
 impl Global for AppFiles {}
 
-/// Changes the application settings, queues them for saving and tells views
-/// (AS-1).
 pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
     let cfg = cx.global_mut::<EditorConfig>();
     cfg.update_settings(f);
@@ -145,7 +139,6 @@ pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
     cx.refresh_windows();
 }
 
-/// The writing modes, as a choice offers them.
 fn modes(lang: Lang) -> Vec<(WritingMode, String)> {
     vec![(WritingMode::Vertical, lang.t("mode.vertical")), (WritingMode::Horizontal, lang.t("mode.horizontal"))]
 }
@@ -159,7 +152,6 @@ impl SettingsPage {
         subs.push(cx.subscribe(&pairs, |this: &mut Self, i, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 let v = i.read(cx).value().to_string();
-                // Only an even number of characters forms pairs.
                 if v.chars().count() % 2 == 0 {
                     update_settings(cx, |s| s.assists.pairs = v);
                     this.changed(cx);
@@ -180,7 +172,11 @@ impl SettingsPage {
             let a = cx.new(|cx| InputState::new(window, cx).default_value(m.author.clone()));
             let sep =
                 cx.new(|cx| InputState::new(window, cx).placeholder("＊＊＊").default_value(m.separator_line.clone()));
-            for (input, field) in [(&t, 0u8), (&a, 1u8), (&sep, 2u8)] {
+            for (input, field) in [
+                (&t, ProjectField::Title),
+                (&a, ProjectField::Author),
+                (&sep, ProjectField::Separator),
+            ] {
                 subs.push(cx.subscribe(input, move |this: &mut Self, i, ev: &InputEvent, cx| {
                     if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                         this.commit_field(field, &i, cx);
@@ -208,36 +204,35 @@ impl SettingsPage {
         }
     }
 
-    /// Takes a project field as typed: 0 the title, which may not be
-    /// empty, 1 the author, 2 the separator line. The manifest is written
-    /// only when it changes.
-    fn commit_field(&mut self, field: u8, input: &Entity<InputState>, cx: &mut Context<Self>) {
+    fn commit_field(&mut self, field: ProjectField, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
         let raw = input.read(cx).value().to_string();
         let v = raw.trim().to_string();
         let m = p.read(cx).project().manifest();
         let now = match field {
-            0 => &m.title,
-            1 => &m.author,
-            _ => &m.separator_line,
+            ProjectField::Title => &m.title,
+            ProjectField::Author => &m.author,
+            ProjectField::Separator => &m.separator_line,
         };
-        if *now == raw || *now == v || (field == 0 && v.is_empty()) {
+        if *now == raw || *now == v || (matches!(field, ProjectField::Title) && v.is_empty()) {
             return;
         }
         self.update_project(cx, |m| match field {
-            0 => m.title = v,
-            1 => m.author = v,
-            _ => m.separator_line = v,
+            ProjectField::Title => m.title = v,
+            ProjectField::Author => m.author = v,
+            ProjectField::Separator => m.separator_line = v,
         });
     }
 
-    /// Takes what the project's fields hold, when the page or the project
-    /// closes before they would lose the focus.
     pub fn commit_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fields = [self.title.clone(), self.author.clone(), self.separator.clone()];
-        for (field, input) in fields.iter().enumerate() {
+        let fields = [
+            (ProjectField::Title, self.title.clone()),
+            (ProjectField::Author, self.author.clone()),
+            (ProjectField::Separator, self.separator.clone()),
+        ];
+        for (field, input) in fields {
             if let Some(input) = input {
-                self.commit_field(field as u8, input, cx);
+                self.commit_field(field, &input, cx);
             }
         }
         if let Some(v) = &self.values {
@@ -250,18 +245,14 @@ impl SettingsPage {
         cx.emit(SettingsEvent::Close);
     }
 
-    /// The labels, statuses and keywords section, when a project is open.
     pub fn values(&self) -> Option<&Entity<ValueSettings>> {
         self.values.as_ref()
     }
 
-    /// Shows the Project category, which holds the labels, statuses and
-    /// keywords (the Project menu's "Labels and statuses", §4.9).
     pub fn show_project(&mut self, cx: &mut Context<Self>) {
         self.show(Category::Project, cx);
     }
 
-    /// Shows the shortcut editor (§16.3).
     pub fn show_keyboard(&mut self, cx: &mut Context<Self>) {
         self.show(Category::Keyboard, cx);
     }
@@ -271,14 +262,13 @@ impl SettingsPage {
     }
 
     fn show(&mut self, category: Category, cx: &mut Context<Self>) {
-        // Keys pressed elsewhere are not for a list no longer shown.
-        self.shortcuts.update(cx, |s, cx| s.stop(cx));
+        self.shortcuts.update(cx, |s, cx| s.stop_recording(cx));
         self.category = category;
         cx.notify();
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        cx.emit(SettingsEvent::Changed);
+        cx.emit(SettingsEvent::AppSettingsChanged);
         cx.notify();
     }
 
@@ -289,12 +279,9 @@ impl SettingsPage {
 
     fn update_project(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ruqoku_core::project::Manifest)) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
-        // Written through the project's queue, so a failure is retried and guards quitting (AS-6, AS-7).
         p.update(cx, |p, cx| p.update_manifest(cx, f));
         cx.notify();
     }
-
-    // ------------------------------------------------------------ building blocks
 
     pub(crate) fn row(c: &Chrome, label: String, control: impl IntoElement) -> AnyElement {
         div()
@@ -374,8 +361,6 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    /// A row labelled with the text key `key` whose choices `id` show `current`
-    /// and write the setting with `write`.
     fn choice_row<T: Copy + PartialEq + 'static>(
         c: &Chrome,
         key: &str,
@@ -389,8 +374,6 @@ impl SettingsPage {
         Self::row(c, cx.t(key), control)
     }
 
-    /// A row labelled with the text key `key` whose switch `id` shows `on` and
-    /// writes the setting with `write`.
     fn toggle_row(
         c: &Chrome,
         key: &str,
@@ -403,8 +386,6 @@ impl SettingsPage {
         Self::row(c, cx.t(key), control)
     }
 
-    /// A row labelled with the text key `key` whose stepper `id` shows `value`
-    /// and changes the setting with `write`, by -1 or 1.
     fn stepper_row(
         c: &Chrome,
         key: &str,
@@ -416,8 +397,6 @@ impl SettingsPage {
         let control = Self::stepper(id, value, cx, move |this, d, cx| this.set(cx, |s| write(s, d)));
         Self::row(c, cx.t(key), control)
     }
-
-    // ------------------------------------------------------------ categories
 
     fn general(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = cx.global::<EditorConfig>().settings().clone();
@@ -445,7 +424,6 @@ impl SettingsPage {
             );
         }
         vec![
-            // IN-2: the configuration takes the language from the settings, and every window redraws.
             Self::choice_row(c, "settings.language", "lang", langs, lang, cx, |s, l| s.language = Some(l)),
             Self::toggle_row(c, "settings.reopen_last", "reopen", s.reopen_last, cx, |s, v| s.reopen_last = v),
             Self::row(c, lang.t("settings.accent"), accents),
@@ -458,7 +436,6 @@ impl SettingsPage {
         let s = cx.global::<EditorConfig>().settings().clone();
         let mode = self.mode;
         let ap = s.appearance(mode).clone();
-        // Every family the registry has; a stored family it lacks selects none (FN-16).
         let families = cx.global::<EditorConfig>().engine().fonts.families();
         let fonts: Vec<(Option<usize>, String)> =
             families.iter().enumerate().map(|(i, f)| (Some(i), f.name.clone())).collect();
@@ -602,14 +579,11 @@ impl SettingsPage {
         ]
     }
 
-    /// Structure views (§15): the Continuous view's boundaries (CV-2) and
-    /// tree clicks (CV-9), how the tree shows labels and what its rows end with.
     fn structure(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
         let labels =
             vec![(TreeLabel::Dot, lang.t("settings.tree_label_dot")), (TreeLabel::Tint, lang.t("settings.tree_label_tint"))];
-        // MD-2: the open project's own title for the status field.
         let status = match self.project.as_ref().and_then(|p| p.upgrade()) {
             Some(p) => p.read(cx).project().manifest().status_title.clone(),
             None => lang.t("field.status"),
@@ -646,8 +620,6 @@ impl SettingsPage {
         ]
     }
 
-    /// Snapshots (§9): the one before the first edit of the day (SN-3), and
-    /// how many automatic ones each document keeps (SN-4).
     fn snapshots(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = cx.global::<EditorConfig>().settings().clone();
         let (min, max) = SNAPSHOT_LIMIT;

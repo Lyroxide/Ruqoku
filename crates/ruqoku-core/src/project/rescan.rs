@@ -1,20 +1,3 @@
-//! Changes made outside Ruqoku (§14.3): a batch from the folder watcher
-//! (AS-11) is looked at again in two steps.
-//!
-//! [`Scanner::scan`] reads, on a background thread (AR-21), every file of
-//! the batch that is not as Ruqoku last saw it, without noting what it read.
-//! [`Project::apply_scan`] then takes, on the thread that owns the project,
-//! what it may: an item's metadata (AS-13), the manifest, and texts for
-//! open documents to reload (AS-18). A file with a write of Ruqoku's waiting
-//! or under way is left alone; its write is held as a conflict instead
-//! (AS-19, AS-12). So is a file Ruqoku read or wrote after the scan began,
-//! since what the scan found of it is out of date.
-//!
-//! What the new state needs repaired is repaired in memory only, as at load
-//! (AS-20, §19.8), and items repaired before are looked at afresh: an item
-//! moved to Recovered because its parent was missing goes back once a `git
-//! pull` brings the parent.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -37,23 +20,17 @@ pub struct Scanner {
 /// What a scan found, for [`Project::apply_scan`].
 pub struct Scan {
     epoch: u64,
-    /// The manifest, when the batch named it and it changed.
     manifest: Option<Found>,
     items: Vec<(ItemId, ItemScan)>,
-    /// Folders that cannot be items (SP-6).
     skipped: Vec<Repair>,
 }
 
 enum ItemScan {
-    /// The item's folder is gone.
     Gone,
-    /// The item's folder is a redirection, which is not followed (PF-17).
     Redirected,
     Present {
         meta: Meta,
-        /// The texts that changed, read here rather than on the UI thread (AR-21).
         texts: Vec<Reload>,
-        /// Whether the folder holds any text, for an unreadable item (PF-12).
         has_text: bool,
     },
 }
@@ -61,7 +38,6 @@ enum ItemScan {
 enum Meta {
     Unchanged,
     Changed(Found),
-    /// Not readable: a redirection, or an error reading it.
     Unreadable,
 }
 
@@ -79,7 +55,6 @@ pub struct Reload {
     found: Found,
 }
 
-/// What [`Project::apply_scan`] changed.
 #[derive(Debug, Default)]
 pub struct Rescan {
     /// Items or project settings changed: the tree is shown afresh.
@@ -92,7 +67,6 @@ pub struct Rescan {
     pub repairs: Vec<Repair>,
 }
 
-/// Which files of an item a batch names.
 #[derive(Default)]
 struct Want {
     meta: bool,
@@ -112,7 +86,6 @@ impl Project {
         Scanner { root: self.root.clone(), known: self.items.keys().cloned().collect(), epoch: seen.epoch(), seen }
     }
 
-    /// Takes what a scan found (see the module documentation).
     pub fn apply_scan(&mut self, scan: Scan, lang: Lang) -> Rescan {
         let seen = self.queue.fingerprints().clone();
         let busy = |p: &Project, path: &Path| p.queue.is_pending(path) || seen.noted_since(path, scan.epoch);
@@ -131,7 +104,6 @@ impl Project {
                     self.manifest = m;
                     out.tree = true;
                 }
-                // A damaged or newer manifest is not taken; this version stays (PF-9).
                 _ => tracing::warn!("the project file changed outside Ruqoku and cannot be read; it is not reloaded"),
             }
         }
@@ -144,13 +116,10 @@ impl Project {
                     if redirected {
                         self.repaired(Repair { item: id.to_string(), kind: RepairKind::Redirection });
                     }
-                    // Kept while Ruqoku is writing it, and kept if it lives in memory only.
                     let writing = busy(self, &meta_path)
                         || TextKind::ALL.iter().any(|k| busy(self, &dir.join(k.file_name())));
                     let on_disk = self.items.get(&id).is_some_and(|it| !(it.memory_only && it.toml.is_empty()));
                     if on_disk && !writing {
-                        // Gone as the scan found it: a folder put back later is someone
-                        // else's, even byte for byte (AS-19, AS-20).
                         if !redirected {
                             seen.note_read(&meta_path, None);
                         }
@@ -178,7 +147,6 @@ impl Project {
                             self.items.insert(id.clone(), it);
                             out.tree = true;
                         }
-                        // PF-12: shown under Recovered with its texts, as at load.
                         Some(Err(())) => {
                             self.items.remove(&id);
                             if has_text {
@@ -208,8 +176,6 @@ impl Project {
         self.queue.fingerprints().take(&r.found);
     }
 
-    /// Puts every item repaired in memory back as its `item.toml` has it,
-    /// so that the repairs are made afresh for the tree as it is now.
     fn restore_repaired(&mut self) {
         let repaired: Vec<ItemId> =
             self.items.values().filter(|i| i.memory_only && !i.toml.is_empty()).map(|i| i.id.clone()).collect();
@@ -221,8 +187,6 @@ impl Project {
         }
     }
 
-    /// Removes the Recovered folder when nothing is left in it and it was
-    /// never saved.
     fn drop_empty_recovered(&mut self) {
         let Some(r) = self.recovered.clone() else { return };
         let empty = !self.items.values().any(|i| i.parent.as_ref() == Some(&r));
@@ -232,14 +196,12 @@ impl Project {
         }
     }
 
-    /// Records a repair for the report, once (PF-15).
     pub(super) fn repaired(&mut self, r: Repair) {
         if !self.repairs.contains(&r) {
             self.repairs.push(r);
         }
     }
 
-    /// Whether anything repaired in memory is still unsaved (AS-20).
     pub fn has_unsaved_repairs(&self) -> bool {
         self.items.values().any(|i| i.memory_only)
     }
@@ -252,7 +214,6 @@ impl Project {
         ids.sort();
         let mut op = crate::journal::Operation::journaled(&self.root, "save_repairs");
         for id in ids {
-            // Written already, as an ancestor of one before it.
             if !self.items.get(&id).is_some_and(|i| i.memory_only) {
                 continue;
             }
@@ -264,9 +225,6 @@ impl Project {
     }
 }
 
-/// An item read from the `item.toml` of folder `id`, under the folder's
-/// name (PF-16), and whether the file names another ID. Such an item is
-/// rewritten with its next change, or by "Save repairs" (AS-20).
 pub(super) fn from_disk(id: &ItemId, text: &str) -> Result<(Item, bool), ()> {
     let mut it = Item::from_toml(id.clone(), text).map_err(drop)?;
     let mismatch = it.toml.get("id").and_then(|v| v.as_str()).is_some_and(|written| written != id.as_str());
@@ -276,7 +234,6 @@ pub(super) fn from_disk(id: &ItemId, text: &str) -> Result<(Item, bool), ()> {
 
 impl Reload {
     fn new(id: ItemId, kind: TextKind, found: Found) -> Reload {
-        // A missing text is an empty one (PF-2).
         let bytes = found.bytes.as_deref().unwrap_or_default();
         let (text, invalid_utf8) = match kind {
             TextKind::Body => {
@@ -290,11 +247,8 @@ impl Reload {
 }
 
 impl Scanner {
-    /// Reads what the batch names (see the module documentation). Runs on
-    /// any thread.
     pub fn scan(self, batch: &Batch) -> Scan {
         let items_dir = self.root.join("items");
-        // The project folder or `items/` itself: whatever is in them may have changed.
         let everything = batch.everything || batch.paths.iter().any(|p| *p == self.root || *p == items_dir);
         let mut wanted: BTreeMap<ItemId, Want> = BTreeMap::new();
         let mut skipped = Vec::new();
@@ -323,7 +277,6 @@ impl Scanner {
             let Some(id) = folder_id(&name, &items_dir.join(&name), &mut skipped) else { continue };
             let file = parts.next().and_then(|f| f.to_str());
             if parts.next().is_some() {
-                // Inside a snapshot folder or the like: not the item's own files.
                 continue;
             }
             let w = wanted.entry(id).or_default();
@@ -384,8 +337,6 @@ impl Scanner {
     }
 }
 
-/// The item a folder under `items/` is, if its name can be one (SP-6);
-/// one that cannot is reported. Hidden names are skipped quietly, as at load.
 fn folder_id(name: &str, path: &Path, skipped: &mut Vec<Repair>) -> Option<ItemId> {
     if name.starts_with('.') {
         return None;

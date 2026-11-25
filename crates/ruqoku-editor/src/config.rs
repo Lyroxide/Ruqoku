@@ -1,9 +1,3 @@
-//! Application-wide state shared by every view: settings, the interface
-//! language, the text engine, the bridge from engine faces to the
-//! framework's font IDs (AR-10) and the cache of rotated glyph images
-//! (AR-12). Nothing here belongs to a project: what a project decides for its
-//! documents travels with each document ([`crate::model::DocConfig`]).
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,19 +30,19 @@ pub struct RotatedGlyph {
     pub y_max: f32,
 }
 
-/// Settings and the palette change only through [`EditorConfig::update_settings`]
-/// and [`EditorConfig::set_dark`], which bump the generation views compare.
-pub struct EditorConfig {
-    settings: AppSettings,
-    /// The interface language the settings resolve to (IN-2).
-    lang: Lang,
-    engine: Arc<Engine>,
+#[derive(Default)]
+struct RenderCaches {
     fonts: FontBridge,
     rotated: HashMap<(FaceId, u32), Option<Arc<RotatedGlyph>>>,
+}
+
+impl Global for RenderCaches {}
+
+pub struct EditorConfig {
+    settings: AppSettings,
+    lang: Lang,
+    engine: Arc<Engine>,
     dark: bool,
-    /// Bumped whenever settings or the palette change, so views can tell a
-    /// settings change from cache updates made while painting.
-    generation: u64,
 }
 
 impl Global for EditorConfig {}
@@ -59,10 +53,7 @@ impl EditorConfig {
             lang: settings.effective_lang(),
             settings,
             engine: Arc::new(Engine::new(registry)),
-            fonts: FontBridge::default(),
-            rotated: HashMap::new(),
             dark: false,
-            generation: 0,
         }
     }
 
@@ -79,10 +70,8 @@ impl EditorConfig {
         f(&mut self.settings);
         self.settings = std::mem::take(&mut self.settings).sanitized();
         self.lang = self.settings.effective_lang();
-        self.generation += 1;
     }
 
-    /// The interface language (IN-2).
     pub fn lang(&self) -> Lang {
         self.lang
     }
@@ -91,30 +80,19 @@ impl EditorConfig {
         &self.engine
     }
 
-    pub fn fonts(&self) -> &FontBridge {
-        &self.fonts
-    }
-
-    /// Whether the window shows the dark palette.
     pub fn dark(&self) -> bool {
         self.dark
     }
 
     pub fn set_dark(&mut self, dark: bool) {
-        if self.dark != dark {
-            self.dark = dark;
-            self.generation += 1;
-        }
-    }
-
-    /// A number that changes with every change of settings or palette.
-    pub fn generation(&self) -> u64 {
-        self.generation
+        self.dark = dark;
     }
 }
 
-/// The interface's text, in the language the settings choose (IN-1, IN-2).
-/// Anything that can reach the application state can ask: `cx.t("key")`.
+pub fn font_id(cx: &App, face: FaceId) -> Option<FontId> {
+    cx.try_global::<RenderCaches>().and_then(|c| c.fonts.font_id(face))
+}
+
 pub trait Translate {
     fn lang(&self) -> Lang;
 
@@ -170,7 +148,6 @@ pub fn register_pending_fonts(cx: &mut App) {
         let mut ok = resolved.as_deref() == Some(face.private_name.as_str());
         let mut reason = String::from("framework resolved another font");
         if ok {
-            // Compare advances of proportional and full-width samples.
             for c in ['a', 'W', 'i', '1', 'あ', '漢'] {
                 let Some(mine) = face.char_advance(c, 100.0) else { continue };
                 match ts.advance(id, px(100.0), c) {
@@ -185,10 +162,10 @@ pub fn register_pending_fonts(cx: &mut App) {
         }
         results.push((face.clone(), id, ok, reason));
     }
-    let cfg = cx.global_mut::<EditorConfig>();
+    let caches = cx.default_global::<RenderCaches>();
     for (face, id, ok, reason) in results {
         if ok {
-            cfg.fonts.ids.insert(face.id, id);
+            caches.fonts.ids.insert(face.id, id);
         } else {
             tracing::error!(family = %face.family, %reason, "font failed verification");
         }
@@ -232,10 +209,8 @@ impl PathSink for SwapSink {
     }
 }
 
-/// Builds (and caches) the rotated outline of a glyph (AR-12, strategy A with
-/// the framework's SVG rasteriser and sprite atlas).
 pub fn rotated_glyph(cx: &mut App, face: FaceId, glyph: u32) -> Option<Arc<RotatedGlyph>> {
-    if let Some(v) = cx.global::<EditorConfig>().rotated.get(&(face, glyph)) {
+    if let Some(v) = cx.try_global::<RenderCaches>().and_then(|c| c.rotated.get(&(face, glyph))) {
         return v.clone();
     }
     let f = cx.global::<EditorConfig>().engine.fonts.face(face);
@@ -269,11 +244,10 @@ pub fn rotated_glyph(cx: &mut App, face: FaceId, glyph: u32) -> Option<Arc<Rotat
             y_max,
         }))
     })();
-    cx.global_mut::<EditorConfig>().rotated.insert((face, glyph), result.clone());
+    cx.default_global::<RenderCaches>().rotated.insert((face, glyph), result.clone());
     result
 }
 
-/// The platform's colour emoji family (TY-24).
 pub fn emoji_family() -> &'static str {
     if cfg!(target_os = "macos") {
         "Apple Color Emoji"

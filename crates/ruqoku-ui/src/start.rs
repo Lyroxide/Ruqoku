@@ -1,5 +1,3 @@
-//! The start screen and the new-project form (SH-14 to SH-17).
-
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -97,7 +95,6 @@ impl StartScreen {
             cx.notify();
             return;
         }
-        // IN-7: what the project names for itself is named in the interface's language.
         match Project::create(&f.parent, &title, f.template, f.mode, lang) {
             Ok(path) => {
                 self.form = None;

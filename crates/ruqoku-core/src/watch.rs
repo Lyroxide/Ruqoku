@@ -23,11 +23,8 @@ use notify::{Config, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 /// How long the folder stays quiet before a batch is handed over (AS-11).
 pub const QUIET: Duration = Duration::from_secs(1);
 
-/// How often a batch held by a git lock looks again.
 const LOCK_RECHECK: Duration = Duration::from_millis(250);
 
-/// How often a watcher that cannot use the system's notifications looks at
-/// the folder itself.
 const POLL: Duration = Duration::from_secs(2);
 
 /// What changed in the project folder since the last batch.
@@ -50,17 +47,13 @@ impl Batch {
     }
 }
 
-/// Gathers events into batches. It takes the time as an argument and does
-/// no I/O, so its timing is tested with made-up instants.
 #[derive(Default)]
 struct Debounce {
     batch: Batch,
-    /// When the gathered batch may be handed over; None while there is none.
     due: Option<Instant>,
 }
 
 impl Debounce {
-    /// Paths changed, or `everything` may have.
     fn event(&mut self, paths: impl IntoIterator<Item = PathBuf>, everything: bool, now: Instant) {
         self.batch.paths.extend(paths);
         self.batch.everything |= everything;
@@ -69,21 +62,16 @@ impl Debounce {
         }
     }
 
-    /// Something happened that is not itself a change to look at, such as
-    /// git at work: a gathered batch waits for quiet again.
     fn activity(&mut self, now: Instant) {
         if self.due.is_some() {
             self.due = Some(now + QUIET);
         }
     }
 
-    /// When to look again; None waits for the next event.
     fn wake_at(&self) -> Option<Instant> {
         self.due
     }
 
-    /// The gathered batch, once the folder has been quiet long enough and
-    /// no git lock file is present (`locked` is asked only then).
     fn take(&mut self, now: Instant, locked: impl FnOnce() -> bool) -> Option<Batch> {
         let due = self.due?;
         if now < due {
@@ -98,29 +86,23 @@ impl Debounce {
     }
 }
 
-/// What an event's path is to the watcher.
 #[derive(Debug, PartialEq, Eq)]
 enum Seen {
-    /// A change to look at.
     Change,
-    /// Git at work: not a change, but no batch is handed over meanwhile.
     Activity,
     Ignored,
 }
 
-/// `path` as seen by a watcher of `root`, whose git folder is `git`.
 fn classify(root: &Path, git: Option<&Path>, path: &Path) -> Seen {
     if git.is_some_and(|g| path.starts_with(g)) {
         return Seen::Activity;
     }
     let Ok(rel) = path.strip_prefix(root) else { return Seen::Ignored };
     match rel.iter().next().and_then(|c| c.to_str()) {
-        // Machine-local state: the lock, the journal, recovery files, the workspace.
         Some(".ruqoku") => return Seen::Ignored,
         Some(".git") => return Seen::Activity,
         _ => {}
     }
-    // The temporary file of an atomic write; its rename names the file itself.
     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     if name.starts_with('.') && name.ends_with(".tmp") {
         return Seen::Ignored;
@@ -128,9 +110,6 @@ fn classify(root: &Path, git: Option<&Path>, path: &Path) -> Seen {
     Seen::Change
 }
 
-/// The git folder of the repository `root` is in, if any: a `.git` folder
-/// in it or above it, or the folder a `.git` file names (a linked worktree
-/// or a submodule).
 fn git_dir(root: &Path) -> Option<PathBuf> {
     for dir in root.ancestors() {
         let dot = dir.join(".git");
@@ -145,8 +124,6 @@ fn git_dir(root: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Whether git holds a lock in `git`: an `index.lock`, `HEAD.lock` or the
-/// like, while a checkout, a merge or a commit is under way.
 fn git_locked(git: Option<&Path>) -> bool {
     let Some(rd) = git.and_then(|g| fs::read_dir(g).ok()) else { return false };
     rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".lock"))
@@ -172,7 +149,6 @@ impl FolderWatcher {
     /// share), the folder is looked at every few seconds instead.
     pub fn start(root: &Path) -> notify::Result<FolderWatcher> {
         let (tx, rx) = mpsc::channel();
-        // A redirection inside the project is not followed (PF-17).
         let config = Config::default().with_follow_symlinks(false);
         let watcher: Box<dyn Watcher + Send> = match RecommendedWatcher::new(tx.clone(), config)
             .and_then(|mut w| w.watch(root, RecursiveMode::Recursive).map(|()| w))
@@ -211,7 +187,6 @@ impl Drop for FolderWatcher {
     }
 }
 
-/// The watcher's thread: gathers events until the watcher is dropped.
 fn gather(
     root: &Path,
     git: Option<&Path>,
@@ -220,7 +195,6 @@ fn gather(
     stop: &AtomicBool,
 ) {
     let mut d = Debounce::default();
-    // Looks at the stop flag at least this often, should the channel stay open.
     let longest = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -246,7 +220,6 @@ fn gather(
                     d.activity(now);
                 }
             }
-            // Events may have been lost.
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "watching the project folder");
                 d.event([], true, Instant::now());
@@ -270,8 +243,6 @@ mod debounce_tests {
         PathBuf::from(s)
     }
 
-    /// AS-11: a batch is handed over once the folder has been quiet for a
-    /// second, with every path named meanwhile, once.
     #[test]
     fn a_batch_waits_for_quiet() {
         let t0 = Instant::now();
@@ -288,8 +259,6 @@ mod debounce_tests {
         assert_eq!(d.take(t0 + 5000 * MS, || false), None);
     }
 
-    /// AS-11: a checkout that rewrites many files over a long time is seen
-    /// once, after its last change.
     #[test]
     fn a_long_checkout_is_one_batch() {
         let t0 = Instant::now();
@@ -304,8 +273,6 @@ mod debounce_tests {
         assert_eq!(d.take(last + QUIET, || false).unwrap().paths.len(), 300);
     }
 
-    /// AS-11: while git holds a lock file, the batch waits, and git's own
-    /// activity counts against the quiet.
     #[test]
     fn a_git_lock_holds_the_batch() {
         let t0 = Instant::now();
@@ -316,12 +283,10 @@ mod debounce_tests {
         d.activity(t0 + 1100 * MS);
         assert_eq!(d.take(t0 + 1250 * MS, || false), None);
         assert!(d.take(t0 + 2100 * MS, || false).is_some());
-        // Activity with nothing gathered starts no batch.
         d.activity(t0 + 3000 * MS);
         assert_eq!(d.wake_at(), None);
     }
 
-    /// Events that may have been lost ask for everything to be looked at.
     #[test]
     fn lost_events_ask_for_everything() {
         let t0 = Instant::now();
@@ -352,14 +317,11 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    /// The git folder is found in the folder or above it, or through a
-    /// `.git` file.
     #[test]
     fn git_folders_are_found() {
         let d = TempDir::new().unwrap();
         let project = d.path().join("repo").join("novel");
         fs::create_dir_all(&project).unwrap();
-        // Whatever repository the temporary folder itself is in.
         assert_eq!(git_dir(&project), git_dir(d.path()));
         fs::create_dir_all(d.path().join("repo").join(".git")).unwrap();
         assert_eq!(git_dir(&project), Some(d.path().join("repo").join(".git")));
@@ -373,7 +335,6 @@ mod tests {
         assert!(git_locked(Some(&g)));
     }
 
-    /// A change made by another program reaches the watcher as a batch.
     #[test]
     fn changes_are_seen() {
         let d = TempDir::new().unwrap();
@@ -381,7 +342,6 @@ mod tests {
         let items = root.join("items").join("A");
         fs::create_dir_all(&items).unwrap();
         let w = FolderWatcher::start(&root).unwrap();
-        // The watch is in place once start returns; give a slow machine a moment.
         std::thread::sleep(Duration::from_millis(100));
         fs::write(items.join("text.txt"), "外から\n").unwrap();
         fs::create_dir_all(root.join(".ruqoku")).unwrap();
@@ -397,7 +357,6 @@ mod tests {
         assert!(t.elapsed() >= QUIET - Duration::from_millis(150), "handed over before the folder was quiet");
         assert!(batch.everything || batch.paths.contains(&items.join("text.txt")), "{batch:?}");
         assert!(!batch.paths.iter().any(|p| p.starts_with(root.join(".ruqoku"))), "{batch:?}");
-        // Reading what changed, as a scan does, is no change.
         fs::read(items.join("text.txt")).unwrap();
         std::thread::sleep(QUIET + Duration::from_millis(500));
         assert_eq!(w.take(), None);

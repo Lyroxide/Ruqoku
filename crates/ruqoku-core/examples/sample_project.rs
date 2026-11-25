@@ -1,11 +1,5 @@
-//! Creates a sample project for trying the editor:
-//! `cargo run -p ruqoku-core --example sample_project -- <parent-folder> [chars]`
-//!
-//! The first episode holds a short passage with ruby, emphasis and a
-//! convention warning; with `chars` given, a second document of about that
-//! many characters is added (the M1 exit criterion uses 100,000).
-
 use std::path::PathBuf;
+use std::time::Duration;
 
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::notation;
@@ -39,7 +33,7 @@ fn main() {
         }
         p.save_text(&id, notation::read_document(&s), Vec::new());
     }
-    // Dropping the project writes everything queued.
+    p.queue().flush(Duration::from_secs(10)).unwrap();
     drop(p);
     println!("{}", root.display());
 }

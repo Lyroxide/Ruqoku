@@ -20,13 +20,11 @@ pub struct LockInfo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
-    /// Another running instance on this host holds the project.
     #[error("project is open in another Ruqoku (pid {} on {})", .0.pid, .0.host)]
     HeldHere(LockInfo),
     /// A lock from another computer; "Open anyway" is possible.
     #[error("project is locked by {} (pid {})", .0.host, .0.pid)]
     OtherHost(LockInfo),
-    /// The lock file kept changing under us until the deadline passed.
     #[error("the lock could not be taken in time")]
     Busy,
     #[error(transparent)]
@@ -42,7 +40,6 @@ pub struct ProjectLock {
 
 impl Drop for ProjectLock {
     fn drop(&mut self) {
-        // Remove only our own lock.
         if let Ok(s) = fs::read_to_string(&self.path)
             && serde_json::from_str::<LockInfo>(&s).ok().as_ref() == Some(&self.info)
         {
@@ -149,14 +146,12 @@ fn acquire_as(
         if publish(path, body.as_bytes())? {
             return Ok(ProjectLock { path: path.to_path_buf(), info });
         }
-        // Removed meanwhile: try again.
         let Ok(seen) = fs::read(path) else { continue };
         match serde_json::from_slice::<LockInfo>(&seen).ok() {
             Some(other) if other.host == info.host => {
                 if other.pid != info.pid && alive(&other) {
                     return Err(LockError::HeldHere(other));
                 }
-                // Stale lock on this host: replace it.
             }
             Some(other) => {
                 if !force {
@@ -178,9 +173,6 @@ fn age(p: &Path) -> Option<Duration> {
     fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok())
 }
 
-/// Creates the lock with its whole content in one exclusive step: the content
-/// is written to a temporary file that is then linked into place, which fails
-/// when a lock exists. Returns false when one does.
 fn publish(path: &Path, body: &[u8]) -> io::Result<bool> {
     let tmp = crate::fsx::temp_path(path);
     let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
@@ -204,10 +196,6 @@ fn publish(path: &Path, body: &[u8]) -> io::Result<bool> {
     }
 }
 
-/// Removes the lock at `path` if it still holds `seen`. Removal is serialised
-/// by an operating-system lock on a guard file, which is released even if the
-/// process dies, and a lock is only ever created where none exists, so a lock
-/// still holding `seen` under the guard is the one judged stale.
 fn reclaim(path: &Path, seen: &[u8]) {
     let Ok(guard) = OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("reclaim"))
     else {
@@ -225,8 +213,6 @@ mod tests {
 
     use tempfile::TempDir;
 
-    /// Instances starting at the same moment, with or without a stale lock,
-    /// never both succeed (AS-14).
     #[test]
     fn simultaneous_acquire_has_one_winner() {
         use std::sync::{Arc, Barrier};
@@ -261,7 +247,6 @@ mod tests {
         let d = TempDir::new().unwrap();
         let p = d.path().join("lock");
         let l = acquire(&p, false).unwrap();
-        // A lock held by a live process on this host refuses a second holder.
         let mut info: LockInfo = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
         drop(l);
         assert!(!p.exists());
@@ -273,13 +258,11 @@ mod tests {
             fs::write(&p, serde_json::to_string(&info).unwrap()).unwrap();
             assert!(matches!(acquire(&p, false), Err(LockError::HeldHere(_))));
         }
-        // A dead process: stale, replaced.
         info.pid = 999_999_999;
         info.start = None;
         fs::write(&p, serde_json::to_string(&info).unwrap()).unwrap();
         let l = acquire(&p, false).unwrap();
         drop(l);
-        // Another host: refused unless forced.
         info.host = "elsewhere.example".into();
         fs::write(&p, serde_json::to_string(&info).unwrap()).unwrap();
         assert!(matches!(acquire(&p, false), Err(LockError::OtherHost(_))));

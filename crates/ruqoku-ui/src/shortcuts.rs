@@ -1,15 +1,3 @@
-//! The shortcut editor, Settings ▸ Keyboard (§16.3). Every command is
-//! listed with its context and keys, found by its name in either language or
-//! by pressing keys (SH-20). Keys are added by pressing them, and keys
-//! another command has are shown before they are taken from it (SH-21). Keys
-//! are removed one by one, and a command or the whole keymap is reset
-//! (SH-22). Changes go to `keymap.toml` as overrides (SH-23) and are
-//! installed at once, so the palette and everything else that shows keys
-//! follow (SH-24).
-//!
-//! While keys are recorded, a keystroke interceptor takes the next key press
-//! before any binding can act on it.
-
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName, Sizable};
@@ -29,46 +17,36 @@ use crate::settings_page::{AppFiles, SettingsPage};
 use crate::theme::{Chrome, chrome};
 use crate::widgets;
 
-/// A command in one scope: a row of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     pub command: &'static Command,
     pub scope: Scope,
 }
 
-/// What the next key press is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recording {
-    /// The keys to search by (SH-20).
     Search,
-    /// Keys to add to a row (SH-21).
     Add(Row),
 }
 
-/// Keys pressed for a row, or put back by resetting its command, that other
-/// commands have, waiting for Reassign or Cancel (SH-21).
 #[derive(Clone, Debug)]
 pub struct Conflict {
     pub row: Row,
     pub keys: Vec<Keys>,
-    /// The rows that have them.
-    pub with: Vec<Row>,
-    /// What Reassign applies.
+    pub rivals: Vec<Row>,
     resolved: Overrides,
 }
 
 impl Conflict {
-    /// Shown under `row` when `rivals` compete with its `keys`; `resolved`
-    /// takes them from the rivals.
-    fn new(row: Row, keys: Vec<Keys>, rivals: &[&Binding], resolved: Overrides) -> Conflict {
-        let mut with = Vec::new();
-        for b in rivals {
+    fn new(row: Row, keys: Vec<Keys>, rival_bindings: &[&Binding], resolved: Overrides) -> Conflict {
+        let mut rivals = Vec::new();
+        for b in rival_bindings {
             let r = Row { command: b.command, scope: b.scope };
-            if !with.contains(&r) {
-                with.push(r);
+            if !rivals.contains(&r) {
+                rivals.push(r);
             }
         }
-        Conflict { row, keys, with, resolved }
+        Conflict { row, keys, rivals, resolved }
     }
 }
 
@@ -78,7 +56,6 @@ pub struct ShortcutEditor {
     recording: Option<Recording>,
     conflict: Option<Conflict>,
     focus: gpui_kit::FocusHandle,
-    /// Held while recording.
     intercept: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -87,8 +64,6 @@ fn active(cx: &App) -> &Keymap {
     cx.global::<ActiveKeymap>().keymap()
 }
 
-/// Why keys cannot be changed here: `keymap.toml` could not be read, and
-/// writing it would lose what it holds.
 fn locked(cx: &App) -> Option<&Problem> {
     active(cx).problems().iter().find(|p| matches!(p, Problem::Unreadable(_)))
 }
@@ -104,9 +79,7 @@ impl ShortcutEditor {
                     cx.notify();
                 }
             }),
-            // A click elsewhere, such as into the search field, ends recording,
-            // so what is typed there is not taken as keys.
-            cx.on_blur(&focus, window, |this, _, cx| this.stop(cx)),
+            cx.on_blur(&focus, window, |this, _, cx| this.stop_recording(cx)),
         ];
         ShortcutEditor { query, by_keys: None, recording: None, conflict: None, focus, intercept: None, _subs: subs }
     }
@@ -123,9 +96,6 @@ impl ShortcutEditor {
         self.conflict.as_ref()
     }
 
-    /// The rows shown, in the command table's order: the commands whose name
-    /// in either language holds the query, with keys beginning with those
-    /// searched by (SH-20).
     pub fn rows(&self, cx: &App) -> Vec<Row> {
         let k = active(cx);
         let q = self.query.read(cx).value().to_string();
@@ -141,14 +111,12 @@ impl ShortcutEditor {
             .collect()
     }
 
-    /// Takes the next key press for `what`.
     pub fn record(&mut self, what: Recording, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(what, Recording::Add(_)) && locked(cx).is_some() {
             return;
         }
         self.recording = Some(what);
         self.conflict = None;
-        // Away from the search field, so the key types nothing there.
         self.focus.focus(window, cx);
         let this = cx.entity().downgrade();
         let handle = window.window_handle();
@@ -164,24 +132,21 @@ impl ShortcutEditor {
         cx.notify();
     }
 
-    /// Stops taking key presses.
-    pub fn stop(&mut self, cx: &mut Context<Self>) {
+    pub fn stop_recording(&mut self, cx: &mut Context<Self>) {
         if self.recording.take().is_some() {
             self.intercept = None;
             cx.notify();
         }
     }
 
-    /// A key press while recording, in the framework's syntax. Esc cancels;
-    /// a key the keymap has no name for is passed over.
     fn pressed(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some(what) = self.recording else { return };
         if text == "escape" {
-            self.stop(cx);
+            self.stop_recording(cx);
             return;
         }
         let Ok(keys) = Keys::parse(text, active(cx).platform()) else { return };
-        self.stop(cx);
+        self.stop_recording(cx);
         match what {
             Recording::Search => self.by_keys = Some(keys),
             Recording::Add(row) => {
@@ -200,7 +165,6 @@ impl ShortcutEditor {
         }
     }
 
-    /// Gives the conflict's keys to its row, taking them from the others.
     pub fn reassign(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = self.conflict.take() {
             self.apply(c.resolved, cx);
@@ -223,11 +187,8 @@ impl ShortcutEditor {
         self.apply(o, cx);
     }
 
-    /// Puts the command of `row` back to its default keys in every scope.
-    /// Defaults that another command has been given since are shown under
-    /// `row` first (SH-21).
     pub fn reset(&mut self, row: Row, cx: &mut Context<Self>) {
-        self.stop(cx);
+        self.stop_recording(cx);
         let command = row.command;
         let mut o = active(cx).overrides().clone();
         o.reset(command);
@@ -247,7 +208,6 @@ impl ShortcutEditor {
         cx.notify();
     }
 
-    /// Puts every key back to its default, once the writer confirms.
     pub fn reset_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         let confirmed =
@@ -260,20 +220,17 @@ impl ShortcutEditor {
         .detach();
     }
 
-    /// Writes `overrides` to `keymap.toml` and installs them.
     fn apply(&mut self, overrides: Overrides, cx: &mut Context<Self>) {
         if locked(cx).is_some() {
             return;
         }
         self.conflict = None;
-        self.stop(cx);
+        self.stop_recording(cx);
         let files = cx.global::<AppFiles>();
         files.queue.write_now(&files.keymap, Folder::Create, overrides.text().into_bytes());
         keymap::install(Keymap::new(keymap::platform(cx), &overrides), cx);
         cx.notify();
     }
-
-    // ------------------------------------------------------------ rendering
 
     fn render_row(&self, i: usize, row: Row, locked: bool, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
@@ -346,7 +303,7 @@ impl ShortcutEditor {
     fn render_conflict(&self, conflict: &Conflict, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let names: Vec<String> = conflict
-            .with
+            .rivals
             .iter()
             .map(|r| format!("{} ({})", lang.t(r.command.label), lang.t(r.scope.label())))
             .collect();
@@ -387,7 +344,6 @@ impl Render for ShortcutEditor {
         let locked_now = locked(cx).is_some();
         let unchanged = k.overrides().is_empty();
         let mut col = div().track_focus(&self.focus).flex().flex_col();
-        // AR-18: what keymap.toml held that was not applied.
         let problems: Vec<String> = k.problems().iter().map(|p| p.to_string()).collect();
         if !problems.is_empty() {
             col = col.child(SettingsPage::heading(&c, lang.t("shortcuts.problems")));

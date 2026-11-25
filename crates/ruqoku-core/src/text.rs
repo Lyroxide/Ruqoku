@@ -8,27 +8,18 @@ use icu_properties::props::{BinaryProperty, Emoji, EmojiPresentation, Script};
 use icu_properties::{CodePointMapData, CodePointSetData};
 use icu_segmenter::{GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, WordSegmenter};
 
-/// U+3000 IDEOGRAPHIC SPACE, the paragraph indent.
 pub const FULLWIDTH_SPACE: char = '\u{3000}';
-/// U+FF5C FULLWIDTH VERTICAL LINE, the ruby bar.
 pub const BAR: char = '｜';
-/// U+007C, the half-width bar, accepted on reading.
 pub const HALF_BAR: char = '|';
-/// U+300A, opens ruby text.
 pub const OPEN_RUBY: char = '《';
-/// U+300B, closes ruby text.
 pub const CLOSE_RUBY: char = '》';
 
 pub fn is_bar(c: char) -> bool {
     c == BAR || c == HALF_BAR
 }
 
-/// Grapheme segmentation from compiled data; built at compile time.
 const GRAPHEMES: GraphemeClusterSegmenterBorrowed<'static> = GraphemeClusterSegmenter::new();
 
-/// The grapheme-cluster boundaries of `s` after 0, in order, ending with
-/// `s.len()`; none for the empty string. Lazy, so that a question about one
-/// offset reads only as far as it needs and allocates nothing.
 fn boundaries_after_start(s: &str) -> impl Iterator<Item = usize> + '_ {
     GRAPHEMES.segment_str(s).filter(|&b| b > 0)
 }
@@ -76,7 +67,6 @@ pub fn floor_boundary(s: &str, off: usize) -> usize {
     boundaries_after_start(s).take_while(|&b| b <= off).last().unwrap_or(0)
 }
 
-/// Rounds `off` up to a grapheme boundary.
 #[cfg(test)]
 pub fn ceil_boundary(s: &str, off: usize) -> usize {
     let off = off.min(s.len());
@@ -112,7 +102,6 @@ pub fn is_kana(c: char) -> bool {
     is_hiragana(c) || is_katakana(c)
 }
 
-/// Whitespace for counting purposes (Appendix D) and assists.
 pub fn is_space(c: char) -> bool {
     c.is_whitespace()
 }
@@ -170,7 +159,6 @@ pub fn is_opening_bracket(c: char) -> bool {
     OPENING_BRACKETS.contains(&c)
 }
 
-/// Line-breaking strictness (TY-6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Strictness {
@@ -263,7 +251,6 @@ pub fn is_hanging(c: char) -> bool {
     matches!(c, '、' | '。' | '，' | '．')
 }
 
-/// Number of UTF-16 code units in `s`.
 pub fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
@@ -296,7 +283,6 @@ mod tests {
         assert_eq!(grapheme_count("葛\u{E0100}"), 1);
     }
 
-    /// The single-offset helpers agree with the full list of boundaries.
     #[test]
     fn boundary_helpers() {
         for s in ["", "a", "a\u{0301}字👍🏽", "葛\u{E0100}x"] {

@@ -1,5 +1,3 @@
-//! The document commands (§6.6, §9): split, merge, snapshots, delete for good and duplicate.
-
 use std::collections::HashSet;
 
 use gpui_kit::{App, AppContext, Context, Task, Window};
@@ -21,10 +19,6 @@ impl Workspace {
         self.notices.update(cx, |n, cx| n.error(msg, cx));
     }
 
-    /// ED-43, ED-44: splits the active pane's document at the caret, or at
-    /// the start of the selection using it as the new title. The new
-    /// document opens here with the caret at its start, and its title is
-    /// ready to rename.
     pub(super) fn split_document(&mut self, with_title: bool, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         let pane = self.active_pane().clone();
@@ -36,7 +30,6 @@ impl Workspace {
                 self.notices.update(cx, |n, cx| n.text(lang.t("split.need_selection"), cx));
                 return;
             }
-            // In the Continuous view a selection may cross documents (CV-5).
             if sel.anchor.src != sel.head.src {
                 self.notices.update(cx, |n, cx| n.text(lang.t("split.one_document"), cx));
                 return;
@@ -53,10 +46,9 @@ impl Workspace {
         match r {
             Ok(o) => {
                 if let Some(new) = o.subject {
-                    // Once the panes have seen the new document, so that a
-                    // Continuous view shows it in place (CV-10).
-                    let (active, shown) = (self.active, new.clone());
-                    cx.defer_in(window, move |ws, window, cx| ws.open_in(active, &shown, false, window, cx));
+                    let active = self.active;
+                    pane.update(cx, |p, cx| p.sync_members(window, cx));
+                    self.open_in(active, &new, false, window, cx);
                     self.state.tree_visible = true;
                     self.tree.update(cx, |t, cx| t.rename_new(&new, window, cx));
                 }
@@ -66,14 +58,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// ED-45: merges the documents selected in the tree, or the document
-    /// holding the active pane's caret with the next one, into the first.
     pub(super) fn merge_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let subject = self.subject(false, window, cx);
         self.merge_items(subject, window, cx);
     }
 
-    /// Merges `subject`; the texts are read in the background (AR-21).
     pub(super) fn merge_items(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
         let plan = match self.project.read(cx).project().merge_plan(&subject) {
@@ -88,8 +77,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Reads in the background (AR-21) each item's synopsis and notes, and
-    /// its body unless it is open. None when one of them cannot be read.
     fn read_texts(&self, items: &[ItemId], cx: &App) -> Task<Option<Vec<(Option<Document>, String, String)>>> {
         let m = self.project.read(cx);
         let p = m.project();
@@ -113,8 +100,6 @@ impl Workspace {
         })
     }
 
-    /// Merges once the texts are read; open documents give theirs as they
-    /// are now.
     fn finish_merge(
         &mut self,
         plan: Vec<ItemId>,
@@ -123,12 +108,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(texts) = texts else { return self.refused(StoreError::TextUnavailable, cx) };
-        // Typing went on during the read: a composition begun meanwhile is part of the text.
         self.commit_compositions(window, cx);
         let mut input = MergeInput::default();
         for (id, (body, synopsis, notes)) in plan.iter().zip(texts) {
             let open = self.project.read(cx).open_doc(id).map(|d| d.read(cx).doc().clone());
-            // A document closed meanwhile was not read.
             let Some(body) = open.or(body) else { return self.refused(StoreError::TextUnavailable, cx) };
             input.bodies.push(body);
             input.synopses.push(synopsis);
@@ -148,8 +131,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// SN-1: "Take snapshot with title" asks for the title first, then
-    /// snapshots the documents "Take snapshot" would have, chosen when asked.
     pub(super) fn ask_snapshot_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.subject(false, window, cx);
         if !items.iter().any(|id| self.project.read(cx).project().is_document(id)) {
@@ -168,10 +149,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// SN-1: a snapshot of each document, written at once, with `title`:
-    /// the documents selected in the tree, or the one holding the active
-    /// pane's caret. Documents not open are read in the background first
-    /// (AR-21).
     pub(super) fn take_snapshots(&mut self, items: Vec<ItemId>, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
         let m = self.project.read(cx);
@@ -217,10 +194,6 @@ impl Workspace {
         .detach();
     }
 
-    /// TR-10, §4.3: deletes items in the trash for good once the writer
-    /// confirms, stating how many items and characters go: `items` with
-    /// their descendants, or with `None` everything in the trash. Texts not
-    /// open are counted in the background (AR-21).
     pub(super) fn delete_for_good(&mut self, items: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
         let (all, open, files, basis) = {
             let m = self.project.read(cx);
@@ -291,9 +264,6 @@ impl Workspace {
         .detach();
     }
 
-    /// §4.3 Duplicate: a copy of each item with its descendants, after it.
-    /// Texts of documents not open are read in the background (AR-21);
-    /// open documents give theirs as they are when the copy is made.
     pub(super) fn duplicate_items(&mut self, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
         let plan = match self.project.read(cx).project().duplicate_plan(&items) {
@@ -325,14 +295,12 @@ impl Workspace {
             texts.push((id.clone(), TextKind::Synopsis, Text::Plain(synopsis)));
             texts.push((id.clone(), TextKind::Notes, Text::Plain(notes)));
         }
-        // Typing went on during the read: a composition begun meanwhile is part of the text.
         self.commit_compositions(window, cx);
         for id in &plan {
             if let Some(d) = self.project.read(cx).open_doc(id) {
                 texts.push((id.clone(), TextKind::Body, Text::Body(d.read(cx).doc().clone())));
             }
         }
-        // A document closed meanwhile was not read.
         let has_body = |id: &ItemId| texts.iter().any(|(t, k, _)| t == id && *k == TextKind::Body);
         if !plan.iter().all(has_body) {
             return self.refused(StoreError::TextUnavailable, cx);
@@ -344,7 +312,6 @@ impl Workspace {
         let r = self.project.update(cx, |m, cx| m.command(cx, |p| p.duplicate(&items, &texts, copy_title)));
         match r {
             Ok(o) => {
-                // The copies made directly, not those of their descendants.
                 let tops: Vec<ItemId> = {
                     let p = self.project.read(cx).project();
                     let inside = |c: &ItemId| p.item(c).and_then(|i| i.parent.as_ref()).is_some_and(|x| o.items.contains(x));

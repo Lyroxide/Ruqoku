@@ -1,5 +1,3 @@
-//! The workspace's `Render`: the title bar, the sidebar, the panes, the inspector, the status bar and the overlays.
-
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
@@ -25,7 +23,6 @@ use crate::finder::FinderKind;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
 
-/// Below this window width the inspector overlays the panes (SH-3).
 const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
 
 impl Workspace {
@@ -111,7 +108,6 @@ impl Workspace {
         div().flex_1().min_w_0().h_full().flex().child(self.render_node(self.layout.root(), Vec::new(), c, cx)).into_any_element()
     }
 
-    /// A split's two sides with a draggable divider between them (PN-3).
     fn render_node(&self, node: &Node<Slot>, path: layout::Path, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let (axis, ratio, first, second) = match node {
             Node::Pane(s) => return s.pane.clone().into_any_element(),
@@ -272,7 +268,6 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let title_bar = self.render_title_bar(&c, cx);
-        // SH-3: a narrow window has the inspector over the panes.
         let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
         let inspector = self.state.inspector_visible.then(|| {
             div()
@@ -281,7 +276,6 @@ impl Render for Workspace {
                 .h_full()
                 .when(overlay, |d| d.absolute().top_0().right_0().shadow_lg().occlude())
                 .when(!overlay, |d| d.relative())
-                // Like the tree, it re-renders only when it is notified.
                 .child(self.inspector.clone().cached(StyleRefinement::default().size_full()))
                 .child(
                     resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
@@ -301,14 +295,12 @@ impl Render for Workspace {
                 .flex_none()
                 .h_full()
                 .on_drag_move(cx.listener(Self::drag_tree_edge))
-                // The sidebar re-renders only when it is notified, not on every frame of the text.
                 .child(match self.sidebar {
                     SidebarTab::Tree => self.tree.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
                     SidebarTab::Search => {
                         self.search.clone().cached(StyleRefinement::default().size_full()).into_any_element()
                     }
                 })
-                // SH-2: its edge is dragged to resize it; a double click puts it back.
                 .child(
                     resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
                         .inside(HandleEdge::Trailing)
@@ -321,7 +313,7 @@ impl Render for Workspace {
         let compare = self.render_compare(&c, cx);
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
         let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
-        let import = self.import.as_ref().map(|(d, ..)| d.clone());
+        let import = self.import.as_ref().map(|p| p.dialog.clone());
         let export = self.export.as_ref().map(|(d, _)| d.clone());
         let status = self.render_status_bar(&c, cx);
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
@@ -331,7 +323,6 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::save_now))
             .on_action(cx.listener(Self::toggle_tree))
-            // PN-1, PN-7: on the active pane, wherever focus is (PN-4).
             .on_action(cx.listener(|ws, _: &SplitRight, window, cx| ws.split(ws.active, layout::Axis::Row, window, cx)))
             .on_action(cx.listener(|ws, _: &SplitDown, window, cx| ws.split(ws.active, layout::Axis::Column, window, cx)))
             .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_pane(ws.active, window, cx)))
@@ -390,9 +381,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &NewDocument, window, cx| ws.create(ItemKind::Text, window, cx)))
             .on_action(cx.listener(|ws, _: &NewFolder, window, cx| ws.create(ItemKind::Folder, window, cx)))
             .on_action(cx.listener(|ws, _: &DismissNotices, _, cx| ws.notices.update(cx, |n, cx| n.clear(cx))))
-            // Wherever the pointer is let go after dragging the tree's edge.
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_tree_drag))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_tree_drag))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_resize_drag))
             .size_full()
             .relative()
             .flex()

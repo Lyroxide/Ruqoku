@@ -1,10 +1,3 @@
-//! Two versions of a text side by side (AS-10, AS-12): a recovered text and
-//! the text on disk, or mine and theirs after a change made outside Ruqoku.
-//! Each row holds a paragraph of either side; paragraphs both versions share
-//! sit level, and those that differ are marked. The whole of both texts is
-//! shown, drawn only as rows scroll into view. From M4 the compare view of
-//! §9 takes its place.
-
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -17,8 +10,6 @@ use ruqoku_core::notation;
 
 use crate::theme::Chrome;
 
-/// Both versions' paragraphs, aligned. Aligning is a diff, so this is made
-/// on the background executor (AR-21).
 pub struct Aligned {
     left: Vec<SharedString>,
     right: Vec<SharedString>,
@@ -29,7 +20,6 @@ impl Aligned {
     pub fn new(left: &str, right: &str) -> Aligned {
         let paras = |s: &str| -> Vec<SharedString> {
             let s = notation::normalize_line_endings(s);
-            // A file ends with a line feed, which does not begin another paragraph.
             let s = s.strip_suffix('\n').unwrap_or(&s);
             s.split('\n').map(|p| SharedString::from(p.to_string())).collect()
         };
@@ -38,13 +28,11 @@ impl Aligned {
         Aligned { left, right, rows }
     }
 
-    /// How many rows differ.
     pub fn differences(&self) -> usize {
         self.rows.iter().filter(|r| !r.same).count()
     }
 }
 
-/// Aligned versions as shown.
 pub struct Comparison {
     data: Rc<Aligned>,
     state: ListState,
@@ -60,7 +48,6 @@ impl Comparison {
         self.data.differences()
     }
 
-    /// The two versions under their labels, `height` tall, scrolling together.
     pub fn render(&self, labels: [String; 2], height: Pixels, c: &Chrome) -> AnyElement {
         let data = self.data.clone();
         let colors = Colors { changed: c.warning.opacity(0.18), missing: c.surround.opacity(0.6), border: c.border };

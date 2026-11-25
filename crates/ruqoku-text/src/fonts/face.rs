@@ -1,6 +1,3 @@
-//! One face: read from a font file, made standalone, given a private name
-//! and measured (AR-10, FN-14).
-
 use std::sync::Arc;
 
 use read_fonts::model::Font;
@@ -10,8 +7,6 @@ use ruqoku_core::font::FamilyId;
 
 use super::{FaceId, FontClass, FontError};
 
-/// A face's identity: the content of its file and its index there (AR-10).
-/// The same bytes reached by two paths are one face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ContentKey {
     hash: blake3::Hash,
@@ -23,21 +18,16 @@ impl ContentKey {
         ContentKey { hash: blake3::hash(file), index }
     }
 
-    /// The family name the face is registered under, which no installed
-    /// font can share (AR-10).
     fn private_name(&self) -> String {
         format!("Rq{}i{}", &self.hash.to_hex()[..16], self.index)
     }
 }
 
-/// One loaded face.
 pub struct Face {
     pub id: FaceId,
     /// The family it was first loaded for.
     pub family: FamilyId,
-    /// The weight class the face declares.
     pub weight: u16,
-    /// The private family name it is registered under (AR-10).
     pub private_name: String,
     /// The standalone, renamed font. The engine reads these bytes and the
     /// framework is given the same ones (AR-10).
@@ -61,10 +51,39 @@ impl std::fmt::Debug for Face {
     }
 }
 
+pub(super) struct ParsedFace {
+    family: FamilyId,
+    weight: u16,
+    private_name: String,
+    data: Arc<Vec<u8>>,
+    font: Font,
+    upem: f32,
+    ascender: f32,
+    descender: f32,
+    has_vert: bool,
+    has_vmtx: bool,
+}
+
+impl ParsedFace {
+    pub(super) fn into_face(self, id: FaceId) -> Face {
+        Face {
+            id,
+            family: self.family,
+            weight: self.weight,
+            private_name: self.private_name,
+            data: self.data,
+            font: self.font,
+            upem: self.upem,
+            ascender: self.ascender,
+            descender: self.descender,
+            has_vert: self.has_vert,
+            has_vmtx: self.has_vmtx,
+        }
+    }
+}
+
 impl Face {
-    /// Reads face `key.index` of `file`, a font or a collection, and turns
-    /// it into a standalone font under its private name (AR-10, FN-14).
-    pub(super) fn parse(file: &[u8], key: ContentKey, id: FaceId, family: FamilyId) -> Result<Face, FontError> {
+    pub(super) fn parse(file: &[u8], key: ContentKey, family: FamilyId) -> Result<ParsedFace, FontError> {
         let original = FontRef::from_index(file, key.index).map_err(|_| FontError::NotAFont)?;
         if !has_outlines(&original) {
             return Err(FontError::NoOutlines);
@@ -82,8 +101,7 @@ impl Face {
         let line = if m.use_typo_metrics || m.typo_line.is_some() { m.typo_line.or(m.hhea_line) } else { m.hhea_line };
         let (asc, desc) =
             line.map(|l| (l.ascender.to_f32(), l.descender.to_f32())).unwrap_or((upem * 0.88, -upem * 0.12));
-        Ok(Face {
-            id,
+        Ok(ParsedFace {
             family,
             weight,
             private_name,
@@ -127,9 +145,6 @@ pub fn is_ignorable(c: char) -> bool {
     matches!(c as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF | 0x200B..=0x200D | 0x2060 | 0xFEFF)
 }
 
-/// A standalone font with `font`'s tables and a name table that holds only
-/// the private name (AR-10). For a face in a collection this is also the
-/// extraction (FN-14).
 fn standalone(font: &FontRef, name: &str) -> Result<Vec<u8>, FontError> {
     use write_fonts::FontBuilder;
     use write_fonts::tables::name::{Name, NameRecord};
@@ -196,16 +211,16 @@ pub fn faces_in(file: &[u8]) -> Result<Vec<FaceInfo>, FontError> {
         .collect())
 }
 
-/// The first of `ids` the name table has: its Windows English record, else
-/// another Windows record, else any.
 fn name_string(font: &FontRef, ids: &[u16]) -> Option<String> {
+    const PLATFORM_WINDOWS: u16 = 3;
+    const LANG_ENGLISH_US: u16 = 0x409;
     let name = font.name().ok()?;
     ids.iter().find_map(|&id| {
         let mut best: Option<(u8, String)> = None;
         for r in name.name_record().iter().filter(|r| r.name_id().to_u16() == id) {
             let rank = match (r.platform_id(), r.language_id()) {
-                (3, 0x409) => 0,
-                (3, _) => 1,
+                (PLATFORM_WINDOWS, LANG_ENGLISH_US) => 0,
+                (PLATFORM_WINDOWS, _) => 1,
                 _ => 2,
             };
             if best.as_ref().is_none_or(|(b, _)| rank < *b)
@@ -218,8 +233,6 @@ fn name_string(font: &FontRef, ids: &[u16]) -> Option<String> {
     })
 }
 
-/// Mincho or Gothic (§18.6): from the font's PANOSE serif style where it
-/// gives one, otherwise from the family name.
 fn guess_class(font: &FontRef, family: &str) -> FontClass {
     if let Ok(os2) = font.os2() {
         let panose = os2.panose_10();

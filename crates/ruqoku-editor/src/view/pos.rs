@@ -1,5 +1,3 @@
-//! Positions in a view that shows several documents (CV-3 to CV-5).
-
 use ruqoku_core::doc::Pos;
 use ruqoku_core::history::Selection;
 
@@ -18,7 +16,6 @@ impl DocPos {
     }
 }
 
-/// A selection that may cross document boundaries (CV-5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ViewSelection {
     pub anchor: DocPos,
@@ -34,7 +31,6 @@ impl ViewSelection {
         ViewSelection { anchor, head }
     }
 
-    /// A selection inside one source.
     pub fn local(src: usize, s: Selection) -> Self {
         ViewSelection { anchor: DocPos::new(src, s.anchor), head: DocPos::new(src, s.head) }
     }
@@ -56,7 +52,6 @@ impl ViewSelection {
         (self.anchor.src == self.head.src).then(|| (self.head.src, Selection::new(self.anchor.pos, self.head.pos)))
     }
 
-    /// Whether `src` holds part of the selection.
     pub fn touches(&self, src: usize) -> bool {
         (self.start().src..=self.end().src).contains(&src)
     }

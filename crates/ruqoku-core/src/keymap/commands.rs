@@ -1,18 +1,9 @@
-//! The command table (§16.2): every command, its label and its default keys.
-//!
-//! A command's id is the name of the framework action that runs it, so the
-//! UI builds the action from the id (AR-18). Adding a command means adding
-//! its action, a row here and its label in the catalogue; tests check that
-//! the three agree.
-
 use super::{Platform, Scope};
 
-/// Which platforms a default binding is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum On {
     Any,
     Mac,
-    /// Windows and Linux.
     Pc,
 }
 use On::{Any, Mac, Pc};
@@ -50,7 +41,6 @@ impl Command {
     }
 }
 
-/// Looks a command up by id.
 pub fn command(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
 }
@@ -75,14 +65,10 @@ const C: Scope = Scope::Chooser;
 
 /// Every command. `secondary-` is Cmd on macOS and Ctrl elsewhere.
 pub static COMMANDS: &[Command] = &[
-    // Caret movement (§5.5). Arrow keys are visual: in vertical writing the
-    // same key is a different logical movement, chosen by scope (AR-17).
     hidden("rq_editor::PrevChar", "cmd.prev_char", E, &[(H, Any, "left"), (V, Any, "up")]),
     hidden("rq_editor::NextChar", "cmd.next_char", E, &[(H, Any, "right"), (V, Any, "down")]),
     hidden("rq_editor::PrevLine", "cmd.prev_line", E, &[(H, Any, "up"), (V, Any, "right")]),
     hidden("rq_editor::NextLine", "cmd.next_line", E, &[(H, Any, "down"), (V, Any, "left")]),
-    // On macOS, Option with the character direction moves by word and with
-    // the line direction by paragraph; Cmd goes to line and document ends.
     hidden(
         "rq_editor::PrevWord",
         "cmd.prev_word",
@@ -118,7 +104,6 @@ pub static COMMANDS: &[Command] = &[
     hidden("rq_editor::DocEnd", "cmd.doc_end", E, &[(H, Mac, "cmd-down"), (V, Mac, "cmd-left"), (E, Pc, "ctrl-end")]),
     hidden("rq_editor::PageBack", "cmd.page_back", E, &[(E, Any, "pageup")]),
     hidden("rq_editor::PageForward", "cmd.page_forward", E, &[(E, Any, "pagedown")]),
-    // Selection: the same movements with Shift.
     hidden("rq_editor::SelectPrevChar", "cmd.select_prev_char", E, &[(H, Any, "shift-left"), (V, Any, "shift-up")]),
     hidden("rq_editor::SelectNextChar", "cmd.select_next_char", E, &[(H, Any, "shift-right"), (V, Any, "shift-down")]),
     hidden("rq_editor::SelectPrevLine", "cmd.select_prev_line", E, &[(H, Any, "shift-up"), (V, Any, "shift-right")]),
@@ -184,7 +169,6 @@ pub static COMMANDS: &[Command] = &[
     hidden("rq_editor::SelectPageBack", "cmd.select_page_back", E, &[(E, Any, "shift-pageup")]),
     hidden("rq_editor::SelectPageForward", "cmd.select_page_forward", E, &[(E, Any, "shift-pagedown")]),
     shown("rq_editor::SelectAll", "cmd.select_all", E, &[(E, Any, "secondary-a")]),
-    // Typing and deleting.
     hidden("rq_editor::Backspace", "cmd.backspace", E, &[(E, Any, "backspace"), (E, Any, "shift-backspace")]),
     hidden("rq_editor::Delete", "cmd.delete", E, &[(E, Any, "delete")]),
     hidden(
@@ -201,7 +185,6 @@ pub static COMMANDS: &[Command] = &[
     ),
     hidden("rq_editor::NewParagraph", "cmd.new_paragraph", E, &[(E, Any, "enter"), (E, Any, "shift-enter")]),
     hidden("rq_editor::InsertTab", "cmd.insert_tab", E, &[(E, Any, "tab")]),
-    // Undo and the clipboard (§5.10, §5.11).
     shown("rq_editor::Undo", "cmd.undo", E, &[(E, Any, "secondary-z")]),
     shown("rq_editor::Redo", "cmd.redo", E, &[(E, Any, "secondary-shift-z"), (E, Pc, "ctrl-y")]),
     shown("rq_editor::Copy", "cmd.copy", E, &[(E, Any, "secondary-c")]),
@@ -209,7 +192,6 @@ pub static COMMANDS: &[Command] = &[
     shown("rq_editor::Paste", "cmd.paste", E, &[(E, Any, "secondary-v")]),
     shown("rq_editor::PasteWithoutAssists", "cmd.paste_without_assists", E, &[(E, Any, "secondary-shift-v")]),
     shown("rq_editor::CopyPlainReading", "cmd.copy_plain_reading", E, &[]),
-    // Ruby and emphasis (§5.9). Each mark is a command of its own (RB-11).
     shown("rq_editor::Ruby", "cmd.ruby", E, &[(E, Any, "secondary-r")]),
     shown("rq_editor::Emphasis", "cmd.emphasis", E, &[(E, Any, "secondary-shift-r"), (E, Any, "secondary-b")]),
     shown("rq_editor::MarkStandard", "cmd.mark_standard", E, &[]),
@@ -229,17 +211,14 @@ pub static COMMANDS: &[Command] = &[
         Scope::RubyPopover,
         &[(Scope::RubyPopover, Any, "escape")],
     ),
-    // Warnings and indentation (§5.8).
     shown("rq_editor::QuickFix", "cmd.quick_fix", E, &[(E, Any, "secondary-.")]),
     shown("rq_editor::RemoveAllPeriodWarnings", "cmd.remove_all_period_warnings", E, &[]),
     shown("rq_editor::FormatIndentation", "cmd.format_indentation", E, &[]),
-    // Display.
     shown("rq_editor::ZoomIn", "cmd.zoom_in", E, &[(E, Any, "secondary-="), (E, Any, "secondary-+")]),
     shown("rq_editor::ZoomOut", "cmd.zoom_out", E, &[(E, Any, "secondary--")]),
     shown("rq_editor::ZoomReset", "cmd.zoom_reset", E, &[(E, Any, "secondary-0")]),
     shown("rq_editor::ToggleWritingMode", "cmd.toggle_writing_mode", E, &[(E, Any, "secondary-shift-t")]),
     shown("rq_editor::ShowCharacterPalette", "cmd.show_character_palette", E, &[(E, Mac, "ctrl-cmd-space")]),
-    // The application and the project (§4).
     shown("ruqoku::NewProject", "cmd.new_project", G, &[]),
     shown("ruqoku::OpenProject", "cmd.open_project", G, &[(G, Any, "secondary-o")]),
     shown("ruqoku::CloseProject", "cmd.close_project", G, &[]),
@@ -254,7 +233,6 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::ToggleContinuous", "cmd.toggle_continuous", W, &[(W, Any, "secondary-1")]),
     shown("ruqoku::NextWarning", "cmd.next_warning", W, &[]),
     shown("ruqoku::DismissNotices", "cmd.dismiss_notices", W, &[]),
-    // Copy for posting and export (§13). Each profile is a command (EX-2).
     shown("ruqoku::CopyForPosting", "cmd.copy_for_posting", W, &[(W, Any, "secondary-shift-c")]),
     shown("ruqoku::CopyKakuyomu", "cmd.copy_kakuyomu", W, &[]),
     shown("ruqoku::CopyNarou", "cmd.copy_narou", W, &[]),
@@ -262,7 +240,6 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::CopyPlainText", "cmd.copy_plain_text", W, &[]),
     shown("ruqoku::Export", "cmd.export", W, &[(W, Any, "secondary-shift-e")]),
     shown("ruqoku::ImportTextFiles", "cmd.import_text_files", W, &[]),
-    // Panes (§4.4). They act on the active pane wherever focus is.
     shown("ruqoku::SplitRight", "cmd.split_right", W, &[(W, Any, "secondary-\\")]),
     shown("ruqoku::SplitDown", "cmd.split_down", W, &[(W, Any, "secondary-shift-\\")]),
     shown("ruqoku::ClosePane", "cmd.close_pane", W, &[(W, Any, "secondary-w")]),
@@ -270,32 +247,24 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::FocusPaneRight", "cmd.focus_pane_right", W, &[(W, Any, "secondary-alt-right")]),
     shown("ruqoku::FocusPaneUp", "cmd.focus_pane_up", W, &[(W, Any, "secondary-alt-up")]),
     shown("ruqoku::FocusPaneDown", "cmd.focus_pane_down", W, &[(W, Any, "secondary-alt-down")]),
-    // PN-5, PN-6 and §16.2: the active pane's lock, its history and the
-    // documents beside its own.
     shown("ruqoku::ToggleLockPane", "cmd.toggle_lock_pane", W, &[]),
     shown("ruqoku::GoBack", "cmd.go_back", W, &[(W, Pc, "alt-left"), (W, Mac, "cmd-[")]),
     shown("ruqoku::GoForward", "cmd.go_forward", W, &[(W, Pc, "alt-right"), (W, Mac, "cmd-]")]),
     shown("ruqoku::PreviousDocument", "cmd.previous_document", W, &[(W, Any, "alt-pageup")]),
     shown("ruqoku::NextDocument", "cmd.next_document", W, &[(W, Any, "alt-pagedown")]),
-    // Documents (§6.6, §9). They act on the active pane's document.
     shown("ruqoku::SplitAtCaret", "cmd.split_at_caret", W, &[(W, Any, "secondary-k")]),
     shown("ruqoku::SplitWithTitle", "cmd.split_with_title", W, &[(W, Any, "secondary-shift-k")]),
     shown("ruqoku::Merge", "cmd.merge", W, &[(W, Any, "secondary-shift-m")]),
     shown("ruqoku::TakeSnapshot", "cmd.take_snapshot", W, &[(W, Any, "secondary-shift-s")]),
     shown("ruqoku::TakeSnapshotTitled", "cmd.take_snapshot_titled", W, &[]),
-    // Finding things (§4.8).
     shown("ruqoku::QuickOpen", "cmd.quick_open", W, &[(W, Any, "secondary-p")]),
     shown("ruqoku::CommandPalette", "cmd.command_palette", W, &[(W, Any, "secondary-shift-p")]),
-    // Find and replace (§5.12) act on the active pane wherever focus is;
-    // project search (§8.2) opens the sidebar's Search tab.
     shown("ruqoku::Find", "cmd.find", W, &[(W, Any, "secondary-f")]),
     shown("ruqoku::Replace", "cmd.replace", W, &[(W, Pc, "ctrl-h"), (W, Mac, "cmd-alt-f")]),
     shown("ruqoku::FindNext", "cmd.find_next", W, &[(W, Any, "f3"), (W, Mac, "cmd-g")]),
     shown("ruqoku::FindPrevious", "cmd.find_previous", W, &[(W, Any, "shift-f3"), (W, Mac, "cmd-shift-g")]),
     shown("ruqoku::FindInProject", "cmd.find_in_project", W, &[(W, Any, "secondary-shift-f")]),
-    // Esc from the text closes the pane's find bar (ED-32), as it does in the bar.
     hidden("ruqoku::CloseFind", "cmd.close_find", E, &[(E, Any, "escape")]),
-    // The tree (§4.3).
     hidden("ruqoku::TreeUp", "cmd.tree_up", T, &[(T, Any, "up")]),
     hidden("ruqoku::TreeDown", "cmd.tree_down", T, &[(T, Any, "down")]),
     hidden("ruqoku::TreeSelectUp", "cmd.tree_select_up", T, &[(T, Any, "shift-up")]),
@@ -312,7 +281,6 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::TreeMoveDown", "cmd.tree_move_down", T, &[(T, Any, "secondary-down")]),
     shown("ruqoku::TreeIndent", "cmd.tree_indent", T, &[(T, Any, "secondary-right")]),
     shown("ruqoku::TreeOutdent", "cmd.tree_outdent", T, &[(T, Any, "secondary-left")]),
-    // Lists to choose from.
     hidden("ruqoku::ChooserUp", "cmd.chooser_up", C, &[(C, Any, "up")]),
     hidden("ruqoku::ChooserDown", "cmd.chooser_down", C, &[(C, Any, "down")]),
     hidden("ruqoku::ChooserConfirm", "cmd.chooser_confirm", C, &[(C, Any, "enter")]),

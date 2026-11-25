@@ -34,9 +34,8 @@ pub struct WindowState {
 /// The smallest window, in logical pixels (SH-3).
 pub const MIN_WINDOW: (f32, f32) = (960.0, 600.0);
 
-/// How much of a window's top edge must lie on a display for the window to
-/// be grabbed and moved there, in logical pixels.
-const GRAB: (f32, f32) = (100.0, 40.0);
+const MIN_VISIBLE_TITLE_BAR_WIDTH: f32 = 100.0;
+const MIN_VISIBLE_TITLE_BAR_HEIGHT: f32 = 40.0;
 
 impl WindowState {
     /// The state as it can be applied: at least the minimum size (SH-3).
@@ -56,7 +55,9 @@ impl WindowState {
     pub fn is_on(&self, displays: &[(f32, f32, f32, f32)]) -> bool {
         displays.iter().any(|&(x, y, w, h)| {
             let across = (self.x + self.width).min(x + w) - self.x.max(x);
-            across >= GRAB.0.min(self.width) && self.y >= y && self.y + GRAB.1 <= y + h
+            across >= MIN_VISIBLE_TITLE_BAR_WIDTH.min(self.width)
+                && self.y >= y
+                && self.y + MIN_VISIBLE_TITLE_BAR_HEIGHT <= y + h
         })
     }
 }
@@ -72,6 +73,9 @@ pub struct PaneState {
     /// or a multi-selection. Empty for the Editor view.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub continuous: Vec<ItemId>,
+    /// Caret and scroll position of the Continuous view, when active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuous_caret: Option<CaretState>,
     pub mode: Option<WritingMode>,
     pub zoom: f32,
     /// Caret and scroll per document, in this pane (ED-22).
@@ -87,12 +91,18 @@ fn is_false(b: &bool) -> bool {
 
 impl Default for PaneState {
     fn default() -> Self {
-        PaneState { item: None, continuous: Vec::new(), mode: None, zoom: 1.0, carets: HashMap::new(), locked: false }
+        PaneState {
+            item: None,
+            continuous: Vec::new(),
+            continuous_caret: None,
+            mode: None,
+            zoom: 1.0,
+            carets: HashMap::new(),
+            locked: false,
+        }
     }
 }
 
-/// A view a pane shows its subject in (§3.4, §6). Cards and Outline join
-/// these with M3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewKind {
@@ -121,7 +131,6 @@ pub struct WorkspaceState {
     /// with a value this version does not know reads as none.
     #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub last_import: Option<import::Choice>,
-    /// The inspector (§4.6, SH-2).
     pub inspector_visible: bool,
     pub inspector_width: f32,
     /// The tab shown; one this version does not know reads as the first.
@@ -135,7 +144,6 @@ pub struct WorkspaceState {
     pub views: HashMap<ItemId, ViewKind>,
 }
 
-/// The inspector's tabs (§4.6).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InspectorTab {
@@ -160,15 +168,11 @@ impl InspectorTab {
 /// The widths the inspector can be dragged to (SH-2).
 pub const INSPECTOR_WIDTHS: (f32, f32) = (220.0, 520.0);
 
-/// A value this version knows, or None, so that one unknown value does not
-/// lose the rest of the state.
 fn known_or_none<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(v).ok())
 }
 
-/// The entries of a map whose keys are item IDs and whose values this
-/// version knows; the others are dropped.
 fn known_entries<'de, D: Deserializer<'de>, V: serde::de::DeserializeOwned>(
     d: D,
 ) -> Result<HashMap<ItemId, V>, D::Error> {
@@ -197,7 +201,6 @@ impl Default for WorkspaceState {
 }
 
 impl WorkspaceState {
-    /// Where a project folder keeps its workspace state.
     pub fn path_in(root: &Path) -> PathBuf {
         root.join(".ruqoku").join("workspace.json")
     }
@@ -241,8 +244,6 @@ mod tests {
         WindowState { x, y, width, height, maximized: false }
     }
 
-    /// SH-3: a saved window is never smaller than the minimum; one with a
-    /// value that is not a number is not used at all.
     #[test]
     fn saved_windows_are_sanitized() {
         assert_eq!(window(10.0, 20.0, 400.0, 2000.0).sanitized(), Some(window(10.0, 20.0, 960.0, 2000.0)));
@@ -250,13 +251,11 @@ mod tests {
         assert_eq!(window(0.0, 0.0, f32::INFINITY, 820.0).sanitized(), None);
     }
 
-    /// SH-4: a window goes back where it was only if it can be grabbed there.
     #[test]
     fn a_window_goes_back_only_onto_a_display() {
         let displays = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, -200.0, 2560.0, 1440.0)];
         assert!(window(100.0, 100.0, 1280.0, 820.0).is_on(&displays));
         assert!(window(2000.0, -150.0, 1280.0, 820.0).is_on(&displays), "on the second display");
-        // Mostly off the right edge, but enough of its title bar is left to grab.
         assert!(window(1800.0, 100.0, 1280.0, 820.0).is_on(&displays[..1]));
         assert!(!window(1850.0, 100.0, 1280.0, 820.0).is_on(&displays[..1]), "too little left to grab");
         assert!(!window(100.0, -30.0, 1280.0, 820.0).is_on(&displays[..1]), "title bar above the screen");
@@ -265,8 +264,6 @@ mod tests {
         assert!(!window(100.0, 100.0, 1280.0, 820.0).is_on(&[]));
     }
 
-    /// A Continuous pane keeps what it stitches; an Editor pane writes no
-    /// list. The inspector's tab is kept, and one not known reads as none.
     #[test]
     fn continuous_panes_and_the_inspector() {
         let (a, b) = (ItemId::generate(), ItemId::generate());
@@ -288,8 +285,6 @@ mod tests {
         assert_eq!((s.inspector_tab, s.inspector_width, s.inspector_visible), (None, 300.0, true));
     }
 
-    /// §6: the view last used for each container is kept; one this version
-    /// does not know is forgotten, and nothing else is.
     #[test]
     fn views_of_containers() {
         let (a, b) = (ItemId::generate(), ItemId::generate());
@@ -306,7 +301,6 @@ mod tests {
         assert_eq!(s.views.into_iter().collect::<Vec<_>>(), [(b, ViewKind::Continuous)]);
     }
 
-    /// A profile this version does not know is forgotten, and nothing else is.
     #[test]
     fn import_choice_is_kept() {
         let choice = import::Choice { source: import::Source::Narou, split: import::Split::Pattern, pattern: "^◆".into(), ..import::Choice::default() };

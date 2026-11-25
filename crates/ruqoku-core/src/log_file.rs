@@ -13,9 +13,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// A file is rotated before it passes this size (AR-31).
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
-/// How many files are kept, the current one included (AR-31).
 const KEEP: usize = 5;
 
 pub struct LogFile {
@@ -23,11 +21,8 @@ pub struct LogFile {
     max: u64,
     keep: usize,
     file: Option<File>,
-    /// The current file's length.
     len: u64,
-    /// The length at which the next rotation is due: `max`, or further on
-    /// after a rotation that failed.
-    limit: u64,
+    next_rotate_at: u64,
 }
 
 impl LogFile {
@@ -40,7 +35,7 @@ impl LogFile {
     /// already at the limit is rotated first.
     pub fn with_limits(dir: &Path, name: &str, max: u64, keep: usize) -> io::Result<LogFile> {
         fs::create_dir_all(dir)?;
-        let mut log = LogFile { path: dir.join(name), max, keep: keep.max(1), file: None, len: 0, limit: max };
+        let mut log = LogFile { path: dir.join(name), max, keep: keep.max(1), file: None, len: 0, next_rotate_at: max };
         log.reopen()?;
         if log.len >= max {
             log.rotate();
@@ -65,8 +60,6 @@ impl LogFile {
         Ok(())
     }
 
-    /// Moves each file one place older, drops the oldest, and starts an
-    /// empty current file.
     fn rotate(&mut self) {
         // Closed first, so that no platform refuses to rename it.
         self.file = None;
@@ -75,9 +68,7 @@ impl LogFile {
             let _ = fs::rename(self.path_of(n - 1), self.path_of(n));
         }
         let _ = self.reopen();
-        // When the current file could not be moved aside, it goes on growing
-        // and the next attempt is a whole file's length later, not at every write.
-        self.limit = self.len + self.max;
+        self.next_rotate_at = self.len + self.max;
     }
 }
 
@@ -86,13 +77,10 @@ impl Write for LogFile {
         if self.file.is_none() {
             let _ = self.reopen();
         }
-        // A file with something in it is rotated rather than let past the
-        // limit; an event longer than the limit goes into a file of its own.
-        if self.len > 0 && self.len + buf.len() as u64 > self.limit {
+        if self.len > 0 && self.len + buf.len() as u64 > self.next_rotate_at {
             self.rotate();
         }
         let Some(file) = self.file.as_mut() else {
-            // Nowhere to write: the event is dropped, and logging goes on.
             return Ok(buf.len());
         };
         let n = file.write(buf)?;
@@ -113,7 +101,6 @@ mod tests {
         fs::read_to_string(p).unwrap_or_default()
     }
 
-    /// Writes events `from..to` of 20 bytes each.
     fn events(log: &mut LogFile, range: std::ops::Range<usize>) {
         for i in range {
             log.write_all(format!("event {i:>13}\n").as_bytes()).unwrap();
@@ -131,7 +118,6 @@ mod tests {
             assert!(f.len() <= 100, "a file passed the limit: {} bytes", f.len());
             assert!(f.lines().all(|l| l.len() == 19), "an event was split: {f:?}");
         }
-        // Five events of 20 bytes fill a file; the oldest files are gone.
         let kept: Vec<&str> = files[..3].iter().rev().flat_map(|f| f.lines()).collect();
         let want: Vec<String> = (10..23).map(|i| format!("event {i:>13}")).collect();
         assert_eq!(kept, want);
@@ -157,7 +143,6 @@ mod tests {
         assert!(!log.path_of(1).exists());
     }
 
-    /// An event longer than the limit is not split: it gets a file of its own.
     #[test]
     fn a_long_event_gets_a_file_of_its_own() {
         let dir = tempfile::TempDir::new().unwrap();

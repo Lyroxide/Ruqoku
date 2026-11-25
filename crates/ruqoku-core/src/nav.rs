@@ -36,9 +36,7 @@ impl NavEntry {
 
 #[derive(Clone, Debug, Default)]
 pub struct NavHistory {
-    /// Oldest first.
     back: VecDeque<NavEntry>,
-    /// The next place forward last.
     forward: Vec<NavEntry>,
 }
 
@@ -85,11 +83,9 @@ impl NavHistory {
         self.back.retain_mut(&mut keep);
         self.forward.retain_mut(&mut keep);
         let mut back: Vec<NavEntry> = self.back.drain(..).collect();
-        dedup(&mut back);
+        dedup_keep_last(&mut back);
         self.back = back.into();
-        // Forward is stored nearest last; dedup keeps the later of a pair,
-        // which there is the nearer one.
-        dedup(&mut self.forward);
+        dedup_keep_last(&mut self.forward);
     }
 }
 
@@ -109,8 +105,7 @@ fn pop_other(mut pop: impl FnMut() -> Option<NavEntry>, here: Option<&NavEntry>)
     }
 }
 
-/// Of neighbours with the same subject, keeps the later.
-fn dedup(v: &mut Vec<NavEntry>) {
+fn dedup_keep_last(v: &mut Vec<NavEntry>) {
     let mut i = 0;
     while i + 1 < v.len() {
         if v[i].same_subject(&v[i + 1]) {
@@ -143,8 +138,6 @@ mod tests {
         }
     }
 
-    /// PN-6: back and forward retrace the places, each with its caret; a
-    /// new place drops those ahead.
     #[test]
     fn back_and_forward() {
         let (a, b, c) = (ItemId::generate(), ItemId::generate(), ItemId::generate());
@@ -152,7 +145,6 @@ mod tests {
         assert!(!h.can_go_back() && !h.can_go_forward());
         h.push(doc(&a, 1));
         h.push(doc(&b, 2));
-        // Now at C.
         assert_eq!(h.back(Some(doc(&c, 3))), Some(doc(&b, 2)));
         assert_eq!(h.back(Some(doc(&b, 4))), Some(doc(&a, 1)));
         assert_eq!(h.back(Some(doc(&a, 1))), None, "nothing further back");
@@ -163,7 +155,6 @@ mod tests {
         assert!(!h.can_go_forward(), "going somewhere new drops what was ahead");
     }
 
-    /// The Continuous view of an item is another place than its Editor view.
     #[test]
     fn views_are_places() {
         let a = ItemId::generate();
@@ -172,7 +163,6 @@ mod tests {
         assert!(cont(&[&a]).same_subject(&NavEntry { item: None, ..cont(&[&a]) }));
     }
 
-    /// PN-6: 50 places deep.
     #[test]
     fn depth() {
         let ids: Vec<ItemId> = (0..DEPTH + 10).map(|_| ItemId::generate()).collect();
@@ -190,8 +180,6 @@ mod tests {
         assert_eq!(last.as_ref(), Some(&ids[10]), "the oldest are forgotten");
     }
 
-    /// Places of deleted items go; the neighbours that leaves showing the
-    /// same thing become one, and going back skips the place shown.
     #[test]
     fn retain_mends_the_history() {
         let (a, b, c) = (ItemId::generate(), ItemId::generate(), ItemId::generate());

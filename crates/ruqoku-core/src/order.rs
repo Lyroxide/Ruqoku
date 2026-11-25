@@ -22,10 +22,8 @@ pub fn is_valid(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric()) && !key.ends_with('0')
 }
 
-/// Midpoint of fractions `a` (may be empty = 0) and `b` (`None` = 1).
 fn midpoint(a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
     if let Some(b) = b {
-        // Common prefix, padding `a` with zeros.
         let mut n = 0;
         while n < b.len() && a.get(n).copied().unwrap_or(b'0') == b[n] {
             n += 1;
@@ -43,7 +41,6 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
         let mid = (da + db) / 2;
         return vec![DIGITS[mid as usize]];
     }
-    // Consecutive digits.
     if let Some(b) = b
         && b.len() > 1
     {
@@ -126,7 +123,6 @@ mod tests {
             assert!(is_valid(&k) && &k > keys.last().unwrap());
             keys.push(k);
         }
-        // Same-gap insertion until the key would be too long.
         let (mut lo, hi) = (keys[10].clone(), keys[11].clone());
         let mut count = 0;
         while let Some(k) = between(Some(&lo), Some(&hi)) {

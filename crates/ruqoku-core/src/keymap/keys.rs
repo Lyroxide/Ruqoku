@@ -1,20 +1,14 @@
-//! Key sequences in the framework's keystroke syntax, such as
-//! `secondary-shift-z` or `ctrl-k ctrl-s`.
-
 use std::fmt;
 
 use super::Platform;
 
-/// One key press with its modifiers.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Keystroke {
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
-    /// Cmd on macOS; the Windows or Super key elsewhere.
     pub cmd: bool,
     pub func: bool,
-    /// A single character, lower case for letters, or a named key.
     pub key: String,
 }
 
@@ -27,7 +21,6 @@ pub struct Keys(Vec<Keystroke>);
 #[error("{0} is not a key sequence")]
 pub struct BadKeys(pub String);
 
-/// Keys with a name, beside single characters.
 const NAMED: [&str; 15] = [
     "backspace",
     "delete",
@@ -83,7 +76,6 @@ impl Keys {
 
 impl Keystroke {
     fn parse(source: &str, platform: Platform) -> Option<Keystroke> {
-        // A trailing `-` after a separator is the minus key itself.
         let (modifiers, key) = match source.strip_suffix("--") {
             Some(m) => (m, "-"),
             None if source == "-" => ("", "-"),

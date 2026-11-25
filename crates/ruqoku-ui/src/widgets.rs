@@ -1,5 +1,3 @@
-//! Pieces the shell's dialogs and pages share.
-
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Selectable, Sizable};
@@ -13,9 +11,6 @@ use ruqoku_editor::Translate;
 
 use crate::theme::Chrome;
 
-/// `panel` over the window, `top` from its top and centred across it, over a
-/// backdrop that calls `on_cancel` when pressed. `occlude` keeps the press
-/// from what lies under the backdrop, and `dim` darkens it.
 pub fn modal(
     id: &'static str,
     top: f32,
@@ -38,13 +33,10 @@ pub fn modal(
         .child(div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel))
 }
 
-/// A dialog's head: its title over a line.
 pub fn header(c: &Chrome, title: String) -> Div {
     div().px_3().py_2().border_b_1().border_color(c.border).text_sm().child(title)
 }
 
-/// A dialog's foot: `summary`, cut short when long and in the danger colour
-/// when it tells of an `error`, then the `cancel` and `confirm` buttons.
 pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm: Button) -> Div {
     div()
         .px_3()
@@ -59,9 +51,6 @@ pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm:
         .child(div().flex().gap_2().child(cancel).child(confirm))
 }
 
-/// A row of small buttons, one for each option's value and label, with the
-/// value `current` selected and the options not enabled greyed out. Each
-/// button's id is `id` and its place; pressing it calls `on` with its value.
 pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
     id: &str,
     options: impl IntoIterator<Item = (T, String, bool)>,
@@ -86,47 +75,55 @@ pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
     d
 }
 
-/// The value `f` gives every one of `items`, or None when they differ
-/// (SH-9).
-pub fn shared<I, T: PartialEq>(items: &[I], f: impl Fn(&I) -> T) -> Option<T> {
-    let first = f(&items[0]);
-    items.iter().all(|it| f(it) == first).then_some(first)
+pub fn common_value<I, T: PartialEq>(items: &[I], f: impl Fn(&I) -> T) -> Option<T> {
+    let (first, rest) = items.split_first()?;
+    let value = f(first);
+    rest.iter().all(|it| f(it) == value).then_some(value)
 }
 
-/// `menu` with "none" and then each of `values`, an id and a name, for a
-/// label or a status: picking one calls `pick` with `kind` of its id, or of
-/// None. The value `now` names, when given, is checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuCheck<'a> {
+    Mixed,
+    Selected(Option<&'a str>),
+}
+
+impl<'a> MenuCheck<'a> {
+    pub fn from_shared(shared: Option<&'a Option<String>>) -> Self {
+        match shared {
+            None => MenuCheck::Mixed,
+            Some(v) => MenuCheck::Selected(v.as_deref()),
+        }
+    }
+}
+
 pub fn value_menu(
     menu: PopupMenu,
     none: &str,
     values: &[(String, String)],
-    now: Option<&Option<String>>,
+    checked: MenuCheck<'_>,
     kind: fn(Option<String>) -> MetaChange,
     pick: impl Fn(MetaChange, &mut App) + Clone + 'static,
 ) -> PopupMenu {
     let p = pick.clone();
-    let none = PopupMenuItem::new(none.to_string()).checked(now == Some(&None));
+    let none = PopupMenuItem::new(none.to_string()).checked(checked == MenuCheck::Selected(None));
     let mut menu = menu.item(none.on_click(move |_, _, cx| p(kind(None), cx)));
     for (id, name) in values {
         let (pick, value) = (pick.clone(), Some(id.clone()));
-        let item = PopupMenuItem::new(name.clone()).checked(now == Some(&value));
+        let item = PopupMenuItem::new(name.clone()).checked(checked == MenuCheck::Selected(Some(id.as_str())));
         menu = menu.item(item.on_click(move |_, _, cx| pick(kind(value.clone()), cx)));
     }
     menu
 }
 
-/// Asks `msg`, with `detail` under it, as a warning offering the answer
-/// that the text key `yes` names, and Cancel. The future tells whether the
-/// writer chose `yes`.
 pub fn confirm(
     msg: &str,
     detail: Option<&str>,
-    yes: &str,
+    confirm_label_key: &str,
     window: &mut Window,
     cx: &mut App,
 ) -> impl Future<Output = bool> + use<> {
     let lang = cx.lang();
-    let answers = [lang.t(yes), lang.t("common.cancel")];
+    let answers = [lang.t(confirm_label_key), lang.t("common.cancel")];
     let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
     let rx = window.prompt(PromptLevel::Warning, msg, detail, &answers, cx);
     async move { rx.await == Ok(0) }

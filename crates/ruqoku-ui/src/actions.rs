@@ -1,7 +1,3 @@
-//! Application, workspace, pane and tree commands (§4). Their labels and
-//! default keys are in `ruqoku_core::keymap`, and `ruqoku_editor::keymap`
-//! binds them.
-
 gpui_kit::actions!(
     ruqoku,
     [

@@ -118,13 +118,11 @@ impl PatternError {
 }
 
 impl Choice {
-    /// The options the choice makes, or why its pattern cannot be used.
     pub fn options(&self) -> Result<Options, PatternError> {
         let separator = match self.split {
             Split::Never => None,
             Split::Episodes => Regex::new(EPISODES).ok(),
             Split::Asterisks => Regex::new(ASTERISKS).ok(),
-            // As typed: a space in a pattern is part of it.
             Split::Pattern => {
                 if self.pattern.is_empty() {
                     return Err(PatternError::Empty);
@@ -136,7 +134,6 @@ impl Choice {
     }
 }
 
-/// How a file was decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
     Utf8,
@@ -163,9 +160,6 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     (notation::normalize_line_endings(&text), enc)
 }
 
-/// Text that is not UTF-8 and has no byte order mark: UTF-16 in either
-/// order or Shift_JIS, whichever decodes cleanly into the most characters
-/// a Japanese text is made of.
 fn without_bom(bytes: &[u8]) -> (String, Encoding) {
     let candidates = [
         (encoding_rs::UTF_16LE, Encoding::Utf16Le),
@@ -189,8 +183,6 @@ fn without_bom(bytes: &[u8]) -> (String, Encoding) {
     }
 }
 
-/// The share of characters a Japanese text is made of: kana, kanji,
-/// printable ASCII, line breaks and the punctuation and full-width blocks.
 fn plausibility(s: &str) -> f32 {
     let (mut good, mut all) = (0usize, 0usize);
     for c in s.chars() {
@@ -210,14 +202,12 @@ pub fn is_text_file(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))
 }
 
-/// A file's name, as messages give it.
 pub fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// A file chosen for import, as read from disk.
 pub struct TextFile {
-    /// Its name, as messages give it.
     pub name: String,
     /// The title of its first document: the name without its extension (EX-10).
     pub title: String,
@@ -225,7 +215,6 @@ pub struct TextFile {
     pub read: Result<(String, Encoding), String>,
 }
 
-/// Reads and decodes a file chosen for import.
 pub fn read_file(path: &Path) -> TextFile {
     TextFile {
         name: file_name(path),
@@ -234,7 +223,6 @@ pub fn read_file(path: &Path) -> TextFile {
     }
 }
 
-/// One document made from a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Imported {
     pub title: String,
@@ -280,7 +268,6 @@ pub fn read(text: &str, title: &str, o: &Options) -> Vec<Imported> {
         .into_iter()
         .enumerate()
         .map(|(n, mut part)| {
-            // A final line break does not make an empty last paragraph.
             while part.lines.len() > 1 && part.lines.last().is_some_and(|l| l.is_empty()) {
                 part.lines.pop();
             }
@@ -328,13 +315,11 @@ pub fn read_narou(line: &str) -> Paragraph {
     let chars: Vec<char> = line.chars().collect();
     let mut text = String::new();
     let mut spans: Vec<Span> = Vec::new();
-    // Where the current run of kanji started in `text`, if the text ends with one.
     let mut kanji_from: Option<usize> = None;
     let mut i = 0;
     let ruby_at = |open: usize| -> Option<(String, usize)> {
         let o = chars[open];
         let close = closing(o);
-        // A 《 or 》, which no reading holds, ends the search before its closer.
         let end = (open + 1..chars.len()).find(|&j| chars[j] == close || matches!(chars[j], '《' | '》'))?;
         (chars[end] == close).then_some(())?;
         let ruby: String = chars[open + 1..end].iter().collect();
@@ -344,15 +329,11 @@ pub fn read_narou(line: &str) -> Paragraph {
         let c = chars[i];
         if BARS.contains(&c) {
             if chars.get(i + 1).is_some_and(|&n| is_open_paren(n) || n == '《') {
-                // An escaped parenthesis or 《.
                 text.push(chars[i + 1]);
                 kanji_from = None;
                 i += 2;
                 continue;
             }
-            // An explicit ruby: base up to 《, as the site documents it and
-            // the Narou profile writes it, otherwise up to an opening
-            // parenthesis. A base ends where a character it may not hold is.
             let explicit = |opens: fn(char) -> bool| {
                 let end = (i + 1..chars.len())
                     .find(|&j| opens(chars[j]) || !crate::doc::allowed_in_ruby_base(chars[j]))?;
@@ -402,8 +383,6 @@ pub fn read_narou(line: &str) -> Paragraph {
     p
 }
 
-/// EX-12: consecutive single characters each with the ruby `・` become one
-/// emphasis span with the Standard mark.
 fn dots_to_emphasis(p: &mut Paragraph) {
     let is_dot = |s: &Span, text: &str| -> bool {
         matches!(&s.kind, SpanKind::Ruby(r) if r == "・") && text[s.start..s.end].chars().count() == 1
@@ -455,13 +434,10 @@ mod tests {
     fn narou_notation() {
         assert_eq!(narou("｜東京《とうきょう》"), "｜東京《とうきょう》");
         assert_eq!(narou("|東京(とうきょう)へ"), "｜東京《とうきょう》へ");
-        // Bar-less: ruby only around kana.
         assert_eq!(narou("漢字《かんじ》"), "｜漢字《かんじ》");
         assert_eq!(narou("漢字《注釈1》"), notation::write_paragraph(&Paragraph::new("漢字《注釈1》")));
-        // Kana in parentheses after kanji.
         assert_eq!(narou("今日（きょう）は"), "｜今日《きょう》は");
         assert_eq!(narou("今日(注)は"), "今日(注)は");
-        // A bar before an opening parenthesis is an escape.
         assert_eq!(narou("今日|(きょう)"), "今日(きょう)");
         assert_eq!(narou("｜猫《・》"), notation::write_paragraph(&read_narou("｜猫《・》")));
     }
@@ -503,7 +479,6 @@ mod tests {
         assert!(indented.is_match("　一") && !indented.is_match("一"));
         assert_eq!(split(Split::Pattern, "第(").unwrap_err(), PatternError::Invalid);
         assert!(split(Split::Pattern, "^◆").unwrap().separator.unwrap().is_match("◆一"));
-        // A pattern is kept while another split is chosen.
         let c = Choice { split: Split::Never, pattern: "第(".into(), ..Choice::default() };
         assert!(c.options().is_ok());
         let json = serde_json::to_string(&Choice { source: Source::Narou, ..c.clone() }).unwrap();
@@ -515,13 +490,9 @@ mod tests {
         let o = Choice { split: Split::Asterisks, ..Choice::default() }.options().unwrap();
         let docs = read("一\n\n＊＊＊\n\n二\n\n＊＊＊\n\n三\n＊＊＊\n", "話", &o);
         assert_eq!(titles(&docs), ["話", "話 2", "話 3"]);
-        // Blank lines beside a separator belong to neither document.
         assert_eq!(docs.iter().map(|d| d.doc.plain_text()).collect::<Vec<_>>(), ["一", "二", "三"]);
-        // A separator first numbers the first document too.
         assert_eq!(titles(&read("＊＊＊\n一\n＊＊＊\n二", "話", &o)), ["話 1", "話 2"]);
-        // A file of separators alone is still a document.
         assert_eq!(titles(&read("＊＊＊\n", "話", &o)), ["話"]);
-        // An episode heading keeps its document even when empty.
         let o = Choice { split: Split::Episodes, ..Choice::default() }.options().unwrap();
         let docs = read("第一話　始まり\n\n本文\n\n第二話\n", "f", &o);
         assert_eq!(titles(&docs), ["第一話　始まり", "第二話"]);
@@ -529,8 +500,6 @@ mod tests {
         assert!(docs[1].doc.is_empty());
     }
 
-    /// EX-14: text exported for 小説家になろう and imported from there comes
-    /// back as the same document, apart from the emphasis character.
     #[test]
     fn narou_export_comes_back() {
         use crate::export::{ExportOptions, Profile, convert_paragraph};

@@ -10,7 +10,6 @@ fn user(text: &str, p: Platform) -> Keymap {
     Keymap::new(p, &Overrides::parse(text).unwrap())
 }
 
-/// The keys of `id` in `scope`, as the framework will be given them.
 fn bound(k: &Keymap, id: &str, scope: Scope) -> Vec<String> {
     k.bindings_for(id).filter(|b| b.scope == scope).map(|b| b.keys.to_string()).collect()
 }
@@ -28,8 +27,6 @@ fn ids_are_unique_action_names() {
     }
 }
 
-/// SH-20: a command's default keys are in its own scope, or for an editor
-/// command in one of the writing modes.
 #[test]
 fn defaults_are_in_the_command_scope() {
     for c in COMMANDS {
@@ -59,7 +56,6 @@ fn defaults_parse_and_do_not_conflict() {
     }
 }
 
-/// §16.2 and §5.5 on each platform.
 #[test]
 fn defaults_follow_the_platform() {
     let pc = Keymap::defaults(Platform::Other);
@@ -76,7 +72,6 @@ fn defaults_follow_the_platform() {
     assert_eq!(bound(&mac, "ruqoku::NextDocument", Scope::Workspace), ["alt-pagedown"]);
     assert_eq!(bound(&mac, "ruqoku::TreeTrash", Scope::Tree), ["cmd-backspace", "delete"]);
     assert_eq!(bound(&pc, "ruqoku::TreeTrash", Scope::Tree), ["delete"]);
-    // Arrow keys turn with the writing mode.
     assert_eq!(bound(&pc, "rq_editor::NextChar", Scope::EditorHorizontal), ["right"]);
     assert_eq!(bound(&pc, "rq_editor::NextChar", Scope::EditorVertical), ["down"]);
     assert_eq!(bound(&pc, "rq_editor::NextLine", Scope::EditorVertical), ["left"]);
@@ -84,14 +79,12 @@ fn defaults_follow_the_platform() {
     assert_eq!(bound(&pc, "rq_editor::DocEnd", Scope::Editor), ["ctrl-end"]);
     assert!(bound(&mac, "rq_editor::DocEnd", Scope::Editor).is_empty());
     assert_eq!(bound(&mac, "rq_editor::DocEnd", Scope::EditorVertical), ["cmd-left"]);
-    // Find (§16.2): F3 everywhere, and the macOS keys beside it.
     assert_eq!(bound(&pc, "ruqoku::Find", Scope::Workspace), ["ctrl-f"]);
     assert_eq!(bound(&pc, "ruqoku::Replace", Scope::Workspace), ["ctrl-h"]);
     assert_eq!(bound(&mac, "ruqoku::Replace", Scope::Workspace), ["alt-cmd-f"]);
     assert_eq!(bound(&pc, "ruqoku::FindNext", Scope::Workspace), ["f3"]);
     assert_eq!(bound(&mac, "ruqoku::FindPrevious", Scope::Workspace), ["shift-f3", "shift-cmd-g"]);
     assert_eq!(bound(&pc, "ruqoku::FindInProject", Scope::Workspace), ["ctrl-shift-f"]);
-    // Commands without default keys are still commands, for the palette.
     assert!(command("ruqoku::CopyKakuyomu").is_some_and(|c| c.palette));
     assert_eq!(pc.bindings_for("ruqoku::CopyKakuyomu").count(), 0);
 }
@@ -101,17 +94,13 @@ fn keys_parse_like_the_framework() {
     let pc = Platform::Other;
     assert_eq!(keys("secondary-shift-z", pc).to_string(), "ctrl-shift-z");
     assert_eq!(keys("secondary-shift-z", Platform::Mac).to_string(), "shift-cmd-z");
-    // Modifiers in any order and case come out in one order.
     assert_eq!(keys("Shift-Ctrl-z", pc), keys("ctrl-shift-z", pc));
     assert_eq!(keys("super-a", pc), keys("cmd-a", pc));
     assert_eq!(keys("win-a", pc), keys("cmd-a", pc));
-    // An upper-case letter is Shift with it.
     assert_eq!(keys("ctrl-Z", pc), keys("ctrl-shift-z", pc));
-    // The minus key, alone or after modifiers.
     assert_eq!(keys("-", pc).strokes()[0].key, "-");
     assert_eq!(keys("ctrl--", pc).strokes()[0].key, "-");
     assert!(keys("ctrl--", pc).strokes()[0].ctrl);
-    // Named keys and sequences.
     assert_eq!(keys("F11", pc).to_string(), "f11");
     assert_eq!(keys("ctrl-k  ctrl-s", pc).to_string(), "ctrl-k ctrl-s");
     assert_eq!(keys("ctrl-k ctrl-s", pc).strokes().len(), 2);
@@ -140,26 +129,20 @@ fn overrides_replace_defaults_in_their_scope() {
         pc,
     );
     assert!(k.problems().is_empty(), "{:?}", k.problems());
-    // Duplicates collapse; the defaults in the scope are gone.
     assert_eq!(bound(&k, "rq_editor::Ruby", Scope::Editor), ["ctrl-shift-y", "f4"]);
     assert_eq!(bound(&k, "rq_editor::Ruby", Scope::Tree), ["f9"]);
     assert!(bound(&k, "rq_editor::Emphasis", Scope::Editor).is_empty());
-    // Only the overridden scope changes.
     assert_eq!(bound(&k, "rq_editor::NextChar", Scope::EditorVertical), ["j"]);
     assert_eq!(bound(&k, "rq_editor::NextChar", Scope::EditorHorizontal), ["right"]);
     assert!(k.bindings_for("rq_editor::Ruby").all(|b| b.user));
     assert!(k.bindings_for("rq_editor::NextChar").any(|b| !b.user));
-    // The user's come after every default, so they win a clash (the
-    // framework runs the later of two equal matches).
     assert!(k.bindings().iter().skip_while(|b| !b.user).all(|b| b.user));
-    // Everything else keeps its defaults.
     let defaults = Keymap::defaults(pc);
     let untouched =
         |b: &&Binding| !["rq_editor::Ruby", "rq_editor::Emphasis", "rq_editor::NextChar"].contains(&b.command.id);
     assert!(defaults.bindings().iter().filter(untouched).eq(k.bindings().iter().filter(untouched)));
 }
 
-/// AR-18: what cannot be applied is reported and never removes a default.
 #[test]
 fn bad_entries_are_reported_and_keep_the_defaults() {
     let pc = Platform::Other;
@@ -198,18 +181,13 @@ fn bad_entries_are_reported_and_keep_the_defaults() {
     assert_eq!(bound(&k, "rq_editor::Ruby", Scope::Editor), ["ctrl-r"]);
     assert_eq!(bound(&k, "rq_editor::Undo", Scope::Editor), ["ctrl-z"]);
     assert_eq!(bound(&k, "rq_editor::Redo", Scope::Editor), ["ctrl-shift-z", "ctrl-y"]);
-    // A good entry beside bad ones still applies.
     assert_eq!(bound(&k, "rq_editor::Copy", Scope::Editor), ["f6"]);
-    // A file that is not TOML applies nothing.
     assert!(matches!(Overrides::parse("[editor"), Err(Problem::Unreadable(_))));
-    // A known scope that is not a table.
     let k = user("editor = 3", pc);
     assert_eq!(k.problems(), [Problem::NotATable(Scope::Editor)]);
     assert_eq!(bound(&k, "rq_editor::Undo", Scope::Editor), ["ctrl-z"]);
 }
 
-/// SH-21: the same keys compete in one scope, in a scope and the editor's
-/// writing modes, and anywhere against a global binding; nested scopes do not.
 #[test]
 fn clashes_follow_scope_overlap() {
     let pc = Platform::Other;
@@ -225,10 +203,8 @@ fn clashes_follow_scope_overlap() {
     assert_eq!(ids(Scope::Tree, "ctrl-o"), ["ruqoku::OpenProject"]);
     assert!(ids(Scope::Workspace, "ctrl-z").is_empty());
     assert!(ids(Scope::Tree, "ctrl-r").is_empty());
-    // A sequence competes with its first key.
     assert_eq!(ids(Scope::Editor, "ctrl-r ctrl-r"), ["rq_editor::Ruby"]);
 
-    // A user binding that collides is a conflict.
     let k = user("[global]\n\"ruqoku::ToggleTree\" = [\"ctrl-z\"]\n[editor]\n\"rq_editor::Ruby\" = [\"ctrl-y\"]\n", pc);
     let mut found: Vec<(&str, &str)> = k.conflicts().iter().map(|(a, b)| (a.command.id, b.command.id)).collect();
     found.sort();
@@ -242,8 +218,6 @@ fn clashes_follow_scope_overlap() {
     );
 }
 
-/// SH-21 to SH-23: changes are written as overrides, comments and unknown
-/// entries survive, and resets remove them.
 #[test]
 fn overrides_round_trip() {
     let pc = Platform::Other;
@@ -274,7 +248,6 @@ fn overrides_round_trip() {
     assert_eq!(bound(&k, "rq_editor::Ruby", Scope::Editor), ["ctrl-r"]);
     assert!(bound(&k, "rq_editor::Ruby", Scope::Tree).is_empty());
     assert!(bound(&k, "ruqoku::TreeUndo", Scope::Tree).is_empty());
-    // Tables a reset empties go; what this version does not know stays.
     back.reset(undo);
     back.save_to(&path).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -282,13 +255,10 @@ fn overrides_round_trip() {
     back.reset_all();
     assert!(back.is_empty());
 
-    // A missing file is no overrides and no problem.
     let (none, p) = Overrides::load_from(&dir.join("absent.toml"));
     assert!(none.is_empty() && p.is_none());
 }
 
-/// SH-20: the shortcut editor lists a command in each scope its keys are in,
-/// or in its own scope; a scope the user emptied stays listed.
 #[test]
 fn commands_are_listed_in_the_scopes_of_their_keys() {
     let (pc, mac) = (Platform::Other, Platform::Mac);
@@ -310,8 +280,6 @@ fn commands_are_listed_in_the_scopes_of_their_keys() {
     assert!(!o.has(Scope::Editor, command("rq_editor::Ruby").unwrap()));
 }
 
-/// SH-21: adding keys keeps the command's others and takes them from the
-/// commands they compete with; removing takes one away.
 #[test]
 fn keys_are_added_reassigned_and_removed() {
     let pc = Platform::Other;
@@ -328,17 +296,14 @@ fn keys_are_added_reassigned_and_removed() {
     let k = Keymap::new(pc, &k.adding(split, w, &f7));
     assert_eq!(bound(&k, split.id, w), ["ctrl-\\", "f7"]);
 
-    // The same keys for another command compete; reassigning moves them.
     let rivals: Vec<&str> = k.rivals(close, w, &f7).iter().map(|b| b.command.id).collect();
     assert_eq!(rivals, [split.id]);
     let k = Keymap::new(pc, &k.adding(close, w, &f7));
     assert_eq!(bound(&k, split.id, w), ["ctrl-\\"]);
     assert_eq!(bound(&k, close.id, w), ["ctrl-w", "f7"]);
-    // Keys the command has already are not added twice, nor its own rivals.
     assert!(k.rivals(close, w, &f7).is_empty());
     assert_eq!(Keymap::new(pc, &k.adding(close, w, &f7)).keys_of(close, w), k.keys_of(close, w));
 
-    // Every rival binding of one command goes at once.
     let o = Overrides::parse("[workspace]\n\"ruqoku::SplitDown\" = [\"f8 a\", \"f8 b\", \"f9\"]\n").unwrap();
     let k = Keymap::new(pc, &o);
     let f8 = keys("f8", pc);
@@ -347,15 +312,12 @@ fn keys_are_added_reassigned_and_removed() {
     assert_eq!(bound(&k, "ruqoku::SplitDown", w), ["f9"]);
     assert_eq!(bound(&k, split.id, w), ["ctrl-\\", "f8"]);
 
-    // Removing the last key unbinds the command there.
     let k = Keymap::new(pc, &k.removing(ruby, Scope::Editor, &keys("ctrl-r", pc)));
     assert!(bound(&k, ruby.id, Scope::Editor).is_empty());
     assert!(k.overrides().has(Scope::Editor, ruby));
     assert!(k.overrides().text().contains("\"rq_editor::Ruby\" = []"), "{}", k.overrides().text());
 }
 
-/// SH-21, SH-22: a reset puts back defaults another command may have been
-/// given since; those keys are its rivals, and yielding takes them back.
 #[test]
 fn a_reset_can_find_its_keys_taken() {
     let pc = Platform::Other;

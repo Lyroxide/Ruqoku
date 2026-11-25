@@ -10,7 +10,6 @@ use std::ops::Range;
 use ruqoku_core::doc::{Document, Paragraph, Pos, Span};
 use ruqoku_core::text::{byte_to_utf16, utf16_len, utf16_to_byte};
 
-/// Composition state, held beside the buffer (AR-16).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Composition {
     pub para: usize,
@@ -21,7 +20,6 @@ pub struct Composition {
     /// paragraphs are hidden while composing, and the rest of the last one
     /// follows the marked text.
     pub through: Option<Pos>,
-    /// The marked text.
     pub text: String,
     /// The platform's selection inside the marked text, in bytes (the active clause, IM-2).
     pub selected: Option<Range<usize>>,
@@ -33,14 +31,12 @@ impl Composition {
         self.through.is_some_and(|t| i > self.para && i <= t.para)
     }
 
-    /// The replaced byte range of the composition's paragraph.
     fn bounds(&self, t: &str) -> (usize, usize) {
         let a = self.range.start.min(t.len());
         let b = if self.through.is_some() { t.len() } else { self.range.end.clamp(a, t.len()) };
         (a, b)
     }
 
-    /// The text of the last replaced paragraph that follows the marked text.
     fn tail<'d>(&self, doc: &'d Document) -> &'d str {
         match self.through {
             Some(t) => {
@@ -61,8 +57,6 @@ impl Composition {
         text.push_str(&p.text[b..]);
         let delta = self.text.len() as isize - (b - a) as isize;
         let len = self.text.len();
-        // A span that begins at the insertion point begins after the marked text;
-        // one that ends there ends before it.
         let shift_start = |x: usize| -> usize {
             if x < a {
                 x
@@ -86,7 +80,6 @@ impl Composition {
             .iter()
             .filter_map(|s| {
                 let (s0, s1) = (shift_start(s.start), shift_end(s.end));
-                // A span the composition falls inside of is shown without it.
                 if s.start < a && s.end > a && s.kind.is_ruby() {
                     return None;
                 }
@@ -94,7 +87,6 @@ impl Composition {
             })
             .collect();
         if let Some(t) = self.through {
-            // The rest of the last replaced paragraph, with its spans.
             let q = doc.para(t.para);
             let off = t.off.min(q.text.len());
             let base = text.len();
@@ -113,7 +105,6 @@ impl Composition {
     }
 }
 
-/// Where a composed-text offset falls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Doc(Pos),
@@ -139,7 +130,6 @@ impl<'a> Utf16Map<'a> {
         let mut acc = 0;
         for (i, &l) in lens16.iter().enumerate() {
             starts.push(acc);
-            // Hidden paragraphs take no room and start where the next one does.
             if comp.is_some_and(|c| c.hides(i)) {
                 continue;
             }
@@ -174,8 +164,6 @@ impl<'a> Utf16Map<'a> {
         let base = self.starts[p.para];
         match self.comp {
             Some(c) if c.hides(p.para) => {
-                // Replaced text maps to the composition's start, the rest of
-                // the last paragraph to after the marked text.
                 let start = self.marked_to_u16(0);
                 match c.through {
                     Some(e) if p.para == e.para && off >= e.off => {
@@ -244,7 +232,6 @@ impl<'a> Utf16Map<'a> {
         }
     }
 
-    /// The composed text in a UTF-16 range.
     pub fn text(&self, range: Range<usize>) -> String {
         let (s, e) = (range.start.min(self.total), range.end.min(self.total));
         if s >= e {
@@ -292,7 +279,6 @@ mod tests {
         assert_eq!(m.pos_to_u16(Pos::new(1, "う𠮷".len())), 3 + 3);
         assert_eq!(m.pos_to_u16(Pos::new(1, 0)), 3);
         assert_eq!(m.text(0..7), "あい\nう𠮷え");
-        // Compose "かんじ" in place of "い".
         let c = Composition { para: 0, range: 3..6, through: None, text: "かんじ".into(), selected: None };
         let m = Utf16Map::new(&doc, &lens, Some(&c));
         assert_eq!(m.len(), 4 + 1 + 4);
@@ -313,8 +299,6 @@ mod tests {
         assert_eq!(cp.spans[0].start, 5);
     }
 
-    /// A composition over a selection spanning paragraphs: `b↵c` of `ab↵cd`
-    /// replaced by `X` reads `aXd` while composing; the document is unchanged.
     #[test]
     fn composition_across_paragraphs() {
         let doc = notation::read_document("ab\ncd\nef");

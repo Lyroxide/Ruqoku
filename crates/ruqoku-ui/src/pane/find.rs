@@ -1,8 +1,3 @@
-//! The find bar (§5.12): a query with its options and the count of matches,
-//! and with `Mod+H` a replace field. It searches what the pane's view shows —
-//! in the Continuous view the whole stitched text (ED-37) — through the
-//! editor, which highlights the matches and replaces them.
-
 use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -15,7 +10,7 @@ use gpui_kit::{
 
 use ruqoku_core::i18n;
 use ruqoku_core::project::Reason;
-use ruqoku_core::search::{Matcher, Query, QueryError};
+use ruqoku_core::search::{Matcher, Query, QueryError, QueryOptions};
 use ruqoku_editor::{DocPos, FindQuery, Translate};
 
 use super::{Pane, PaneEvent};
@@ -24,23 +19,13 @@ use crate::theme::chrome;
 pub(super) struct FindBar {
     query: Entity<InputState>,
     with: Entity<InputState>,
-    /// The replace field is shown (ED-33).
     replacing: bool,
-    /// The options (ED-34, ED-35); its text is unused.
-    opts: Query,
-    /// Search within `scope` only (ED-34).
+    opts: QueryOptions,
     within: bool,
-    /// The selection when the bar opened, which "Within selection" keeps to.
     scope: Option<Range<DocPos>>,
-    /// The query came from project search: past the last match, F3 goes on
-    /// into the next item with results (SR-4).
     linked: bool,
-    /// Where the search being typed looks from: the selection when the bar
-    /// opened, or the match last moved to.
     origin: Option<DocPos>,
-    /// Why the query does not run: an invalid regular expression.
     error: Option<String>,
-    /// The query text last given to the editor.
     applied: String,
     _subs: Vec<Subscription>,
 }
@@ -70,7 +55,7 @@ impl FindBar {
             query,
             with,
             replacing: false,
-            opts: Query::default(),
+            opts: QueryOptions::default(),
             within: false,
             scope: None,
             linked: false,
@@ -81,7 +66,6 @@ impl FindBar {
         }
     }
 
-    /// Forgets the places it kept, which belong to a text no longer shown.
     pub(super) fn forget_scope(&mut self) {
         self.within = false;
         self.scope = None;
@@ -94,17 +78,14 @@ impl Pane {
         self.find.is_some()
     }
 
-    /// The query typed in the find bar.
     pub fn find_text(&self, cx: &App) -> Option<String> {
         self.find.as_ref().map(|b| b.query.read(cx).value().to_string())
     }
 
-    /// The find bar's query field, which has focus once the bar opens.
     pub fn find_input(&self) -> Option<&Entity<InputState>> {
         self.find.as_ref().map(|b| &b.query)
     }
 
-    /// The replace field (ED-33).
     pub fn replace_input(&self) -> Option<&Entity<InputState>> {
         self.find.as_ref().filter(|b| b.replacing).map(|b| &b.with)
     }
@@ -144,13 +125,12 @@ impl Pane {
         if let Some(t) = &phrase {
             query.update(cx, |q, cx| q.set_value(t.clone(), window, cx));
         }
-        // Mod+H with a query already there goes to the replacement.
         let field = if replace && !query.read(cx).value().is_empty() { with } else { query };
         field.update(cx, |f, cx| {
             f.focus(window, cx);
             f.select_all(window, cx);
         });
-        self.find_changed(phrase.is_some(), cx);
+        self.find_changed(phrase.is_some(), false, cx);
     }
 
     /// Shows a project search's query here (SR-4): its matches are
@@ -161,12 +141,12 @@ impl Pane {
         }
         let Some(bar) = &mut self.find else { return };
         bar.linked = true;
-        bar.opts = Query { text: String::new(), ..query.clone() };
+        bar.opts = query.options();
         bar.within = false;
         bar.scope = None;
         let q = bar.query.clone();
         q.update(cx, |q, cx| q.set_value(query.text.clone(), window, cx));
-        self.find_changed(false, cx);
+        self.find_changed(false, false, cx);
     }
 
     /// The query was typed. The field reports a change also when its text
@@ -177,19 +157,16 @@ impl Pane {
         let Some(bar) = &mut self.find else { return };
         if bar.query.read(cx).value().as_ref() != bar.applied {
             bar.linked = false;
-            self.find_changed(true, cx);
+            self.find_changed(true, false, cx);
         }
     }
 
-    /// Gives the editor the bar's query, whose matches it highlights
-    /// (ED-32). While the query is typed, `select` selects the first match
-    /// from where the search began.
-    pub(super) fn find_changed(&mut self, select: bool, cx: &mut Context<Self>) {
+    pub(super) fn find_changed(&mut self, select: bool, reset_scope: bool, cx: &mut Context<Self>) {
         let editor = self.editor.clone();
         let Some(bar) = &mut self.find else { return };
         let text = bar.query.read(cx).value().to_string();
         bar.applied = text.clone();
-        let built = Matcher::new(&Query { text, ..bar.opts.clone() });
+        let built = Matcher::new(&bar.opts.into_query(text));
         bar.error = match &built {
             Err(e @ QueryError::Invalid(_)) => Some(cx.t(e.key())),
             _ => None,
@@ -198,9 +175,13 @@ impl Pane {
             cx.notify();
             return;
         };
-        // "Within selection" keeps the range the editor has moved with the text.
-        let within = bar.within.then(|| e.read(cx).find_query().and_then(|q| q.within.clone())).flatten();
-        let within = within.or_else(|| bar.within.then(|| bar.scope.clone()).flatten());
+        let within = if !bar.within {
+            None
+        } else if reset_scope {
+            bar.scope.clone()
+        } else {
+            e.read(cx).find_query().and_then(|q| q.within.clone()).or_else(|| bar.scope.clone())
+        };
         let origin = bar.origin;
         let query = built.ok().map(|matcher| FindQuery { matcher, within });
         e.update(cx, |e, cx| {
@@ -242,7 +223,6 @@ impl Pane {
         cx.notify();
     }
 
-    /// Esc (ED-32): the bar closes, and the caret stays at the current match.
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_none() {
             return;
@@ -296,12 +276,12 @@ impl Pane {
         cx.notify();
     }
 
-    fn toggle_option(&mut self, f: fn(&mut Query), cx: &mut Context<Self>) {
+    fn toggle_option(&mut self, f: fn(&mut QueryOptions), cx: &mut Context<Self>) {
         if let Some(bar) = &mut self.find {
             f(&mut bar.opts);
             bar.linked = false;
         }
-        self.find_changed(false, cx);
+        self.find_changed(false, false, cx);
     }
 
     /// "Within selection" (ED-34) keeps to the selection the bar was opened
@@ -319,14 +299,9 @@ impl Pane {
         }
         bar.within = !bar.within;
         bar.linked = false;
-        if let Some(e) = &self.editor {
-            // A fresh range from the scope, not the one kept before.
-            e.update(cx, |e, cx| e.set_find(None, cx));
-        }
-        self.find_changed(false, cx);
+        self.find_changed(false, true, cx);
     }
 
-    /// The bar, under the pane's header.
     pub(super) fn render_find(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let count = self.find_count(cx);
         let bar = self.find.as_ref()?;
@@ -345,7 +320,7 @@ impl Pane {
         };
         let o = &bar.opts;
         let toggle =
-            |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut Query), cx: &mut Context<Self>| {
+            |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
                 Button::new(id)
                     .ghost()
                     .xsmall()

@@ -1,23 +1,10 @@
-//! IN-1, IN-6: the catalogue and the code agree. Every key the code names
-//! is in the catalogue, and every key in the catalogue is named by the code.
-//!
-//! Keys are found as string literals in the workspace's Rust sources, however
-//! the code passes them on: to `i18n::t`, through `tr_in`, returned by a
-//! `key()` method, or kept in a table. A literal counts as a key when it is
-//! shaped like one (`palette.dark`) and starts with a namespace the catalogue
-//! uses.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Keys for features of a later milestone, kept so that their translations
-/// are written once: the count panel (§10) and the emphasis chooser.
 const RESERVED: &[&str] =
     &["count.paper", "count.paragraphs", "count.reading", "unit.minutes", "unit.pages", "mark.standard"];
 
-/// Extensions of the project's file names, which are shaped like keys
-/// (`project.ruqoku`, `item.toml`).
 const FILE_EXTENSIONS: &[&str] = &["json", "ruqoku", "toml", "txt"];
 
 #[test]
@@ -51,7 +38,6 @@ fn every_catalogue_key_is_named() {
     assert!(stale.is_empty(), "reserved keys now used or gone; take them off RESERVED: {stale:?}");
 }
 
-/// The scan finds keys of every kind: a call, a `key()` method and `tr_in`.
 #[test]
 fn the_scan_sees_keys_however_they_are_named() {
     let found = scan();
@@ -68,11 +54,9 @@ fn catalogue() -> BTreeSet<&'static str> {
     ruqoku_core::i18n::keys().map(String::as_str).collect()
 }
 
-/// Key-shaped literals of the workspace's sources, with the files naming them.
 fn scan() -> BTreeMap<String, BTreeSet<PathBuf>> {
     let namespaces: BTreeSet<&str> = catalogue().into_iter().filter_map(|k| k.split('.').next()).collect();
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    // This file's own lists name keys without using them.
     let this = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("i18n_keys.rs");
     let mut files = Vec::new();
     for c in fs::read_dir(crates).unwrap().flatten() {
@@ -111,7 +95,6 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `namespace.name` and deeper: lowercase ASCII, digits and underscores.
 fn is_key_shaped(s: &str) -> bool {
     let mut parts = s.split('.');
     let first = parts.next().unwrap_or_default();
@@ -119,8 +102,6 @@ fn is_key_shaped(s: &str) -> bool {
     first.starts_with(|c: char| c.is_ascii_lowercase()) && segment(first) && s.contains('.') && parts.all(segment)
 }
 
-/// The string literals of Rust source. Comments are skipped, and so are
-/// character literals, where a `'"'` would otherwise open a string.
 fn string_literals(src: &str) -> Vec<String> {
     let b = src.as_bytes();
     let ident = |i: usize| b[i].is_ascii_alphanumeric() || b[i] == b'_';
@@ -148,7 +129,6 @@ fn string_literals(src: &str) -> Vec<String> {
                     }
                 }
             }
-            // A raw string, r"…" or r#"…"#, also after b.
             b'r' if (i == 0 || !ident(i - 1) || (b[i - 1] == b'b' && (i == 1 || !ident(i - 2))))
                 && matches!(b.get(i + 1), Some(b'"' | b'#')) =>
             {
@@ -172,7 +152,6 @@ fn string_literals(src: &str) -> Vec<String> {
                 out.push(src[start..i.min(b.len())].to_string());
                 i += 1;
             }
-            // A character literal, or a lifetime, which has no closing quote.
             b'\'' => {
                 if b.get(i + 1) == Some(&b'\\') {
                     i += 2;

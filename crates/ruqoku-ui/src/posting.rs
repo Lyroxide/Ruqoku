@@ -1,6 +1,3 @@
-//! Copy for posting (§13.2): the profile chooser and the conversion of a
-//! subject. Putting the result on the clipboard is the workspace's.
-
 use gpui_kit::{
     Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
     Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::*, px,
@@ -22,15 +19,12 @@ pub enum ChooserEvent {
     Dismissed,
 }
 
-/// The profile chooser (EX-1): the project's posting sites first, then the
-/// other profiles; the one used last is preselected.
 pub struct Chooser {
     subject: Vec<ItemId>,
     profiles: Vec<Profile>,
     sites: Vec<Site>,
     index: usize,
     focus: FocusHandle,
-    /// Where the popover opens: at the caret, or centred near the top.
     anchor: Option<Point<Pixels>>,
 }
 
@@ -67,8 +61,6 @@ impl Chooser {
     }
 }
 
-/// The profiles in the order choosers list them: the project's posting
-/// sites first (EX-1, EX-16).
 pub(crate) fn ordered_profiles(manifest: &Manifest) -> Vec<Profile> {
     let mut v: Vec<Profile> = manifest.sites.iter().map(|s| s.profile()).collect();
     for p in Profile::ALL {
@@ -124,7 +116,6 @@ impl Render for Chooser {
             let b = window.bounds();
             point(b.size.width / 2.0 - px(140.0), px(120.0))
         });
-        // Clicking outside dismisses it.
         let backdrop = div()
             .id("chooser-backdrop")
             .absolute()
@@ -136,17 +127,13 @@ impl Render for Chooser {
     }
 }
 
-/// A subject converted for one profile, with what to tell the writer.
 pub struct Converted {
     pub text: String,
-    /// The subject's count on the project's primary basis.
     pub chars: usize,
     /// The first problems found, each with a link to where it is (EX-3).
     pub detail: Vec<(String, Option<Jump>)>,
 }
 
-/// Converts documents for a profile (§13.1) and checks them against the
-/// site's rules (EX-3, EX-4), telling of problems in `lang`.
 pub fn convert(docs: &[(ItemId, Document)], profile: Profile, manifest: &Manifest, lang: Lang) -> Converted {
     let opts = manifest.export_options();
     let refs: Vec<&Document> = docs.iter().map(|(_, d)| d).collect();
@@ -159,7 +146,6 @@ pub fn convert(docs: &[(ItemId, Document)], profile: Profile, manifest: &Manifes
     Converted { text, chars, detail }
 }
 
-/// A problem as a notice tells of it, with a link to where it is in `item`.
 pub(crate) fn problem_line(p: &Problem, item: Option<&ItemId>, lang: Lang) -> (String, Option<Jump>) {
     (problem_text(&p.kind, lang), item.map(|id| Jump { item: id.clone(), pos: Pos::new(p.para, p.off) }))
 }

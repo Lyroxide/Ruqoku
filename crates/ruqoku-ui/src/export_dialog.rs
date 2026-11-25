@@ -1,11 +1,3 @@
-//! "Export…" (§13.3, EX-5 to EX-9): what to write, in which profile and how
-//! it is cut into files, with the files listed, counted and checked before
-//! anything is written.
-//!
-//! The documents are read once, in the background; the files are made
-//! again in the background whenever a choice changes (AR-21). Writing them
-//! is the workspace's.
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -36,51 +28,39 @@ use crate::widgets;
 
 const ROW: f32 = 24.0;
 
-/// A member of a scope, as the workspace found it (§3.4).
 #[derive(Clone, Debug)]
 pub struct ScopeMember {
     pub id: ItemId,
     pub title: String,
     pub parent: String,
     pub depth: usize,
-    /// It has text, and "Include in export" is on (EX-6).
-    pub text: bool,
+    pub exportable_text: bool,
 }
 
-/// What the dialog is set to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub scope: Scope,
     pub profile: Profile,
     pub files: Files,
-    /// The stitch separator, line endings and encoding (EX-5, EX-8), with
-    /// the project's conversion options.
     pub opts: ExportOptions,
 }
 
-/// What Export writes, as the dialog shows it.
 #[derive(Clone)]
 pub struct Pending {
     pub files: Arc<Vec<OutFile>>,
     pub profile: Profile,
-    /// Every problem found, each with a link to where it is (EX-3, EX-7).
     pub detail: Vec<(String, Option<Jump>)>,
 }
 
 pub enum ExportEvent {
-    /// Ask where to write these files, which the dialog showed when Export
-    /// was pressed.
     Choose(Pending),
     Cancel,
 }
 
-/// The documents' texts, by item, or why one could not be read.
 type Texts = HashMap<ItemId, Result<Document, String>>;
 
-/// The files of one choice.
 struct Preview {
     generation: u64,
-    /// The files, or why a document could not be read.
     files: Result<Arc<Vec<OutFile>>, String>,
     rows: Vec<Row>,
     chars: usize,
@@ -95,20 +75,14 @@ enum Row {
 
 pub struct ExportDialog {
     focus: FocusHandle,
-    /// The members of each scope that can be chosen. A scope missing here,
-    /// such as the current document with none open, is greyed out.
     scopes: Vec<(Scope, Arc<Vec<ScopeMember>>)>,
-    /// None until the documents have been read.
     texts: Option<Arc<Texts>>,
     choice: Choice,
     profiles: Vec<Profile>,
-    /// The blank lines offered between documents.
     blank_lines: Vec<usize>,
     template: Entity<InputState>,
     separator: Entity<InputState>,
     basis: CountBasis,
-    /// Counts the choices made, so that files made with an older one are
-    /// not taken for the current one.
     generation: u64,
     preview: Option<Preview>,
     making: Task<()>,
@@ -125,8 +99,6 @@ impl Focusable for ExportDialog {
 }
 
 impl ExportDialog {
-    /// A dialog over `scopes`, set to `choice`; `texts` are the documents
-    /// of all of them, read here in the background.
     pub fn new(
         scopes: Vec<(Scope, Vec<ScopeMember>)>,
         texts: Vec<(ItemId, ExportText)>,
@@ -142,7 +114,6 @@ impl ExportDialog {
         });
         let subs = vec![
             cx.subscribe_in(&template, window, |this: &mut Self, input, ev: &InputEvent, _, cx| match ev {
-                // The field reports a change also when Enter leaves its text as it was.
                 InputEvent::Change => {
                     let text = input.read(cx).value().to_string();
                     this.choose(cx, |c| c.files.template = text);
@@ -159,7 +130,6 @@ impl ExportDialog {
                 _ => {}
             }),
         ];
-        // As many as Project settings offer.
         let mut blank_lines: Vec<usize> = (0..=5).collect();
         if !blank_lines.contains(&choice.opts.separator_blank_lines) {
             blank_lines.push(choice.opts.separator_blank_lines);
@@ -203,8 +173,6 @@ impl ExportDialog {
         Some(files.iter().map(|f| f.name.clone()).collect())
     }
 
-    /// Changes the choice with `f`, and makes the files again if that
-    /// changed it.
     pub fn choose(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Choice)) {
         let before = self.choice.clone();
         f(&mut self.choice);
@@ -223,17 +191,14 @@ impl ExportDialog {
         self.scopes.iter().find(|(s, _)| *s == scope).map(|(_, m)| m)
     }
 
-    /// Why the choice cannot be exported as it is set.
     fn invalid(&self) -> Option<&'static str> {
         self.choice.files.template.trim().is_empty().then_some("export.names_empty")
     }
 
-    /// The preview, when it was made with the current choice.
     fn current(&self) -> Option<&Preview> {
         self.preview.as_ref().filter(|p| p.generation == self.generation)
     }
 
-    /// Makes the files again with the current choice.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         cx.notify();
@@ -269,7 +234,6 @@ impl ExportDialog {
         Some(Pending { files, profile: self.choice.profile, detail })
     }
 
-    /// Asks where to write the files, once they are made.
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.pending(cx) {
             cx.emit(ExportEvent::Choose(p));
@@ -326,8 +290,6 @@ impl Preview {
     }
 }
 
-/// The files of a scope with one choice. A document that could not be read
-/// fails the whole: a partial manuscript must not pass for a complete one.
 fn make_files(
     members: &[ScopeMember],
     texts: &Texts,
@@ -337,7 +299,7 @@ fn make_files(
 ) -> Result<Vec<OutFile>, String> {
     let mut docs = Vec::with_capacity(members.len());
     for m in members {
-        docs.push(match texts.get(&m.id).filter(|_| m.text) {
+        docs.push(match texts.get(&m.id).filter(|_| m.exportable_text) {
             Some(Ok(d)) => Some(d),
             Some(Err(e)) => {
                 return Err(lang.t_args("export.read_failed", &[("title", &m.title), ("error", e)]));
@@ -359,7 +321,6 @@ impl Render for ExportDialog {
         let c = chrome(cx);
         let invalid = self.invalid();
         let ready = self.pending(cx).is_some();
-        // While a new choice is made, the last counts stay.
         let shown = self.current().or(self.preview.as_ref());
         let (summary, error) = match (invalid, shown) {
             (Some(k), _) => (lang.t(k), true),
@@ -393,7 +354,6 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.set_scope(v, cx),
         );
-        // The project's posting sites come first (EX-16).
         let profiles: Vec<(Profile, String, bool)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()), true)).collect();
         let profile = widgets::choices("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
             this.choose(cx, |choice| choice.profile = v)
@@ -499,7 +459,6 @@ impl Render for ExportDialog {
                     .label(lang.t("export.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             ));
-        // Clicking outside cancels.
         widgets::modal(
             "export-backdrop",
             40.0,

@@ -1,5 +1,3 @@
-//! Painting (§20.4): the frame a view prepares, and the element that paints it.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -23,8 +21,13 @@ pub(super) enum Draw {
     Tofu { bounds: Bounds<Pixels>, ch: char },
 }
 
-/// A stroked line: from, to, thickness, colour, and whether it is wavy.
-pub(super) type Stroke = (Point<Pixels>, Point<Pixels>, f32, Hsla, bool);
+pub(super) struct Stroke {
+    pub from: Point<Pixels>,
+    pub to: Point<Pixels>,
+    pub thickness: f32,
+    pub color: Hsla,
+    pub wavy: bool,
+}
 
 pub(super) struct Frame {
     pub bg: Hsla,
@@ -32,7 +35,6 @@ pub(super) struct Frame {
     pub secondary: Hsla,
     pub selection: Hsla,
     pub warning: Hsla,
-    /// Find matches (§5.12), and the current one.
     pub found: Hsla,
     pub found_current: Hsla,
     pub draws: Vec<Draw>,
@@ -50,7 +52,6 @@ pub(super) struct GlyphCtx<'a> {
     pub scroll: f32,
 }
 
-/// Turns a paragraph layout's glyphs into draw commands (AR-12 for sideways glyphs, TY-24 for emoji).
 pub(super) fn emit_glyphs(f: &mut Frame, l: &ParagraphLayout, pb: f32, color: Hsla, c: &GlyphCtx, cx: &mut App) {
     let (geom, scroll) = (c.geom, c.scroll);
     for g in &l.glyphs {
@@ -232,8 +233,8 @@ impl Element for EditorElement {
                     }
                 }
             }
-            for (a, b, t, color, wavy) in &f.lines {
-                paint_line(window, *a, *b, *t, *color, *wavy, f.vertical);
+            for s in &f.lines {
+                paint_line(window, s, f.vertical);
             }
             if let Some((r, c)) = f.caret {
                 window.paint_quad(fill(r, c));
@@ -242,16 +243,9 @@ impl Element for EditorElement {
     }
 }
 
-fn paint_line(
-    window: &mut Window,
-    a: Point<Pixels>,
-    b: Point<Pixels>,
-    t: f32,
-    color: Hsla,
-    wavy: bool,
-    vertical: bool,
-) {
-    if !wavy {
+fn paint_line(window: &mut Window, s: &Stroke, vertical: bool) {
+    let (a, b, t, color) = (s.from, s.to, s.thickness, s.color);
+    if !s.wavy {
         let r = if vertical {
             Bounds::from_corners(point(a.x - px(t / 2.0), a.y.min(b.y)), point(a.x + px(t / 2.0), a.y.max(b.y)))
         } else {
@@ -260,7 +254,6 @@ fn paint_line(
         window.paint_quad(fill(r, color));
         return;
     }
-    // A zigzag along the line.
     let mut pb = PathBuilder::stroke(px(t));
     let len = if vertical { (b.y - a.y).as_f32().abs() } else { (b.x - a.x).as_f32().abs() };
     let step = 2.5f32;

@@ -1,5 +1,3 @@
-//! A document open for editing, shared by every view of it (AR-20).
-
 use std::sync::Arc;
 
 use gpui_kit::{Context, EventEmitter};
@@ -11,15 +9,12 @@ use ruqoku_core::export::Site;
 use ruqoku_core::history::Sequence;
 use ruqoku_core::project::ItemId;
 
-/// What the settings and the project decide for one document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocConfig {
     pub assist: AssistConfig,
     /// Closing brackets watched by the `。」` warning, or empty when it is off (TA-13).
     pub warn_closing: Vec<char>,
-    /// Apply indentation to pasted paragraphs (TA-12).
     pub indent_pasted: bool,
-    /// The project's posting sites, for the ruby advisory (RB-5).
     pub sites: Vec<Site>,
 }
 
@@ -34,6 +29,12 @@ impl Default for DocConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstEditWatch {
+    Immediately,
+    After(i64),
+}
+
 /// The text changes only through [`DocModel::edit`], so that every view of
 /// the document hears of each change; its title and configuration change
 /// only through their setters, which re-render the views.
@@ -42,28 +43,23 @@ pub struct DocModel {
     title: String,
     buffer: Buffer,
     config: DocConfig,
-    /// The first edit from this Unix second on is told the text before it,
-    /// for the automatic snapshot at the first edit of the day (SN-3).
-    watch_from: Option<i64>,
+    watch_from: Option<FirstEditWatch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocEvent {
-    /// The text changed, and how: views of the document keep their positions
-    /// on their text, and the session count reads it (TG-10).
     Edited(Arc<Delta>),
+    Reset(Arc<Delta>),
     /// The first edit since the moment [`DocModel::watch_first_edit`] gave
     /// is about to be told, with the text before it (SN-3). Replacing the whole text from
     /// outside does not count.
     FirstEdit(Document),
-    /// Flush requested by the view (focus lost, AS-2).
     Flush,
 }
 
 impl EventEmitter<DocEvent> for DocModel {}
 
 impl DocModel {
-    /// A document numbering its undo steps from its project's `sequence` (ED-53).
     pub fn new(
         item: ItemId,
         title: impl Into<String>,
@@ -101,7 +97,6 @@ impl DocModel {
         self.buffer.doc()
     }
 
-    /// The title shown for the document, after a rename (ED-38).
     pub fn set_title(&mut self, title: String, cx: &mut Context<Self>) {
         if self.title != title {
             self.title = title;
@@ -109,8 +104,6 @@ impl DocModel {
         }
     }
 
-    /// The document's configuration, after a change to the settings, the
-    /// project's settings or where the document is.
     pub fn set_config(&mut self, config: DocConfig, cx: &mut Context<Self>) {
         if self.config != config {
             self.config = config;
@@ -132,13 +125,13 @@ impl DocModel {
         self.buffer.retag_group(id, members);
     }
 
-    /// The first edit from Unix second `from` on emits [`DocEvent::FirstEdit`]
+    /// The first edit matching `watch` emits [`DocEvent::FirstEdit`]
     /// (SN-3); `None` watches no edit.
-    pub fn watch_first_edit(&mut self, from: Option<i64>) {
-        self.watch_from = from;
+    pub fn watch_first_edit(&mut self, watch: Option<FirstEditWatch>) {
+        self.watch_from = watch;
     }
 
-    pub fn watching_first_edit(&self) -> Option<i64> {
+    pub fn watching_first_edit(&self) -> Option<FirstEditWatch> {
         self.watch_from
     }
 
@@ -173,12 +166,15 @@ impl DocModel {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Buffer) -> R,
     ) -> (R, Option<Arc<Delta>>) {
-        // Paragraphs are shared, so keeping the text before is cheap (AR-25).
         let now = || {
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
             t.map_or(0, |d| d.as_secs() as i64)
         };
-        let watched = writing && self.watch_from.is_some_and(|from| now() >= from);
+        let watched = writing
+            && self.watch_from.is_some_and(|watch| match watch {
+                FirstEditWatch::Immediately => true,
+                FirstEditWatch::After(ts) => now() >= ts,
+            });
         let before = watched.then(|| self.buffer.doc().clone());
         let r = f(&mut self.buffer);
         let delta = self.buffer.take_delta().map(Arc::new);
@@ -187,7 +183,11 @@ impl DocModel {
                 self.watch_from = None;
                 cx.emit(DocEvent::FirstEdit(before));
             }
-            cx.emit(DocEvent::Edited(d.clone()));
+            if writing {
+                cx.emit(DocEvent::Edited(d.clone()));
+            } else {
+                cx.emit(DocEvent::Reset(d.clone()));
+            }
             cx.notify();
         }
         (r, delta)

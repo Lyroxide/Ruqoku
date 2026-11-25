@@ -1,5 +1,3 @@
-//! The manifest `project.ruqoku` (§19.4).
-
 use std::str::FromStr;
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item as TItem, Table, value};
@@ -12,19 +10,16 @@ use crate::i18n::Lang;
 use crate::timestamp::Timestamp;
 use crate::util;
 
-/// Why a manifest could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
     #[error("{0}")]
     Syntax(#[from] toml_edit::TomlError),
     #[error("the format version is missing")]
     MissingFormat,
-    /// Written by a newer version of Ruqoku (PF-9).
     #[error("format {format} written by Ruqoku {written_by}")]
     NewerFormat { format: i64, written_by: String },
     #[error("the {0} root is missing")]
     MissingRoot(&'static str),
-    /// A root ID that cannot name a folder (SP-6).
     #[error("the {0} root is not a valid item ID")]
     InvalidRoot(&'static str),
 }
@@ -38,7 +33,6 @@ pub struct Label {
     pub color: String,
 }
 
-/// A status (MD-3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub id: String,
@@ -49,7 +43,6 @@ pub struct Status {
 pub const VALUE_COLORS: [&str; 8] =
     ["#5B8DEF", "#4FA36B", "#D9534F", "#E8893A", "#8E6FD8", "#D4B23A", "#3AA7B8", "#C2649A"];
 
-/// A project-wide keyword (MD-4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keyword {
     pub id: String,
@@ -88,8 +81,6 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// The manifest of a new project, with the default labels and statuses
-    /// named in `lang` (MD-1, MD-3, IN-7).
     pub(super) fn new(title: &str, mode: WritingMode, roots: [ItemId; 3], lang: Lang) -> Manifest {
         const LABELS: [(&str, &str); 6] = [
             ("label.red", "#D9534F"),
@@ -171,7 +162,6 @@ impl Manifest {
         }
     }
 
-    /// The name and colour of a value, to change them.
     pub(super) fn value_mut(&mut self, kind: ValueKind, id: &str) -> Option<(&mut String, Option<&mut String>)> {
         match kind {
             ValueKind::Label => self.labels.iter_mut().find(|v| v.id == id).map(|v| (&mut v.name, Some(&mut v.color))),
@@ -248,7 +238,6 @@ impl Manifest {
         d.to_string()
     }
 
-    /// Reads a manifest. Field titles it does not name are given in `lang`.
     pub(super) fn from_toml(s: &str, lang: Lang) -> Result<Manifest, ManifestError> {
         let d = DocumentMut::from_str(s)?;
         let format = d.get("format").and_then(|v| v.as_integer()).ok_or(ManifestError::MissingFormat)?;
@@ -258,7 +247,6 @@ impl Manifest {
         }
         let get = |t: &str, k: &str| d.get(t).and_then(|x| x.get(k));
         let s_of = |v: Option<&TItem>| v.and_then(|x| x.as_str()).map(str::to_string);
-        // SP-6: root IDs become folder names, so anything that is not a plain name is refused.
         let root = |k: &'static str| match get("roots", k).and_then(|v| v.as_str()) {
             None => Err(ManifestError::MissingRoot(k)),
             Some(id) => ItemId::parse(id).ok_or(ManifestError::InvalidRoot(k)),
@@ -300,13 +288,10 @@ impl Manifest {
     }
 }
 
-/// The variant a string value names ([`util::from_name`]).
 fn named<T: serde::de::DeserializeOwned>(v: Option<&TItem>) -> Option<T> {
     v?.as_str().and_then(util::from_name)
 }
 
-/// The rows of the array of tables `key` that have a string `id`, first of
-/// each ID only.
 fn rows<'a>(d: &'a DocumentMut, key: &str) -> impl Iterator<Item = (String, &'a Table)> {
     let mut seen = Vec::new();
     d.get(key).and_then(|v| v.as_array_of_tables()).into_iter().flat_map(|a| a.iter()).filter_map(move |t| {
@@ -332,8 +317,6 @@ fn place(t: &mut Table, at: Option<isize>) {
     }
 }
 
-/// Writes the array of tables `key`, one row per entry, keeping the unknown
-/// keys of rows that already existed (PF-8). An empty list removes the key.
 fn write_rows<'a>(
     d: &mut DocumentMut,
     key: &str,

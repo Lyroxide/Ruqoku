@@ -21,11 +21,8 @@ pub struct Row {
     pub same: bool,
 }
 
-/// Beyond this many cells the middle is paired by position instead of
-/// matched, so that two unrelated long texts cannot take long or much memory.
-const MATCH_CELLS: usize = 4_000_000;
+const MAX_LCS_CELLS: usize = 4_000_000;
 
-/// Aligns the paragraphs of `left` and `right`.
 pub fn align<S: AsRef<str>>(left: &[S], right: &[S]) -> Vec<Row> {
     let key = |s: &S| {
         let mut h = DefaultHasher::new();
@@ -44,12 +41,11 @@ pub fn align<S: AsRef<str>>(left: &[S], right: &[S]) -> Vec<Row> {
     }
     let (am, bm) = (start..a.len() - end, start..b.len() - end);
     let mut rows: Vec<Row> = (0..start).map(|i| Row { left: Some(i), right: Some(i), same: true }).collect();
-    let pairs = if am.len().saturating_mul(bm.len()) <= MATCH_CELLS {
-        matches(am.clone(), bm.clone(), &eq)
+    let pairs = if am.len().saturating_mul(bm.len()) <= MAX_LCS_CELLS {
+        lcs_pairs(am.clone(), bm.clone(), &eq)
     } else {
         Vec::new()
     };
-    // Between two matches, the paragraphs of each side are paired off.
     let (mut i, mut j) = (am.start, bm.start);
     for (mi, mj) in pairs.into_iter().chain([(am.end, bm.end)]) {
         let n = (mi - i).max(mj - j);
@@ -68,8 +64,7 @@ pub fn align<S: AsRef<str>>(left: &[S], right: &[S]) -> Vec<Row> {
     rows
 }
 
-/// The pairs of a longest common subsequence of the two ranges, in order.
-fn matches(
+fn lcs_pairs(
     a: std::ops::Range<usize>,
     b: std::ops::Range<usize>,
     eq: &dyn Fn(usize, usize) -> bool,
@@ -78,7 +73,6 @@ fn matches(
     if n == 0 || m == 0 {
         return Vec::new();
     }
-    // lcs[i][j]: the longest common subsequence of a[i..] and b[j..].
     let w = m + 1;
     let mut lcs = vec![0u32; (n + 1) * w];
     for i in (0..n).rev() {
@@ -109,7 +103,6 @@ fn matches(
 mod tests {
     use super::*;
 
-    /// Rows as text: `=` same, `~` paired but different, `<` left only, `>` right only.
     fn show(left: &[&str], right: &[&str]) -> Vec<String> {
         align(left, right)
             .into_iter()
@@ -129,7 +122,6 @@ mod tests {
         assert!(align::<&str>(&[], &[]).is_empty());
     }
 
-    /// An edited paragraph sits beside the one it was.
     #[test]
     fn an_edit_is_paired() {
         assert_eq!(show(&["一", "二", "三"], &["一", "弐", "三"]), ["= 一", "~ 二 | 弐", "= 三"]);
@@ -142,7 +134,6 @@ mod tests {
         assert_eq!(show(&[], &["一"]), ["> 一"]);
     }
 
-    /// Paragraphs shared in the middle are matched, around changes on both sides.
     #[test]
     fn shared_paragraphs_in_the_middle_are_matched() {
         let left = ["a", "x", "b", "c", "y", "d"];
@@ -150,7 +141,6 @@ mod tests {
         assert_eq!(show(&left, &right), ["= a", "< x", "= b", "> z", "= c", "< y", "= d", "> w"]);
     }
 
-    /// Every paragraph of each side appears once, in order.
     #[test]
     fn every_paragraph_appears_once_in_order() {
         let left: Vec<String> = (0..40).map(|i| format!("{}", i % 7)).collect();

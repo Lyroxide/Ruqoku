@@ -1,7 +1,3 @@
-//! The platform input handler (IM-1, AR-15, AR-16). The input method works in
-//! one document — the composition's, or the one holding the caret — and sees
-//! it as UTF-16 text with the marked text in place (IM-8, IM-9).
-
 use std::ops::Range;
 use std::time::Instant;
 
@@ -17,12 +13,10 @@ use super::{Composing, DocPos, EditorView, ViewSelection};
 use crate::ime::{self, Composition, Target, Utf16Map};
 
 impl EditorView {
-    /// The document the input method works in.
     fn ime_src(&self) -> usize {
         self.composing.as_ref().map_or(self.sel.head.src, |c| c.src)
     }
 
-    /// The cached UTF-16 paragraph lengths, when they are current for `src`.
     fn fresh_lens16(&self, src: usize, cx: &App) -> Option<&[usize]> {
         let m = self.model(src).read(cx);
         match &self.lens16 {
@@ -31,21 +25,33 @@ impl EditorView {
         }
     }
 
-    fn ensure_lens16(&mut self, src: usize, cx: &App) {
-        if self.fresh_lens16(src, cx).is_none() {
-            let m = self.model(src).read(cx);
-            self.lens16 = Some((src, m.buffer().version(), ime::paragraph_lengths(m.doc())));
+    fn utf16<'a>(&'a mut self, src: usize, composed: bool, cx: &'a App) -> Utf16Map<'a> {
+        let doc = self.doc(src, cx);
+        let version = self.model(src).read(cx).buffer().version();
+        let lens = match &self.lens16 {
+            Some((s, v, l)) if *s == src && *v == version && l.len() == doc.len() => l.as_slice(),
+            _ => &self.lens16.insert((src, version, ime::paragraph_lengths(doc))).2,
+        };
+        let comp = self.composing.as_ref().filter(|c| composed && c.src == src).map(|c| &c.comp);
+        Utf16Map::new(doc, lens, comp)
+    }
+
+    fn begin_spanning_composition(
+        &mut self,
+        sel: ViewSelection,
+        end: Pos,
+        cx: &App,
+    ) -> (usize, usize, Range<usize>, Option<Pos>, Option<ViewSelection>) {
+        let a = sel.start();
+        self.sel = ViewSelection::caret(a);
+        let len = self.doc(a.src, cx).para(a.pos.para).len();
+        if end.para == a.pos.para {
+            (a.src, a.pos.para, a.pos.off..end.off, None, Some(sel))
+        } else {
+            (a.src, a.pos.para, a.pos.off..len, Some(end), Some(sel))
         }
     }
 
-    /// The UTF-16 view of a document; `ensure_lens16` first.
-    fn utf16<'a>(&'a self, src: usize, composed: bool, cx: &'a App) -> Utf16Map<'a> {
-        let lens = &self.lens16.as_ref().expect("lengths").2;
-        let comp = self.composing.as_ref().filter(|c| composed && c.src == src).map(|c| &c.comp);
-        Utf16Map::new(self.doc(src, cx), lens, comp)
-    }
-
-    /// Commits any composition (AS-8: before a flush on quit).
     pub fn commit_composition(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(c) = self.composing.take() {
             self.sel = Self::comp_target(&c);
@@ -53,7 +59,6 @@ impl EditorView {
         }
     }
 
-    /// The text a committed composition replaces.
     fn comp_target(c: &Composing) -> ViewSelection {
         let p = |off| DocPos::new(c.src, Pos::new(c.comp.para, off));
         c.replaces.unwrap_or(ViewSelection::new(p(c.comp.range.start), p(c.comp.range.end)))
@@ -77,7 +82,6 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let src = self.ime_src();
-        self.ensure_lens16(src, cx);
         let m = self.utf16(src, true, cx);
         let r = range.start.min(m.len())..range.end.min(m.len());
         *adjusted = Some(r.clone());
@@ -86,24 +90,21 @@ impl EntityInputHandler for EditorView {
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, cx: &mut Context<Self>) -> Option<UTF16Selection> {
         let src = self.ime_src();
-        self.ensure_lens16(src, cx);
-        let m = self.utf16(src, true, cx);
-        if let Some(c) = &self.composing {
-            let s = c.comp.selected.clone().unwrap_or(c.comp.text.len()..c.comp.text.len());
+        if let Some(s) =
+            self.composing.as_ref().map(|c| c.comp.selected.clone().unwrap_or(c.comp.text.len()..c.comp.text.len()))
+        {
+            let m = self.utf16(src, true, cx);
             return Some(UTF16Selection { range: m.marked_to_u16(s.start)..m.marked_to_u16(s.end), reversed: false });
         }
-        // A selection crossing documents is seen in part, within this one.
         let r = self.range_in(src, cx);
-        Some(UTF16Selection {
-            range: m.pos_to_u16(r.start)..m.pos_to_u16(r.end),
-            reversed: self.sel.head < self.sel.anchor,
-        })
+        let reversed = self.sel.head < self.sel.anchor;
+        let m = self.utf16(src, true, cx);
+        Some(UTF16Selection { range: m.pos_to_u16(r.start)..m.pos_to_u16(r.end), reversed })
     }
 
     fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
         let c = self.composing.as_ref()?;
         let doc = self.doc(c.src, cx);
-        // This query cannot fill the cache, so it counts afresh only when the cache is stale.
         let counted;
         let lens = match self.fresh_lens16(c.src, cx) {
             Some(l) => l,
@@ -117,7 +118,6 @@ impl EntityInputHandler for EditorView {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The marked text becomes final.
         self.commit_composition(window, cx);
         window.notify_text_input_changed(&self.focus);
     }
@@ -130,13 +130,11 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) {
         if let Some(c) = self.composing.take() {
-            // IM-4: committing is an insertion like any other.
             self.sel = Self::comp_target(&c);
             self.insert_text(text, true, cx);
         } else {
             if let Some(r) = range {
                 let src = self.ime_src();
-                self.ensure_lens16(src, cx);
                 let m = self.utf16(src, false, cx);
                 let sel = Selection::new(m.u16_to_pos(r.start), m.u16_to_pos(r.end));
                 self.sel = ViewSelection::local(src, sel);
@@ -158,7 +156,6 @@ impl EntityInputHandler for EditorView {
             return;
         }
         if new_text.is_empty() {
-            // Cancelled: offsets return to the document's (IM-8).
             if let Some(sel) = self.composing.take().and_then(|c| c.replaces) {
                 self.sel = sel;
             }
@@ -172,25 +169,13 @@ impl EntityInputHandler for EditorView {
                 let mut sel = self.sel;
                 if let Some(r) = range {
                     let src = self.ime_src();
-                    self.ensure_lens16(src, cx);
                     let m = self.utf16(src, false, cx);
                     sel = ViewSelection::local(src, Selection::new(m.u16_to_pos(r.start), m.u16_to_pos(r.end)));
                 }
                 let (a, b) = (sel.start(), sel.end());
-                // A selection crossing documents is replaced in part in the first (CV-4).
                 let end = if b.src == a.src { b.pos } else { self.doc(a.src, cx).end() };
                 if a.src != b.src || a.pos.para != end.para {
-                    // The composition stands in for the selection's part of
-                    // the first paragraph, and the commit replaces the whole
-                    // selection. The caret, and scrolling, follow the
-                    // composition meanwhile.
-                    self.sel = ViewSelection::caret(a);
-                    let len = self.doc(a.src, cx).para(a.pos.para).len();
-                    if end.para == a.pos.para {
-                        (a.src, a.pos.para, a.pos.off..end.off, None, Some(sel))
-                    } else {
-                        (a.src, a.pos.para, a.pos.off..len, Some(end), Some(sel))
-                    }
+                    self.begin_spanning_composition(sel, end, cx)
                 } else {
                     (a.src, a.pos.para, a.pos.off..b.pos.off, None, None)
                 }
@@ -218,9 +203,7 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let src = self.ime_src();
-        self.ensure_lens16(src, cx);
         let comp = self.composing.as_ref().filter(|c| c.src == src).map(|c| c.comp.clone());
-        // IM-3: the active clause when known, otherwise the given range.
         let (start, end) = match (&comp, comp.as_ref().and_then(|c| c.selected.clone())) {
             (Some(c), Some(s)) if s.end > s.start => (Target::Marked(s.start), Target::Marked(s.end.min(c.text.len()))),
             _ => {
@@ -230,8 +213,6 @@ impl EntityInputHandler for EditorView {
         };
         let to_layout = |t: Target, this: &Self| -> (Pos, usize) {
             match (t, &comp) {
-                // The rest of a spanning composition's last paragraph is laid
-                // out after the marked text.
                 (Target::Doc(p), Some(c)) if this.hidden(src, p.para) => {
                     let skip = c.through.map_or(0, |e| p.off.saturating_sub(e.off));
                     (Pos::new(c.para, c.range.start), c.range.start + c.text.len() + skip)
@@ -247,7 +228,6 @@ impl EntityInputHandler for EditorView {
         if pb.para == pa.para
             && let Some(b) = self.rect_for_pos(src, pb, lb, cx)
         {
-            // Same line: the union; otherwise the first cell.
             let g = self.geom.as_ref()?;
             let same_line = match g.mode {
                 WritingMode::Horizontal => (a.top() - b.top()).abs() < px(1.0),
@@ -268,17 +248,14 @@ impl EntityInputHandler for EditorView {
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         let (pos, _) = self.hit(p, cx)?;
         let src = self.ime_src();
-        // Only points in the input method's document have an index.
         if pos.src != src {
             return None;
         }
-        self.ensure_lens16(src, cx);
         Some(self.utf16(src, true, cx).pos_to_u16(pos.pos))
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         let src = self.ime_src();
-        self.ensure_lens16(src, cx);
         Some(self.utf16(src, true, cx).len())
     }
 
@@ -287,7 +264,6 @@ impl EntityInputHandler for EditorView {
             return;
         }
         let src = self.ime_src();
-        self.ensure_lens16(src, cx);
         let m = self.utf16(src, false, cx);
         let sel = ViewSelection::local(src, Selection::new(m.u16_to_pos(range.start), m.u16_to_pos(range.end)));
         self.change_selection(sel, Affinity::Downstream, cx);

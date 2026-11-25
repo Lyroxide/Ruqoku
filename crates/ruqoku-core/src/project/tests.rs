@@ -6,7 +6,6 @@ use crate::fsx;
 use crate::save_queue::Timing;
 use crate::util;
 
-/// A folder in a temporary folder that is removed when this drops.
 struct Dir {
     path: PathBuf,
     _tmp: tempfile::TempDir,
@@ -30,7 +29,6 @@ fn tmp() -> Dir {
     Dir { path: t.path().to_path_buf(), _tmp: t }
 }
 
-/// A new project; the folder goes when both are dropped.
 fn new_project(template: Template) -> (Dir, Project) {
     let Dir { path, _tmp } = tmp();
     let path = Project::create(&path, "t", template, WritingMode::Vertical, Lang::En).unwrap();
@@ -42,7 +40,6 @@ fn flush(p: &Project) {
     p.queue().flush(Duration::from_secs(5)).unwrap();
 }
 
-/// The project as it is on disk.
 fn reopen(p: &Project) -> Project {
     flush(p);
     Project::open_unlocked(p.root(), Lang::En).unwrap()
@@ -70,7 +67,6 @@ fn create_and_open_web_novel() {
     let ms = p.manifest().manuscript.clone();
     assert_eq!(titles(&p, &ms), ["第一章"]);
     assert_eq!(titles(&p, &p.children(&ms)[0]), ["第一話"]);
-    // Default labels and statuses, typed and localised (MD-1, MD-3).
     let m = p.manifest();
     assert_eq!(m.label_title, "ラベル");
     assert_eq!(m.labels.len(), 6);
@@ -90,7 +86,6 @@ fn unknown_keys_preserved() {
     let mut s = fs::read_to_string(&path).unwrap();
     s.push_str("future_key = \"keep me\"\n");
     fs::write(&path, s).unwrap();
-    // A label row with a key from a newer version (PF-8).
     let mpath = dir.join(MANIFEST);
     let m = fs::read_to_string(&mpath).unwrap().replacen("id = \"lbl-01\"", "id = \"lbl-01\"\nshape = \"star\"", 1);
     fs::write(&mpath, m).unwrap();
@@ -111,8 +106,6 @@ fn unknown_keys_preserved() {
     assert_eq!(p.manifest().labels.len(), 5);
 }
 
-/// PF-8: a trash table written inline keeps, on rewrite, the keys this
-/// version does not know and a time it cannot read.
 #[test]
 fn inline_trash_table_round_trips() {
     let s = "kind = \"text\"\ntitle = \"x\"\norder = \"V\"\n\
@@ -132,14 +125,11 @@ fn robustness_on_load() {
     let c = text(&mut p, ItemKind::Text, "C", Place::LastIn(ms.clone()));
     p.save_text(&c, notation::read_document("残す"), vec![]);
     drop(p);
-    // A cycle: A's parent becomes B (B's parent is A).
     let pa = dir.join("items").join(&a).join("item.toml");
     let s = fs::read_to_string(&pa).unwrap().replace(&format!("parent = \"{ms}\""), &format!("parent = \"{b}\""));
     fs::write(&pa, s).unwrap();
-    // Unreadable metadata with text.
     let pc = dir.join("items").join(&c);
     fs::write(pc.join("item.toml"), "this is = = not toml").unwrap();
-    // Orphan.
     let orphan = ItemId::generate();
     fs::create_dir_all(dir.join("items").join(&orphan)).unwrap();
     fs::write(
@@ -147,12 +137,9 @@ fn robustness_on_load() {
         format!("kind = \"text\"\ntitle = \"O\"\nparent = \"{}\"\norder = \"V\"\n", util::new_ulid()),
     )
     .unwrap();
-    // Invalid UTF-8.
     fs::write(dir.join("items").join(&b).join("text.txt"), [0x61, 0xff, 0x62]).unwrap();
-    // Symlinked item folder.
     #[cfg(unix)]
     std::os::unix::fs::symlink("/tmp", dir.join("items").join("01JLINKLINKLINKLINKLINKLIN")).unwrap();
-    // A folder whose name cannot be an ID (SP-6); Windows cannot even make one.
     #[cfg(unix)]
     {
         fs::create_dir_all(dir.join("items").join("a:b")).unwrap();
@@ -173,7 +160,6 @@ fn robustness_on_load() {
     assert!(p.children(&recovered).contains(&c));
     assert!(p.children(&recovered).contains(&orphan));
     assert_eq!(p.read_body(&c).unwrap().doc.plain_text(), "残す");
-    // Repairs are in memory only (AS-20): the orphan's file is unchanged.
     let s = fs::read_to_string(dir.join("items").join(&orphan).join("item.toml")).unwrap();
     assert!(!s.contains(recovered.as_str()));
     let body = p.read_body(&b).unwrap();
@@ -182,7 +168,6 @@ fn robustness_on_load() {
     p.body_loaded(&b, body.invalid_utf8);
     p.body_loaded(&b, body.invalid_utf8);
     assert_eq!(p.repairs().iter().filter(|r| r.kind == RepairKind::InvalidUtf8).count(), 1);
-    // Editing a recovered item writes the Recovered folder first.
     p.rename(&orphan, "O2").unwrap();
     flush(&p);
     assert!(dir.join("items").join(&recovered).join("item.toml").is_file());
@@ -238,7 +223,6 @@ fn root_inside_its_own_subtree() {
     let rs = p.manifest().research.clone();
     let child = text(&mut p, ItemKind::Folder, "F", Place::LastIn(rs.clone()));
     drop(p);
-    // Research's parent becomes its own child; the child is the newest item of the loop.
     let pr = dir.join("items").join(&rs).join("item.toml");
     let s = fs::read_to_string(&pr).unwrap();
     fs::write(&pr, format!("parent = \"{child}\"\n{s}")).unwrap();
@@ -247,14 +231,11 @@ fn root_inside_its_own_subtree() {
     assert!(p.repairs().contains(&Repair { item: rs.to_string(), kind: RepairKind::RootParent }), "{:?}", p.repairs());
     assert_eq!(p.root_of(&child).as_ref(), Some(&rs));
     assert_eq!(p.subtree(&rs), vec![rs.clone(), child.clone()]);
-    // Writing a descendant persists the repaired root.
     p.rename(&child, "F2").unwrap();
     let p = reopen(&p);
     assert!(p.repairs().is_empty(), "{:?}", p.repairs());
 }
 
-/// A write that fails keeps the change in memory, reports it, and lands once
-/// the disk accepts it again (AS-6); the file meanwhile holds the old state.
 #[cfg(unix)]
 #[test]
 fn failed_write_is_kept_and_retried() {
@@ -267,7 +248,6 @@ fn failed_write_is_kept_and_retried() {
     let d = p.item_dir(&a);
     fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
     if fs::write(d.join("probe"), b"").is_ok() {
-        // Permissions are not enforced (running as root): nothing to inject.
         fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
         return;
     }
@@ -311,9 +291,6 @@ fn newer_format_refused() {
     assert!(matches!(Project::open_unlocked(&base, Lang::En), Err(OpenError::NotAProject)));
 }
 
-// ------------------------------------------------------------ commands and undo
-
-/// Every command undoes and redoes, in memory and on disk (TR-11).
 #[test]
 fn undo_and_redo_every_command() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -341,7 +318,6 @@ fn undo_and_redo_every_command() {
         Box::new(|p: &Project| assert!(p.item(&a).unwrap().label.is_none() && p.item(&b).unwrap().label.is_none())),
         Box::new(|p: &Project| assert_eq!(titles(p, &ms), ["A", "B2"])),
         Box::new(|p: &Project| assert_eq!(titles(p, &ms), ["A", "B"])),
-        // Undoing a creation moves the new item to the trash, never deletes it.
         Box::new(|p: &Project| assert!(p.in_trash(&b) && titles(p, &ms) == ["A"])),
         Box::new(|p: &Project| assert!(p.in_trash(&a) && p.children(&ms).is_empty())),
     ];
@@ -357,7 +333,6 @@ fn undo_and_redo_every_command() {
     assert!(p.redo().is_none());
     done(&p);
     done(&reopen(&p));
-    // A new command clears the redo stack.
     p.undo().unwrap().unwrap();
     text(&mut p, ItemKind::Text, "C", Place::LastIn(rs));
     assert!(p.redo().is_none());
@@ -373,8 +348,6 @@ fn undo_reports_its_subject() {
     assert_eq!(o, Outcome { subject: Some(a.clone()), items: vec![a], texts: vec![] });
 }
 
-/// The revision moves with every change to items, and only then: views
-/// showing the tree compare it to know they are current.
 #[test]
 fn revision_follows_item_changes() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -383,7 +356,6 @@ fn revision_follows_item_changes() {
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
     let r1 = p.revision();
     assert_ne!(r1, r0);
-    // Refused, and changing nothing, leave it alone.
     assert_eq!(p.rename(&ms, "M"), Err(StoreError::FixedRoot));
     p.rename(&a, "A").unwrap();
     p.move_items(std::slice::from_ref(&a), Place::LastIn(ms.clone())).unwrap();
@@ -396,8 +368,6 @@ fn revision_follows_item_changes() {
     assert_ne!(p.revision(), r2);
 }
 
-/// Undo puts back every key a rebalance changed (PF-19), and redo makes the
-/// same change again.
 #[test]
 fn undo_restores_rebalanced_keys() {
     let (dir, mut p) = new_project(Template::Blank);
@@ -405,7 +375,6 @@ fn undo_restores_rebalanced_keys() {
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
     let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
     drop(p);
-    // Equal keys (PF-13): nothing fits between them, so inserting rebalances.
     for id in [&a, &b] {
         let f = dir.join("items").join(id).join("item.toml");
         let s = fs::read_to_string(&f).unwrap();
@@ -413,7 +382,6 @@ fn undo_restores_rebalanced_keys() {
         fs::write(&f, s.replace(&order, "order = \"V\"")).unwrap();
     }
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
-    // Ties are broken by ID (PF-13), and IDs made in the same millisecond are random.
     let (a, b) = (p.children(&ms)[0].clone(), p.children(&ms)[1].clone());
     let c = text(&mut p, ItemKind::Text, "C", Place::After(a.clone()));
     assert_eq!(p.children(&ms), &[a.clone(), c.clone(), b.clone()]);
@@ -428,26 +396,20 @@ fn undo_restores_rebalanced_keys() {
     assert_eq!(reopen(&p).children(&ms), &[a, c, b]);
 }
 
-/// An entry whose items changed since no longer applies (TR-11).
 #[test]
 fn stale_undo_refused() {
     let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms));
     p.rename(&a, "A2").unwrap();
-    // As a reload after an external edit would (AS-18).
     p.items.get_mut(&a).unwrap().title = "Theirs".into();
     assert_eq!(p.undo(), Some(Err(StoreError::Changed)));
     assert_eq!(p.item(&a).unwrap().title, "Theirs");
-    // The stale entry is gone; the one before it applies once the item is as
-    // that command left it.
     p.items.get_mut(&a).unwrap().title = "A".into();
     p.undo().unwrap().unwrap();
     assert!(p.in_trash(&a));
 }
 
-/// Steps composed in one transaction see each other's results, as split
-/// and merge do (ED-43 to ED-45), and undo as one command.
 #[test]
 fn compound_steps_see_each_other() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -513,7 +475,6 @@ fn refused_commands_change_nothing() {
         (p.move_items(&one(&f), Place::LastIn(g.clone())), StoreError::IntoItself),
         (p.move_items(&one(&f), Place::LastIn(f.clone())), StoreError::IntoItself),
         (p.move_items(&one(&img), Place::LastIn(ms.clone())), StoreError::NotForManuscript),
-        // A folder holding a web page cannot enter the manuscript either.
         (p.move_items(&one(&web), Place::LastIn(ms.clone())), StoreError::NotForManuscript),
         (p.move_items(&one(&g), Place::LastIn(img.clone())), StoreError::CannotHold),
         (p.move_items(&one(&g), Place::LastIn(trash.clone())), StoreError::InTrash),
@@ -522,7 +483,6 @@ fn refused_commands_change_nothing() {
         (p.rename(&ms, "x"), StoreError::FixedRoot),
         (p.set_meta(&one(&g), MetaChange::Label(Some("lbl-99".into()))), StoreError::UnknownValue),
         (p.set_meta(&one(&g), MetaChange::Keywords(vec!["kw-01".into()])), StoreError::UnknownValue),
-        // The first item changes before the second is refused: both stay as they were.
         (p.set_meta(&[g.clone(), ms.clone()], MetaChange::Title("x".into())), StoreError::FixedRoot),
     ];
     for (i, (r, e)) in cases.into_iter().enumerate() {
@@ -543,8 +503,6 @@ fn moves() {
         ["A", "B", "C", "D"].iter().map(|t| text(&mut p, ItemKind::Text, t, Place::LastIn(ms.clone()))).collect();
     let (a, b, c, d) = (&ids[0], &ids[1], &ids[2], &ids[3]);
     let child = text(&mut p, ItemKind::Text, "c1", Place::LastIn(c.clone()));
-    // Several items keep their tree order wherever they are dropped; an item
-    // inside a moved item moves with it, once.
     p.move_items(&[d.clone(), b.clone(), child.clone(), c.clone()], Place::Before(a.clone())).unwrap();
     assert_eq!(titles(&p, &ms), ["B", "C", "D", "A"]);
     assert_eq!(titles(&p, c), ["c1"]);
@@ -554,10 +512,8 @@ fn moves() {
     let q = reopen(&p);
     assert_eq!(titles(&q, &ms), ["B", "D", "A"]);
     assert_eq!(titles(&q, c), ["c1"]);
-    // Dropping an item where it already is changes nothing and records nothing.
     p.move_items(std::slice::from_ref(d), Place::After(b.clone())).unwrap();
     assert_eq!(p.undo().unwrap().unwrap().subject.as_ref(), Some(c));
-    // Moving an item out of the trash restores it there.
     p.move_to_trash(std::slice::from_ref(a)).unwrap();
     p.move_items(std::slice::from_ref(a), Place::LastIn(rs.clone())).unwrap();
     assert!(p.item(a).unwrap().trash.is_none());
@@ -602,13 +558,11 @@ fn metadata_is_typed_and_written() {
         m.keywords.push(Keyword { id: "kw-01".into(), name: "回想".into(), color: "#5B8DEF".into() });
         m.keywords.push(Keyword { id: "kw-02".into(), name: "夜".into(), color: String::new() });
         m.label_title = "視点".into();
-        // The fixed roots cannot be changed this way.
         m.trash = ItemId::parse("elsewhere").unwrap();
     });
     p.set_meta(std::slice::from_ref(&a), MetaChange::Status(Some("st-02".into()))).unwrap();
     p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec!["kw-02".into(), "kw-01".into(), "kw-02".into()]))
         .unwrap();
-    // "Exclude with descendants" (MD-9) is one command over the subtree.
     p.set_meta(&p.subtree(&a), MetaChange::IncludeInExport(false)).unwrap();
     p.set_meta(std::slice::from_ref(&b), MetaChange::IndentAssist(IndentAssist::Off)).unwrap();
     assert!(p.manuscript_documents().is_empty());
@@ -632,8 +586,6 @@ fn metadata_is_typed_and_written() {
     assert!(!s2.contains("keywords") && !s2.contains("status"), "{s} / {s2}");
 }
 
-/// A new item exists on disk once written, and an item that is not written
-/// yet is created with its folder (AS-3).
 #[test]
 fn new_items_are_written() {
     let (dir, mut p) = new_project(Template::Blank);
@@ -648,8 +600,6 @@ fn new_items_are_written() {
     assert_eq!(body.doc.plain_text(), "一行目");
 }
 
-/// Reading a body needs nothing from the project once its file is resolved,
-/// so it can run on a background thread (AR-21, AR-22).
 #[test]
 fn bodies_read_on_any_thread() {
     fn send<T: Send + 'static>() {}
@@ -662,7 +612,6 @@ fn bodies_read_on_any_thread() {
     let file = p.body_file(&ep);
     let body = std::thread::spawn(move || file.read()).join().unwrap().unwrap();
     assert_eq!(body.doc.plain_text(), "遠く");
-    // A new document has no text file until it has text (PF-2).
     let ms = p.manifest().manuscript.clone();
     let id = text(&mut p, ItemKind::Text, "new", Place::LastIn(ms));
     flush(&p);
@@ -670,8 +619,6 @@ fn bodies_read_on_any_thread() {
     assert_eq!(p.read_body(&id).unwrap().doc.plain_text(), "");
 }
 
-/// Writes go through the queue: a committer failing at any step leaves the
-/// change in memory and the old file on disk (AS-4, AS-6, AR-23).
 #[test]
 fn writes_go_through_the_queue() {
     for step in fsx::STEPS {
@@ -698,8 +645,6 @@ fn writes_go_through_the_queue() {
     }
 }
 
-// ------------------------------------------------------------ texts, snapshots and the journal
-
 fn body(p: &Project, id: &ItemId) -> String {
     p.body_file(id).read().unwrap().doc.plain_text()
 }
@@ -708,7 +653,6 @@ fn doc(s: &str) -> Document {
     notation::read_document(s)
 }
 
-/// A document with a body, saved.
 fn written(p: &mut Project, title: &str, text: &str) -> ItemId {
     let ms = p.manifest().manuscript.clone();
     let id = self::text(p, ItemKind::Text, title, Place::LastIn(ms));
@@ -717,8 +661,6 @@ fn written(p: &mut Project, title: &str, text: &str) -> ItemId {
     id
 }
 
-/// Split moves the tail into a new document after the original, takes a
-/// snapshot first, and undoes and redoes through the files (ED-43, ED-46).
 #[test]
 fn split_and_its_undo() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -728,7 +670,6 @@ fn split_and_its_undo() {
     let b = o.subject.clone().unwrap();
     assert_eq!(titles(&p, &ms), ["A", "A 2"]);
     assert_eq!(o.texts, [(b.clone(), TextKind::Body, Text::Body(doc("二\n三"))), (a.clone(), TextKind::Body, Text::Body(doc("一")))]);
-    // Reads see the operation before it is written.
     assert_eq!(body(&p, &b), "二\n三");
     let q = reopen(&p);
     assert_eq!((body(&q, &a), body(&q, &b)), ("一".into(), "二\n三".into()));
@@ -748,15 +689,12 @@ fn split_and_its_undo() {
     assert_eq!(body(&reopen(&p), &a), "一");
 }
 
-/// An entry whose text was typed into since is refused; a pane's newer text
-/// counts over the file (ED-46).
 #[test]
 fn undo_checks_texts() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "一二");
     p.split(&a, &doc("一二"), Pos::new(0, 3), "B").unwrap();
     flush(&p);
-    // The pane holds what the split left, though the file differs.
     let pane = |id: &ItemId, k: TextKind| (*id == a && k == TextKind::Body).then(|| Text::Body(doc("一")));
     p.save_text(&a, doc("一と"), vec![]);
     flush(&p);
@@ -769,8 +707,6 @@ fn undo_checks_texts() {
     assert_eq!(body(&reopen(&p), &a), "一と");
 }
 
-/// Merge joins texts with a blank line, unites keywords, moves children to
-/// the survivor and trashes the rest (ED-45); undo puts everything back.
 #[test]
 fn merge_and_its_undo() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -818,8 +754,6 @@ fn merge_and_its_undo() {
     assert!(!q.item_dir(&a).join("synopsis.txt").exists(), "an empty synopsis has no file (PF-2)");
 }
 
-/// Restoring a snapshot snapshots the current text first and can be undone
-/// (SN-5); manual snapshots are never pruned, automatic ones are (SN-4).
 #[test]
 fn snapshots_restore_and_prune() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -853,8 +787,6 @@ fn snapshots_restore_and_prune() {
     assert!(!p.snapshots(&a).list().iter().any(|s| s.id == manual.id));
 }
 
-/// A snapshot for the first edit of the day counts for the day it was
-/// taken on; other automatic snapshots do not (SN-3).
 #[test]
 fn daily_snapshot_is_found_for_its_day() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -869,9 +801,6 @@ fn daily_snapshot_is_found_for_its_day() {
     assert!(!p.snapshots(&a).has_daily_on(today.previous_day().unwrap()));
 }
 
-/// Replace in project changes titles and texts of several items as one
-/// command: bodies are snapshotted first (SN-3), and one undo puts every
-/// title and text back (SR-5).
 #[test]
 fn replace_in_project_and_its_undo() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -916,7 +845,6 @@ fn replace_in_project_and_its_undo() {
     assert_eq!(body(&reopen(&p), &a), "犬が鳴く");
 }
 
-/// Synopsis and notes are plain files beside the body (SH-8, §19.2).
 #[test]
 fn synopsis_and_notes() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -929,10 +857,7 @@ fn synopsis_and_notes() {
     assert!(!p.item_dir(&a).join("notes.txt").exists());
 }
 
-/// A file changed by another program is not overwritten: the write is held
-/// as a conflict (AS-19, AS-12).
 #[test]
-#[allow(clippy::disallowed_methods, reason = "another program writes the file")]
 fn external_change_is_not_overwritten() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "mine");
@@ -948,7 +873,6 @@ fn external_change_is_not_overwritten() {
     let s = p.snapshots(&a).list();
     assert_eq!(s[0].reason, Some(Reason::Conflict));
     assert_eq!(p.snapshots(&a).read(&s[0].id).unwrap().plain_text(), "theirs, longer", "their version is kept");
-    // Taking theirs keeps mine as a snapshot, and later writes go through.
     fs::write(p.text_path(&a), "theirs again\n").unwrap();
     p.save_text(&a, doc("mine 3"), vec![]);
     flush(&p);
@@ -960,8 +884,6 @@ fn external_change_is_not_overwritten() {
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "after\n");
 }
 
-/// AS-9, AS-10: unsaved text written at a crash is offered on the next
-/// open and used after a snapshot of what is on disk.
 #[test]
 fn recovered_text_is_used_after_a_snapshot() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -977,8 +899,6 @@ fn recovered_text_is_used_after_a_snapshot() {
     assert!(crate::recovery::pending(q.root()).is_empty());
 }
 
-/// A split interrupted at any step is finished or undone on the next open,
-/// and says so; text is never lost (AS-15, AS-16).
 #[test]
 fn interrupted_split_recovers() {
     let mut completed = false;
@@ -1006,7 +926,6 @@ fn interrupted_split_recovers() {
                 assert_eq!((body(&q, &a), body(&q, &b)), ("一".into(), "二".into()), "step {n}");
             }
             None => {
-                // Before its record was written, the operation left no trace.
                 let expected: &[RepairKind] = if n == 0 { &[] } else { &[RepairKind::OperationRolledBack] };
                 assert_eq!(kinds, expected, "step {n}");
                 assert_eq!(body(&q, &a), "一\n二", "step {n}");
@@ -1017,7 +936,6 @@ fn interrupted_split_recovers() {
     }
 }
 
-/// A multi-item command is one operation: a crash cannot leave half a move.
 #[test]
 fn multi_item_moves_are_journaled() {
     let (dir, mut p) = new_project(Template::Blank);
@@ -1028,7 +946,6 @@ fn multi_item_moves_are_journaled() {
     flush(&p);
     drop(p);
     let timing = Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
-    // Step 3 is the commit point: both files are staged, nothing is renamed.
     let mut p = Project::open_unlocked_with(&dir, SaveQueue::with(timing, Box::new(fsx::CrashAt::new(3))), Lang::En).unwrap();
     p.move_items(&[a.clone(), b.clone()], Place::LastIn(rs.clone())).unwrap();
     assert!(p.queue().flush(Duration::from_secs(5)).is_err());
@@ -1061,8 +978,6 @@ fn titles_from_selections() {
     assert_eq!(title_from_selection(&"あ".repeat(80)).chars().count(), 60);
 }
 
-/// Imported files become documents in order, written together, and one undo
-/// takes them all to the trash (EX-10).
 #[test]
 fn import_creates_documents() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1079,8 +994,6 @@ fn import_creates_documents() {
     assert!(p.children(&ms).is_empty());
 }
 
-/// Deleting a keyword takes it off every item and out of the manifest in
-/// one operation (MD-5).
 #[test]
 fn removing_a_value_clears_its_users() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1096,12 +1009,9 @@ fn removing_a_value_clears_its_users() {
     assert_eq!(q.item(&a).unwrap().label.as_deref(), Some(l.as_str()));
 }
 
-/// MD-1, MD-3: renaming, recolouring and reordering write the manifest
-/// alone, since items name values by ID. Names stay unique within a kind.
 #[test]
 fn values_are_renamed_recoloured_and_reordered() {
     let (_dir, p) = new_project(Template::Blank);
-    // Tables a newer version keeps within label rows stay with their rows (PF-8).
     let path = p.root().join(MANIFEST);
     let mut d: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
     let rows = d["labels"].as_array_of_tables_mut().unwrap();
@@ -1123,7 +1033,6 @@ fn values_are_renamed_recoloured_and_reordered() {
     assert_eq!(p.rename_value(ValueKind::Label, &red, &orange), Err(StoreError::NameTaken));
     assert_eq!(p.rename_value(ValueKind::Label, &red, "  "), Err(StoreError::EmptyName));
     assert_eq!(p.rename_value(ValueKind::Label, "nope", "x"), Err(StoreError::UnknownValue));
-    // Its own name again is no change, and a status may share a label's name.
     p.rename_value(ValueKind::Label, &red, "視点：太郎").unwrap();
     let todo = p.manifest().statuses[0].id.clone();
     p.rename_value(ValueKind::Status, &todo, "視点：太郎").unwrap();
@@ -1148,8 +1057,6 @@ fn values_are_renamed_recoloured_and_reordered() {
     assert_eq!((note("lbl-01"), note("lbl-02")), (Some("赤".into()), Some("橙".into())));
 }
 
-/// MD-1, MD-4: a new label or keyword takes a name and a colour no other of
-/// its kind has, and the colours come round once all are taken.
 #[test]
 fn new_values_get_free_names_and_colours() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1170,9 +1077,6 @@ fn new_values_get_free_names_and_colours() {
     assert_eq!(p.manifest().fresh_color(ValueKind::Keyword), VALUE_COLORS[1]);
 }
 
-/// MD-5: usage counts each item once, the trash included. Merging puts the
-/// target in the source's place, once, and deletes the source; deleting a
-/// label clears it from its items. Neither is undone with the tree.
 #[test]
 fn keywords_are_counted_merged_and_deleted() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1187,7 +1091,6 @@ fn keywords_are_counted_merged_and_deleted() {
     p.move_to_trash(&one(&c)).unwrap();
     let usage = p.value_usage(ValueKind::Keyword);
     assert_eq!((usage[&night], usage[&yoru], usage[&rain]), (2, 2, 1));
-    // Items are found by their keywords' names, so a rename is a new revision.
     let before = p.revision();
     p.rename_value(ValueKind::Keyword, &rain, "時雨").unwrap();
     assert!(p.revision() > before);
@@ -1228,9 +1131,6 @@ fn emptying_the_trash_removes_folders() {
     assert!(p.undo().is_none());
 }
 
-/// §3.4: a subject's members are its items with their descendants, in tree
-/// order, each once; the trash contributes none, and the Continuous view
-/// keeps those with text (CV-1).
 #[test]
 fn members_of_a_subject() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1245,12 +1145,10 @@ fn members_of_a_subject() {
     let img = text(&mut p, ItemKind::Image, "map", Place::LastIn(research.clone()));
     p.move_to_trash(std::slice::from_ref(&gone)).unwrap();
     assert_eq!(p.members(std::slice::from_ref(&ch1)), [ch1.clone(), s1.clone(), s2.clone(), s21.clone()]);
-    // Selected out of order, and with an item inside another selected one.
     assert_eq!(
         p.members(&[s3.clone(), s21.clone(), ch1.clone()]),
         [ch1.clone(), s1.clone(), s2.clone(), s21.clone(), s3.clone()]
     );
-    // The subject's items are its top level; a root's children are.
     let depths = |subject: &[ItemId]| -> Vec<usize> { p.members_at_depth(subject).into_iter().map(|(_, d)| d).collect() };
     assert_eq!(depths(std::slice::from_ref(&ch1)), [1, 2, 2, 3]);
     assert_eq!(depths(&[s3.clone(), s21.clone(), ch1.clone()]), [1, 2, 2, 3, 1]);
@@ -1262,8 +1160,6 @@ fn members_of_a_subject() {
     assert_eq!(p.text_members(std::slice::from_ref(&ch2)), [ch2, s3]);
 }
 
-/// TR-4: a row takes dropped items before or after it, or into it; a
-/// top-level folder only into it, at the end.
 #[test]
 fn drop_places() {
     use DropAt::*;
@@ -1286,9 +1182,6 @@ fn drop_places() {
     assert_eq!(titles(&p, &a), ["B", "A1"]);
 }
 
-/// §3.2: a folder converts to a document and back, keeping everything
-/// else; other kinds do not convert. SH-9: a keyword is added to or taken
-/// off each item, keeping the rest.
 #[test]
 fn conversion_and_keywords_over_several_items() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1316,9 +1209,6 @@ fn conversion_and_keywords_over_several_items() {
     assert_eq!(p.item(&a).unwrap().keywords, [k2, k1]);
 }
 
-/// §4.3 Duplicate: each copy goes after its original with its descendants,
-/// properties and texts, written together; one undo takes the copies to
-/// the trash. Roots, trashed items and images are refused.
 #[test]
 fn duplicating_copies_subtrees() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1372,7 +1262,6 @@ fn duplicating_copies_subtrees() {
     assert_eq!(p.duplicate_plan(std::slice::from_ref(&research)), Err(StoreError::Root));
 }
 
-/// Several items each get a copy right after them, in one undo step.
 #[test]
 fn duplicating_several_items() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1389,8 +1278,6 @@ fn duplicating_several_items() {
     assert_eq!(titles(&p, &ms), ["A", "A copy", "B", "B copy"]);
 }
 
-/// §4.3 Delete permanently: only items in the trash, with their
-/// descendants; the rest of the trash stays.
 #[test]
 fn deleting_from_the_trash() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1412,7 +1299,6 @@ fn deleting_from_the_trash() {
     assert!(p.undo().is_none(), "the undo history may name them");
 }
 
-/// TR-9: the filter keeps matching titles and their ancestors.
 #[test]
 fn filtering_keeps_ancestors() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1429,8 +1315,6 @@ fn filtering_keeps_ancestors() {
     assert!(p.filtered("無い").is_empty());
 }
 
-/// §16.2 "Previous / next document": documents in tree order under the
-/// same root, past folders and into and out of them, stopping at the ends.
 #[test]
 fn adjacent_documents_in_tree_order() {
     let (_d, mut p) = new_project(Template::Blank);
@@ -1450,8 +1334,6 @@ fn adjacent_documents_in_tree_order() {
     assert_eq!(p.adjacent_document(&f, true), Some(b), "from a folder shown alone");
 }
 
-// ------------------------------------------------------------ changes made outside Ruqoku (§14.3)
-
 fn batch(paths: &[PathBuf]) -> crate::watch::Batch {
     crate::watch::Batch { paths: paths.iter().cloned().collect(), everything: false }
 }
@@ -1465,7 +1347,6 @@ fn meta_path(p: &Project, id: &ItemId) -> PathBuf {
     p.item_dir(id).join("item.toml")
 }
 
-/// An item another program writes into `items/`.
 fn outside_item(p: &Project, title: &str, parent: &str) -> ItemId {
     let id = ItemId::generate();
     fs::create_dir_all(p.item_dir(&id)).unwrap();
@@ -1474,10 +1355,7 @@ fn outside_item(p: &Project, title: &str, parent: &str) -> ItemId {
     id
 }
 
-/// AS-13, AS-18: items added, changed and removed outside are taken into
-/// the tree, and changed texts are offered for reloading.
 #[test]
-#[allow(clippy::disallowed_methods, reason = "another program writes the files")]
 fn outside_changes_are_taken() {
     let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
@@ -1504,12 +1382,10 @@ fn outside_changes_are_taken() {
     assert_eq!(r.texts.len(), 1);
     assert_eq!((&r.texts[0].id, r.texts[0].kind), (&a, TextKind::Body));
     assert_eq!(r.texts[0].text, Text::Body(doc("外から変えた")));
-    // Not taken yet, their version is still someone else's: a write over it is held (AS-12).
     p.save_text(&a, doc("mine"), vec![]);
     flush(&p);
     assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
     p.resolve_conflict(&a, TextKind::Body, false);
-    // Taken, the next write goes over it.
     fs::write(p.text_path(&a), "また外から\n").unwrap();
     let r = rescan(&[p.text_path(&a)], &mut p);
     p.take_reload(&r.texts[0]);
@@ -1517,13 +1393,11 @@ fn outside_changes_are_taken() {
     flush(&p);
     assert!(p.queue().conflicts().is_empty());
     assert_eq!(body(&p, &a), "mine after the reload");
-    // The new item is written like any other once edited.
     p.rename(&n, "Renamed").unwrap();
     flush(&p);
     assert!(fs::read_to_string(meta_path(&p, &n)).unwrap().contains("Renamed"));
 }
 
-/// Ruqoku's own writes, seen by the watcher, come to nothing.
 #[test]
 fn own_writes_come_to_nothing() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1536,17 +1410,13 @@ fn own_writes_come_to_nothing() {
     let r = rescan(&paths, &mut p);
     assert!(!r.tree && r.texts.is_empty() && r.removed.is_empty() && r.repairs.is_empty(), "{r:?}");
     assert_eq!(p.revision(), revision);
-    // Touched but unchanged is no change either.
     let bytes = fs::read(p.text_path(&a)).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     fsx::write_atomic(&p.text_path(&a), &bytes).unwrap();
     assert!(rescan(&[p.text_path(&a)], &mut p).texts.is_empty());
 }
 
-/// AS-18, AS-12: a text with a write of Ruqoku's pending is not offered for
-/// reloading; the write is held as a conflict instead.
 #[test]
-#[allow(clippy::disallowed_methods, reason = "another program writes the file")]
 fn pending_writes_are_not_reloaded() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "一");
@@ -1559,10 +1429,7 @@ fn pending_writes_are_not_reloaded() {
     assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
 }
 
-/// What a scan found of a file Ruqoku writes before it is applied is out of
-/// date and is not taken.
 #[test]
-#[allow(clippy::disallowed_methods, reason = "another program writes the file")]
 fn a_stale_scan_is_not_taken() {
     let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
@@ -1570,7 +1437,6 @@ fn a_stale_scan_is_not_taken() {
     let s = fs::read_to_string(meta_path(&p, &b)).unwrap().replace("title = \"B\"", "title = \"Theirs\"");
     fs::write(meta_path(&p, &b), s).unwrap();
     let scan = p.scanner().scan(&batch(&[meta_path(&p, &b)]));
-    // Meanwhile the writer renames it; the write is held as a conflict.
     p.rename(&b, "Mine").unwrap();
     let _ = p.queue().flush(Duration::from_secs(5));
     let r = p.apply_scan(scan, Lang::En);
@@ -1578,8 +1444,6 @@ fn a_stale_scan_is_not_taken() {
     assert_eq!(titles(&p, &ms), ["Mine"]);
 }
 
-/// AS-13, AS-20: an item whose parent is missing goes to Recovered in memory
-/// only, and back to its parent once the parent arrives.
 #[test]
 fn repairs_follow_the_tree() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1592,9 +1456,7 @@ fn repairs_follow_the_tree() {
     assert_eq!(p.item(&orphan).unwrap().parent.as_ref(), Some(&recovered));
     assert!(p.has_unsaved_repairs());
     assert!(fs::read_to_string(meta_path(&p, &orphan)).unwrap().contains(missing.as_str()), "memory only");
-    // Seen again, the same repair is not reported again.
     assert!(rescan(&[p.item_dir(&orphan)], &mut p).repairs.is_empty());
-    // A git pull brings the parent.
     fs::create_dir_all(p.item_dir(&missing)).unwrap();
     let toml = format!("id = \"{missing}\"\nkind = \"folder\"\ntitle = \"Parent\"\nparent = \"{ms}\"\norder = \"V\"\n");
     fsx::write_atomic(&meta_path(&p, &missing), toml.as_bytes()).unwrap();
@@ -1607,7 +1469,6 @@ fn repairs_follow_the_tree() {
     assert_eq!(titles(&p, &missing), ["Orphan"]);
 }
 
-/// AS-20: "Save repairs" writes what was repaired in memory.
 #[test]
 fn save_repairs_writes_them() {
     let (dir, p) = new_project(Template::Blank);
@@ -1624,8 +1485,6 @@ fn save_repairs_writes_them() {
     assert!(!p.has_unsaved_repairs());
 }
 
-/// A root restored after it was recreated in memory is someone else's file:
-/// "Save repairs" does not write over it (AS-19, AS-20).
 #[test]
 fn save_repairs_leaves_a_restored_root() {
     let (dir, p) = new_project(Template::Blank);
@@ -1642,8 +1501,6 @@ fn save_repairs_leaves_a_restored_root() {
     assert_eq!(fs::read(&meta).unwrap(), restored);
 }
 
-/// A root folder removed while the project is open and put back as it was
-/// is taken back, not written over by "Save repairs" (AS-13, AS-20).
 #[test]
 fn a_root_put_back_is_taken_back() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1662,7 +1519,6 @@ fn a_root_put_back_is_taken_back() {
     assert!(!p.has_unsaved_repairs());
 }
 
-/// A batch that may have missed events looks at every item.
 #[test]
 fn everything_is_looked_at_when_events_were_lost() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1674,7 +1530,6 @@ fn everything_is_looked_at_when_events_were_lost() {
     assert_eq!(titles(&p, &ms), ["Unannounced"]);
 }
 
-/// The scan runs on a background thread (AR-21).
 #[test]
 fn scans_run_on_any_thread() {
     fn send<T: Send + 'static>() {}

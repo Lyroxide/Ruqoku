@@ -12,7 +12,6 @@ use crate::i18n::Lang;
 use crate::project::WritingMode;
 use crate::text::Strictness;
 
-/// The application folders (§19.9).
 pub mod paths {
     use std::path::PathBuf;
 
@@ -71,7 +70,6 @@ pub enum ThemeChoice {
     Dark,
 }
 
-/// The editor surface palette (§4.11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Palette {
@@ -108,7 +106,6 @@ impl Palette {
     }
 }
 
-/// The eight accent presets (§4.11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Accent {
@@ -170,7 +167,6 @@ pub enum Tcy {
     UpToThreeDigits,
 }
 
-/// What `Tab` inserts (TA-16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabInserts {
@@ -214,11 +210,9 @@ pub enum BoundaryStyle {
     Space,
 }
 
-/// Per-writing-mode appearance (§5.13).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModeAppearance {
-    /// The font family (§18.1).
     pub font: FamilyId,
     pub size: f32,
     pub line_spacing: f32,
@@ -271,7 +265,6 @@ impl Default for ModeAppearance {
     }
 }
 
-/// Typing-assist settings (§15, §5.8).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AssistSettings {
@@ -412,7 +405,6 @@ impl Default for AppSettings {
     }
 }
 
-/// Why the settings file could not be used.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
     #[error(transparent)]
@@ -445,7 +437,6 @@ impl AppSettings {
         Self::load_from(&Self::path())
     }
 
-    /// The file's content, for a save queue (AR-21, AR-23).
     pub fn to_toml(&self) -> Result<String, SettingsError> {
         Ok(toml::to_string_pretty(self)?)
     }
@@ -500,7 +491,6 @@ mod tests {
     #[test]
     fn round_trip_and_defaults() {
         let d = tempfile::TempDir::new().unwrap();
-        // A folder that does not exist yet: saving creates it.
         let p = d.path().join("ruqoku").join("settings.toml");
         let (s, err) = AppSettings::load_from(&p);
         assert!(err.is_none());
@@ -523,13 +513,11 @@ mod tests {
         let (s3, err) = AppSettings::load_from(&p);
         assert!(err.is_none());
         assert_eq!(s3, s2);
-        // A family is one string: a bundled id, or its origin and name.
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("font = \"noto-serif-jp\""), "{text}");
         assert!(text.contains("font = \"system:ヒラギノ角ゴシック\""), "{text}");
         assert!(text.contains("tree_badge = \"chars\""), "{text}");
         assert!(text.contains("continuous_boundary = \"space\""), "{text}");
-        // Partial files fill in defaults; out-of-range values are clamped.
         std::fs::write(&p, "snapshot_limit = 0\n[vertical]\nsize = 200.0\n").unwrap();
         let (s4, _) = AppSettings::load_from(&p);
         assert_eq!(s4.vertical.size, 48.0);
@@ -538,7 +526,6 @@ mod tests {
         assert!(s4.reopen_last);
         assert!(s4.continuous_titles && s4.tree_click_scrolls);
         assert_eq!(s4.continuous_boundary, BoundaryStyle::Line);
-        // Garbage gives defaults and an error.
         std::fs::write(&p, "this = = no").unwrap();
         let (s5, err) = AppSettings::load_from(&p);
         assert!(err.is_some());

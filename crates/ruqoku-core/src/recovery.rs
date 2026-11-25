@@ -41,7 +41,6 @@ impl Emergency {
     /// Writes the unsaved texts of every open project (AS-9). Returns how
     /// many files were written.
     pub fn write_all(&self) -> usize {
-        // The panicking thread may hold the lock; a poisoned one is still usable.
         let projects = match self.projects.try_lock() {
             Ok(p) => p.clone(),
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().clone(),
@@ -72,12 +71,10 @@ impl Emergency {
     }
 }
 
-/// Where a project keeps recovery files.
 pub fn recovery_dir(root: &Path) -> PathBuf {
     root.join(".ruqoku").join("recovery")
 }
 
-/// The item and text a project file is, if it is a text of an item.
 pub(crate) fn text_of(root: &Path, path: &Path) -> Option<(ItemId, TextKind)> {
     let rel = path.strip_prefix(root.join("items")).ok()?;
     let mut parts = rel.iter();
@@ -101,12 +98,10 @@ pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
     n
 }
 
-/// A recovery file offered on open (AS-10).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecoveredText {
     pub id: ItemId,
     pub kind: TextKind,
-    /// The recovery file.
     pub file: PathBuf,
     pub text: String,
     /// What the document's file holds, to show beside it.
@@ -159,7 +154,6 @@ fn parse_name(name: &str) -> Option<(ItemId, TextKind)> {
     Some((ItemId::parse(id)?, kind))
 }
 
-/// "Discard": the recovery file goes.
 pub fn discard(r: &RecoveredText) -> io::Result<()> {
     fsx::remove_durable(&r.file)
 }

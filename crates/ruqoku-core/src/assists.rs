@@ -103,8 +103,6 @@ impl AssistState {
     }
 }
 
-/// One edit a plan makes in its working copy; positions are in the document
-/// as it stands after the previous edits of the plan.
 struct Op {
     range: Range<Pos>,
     frag: Vec<Paragraph>,
@@ -150,8 +148,6 @@ impl Plan {
     }
 }
 
-/// A working copy that applies ops, records their changes and tracks
-/// positions through them.
 struct Work {
     doc: Document,
     changes: Vec<Change>,
@@ -161,7 +157,6 @@ impl Work {
     fn new(doc: &Document) -> Self {
         Work { doc: doc.clone(), changes: Vec::new() }
     }
-    /// Applies an op and maps `tracked` positions through it (`after` bias per position).
     fn apply(&mut self, op: Op, tracked: &mut [(&mut Pos, bool)], pending: &mut [Pending]) {
         let e = edit::replace(&mut self.doc, op.range, &op.frag, op.mode);
         for (p, after) in tracked.iter_mut() {
@@ -182,8 +177,6 @@ fn starts_with_space(p: &Paragraph) -> bool {
     p.text.starts_with(FULLWIDTH_SPACE)
 }
 
-/// Keeps pending brackets whose pair strictly contains `range` and drops the rest
-/// (TA-3: "no edit occurs outside the pair").
 fn retain_containing(pending: &mut Vec<Pending>, range: &Range<Pos>) {
     pending.retain(|p| p.inner_start() <= range.start && range.end <= p.close);
 }
@@ -206,7 +199,6 @@ pub fn on_insert(
     let last = input.chars().last().unwrap();
     let single = input.chars().count() == 1;
 
-    // TA-5: wrap selection.
     if cfg.bracket_pairing
         && cfg.wrap_selection
         && !sel.is_empty()
@@ -245,7 +237,6 @@ pub fn on_insert(
         };
     }
 
-    // TA-3: type-over a pending closing bracket.
     if cfg.bracket_pairing && sel.is_empty() && single {
         let caret = sel.head;
         if let Some(i) = st.pending.iter().position(|p| p.close == caret && p.close_ch == first) {
@@ -255,7 +246,6 @@ pub fn on_insert(
         }
     }
 
-    // The event: replace the selection with the input.
     let ins = sel.start();
     let para_was_empty = sel.is_empty() && doc.para(ins.para).is_empty();
     let mut w = Work::new(doc);
@@ -267,7 +257,6 @@ pub fn on_insert(
     }
     let event = std::mem::take(&mut w.changes);
 
-    // TA-2: both brackets typed at once.
     let mut info = AssistUndoInfo::default();
     let both = input.chars().count() == 2 && cfg.closing_for(first) == Some(last);
     if cfg.bracket_pairing && both {
@@ -282,7 +271,6 @@ pub fn on_insert(
     }
     let after_event = Selection::caret(caret);
 
-    // TA-1: auto-close.
     if cfg.bracket_pairing
         && !both
         && let Some(close) = cfg.closing_for(last)
@@ -301,7 +289,6 @@ pub fn on_insert(
         }
     }
 
-    // TA-20: typed notation becomes a span.
     if cfg.convert_notation
         && last == text::CLOSE_RUBY
         && let Some((range, frag)) = find_construct(w.para(caret.para), caret.off)
@@ -312,13 +299,11 @@ pub fn on_insert(
         caret = new_end;
     }
 
-    // TA-7: an indent-suppressing character erases the indent.
     if cfg.indent && cfg.is_suppressing(first) {
         let first_line_len = input.find('\n').unwrap_or(input.len());
         erase_indent(&mut w, ins, first_line_len, &mut [&mut caret], &mut st.pending);
     }
 
-    // TA-8: first character of an empty paragraph.
     if cfg.indent
         && para_was_empty
         && !first.is_whitespace()
@@ -344,9 +329,6 @@ pub fn on_insert(
     }
 }
 
-/// TA-7: removes the leading full-width space when text of `len` bytes
-/// beginning with an indent-suppressing character was inserted at `at` (the
-/// start of the paragraph or directly after its leading space).
 fn erase_indent(w: &mut Work, at: Pos, len: usize, tracked: &mut [&mut Pos], pending: &mut [Pending]) {
     let p = w.para(at.para);
     let range = if at.off == 3 && starts_with_space(p) {
@@ -362,8 +344,6 @@ fn erase_indent(w: &mut Work, at: Pos, len: usize, tracked: &mut [&mut Pos], pen
     }
 }
 
-/// Finds a ruby or emphasis construct in the literal text ending at `caret`
-/// (TA-20). Returns the notation's byte range and the replacement fragment.
 fn find_construct(p: &Paragraph, caret: usize) -> Option<(Range<usize>, Paragraph)> {
     let region_start = p.spans.iter().filter(|s| s.end <= caret).map(|s| s.end).max().unwrap_or(0);
     let sub = &p.text[region_start..caret];
@@ -388,7 +368,6 @@ fn find_construct(p: &Paragraph, caret: usize) -> Option<(Range<usize>, Paragrap
     Some((range, frag))
 }
 
-/// Event: `Backspace`.
 pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &AssistConfig) -> Plan {
     let mut st = state.clone();
     let mut w = Work::new(doc);
@@ -402,7 +381,6 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
     if caret == Pos::new(0, 0) {
         return Plan::none(sel, state);
     }
-    // TA-4: pair delete.
     if cfg.bracket_pairing
         && let Some(i) = st.pending.iter().position(|p| p.close == caret && p.inner_start() == caret)
     {
@@ -427,7 +405,6 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
         };
     }
     let para = doc.para(caret.para);
-    // TA-10: deleting the leading space declines the indent.
     if caret.off == 3 && starts_with_space(para) {
         st.declined = Some(caret.para);
         if st.provisional == Some(caret.para) {
@@ -445,14 +422,12 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
     let mut c = range.start;
     w.apply(Op::delete(range), &mut [(&mut c, false)], &mut st.pending);
     if caret.off == 0 {
-        // The paragraph joined its predecessor: indices after it shift.
         st.provisional = None;
         st.declined = None;
     }
     plan_simple(StepKind::Delete, w.changes, c, st)
 }
 
-/// Event: `Delete` (forward).
 pub fn on_delete(doc: &Document, sel: Selection, state: &AssistState) -> Plan {
     let mut st = state.clone();
     let mut w = Work::new(doc);
@@ -506,11 +481,9 @@ pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, c
     st.provisional = None;
     st.declined = None;
     if cfg.indent {
-        // TA-9: the paragraph left behind was only the assist's space.
         if was_provisional && w.para(left).text == "\u{3000}" {
             w.apply(Op::delete(Pos::new(left, 0)..Pos::new(left, 3)), &mut [(&mut caret, true)], &mut st.pending);
         }
-        // TA-6: the new paragraph begins with a full-width space.
         let moved = w.para(caret.para).text.chars().next();
         let add = match moved {
             None => true,
@@ -574,8 +547,6 @@ mod tests {
     use crate::buffer::Buffer;
     use crate::history::Sequence;
 
-    /// Parses a test fixture: `▮` marks the caret, `␣` a full-width space,
-    /// `↵` a paragraph break.
     fn fixture(s: &str) -> (Document, Pos) {
         let s = s.replace('␣', "\u{3000}");
         let mut caret = Pos::default();
@@ -594,7 +565,6 @@ mod tests {
         for (i, p) in doc.paragraphs().iter().enumerate() {
             let mut t = notation::write_paragraph(p);
             if i == caret.para {
-                // Place the caret by base offset; tests use plain text only.
                 let mut base = p.text.clone();
                 base.insert(caret.off, '▮');
                 t = if p.spans.is_empty() { base } else { t };
@@ -604,9 +574,6 @@ mod tests {
         out.join("↵")
     }
 
-    /// A document driven as the editor drives it: each event's plan runs
-    /// through [`Buffer::run`], whose history records the event and its
-    /// assists as separate steps (TA-14).
     struct Ed {
         buf: Buffer,
         sel: Selection,
@@ -641,7 +608,6 @@ mod tests {
             let p = on_backspace(self.buf.doc(), self.sel, self.buf.assist_state(), &self.cfg);
             self.run(p)
         }
-        /// Moves the caret, leaving its paragraph as a click does (TA-9).
         fn click(&mut self, at: Pos) -> &mut Self {
             let left = self.sel.head.para;
             self.sel = Selection::caret(at);
@@ -657,7 +623,6 @@ mod tests {
         }
     }
 
-    // §5.8.1 examples.
     #[test]
     fn bracket_examples() {
         assert_eq!(Ed::new("彼は言った。▮").ty("「").show(), "彼は言った。「▮」");
@@ -682,7 +647,6 @@ mod tests {
         assert_eq!(e.sel, Selection::new(Pos::new(0, 9), Pos::new(0, 24)));
     }
 
-    // §5.8.2 examples.
     #[test]
     fn indent_examples() {
         let mut e = Ed::new("␣雨が降っていた。▮");
@@ -705,7 +669,6 @@ mod tests {
         e.bs();
         assert_eq!(e.show(), "␣雨。↵▮");
         assert_eq!(e.ty("雨").show(), "␣雨。↵雨▮");
-        // The next Backspace joins.
         let mut e = Ed::new("␣雨。▮");
         e.enter().bs().bs();
         assert_eq!(e.show(), "␣雨。▮");
@@ -717,7 +680,6 @@ mod tests {
         e.enter().click(Pos::new(0, 3));
         assert_eq!(e.doc().para(1).text, "");
         assert_eq!(e.buf.blank_on_save(), Vec::<usize>::new());
-        // Saved while still in the paragraph: written blank.
         let mut e = Ed::new("␣雨。▮");
         e.enter();
         assert_eq!(e.buf.blank_on_save(), vec![1]);
@@ -735,7 +697,6 @@ mod tests {
         e.ty("雨");
         e.undo_once();
         assert_eq!(e.show(), "雨▮");
-        // TA-14: the indent undone is declined, so typing on does not bring it back.
         assert_eq!(e.ty("が").show(), "雨が▮");
         let mut e = Ed::new("␣▮");
         e.ty("「");
@@ -767,7 +728,6 @@ mod tests {
         e.ime("《《強調》》");
         assert_eq!(notation::write_paragraph(e.doc().para(0)), "《《強調》》");
 
-        // Type-over of a pending 》 is not an insertion: brackets stay literal.
         let mut e = Ed::new("魔法▮");
         e.cfg.indent = false;
         e.cfg.pairs.push(('《', '》'));
@@ -784,8 +744,6 @@ mod tests {
         assert_eq!(e.show(), "▮」");
     }
 
-    /// Typing, IME input or Backspace over a selection that spans paragraphs
-    /// replaces it whole, joining the paragraphs.
     #[test]
     fn selection_across_paragraphs_is_replaced_whole() {
         let sel = Selection::new(Pos::new(0, 1), Pos::new(1, 1));
@@ -803,8 +761,6 @@ mod tests {
     }
 }
 
-/// §20.10 "Typing assists": property tests that each event, assists
-/// included, is undone exactly.
 #[cfg(test)]
 mod proptests {
     use super::*;
@@ -812,9 +768,6 @@ mod proptests {
     use crate::history::Sequence;
     use proptest::prelude::*;
 
-    /// Pieces of text that trigger every assist: brackets of each default
-    /// pair and the notation brackets, full-width and other spaces,
-    /// kanji for ruby bases, and a grapheme of two characters.
     const PIECES: [&str; 18] = [
         "あ", "雨", "字", "a", " ", "\u{3000}", "「", "」", "『", "』", "（", "）", "《", "》", "｜", "、", "。",
         "e\u{301}",
@@ -830,14 +783,11 @@ mod proptests {
 
     #[derive(Clone, Debug)]
     enum Event {
-        /// One key.
         Type(&'static str),
-        /// An IME commit.
         Commit(String),
         Backspace,
         Delete,
         Break,
-        /// A new selection, as (paragraph, boundary) choices for anchor and head.
         Select(usize, usize, usize, usize),
     }
 
@@ -868,7 +818,6 @@ mod proptests {
         })
     }
 
-    /// The `off`-th grapheme boundary of paragraph `para`, both taken modulo.
     fn pos(doc: &Document, para: usize, off: usize) -> Pos {
         let para = para % doc.len();
         let b = text::grapheme_boundaries(&doc.para(para).text);
@@ -882,10 +831,6 @@ mod proptests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(1500))]
 
-        /// TA-14: an event's own edit and its assists are separate steps.
-        /// Undoing the assists returns to the event's result; undoing the
-        /// event too returns to the text and selection before it; redoing
-        /// both returns to where the event left off.
         #[test]
         fn assists_undo_to_the_state_before(
             paras in prop::collection::vec(text(8), 1..4),
@@ -899,7 +844,6 @@ mod proptests {
                     Event::Select(a, b, c, d) => {
                         let left = sel.head.para;
                         sel = Selection::new(pos(buf.doc(), a, b), pos(buf.doc(), c, d));
-                        // The editor runs TA-9 only when the caret changes paragraph.
                         if sel.head.para == left {
                             continue;
                         }
@@ -912,7 +856,6 @@ mod proptests {
                     Event::Break => on_paragraph_break(buf.doc(), sel, buf.assist_state(), &cfg),
                 };
                 let before = (buf.doc().clone(), sel);
-                // What the event and the assists change, each applied on its own.
                 let mut evented = before.0.clone();
                 for c in &plan.event {
                     c.apply(&mut evented);
@@ -922,14 +865,12 @@ mod proptests {
                 let after_event = plan.after_event;
                 prop_assert!(valid(&evented, after_event), "{ev:?}: {after_event:?} in {evented:?}");
 
-                // Each event starts a step of its own, as after a caret move.
                 buf.close_group();
                 let n = buf.history().undo_len();
                 sel = buf.run(plan, sel);
                 let after = (buf.doc().clone(), sel);
                 prop_assert!(valid(&after.0, sel), "{ev:?}: {sel:?} in {:?}", after.0);
                 let steps = buf.history().undo_len() - n;
-                // One step for the event and one for the assists, each when it changes something.
                 prop_assert_eq!(steps, usize::from(event_changes) + usize::from(assists_change), "{:?}", ev);
                 if steps == 0 {
                     prop_assert_eq!(&after.0, &before.0, "{:?}: a change without a step", ev);
@@ -944,7 +885,6 @@ mod proptests {
                 }
                 let s = probe.undo().unwrap();
                 prop_assert_eq!(probe.doc(), &before.0, "{:?}: undoing the event", ev);
-                // A step of assists alone goes back to the event's selection.
                 let want = if event_changes { before.1 } else { after_event };
                 prop_assert_eq!(s, want, "{:?}", ev);
                 let mut s = s;

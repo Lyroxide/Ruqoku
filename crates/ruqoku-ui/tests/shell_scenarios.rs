@@ -1,7 +1,3 @@
-//! Scenario tests for the project window (§4): the tree, the panes and the
-//! project entity between them, driven through their key bindings in a
-//! headless window over a real project on disk.
-
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,8 +45,6 @@ fn setup(cx: &mut TestAppContext) {
     cx.update(|cx| install(AppSettings::default(), cx));
 }
 
-/// The component library, the editor's configuration with these settings,
-/// and the default keys.
 fn install(settings: AppSettings, cx: &mut App) {
     gpui_kit::init(cx);
     let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
@@ -58,8 +52,6 @@ fn install(settings: AppSettings, cx: &mut App) {
     keymap::install_defaults(cx);
 }
 
-/// A project whose manuscript holds documents A (一二三) and B (四五), in a
-/// folder removed when the test ends.
 struct Fixture {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -102,7 +94,6 @@ fn open(cx: &mut TestAppContext, root: &Path) -> Win {
     win
 }
 
-/// The fixture, open in a window.
 fn start(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();
@@ -122,7 +113,6 @@ impl Win {
     ) -> R {
         let ws = self.ws.clone();
         let r = self.with(cx, move |w, cx| ws.update(cx, |ws, cx| f(ws, w, cx)));
-        // Panes read bodies in the background.
         cx.run_until_parked();
         self.with(cx, frame);
         r
@@ -141,7 +131,6 @@ impl Win {
         }
     }
 
-    /// Types characters one key at a time, as a keyboard without an IME does.
     fn type_text(&self, cx: &mut TestAppContext, text: &str) {
         for c in text.chars() {
             let s = c.to_string();
@@ -157,8 +146,6 @@ impl Win {
         }
     }
 
-    /// Presses the left button at `x` across the middle of the window, moves
-    /// through each of `to` and lets go at the last.
     fn drag(&self, cx: &mut TestAppContext, x: f32, to: &[f32]) {
         let (y, modifiers, button) = (px(400.0), Modifiers::default(), MouseButton::Left);
         let end = to.last().copied().unwrap_or(x);
@@ -203,7 +190,6 @@ impl Win {
         self.panes(cx).remove(i)
     }
 
-    /// What each pane shows, left to right.
     fn items(&self, cx: &mut TestAppContext) -> Vec<Option<ItemId>> {
         self.ws.read_with(cx, |ws, cx| ws.panes().iter().map(|p| p.read(cx).item().cloned()).collect())
     }
@@ -236,7 +222,6 @@ impl Win {
         });
     }
 
-    /// Opens an item in the first pane, focused.
     fn open_item(&self, cx: &mut TestAppContext, id: &ItemId) {
         self.ws(cx, |ws, w, cx| ws.open_in(0, id, true, w, cx));
     }
@@ -253,13 +238,11 @@ impl Win {
         self.project(cx).read_with(cx, |p, _| p.project().manifest().manuscript.clone())
     }
 
-    /// What the inspector shows.
     fn inspected(&self, cx: &mut TestAppContext) -> Vec<ItemId> {
         let inspector = self.ws.read_with(cx, |ws, _| ws.inspector().clone());
         inspector.read_with(cx, |i, _| i.items().to_vec())
     }
 
-    /// The number of documents a pane's editor stitches together.
     fn sources(&self, cx: &mut TestAppContext, i: usize) -> usize {
         let pane = self.pane(cx, i);
         pane.read_with(cx, |p, cx| p.editor().map_or(0, |e| e.read(cx).source_count()))
@@ -275,13 +258,11 @@ impl Win {
         self.with(cx, |w, cx| pane.read(cx).editor_focused(w, cx))
     }
 
-    /// The buffer a pane shows.
     fn doc(&self, cx: &mut TestAppContext, i: usize) -> Entity<DocModel> {
         let pane = self.pane(cx, i);
         pane.read_with(cx, |p, cx| p.editor().expect("a document").read(cx).source(0).clone())
     }
 
-    /// The caret of a pane as (para, off).
     fn caret(&self, cx: &mut TestAppContext, i: usize) -> (usize, usize) {
         let pane = self.pane(cx, i);
         pane.read_with(cx, |p, cx| {
@@ -290,8 +271,6 @@ impl Win {
         })
     }
 
-    /// Flushes and closes the window, so that nothing is written once the
-    /// project folder is gone.
     fn close(self, cx: &mut TestAppContext) {
         let flush = self.ws(cx, |ws, w, cx| ws.prepare_close(w, cx));
         cx.foreground_executor().block_test(flush).unwrap();
@@ -309,13 +288,10 @@ fn title(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
     m.read_with(cx, |m, _| m.title().to_string())
 }
 
-/// TR-1, TR-6, PN-4: the tree opens documents in the active pane, and the
-/// active pane is the one last focused.
 #[gpui::test]
 fn tree_opens_documents_in_the_active_pane(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     assert_eq!(win.items(cx), [None]);
-    // Rows: Manuscript, A, B, Research, Trash.
     win.focus_tree(cx);
     win.press(cx, "down down enter");
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
@@ -326,7 +302,6 @@ fn tree_opens_documents_in_the_active_pane(cx: &mut TestAppContext) {
     assert_eq!(win.active(cx), 1, "the new pane is active");
     assert!(win.editor_focused(cx, 1));
 
-    // The tree follows the active pane: A is selected, so Down reaches B.
     win.focus_tree(cx);
     win.press(cx, "down enter");
     assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())]);
@@ -339,7 +314,6 @@ fn tree_opens_documents_in_the_active_pane(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// §3.4: a document in two panes is one document; each pane keeps its caret.
 #[gpui::test]
 fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -357,8 +331,6 @@ fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// PN-1, PN-2, PN-7: up to four panes; the last one cannot be closed. The
-/// keys act on the active pane wherever focus is (PN-4).
 #[gpui::test]
 fn split_and_close_panes(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -385,8 +357,6 @@ fn split_and_close_panes(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SH-12: quick open's `Enter` opens in the active pane and `Alt+Enter` in
-/// the next one, splitting when there is only one (TR-1).
 #[gpui::test]
 fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -412,8 +382,6 @@ fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SH-4: the panes, what each shows, and which is active come back, each
-/// pane at its own place in a document (ED-22).
 #[gpui::test]
 fn layout_comes_back(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -432,17 +400,12 @@ fn layout_comes_back(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SH-2: the tree's edge is dragged to resize it, within limits; the width
-/// comes back with the project; a double click on the edge restores the
-/// first width.
 #[gpui::test]
 fn the_tree_is_resized_by_its_edge(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     assert_eq!(win.tree_width(cx), 240.0);
-    // The edge is the tree's last few pixels.
     win.drag(cx, 238.0, &[250.0, 300.0, 330.0]);
     assert_eq!(win.tree_width(cx), 330.0);
-    // Saved once the edge is let go.
     win.ws.read_with(cx, |ws, cx| ws.queue(cx)).flush(Duration::from_secs(5)).unwrap();
     assert_eq!(WorkspaceState::load(&WorkspaceState::path_in(&f.root)).tree_width, 330.0);
     win.drag(cx, 328.0, &[400.0, 900.0]);
@@ -450,7 +413,6 @@ fn the_tree_is_resized_by_its_edge(cx: &mut TestAppContext) {
     win.drag(cx, 478.0, &[300.0, 20.0]);
     assert_eq!(win.tree_width(cx), 160.0, "no narrower than the limit");
     win.drag(cx, 158.0, &[200.0, 330.0]);
-    // Away from the edge, a drag does not resize the tree.
     win.drag(cx, 200.0, &[250.0, 300.0]);
     assert_eq!(win.tree_width(cx), 330.0);
     win.close(cx);
@@ -465,8 +427,6 @@ fn the_tree_is_resized_by_its_edge(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SH-4: the window's size and place are kept with the project, where
-/// Ruqoku reads them when it next opens the project.
 #[gpui::test]
 fn the_window_place_is_kept(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -478,9 +438,6 @@ fn the_window_place_is_kept(cx: &mut TestAppContext) {
     assert_eq!(WorkspaceState::load(&WorkspaceState::path_in(&f.root)).window, Some(s));
 }
 
-/// SH-3, SH-4: the window opens where the project left it while that is on
-/// a display, and centred at the project's size, fitted to the display,
-/// when it is not. It is never smaller than the minimum.
 #[gpui::test]
 fn the_window_opens_where_the_project_left_it(cx: &mut TestAppContext) {
     let at = |x, y, width, height, maximized| Some(WindowState { x, y, width, height, maximized });
@@ -491,22 +448,18 @@ fn the_window_opens_where_the_project_left_it(cx: &mut TestAppContext) {
         assert_eq!(open(None), WindowBounds::Windowed(b(320.0, 130.0, 1280.0, 820.0)));
         assert_eq!(open(at(100.0, 50.0, 1400.0, 900.0, false)), WindowBounds::Windowed(b(100.0, 50.0, 1400.0, 900.0)));
         assert_eq!(open(at(100.0, 50.0, 1400.0, 900.0, true)), WindowBounds::Maximized(b(100.0, 50.0, 1400.0, 900.0)));
-        // Its display is gone.
         assert_eq!(open(at(2500.0, 50.0, 2400.0, 900.0, false)), WindowBounds::Windowed(b(0.0, 90.0, 1920.0, 900.0)));
         assert_eq!(open(at(100.0, 50.0, 300.0, 200.0, false)), WindowBounds::Windowed(b(100.0, 50.0, 960.0, 600.0)));
         assert_eq!(open(at(f32::NAN, 50.0, 1400.0, 900.0, false)), open(None), "a damaged place is not used");
     });
 }
 
-/// SH-4: a project opened in the window already open gives it its size,
-/// kept on the display.
 #[gpui::test]
 fn an_open_window_takes_the_projects_size(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
     let at = |width, height| WindowState { x: 300.0, y: 200.0, width, height, maximized: false };
     win.with(cx, |w, cx| placement::restore_size(at(1400.0, 900.0), w, cx));
     assert_eq!(win.with(cx, |w, _| w.bounds().size), size(px(1400.0), px(900.0)));
-    // The window is at the top left of the 1920 × 1080 display, wherever the project left it.
     win.with(cx, |w, cx| placement::restore_size(at(2400.0, 1300.0), w, cx));
     assert_eq!(win.with(cx, |w, _| w.bounds().size), size(px(1920.0), px(1080.0)));
     win.with(cx, |w, cx| placement::restore_size(at(500.0, 400.0), w, cx));
@@ -514,8 +467,6 @@ fn an_open_window_takes_the_projects_size(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// TR-2, TR-11, AR-20: a rename typed in the tree, and its undo, reach the
-/// open document without anyone telling it.
 #[gpui::test]
 fn renames_reach_open_documents(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -538,9 +489,6 @@ fn renames_reach_open_documents(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// TR-3, TR-6: Mod+N makes a document after the one being edited, names it
-/// in place and opens it; the move keys and undo act on the tree, and what
-/// they did is on disk.
 #[gpui::test]
 fn documents_are_made_and_moved_from_the_keyboard(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -568,8 +516,6 @@ fn manuscript_titles(p: &Project) -> Vec<String> {
     p.children(&p.manifest().manuscript).iter().map(|c| p.item(c).unwrap().title.clone()).collect()
 }
 
-/// §5.8.2, AR-20: assists follow the document's place, the settings and the
-/// project settings.
 #[gpui::test]
 fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -590,12 +536,10 @@ fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
     assert!(!assist(cx).bracket_pairing);
 
     project.update(cx, |p, cx| p.update_manifest(cx, |m| m.sites = vec![Site::Kakuyomu]));
-    // RB-5: the ruby advisory of an open document follows the project's sites.
     assert_eq!(doc.read_with(cx, |m, _| m.config().sites.clone()), [Site::Kakuyomu]);
     win.close(cx);
 }
 
-/// §10.1: the manuscript count follows typing.
 #[gpui::test]
 fn manuscript_count_follows_typing(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -606,8 +550,6 @@ fn manuscript_count_follows_typing(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// AR-21, AR-22: documents that are not open are counted in the background,
-/// also when they join the manuscript after the project opened.
 #[gpui::test]
 fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
     setup(cx);
@@ -639,8 +581,6 @@ fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// PF-14, PF-15: a document that is not valid UTF-8 is in the load report,
-/// also when a pane shows it as the project opens.
 #[gpui::test]
 fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -659,7 +599,6 @@ fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// EX-3: a notice's "Show" link opens the document in the active pane at the place.
 #[gpui::test]
 fn show_links_jump_to_the_place(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -674,9 +613,6 @@ fn show_links_jump_to_the_place(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SH-23, SH-24: the user's keys replace the defaults, and installing a
-/// keymap again replaces the bindings rather than adding to them, keeping the
-/// component library's own.
 #[gpui::test]
 fn user_keys_replace_the_defaults(cx: &mut TestAppContext) {
     setup(cx);
@@ -709,8 +645,6 @@ fn user_keys_replace_the_defaults(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// AR-18: every command has an action and every action is a command, so the
-/// palette, menus and shortcut editor list them all.
 #[gpui::test]
 fn commands_and_actions_agree(cx: &mut TestAppContext) {
     setup(cx);
@@ -727,9 +661,6 @@ fn commands_and_actions_agree(cx: &mut TestAppContext) {
     });
 }
 
-/// TR-5, SH-9: Shift+arrows select several items; the inspector shows the
-/// selection while the tree has focus, and the active pane's document once
-/// the pane has focus again.
 #[gpui::test]
 fn the_tree_selects_several_items(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -747,7 +678,6 @@ fn the_tree_selects_several_items(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// TR-4: items dropped in the tree move together, and one undo puts them back.
 #[gpui::test]
 fn dropped_items_move_together(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -770,9 +700,6 @@ fn dropped_items_move_together(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// CV-1, CV-9, CV-10, §6: a container opens in the Continuous view, which
-/// follows the tree; a document in it is scrolled to rather than opened;
-/// Mod+1 switches views; the view comes back with the project (SH-4).
 #[gpui::test]
 fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -814,8 +741,6 @@ fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// TR-7: items dropped on a pane open there, one document alone and several
-/// in the Continuous view; CV-8: a boundary title opens its document alone.
 #[gpui::test]
 fn items_dropped_on_a_pane_open_there(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -840,10 +765,6 @@ fn items_dropped_on_a_pane_open_there(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// CV-8: a boundary title clicked selects its document in the tree, even
-/// inside the container selected there. CV-9: with the setting off, a
-/// document clicked in the tree leaves the Continuous view for the Editor
-/// view; the container itself still stays where it is.
 #[gpui::test]
 fn boundary_titles_and_tree_clicks(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -867,7 +788,6 @@ fn boundary_titles_and_tree_clicks(cx: &mut TestAppContext) {
         tree.update(cx, |_, cx| cx.emit(TreeEvent::Open { item: item.clone(), focus: false }));
         cx.run_until_parked();
     };
-    // Showing a document from elsewhere, as Split at Caret does, still scrolls.
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, false, w, cx));
     assert_eq!(win.continuous(cx, 0), [ms.clone()], "the setting is for the tree alone");
     click(cx, &ms);
@@ -878,9 +798,6 @@ fn boundary_titles_and_tree_clicks(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// §6: a container opens in the view last used for it, now and when the
-/// project is opened again. A document with no children always opens in
-/// the Editor view, and is not remembered.
 #[gpui::test]
 fn containers_open_in_the_view_last_used(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -919,7 +836,6 @@ fn containers_open_in_the_view_last_used(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SH-8: the synopsis shows what is on disk, and what is typed in it is saved.
 #[gpui::test]
 fn the_synopsis_is_saved_as_it_is_typed(cx: &mut TestAppContext) {
     setup(cx);
@@ -947,11 +863,9 @@ fn the_synopsis_is_saved_as_it_is_typed(cx: &mut TestAppContext) {
     assert!(saved.contains('雨') && saved.contains('駅'), "{saved:?}");
 }
 
-/// SN-1: in the tree, Take snapshot applies to every selected document.
 #[gpui::test]
 fn snapshots_of_the_selected_documents(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    // Rows: Manuscript, A, B, Research, Trash.
     win.focus_tree(cx);
     win.press(cx, "down down shift-down ctrl-shift-s");
     cx.run_until_parked();
@@ -961,7 +875,6 @@ fn snapshots_of_the_selected_documents(cx: &mut TestAppContext) {
     assert_eq!(p.snapshots(&f.b).list().len(), 1);
 }
 
-/// TR-10: emptying the trash asks first, then deletes for good.
 #[gpui::test]
 fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -990,8 +903,6 @@ fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// CV-10, ED-43: splitting in the Continuous view adds a boundary in place,
-/// and the caret goes to the start of the new document.
 #[gpui::test]
 fn splitting_in_the_continuous_view_keeps_it(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
@@ -1009,7 +920,6 @@ fn splitting_in_the_continuous_view_keeps_it(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// ED-44, CV-5: a selection that crosses documents is no title; nothing is split.
 #[gpui::test]
 fn a_title_cannot_cross_documents(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
@@ -1025,9 +935,6 @@ fn a_title_cannot_cross_documents(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-// ------------------------------------------------------------ find and replace (§5.12, §8.2)
-
-/// Gives documents A and B of the fixture these texts.
 fn set_texts(f: &Fixture, a: &str, b: &str) {
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.save_text(&f.a, notation::read_document(a), Vec::new());
@@ -1035,7 +942,6 @@ fn set_texts(f: &Fixture, a: &str, b: &str) {
     p.queue().flush(Duration::from_secs(5)).unwrap();
 }
 
-/// A pane's selection as ((para, off), (para, off)).
 fn selected(cx: &mut TestAppContext, pane: &Entity<Pane>) -> ((usize, usize), (usize, usize)) {
     pane.read_with(cx, |p, cx| {
         let s = p.selection(cx).expect("a document");
@@ -1048,7 +954,6 @@ fn find_count(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Option<(Option<us
     pane.update(cx, |p, cx| p.find_count(cx))
 }
 
-/// Fills a pane's replace field and runs Replace all.
 fn replace_all(cx: &mut TestAppContext, win: &Win, pane: &Entity<Pane>, with: &'static str) {
     let input = pane.read_with(cx, |p, _| p.replace_input().expect("the replace field").clone());
     win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value(with, w, cx)));
@@ -1056,9 +961,6 @@ fn replace_all(cx: &mut TestAppContext, win: &Win, pane: &Entity<Pane>, with: &'
     cx.run_until_parked();
 }
 
-/// ED-32: Mod+F opens the find bar; matches are found as the query is
-/// typed, Enter and F3 go through them round past the end, and Esc closes
-/// the bar with the current match selected.
 #[gpui::test]
 fn the_find_bar_goes_through_matches(cx: &mut TestAppContext) {
     setup(cx);
@@ -1089,14 +991,12 @@ fn the_find_bar_goes_through_matches(cx: &mut TestAppContext) {
     assert!(win.editor_focused(cx, 0));
     assert_eq!(selected(cx, &pane), ((1, 0), (1, 3)), "the caret stays at the match");
 
-    // Esc in the text closes the bar too.
     win.press(cx, "ctrl-f");
     win.focus_pane(cx, 0);
     assert!(pane.read_with(cx, |p, _| p.find_open()) && win.editor_focused(cx, 0));
     win.press(cx, "escape");
     assert!(!pane.read_with(cx, |p, _| p.find_open()));
 
-    // Enter right after Mod+F, the query selected, keeps it.
     win.press(cx, "ctrl-f");
     win.press(cx, "enter");
     assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)), Some("猫".to_string()));
@@ -1104,7 +1004,6 @@ fn the_find_bar_goes_through_matches(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// ED-33, SN-3: Replace all is one undo step, after an automatic snapshot.
 #[gpui::test]
 fn replace_all_is_one_undo_step(cx: &mut TestAppContext) {
     setup(cx);
@@ -1130,8 +1029,6 @@ fn replace_all_is_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(snaps[0].title, "A");
 }
 
-/// The automatic snapshots of a document, newest first, with their texts,
-/// once the writes queued so far are done.
 fn auto_snapshots(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> Vec<(Option<Reason>, String)> {
     win.ws.read_with(cx, |ws, cx| {
         let p = ws.project().read(cx).project();
@@ -1145,8 +1042,6 @@ fn auto_snapshots(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> Vec<(Optio
     })
 }
 
-/// SN-3: Format paragraph indentation over a whole document keeps the text
-/// before as an automatic snapshot; over some of its paragraphs it does not.
 #[gpui::test]
 fn formatting_a_whole_document_snapshots_it(cx: &mut TestAppContext) {
     setup(cx);
@@ -1168,14 +1063,11 @@ fn formatting_a_whole_document_snapshots_it(cx: &mut TestAppContext) {
     format(cx);
     assert_eq!(text(cx, &doc), "　一\n　二");
     assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Format), "　一\n二".to_string())]);
-    // Nothing left to change: no snapshot.
     format(cx);
     assert_eq!(auto_snapshots(cx, &win, &f.a).len(), 1);
     win.close(cx);
 }
 
-/// SN-3: with the setting on, the first edit of the day keeps the text
-/// before it, once, even across a restart. Off, it keeps nothing.
 #[gpui::test]
 fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -1203,7 +1095,6 @@ fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
     win.type_text(cx, "え");
     cx.run_until_parked();
     assert_eq!(auto_snapshots(cx, &win, &f.a).len(), 1, "today's is on disk already");
-    // Another document has its own first edit.
     win.open_item(cx, &f.b);
     win.focus_pane(cx, 0);
     win.type_text(cx, "お");
@@ -1212,8 +1103,6 @@ fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SN-4: the setting for how many automatic snapshots a document keeps
-/// reaches the open project.
 #[gpui::test]
 fn snapshot_limit_setting_applies(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -1228,8 +1117,6 @@ fn snapshot_limit_setting_applies(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SN-1: Take snapshot with title asks for the title, then takes it;
-/// Esc leaves without one.
 #[gpui::test]
 fn snapshot_with_title(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -1245,7 +1132,6 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
     win.press(cx, "escape");
     assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_none()));
     ask(cx);
-    // A click in the field is not one outside the panel.
     win.with(cx, |w, cx| {
         let (position, modifiers, button) = (point(px(640.0), px(116.0)), Modifiers::default(), MouseButton::Left);
         let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
@@ -1269,14 +1155,10 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
     assert_eq!((snaps[0].kind, snaps[0].title.as_str()), (SnapshotKind::Manual, "初稿"));
 }
 
-/// SN-1: run from the palette while the tree has focus, Take snapshot with
-/// title applies to the documents selected in the tree; an editor command
-/// still applies to the pane's text.
 #[gpui::test]
 fn snapshot_with_title_from_the_palette(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    // Rows: Manuscript, A, B, Research, Trash; the tree is at A, which the pane shows.
     win.focus_tree(cx);
     win.press(cx, "up up up down shift-down ctrl-shift-p");
     let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("the palette").clone());
@@ -1287,7 +1169,6 @@ fn snapshot_with_title_from_the_palette(cx: &mut TestAppContext) {
     win.type_text(cx, "章");
     win.press(cx, "enter");
     cx.run_until_parked();
-    // An editor command run from there still goes to the pane's text.
     win.focus_tree(cx);
     win.press(cx, "ctrl-shift-p");
     let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("the palette").clone());
@@ -1304,8 +1185,6 @@ fn snapshot_with_title_from_the_palette(cx: &mut TestAppContext) {
     }
 }
 
-/// ED-34: "Within selection" keeps the matches, and Replace all, to the
-/// selection the bar was opened with.
 #[gpui::test]
 fn replace_all_within_the_selection(cx: &mut TestAppContext) {
     setup(cx);
@@ -1314,7 +1193,6 @@ fn replace_all_within_the_selection(cx: &mut TestAppContext) {
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let pane = win.pane(cx, 0);
-    // Across paragraphs, so the selection is not taken as the query.
     pane.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(0, 3)..Pos::new(1, 9), cx)));
     win.press(cx, "ctrl-h");
     win.type_text(cx, "猫");
@@ -1328,8 +1206,6 @@ fn replace_all_within_the_selection(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// ED-37, ED-53: in the Continuous view the find bar covers every document,
-/// and Replace all across them is undone at once.
 #[gpui::test]
 fn replace_all_across_the_continuous_view(cx: &mut TestAppContext) {
     setup(cx);
@@ -1358,8 +1234,6 @@ fn replace_all_across_the_continuous_view(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// ED-35: with "Include ruby text", a reading matches and is highlighted,
-/// but Replace leaves it alone.
 #[gpui::test]
 fn readings_are_found_but_not_replaced(cx: &mut TestAppContext) {
     setup(cx);
@@ -1382,9 +1256,6 @@ fn readings_are_found_but_not_replaced(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SR-1, SR-4: Mod+Shift+F searches the project as the query is typed;
-/// Enter opens each match, and F3 goes on from the last match of one item
-/// into the next.
 #[gpui::test]
 fn project_search_opens_matches(cx: &mut TestAppContext) {
     setup(cx);
@@ -1418,7 +1289,6 @@ fn project_search_opens_matches(cx: &mut TestAppContext) {
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
     assert_eq!(selected(cx, &pane), ((0, 12), (0, 15)), "going back, the last match of the item before");
 
-    // A query of the writer's own goes round in the item.
     let input = pane.read_with(cx, |p, _| p.find_input().expect("the find bar").clone());
     win.focus_input(cx, &input);
     win.type_text(cx, "と");
@@ -1430,8 +1300,6 @@ fn project_search_opens_matches(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SR-1, SR-4: until the first new batch, Enter opens a visible row
-/// with the query that produced it, not the one being searched.
 #[gpui::test]
 fn project_search_keeps_the_query_with_its_rows(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -1443,7 +1311,6 @@ fn project_search_keeps_the_query_with_its_rows(cx: &mut TestAppContext) {
 
     win.with(cx, |w, cx| search.update(cx, |s, cx| {
         s.set_query("四", w, cx);
-        // The foreground update cannot have received the new batch yet.
         assert_eq!(s.results()[0].id, f.a);
         s.step(true, cx);
     }));
@@ -1457,8 +1324,6 @@ fn project_search_keeps_the_query_with_its_rows(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SR-1: the results follow the project. An item whose text is edited is
-/// searched again on its own; one moved to the trash leaves the results.
 #[gpui::test]
 fn project_search_results_follow_edits(cx: &mut TestAppContext) {
     setup(cx);
@@ -1477,7 +1342,6 @@ fn project_search_results_follow_edits(cx: &mut TestAppContext) {
     };
     assert_eq!(found(cx), [(f.a.clone(), vec![0..3]), (f.b.clone(), vec![6..9])]);
 
-    // Typed in front of A's match.
     win.focus_pane(cx, 0);
     win.type_text(cx, "白い");
     cx.run_until_parked();
@@ -1494,8 +1358,6 @@ fn project_search_results_follow_edits(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SH-5: the title bar's field searches the project as it is typed and
-/// opens the results with Enter; a leading > opens the command palette.
 #[gpui::test]
 fn the_title_bar_field_searches_or_runs_commands(cx: &mut TestAppContext) {
     setup(cx);
@@ -1515,7 +1377,6 @@ fn the_title_bar_field_searches_or_runs_commands(cx: &mut TestAppContext) {
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
     let pane = win.pane(cx, 0);
     assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)));
-    // A query searched in the sidebar shows in the field too.
     win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(Some("犬".to_string()), false, w, cx)));
     cx.run_until_parked();
     assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "犬");
@@ -1535,9 +1396,6 @@ fn the_title_bar_field_searches_or_runs_commands(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SR-3: a match in a synopsis opens its item and is selected in the
-/// inspector, once the synopsis is read, while the focus stays in the
-/// search field. A folder's match is the folder's, not its child's.
 #[gpui::test]
 fn a_synopsis_match_is_selected_in_the_inspector(cx: &mut TestAppContext) {
     setup(cx);
@@ -1582,8 +1440,6 @@ fn a_synopsis_match_is_selected_in_the_inspector(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SR-5: Replace in project shows every change first; the items left
-/// checked change, after an automatic snapshot, as one step the tree undoes.
 #[gpui::test]
 fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     setup(cx);
@@ -1628,7 +1484,6 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     let synopsis = project.read_with(cx, |m, _| m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap());
     assert_eq!(synopsis, "狐の話");
 
-    // Back to the Tree tab, where Mod+Z undoes the tree's last command.
     search.update(cx, |_, cx| cx.emit(SearchEvent::ShowTree));
     cx.run_until_parked();
     win.with(cx, frame);
@@ -1656,9 +1511,6 @@ fn emit(cx: &mut TestAppContext, win: &Win, ev: TreeEvent) {
     win.with(cx, frame);
 }
 
-/// §4.3 Duplicate copies an item as it is now, open text included, right
-/// after it, and selects the copy; Delete permanently asks first, then
-/// deletes only what was chosen from the trash.
 #[gpui::test]
 fn duplicate_and_delete_permanently(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -1675,7 +1527,6 @@ fn duplicate_and_delete_permanently(cx: &mut TestAppContext) {
     let body = project.read_with(cx, |p, cx| p.current_body(&copy, cx).unwrap().plain_text());
     assert_eq!(body, "甲一二三", "the open document's text as it is now");
 
-    // Not in the trash: refused, with nothing asked.
     emit(cx, &win, TreeEvent::Run(TreeCommand::DeletePermanently, vec![copy.clone()]));
     assert!(!cx.has_pending_prompt());
     tree.update(cx, |t, cx| t.trash(&[copy.clone(), f.b.clone()], cx));
@@ -1692,30 +1543,26 @@ fn duplicate_and_delete_permanently(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// §4.3 "Open in ▸": a chosen pane, or a new one; several items open in
-/// the Continuous view there. Each pane is offered by what it shows.
 #[gpui::test]
 fn open_in_a_chosen_pane(cx: &mut TestAppContext) {
+    use ruqoku_ui::tree::PaneTarget;
     let (f, win) = start(cx);
-    emit(cx, &win, TreeEvent::OpenIn { items: vec![f.b.clone()], pane: None });
+    emit(cx, &win, TreeEvent::OpenIn { items: vec![f.b.clone()], target: PaneTarget::New });
     assert_eq!(win.items(cx), [None, Some(f.b.clone())]);
     assert_eq!(win.active(cx), 1);
-    emit(cx, &win, TreeEvent::OpenIn { items: vec![f.a.clone()], pane: Some(0) });
+    emit(cx, &win, TreeEvent::OpenIn { items: vec![f.a.clone()], target: PaneTarget::Existing(0) });
     assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())]);
     assert_eq!(win.active(cx), 0);
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.pane_titles(cx)), ["A", "B"]);
 
     let both = vec![f.a.clone(), f.b.clone()];
-    emit(cx, &win, TreeEvent::OpenIn { items: both.clone(), pane: Some(1) });
+    emit(cx, &win, TreeEvent::OpenIn { items: both.clone(), target: PaneTarget::Existing(1) });
     assert_eq!(win.continuous(cx, 1), both);
     let two = cx.update(|cx| cx.t_args("pane.n_items", &[("n", "2")]));
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.pane_titles(cx)), ["A".to_string(), two]);
     win.close(cx);
 }
 
-/// TR-9: the filter keeps matching titles and their ancestors, however the
-/// tree is expanded; Down goes on to the first match and Escape empties it.
-/// The rows draw with the label tint and character counts (§15).
 #[gpui::test]
 fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -1740,7 +1587,6 @@ fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
     win.focus_input(cx, &input);
     win.type_text(cx, "B");
     assert_eq!(rows(cx), [ms.clone(), f.b.clone()]);
-    // The manuscript's first child, A, is filtered out: Right goes to B.
     win.press(cx, "down left right enter");
     assert_eq!(win.items(cx), [Some(f.b.clone())], "Down went to the match, Right came back to it, Enter opened it");
 
@@ -1749,7 +1595,6 @@ fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
     assert!(!tree.read_with(cx, |t, _| t.filtering()));
     assert!(rows(cx).len() > 3);
 
-    // With nothing matching, Enter leaves the keys in the filter.
     win.type_text(cx, "zzz");
     win.press(cx, "enter");
     win.type_text(cx, "z");
@@ -1767,8 +1612,6 @@ fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// TR-8: text files dropped on the tree become documents where they land,
-/// in one undo step; other files are left out.
 #[gpui::test]
 fn text_files_dropped_on_the_tree_become_documents(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -1798,9 +1641,6 @@ fn text_files_dropped_on_the_tree_become_documents(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// EX-10 to EX-12, EX-14: "Import text files…" lists the documents the
-/// files become as the choices change, makes them after the selected item
-/// in one undo step, and keeps the choice for the next import.
 #[gpui::test]
 fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     use ruqoku_core::import::{Choice, Source, Split};
@@ -1808,7 +1648,6 @@ fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     let dir = tempfile::TempDir::new().unwrap();
     let novel = dir.path().join("連載.txt");
     let text = "前書き\r\n第一話　出会い\r\n\r\n今日（きょう）は晴れ。\r\n\r\n第二話\r\n｜大《・》｜事《・》な話。\r\n";
-    // UTF-16 with a byte order mark (EX-10).
     let bytes: Vec<u8> = "\u{FEFF}".chars().chain(text.chars()).collect::<String>().encode_utf16().flat_map(u16::to_le_bytes).collect();
     fs::write(&novel, bytes).unwrap();
     let png = dir.path().join("map.png");
@@ -1816,7 +1655,6 @@ fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     let tree = win.tree(cx);
     win.focus_tree(cx);
     tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(&f.a), cx));
-    // From the Search tab, the tree comes back to show what was imported.
     win.press(cx, "ctrl-shift-f");
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Search);
 
@@ -1834,7 +1672,6 @@ fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     dialog.update(cx, |d, cx| d.set_source(Source::Narou, cx));
     win.with(cx, |w, cx| dialog.update(cx, |d, cx| d.set_split(Split::Episodes, w, cx)));
     assert_eq!(titles(cx, &dialog), ["連載", "第一話　出会い", "第二話"]);
-    // A pattern that is not one imports nothing, from the field or the dialog.
     win.with(cx, |w, cx| dialog.update(cx, |d, cx| d.set_split(Split::Pattern, w, cx)));
     win.type_text(cx, "第(");
     cx.run_until_parked();
@@ -1864,25 +1701,18 @@ fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-z");
     assert_eq!(tree_titles(cx, &win), ["A", "B"], "one undo takes the import back");
 
-    // The next import starts as this one was left; Esc leaves without one.
     let dialog = open_dialog(cx);
     assert_eq!(dialog.read_with(cx, |d, _| d.choice().clone()), kept);
     win.press(cx, "escape");
     assert!(win.ws.read_with(cx, |ws, _| ws.import_dialog().is_none()));
     assert_eq!(tree_titles(cx, &win), ["A", "B"]);
 
-    // With no text file among them, nothing opens.
     let png = png.clone();
     win.ws(cx, move |ws, w, cx| ws.open_import(vec![png], None, w, cx));
     assert!(win.ws.read_with(cx, |ws, _| ws.import_dialog().is_none()));
     win.close(cx);
 }
 
-/// EX-5 to EX-7, EX-9: "Export…" lists the files its choice writes and
-/// writes them where asked, open text as it is in memory. Research and
-/// items left out of export are not written (EX-6), and nothing is written
-/// into the project's folder. A file already there is replaced only when the
-/// writer says so, and the notice offers the folder.
 #[gpui::test]
 fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
     use ruqoku_core::export::{Scope, Split, Titles};
@@ -1917,7 +1747,6 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
     assert_eq!(names(cx), ["01_t.txt"], "named after the project");
     let out = tempfile::TempDir::new().unwrap();
     let dir = out.path().to_path_buf();
-    // Enter in the dialog asks for a folder.
     let export_to = |cx: &mut TestAppContext, to: &Path| {
         win.press(cx, "enter");
         let to = to.to_path_buf();
@@ -1931,12 +1760,10 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
     let action = notices.read_with(cx, |n, _| n.list().iter().find_map(|n| n.action.clone()));
     assert_eq!(action, Some(NoticeAction::OpenFolder(dir.clone())));
 
-    // From the tree's menu, the items it was opened on.
     fs::write(dir.join("01_B.txt"), "old").unwrap();
     emit(cx, &win, TreeEvent::Run(TreeCommand::Export, vec![f.b.clone()]));
     assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.choice().scope), Scope::Selection);
     assert_eq!(names(cx), ["01_B.txt"]);
-    // Not into the project's own folder (EX-9).
     export_to(cx, &f.root.join("items"));
     assert!(!f.root.join("items").join("01_B.txt").exists());
     let refused = cx.update(|cx| cx.t("export.inside_project"));
@@ -1956,7 +1783,6 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// MD-9: "Include in export" off for a whole subtree in one step.
 #[gpui::test]
 fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -1977,10 +1803,6 @@ fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// MD-1 to MD-5: in Project settings, labels and statuses are renamed,
-/// reordered, added and deleted, their fields retitled, and keywords
-/// merged. Taking a value off items asks first. Enter in a field whose
-/// text is selected keeps the text.
 #[gpui::test]
 fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -2009,8 +1831,6 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     let name_field =
         |cx: &mut TestAppContext, kind, id: &str| values.read_with(cx, |v, _| v.name_field(kind, id).unwrap());
     let text = |cx: &mut TestAppContext, input: &Entity<InputState>| input.read_with(cx, |s, _| s.value().to_string());
-    // Focuses a field with its text selected, as after clicking into it and
-    // selecting everything, types over it and presses Enter.
     let retype = |cx: &mut TestAppContext, input: &Entity<InputState>, typed: &str| {
         sw.with(cx, |w, cx| {
             input.update(cx, |s, cx| {
@@ -2023,14 +1843,12 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
         sw.press(cx, "enter");
     };
 
-    // MD-1: renamed in place; the item keeps the label it names by ID.
     let red_field = name_field(cx, ValueKind::Label, &red);
     retype(cx, &red_field, "視点");
     assert_eq!(manifest(cx).label(&red).unwrap().name, "視点");
     let item_label =
         |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().label.clone());
     assert_eq!(item_label(cx), Some(red.clone()));
-    // A name another label has is refused, and the field shows the name kept.
     let orange_field = name_field(cx, ValueKind::Label, &orange);
     retype(cx, &orange_field, "視点");
     assert_eq!(manifest(cx).label(&orange).unwrap().name, "Orange");
@@ -2038,7 +1856,6 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     let taken = cx.update(|cx| cx.t("tree.error.name_taken"));
     assert_eq!(values.read_with(cx, |v, _| v.error().map(str::to_string)), Some(taken));
 
-    // MD-2: the field's own title, and Enter over a selected title keeps it.
     let title = values.read_with(cx, |v, _| v.title_field(ValueKind::Label));
     retype(cx, &title, "視点人物");
     assert_eq!(manifest(cx).label_title, "視点人物");
@@ -2054,7 +1871,6 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     sw.press(cx, "backspace enter");
     assert_eq!(manifest(cx).label_title, "Label", "an empty title is the default again");
 
-    // Reordered, and a new status takes a free name, selected to type over.
     values.update(cx, |v, cx| v.shift(ValueKind::Label, &red, 1, cx));
     assert_eq!(manifest(cx).labels[1].id, red);
     let added = sw.with(cx, |w, cx| values.update(cx, |v, cx| v.add(ValueKind::Status, w, cx))).unwrap();
@@ -2064,7 +1880,6 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     sw.press(cx, "enter");
     assert_eq!(manifest(cx).status(&added).unwrap().name, "保留");
 
-    // A status no item has goes at once; a label in use asks first.
     sw.with(cx, |w, cx| values.update(cx, |v, cx| v.delete(ValueKind::Status, todo.clone(), w, cx)));
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
@@ -2084,7 +1899,6 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     assert_eq!(item_label(cx), None);
     assert!(values.read_with(cx, |v, _| v.name_field(ValueKind::Label, &red).is_none()), "its row goes");
 
-    // MD-5: a keyword given another's name is merged into it once confirmed.
     let yoru_field = name_field(cx, ValueKind::Keyword, &yoru);
     retype(cx, &yoru_field, "夜");
     assert!(cx.has_pending_prompt());
@@ -2112,9 +1926,6 @@ fn mode(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Option<WritingMode> {
     pane.read_with(cx, |p, cx| p.mode(cx))
 }
 
-/// PN-6: each pane goes back and forward through what it showed, each
-/// place in its view and writing mode, with its caret. A new place drops
-/// those ahead; one whose item is gone is passed over.
 #[gpui::test]
 fn panes_go_back_and_forward(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -2138,7 +1949,6 @@ fn panes_go_back_and_forward(cx: &mut TestAppContext) {
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
     assert_eq!(mode(cx, &pane), Some(WritingMode::Vertical));
 
-    // A view is a place of its own.
     win.press(cx, "ctrl-1");
     assert_eq!(win.continuous(cx, 0), [f.b.clone()]);
     win.press(cx, "alt-left");
@@ -2147,13 +1957,11 @@ fn panes_go_back_and_forward(cx: &mut TestAppContext) {
     win.press(cx, "alt-right");
     assert_eq!(win.continuous(cx, 0), [f.b.clone()]);
 
-    // Going somewhere new from the middle drops what was ahead.
     win.press(cx, "alt-left alt-left");
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
     win.open_item(cx, &f.b);
     assert_eq!(can(cx), (true, false));
 
-    // B's Editor and Continuous places go with B.
     let project = win.project(cx);
     win.open_item(cx, &f.a);
     project.update(cx, |p, cx| {
@@ -2168,9 +1976,6 @@ fn panes_go_back_and_forward(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// PN-5: a locked pane ignores requests from the tree, which go to the
-/// next pane that is not locked, or to a new one when every pane is. It
-/// stays locked when the project opens again; a split from it does not.
 #[gpui::test]
 fn locked_panes_keep_what_they_show(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -2181,18 +1986,15 @@ fn locked_panes_keep_what_they_show(cx: &mut TestAppContext) {
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
     assert!(win.pane(cx, 1).read_with(cx, |p, _| p.is_locked()));
 
-    // A click in the tree, which keeps focus.
     win.focus_tree(cx);
     emit(cx, &win, TreeEvent::Open { item: f.b.clone(), focus: false });
     assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())], "B went to the pane not locked");
     assert_eq!(win.active(cx), 0, "which became active");
 
-    // The locked pane still takes the writer back to what it shows.
     win.focus_pane(cx, 1);
     emit(cx, &win, TreeEvent::Open { item: f.a.clone(), focus: true });
     assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())]);
     assert_eq!(win.active(cx), 1);
-    // But its own keys still move it.
     win.press(cx, "alt-pagedown");
     assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.b.clone())]);
     win.press(cx, "alt-left");
@@ -2201,7 +2003,6 @@ fn locked_panes_keep_what_they_show(cx: &mut TestAppContext) {
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
     win.focus_tree(cx);
     emit(cx, &win, TreeEvent::Open { item: f.a.clone(), focus: false });
-    // The new pane is to the right of the active one.
     assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone()), Some(f.a.clone())], "a new pane, as all were locked");
     assert!(!win.pane(cx, 1).read_with(cx, |p, _| p.is_locked()), "a split is not locked");
     win.close(cx);
@@ -2212,9 +2013,6 @@ fn locked_panes_keep_what_they_show(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// §16.2: `Alt+PageDown` and `Alt+PageUp` show the next and previous
-/// document in the Editor view, and move the Continuous view's caret to
-/// the next and previous document in it.
 #[gpui::test]
 fn previous_and_next_document(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -2238,9 +2036,6 @@ fn previous_and_next_document(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// §4.5: the last segment of the breadcrumb is the title, edited in
-/// place. Enter keeps what is typed and goes back to the text; Esc keeps
-/// the old title. A fixed root keeps its name.
 #[gpui::test]
 fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -2274,7 +2069,6 @@ fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
     assert_eq!(title_of(cx), "zed");
     assert!(pane.read_with(cx, |p, _| p.title_input().is_none()));
 
-    // Moving on from the field keeps what was typed.
     edit(cx);
     win.type_text(cx, "yo");
     win.press(cx, "alt-pagedown");
@@ -2287,10 +2081,6 @@ fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-// ------------------------------------------------------------ changes made outside Ruqoku (§14.3)
-
-/// Scans `paths` as a batch from the folder watcher and takes what it found,
-/// as the workspace does when the folder has been quiet (AS-11).
 fn outside(cx: &mut TestAppContext, win: &Win, paths: &[PathBuf]) {
     let batch = ruqoku_core::watch::Batch { paths: paths.iter().cloned().collect(), everything: false };
     let scanner = win.ws.read_with(cx, |ws, cx| ws.project().read(cx).project().scanner());
@@ -2307,9 +2097,6 @@ fn flush(cx: &mut TestAppContext, win: &Win) {
     let _ = q.flush(Duration::from_secs(5));
 }
 
-/// AS-18, AS-13: an open document with nothing pending reloads silently, its
-/// caret on the same text and its undo history cleared (ED-54); the file is
-/// not written back. Items changed outside follow in the tree.
 #[gpui::test]
 fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -2318,7 +2105,6 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
     win.type_text(cx, "四");
     flush(cx, &win);
     assert_eq!(win.caret(cx, 0), (0, "一二三四".len()));
-    // Another program puts a paragraph before it, with its own line endings.
     let theirs = "前置き\r\n一二三四\r\n";
     fs::write(text_path(&f, &f.a), theirs).unwrap();
     let meta = f.root.join("items").join(&f.b).join("item.toml");
@@ -2332,7 +2118,6 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.b).unwrap().title.clone()), "B from git");
     flush(cx, &win);
     assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), theirs, "a reload writes nothing");
-    // What is typed next is saved over their version.
     win.type_text(cx, "五");
     flush(cx, &win);
     assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), "前置き\n一二三四五\n");
@@ -2340,8 +2125,6 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// AS-18, AS-12: a document with typing not yet saved keeps it; the write
-/// is held as a conflict, and "Compare" shows both versions (AS-12).
 #[gpui::test]
 fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -2364,8 +2147,6 @@ fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// AS-12, AS-13: "Use theirs" on an item's metadata brings their version into
-/// the tree, though the batch that saw it came and went while it was held.
 #[gpui::test]
 fn their_metadata_is_taken_on_use_theirs(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -2391,7 +2172,6 @@ fn their_metadata_is_taken_on_use_theirs(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// IM-10: a document with a composition in progress is not reloaded under it.
 #[gpui::test]
 fn a_composition_is_not_reloaded_under(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler;
@@ -2408,7 +2188,6 @@ fn a_composition_is_not_reloaded_under(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// AS-20: the load report offers "Save repairs", which writes them.
 #[gpui::test]
 fn repairs_are_saved_from_the_report(cx: &mut TestAppContext) {
     setup(cx);
@@ -2433,8 +2212,6 @@ fn repairs_are_saved_from_the_report(cx: &mut TestAppContext) {
     assert!(!p.has_unsaved_repairs());
 }
 
-/// AS-13, AS-20: an item that arrives from outside with its parent missing
-/// is reported, with "Save repairs".
 #[gpui::test]
 fn outside_items_needing_repair_are_reported(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -2455,8 +2232,6 @@ fn outside_items_needing_repair_are_reported(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// AS-10: the recovery dialog sets the whole recovered text beside the text
-/// on disk.
 #[gpui::test]
 fn recovery_shows_whole_texts(cx: &mut TestAppContext) {
     setup(cx);
@@ -2469,10 +2244,6 @@ fn recovery_shows_whole_texts(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SH-20 to SH-24: Settings ▸ Keyboard finds commands by name in either
-/// language or by keys, takes keys by their being pressed, shows a conflict
-/// before reassigning, removes and resets keys, and writes the changes to
-/// keymap.toml; they apply at once.
 #[gpui::test]
 fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     setup(cx);
@@ -2528,20 +2299,17 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
         sw.with(cx, frame);
     };
 
-    // SH-20: by name in either language.
     query(cx, "ペインを右");
     assert_eq!(shown(cx), [split.id]);
     query(cx, "split pane r");
     assert_eq!(shown(cx), [split.id]);
     query(cx, "");
 
-    // SH-21: Esc while recording cancels and leaves the page open.
     record(cx, Recording::Add(row(split)));
     sw.press(cx, "escape");
     assert_eq!(editor.read_with(cx, |e, _| e.recording()), None);
     assert!(!closed.get(), "Esc went to the recording, not to the page");
     assert_eq!(keys_of(cx, split), ["ctrl-\\"]);
-    // Keys pressed are added, and work at once (SH-24).
     record(cx, Recording::Add(row(split)));
     sw.press(cx, "f7");
     assert_eq!(keys_of(cx, split), ["ctrl-\\", "f7"]);
@@ -2549,15 +2317,13 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     win.press(cx, "f7");
     assert_eq!(win.panes(cx).len(), 2);
 
-    // Keys another command has are shown first; Cancel leaves both.
     in_settings(cx);
     record(cx, Recording::Add(row(close)));
     sw.press(cx, "f7");
-    assert_eq!(editor.read_with(cx, |e, _| e.conflict().map(|c| c.with.clone())), Some(vec![row(split)]));
+    assert_eq!(editor.read_with(cx, |e, _| e.conflict().map(|c| c.rivals.clone())), Some(vec![row(split)]));
     editor.update(cx, |e, cx| e.cancel(cx));
     assert_eq!(keys_of(cx, close), ["ctrl-w"]);
     assert_eq!(keys_of(cx, split), ["ctrl-\\", "f7"]);
-    // Reassign moves them.
     record(cx, Recording::Add(row(close)));
     sw.press(cx, "f7");
     editor.update(cx, |e, cx| e.reassign(cx));
@@ -2567,7 +2333,6 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     win.press(cx, "f7");
     assert_eq!(win.panes(cx).len(), 1);
 
-    // SH-23: written to keymap.toml as overrides.
     queue.flush(Duration::from_secs(5)).unwrap();
     let (saved, problem) = Overrides::load_from(&file);
     assert!(problem.is_none());
@@ -2578,7 +2343,6 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
         (vec!["ctrl-\\".to_string()], vec!["ctrl-w".into(), "f7".into()])
     );
 
-    // SH-20: by keys.
     in_settings(cx);
     record(cx, Recording::Search);
     sw.press(cx, "ctrl-r");
@@ -2586,8 +2350,6 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     editor.update(cx, |e, cx| e.clear_search_keys(cx));
     assert!(shown(cx).len() > 100);
 
-    // Recording ends when the focus moves, so typing in the search field
-    // types there.
     record(cx, Recording::Add(row(split)));
     let input = editor.read_with(cx, |e, _| e.query().clone());
     sw.focus_input(cx, &input);
@@ -2597,15 +2359,12 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     assert_eq!(keys_of(cx, split), ["ctrl-\\"]);
     query(cx, "");
 
-    // A key the row has already changes nothing.
     record(cx, Recording::Add(row(close)));
     sw.press(cx, "f7");
     assert_eq!(editor.read_with(cx, |e, _| e.recording()), None);
     assert_eq!(keys_of(cx, close), ["ctrl-w", "f7"]);
     assert!(editor.read_with(cx, |e, _| e.conflict().is_none()));
 
-    // SH-22: a reset that would put back keys another command has been
-    // given since shows them first (SH-21).
     record(cx, Recording::Add(row(split)));
     sw.press(cx, "ctrl-w");
     editor.update(cx, |e, cx| e.reassign(cx));
@@ -2614,7 +2373,7 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
         (vec!["ctrl-\\".to_string(), "ctrl-w".into()], vec!["f7".into()])
     );
     editor.update(cx, |e, cx| e.reset(row(close), cx));
-    let conflict = editor.read_with(cx, |e, _| e.conflict().map(|c| (c.row, c.with.clone())));
+    let conflict = editor.read_with(cx, |e, _| e.conflict().map(|c| (c.row, c.rivals.clone())));
     assert_eq!(conflict, Some((row(close), vec![row(split)])), "shown under the row whose reset was clicked");
     assert_eq!(keys_of(cx, close), ["f7"], "nothing changes before the choice");
     editor.update(cx, |e, cx| e.cancel(cx));
@@ -2623,7 +2382,6 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     editor.update(cx, |e, cx| e.reassign(cx));
     assert_eq!((keys_of(cx, split), keys_of(cx, close)), (vec!["ctrl-\\".to_string()], vec!["ctrl-w".into()]));
 
-    // SH-21, SH-22: a key removed, then the command reset.
     let ctrl_w = Keys::parse("ctrl-w", cx.update(|cx| keymap::platform(cx))).unwrap();
     editor.update(cx, |e, cx| e.remove(row(close), &ctrl_w, cx));
     assert!(keys_of(cx, close).is_empty());
@@ -2635,7 +2393,6 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-w");
     assert_eq!(win.panes(cx).len(), 1);
 
-    // SH-22: Reset all asks first.
     in_settings(cx);
     record(cx, Recording::Add(row(split)));
     sw.press(cx, "f8");
@@ -2659,8 +2416,6 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// SH-23, AR-18: a keymap.toml that cannot be read is not overwritten from
-/// the shortcut editor.
 #[gpui::test]
 fn an_unreadable_keymap_is_kept(cx: &mut TestAppContext) {
     setup(cx);
@@ -2695,9 +2450,6 @@ fn an_unreadable_keymap_is_kept(cx: &mut TestAppContext) {
     with(cx, &|w, _| w.remove_window());
 }
 
-// ------------------------------------------------------------ the interface language (§17)
-
-/// The names a new project stores in the language it was made in (IN-7).
 fn stored_names(p: &Project) -> Vec<String> {
     let m = p.manifest();
     let mut names: Vec<String> =
@@ -2708,11 +2460,6 @@ fn stored_names(p: &Project) -> Vec<String> {
     names
 }
 
-/// IN-2, IN-7: the interface language changes at once, without a restart, is
-/// remembered, and leaves the names stored in a project as they were.
-///
-/// The language is the application's, taken from its settings, so it is
-/// read through the app context rather than from anything global.
 #[gpui::test]
 fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     let dir = tempfile::TempDir::new().unwrap();
@@ -2723,7 +2470,6 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
         cx.set_global(AppFiles { queue: Arc::new(SaveQueue::new()), settings: settings.clone(), keymap: keymap_file });
     });
 
-    // A project made in English, holding a document with no title yet.
     let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
     let untitled = {
         let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
@@ -2742,14 +2488,11 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
 
     cx.update(toggle_language);
     assert_eq!(lang(cx), Lang::Ja);
-    // IN-2: what the window shows follows at once.
     assert_eq!(title(cx), Lang::Ja.t("item.untitled"));
     win.with(cx, frame);
-    // The choice is saved where the application's settings go.
     assert_eq!(cx.read_global::<EditorConfig, _>(|c, _| c.settings().language), Some(Lang::Ja));
     cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
     assert_eq!(AppSettings::load_from(&settings).0.language, Some(Lang::Ja));
-    // IN-7: names the project stored are its own, in the language they were written in.
     assert_eq!(win.ws.read_with(cx, |ws, cx| stored_names(ws.project().read(cx).project())), english);
 
     cx.update(toggle_language);

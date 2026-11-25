@@ -27,14 +27,12 @@ use ruqoku_core::text::{self, Strictness};
 use crate::fonts::{Face, FaceId, FontRegistry};
 use crate::shaping::{Dir, SGlyph, ShapeCache};
 
-/// Everything layout depends on besides the paragraph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     pub mode: WritingMode,
     /// The primary face first, then the fallback chain (§18.6).
     pub chain: Vec<FaceId>,
     pub size: f32,
-    /// Line pitch (TY-3).
     pub pitch: f32,
     /// Letter spacing in em (TY-5).
     pub letter_spacing: f32,
@@ -75,7 +73,6 @@ impl Style {
     }
 }
 
-/// How a positioned glyph is painted.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GlyphKind {
     /// The framework's glyph call; `(inline, block)` is the paint origin (AR-11).
@@ -109,7 +106,6 @@ pub struct PGlyph {
     pub block: f32,
 }
 
-/// A grapheme cluster's place (§20.3 "cluster table").
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClusterBox {
     pub start: u32,
@@ -125,7 +121,6 @@ pub struct ClusterBox {
 pub struct Line {
     pub start: usize,
     pub end: usize,
-    /// Index of the first cluster.
     pub first_cluster: usize,
     pub extent: f32,
 }
@@ -138,7 +133,6 @@ pub struct RubyBox {
     pub inline1: f32,
     pub block0: f32,
     pub block1: f32,
-    /// The ruby was cut to fit (TY-11).
     pub truncated: bool,
 }
 
@@ -172,19 +166,15 @@ pub struct ParagraphLayout {
     pub size: f32,
 }
 
-// ---------------------------------------------------------------- engine
-
-/// The text engine: fonts and caches shared by every layout.
 pub struct Engine {
     pub fonts: Arc<FontRegistry>,
     cache: Mutex<ShapeCache>,
-    /// Whether a `Tr` character has a vertical alternate in a face (TY-20).
-    tr: Mutex<HashMap<(FaceId, char), bool>>,
+    tr_vertical_alternate: Mutex<HashMap<(FaceId, char), bool>>,
 }
 
 impl Engine {
     pub fn new(fonts: Arc<FontRegistry>) -> Self {
-        Engine { fonts, cache: Mutex::new(ShapeCache::default()), tr: Mutex::new(HashMap::new()) }
+        Engine { fonts, cache: Mutex::new(ShapeCache::default()), tr_vertical_alternate: Mutex::new(HashMap::new()) }
     }
 
     fn shape(&self, face: &Face, dir: Dir, text: &str) -> Arc<[SGlyph]> {
@@ -192,13 +182,13 @@ impl Engine {
     }
 
     fn tr_has_alternate(&self, face: &Face, c: char) -> bool {
-        if let Some(&v) = self.tr.lock().unwrap().get(&(face.id, c)) {
+        if let Some(&v) = self.tr_vertical_alternate.lock().unwrap().get(&(face.id, c)) {
             return v;
         }
         let nominal = face.glyph_for(c);
         let g = crate::shaping::shape(face, Dir::Ttb, c.encode_utf8(&mut [0; 4]));
         let v = g.len() == 1 && Some(g[0].glyph) != nominal;
-        self.tr.lock().unwrap().insert((face.id, c), v);
+        self.tr_vertical_alternate.lock().unwrap().insert((face.id, c), v);
         v
     }
 
@@ -207,7 +197,6 @@ impl Engine {
         (c.hits, c.misses)
     }
 
-    /// Lays out one paragraph.
     pub fn layout(&self, para: &Paragraph, style: &Style) -> ParagraphLayout {
         let faces: Vec<Arc<Face>> = style.chain.iter().map(|&f| self.fonts.face(f)).collect();
         let base = self.shape_text(&para.text, style.size, style, &faces, style.tcy);
@@ -225,8 +214,6 @@ impl Engine {
         let breaks = break_lines(&para.text, &base, &units, style);
         position(para, &base, &rubies, &units, &breaks, style, &faces)
     }
-
-    // ------------------------------------------------ itemise + shape
 
     fn shape_text(&self, s: &str, size: f32, style: &Style, faces: &[Arc<Face>], tcy: Tcy) -> Shaped {
         let bounds = text::grapheme_boundaries(s);
@@ -263,7 +250,6 @@ impl Engine {
             };
             kinds.push(k);
         }
-        // TY-21: horizontal-in-vertical groups.
         let mut tcy_groups: Vec<Range<usize>> = Vec::new();
         if vertical && tcy != Tcy::Off {
             let max = if tcy == Tcy::UpToThreeDigits { 3 } else { 2 };
@@ -317,7 +303,6 @@ impl Engine {
         let mut adv = vec![0f32; n];
         let mut glyphs: Vec<RelGlyph> = Vec::new();
         let em = size;
-        // Runs of equal kind, cut at bounded length (AR-39).
         let mut i = 0;
         while i < n {
             match kinds[i] {
@@ -349,13 +334,7 @@ impl Engine {
                     i = r.end;
                 }
                 CK::Text { face, orient } => {
-                    let mut j = i + 1;
-                    while j < n && kinds[j] == kinds[i] && j - i < 256 {
-                        if j - i >= 96 && safe_cut(s, &bounds, j) {
-                            break;
-                        }
-                        j += 1;
-                    }
+                    let j = next_text_run_end(s, &bounds, &kinds, i);
                     let f = &faces[face as usize];
                     let dir = if vertical && orient == Orient::Upright { Dir::Ttb } else { Dir::Ltr };
                     let run_text = &s[bounds[i]..bounds[j]];
@@ -382,13 +361,14 @@ impl Engine {
         adv: &mut [f32],
         glyphs: &mut Vec<RelGlyph>,
     ) {
+        const TCY_CELL_FILL_RATIO: f32 = 0.95;
         let t = &s[bounds[r.start]..bounds[r.end]];
         let f = faces.iter().find(|f| f.covers(t)).unwrap_or(&faces[0]);
         let shaped = self.shape(f, Dir::Ltr, t);
         let s0 = size / f.upem;
         let natural: f32 = shaped.iter().map(|g| g.x_advance).sum::<f32>() * s0;
-        // Fit within the cell with a little air.
-        let k = if natural > size * 0.95 { size * 0.95 / natural } else { 1.0 };
+        let max_tcy_width = size * TCY_CELL_FILL_RATIO;
+        let k = if natural > max_tcy_width { max_tcy_width / natural } else { 1.0 };
         let sk = s0 * k;
         let gs = size * k;
         let w = natural * k;
@@ -411,8 +391,20 @@ impl Engine {
     }
 }
 
-/// Whether a run may be cut before cluster `j` with no shaping interaction:
-/// between two characters at U+3000 or above.
+const SOFT_SHAPING_RUN_CLUSTERS: usize = 96;
+const MAX_SHAPING_RUN_CLUSTERS: usize = 256;
+
+fn next_text_run_end(s: &str, bounds: &[usize], kinds: &[CK], start: usize) -> usize {
+    let mut j = start + 1;
+    while j < kinds.len() && kinds[j] == kinds[start] && j - start < MAX_SHAPING_RUN_CLUSTERS {
+        if j - start >= SOFT_SHAPING_RUN_CLUSTERS && safe_cut(s, bounds, j) {
+            break;
+        }
+        j += 1;
+    }
+    j
+}
+
 fn safe_cut(s: &str, bounds: &[usize], j: usize) -> bool {
     let prev = s[..bounds[j]].chars().next_back();
     let next = s[bounds[j]..].chars().next();
@@ -420,6 +412,36 @@ fn safe_cut(s: &str, bounds: &[usize], j: usize) -> bool {
         (Some(a), Some(b)) => (a as u32) >= 0x3000 && (b as u32) >= 0x3000,
         _ => false,
     }
+}
+
+fn distribute_ligature_advances(
+    first: usize,
+    len: usize,
+    scale: f32,
+    sums: &[f32],
+    has_glyph: &[bool],
+    adv: &mut [f32],
+) -> Vec<usize> {
+    let mut owner: Vec<usize> = (first..first + len).collect();
+    let mut k = 0;
+    while k < len {
+        if has_glyph[k] {
+            let mut m = k + 1;
+            while m < len && !has_glyph[m] {
+                m += 1;
+            }
+            let share = sums[k] / (m - k) as f32;
+            for x in k..m {
+                adv[first + x] = share * scale;
+                owner[x] = first + k;
+            }
+            k = m;
+        } else {
+            adv[first + k] = 0.0;
+            k += 1;
+        }
+    }
+    owner
 }
 
 #[allow(
@@ -440,7 +462,6 @@ fn place_run(
 ) {
     let s = size / f.upem;
     let base = bounds[first];
-    // Map each glyph to its grapheme.
     let cluster_of = |c: u32| -> usize {
         let abs = base + c as usize;
         let k = bounds[first..=end].partition_point(|&b| b <= abs);
@@ -448,33 +469,13 @@ fn place_run(
     };
     let mut per: Vec<(usize, &SGlyph)> = shaped.iter().map(|g| (cluster_of(g.cluster), g)).collect();
     per.sort_by_key(|(c, _)| *c);
-    // Advance per grapheme; graphemes without glyphs share their ligature's advance (ED-51).
     let advance = |g: &SGlyph| if dir == Dir::Ttb { -g.y_advance } else { g.x_advance };
-    let mut owner: Vec<usize> = (first..end).collect();
     let mut sums = vec![0f32; end - first];
     for (c, g) in &per {
         sums[c - first] += advance(g);
     }
-    let has: Vec<bool> = (first..end).map(|c| per.iter().any(|(k, _)| *k == c)).collect();
-    let mut k = 0;
-    while k < end - first {
-        if has[k] {
-            let mut m = k + 1;
-            while m < end - first && !has[m] {
-                m += 1;
-            }
-            let share = sums[k] / (m - k) as f32;
-            for x in k..m {
-                adv[first + x] = share * s;
-                owner[x] = first + k;
-            }
-            k = m;
-        } else {
-            adv[first + k] = 0.0;
-            k += 1;
-        }
-    }
-    // Glyph offsets relative to the owning cluster's start.
+    let has_glyph: Vec<bool> = (first..end).map(|c| per.iter().any(|(k, _)| *k == c)).collect();
+    let owner = distribute_ligature_advances(first, end - first, s, &sums, &has_glyph, adv);
     let mut pen_in: HashMap<usize, f32> = HashMap::new();
     let baseline = f.baseline_in_em() * size;
     let rot_baseline = size / 2.0 + (f.ascender + f.descender) / 2.0 * size;
@@ -513,16 +514,13 @@ struct RelGlyph {
     face: FaceId,
     glyph: u32,
     size: f32,
-    /// Relative to the cluster's inline start.
     d_inline: f32,
-    /// Relative to the start of the em box.
     d_block: f32,
 }
 
 struct Shaped {
     bounds: Vec<usize>,
     kinds: Vec<CK>,
-    /// Per-cluster advance in pixels, without letter spacing.
     adv: Vec<f32>,
     glyphs: Vec<RelGlyph>,
     tcy_groups: Vec<Range<usize>>,
@@ -533,8 +531,6 @@ impl Shaped {
         self.bounds.len() - 1
     }
 }
-
-// ---------------------------------------------------------------- measure
 
 #[derive(Clone, Debug)]
 enum UKind {
@@ -551,37 +547,57 @@ struct Unit {
     kind: UKind,
 }
 
+#[derive(Clone, Copy)]
+struct RubySpan {
+    span: usize,
+    ruby: usize,
+    end: usize,
+}
+
+struct FittedRuby {
+    part: Range<usize>,
+    compress: f32,
+    truncated: bool,
+    advance: f32,
+}
+
 fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &Style) -> Vec<Unit> {
     let n = base.n();
     let ls = style.letter_spacing * style.size;
     let cadv = |i: usize| base.adv[i] + ls;
-    // Map ruby spans to cluster ranges.
-    let mut ruby_at: Vec<Option<(usize, usize, usize)>> = vec![None; n]; // (span, ruby index, end cluster)
+    let mut ruby_at: Vec<Option<RubySpan>> = vec![None; n];
     for (ri, (si, _)) in rubies.iter().enumerate() {
         let sp = &para.spans[*si];
         let a = base.bounds.partition_point(|&b| b < sp.start);
         let b = base.bounds.partition_point(|&b| b < sp.end);
         if a < b && a < n {
-            ruby_at[a] = Some((*si, ri, b.min(n)));
+            ruby_at[a] = Some(RubySpan { span: *si, ruby: ri, end: b.min(n) });
         }
     }
     let mut units = Vec::with_capacity(n);
     let mut i = 0;
     while i < n {
-        if let Some((span, ri, end)) = ruby_at[i] {
+        if let Some(RubySpan { span, ruby: ri, end }) = ruby_at[i] {
             let rs = &rubies[ri].1;
             let base_adv: f32 = (i..end).map(cadv).sum();
             let ruby_adv: f32 = rs.adv.iter().sum();
             let unit = base_adv.max(ruby_adv);
             if unit <= style.line_length || end - i < 2 {
-                let (part, compress, truncated, r_adv) = fit_ruby(&rs.adv, 0..rs.n(), style.line_length);
+                let fit = fit_ruby(&rs.adv, 0..rs.n(), style.line_length);
                 units.push(Unit {
                     clusters: i..end,
-                    adv: base_adv.max(r_adv),
-                    kind: UKind::Ruby { span, ruby: ri, part, base_adv, ruby_adv: r_adv, compress, truncated },
+                    adv: base_adv.max(fit.advance),
+                    kind: UKind::Ruby {
+                        span,
+                        ruby: ri,
+                        part: fit.part,
+                        base_adv,
+                        ruby_adv: fit.advance,
+                        compress: fit.compress,
+                        truncated: fit.truncated,
+                    },
                 });
             } else {
-                // TY-11: split between base characters, ruby apportioned by length.
                 let parts = ((unit / style.line_length).ceil() as usize).clamp(2, end - i);
                 let nb = end - i;
                 let nr = rs.n();
@@ -591,12 +607,19 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
                     let b1 = i + nb * (p + 1) / parts;
                     let r1 = if p + 1 == parts { nr } else { (nr * (b1 - i) / nb).max(r0) };
                     let badv: f32 = (b0..b1).map(cadv).sum();
-                    // A part over a single base character can still exceed the line.
-                    let (part, compress, truncated, radv) = fit_ruby(&rs.adv, r0..r1, style.line_length);
+                    let fit = fit_ruby(&rs.adv, r0..r1, style.line_length);
                     units.push(Unit {
                         clusters: b0..b1,
-                        adv: badv.max(radv),
-                        kind: UKind::Ruby { span, ruby: ri, part, base_adv: badv, ruby_adv: radv, compress, truncated },
+                        adv: badv.max(fit.advance),
+                        kind: UKind::Ruby {
+                            span,
+                            ruby: ri,
+                            part: fit.part,
+                            base_adv: badv,
+                            ruby_adv: fit.advance,
+                            compress: fit.compress,
+                            truncated: fit.truncated,
+                        },
                     });
                     r0 = r1;
                 }
@@ -619,10 +642,7 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
     units
 }
 
-/// TY-11: fits ruby clusters `part` into the line, compressing to half and
-/// then cutting. Returns the kept part, the compression, whether it was cut and
-/// its compressed advance.
-fn fit_ruby(adv: &[f32], part: Range<usize>, line_length: f32) -> (Range<usize>, f32, bool, f32) {
+fn fit_ruby(adv: &[f32], part: Range<usize>, line_length: f32) -> FittedRuby {
     let full: f32 = adv[part.clone()].iter().sum();
     let mut compress = 1.0;
     let mut truncated = false;
@@ -640,8 +660,8 @@ fn fit_ruby(adv: &[f32], part: Range<usize>, line_length: f32) -> (Range<usize>,
             kept = part.start..k.max(part.start + 1);
         }
     }
-    let r_adv = adv[kept.clone()].iter().sum::<f32>() * compress;
-    (kept, compress, truncated, r_adv)
+    let advance = adv[kept.clone()].iter().sum::<f32>() * compress;
+    FittedRuby { part: kept, compress, truncated, advance }
 }
 
 fn tab_width(pen: f32, size: f32) -> f32 {
@@ -649,8 +669,6 @@ fn tab_width(pen: f32, size: f32) -> f32 {
     let next = ((pen / stop).floor() + 1.0) * stop;
     next - pen
 }
-
-// ---------------------------------------------------------------- break
 
 fn to_icu(s: Strictness) -> LineBreakStrictness {
     match s {
@@ -660,7 +678,6 @@ fn to_icu(s: Strictness) -> LineBreakStrictness {
     }
 }
 
-/// Returns line ends as unit indices (exclusive).
 fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usize> {
     let n = units.len();
     if n == 0 {
@@ -670,7 +687,6 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
     opts.strictness = Some(to_icu(style.strictness));
     let icu: Vec<usize> = LineSegmenter::new_auto(opts).segment_str(s).collect();
     let byte_at = |u: usize| base.bounds[units[u].clusters.start];
-    // Break permitted before unit k (TY-6, TY-7, TY-8).
     let allowed = |k: usize| -> bool {
         if k == 0 || k >= n {
             return true;
@@ -726,19 +742,16 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
         }
         let single = units[i].clusters.len() == 1 && matches!(units[i].kind, UKind::Plain);
         let c = first_char(i);
-        // Trailing half-width spaces never push a line.
         if single && c.is_some_and(|c| c == ' ') && allowed(i + 1) {
             ends.push(i + 1);
             start = i + 1;
             continue;
         }
-        // TY-10: hanging punctuation.
         if style.hanging && single && c.is_some_and(text::is_hanging) && (i + 1 >= n || allowed(i + 1)) {
             ends.push(i + 1);
             start = i + 1;
             continue;
         }
-        // TY-9: push out, searching backward within this line (TY-31).
         let mut k = i;
         while k > start && !allowed(k) {
             k -= 1;
@@ -749,8 +762,6 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
     }
     ends
 }
-
-// ---------------------------------------------------------------- position
 
 fn position(
     para: &Paragraph,
@@ -845,7 +856,6 @@ fn position(
         out.lines.push(Line { start, end, first_cluster, extent: pen });
         ustart = uend;
     }
-    // Base glyphs, placed through the cluster table.
     let mut glyphs: Vec<PGlyph> = Vec::with_capacity(base.glyphs.len() + ruby_glyphs.len());
     for g in &base.glyphs {
         let b = &boxes[g.cluster as usize];
@@ -860,20 +870,10 @@ fn position(
             block: em_start + g.d_block,
         });
     }
-    // TCY digit block ranges for the caret (ED-52).
     for r in &base.tcy_groups {
-        let gl: Vec<&RelGlyph> = base.glyphs.iter().filter(|g| g.cluster as usize == r.start).collect();
         let em_start = boxes[r.start].line as f32 * style.pitch + gap;
-        let center = em_start + style.size / 2.0;
+        let (hi, lo) = tcy_block_range(&base.glyphs, r.start, em_start, style.size);
         let k = r.len();
-        // Approximate each digit's share by equal division of the shaped width.
-        let (hi, lo) = if gl.is_empty() {
-            (center + style.size / 4.0, center - style.size / 4.0)
-        } else {
-            let hi = gl.iter().map(|g| g.d_block).fold(f32::MIN, f32::max) + em_start;
-            let w = gl.len() as f32 * (hi - (center - (hi - center))) / gl.len() as f32;
-            (hi, hi - w)
-        };
         for (j, c) in r.clone().enumerate() {
             let a = hi - (hi - lo) * j as f32 / k as f32;
             let b = hi - (hi - lo) * (j + 1) as f32 / k as f32;
@@ -881,7 +881,6 @@ fn position(
         }
     }
     glyphs.extend(ruby_glyphs);
-    // Emphasis marks (TY-17, TY-26, TY-29).
     for sp in &para.spans {
         let SpanKind::Emphasis(mark) = &sp.kind else { continue };
         let m = match mark {
@@ -930,6 +929,16 @@ fn position(
     out
 }
 
+fn tcy_block_range(glyphs: &[RelGlyph], cluster: usize, em_start: f32, em_size: f32) -> (f32, f32) {
+    let center = em_start + em_size / 2.0;
+    let Some(max_d_block) = glyphs.iter().filter(|g| g.cluster as usize == cluster).map(|g| g.d_block).reduce(f32::max)
+    else {
+        return (center + em_size / 4.0, center - em_size / 4.0);
+    };
+    let hi = max_d_block + em_start;
+    (hi, hi - 2.0 * (hi - center))
+}
+
 fn cbox(base: &Shaped, c: usize, line: usize, i0: f32, i1: f32) -> ClusterBox {
     ClusterBox {
         start: base.bounds[c] as u32,
@@ -940,8 +949,6 @@ fn cbox(base: &Shaped, c: usize, line: usize, i0: f32, i1: f32) -> ClusterBox {
         tcy: None,
     }
 }
-
-// ---------------------------------------------------------------- queries
 
 impl ParagraphLayout {
     pub fn line_count(&self) -> usize {
@@ -969,7 +976,6 @@ impl ParagraphLayout {
         self.lines.get(line).map_or(0..0, |l| l.start..l.end)
     }
 
-    /// Caret geometry for an offset (§20.3 "offset to rectangle").
     pub fn caret(&self, off: usize, aff: Affinity) -> Caret {
         let mk = |line: usize, inline: f32, cell: Option<(f32, f32, f32)>| {
             let (b0, b1) = self.line_em(line);
@@ -989,7 +995,6 @@ impl ParagraphLayout {
             if p.line != c.line && aff == Affinity::Upstream {
                 return mk(p.line as usize, p.inline1, None);
             }
-            // Between two digits of one horizontal-in-vertical cell (ED-52).
             if let (Some(_), Some((a, _))) = (p.tcy, c.tcy)
                 && p.inline0 == c.inline0
                 && p.line == c.line
@@ -1015,7 +1020,6 @@ impl ParagraphLayout {
         for (k, c) in cs.iter().enumerate() {
             if inline < c.inline1 {
                 if let (Some((a, b)), Some(bl)) = (c.tcy, block) {
-                    // Inside a horizontal-in-vertical cell: nearer gap by block.
                     let mid = (a + b) / 2.0;
                     return if bl > mid {
                         (c.start as usize, Affinity::Downstream)
@@ -1027,7 +1031,6 @@ impl ParagraphLayout {
                 if inline < mid {
                     return (c.start as usize, Affinity::Downstream);
                 }
-                // After this cluster: the caret belongs to this line.
                 let next_on_line = k + 1 < cs.len();
                 return (c.end as usize, if next_on_line { Affinity::Downstream } else { Affinity::Upstream });
             }
@@ -1109,24 +1112,19 @@ mod tests {
     fn kinsoku_pushes_out_and_hangs() {
         let e = engine();
         let st = style(&e, WritingMode::Vertical, 5.0);
-        // 」 may not start a line: pushed out with the preceding character.
         let p = Paragraph::new("あいうえお」かき");
         let l = e.layout(&p, &st);
         assert_eq!(lines(&l, &p.text), vec!["あいうえ", "お」かき"]);
-        // 。 hangs past the line end (TY-10).
         let p = Paragraph::new("あいうえお。かき");
         let l = e.layout(&p, &st);
         assert_eq!(lines(&l, &p.text), vec!["あいうえお。", "かき"]);
-        // Without hanging it is pushed out.
         let mut st2 = st.clone();
         st2.hanging = false;
         let l = e.layout(&p, &st2);
         assert_eq!(lines(&l, &p.text), vec!["あいうえ", "お。かき"]);
-        // 「 may not end a line.
         let p = Paragraph::new("あいうえ「おかき」");
         let l = e.layout(&p, &st);
         assert_eq!(lines(&l, &p.text)[0], "あいうえ");
-        // Small kana in strict mode may not start a line.
         let p = Paragraph::new("あいうえおっか");
         let l = e.layout(&p, &st);
         assert_eq!(lines(&l, &p.text), vec!["あいうえ", "おっか"]);
@@ -1136,15 +1134,12 @@ mod tests {
     fn termination_on_unbreakable_runs() {
         let e = engine();
         let st = style(&e, WritingMode::Horizontal, 4.0);
-        // TY-31: a run of opening brackets longer than the line still breaks.
         let p = Paragraph::new("「「「「「「「「「「");
         let l = e.layout(&p, &st);
         assert!(l.lines.len() >= 3);
         assert!(l.lines.iter().all(|x| x.end > x.start));
-        // A paragraph may begin with 」.
         let p = Paragraph::new("」あ");
         assert_eq!(lines(&e.layout(&p, &st), &p.text), vec!["」あ"]);
-        // Long Latin word: broken at the line end.
         let p = Paragraph::new("supercalifragilisticexpialidocious");
         let l = e.layout(&p, &st);
         assert!(l.lines.len() > 1);
@@ -1156,12 +1151,10 @@ mod tests {
         let st = style(&e, WritingMode::Vertical, 5.0);
         let p = notation::read_paragraph("あいう｜鏤刻《るこく》え");
         let l = e.layout(&p, &st);
-        // The ruby (1.5 em) is narrower than its base (2 em), so あいう鏤刻 fills the five-character line exactly.
         assert_eq!(lines(&l, &p.text), vec!["あいう鏤刻", "え"]);
         assert_eq!(l.rubies.len(), 1);
         let r = &l.rubies[0];
         assert!(r.block1 <= st.pitch - st.size + 0.01 && r.block0 >= 0.0, "ruby in the gap");
-        // Ruby longer than its base widens the base (TY-15).
         let p = notation::read_paragraph("｜字《ながいよみ》あ");
         let l = e.layout(&p, &st);
         let c0 = l.clusters[0];
@@ -1184,7 +1177,6 @@ mod tests {
     fn divided_ruby_parts_fit_the_line() {
         let e = engine();
         let st = style(&e, WritingMode::Horizontal, 4.0);
-        // Two base characters cannot hold a reading this long even when divided.
         let p = notation::read_paragraph(&format!("｜一二《{}》", "い".repeat(40)));
         let l = e.layout(&p, &st);
         assert_eq!(l.rubies.len(), 2);
@@ -1218,22 +1210,18 @@ mod tests {
         let l = e.layout(&p, &st);
         let kinds: Vec<&GlyphKind> = l.glyphs.iter().map(|g| &g.kind).collect();
         assert_eq!(kinds.iter().filter(|k| ***k == GlyphKind::Sideways).count(), 3);
-        // Horizontal-in-vertical: two digits in one cell.
         let p = Paragraph::new("第12話");
         let l = e.layout(&p, &st);
         assert!(l.clusters[1].tcy.is_some() && l.clusters[2].tcy.is_some());
         assert_eq!(l.clusters[1].inline0, l.clusters[2].inline0);
         assert!((l.clusters[3].inline0 - 40.0).abs() < 0.01, "{:?}", l.clusters);
-        // Three digits stay rotated with the default setting.
         let p = Paragraph::new("第123話");
         let l = e.layout(&p, &st);
         assert!(l.clusters[1].tcy.is_none());
-        // Caret between the digits is a bar inside the cell.
         let p = Paragraph::new("第12話");
         let l = e.layout(&p, &st);
         let c = l.caret(p.text.find('2').unwrap(), Affinity::Downstream);
         assert!(c.in_cell.is_some());
-        // In horizontal mode everything is upright.
         let st = style(&e, WritingMode::Horizontal, 40.0);
         let l = e.layout(&Paragraph::new("あabc"), &st);
         assert!(l.glyphs.iter().all(|g| g.kind == GlyphKind::Upright));
@@ -1271,15 +1259,12 @@ mod tests {
         assert_eq!(l.caret(soft, Affinity::Downstream).line, 1);
         assert_eq!(l.caret(soft, Affinity::Upstream).line, 0);
         assert!((l.caret(soft, Affinity::Upstream).inline - 100.0).abs() < 0.01);
-        // Click in the right half of い lands after it.
         let (off, _) = l.hit(35.0, 30.0);
         assert_eq!(off, "あい".len());
-        // Click past the end of line 0 gives the soft-wrap end, upstream.
         let (off, aff) = l.hit(150.0, 10.0);
         assert_eq!((off, aff), (soft, Affinity::Upstream));
         let r = l.range_rects(3..soft + 3);
         assert_eq!(r.len(), 2);
-        // Empty paragraph.
         let l = e.layout(&Paragraph::new(""), &st);
         assert_eq!(l.line_count(), 1);
         assert_eq!(l.caret(0, Affinity::Downstream).inline, 0.0);
@@ -1295,9 +1280,6 @@ mod tests {
         assert!(l.clusters[1].inline0 > l.clusters[0].inline0);
     }
 
-    /// A 20,000-character paragraph (AR-39) is laid out whole, and laying it
-    /// out again from warm caches gives the same result. Its speed is a
-    /// budget of §20.11, measured by `cargo bench -p ruqoku-text`.
     #[test]
     fn long_paragraph_lays_out_whole_and_the_same_twice() {
         let e = engine();
@@ -1308,7 +1290,6 @@ mod tests {
         assert_eq!(cold.lines.first().map(|l| l.start), Some(0));
         assert_eq!(cold.lines.last().map(|l| l.end), Some(text.len()));
         assert!(cold.lines.windows(2).all(|w| w[0].end == w[1].start), "lines are contiguous");
-        // 40 characters a line, give or take kinsoku.
         assert!((490..=520).contains(&cold.lines.len()), "{} lines", cold.lines.len());
         assert_eq!(cold.clusters.len(), 20_000);
         let warm = e.layout(&p, &st);

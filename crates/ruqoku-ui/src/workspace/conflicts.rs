@@ -1,5 +1,3 @@
-//! Changes made outside Ruqoku (§14.3), conflicts (AS-12) and crash recovery (AS-10).
-
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -19,8 +17,6 @@ use crate::compare::{Aligned, Comparison};
 use crate::theme::Chrome;
 
 impl Workspace {
-    /// Scans a batch of outside changes on the background executor (AR-21)
-    /// and takes what it found.
     pub(super) fn check_outside(&mut self, cx: &mut Context<Self>) {
         let Some((scanner, batch)) = self.project.update(cx, |m, _| m.take_batch()) else { return };
         let scan = cx.background_spawn(async move { scanner.scan(&batch) });
@@ -31,8 +27,6 @@ impl Workspace {
         .detach();
     }
 
-    /// AS-13, AS-18: the tree follows, open documents with nothing pending
-    /// reload, and what needed repairing is reported.
     pub fn outside_changed(&mut self, scan: Scan, cx: &mut Context<Self>) {
         let composing = self.composing(cx);
         let repairs = self.project.update(cx, |m, cx| m.apply_scan(scan, &composing, cx));
@@ -40,8 +34,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The documents with a composition in progress in some pane: they
-    /// count as having pending changes (IM-10).
     fn composing(&self, cx: &App) -> HashSet<ItemId> {
         self.layout
             .panes()
@@ -53,8 +45,6 @@ impl Workspace {
             .collect()
     }
 
-    /// AS-12: keep this version of a file another program changed, or
-    /// take the one on disk; the version given up becomes a snapshot.
     pub fn resolve_conflict(&mut self, path: PathBuf, keep_mine: bool, cx: &mut Context<Self>) {
         if self.compare.as_ref().is_some_and(|c| c.path == path) {
             self.compare = None;
@@ -67,8 +57,6 @@ impl Workspace {
                     }
                 });
             }
-            // Not a text: metadata keeps this version, or the tree takes theirs
-            // with the next batch, which may have come and gone while it was held.
             None => {
                 let q = self.queue(cx);
                 if keep_mine {
@@ -98,7 +86,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// AS-10: texts a crash saved, each in full beside the text on disk.
     pub(super) fn render_recovery(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.recovery.is_empty() {
             return None;
@@ -142,8 +129,6 @@ impl Workspace {
         Some(dialog("recovery", c, body, explain, list.into_any_element()))
     }
 
-    /// "Compare" on a file changed outside Ruqoku (AS-12): mine beside
-    /// theirs, both read and aligned in the background (AR-21).
     pub fn open_compare(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let mine = self.queue(cx).pending_bytes(&path).unwrap_or_default();
         let title = self.conflict_title(&path, cx);
@@ -155,7 +140,6 @@ impl Workspace {
         cx.spawn(async move |ws, cx| {
             let aligned = aligned.await;
             let _ = ws.update(cx, |ws, cx| {
-                // Unless the conflict was settled while the versions were read.
                 if ws.queue(cx).conflicts().contains(&path) {
                     ws.compare = Some(ConflictCompare { path, title, view: Comparison::new(aligned) });
                     cx.notify();
@@ -165,7 +149,6 @@ impl Workspace {
         .detach();
     }
 
-    /// What a conflicting file belongs to: its item's title, or the project's.
     fn conflict_title(&self, path: &std::path::Path, cx: &App) -> String {
         let p = self.project.read(cx).project();
         if path == p.root().join(MANIFEST) {
@@ -177,13 +160,10 @@ impl Workspace {
             .unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
-    /// The file "Compare" shows, and how many of its rows differ (AS-12).
     pub fn compare(&self) -> Option<(&PathBuf, usize)> {
         self.compare.as_ref().map(|c| (&c.path, c.view.differences()))
     }
 
-    /// The texts the recovery dialog offers, and how many of their rows
-    /// differ from the text on disk (AS-10).
     pub fn recovery(&self) -> Vec<(ItemId, usize)> {
         self.recovery.iter().map(|(r, v)| (r.id.clone(), v.differences())).collect()
     }
@@ -223,7 +203,6 @@ impl Workspace {
     }
 }
 
-/// A dialog over the window: a heading, an explanation and its content.
 fn dialog(id: &'static str, c: &Chrome, head: gpui_kit::Div, explain: gpui_kit::Div, content: AnyElement) -> AnyElement {
     div()
         .absolute()

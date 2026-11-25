@@ -1,5 +1,3 @@
-//! Items and their `item.toml` (§3.2, §19.5).
-
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -21,7 +19,6 @@ use crate::util;
 pub struct ItemId(Arc<str>);
 
 impl ItemId {
-    /// A new ID for a new item (PF-4).
     pub fn generate() -> ItemId {
         ItemId(util::new_ulid().into())
     }
@@ -41,7 +38,6 @@ impl ItemId {
     }
 }
 
-/// The folder name, to join to the `items/` folder.
 impl AsRef<std::path::Path> for ItemId {
     fn as_ref(&self) -> &std::path::Path {
         std::path::Path::new(&*self.0)
@@ -129,7 +125,6 @@ pub struct Item {
     /// Keywords of the manifest, by ID (MD-4).
     pub keywords: Vec<String>,
     pub trash: Option<TrashInfo>,
-    /// The file as read, so that unknown keys survive a rewrite (PF-8).
     pub(super) toml: DocumentMut,
     /// Exists in memory only: new, or recreated or recovered on load, and not
     /// yet queued for writing (AS-20).
@@ -179,7 +174,6 @@ impl Item {
         }
         match &self.trash {
             Some(t) => {
-                // The table as read, inline or not, so that its unknown keys survive (PF-8).
                 let mut tbl = d.get("trash").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
                 tbl["from_parent"] = value(t.from_parent.as_str());
                 tbl["from_order"] = value(&t.from_order);
@@ -195,7 +189,6 @@ impl Item {
         d.to_string()
     }
 
-    /// Reads `item.toml` of the folder `id` (PF-16: the folder names the item).
     pub(super) fn from_toml(id: ItemId, s: &str) -> Result<Item, String> {
         let d = DocumentMut::from_str(s).map_err(|e| e.to_string())?;
         let kind = d
@@ -221,7 +214,6 @@ impl Item {
             id,
             kind,
             title: str_of("title").unwrap_or_default(),
-            // A parent that cannot be an ID is missing (PF-16).
             parent: str_of("parent").as_deref().and_then(ItemId::parse),
             order,
             created: Timestamp::from_toml(d.get("created")),

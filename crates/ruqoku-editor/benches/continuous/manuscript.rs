@@ -1,16 +1,8 @@
-//! The text the benchmark opens: Aozora Bunko's works when a directory of
-//! its EPUBs is given, otherwise generated prose.
-//!
-//! The generated text is random words of common kanji and kana, with ruby,
-//! emphasis and dialogue. Repeating a few sentences instead would let the
-//! shaping cache answer nearly every line, which no manuscript does.
-
 use std::path::{Path, PathBuf};
 
 use ruqoku_core::doc::{Mark, Paragraph, Span, SpanKind};
 use ruqoku_core::text::{is_kana, is_kanji};
 
-/// A titled document of the manuscript.
 #[derive(Clone)]
 pub struct Work {
     pub title: String,
@@ -27,15 +19,12 @@ pub fn chars(works: &[Work]) -> usize {
     works.iter().map(Work::chars).sum()
 }
 
-/// How many readings and emphasis marks the text carries.
 pub fn marks(works: &[Work]) -> (usize, usize) {
     let spans = || works.iter().flat_map(|w| &w.paras).flat_map(|p| &p.spans);
     let ruby = spans().filter(|s| s.kind.is_ruby()).count();
     (ruby, spans().count() - ruby)
 }
 
-/// The same text cut into `docs` documents of about the same length, each
-/// ending at the end of a paragraph and holding some text.
 pub fn cut(works: &[Work], docs: usize) -> Vec<Work> {
     let total = chars(works);
     let mut out = Vec::with_capacity(docs);
@@ -56,10 +45,6 @@ pub fn cut(works: &[Work], docs: usize) -> Vec<Work> {
     out
 }
 
-/// Aozora Bunko's works in `dir`, in a fixed order that mixes authors and
-/// periods, until they hold `need` characters. Works shorter than a short
-/// story or longer than a long chapter, and those mostly not in Japanese,
-/// are passed over.
 pub fn aozora(dir: &Path, need: usize) -> Result<Vec<Work>, String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut files: Vec<PathBuf> =
@@ -87,7 +72,6 @@ fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// At least half kana and kanji, leaving out spaces.
 fn japanese(work: &Work) -> bool {
     let (mut ja, mut all) = (0, 0);
     for c in work.paras.iter().flat_map(|p| p.text.chars()).filter(|c| !c.is_whitespace()) {
@@ -101,7 +85,6 @@ const KANJI: &str = "人日本大年出中子見生行手時事自分気前上�
 const KANA: &str = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんがぎぐげござじずぜぞだでどばびぶべぼぱぴぷぺぽ";
 const SMALL: &str = "っゃゅょ";
 
-/// `chapters` chapters of generated prose, each of at least `each` characters.
 pub fn generated(chapters: usize, each: usize) -> Vec<Work> {
     let mut g = Gen { rng: 0x2545_f491_4f6c_dd1d, kanji: KANJI.chars().collect(), kana: KANA.chars().collect() };
     (1..=chapters)
@@ -125,7 +108,6 @@ struct Gen {
 }
 
 impl Gen {
-    /// xorshift64*: fixed, so every run lays out the same text.
     fn below(&mut self, n: usize) -> usize {
         self.rng ^= self.rng >> 12;
         self.rng ^= self.rng << 25;
@@ -147,8 +129,6 @@ impl Gen {
         }
     }
 
-    /// A word: kanji, perhaps with a reading, then kana; or kana alone,
-    /// perhaps emphasised.
     fn word(&mut self, s: &mut String, spans: &mut Vec<Span>) {
         let start = s.len();
         if self.chance(4) {
@@ -183,7 +163,6 @@ impl Gen {
         s.push(['。', '。', '。', '。', '？', '！'][self.below(6)]);
     }
 
-    /// Narration indented by a space, a line of dialogue, or a blank line.
     fn paragraph(&mut self) -> Paragraph {
         let (mut s, mut spans) = (String::new(), Vec::new());
         match self.below(20) {
@@ -207,8 +186,6 @@ impl Gen {
     }
 }
 
-/// Aozora Bunko's EPUBs: the text of each `xhtml/NNNN.xhtml` in turn, up to
-/// the colophon, with ruby and emphasis marks.
 mod epub {
     use super::Work;
     use ruqoku_core::doc::{Mark, Paragraph, Span, SpanKind};
@@ -226,7 +203,6 @@ mod epub {
             title = title.or_else(|| between(&xhtml, "<title>", "</title>").map(text));
             Reader::default().read(&xhtml, &mut paras);
         }
-        // The colophon: 底本, input and proofreading, and the library's note.
         if let Some(end) = paras.iter().position(|p| p.text.starts_with("底本：")) {
             paras.truncate(end);
         }
@@ -241,8 +217,6 @@ mod epub {
         Some(&s[start..start + s[start..].find(close)?])
     }
 
-    /// The files of a ZIP archive whose names `keep` accepts, in the order
-    /// of its central directory.
     fn unzip(zip: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
         let u16_at = |at: usize| zip.get(at..at + 2).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
         let u32_at = |at: usize| zip.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
@@ -277,8 +251,6 @@ mod epub {
         Some(files)
     }
 
-    /// Text with its character references resolved and its line breaks,
-    /// which only lay out the source, left out.
     fn text(s: &str) -> String {
         let mut out = String::with_capacity(s.len());
         let mut rest = s;
@@ -320,18 +292,13 @@ mod epub {
         out
     }
 
-    /// Reads the body of one XHTML file into paragraphs.
     #[derive(Default)]
     struct Reader {
         text: String,
         spans: Vec<Span>,
-        /// Inside `<ruby>`: where the base of the next reading starts.
         base: Option<usize>,
-        /// Inside `<rt>`: the reading so far.
         reading: Option<String>,
-        /// Inside `<rp>`, whose parentheses are for readers without ruby.
         hidden: usize,
-        /// The open `<span>`s, each with where its emphasis starts, if it marks one.
         open: Vec<Option<usize>>,
     }
 
@@ -341,7 +308,6 @@ mod epub {
             let mut rest = &xhtml[body..];
             while let Some(lt) = rest.find('<') {
                 self.chars(&rest[..lt]);
-                // A tag left open ends the file.
                 let Some(gt) = rest[lt..].find('>').map(|i| lt + i) else {
                     rest = "";
                     break;
@@ -400,8 +366,6 @@ mod epub {
             }
         }
 
-        /// Ends the paragraph: always at `</p>`, elsewhere if it holds text.
-        /// Marks still open go on into the next one.
         fn end(&mut self, out: &mut Vec<Paragraph>, always: bool) {
             if self.text.chars().all(|c| c.is_ascii_whitespace()) {
                 self.text.clear();

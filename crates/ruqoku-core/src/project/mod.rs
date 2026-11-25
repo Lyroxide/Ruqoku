@@ -47,7 +47,6 @@ pub const FORMAT: i64 = 1;
 pub const MANIFEST: &str = "project.ruqoku";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Writing mode (§5.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WritingMode {
@@ -65,12 +64,10 @@ impl WritingMode {
     }
 }
 
-/// Why a project could not be opened.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     #[error("not a Ruqoku project")]
     NotAProject,
-    /// The manifest is damaged or from a newer version (PF-9).
     #[error(transparent)]
     Manifest(#[from] ManifestError),
     #[error(transparent)]
@@ -79,21 +76,16 @@ pub enum OpenError {
     Io(#[from] io::Error),
 }
 
-/// Why a project could not be created.
 #[derive(Debug, thiserror::Error)]
 pub enum CreateError {
-    /// The title's folder already holds something (SH-15).
     #[error("the folder exists and is not empty")]
     NotEmpty,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
 
-/// Why a body could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
-    /// The item's folder or file is a redirection, which is never followed
-    /// (PF-17, SP-6).
     #[error("the item's folder or file is a link, which is not followed")]
     Redirected,
     #[error(transparent)]
@@ -167,7 +159,6 @@ pub enum Template {
     WebNovel,
 }
 
-/// A document body as read from disk.
 #[derive(Clone, Debug)]
 pub struct Body {
     pub doc: Document,
@@ -176,7 +167,6 @@ pub struct Body {
     pub invalid_utf8: bool,
 }
 
-/// A body from a file's bytes: invalid UTF-8 reads as U+FFFD (PF-14).
 fn body_from(bytes: &[u8]) -> Body {
     match std::str::from_utf8(bytes) {
         Ok(s) => Body { doc: notation::read_document(s), invalid_utf8: false },
@@ -206,7 +196,6 @@ impl TextKind {
         }
     }
 
-    /// The text a file of an item holds, by the file's name.
     pub fn from_file_name(name: &str) -> Option<TextKind> {
         TextKind::ALL.into_iter().find(|k| k.file_name() == name)
     }
@@ -268,14 +257,10 @@ impl PlainFile {
 }
 
 enum Read {
-    /// A write waiting or under way: the file is about to hold this.
     Pending(Content),
-    /// The file's bytes; None when there is no file.
     File(Option<Vec<u8>>),
 }
 
-/// Reads a file of an item: what the save queue is about to write there, or
-/// else the file, noting what was read (AS-19).
 fn read_noted(dir: &Path, path: &Path, queue: &Weak<SaveQueue>, seen: &Fingerprints) -> Result<Read, ReadError> {
     if fsx::is_redirection(dir) || fsx::is_redirection(path) {
         return Err(ReadError::Redirected);
@@ -296,7 +281,6 @@ fn read_noted(dir: &Path, path: &Path, queue: &Weak<SaveQueue>, seen: &Fingerpri
     }
 }
 
-/// An open project.
 pub struct Project {
     root: PathBuf,
     manifest: Manifest,
@@ -305,20 +289,19 @@ pub struct Project {
     repairs: Vec<Repair>,
     recovered: Option<ItemId>,
     history: commands::History,
-    /// The open transaction: each touched item's state before its first change.
     tx: Option<commands::Touched>,
-    /// Bumped by every transaction that changed items, and by renaming a
-    /// keyword, whose name an item is found by.
     revision: u64,
-    /// Undo step numbers for every document of the project (ED-53).
     sequence: Sequence,
-    /// Automatic snapshots kept per document (SN-4).
     snapshot_limit: usize,
     snapshot_ids: std::sync::Mutex<ulid::Generator>,
-    /// Declared before the lock: dropping the project flushes its writes
-    /// before the lock is released.
     queue: Arc<SaveQueue>,
     _lock: Option<ProjectLock>,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = self.queue.flush(std::time::Duration::from_secs(10));
+    }
 }
 
 impl std::fmt::Debug for Project {
@@ -386,12 +369,16 @@ impl Project {
         dir.join(MANIFEST).is_file().then_some(dir)
     }
 
+    fn verify_manifest_compatible(root: &Path, lang: Lang) -> Result<(), OpenError> {
+        Manifest::from_toml(&fs::read_to_string(root.join(MANIFEST))?, lang)?;
+        Ok(())
+    }
+
     /// Opens a project, acquiring the single-writer lock (AS-14). What
     /// loading repairs is named in `lang` (IN-7).
     pub fn open(path: &Path, force_lock: bool, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        // The manifest is checked before the lock is taken: a newer format is refused untouched.
-        Manifest::from_toml(&fs::read_to_string(root.join(MANIFEST))?, lang)?;
+        Self::verify_manifest_compatible(&root, lang)?;
         let lock = lock::acquire(&root.join(".ruqoku").join("lock"), force_lock)?;
         let mut p = Self::load(root, SaveQueue::new(), lang)?;
         p._lock = Some(lock);
@@ -403,17 +390,15 @@ impl Project {
         Self::open_unlocked_with(path, SaveQueue::new(), lang)
     }
 
-    /// Opens without locking, writing through `queue` (failure injection).
     fn open_unlocked_with(path: &Path, queue: SaveQueue, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        Manifest::from_toml(&fs::read_to_string(root.join(MANIFEST))?, lang)?;
+        Self::verify_manifest_compatible(&root, lang)?;
         Self::load(root, queue, lang)
     }
 
     fn load(root: PathBuf, queue: SaveQueue, lang: Lang) -> Result<Project, OpenError> {
         let mut items: HashMap<ItemId, Item> = HashMap::new();
         let mut repairs = Vec::new();
-        // AS-16: operations a crash interrupted are finished or rolled back first.
         for r in journal::recover(&root) {
             let kind = match r.outcome {
                 RecoveryOutcome::Completed => RepairKind::OperationCompleted,
@@ -437,7 +422,6 @@ impl Project {
                 if name.starts_with('.') {
                     continue;
                 }
-                // PF-17: redirections are not followed.
                 if fsx::is_redirection(&path) {
                     repairs.push(Repair { item: name.clone(), kind: RepairKind::Redirection });
                     continue;
@@ -445,7 +429,6 @@ impl Project {
                 if !path.is_dir() {
                     continue;
                 }
-                // SP-6: a name that cannot be an ID is never written to.
                 let Some(id) = ItemId::parse(&name) else {
                     repairs.push(Repair { item: name, kind: RepairKind::InvalidName });
                     continue;
@@ -497,9 +480,13 @@ impl Project {
         Ok(p)
     }
 
-    /// PF-12, PF-13, PF-16: recreate missing roots, move orphans, cycles and
-    /// misplaced items to Recovered — in memory only (AS-20).
     fn repair_structure(&mut self, unreadable: Vec<ItemId>, lang: Lang) {
+        self.recreate_missing_roots(lang);
+        self.detach_root_parents();
+        self.recover_invalid_items(unreadable, lang);
+    }
+
+    fn recreate_missing_roots(&mut self, lang: Lang) {
         for (id, key) in [
             (self.manifest.manuscript.clone(), "root.manuscript"),
             (self.manifest.research.clone(), "root.research"),
@@ -507,8 +494,6 @@ impl Project {
         ] {
             let ok = self.items.get(&id).is_some_and(|i| i.kind == ItemKind::Root);
             if !ok {
-                // A file arriving later is someone else's, not overwritten by
-                // "Save repairs" (AS-19, AS-20).
                 self.queue.fingerprints().note_absent_unless_seen(&self.item_dir(&id).join("item.toml"));
                 let mut it = Item::new(ItemKind::Root, &lang.t(key), None, "V".into());
                 it.id = id.clone();
@@ -516,8 +501,9 @@ impl Project {
                 self.repaired(Repair { item: id.to_string(), kind: RepairKind::RootRecreated });
             }
         }
-        // Roots have no parent. Clear any first, so that no chain repaired below
-        // (into Recovered, under Research) can lead back into a root.
+    }
+
+    fn detach_root_parents(&mut self) {
         let mut parented: Vec<ItemId> = self
             .items
             .values()
@@ -531,13 +517,15 @@ impl Project {
             it.memory_only = true;
             self.repaired(Repair { item: id.to_string(), kind: RepairKind::RootParent });
         }
+    }
+
+    fn recover_invalid_items(&mut self, unreadable: Vec<ItemId>, lang: Lang) {
         for id in unreadable {
             let r = self.recovered_folder(lang);
             let mut it = Item::new(ItemKind::Text, id.as_str(), Some(r), "V".into());
             it.id = id.clone();
             self.items.insert(id, it);
         }
-        // Non-roots need an existing parent that can hold them.
         let ids: Vec<ItemId> = self.items.keys().cloned().collect();
         let mut to_recover: Vec<(ItemId, RepairKind)> = Vec::new();
         for id in &ids {
@@ -555,7 +543,6 @@ impl Project {
                 }
             }
         }
-        // Cycles: walk parent chains; break at the newest item.
         for id in &ids {
             let mut seen: Vec<ItemId> = Vec::new();
             let mut cur = Some(id.clone());
@@ -586,7 +573,6 @@ impl Project {
         }
     }
 
-    /// Whether `id` is `ancestor` or inside it.
     fn is_within(&self, id: &ItemId, ancestor: &ItemId) -> bool {
         let mut cur = Some(id);
         let mut guard = 0;
@@ -603,9 +589,7 @@ impl Project {
         false
     }
 
-    /// The memory-only "Recovered" folder under Research (AS-13, PF-12).
     fn recovered_folder(&mut self, lang: Lang) -> ItemId {
-        // Unless it was removed from outside since (AS-13).
         if let Some(r) = self.recovered.as_ref().filter(|r| self.items.contains_key(*r)) {
             return r.clone();
         }
@@ -632,9 +616,6 @@ impl Project {
         self.children = ch;
     }
 
-    // ------------------------------------------------------------ queries
-
-    /// The project folder.
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -687,7 +668,6 @@ impl Project {
         *id == self.manifest.manuscript || *id == self.manifest.research || *id == self.manifest.trash
     }
 
-    /// The root an item lives under.
     pub fn root_of(&self, id: &ItemId) -> Option<ItemId> {
         let mut cur = self.items.get(id)?;
         let mut guard = 0;
@@ -868,8 +848,6 @@ impl Project {
         if forward { docs.get(i + 1).cloned() } else { docs.get(i.checked_sub(1)?).cloned() }
     }
 
-    // ------------------------------------------------------------ bodies
-
     /// An item's body file, to read here or on a background thread.
     pub fn body_file(&self, id: &ItemId) -> BodyFile {
         BodyFile {
@@ -904,7 +882,6 @@ impl Project {
         self.body_file(id).read()
     }
 
-    /// An item's text of `kind`, read through its [`BodyFile`] or [`PlainFile`].
     fn read_text(&self, id: &ItemId, kind: TextKind) -> Result<Text, ReadError> {
         match kind {
             TextKind::Body => self.body_file(id).read().map(|b| Text::Body(b.doc)),
@@ -921,9 +898,6 @@ impl Project {
         }
     }
 
-    // ------------------------------------------------------------ writing
-
-    /// The queue every file of this project is written through.
     pub fn queue(&self) -> &Arc<SaveQueue> {
         &self.queue
     }
@@ -954,8 +928,6 @@ impl Project {
         self.snapshot_limit = n.max(1);
     }
 
-    // ------------------------------------------------------------ snapshots (§9)
-
     /// Takes a snapshot of `doc` as the text of `id` (SN-1, SN-3). It is
     /// written at once, the body before its description (PF-18); an
     /// automatic one prunes the oldest beyond the limit (SN-4).
@@ -973,7 +945,6 @@ impl Project {
         info
     }
 
-    /// Adds the steps that take a snapshot to `op`.
     pub(super) fn snapshot_steps(
         &self,
         op: &mut Operation,
@@ -1036,7 +1007,6 @@ impl Project {
             Content::Text { doc, .. } => doc.clone(),
             c => notation::read_document(&String::from_utf8_lossy(&c.bytes())),
         };
-        // The version given up is kept before anything overwrites it (AS-15).
         let mut first = Operation::ordered("conflict");
         if kind == TextKind::Body {
             let given_up = if keep_mine { notation::read_document(&theirs) } else { mine_doc.clone() };
@@ -1050,12 +1020,10 @@ impl Project {
                 _ => Text::Plain(String::from_utf8_lossy(&mine.bytes()).into_owned()),
             }
         } else {
-            // What is on disk now counts as read (AS-19).
-            let _ = self.read_text(id, kind);
-            match kind {
+            self.read_text(id, kind).unwrap_or_else(|_| match kind {
                 TextKind::Body => Text::Body(notation::read_document(&theirs)),
                 _ => Text::Plain(notation::normalize_line_endings(&theirs)),
-            }
+            })
         };
         Some(now)
     }
@@ -1070,7 +1038,6 @@ impl Project {
         self.queue.run_op(op);
     }
 
-    /// Queues the machine-local workspace state (§15 scopes).
     pub fn save_workspace_state(&self, state: &WorkspaceState) {
         self.queue.write_now(&self.workspace_path(), Folder::Create, state.to_bytes());
     }
@@ -1085,9 +1052,6 @@ impl Project {
         self.queue.write_now(&self.root.join(MANIFEST), Folder::Existing, self.manifest.to_toml().into_bytes());
     }
 
-    /// Adds the steps that save an item's metadata to `op`, after those of
-    /// any memory-only ancestors so that a repaired chain is saved with it
-    /// (AS-20).
     fn item_steps(&mut self, op: &mut Operation, id: &ItemId) {
         op.involve(id.as_str());
         for (path, folder, bytes) in self.item_writes(id) {
@@ -1095,8 +1059,6 @@ impl Project {
         }
     }
 
-    /// The writes that save an item's metadata, after those of any
-    /// memory-only ancestors (AS-20). They count as saved from here on.
     fn item_writes(&mut self, id: &ItemId) -> Vec<(PathBuf, Folder, Vec<u8>)> {
         let mut chain: Vec<ItemId> = Vec::new();
         let mut cur = self.items.get(id).and_then(|i| i.parent.clone());

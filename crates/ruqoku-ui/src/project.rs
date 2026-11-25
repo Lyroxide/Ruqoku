@@ -1,30 +1,10 @@
-//! The open project as an entity (§20.6, AR-20): the item store, the
-//! documents open for editing — one buffer each, shared by every pane that
-//! shows the document — and their counts. Views observe it and re-render; none
-//! of them owns project data.
-//!
-//! It notifies its observers when items or project settings change, so the
-//! tree, pane headers and the title follow a rename, a move or an undo without
-//! being told. Text changes are reported by [`ProjectEvent::TextChanged`]
-//! instead, so that views showing only the tree are not woken by typing.
-//!
-//! Changes made outside Ruqoku arrive from the folder watcher in batches
-//! (AS-11). Each is scanned on the background executor and taken here: the
-//! tree follows (AS-13), and open documents with nothing pending reload
-//! (AS-18).
-//!
-//! Counting stays off the UI thread (AR-21, AR-22): documents that are not
-//! open are read and counted on the background executor, and the manuscript
-//! total is summed again only when something it depends on changed.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription};
 
-use ruqoku_core::buffer::Cause;
 use ruqoku_core::count::{self, Counts};
-use ruqoku_core::doc::{Document, Paragraph};
+use ruqoku_core::doc::{Document, ParaKey, Paragraph};
 use ruqoku_core::project::{
     BodyFile, ItemId, Manifest, Outcome, Project, ReadError, Reason, Repair, Scan, Scanner, SnapshotInfo, SnapshotKind,
     StoreError, Text, TextKind, ValueKind, display_title,
@@ -33,67 +13,46 @@ use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::timestamp::{Day, Timestamp};
 use ruqoku_core::warnings;
 use ruqoku_core::watch::{Batch, FolderWatcher};
-use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, Translate};
+use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, FirstEditWatch, Translate};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectEvent {
-    /// A document's text changed (and is queued for saving).
     TextChanged(ItemId),
-    /// Counts of documents read in the background arrived (AR-22).
     Counted,
-    /// Reading documents in the background found something to repair, for
-    /// the load report (PF-15).
     Repaired,
     /// A document read in the background is open (SH-8): panes waiting for
     /// it show it. The error says why it could not be read.
     Loaded(ItemId, Option<String>),
-    /// A command wrote an item's synopsis or notes (a merge, its undo, a
-    /// conflict settled): the inspector shows the new text.
     PlainChanged(ItemId, TextKind, String),
-    /// What was typed in an item's synopsis or notes is queued for saving.
     PlainSaved(ItemId),
-    /// An automatic snapshot was taken (SN-3): the inspector lists it.
     SnapshotTaken(ItemId, SnapshotInfo),
 }
 
-/// How far a document is from being shown.
 pub enum DocState {
     Ready(Entity<DocModel>),
     /// Being read in the background; [`ProjectEvent::Loaded`] follows.
     Loading,
 }
 
-/// Documents no pane shows that stay open, with their undo histories.
 const KEEP_HIDDEN: usize = 8;
 
 pub struct ProjectModel {
     project: Project,
-    /// Documents open for editing (the buffer store of §20.6).
     docs: HashMap<ItemId, Entity<DocModel>>,
     counts: CountCache,
-    /// The settings generation the open documents' assists were taken from.
-    cfg_gen: u64,
     doc_subs: HashMap<ItemId, Subscription>,
-    /// Documents being read in the background.
-    loading: HashSet<ItemId>,
-    /// Open documents no pane shows, the most recently hidden last.
+    loading: HashMap<ItemId, u64>,
+    next_load: u64,
     hidden: Vec<ItemId>,
     daily: Daily,
-    /// Watches the project folder (AS-11); None when it cannot be watched.
     watcher: Option<FolderWatcher>,
-    /// A batch is being scanned; the next waits for it.
     scanning: bool,
-    /// Files to look at with the next batch, though the watcher saw no
-    /// change: one whose version on disk was taken in a conflict (AS-12).
     again: Batch,
     _subs: Vec<Subscription>,
 }
 
-/// SN-3: the documents that had their snapshot for the first edit of the
-/// writer's day, or were found to have one.
 struct Daily {
     day: Day,
-    /// The Unix second the day ends at.
     ends: i64,
     done: HashSet<ItemId>,
 }
@@ -109,18 +68,12 @@ impl EventEmitter<ProjectEvent> for ProjectModel {}
 
 impl ProjectModel {
     pub fn new(project: Project, cx: &mut Context<Self>) -> Self {
-        // Settings changes reach open documents without the settings page knowing them.
         let subs = vec![cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
-            let g = cx.global::<EditorConfig>().generation();
-            if g != this.cfg_gen {
-                this.cfg_gen = g;
-                this.sync_docs(cx);
-                this.snapshot_settings(cx);
-            }
+            this.sync_docs(cx);
+            this.snapshot_settings(cx);
         })];
         let mut project = project;
         project.set_snapshot_limit(cx.global::<EditorConfig>().settings().snapshot_limit as usize);
-        // Watching a large folder registers each of its folders: not on the UI thread (AR-21).
         let root = project.root().to_path_buf();
         let start = cx.background_spawn(async move { FolderWatcher::start(&root) });
         cx.spawn(async move |this, cx| {
@@ -133,9 +86,9 @@ impl ProjectModel {
             project,
             docs: HashMap::new(),
             counts: CountCache::default(),
-            cfg_gen: cx.global::<EditorConfig>().generation(),
             doc_subs: HashMap::new(),
-            loading: HashSet::new(),
+            loading: HashMap::new(),
+            next_load: 0,
             hidden: Vec::new(),
             daily: Daily::today(),
             watcher: None,
@@ -164,7 +117,6 @@ impl ProjectModel {
         let r = f(&mut self.project);
         if self.project.revision() != before {
             self.sync_docs(cx);
-            // Documents may have entered or left the manuscript.
             self.counts.manuscript = None;
             self.count_on_disk(cx);
             cx.notify();
@@ -186,7 +138,6 @@ impl ProjectModel {
         r
     }
 
-    /// Adds a label, status or keyword to the project and returns its ID (MD-4).
     pub fn add_value(&mut self, kind: ValueKind, name: &str, color: &str, cx: &mut Context<Self>) -> String {
         self.values(cx, |p| p.add_value(kind, name, color))
     }
@@ -221,15 +172,12 @@ impl ProjectModel {
         self.command(cx, |p| p.delete_from_trash(ids))
     }
 
-    /// Closes the documents open from items and their descendants, which are
-    /// about to be deleted, so that nothing writes their files again.
     fn close_for_good(&mut self, ids: &[ItemId]) {
         for id in ids.iter().flat_map(|i| self.project.subtree(i)).collect::<Vec<_>>() {
             self.forget(&id);
         }
     }
 
-    /// Forgets an item that is gone: its open document and its counts.
     fn forget(&mut self, id: &ItemId) {
         self.docs.remove(id);
         self.doc_subs.remove(id);
@@ -238,16 +186,12 @@ impl ProjectModel {
         self.hidden.retain(|h| h != id);
     }
 
-    /// Changes project settings (§15) and queues the manifest.
     pub fn update_manifest(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Manifest)) {
         self.project.update_manifest(f);
-        // The primary basis may have changed (TG-4).
         self.counts.manuscript = None;
         self.sync_docs(cx);
         cx.notify();
     }
-
-    // ------------------------------------------------------------ documents
 
     /// The document's buffer when it is open; otherwise it is read on the
     /// background executor and [`ProjectEvent::Loaded`] tells when it is,
@@ -256,13 +200,19 @@ impl ProjectModel {
         if let Some(m) = self.docs.get(id) {
             return DocState::Ready(m.clone());
         }
-        if self.loading.insert(id.clone()) {
+        if !self.loading.contains_key(id) {
+            self.next_load += 1;
+            let token = self.next_load;
+            self.loading.insert(id.clone(), token);
             let file = self.project.body_file(id);
             let read = cx.background_spawn(async move { file.read() });
             let item = id.clone();
             cx.spawn(async move |this, cx| {
                 let r = read.await;
                 let _ = this.update(cx, |this, cx| {
+                    if this.loading.get(&item).copied() != Some(token) {
+                        return;
+                    }
                     this.loading.remove(&item);
                     let error = match r {
                         Ok(body) => {
@@ -285,21 +235,20 @@ impl ProjectModel {
         self.project.body_loaded(id, invalid_utf8);
         let config = self.config_for(id, cx);
         let title = self.title_of(id, cx);
-        // ED-53: the document numbers its undo steps from the project's sequence.
         let sequence = self.project.sequence().clone();
         let model = cx.new(|_| DocModel::new(id.clone(), title, doc, invalid_utf8, config, sequence));
         let item = id.clone();
         let sub = cx.subscribe(&model, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
             DocEvent::FirstEdit(before) => this.first_edit(&item, before.clone(), cx),
-            DocEvent::Edited(delta) => {
-                // A text replaced from outside its editing is what its file holds already.
-                if !delta.applied.iter().all(|a| a.cause == Cause::Reset) {
-                    this.queue_text(&item, cx);
-                }
+            DocEvent::Edited(_) => {
+                this.queue_text(&item, cx);
                 this.counts.manuscript = None;
                 cx.emit(ProjectEvent::TextChanged(item.clone()));
             }
-            // AS-2: flush on focus loss without blocking the interface.
+            DocEvent::Reset(_) => {
+                this.counts.manuscript = None;
+                cx.emit(ProjectEvent::TextChanged(item.clone()));
+            }
             DocEvent::Flush => this.project.queue().flush_soon(),
         });
         self.doc_subs.insert(id.clone(), sub);
@@ -307,8 +256,6 @@ impl ProjectModel {
         self.watch_daily(id, &model, cx);
         model
     }
-
-    // ------------------------------------------------------------ changes made outside (§14.3)
 
     /// The batch of outside changes gathered since the last (AS-11), with
     /// what scanning it needs, unless a scan is under way.
@@ -356,7 +303,6 @@ impl ProjectModel {
                     m.update(cx, |m, cx| m.reload(doc, t.invalid_utf8, cx));
                     tracing::info!(item = %t.id, "a document changed outside Ruqoku was reloaded");
                 }
-                // Read again when opened; counted again below.
                 (Text::Body(_), None) => {
                     self.counts.disk.remove(&t.id);
                 }
@@ -374,26 +320,19 @@ impl ProjectModel {
             cx.notify();
         }
         self.count_on_disk(cx);
-        // Those of the scan, and a reloaded body that is not valid UTF-8.
         self.project.repairs()[reported..].to_vec()
     }
 
-    /// Whether anything repaired in memory is still unsaved (AS-20).
     pub fn has_unsaved_repairs(&self) -> bool {
         self.project.has_unsaved_repairs()
     }
 
-    /// "Save repairs" in the load report (AS-20).
     pub fn save_repairs(&mut self, cx: &mut Context<Self>) -> usize {
         let n = self.project.save_repairs();
         cx.notify();
         n
     }
 
-    // ------------------------------------------------------------ automatic snapshots (§9)
-
-    /// Keeps `before` as an automatic snapshot of `id`, taken for `reason`
-    /// (SN-3), and tells the inspector.
     pub fn auto_snapshot(
         &mut self,
         id: &ItemId,
@@ -407,8 +346,6 @@ impl ProjectModel {
         info
     }
 
-    /// The settings of §9 changed: the number kept (SN-4), and whether open
-    /// documents wait for their first edit of the day (SN-3).
     fn snapshot_settings(&mut self, cx: &mut Context<Self>) {
         let limit = cx.global::<EditorConfig>().settings().snapshot_limit as usize;
         self.project.set_snapshot_limit(limit);
@@ -418,20 +355,20 @@ impl ProjectModel {
         }
     }
 
-    /// With the setting on, a document waits for its first edit of the day:
-    /// of today, or of tomorrow once it has had today's (SN-3). The document
-    /// reads the clock itself, so the text before an edit after midnight is
-    /// still at hand.
     fn watch_daily(&self, id: &ItemId, m: &Entity<DocModel>, cx: &mut Context<Self>) {
         let on = cx.global::<EditorConfig>().settings().snapshot_daily;
-        let from = on.then(|| if self.daily.done.contains(id) { self.daily.ends } else { 0 });
-        if m.read(cx).watching_first_edit() != from {
-            m.update(cx, |m, _| m.watch_first_edit(from));
+        let watch = on.then(|| {
+            if self.daily.done.contains(id) {
+                FirstEditWatch::After(self.daily.ends)
+            } else {
+                FirstEditWatch::Immediately
+            }
+        });
+        if m.read(cx).watching_first_edit() != watch {
+            m.update(cx, |m, _| m.watch_first_edit(watch));
         }
     }
 
-    /// When the writer's day has ended, forgets which documents had their
-    /// snapshot of it.
     fn new_day(&mut self, cx: &mut Context<Self>) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         if now >= self.daily.ends {
@@ -440,10 +377,6 @@ impl ProjectModel {
         }
     }
 
-    /// The first edit of the day (SN-3): the text before it is kept unless
-    /// the document already has that snapshot from today, which a restart
-    /// within the day leaves on disk. The folder is read in the background
-    /// (AR-21).
     fn first_edit(&mut self, id: &ItemId, before: Document, cx: &mut Context<Self>) {
         self.new_day(cx);
         let first = cx.global::<EditorConfig>().settings().snapshot_daily && self.daily.done.insert(id.clone());
@@ -485,7 +418,6 @@ impl ProjectModel {
         }
     }
 
-    /// The texts of the open documents, for tree undo to compare (ED-46).
     fn open_texts(&self, cx: &App) -> HashMap<ItemId, Document> {
         self.docs.iter().map(|(id, m)| (id.clone(), m.read(cx).doc().clone())).collect()
     }
@@ -519,9 +451,9 @@ impl ProjectModel {
                         let doc = doc.clone();
                         m.update(cx, |m, cx| m.reset(doc, cx));
                     }
-                    // A read under way may bring the text from before: this one wins.
-                    None if self.loading.contains(id) => {
+                    None if self.loading.remove(id).is_some() => {
                         self.insert_doc(id, doc.clone(), false, cx);
+                        cx.emit(ProjectEvent::Loaded(id.clone(), None));
                     }
                     None => {}
                 }
@@ -531,7 +463,6 @@ impl ProjectModel {
         cx.notify();
     }
 
-    /// Saves what was typed in a synopsis or notes (SH-8).
     pub fn save_plain(&mut self, id: &ItemId, kind: TextKind, text: &str, cx: &mut Context<Self>) {
         self.project.save_plain(id, kind, text);
         cx.emit(ProjectEvent::PlainSaved(id.clone()));
@@ -545,12 +476,10 @@ impl ProjectModel {
         }
     }
 
-    /// The document's buffer if it is open.
     pub fn open_doc(&self, id: &ItemId) -> Option<&Entity<DocModel>> {
         self.docs.get(id)
     }
 
-    /// The documents open for editing.
     pub fn open_items(&self) -> impl Iterator<Item = &ItemId> {
         self.docs.keys()
     }
@@ -566,7 +495,6 @@ impl ProjectModel {
         }
     }
 
-    /// What the settings and the project decide for a document.
     fn config_for(&self, id: &ItemId, cx: &App) -> DocConfig {
         let s = &cx.global::<EditorConfig>().settings().assists;
         let m = self.project.manifest();
@@ -579,14 +507,10 @@ impl ProjectModel {
         }
     }
 
-    /// The title a document shows, an untitled one's in the interface's language.
     fn title_of(&self, id: &ItemId, cx: &App) -> String {
         self.project.item(id).map(|it| display_title(it, cx.lang())).unwrap_or_default()
     }
 
-    /// Brings open documents up to date with their items and the settings:
-    /// titles after a rename or a change of language, the configuration after
-    /// a move, a settings change or a change to project settings.
     fn sync_docs(&mut self, cx: &mut Context<Self>) {
         let updates: Vec<_> =
             self.docs.iter().map(|(id, m)| (m.clone(), self.title_of(id, cx), self.config_for(id, cx))).collect();
@@ -598,11 +522,6 @@ impl ProjectModel {
         }
     }
 
-    // ------------------------------------------------------------ counts (§10.1)
-
-    /// Reads and counts, on the background executor, the manuscript
-    /// documents whose counts are not known yet (AR-21, AR-22). Open documents
-    /// are counted from their buffers instead.
     fn count_on_disk(&mut self, cx: &mut Context<Self>) {
         let ids = self.project.manuscript_documents();
         self.count_files(ids, cx);
@@ -653,7 +572,6 @@ impl ProjectModel {
                     self.project.body_loaded(&id, invalid_utf8);
                     c
                 }
-                // Unreadable now; opening it reports why.
                 Err(e) => {
                     tracing::warn!(item = %id, error = %e, "could not read a document to count it");
                     Counts::default()
@@ -730,8 +648,6 @@ impl ProjectModel {
         total.or(self.counts.last_manuscript)
     }
 
-    // ------------------------------------------------------------ export
-
     /// The documents of a subject to convert, in tree order (§3.4): each
     /// subject item, then its descendants that are included in export. Open
     /// documents are taken as they are now. Fails on the first one that cannot
@@ -762,7 +678,6 @@ impl ProjectModel {
     pub fn export_text(&self, id: &ItemId, cx: &App) -> ExportText {
         let Some(m) = self.docs.get(id) else { return ExportText::File(self.project.body_file(id)) };
         let m = m.read(cx);
-        // TA-9: the unconfirmed indent is written blank.
         let mut paras: Vec<Paragraph> = m.doc().paragraphs().iter().map(|p| (**p).clone()).collect();
         for b in m.buffer().blank_on_save() {
             if let Some(p) = paras.get_mut(b) {
@@ -773,7 +688,6 @@ impl ProjectModel {
     }
 }
 
-/// A document's text for export ([`ProjectModel::export_text`]).
 pub enum ExportText {
     Open(Document),
     File(BodyFile),
@@ -788,30 +702,21 @@ impl ExportText {
     }
 }
 
-/// Counts kept between renders, so that a frame recounts nothing that did
-/// not change.
 #[derive(Default)]
 struct CountCache {
-    /// Documents not open, from their files.
     disk: HashMap<ItemId, Counts>,
-    /// Documents being read for `disk` on the background executor.
     reading: HashSet<ItemId>,
     open: HashMap<ItemId, OpenCounts>,
-    /// The manuscript total; None when it must be summed again.
     manuscript: Option<usize>,
-    /// The last complete manuscript total, shown while one is being counted.
     last_manuscript: Option<usize>,
-    /// Warnings by (buffer version, closing brackets watched).
     warnings: HashMap<ItemId, ((u64, Vec<char>), usize)>,
 }
 
-/// An open document's counts at a buffer version. Paragraphs are shared
-/// between versions, so each is counted once per value.
 #[derive(Default)]
 struct OpenCounts {
     version: Option<u64>,
     total: Counts,
-    paras: HashMap<usize, (Arc<Paragraph>, Counts)>,
+    paras: HashMap<ParaKey, Counts>,
 }
 
 impl OpenCounts {
@@ -819,14 +724,13 @@ impl OpenCounts {
         let mut old = std::mem::take(&mut self.paras);
         let mut total = Counts::default();
         for p in doc.paragraphs() {
-            // The Arc is kept alongside, so its address is not reused while cached.
-            let k = Arc::as_ptr(p) as usize;
+            let k = ParaKey::new(p);
             let c = match old.remove(&k) {
-                Some((_, c)) => c,
+                Some(c) => c,
                 None => count::count_paragraph(p),
             };
             total.add(&c);
-            self.paras.insert(k, (p.clone(), c));
+            self.paras.insert(k, c);
         }
         self.total = total;
     }

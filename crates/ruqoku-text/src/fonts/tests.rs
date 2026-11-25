@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_methods, reason = "tests write font fixtures directly")]
-
 use std::path::PathBuf;
 
 use read_fonts::{FileRef, FontRef, TableProvider};
@@ -18,7 +16,6 @@ fn bundled_file(id: &str, file: &str) -> Vec<u8> {
     std::fs::read(assets_dir().unwrap().join("fonts").join(id).join(file)).unwrap()
 }
 
-/// A folder removed when the test ends.
 struct TempDir(tempfile::TempDir);
 
 impl TempDir {
@@ -32,13 +29,11 @@ impl TempDir {
 
     fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let p = self.path().join(name);
-        std::fs::write(&p, bytes).unwrap();
+        ruqoku_core::fsx::write_atomic(&p, bytes).unwrap();
         p
     }
 }
 
-/// A collection file holding `fonts` in order, each with its own table
-/// directory, laid out as `.ttc` files are.
 fn collection(fonts: &[&[u8]]) -> Vec<u8> {
     let be16 = |d: &[u8], at: usize| u16::from_be_bytes([d[at], d[at + 1]]) as usize;
     let be32 = |d: &[u8], at: usize| u32::from_be_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]) as usize;
@@ -64,7 +59,6 @@ fn collection(fonts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// An imported family over the faces of one file.
 fn imported(name: &str, path: &std::path::Path, faces: &[FaceInfo], class: FontClass) -> Family {
     Family {
         id: FamilyId::Imported(name.into()),
@@ -100,7 +94,6 @@ fn rename_gives_private_name_and_keeps_glyphs() {
     assert!(f.char_advance('あ', 20.0).is_some_and(|a| (a - 20.0).abs() < 0.01));
 }
 
-/// FN-2: every bundled text font passes the vertical-writing checks.
 #[test]
 fn bundled_fonts_pass_vertical_checks() {
     let r = registry();
@@ -118,7 +111,6 @@ fn bundled_fonts_pass_vertical_checks() {
     }
 }
 
-/// TY-28: the two Noto faces contain all ten emphasis marks.
 #[test]
 fn noto_has_all_marks() {
     let r = registry();
@@ -133,8 +125,6 @@ fn noto_has_all_marks() {
     }
 }
 
-/// The names, weights and classes a file declares agree with the bundled table,
-/// so imported and system families are described the same way.
 #[test]
 fn bundled_files_describe_themselves() {
     for fam in BUNDLED {
@@ -156,12 +146,10 @@ fn chain_order() {
     assert_eq!(family(&c), ["biz-udgothic", "noto-sans-jp", "noto-serif-jp"]);
     let c = r.chain(&bundled("klee-one"), WritingMode::Horizontal, 400);
     assert_eq!(family(&c), ["klee-one", "noto-serif-jp", "noto-sans-jp"]);
-    // The defaults themselves appear once.
     let c = r.chain(&bundled("noto-sans-jp"), WritingMode::Horizontal, 400);
     assert_eq!(family(&c), ["noto-sans-jp", "noto-serif-jp"]);
 }
 
-/// FN-16: a family the registry does not have gives the mode's default.
 #[test]
 fn missing_family_falls_back_to_the_mode_default() {
     let r = registry();
@@ -172,8 +160,6 @@ fn missing_family_falls_back_to_the_mode_default() {
     assert_eq!(family(&r.chain(&gone, WritingMode::Horizontal, 400)), ["noto-sans-jp", "noto-serif-jp"]);
 }
 
-/// FN-4, FN-14: each face of a collection is listed, and loads as a
-/// standalone font with a private name of its own.
 #[test]
 fn collection_faces_are_extracted() {
     let dir = TempDir::new();
@@ -191,14 +177,12 @@ fn collection_faces_are_extracted() {
     let b = r.face(r.load(&fam.id, 600).unwrap());
     let a = r.face(r.load(&fam.id, 300).unwrap());
     assert_eq!((a.weight, b.weight), (400, 700));
-    // One file, so one hash; the index tells the faces apart.
     assert_eq!(a.private_name.strip_suffix("i0"), b.private_name.strip_suffix("i1"));
     for f in [&a, &b] {
         assert!(matches!(FileRef::new(&f.data), Ok(FileRef::Font(_))), "extracted from the collection");
         assert_eq!(family_name_in(&f.data), f.private_name);
         assert!(f.has_vert && f.has_vmtx && f.glyph_for('漢').is_some());
     }
-    // The faces are the bundled ones' glyphs, but other files, so other faces (AR-10).
     let bundled_bold = r.face(r.load(&bundled("noto-sans-jp"), 700).unwrap());
     assert_ne!(bundled_bold.private_name, b.private_name);
     assert_eq!(b.char_advance('W', 100.0), bundled_bold.char_advance('W', 100.0));
@@ -209,8 +193,6 @@ fn collection_faces_are_extracted() {
     );
 }
 
-/// FN-5: a removed family leaves the chains, but its faces stay valid; ids
-/// are never reused, and unchanged files lead back to the same face.
 #[test]
 fn removed_families_leave_chains_and_keep_their_faces() {
     let dir = TempDir::new();
@@ -230,12 +212,10 @@ fn removed_families_leave_chains_and_keep_their_faces() {
     assert!(r.families().iter().all(|f| f.id != fam.id));
     assert_eq!(r.face(id).family, fam.id);
 
-    // Added again unchanged: the same face, not registered twice.
     assert_eq!(r.add_family(fam.clone()), Ok(None));
     assert_eq!(r.load(&fam.id, 400), Ok(id));
     assert!(r.take_unregistered().iter().all(|f| f.id != id));
 
-    // Another file under the same path: replacing the family reads it again.
     dir.file("font.ttf", &bundled_file("zen-maru-gothic", "ZenMaruGothic-Regular.ttf"));
     assert_eq!(r.load(&fam.id, 400), Ok(id), "read once until the family is added again");
     assert_eq!(r.add_family(fam.clone()), Ok(Some(fam.clone())));
@@ -245,7 +225,6 @@ fn removed_families_leave_chains_and_keep_their_faces() {
     assert!(r.face(id).glyph_for('漢').is_some(), "the old face still works");
 }
 
-/// AR-10: a face is its file's content and index, wherever the file is.
 #[test]
 fn same_bytes_by_two_paths_are_one_face() {
     let dir = TempDir::new();
@@ -258,7 +237,6 @@ fn same_bytes_by_two_paths_are_one_face() {
     let id = r.load(&FamilyId::Imported("A".into()), 400).unwrap();
     assert_eq!(r.load(&FamilyId::System("B".into()), 400), Ok(id));
     assert_eq!(r.take_unregistered().iter().filter(|f| f.id == id).count(), 1);
-    // The bundled copy is the same bytes too.
     assert_eq!(r.load(&bundled("klee-one"), 400), Ok(id));
 }
 
@@ -274,7 +252,6 @@ fn bundled_families_are_fixed() {
     assert_eq!(ids, BUNDLED.iter().map(|f| f.id).collect::<Vec<_>>());
 }
 
-/// FN-7, FN-15: files that cannot be used are reported, and chains fall back.
 #[test]
 fn unusable_files_are_reported() {
     let dir = TempDir::new();
@@ -300,8 +277,6 @@ fn unusable_files_are_reported() {
     }
     assert_eq!(faces_in(b"not a font at all"), Err(FontError::NotAFont));
 
-    // A failure is remembered until the family is added again (FN-16: the
-    // font comes back once it is installed again).
     let gone = FamilyId::System("Gone".into());
     dir.file("gone.ttf", &bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf"));
     assert_eq!(r.load(&gone, 400), Err(FontError::Unreadable(std::io::ErrorKind::NotFound)));

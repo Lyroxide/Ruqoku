@@ -35,13 +35,9 @@ use crate::util;
 /// Housekeeping run after an operation's content is in place.
 pub type Tidy = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
 
-/// One step of an [`Operation`].
 pub enum OpStep {
-    /// Writes a file, new or replacing one.
     Write { path: PathBuf, folder: Folder, content: Content },
-    /// Removes a file.
     Remove { path: PathBuf },
-    /// Removes a folder with everything in it (emptying the trash).
     RemoveDir { path: PathBuf },
     /// Housekeeping once the content is in place, such as pruning old
     /// automatic snapshots (SN-4). It is not recorded: recovery skips it,
@@ -64,12 +60,8 @@ pub struct Operation {
     id: String,
     name: &'static str,
     items: Vec<String>,
-    /// The project folder, whose `.ruqoku/journal/` holds the record; None
-    /// for an operation that only keeps its steps in order.
     root: Option<PathBuf>,
     steps: Vec<OpStep>,
-    /// The record says the new content is complete; what is left are commit
-    /// steps, each safe to repeat.
     committed: bool,
 }
 
@@ -129,8 +121,6 @@ impl Operation {
         self.steps.is_empty()
     }
 
-    /// Makes the writes to `path` create its folder if `earlier`, the policy
-    /// of a write the operation supersedes, would have.
     pub(crate) fn inherit_folder(&mut self, path: &Path, earlier: Folder) {
         for s in &mut self.steps {
             if let OpStep::Write { path: p, folder, .. } = s
@@ -145,18 +135,15 @@ impl Operation {
         &self.steps
     }
 
-    /// Whether a run got past the commit point: what is left only finishes it.
     pub(crate) fn committed(&self) -> bool {
         self.committed
     }
 
-    /// Leaves out the writes and removals of `path`: the writer took the
-    /// version another program wrote (AS-12). Only before a run starts.
     pub(crate) fn drop_path(&mut self, path: &Path) {
+        assert!(!self.committed, "cannot drop path from a committed operation");
         self.steps.retain(|s| !matches!(s, OpStep::Write { path: p, .. } | OpStep::Remove { path: p } if p == path));
     }
 
-    /// Every file and folder the operation changes.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.steps.iter().filter_map(OpStep::path)
     }
@@ -198,18 +185,15 @@ impl Operation {
     }
 }
 
-/// Where a project keeps its journal records.
 pub(crate) fn journal_dir(root: &Path) -> PathBuf {
     root.join(".ruqoku").join("journal")
 }
 
-/// The file a staged write goes to, beside its target.
 fn staged_path(target: &Path, op: &str) -> PathBuf {
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     target.with_file_name(format!(".{name}.{op}.next"))
 }
 
-/// `path` relative to `root`, with `/` between components.
 fn relative(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     let parts: Vec<String> = rel
@@ -222,8 +206,6 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// A relative path from a record, inside `root`. A record is a file anyone
-/// can edit, so anything but plain names is refused (SP-6).
 fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
     let mut p = root.to_path_buf();
     for part in rel.split('/') {
@@ -242,9 +224,7 @@ fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
-    /// The new content may be incomplete: recovery rolls back.
     Prepare,
-    /// The new content is complete: recovery finishes the operation.
     Commit,
 }
 
@@ -253,7 +233,6 @@ enum Phase {
 enum RecordStep {
     Write {
         file: String,
-        /// The item folder this write creates, removed on rollback.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         creates: Option<String>,
     },
@@ -274,19 +253,12 @@ struct Record {
     steps: Vec<RecordStep>,
 }
 
-/// How a run of an operation stopped short.
 #[derive(Debug)]
 pub(crate) enum OpError {
-    /// A step failed. Before the commit point everything staged was tidied
-    /// away; after it, the remaining steps are retried.
     Failed(WriteError),
-    /// Failure injection stopped the run as a crash would, tidying nothing.
     Crashed,
 }
 
-/// Runs `op`, or what is left of it. Adds the files written, with their
-/// content, to `written` as it goes, also when it stops short, so the queue
-/// can remember them (AS-19).
 pub(crate) fn run(
     op: &mut Operation,
     c: &dyn Committer,
@@ -300,7 +272,6 @@ pub(crate) fn run(
     };
     let journaled = op.root.is_some();
     if journaled && !op.committed {
-        // Phase 1: the record, then every new file staged in full.
         let record = op.record_path().expect("a journaled operation has a record");
         step(&mut point)?;
         write_record(&record, &op.record(Phase::Prepare).expect("journaled"), c).map_err(OpError::Failed)?;
@@ -320,7 +291,6 @@ pub(crate) fn run(
                 Ok(())
             })();
             if let Err(e) = r {
-                // Nothing existing was touched: tidy away what was staged.
                 for p in &staged {
                     let _ = fsx::remove_durable(p);
                 }
@@ -331,12 +301,10 @@ pub(crate) fn run(
                 return Err(OpError::Failed(e));
             }
         }
-        // The commit point: from here on the operation is finished, not undone.
         step(&mut point)?;
         write_record(&record, &op.record(Phase::Commit).expect("journaled"), c).map_err(OpError::Failed)?;
         op.committed = true;
     }
-    // Phase 2, or the whole run of an operation without a record.
     for i in 0..op.steps.len() {
         step(&mut point)?;
         let s = &op.steps[i];
@@ -379,9 +347,6 @@ pub(crate) fn run(
     Ok(())
 }
 
-/// Makes sure the folder a file goes in is there: created when the write
-/// creates it, never written into through a redirection (SP-6). Returns
-/// the folder when this created it.
 fn ensure_folder(path: &Path, folder: Folder) -> Result<Option<PathBuf>, WriteError> {
     let dir = fsx::parent_dir(path);
     if matches!(folder, Folder::Item { .. }) && fsx::is_redirection(dir) {
@@ -435,7 +400,6 @@ pub fn recover(root: &Path) -> Vec<Recovered> {
     for path in names {
         let record: Option<Record> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let Some(record) = record else {
-            // Kept for whoever can read it; renamed so it is not tried again.
             let _ = fsx::commit_staged(&path, &path.with_extension("unreadable"));
             tracing::warn!("an operation record could not be read and was set aside");
             out.push(Recovered { op: String::new(), outcome: RecoveryOutcome::Unreadable });
@@ -449,7 +413,6 @@ pub fn recover(root: &Path) -> Vec<Recovered> {
             Phase::Commit => {
                 if let Err(e) = finish(root, &record) {
                     tracing::warn!(op = %record.op, error = %e, "an interrupted operation could not be finished");
-                    // Left in place: the next open tries again, and nothing is lost meanwhile.
                     continue;
                 }
                 RecoveryOutcome::Completed
@@ -470,7 +433,6 @@ fn roll_back(root: &Path, r: &Record) {
         let _ = fsx::remove_durable(&staged_path(&target, &r.id));
         created.extend(creates.as_deref().and_then(|d| resolve(root, d)));
     }
-    // Only an empty folder goes: nothing else of the item was written.
     for dir in created {
         let _ = fs::remove_dir(dir);
     }
@@ -514,7 +476,6 @@ mod tests {
 
     use crate::fsx::CrashAt;
 
-    /// A split-like operation: a new item with the tail, the original shortened.
     fn split_op(root: &Path) -> Operation {
         let mut op = Operation::journaled(root, "split");
         op.involve("A");
@@ -560,11 +521,9 @@ mod tests {
         assert!(left.is_empty(), "{left:?}");
     }
 
-    /// AS-15, AS-16: a crash after any step leaves, once recovered, the state
-    /// before or the state after, and the tail is never lost.
     #[test]
     fn a_crash_at_any_step_recovers_to_before_or_after() {
-        let total = 1 + 3 + 1 + 4 + 1; // record, staging, commit point, steps, record removal
+        let total = 1 + 3 + 1 + 4 + 1;
         for k in 0..=total {
             let d = setup();
             let mut op = split_op(d.path());
@@ -574,7 +533,6 @@ mod tests {
             } else {
                 assert!(matches!(r, Err(OpError::Crashed)), "{k}");
             }
-            // The tail is somewhere on disk at every point.
             let on_disk = |root: &Path| {
                 let mut all = String::new();
                 for p in ["items/A/text.txt", "items/B/text.txt"] {
@@ -602,8 +560,6 @@ mod tests {
         }
     }
 
-    /// A step that fails before the commit point tidies away what was
-    /// staged; one that fails after it is finished by the next run.
     #[test]
     fn failures_before_and_after_the_commit_point() {
         let d = setup();
@@ -613,13 +569,10 @@ mod tests {
         assert_eq!((a.as_deref(), b), (Some("head\ntail\n"), None));
         assert!(left.is_empty(), "{left:?}");
         assert!(!d.path().join("items/B").exists());
-        // The retry goes through.
         run(&mut op, &fsx::Real, &mut Vec::new()).unwrap();
         assert_eq!(state(d.path()).1.as_deref(), Some("tail\n"));
     }
 
-    /// Records come from a file anyone can edit: paths that leave the
-    /// project are ignored, and an unreadable record is set aside.
     #[test]
     fn records_cannot_reach_outside_the_project() {
         let d = setup();
@@ -639,14 +592,12 @@ mod tests {
         assert!(journal.join("02.unreadable").exists());
     }
 
-    /// Without a record, the steps only keep their order.
     #[test]
     fn ordered_operations_write_in_order() {
         let d = TempDir::new().unwrap();
         let mut op = Operation::ordered("snapshot");
         op.write(d.path().join("s/1.txt"), Folder::Create, bytes("body"));
         op.write(d.path().join("s/1.toml"), Folder::Create, bytes("kind = \"manual\""));
-        // Crash after the body: the description is not there.
         assert!(matches!(run(&mut op, &CrashAt::new(1), &mut Vec::new()), Err(OpError::Crashed)));
         assert!(d.path().join("s/1.txt").exists() && !d.path().join("s/1.toml").exists());
         run(&mut op, &fsx::Real, &mut Vec::new()).unwrap();

@@ -1,18 +1,9 @@
-//! The command table as the framework's key bindings (AR-17, AR-18).
-//!
-//! `ruqoku_core::keymap` holds every command with its default keys, and the
-//! user's overrides on top. This module gives each scope its key-context
-//! predicate and installs a resolved keymap, building every action from its
-//! command id. It lives in the lowest crate that knows the framework, so the
-//! editor's own tests can install the same bindings as the application.
-
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate};
 use ruqoku_core::keymap::{COMMANDS, Keymap, Platform, Problem, Scope, command};
 
-/// The key contexts views declare, which scopes are matched against.
 pub mod context {
     pub const WORKSPACE: &str = "RqWorkspace";
     pub const TREE: &str = "RqTree";
@@ -62,7 +53,6 @@ pub fn platform(cx: &App) -> Platform {
     if cx.platform_info().is_mac() { Platform::Mac } else { Platform::Other }
 }
 
-/// Installs the default keymap.
 pub fn install_defaults(cx: &mut App) {
     install(Keymap::defaults(platform(cx)), cx);
 }

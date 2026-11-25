@@ -1,6 +1,3 @@
-//! The preview of a replace in project (SR-5): every change, item by item,
-//! each item with a checkbox. Nothing changes until the writer confirms.
-
 use std::ops::Range;
 
 use gpui_kit::component::Sizable;
@@ -24,13 +21,10 @@ use crate::widgets;
 
 const ROW: f32 = 24.0;
 
-/// One item's changes.
 pub struct PreviewItem {
     pub id: ItemId,
-    /// The title shown.
     pub title: String,
     pub plan: ItemReplace,
-    /// Replaced when confirmed.
     pub checked: bool,
 }
 
@@ -74,7 +68,6 @@ impl ReplacePreview {
         &self.items
     }
 
-    /// The items to replace in.
     pub fn chosen(&self) -> Vec<&PreviewItem> {
         self.items.iter().filter(|it| it.checked).collect()
     }
@@ -118,7 +111,6 @@ impl ReplacePreview {
                 Row::Line(i, k) => {
                     let it = &self.items[i];
                     let l = &it.plan.lines[k];
-                    // The old text struck through, the new after it.
                     let (h, w) = (l.highlight.clone(), &l.with);
                     let text = format!("{}{}{}", &l.excerpt[..h.end], w, &l.excerpt[h.end..]);
                     let added = h.end..h.end + w.len();
@@ -213,7 +205,6 @@ impl Render for ReplacePreview {
                             .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                     ),
             );
-        // Clicking outside cancels.
         widgets::modal(
             "replace-backdrop",
             64.0,

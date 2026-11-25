@@ -1,7 +1,3 @@
-//! Positions, hit testing and caret movement (§5.5). Movement crosses from
-//! one document to the next as if they were one text; only editing respects
-//! the boundaries (CV-4).
-
 use std::ops::Range;
 
 use gpui_kit::{App, Context, Pixels, Point, Window, point, px};
@@ -15,8 +11,13 @@ use super::rows::RowRef;
 use super::{DocPos, EditorView, ViewSelection};
 use crate::actions::*;
 
+pub(super) struct RubyHit {
+    pub src: usize,
+    pub para: usize,
+    pub span: usize,
+}
+
 impl EditorView {
-    /// The end of the last document.
     pub(super) fn view_end(&self, cx: &App) -> DocPos {
         let last = self.sources.len() - 1;
         DocPos::new(last, self.doc(last, cx).end())
@@ -33,7 +34,6 @@ impl EditorView {
         self.doc(src, cx).para(para).text.len()
     }
 
-    /// The paragraph before one, in this document or at the end of the previous one.
     fn para_before(&self, src: usize, para: usize) -> Option<(usize, usize)> {
         if para > 0 {
             Some((src, para - 1))
@@ -44,7 +44,6 @@ impl EditorView {
         }
     }
 
-    /// The paragraph after one, in this document or at the start of the next one.
     fn para_after(&self, src: usize, para: usize) -> Option<(usize, usize)> {
         if para + 1 < self.rows.paras(src) {
             Some((src, para + 1))
@@ -88,7 +87,6 @@ impl EditorView {
         let t = &self.doc(p.src, cx).para(p.pos.para).text;
         let b = self.word_bounds(p.src, p.pos.para, cx);
         let mut k = b.partition_point(|&x| x < p.pos.off).saturating_sub(1);
-        // Skip whitespace-only segments.
         while k > 0 && t[b[k]..b[(k + 1).min(b.len() - 1)]].chars().all(char::is_whitespace) && b[k] > 0 {
             k -= 1;
         }
@@ -121,7 +119,6 @@ impl EditorView {
         DocPos::new(p.src, Pos::new(p.pos.para, 0))..DocPos::new(p.src, Pos::new(p.pos.para, len))
     }
 
-    /// One line up (`dir < 0`) or down, keeping the goal position (ED-12).
     fn line_move(&mut self, p: DocPos, dir: i32, cx: &mut Context<Self>) -> (DocPos, Affinity) {
         let Some(l) = self.layout_of(p.src, p.pos.para, cx) else { return (p, self.aff) };
         let c = l.caret(self.layout_offset(p.src, p.pos), self.aff);
@@ -155,7 +152,6 @@ impl EditorView {
         }
     }
 
-    /// The paragraph at a block offset; a heading counts as the start of its document.
     fn para_at_block(&self, block: f32) -> (usize, usize) {
         match self.rows.locate(self.rows.at(block)) {
             RowRef::Heading(src) => (src, 0),
@@ -179,7 +175,6 @@ impl EditorView {
         (DocPos::new(s, Pos::new(i, off)), aff)
     }
 
-    /// The position under a screen point; a heading gives the start of its document.
     pub(super) fn hit(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(DocPos, Affinity)> {
         let g = self.geom.clone()?;
         self.sync(cx);
@@ -195,7 +190,6 @@ impl EditorView {
         }
     }
 
-    /// The document whose heading is under a screen point (CV-8).
     pub(super) fn heading_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<usize> {
         let g = self.geom.clone()?;
         self.sync(cx);
@@ -206,21 +200,15 @@ impl EditorView {
         }
     }
 
-    /// The ruby span under a screen point: (source, paragraph, span index).
-    pub(super) fn ruby_at_point(
-        &mut self,
-        pos: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Option<(usize, usize, usize)> {
+    pub(super) fn ruby_at_point(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<RubyHit> {
         let g = self.geom.clone()?;
         let (inline, block) = g.unmap(pos, self.scroll);
         let row = self.rows.at(block);
         let RowRef::Para(src, i) = self.rows.locate(row) else { return None };
         let l = self.layout_of(src, i, cx)?;
-        l.ruby_at(inline, block - self.rows.start(row)).map(|s| (src, i, s))
+        l.ruby_at(inline, block - self.rows.start(row)).map(|span| RubyHit { src, para: i, span })
     }
 
-    /// Where to put a popover: below the selection in horizontal writing, left of it in vertical (RB-1).
     pub(super) fn anchor_for(&mut self, p: DocPos, cx: &mut Context<Self>) -> Point<Pixels> {
         let Some(g) = self.geom.clone() else { return point(px(0.0), px(0.0)) };
         let Some(l) = self.layout_of(p.src, p.pos.para, cx) else { return point(px(0.0), px(0.0)) };
@@ -231,8 +219,6 @@ impl EditorView {
             WritingMode::Vertical => g.point(c.inline, pb + c.block1 + 6.0, self.scroll) - point(px(260.0), px(0.0)),
         }
     }
-
-    // ------------------------------------------------------------ movement actions
 
     fn mv(
         &mut self,
