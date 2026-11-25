@@ -1430,6 +1430,33 @@ fn project_search_opens_matches(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// SR-1, SR-4: until the first new batch, Enter opens a visible row
+/// with the query that produced it, not the one being searched.
+#[gpui::test]
+fn project_search_keeps_the_query_with_its_rows(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-f");
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("一", w, cx)));
+    cx.run_until_parked();
+
+    win.with(cx, |w, cx| search.update(cx, |s, cx| {
+        s.set_query("四", w, cx);
+        // The foreground update cannot have received the new batch yet.
+        assert_eq!(s.results()[0].id, f.a);
+        s.step(true, cx);
+    }));
+    cx.run_until_parked();
+    let pane = win.pane(cx, 0);
+    assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)).as_deref(), Some("一"));
+    search.read_with(cx, |s, _| {
+        assert_eq!(s.results()[0].id, f.b);
+        assert_eq!(s.searched().unwrap().text, "四");
+    });
+    win.close(cx);
+}
+
 /// SR-1: the results follow the project. An item whose text is edited is
 /// searched again on its own; one moved to the trash leaves the results.
 #[gpui::test]

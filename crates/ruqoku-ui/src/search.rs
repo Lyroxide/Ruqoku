@@ -130,20 +130,20 @@ pub struct SearchPanel {
     rows: Vec<Row>,
     /// The query and fields the results are of.
     searched: Option<(Query, Vec<Field>)>,
+    /// The request waiting for its first batch. Until then navigation uses `searched`.
+    pending: Option<(Query, Vec<Field>)>,
     /// The result last opened.
     current: Option<(usize, usize)>,
     /// The item and match of the result last opened, kept while the same
     /// query is searched again.
     keep: Option<(ItemId, usize)>,
-    /// The project's revision the results are of.
+    /// The project's revision when the current request started.
     revision: u64,
     /// Items whose texts changed since they were searched.
     dirty: HashSet<ItemId>,
     /// Those items being searched again.
     updating: Option<Task<()>>,
     searching: bool,
-    /// The next batch replaces the results, which are of the query before.
-    fresh: bool,
     /// Items whose texts could not be read.
     unreadable: usize,
     /// The search stopped at [`MAX_HITS`].
@@ -203,13 +203,13 @@ impl SearchPanel {
             results: Vec::new(),
             rows: Vec::new(),
             searched: None,
+            pending: None,
             current: None,
             keep: None,
             revision: 0,
             dirty: HashSet::new(),
             updating: None,
             searching: false,
-            fresh: false,
             unreadable: 0,
             truncated: false,
             error: None,
@@ -234,6 +234,10 @@ impl SearchPanel {
     /// The query the results are of.
     pub fn searched(&self) -> Option<&Query> {
         self.searched.as_ref().map(|(q, _)| q)
+    }
+
+    fn requested(&self) -> Option<&Query> {
+        self.pending.as_ref().map(|(q, _)| q).or_else(|| self.searched())
     }
 
     /// `Mod+Shift+F` (SR-1): the query field takes focus with its text
@@ -264,8 +268,12 @@ impl SearchPanel {
     /// changed.
     /// The result last opened stays the current one.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.searched.is_some() {
-            let keep = self.current.and_then(|(i, k)| self.results.get(i).map(|r| (r.id.clone(), k)));
+        if self.requested().is_some() {
+            let keep = if self.pending.is_some() {
+                self.keep.clone()
+            } else {
+                self.current.and_then(|(i, k)| self.results.get(i).map(|r| (r.id.clone(), k)))
+            };
             self.search(cx);
             self.keep = keep;
         }
@@ -280,6 +288,7 @@ impl SearchPanel {
         self.results.clear();
         self.rows.clear();
         self.searched = None;
+        self.pending = None;
         self.current = None;
         self.unreadable = 0;
         self.truncated = false;
@@ -291,7 +300,7 @@ impl SearchPanel {
     /// again and lose the result last opened.
     fn query_changed(&mut self, cx: &mut Context<Self>) {
         let text = self.query.read(cx).value();
-        if self.searched.as_ref().is_none_or(|(q, _)| q.text != text.as_ref()) {
+        if self.requested().is_none_or(|q| q.text != text.as_ref()) {
             self.search(cx);
         }
     }
@@ -321,13 +330,12 @@ impl SearchPanel {
             let m = self.project.read(app);
             candidates(m.project(), &self.skip).iter().filter_map(|id| text_source(m, id, &fields, app)).collect()
         };
-        self.searched = Some((query, fields.clone()));
+        self.pending = Some((query, fields.clone()));
         self.revision = self.project.read(cx).project().revision();
         self.dirty.clear();
         self.updating = None;
         self.keep = None;
         self.searching = true;
-        self.fresh = true;
         let width = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, PARALLEL);
         self.task = Some(cx.spawn(async move |this, cx| {
             // Batches under way, oldest first; one even when there is nothing
@@ -355,7 +363,8 @@ impl SearchPanel {
 
     /// A batch of results; false once the search should stop.
     fn add_results(&mut self, (found, failed): (Vec<ItemResult>, usize), last: bool, cx: &mut Context<Self>) -> bool {
-        if std::mem::take(&mut self.fresh) {
+        if let Some(request) = self.pending.take() {
+            self.searched = Some(request);
             self.results.clear();
             self.current = None;
             self.unreadable = 0;
@@ -397,7 +406,7 @@ impl SearchPanel {
     /// An item's text changed: it is searched again on its own, after the
     /// search under way.
     fn item_changed(&mut self, id: ItemId, cx: &mut Context<Self>) {
-        if self.searched.is_some() {
+        if self.requested().is_some() {
             self.dirty.insert(id);
             self.update_dirty(cx);
         }
@@ -577,7 +586,7 @@ impl SearchPanel {
         if let Some(e) = &self.error {
             return Some((e.clone(), true));
         }
-        self.searched.as_ref()?;
+        self.requested()?;
         let hits: usize = self.results.iter().map(|r| r.hits.len()).sum();
         if hits == 0 && !self.searching {
             return Some((lang.t("find.none"), true));
