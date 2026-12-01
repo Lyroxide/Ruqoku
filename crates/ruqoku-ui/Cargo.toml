@@ -16,6 +16,9 @@ ruqoku-editor.workspace = true
 gpui-kit.workspace = true
 tracing.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd.workspace = true
+
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 tempfile.workspace = true

@@ -485,6 +485,8 @@ pub fn run() {
         .detach();
         cx.set_global(UiFont(gpui_kit::component::ActiveTheme::theme(cx).font_family.clone()));
         install_keymap(cx);
+        #[cfg(target_os = "linux")]
+        theme::ask_system(cx);
         theme::apply(None, cx);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         let reopen = project_to_reopen(cx);

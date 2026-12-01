@@ -58,6 +58,8 @@ blake3 = "1"
 dirs = "6"
 # The project folder is watched (AS-11). GPUI's components use the same version and features.
 notify = "8.2"
+# GPUI uses the same version with these features and more, so this doesn't rebuild GPUI.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 proptest = "1"

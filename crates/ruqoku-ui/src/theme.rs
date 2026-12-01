@@ -1,5 +1,5 @@
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Window, WindowAppearance, rgb};
+use gpui_kit::{App, Global, Hsla, Window, WindowAppearance, rgb};
 
 use ruqoku_core::settings::ThemeChoice;
 use ruqoku_editor::EditorConfig;
@@ -8,17 +8,46 @@ fn is_dark_appearance(a: WindowAppearance) -> bool {
     matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
+/// GPUI on Linux reports light until its own desktop portal answer arrives.
+struct LaunchedDark;
+impl Global for LaunchedDark {}
+
+#[cfg(target_os = "linux")]
+pub fn ask_system(cx: &mut App) {
+    use ashpd::desktop::settings::{ColorScheme, Settings};
+    if cx.global::<EditorConfig>().settings().theme != ThemeChoice::System {
+        return;
+    }
+    let ask = async { Settings::new().await.ok()?.color_scheme().await.ok() };
+    let answer = cx.foreground_executor().block_with_timeout(std::time::Duration::from_millis(200), ask);
+    if let Ok(Some(ColorScheme::PreferDark)) = answer {
+        cx.set_global(LaunchedDark);
+        cx.spawn(async |cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            cx.update(|cx| {
+                if cx.has_global::<LaunchedDark>() {
+                    cx.remove_global::<LaunchedDark>();
+                    apply(None, cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
 pub fn apply(window: Option<&Window>, cx: &mut App) {
     let (choice, accent) = {
         let s = cx.global::<EditorConfig>().settings();
         (s.theme, s.accent.rgb())
     };
+    let reported = is_dark_appearance(window.map(|w| w.appearance()).unwrap_or_else(|| cx.window_appearance()));
+    if reported && cx.has_global::<LaunchedDark>() {
+        cx.remove_global::<LaunchedDark>();
+    }
     let dark = match choice {
         ThemeChoice::Light => false,
         ThemeChoice::Dark => true,
-        ThemeChoice::System => {
-            is_dark_appearance(window.map(|w| w.appearance()).unwrap_or_else(|| cx.window_appearance()))
-        }
+        ThemeChoice::System => reported || cx.has_global::<LaunchedDark>(),
     };
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     let a: Hsla = rgb(accent).into();
