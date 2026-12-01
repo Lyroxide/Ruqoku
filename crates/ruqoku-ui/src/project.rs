@@ -648,15 +648,10 @@ impl ProjectModel {
         total.or(self.counts.last_manuscript)
     }
 
-    /// The documents of a subject to convert, in tree order (§3.4): each
-    /// subject item, then its descendants that are included in export. Open
-    /// documents are taken as they are now. Fails on the first one that cannot
-    /// be read: a partial manuscript must not pass for a complete one.
-    pub fn documents_of(
-        &self,
-        subject: &[ItemId],
-        cx: &App,
-    ) -> Result<Vec<(ItemId, Document)>, (ItemId, ReadError)> {
+    /// The texts of a subject to convert, in tree order (§3.4): each subject
+    /// item, then its descendants that are included in export. Open documents
+    /// are taken as they are now.
+    pub fn export_texts_of(&self, subject: &[ItemId], cx: &App) -> Vec<(ItemId, ExportText)> {
         let mut out = Vec::new();
         for s in subject {
             for id in self.project.subtree(s) {
@@ -664,13 +659,11 @@ impl ProjectModel {
                 if !it.kind.has_text() || (&id != s && !it.include_in_export) {
                     continue;
                 }
-                match self.export_text(&id, cx).read() {
-                    Ok(doc) => out.push((id, doc)),
-                    Err(e) => return Err((id, e)),
-                }
+                let text = self.export_text(&id, cx);
+                out.push((id, text));
             }
         }
-        Ok(out)
+        out
     }
 
     /// A document's text as export takes it, to read on any thread: an open

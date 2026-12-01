@@ -135,6 +135,7 @@ pub struct Workspace {
     rescued: HashMap<PathBuf, u64>,
     resizing: bool,
     window_save: Option<Task<()>>,
+    copying: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -230,6 +231,7 @@ impl Workspace {
             rescued: HashMap::new(),
             resizing: false,
             window_save: None,
+            copying: None,
             _subs: subs,
         };
         ws.poll_background_state(cx);

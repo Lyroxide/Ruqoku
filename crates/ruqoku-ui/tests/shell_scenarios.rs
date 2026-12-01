@@ -6,12 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Focusable, InputEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext, Window, WindowBounds, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Entity, Focusable, InputEvent, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext, Window, WindowBounds, point,
+    px, size,
 };
 
+use gpui_kit::component::input::InputState;
 use ruqoku_core::doc::Pos;
-use ruqoku_core::export::Site;
+use ruqoku_core::export::{Profile, Site};
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Keys, Overrides, Scope, command};
 use ruqoku_core::layout::MAX_PANES;
@@ -27,7 +29,6 @@ use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::view::{DocPos, ViewSelection};
 use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, FindQuery, Translate};
 use ruqoku_text::FontRegistry;
-use gpui_kit::component::input::InputState;
 use ruqoku_ui::app::toggle_language;
 use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
@@ -1152,6 +1153,42 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
     let snaps = p.snapshots(&f.a).list();
     assert_eq!(snaps.len(), 1);
     assert_eq!((snaps[0].kind, snaps[0].title.as_str()), (SnapshotKind::Manual, "初稿"));
+}
+
+#[gpui::test]
+fn only_the_latest_copy_for_posting_reaches_the_clipboard(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.focus_tree(cx);
+    win.press(cx, "up up up down shift-down");
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.a.clone(), f.b.clone()]);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::CopyPlainText), cx));
+    tree.update(cx, |t, cx| t.select_only(&f.a, cx));
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::CopyKakuyomu), cx));
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+    assert!(copied.contains("一二三") && !copied.contains("四五"), "the later copy of A alone: {copied:?}");
+    let texts = notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>());
+    let (kakuyomu, plain) = cx.update(|cx| (cx.t(Profile::Kakuyomu.key()), cx.t(Profile::PlainText.key())));
+    assert_eq!(texts.len(), 1, "only the latest copy reports: {texts:?}");
+    assert!(texts[0].contains(&kakuyomu) && !texts[0].contains(&plain), "{texts:?}");
+}
+
+#[gpui::test]
+fn a_copy_for_posting_with_an_unreadable_document_copies_nothing(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    fs::remove_file(text_path(&f, &f.b)).unwrap();
+    fs::create_dir(text_path(&f, &f.b)).unwrap();
+    cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    win.focus_tree(cx);
+    win.press(cx, "up up up down shift-down");
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::CopyPlainText), cx));
+    cx.run_until_parked();
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
+    let shown = notices.read_with(cx, |n, _| n.list().iter().map(|n| (n.error, n.text.clone())).collect::<Vec<_>>());
+    assert!(matches!(shown.as_slice(), [(true, text)] if text.contains('B')), "{shown:?}");
 }
 
 #[gpui::test]

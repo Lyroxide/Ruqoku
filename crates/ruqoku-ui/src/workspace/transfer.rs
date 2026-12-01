@@ -5,15 +5,15 @@ use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathP
 
 use ruqoku_core::export::{self, Files, Profile, Split, Titles};
 use ruqoku_core::fsx;
-use ruqoku_core::i18n;
-use ruqoku_core::project::{ItemId, display_title};
+use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::project::{ItemId, ReadError, display_title};
 use ruqoku_editor::Translate;
 
 use super::Workspace;
 use crate::export_dialog::{self, ExportDialog, ExportEvent, Pending, ScopeMember};
 use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::notices::NoticeAction;
-use crate::posting::{self, Chooser, ChooserEvent};
+use crate::posting::{self, Chooser, ChooserEvent, Converted};
 use crate::search::SidebarTab;
 use crate::widgets;
 
@@ -84,7 +84,7 @@ impl Workspace {
 
     pub(super) fn open_chooser_for(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         if subject.is_empty() {
-            self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
+            self.nothing_to_copy(cx);
             return;
         }
         let anchor = self.active_pane().update(cx, |p, cx| p.caret_anchor(cx));
@@ -112,10 +112,15 @@ impl Workspace {
     pub(super) fn copy_direct(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
         let subject = self.subject(true, window, cx);
         if subject.is_empty() {
-            self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
+            self.nothing_to_copy(cx);
             return;
         }
         self.copy(profile, subject, window, cx);
+    }
+
+    fn nothing_to_copy(&mut self, cx: &mut Context<Self>) {
+        self.copying = None;
+        self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
     }
 
     fn copy(&mut self, profile: Profile, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -123,23 +128,39 @@ impl Workspace {
         self.commit_compositions(window, cx);
         let model = self.project.read(cx);
         model.queue().flush_soon();
-        let converted = match model.documents_of(&subject, cx) {
-            Ok(docs) => posting::convert(&docs, profile, model.project().manifest(), lang),
-            Err((id, e)) => {
-                let title = model.project().item(&id).map(|it| display_title(it, lang)).unwrap_or_default();
-                let msg = lang.t_args("export.read_failed", &[("title", &title), ("error", &e.message(lang))]);
-                self.notices.update(cx, |n, cx| n.error(msg, cx));
-                return;
+        let texts = model.export_texts_of(&subject, cx);
+        let manifest = model.project().manifest().clone();
+        self.copying = Some(cx.spawn(async move |ws, cx| {
+            let mut docs = Vec::new();
+            for (id, text) in texts {
+                match cx.background_spawn(async move { text.read() }).await {
+                    Ok(doc) => docs.push((id, doc)),
+                    Err(e) => {
+                        let _ = ws.update(cx, |ws, cx| ws.copy_failed(&id, &e, cx));
+                        return;
+                    }
+                }
             }
-        };
+            let converted = cx.background_spawn(async move { posting::convert(&docs, profile, &manifest, lang) }).await;
+            let _ = ws.update(cx, |ws, cx| ws.copied(profile, converted, lang, cx));
+        }));
+    }
+
+    fn copy_failed(&mut self, id: &ItemId, e: &ReadError, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        let p = self.project.read(cx).project();
+        let title = p.item(id).map(|it| display_title(it, lang)).unwrap_or_default();
+        let msg = lang.t_args("export.read_failed", &[("title", &title), ("error", &e.message(lang))]);
+        self.notices.update(cx, |n, cx| n.error(msg, cx));
+    }
+
+    fn copied(&mut self, profile: Profile, converted: Converted, lang: Lang, cx: &mut Context<Self>) {
         self.state.last_profile = Some(profile);
         self.save_state(cx);
         let sticky = !converted.detail.is_empty();
         cx.write_to_clipboard(ClipboardItem::new_string(converted.text));
-        let msg = lang.t_args(
-            "copy.done",
-            &[("n", &lang.format_chars(converted.chars)), ("profile", &lang.t(profile.key()))],
-        );
+        let msg = lang
+            .t_args("copy.done", &[("n", &lang.format_chars(converted.chars)), ("profile", &lang.t(profile.key()))]);
         self.notices.update(cx, |n, cx| n.post_with(msg, converted.detail, false, sticky, None, cx));
     }
 
