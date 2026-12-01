@@ -438,10 +438,7 @@ pub fn run() {
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     app.run(|cx: &mut App| {
         gpui_kit::init(cx);
-        let (settings, err) = AppSettings::load();
-        if let Some(e) = err {
-            tracing::warn!(error = %e, "settings could not be read; using defaults");
-        }
+        let (files, settings) = AppFiles::load(AppSettings::path(), Overrides::path());
         let registry = match FontRegistry::bundled() {
             Some(r) => Arc::new(r),
             None => {
@@ -455,7 +452,7 @@ pub fn run() {
             }
         };
         cx.set_global(EditorConfig::new(settings, registry));
-        cx.set_global(AppFiles::new());
+        cx.set_global(files);
         let emergency = ruqoku_core::recovery::Emergency::new();
         emergency.install(std::thread::current().id());
         cx.set_global(EmergencyWriter(emergency));

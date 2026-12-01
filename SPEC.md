@@ -1298,6 +1298,8 @@ Version 0.1 has no backup, sync or version-control feature of its own. The forma
 
 Settings open with `Mod+,` as a page with a searchable list of categories. Changes apply immediately; there is no "Apply" button. Every setting has a "Reset to default" action.
 
+While `settings.toml` cannot be read, the defaults apply and the page shows why. Changes apply until the application quits but are not saved, so the file is never overwritten.
+
 **Scopes**
 
 | Scope | Stored in | Examples |

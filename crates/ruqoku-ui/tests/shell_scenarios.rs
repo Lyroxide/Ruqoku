@@ -20,7 +20,6 @@ use ruqoku_core::project::{
     DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotKind, Template, TextKind, ValueKind,
     WritingMode,
 };
-use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
 use ruqoku_core::workspace::{WindowState, WorkspaceState};
@@ -1806,6 +1805,9 @@ fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
 #[gpui::test]
 fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(config.path().join("settings.toml"), config.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
     let project = win.project(cx);
     let both = [f.a.clone(), f.b.clone()];
     let (red, orange, todo, night, yoru) = project.update(cx, |m, cx| {
@@ -2249,8 +2251,8 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     setup(cx);
     let dir = tempfile::TempDir::new().unwrap();
     let file = dir.path().join("keymap.toml");
-    let queue = Arc::new(SaveQueue::new());
-    let files = AppFiles { queue: queue.clone(), settings: dir.path().join("settings.toml"), keymap: file.clone() };
+    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), file.clone());
+    let queue = files.queue.clone();
     cx.update(|cx| cx.set_global(files));
     let f = fixture();
     let win = open(cx, &f.root);
@@ -2421,8 +2423,8 @@ fn an_unreadable_keymap_is_kept(cx: &mut TestAppContext) {
     setup(cx);
     let dir = tempfile::TempDir::new().unwrap();
     let file = dir.path().join("keymap.toml");
-    let queue = Arc::new(SaveQueue::new());
-    let files = AppFiles { queue: queue.clone(), settings: dir.path().join("settings.toml"), keymap: file.clone() };
+    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), file.clone());
+    let queue = files.queue.clone();
     cx.update(|cx| {
         cx.set_global(files);
         let mut k = Keymap::defaults(keymap::platform(cx));
@@ -2450,6 +2452,25 @@ fn an_unreadable_keymap_is_kept(cx: &mut TestAppContext) {
     with(cx, &|w, _| w.remove_window());
 }
 
+#[gpui::test]
+fn an_unreadable_settings_file_is_kept(cx: &mut TestAppContext) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let file = dir.path().join("settings.toml");
+    let broken = "language = \"ja\"\ntheme = [";
+    std::fs::write(&file, broken).unwrap();
+    let (files, settings) = AppFiles::load(file.clone(), dir.path().join("keymap.toml"));
+    let queue = files.queue.clone();
+    cx.update(|cx| {
+        install(settings, cx);
+        cx.set_global(files);
+    });
+    let before = cx.update(|cx| cx.lang());
+    cx.update(toggle_language);
+    assert_ne!(cx.update(|cx| cx.lang()), before, "the change applies");
+    queue.flush(Duration::from_secs(5)).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+}
+
 fn stored_names(p: &Project) -> Vec<String> {
     let m = p.manifest();
     let mut names: Vec<String> =
@@ -2467,7 +2488,7 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     cx.update(|cx| {
         install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
         let keymap_file = dir.path().join("config").join("keymap.toml");
-        cx.set_global(AppFiles { queue: Arc::new(SaveQueue::new()), settings: settings.clone(), keymap: keymap_file });
+        cx.set_global(AppFiles::load(settings.clone(), keymap_file).0);
     });
 
     let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();

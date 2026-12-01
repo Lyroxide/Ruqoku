@@ -433,10 +433,6 @@ impl AppSettings {
         }
     }
 
-    pub fn load() -> (AppSettings, Option<SettingsError>) {
-        Self::load_from(&Self::path())
-    }
-
     pub fn to_toml(&self) -> Result<String, SettingsError> {
         Ok(toml::to_string_pretty(self)?)
     }

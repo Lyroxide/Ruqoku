@@ -273,6 +273,8 @@ export.open_folder: {en: "Open folder", ja: "フォルダを開く"}
 # Settings
 settings.title: {en: "Settings", ja: "設定"}
 settings.close: {en: "Close settings", ja: "設定を閉じる"}
+settings.unreadable: {en: "{path} could not be read, so Ruqoku is using the default settings.", ja: "{path} を読み込めなかったため、既定の設定を使っています。"}
+settings.unsaved: {en: "Changes here apply until you quit but are not saved, so the file is not overwritten. To save settings again, fix or remove the file and restart Ruqoku.", ja: "ここでの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。設定を保存できるようにするには、ファイルを直すか削除してから Ruqoku を再起動してください。"}
 settings.general: {en: "General", ja: "一般"}
 settings.editor: {en: "Editor", ja: "エディタ"}
 settings.typesetting: {en: "Typesetting", ja: "組版"}

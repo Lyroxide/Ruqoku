@@ -15,7 +15,6 @@ use ruqoku_core::count::CountBasis;
 use ruqoku_core::doc::ExplicitMark;
 use ruqoku_core::export::Site;
 use ruqoku_core::i18n::{self, Lang};
-use ruqoku_core::keymap::Overrides;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
@@ -108,33 +107,39 @@ impl Focusable for SettingsPage {
 
 pub struct AppFiles {
     pub queue: Arc<SaveQueue>,
-    pub settings: PathBuf,
+    pub settings: SettingsFile,
     pub keymap: PathBuf,
 }
 
-impl AppFiles {
-    pub fn new() -> Self {
-        AppFiles { queue: Arc::new(SaveQueue::new()), settings: AppSettings::path(), keymap: Overrides::path() }
-    }
+pub enum SettingsFile {
+    Writable(PathBuf),
+    Unreadable { path: PathBuf, error: String },
 }
 
-impl Default for AppFiles {
-    fn default() -> Self {
-        Self::new()
+impl AppFiles {
+    pub fn load(settings: PathBuf, keymap: PathBuf) -> (AppFiles, AppSettings) {
+        let (values, err) = AppSettings::load_from(&settings);
+        let settings = match err {
+            None => SettingsFile::Writable(settings),
+            Some(e) => {
+                tracing::warn!(error = %e, "settings could not be read; using defaults");
+                SettingsFile::Unreadable { path: settings, error: e.to_string().trim_end().to_string() }
+            }
+        };
+        (AppFiles { queue: Arc::new(SaveQueue::new()), settings, keymap }, values)
     }
 }
 
 impl Global for AppFiles {}
 
 pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
-    let cfg = cx.global_mut::<EditorConfig>();
-    cfg.update_settings(f);
-    match cfg.settings().to_toml() {
-        Ok(s) => {
-            let files = cx.global::<AppFiles>();
-            files.queue.write_now(&files.settings, Folder::Create, s.into_bytes());
+    cx.global_mut::<EditorConfig>().update_settings(f);
+    let files = cx.global::<AppFiles>();
+    if let SettingsFile::Writable(path) = &files.settings {
+        match cx.global::<EditorConfig>().settings().to_toml() {
+            Ok(s) => files.queue.write_now(path, Folder::Create, s.into_bytes()),
+            Err(e) => tracing::error!(error = %e, "could not save settings"),
         }
-        Err(e) => tracing::error!(error = %e, "could not save settings"),
     }
     cx.refresh_windows();
 }
@@ -764,6 +769,32 @@ impl Render for SettingsPage {
             Category::Keyboard => vec![self.shortcuts.clone().into_any_element()],
             Category::Project => self.project(&c, cx),
         };
+        let unsaved = match self.category {
+            Category::Keyboard | Category::Project => None,
+            Category::General
+            | Category::Editor
+            | Category::Typesetting
+            | Category::Assists
+            | Category::Structure
+            | Category::Snapshots => match &cx.global::<AppFiles>().settings {
+                SettingsFile::Writable(_) => None,
+                SettingsFile::Unreadable { path, error } => {
+                    let heading = lang.t_args("settings.unreadable", &[("path", &path.display().to_string())]);
+                    let mono = gpui_kit::component::ActiveTheme::theme(&**cx).mono_font_family.clone();
+                    Some(
+                        div()
+                            .pb_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_xs()
+                            .child(div().text_color(c.warning).child(heading))
+                            .child(div().text_color(c.warning).font_family(mono).child(error.clone()))
+                            .child(div().text_color(c.muted).child(lang.t("settings.unsaved"))),
+                    )
+                }
+            },
+        };
         let body = div()
             .id("settings-body")
             .flex_1()
@@ -771,7 +802,7 @@ impl Render for SettingsPage {
             .overflow_y_scroll()
             .px_6()
             .py_4()
-            .child(div().max_w(px(640.0)).flex().flex_col().children(rows));
+            .child(div().max_w(px(640.0)).flex().flex_col().children(unsaved).children(rows));
         div()
             .key_context(SETTINGS)
             .track_focus(&self.focus)
