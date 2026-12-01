@@ -15,6 +15,7 @@ use ruqoku_editor::{DocPos, FindQuery, Translate};
 
 use super::{Pane, PaneEvent};
 use crate::theme::chrome;
+use crate::widgets;
 
 pub(super) struct FindBar {
     query: Entity<InputState>,
@@ -25,17 +26,18 @@ pub(super) struct FindBar {
     scope: Option<Range<DocPos>>,
     linked: bool,
     origin: Option<DocPos>,
-    error: Option<String>,
+    error: Option<&'static str>,
     applied: String,
     _subs: Vec<Subscription>,
 }
 
 impl FindBar {
     fn new(window: &mut Window, cx: &mut Context<Pane>) -> Self {
-        let lang = cx.lang();
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder(lang.t("find.placeholder")));
-        let with = cx.new(|cx| InputState::new(window, cx).placeholder(lang.t("find.with")));
+        let query = cx.new(|cx| InputState::new(window, cx));
+        let with = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
+            widgets::placeholder(&query, "find.placeholder", window, cx),
+            widgets::placeholder(&with, "find.with", window, cx),
             cx.subscribe_in(&query, window, |pane: &mut Pane, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => pane.query_typed(cx),
                 InputEvent::PressEnter { shift, .. } => pane.find_step(!*shift, window, cx),
@@ -168,7 +170,7 @@ impl Pane {
         bar.applied = text.clone();
         let built = Matcher::new(&bar.opts.into_query(text));
         bar.error = match &built {
-            Err(e @ QueryError::Invalid(_)) => Some(cx.t(e.key())),
+            Err(e @ QueryError::Invalid(_)) => Some(e.key()),
             _ => None,
         };
         let Some(e) = editor else {
@@ -309,7 +311,7 @@ impl Pane {
         let c = chrome(cx);
         let empty = bar.query.read(cx).value().is_empty();
         let status = match (&bar.error, count) {
-            (Some(e), _) => Some((e.clone(), c.danger)),
+            (Some(e), _) => Some((lang.t(e), c.danger)),
             _ if empty => None,
             (None, Some((_, 0)) | None) => Some((lang.t("find.none"), c.danger)),
             (None, Some((Some(i), n))) => Some((

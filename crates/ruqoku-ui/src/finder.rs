@@ -8,7 +8,7 @@ use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::COMMANDS;
 use ruqoku_core::project::{ItemId, display_title};
-use ruqoku_editor::Translate;
+use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::ActiveKeymap;
 use ruqoku_editor::keymap::context::CHOOSER;
 
@@ -67,23 +67,31 @@ impl Focusable for Finder {
 
 impl Finder {
     pub fn new(kind: FinderKind, project: &Entity<ProjectModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let lang = cx.lang();
-        let entries = match kind {
-            FinderKind::Items => item_entries(project, lang, cx),
-            FinderKind::Commands => command_entries(lang, cx),
-        };
+        let entries = entries_for(kind, project, cx);
         let placeholder = match kind {
-            FinderKind::Items => lang.t("finder.items"),
-            FinderKind::Commands => lang.t("finder.commands"),
+            FinderKind::Items => "finder.items",
+            FinderKind::Commands => "finder.commands",
         };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let mut shown = cx.lang();
+        let project = project.clone();
         // Enter reaches `ChooserConfirm` once the field passes it on, and
         // `Alt+Enter`, which the field leaves alone, `ChooserConfirmAside`.
-        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
-            if let InputEvent::Change = ev {
-                this.refilter(cx)
-            }
-        })];
+        let subs = vec![
+            widgets::placeholder(&input, placeholder, window, cx),
+            cx.observe_global_in::<EditorConfig>(window, move |this: &mut Self, _, cx| {
+                if cx.lang() != shown {
+                    shown = cx.lang();
+                    this.entries = entries_for(kind, &project, cx);
+                    this.refilter(cx);
+                }
+            }),
+            cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
+                if let InputEvent::Change = ev {
+                    this.refilter(cx)
+                }
+            }),
+        ];
         input.update(cx, |s, cx| s.focus(window, cx));
         let mut f = Finder { kind, entries, shown: Vec::new(), index: 0, input, focus: cx.focus_handle(), _subs: subs };
         f.refilter(cx);
@@ -132,6 +140,13 @@ impl Finder {
             Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), other_pane }),
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
         }
+    }
+}
+
+fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, cx: &App) -> Vec<Entry> {
+    match kind {
+        FinderKind::Items => item_entries(project, cx.lang(), cx),
+        FinderKind::Commands => command_entries(cx.lang(), cx),
     }
 }
 

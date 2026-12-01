@@ -1,13 +1,14 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::{
-    App, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, PromptLevel,
-    SharedString, Styled, Window, div, prelude::*, px,
+    App, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    PromptLevel, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::project::MetaChange;
-use ruqoku_editor::Translate;
+use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::theme::Chrome;
 
@@ -127,4 +128,39 @@ pub fn confirm(
     let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
     let rx = window.prompt(PromptLevel::Warning, msg, detail, &answers, cx);
     async move { rx.await == Ok(0) }
+}
+
+pub trait Placeholder: Sized + 'static {
+    fn show_placeholder(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>);
+}
+
+impl Placeholder for InputState {
+    fn show_placeholder(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_placeholder(text, window, cx);
+    }
+}
+
+impl Placeholder for TextareaState {
+    fn show_placeholder(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_placeholder(text, window, cx);
+    }
+}
+
+pub fn placeholder<V: 'static, I: Placeholder>(
+    input: &Entity<I>,
+    key: &'static str,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Subscription {
+    let lang = cx.lang();
+    input.update(cx, |i, cx| i.show_placeholder(lang.t(key), window, cx));
+    let input = input.clone();
+    let mut shown = lang;
+    cx.observe_global_in::<EditorConfig>(window, move |_, window, cx| {
+        let lang = cx.lang();
+        if lang != shown {
+            shown = lang;
+            input.update(cx, |i, cx| i.show_placeholder(lang.t(key), window, cx));
+        }
+    })
 }

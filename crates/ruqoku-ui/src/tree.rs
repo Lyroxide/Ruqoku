@@ -156,9 +156,9 @@ impl TreeView {
                 }
             }
         }
-        let hint = cx.t("tree.filter");
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let filter = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
+            widgets::placeholder(&filter, "tree.filter", window, cx),
             cx.observe(&project, |this: &mut Self, _, cx| {
                 let p = this.project.read(cx).project();
                 let before = this.selection.len();

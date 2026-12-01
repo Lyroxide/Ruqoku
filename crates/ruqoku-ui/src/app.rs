@@ -75,11 +75,24 @@ impl RuqokuApp {
             screen_subs: Vec::new(),
         };
         app.watch_start(&start, window, cx);
+        app.set_title(window, cx);
         app._subs.push(cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)));
+        app._subs.push(cx.observe_global_in::<EditorConfig>(window, |app, window, cx| app.set_title(window, cx)));
         if let Some(p) = reopen {
             app.open_path(&p, false, window, cx);
         }
         app
+    }
+
+    fn set_title(&self, window: &mut Window, cx: &App) {
+        let name = cx.t("app.name");
+        let title = match &self.screen {
+            Screen::Start(_) => name,
+            Screen::Project(ws) => format!("{} — {name}", ws.read(cx).title(cx)),
+        };
+        if window.window_title() != title {
+            window.set_window_title(&title);
+        }
     }
 
     fn watch_start(&mut self, start: &Entity<StartScreen>, window: &mut Window, cx: &mut Context<Self>) {
@@ -156,9 +169,9 @@ impl RuqokuApp {
                         WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
                     },
                 ));
-                window.set_window_title(&format!("{title} — {}", lang.t("app.name")));
                 self.screen = Screen::Project(ws);
                 self.settings = None;
+                self.set_title(window, cx);
                 cx.notify();
             }
             Err(OpenError::Locked(LockError::OtherHost(info))) => {
@@ -315,7 +328,7 @@ impl RuqokuApp {
         self.watch_start(&start, window, cx);
         self.screen = Screen::Start(start);
         self.settings = None;
-        window.set_window_title(&cx.t("app.name"));
+        self.set_title(window, cx);
         cx.notify();
     }
 
@@ -481,7 +494,6 @@ pub fn run() {
             ..gpui_kit::component::TitleBar::window_options()
         };
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
-            window.set_window_title(&cx.t("app.name"));
             let view = cx.new(|cx| RuqokuApp::new(reopen, window, cx));
             let v = view.clone();
             window.on_window_should_close(cx, move |window, cx| v.update(cx, |app, cx| app.should_close(window, cx)));

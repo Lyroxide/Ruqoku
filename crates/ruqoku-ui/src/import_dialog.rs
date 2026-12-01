@@ -75,21 +75,22 @@ impl ImportDialog {
     pub fn new(paths: Vec<PathBuf>, choice: Choice, basis: CountBasis, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (txt, other): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
         let skipped = other.iter().map(|p| import::file_name(p)).collect();
-        let placeholder = cx.t("import.pattern_hint");
-        let pattern =
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(choice.pattern.clone()));
-        let subs = vec![cx.subscribe_in(&pattern, window, |this: &mut Self, input, ev: &InputEvent, _, cx| match ev {
-            InputEvent::Change => {
-                // The field reports a change also when Enter leaves its text as it was.
-                let text = input.read(cx).value().to_string();
-                if text != this.choice.pattern {
-                    this.choice.pattern = text;
-                    this.changed(cx);
+        let pattern = cx.new(|cx| InputState::new(window, cx).default_value(choice.pattern.clone()));
+        let subs = vec![
+            widgets::placeholder(&pattern, "import.pattern_hint", window, cx),
+            cx.subscribe_in(&pattern, window, |this: &mut Self, input, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => {
+                    // The field reports a change also when Enter leaves its text as it was.
+                    let text = input.read(cx).value().to_string();
+                    if text != this.choice.pattern {
+                        this.choice.pattern = text;
+                        this.changed(cx);
+                    }
                 }
-            }
-            InputEvent::PressEnter { .. } => this.confirm(cx),
-            _ => {}
-        })];
+                InputEvent::PressEnter { .. } => this.confirm(cx),
+                _ => {}
+            }),
+        ];
         let load = cx.background_spawn(async move { txt.iter().map(|p| import::read_file(p)).collect::<Vec<_>>() });
         let reading = cx.spawn(async move |this, cx| {
             let files = load.await;

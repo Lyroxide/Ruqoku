@@ -20,6 +20,7 @@ use ruqoku_editor::Translate;
 
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::chrome;
+use crate::widgets;
 
 /// Past this many matches the search stops, and says so.
 pub const MAX_HITS: usize = 10_000;
@@ -110,7 +111,7 @@ pub struct SearchPanel {
     searching: bool,
     unreadable: usize,
     truncated: bool,
-    error: Option<String>,
+    error: Option<&'static str>,
     task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     _subs: Vec<Subscription>,
@@ -126,10 +127,11 @@ impl Focusable for SearchPanel {
 
 impl SearchPanel {
     pub fn new(project: Entity<ProjectModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let lang = cx.lang();
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder(lang.t("search.placeholder")));
-        let with = cx.new(|cx| InputState::new(window, cx).placeholder(lang.t("find.with")));
+        let query = cx.new(|cx| InputState::new(window, cx));
+        let with = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
+            widgets::placeholder(&query, "search.placeholder", window, cx),
+            widgets::placeholder(&with, "find.with", window, cx),
             cx.subscribe_in(&query, window, |this: &mut Self, _, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => this.query_changed(cx),
                 InputEvent::PressEnter { shift, .. } => this.step(!*shift, cx),
@@ -274,7 +276,7 @@ impl SearchPanel {
             Ok(m) => m,
             Err(e) => {
                 if !query.text.is_empty() {
-                    self.error = Some(cx.t(e.key()));
+                    self.error = Some(e.key());
                 }
                 return self.clear(cx);
             }
@@ -526,8 +528,8 @@ impl SearchPanel {
 
     fn status(&self, cx: &App) -> Option<(String, bool)> {
         let lang = cx.lang();
-        if let Some(e) = &self.error {
-            return Some((e.clone(), true));
+        if let Some(e) = self.error {
+            return Some((lang.t(e), true));
         }
         self.requested()?;
         let hits: usize = self.results.iter().map(|r| r.hits.len()).sum();

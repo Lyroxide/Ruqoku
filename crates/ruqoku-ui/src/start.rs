@@ -15,6 +15,7 @@ use ruqoku_core::settings::paths;
 use ruqoku_editor::Translate;
 
 use crate::theme::chrome;
+use crate::widgets;
 
 pub enum StartEvent {
     Open(PathBuf),
@@ -26,7 +27,7 @@ struct NewForm {
     parent: PathBuf,
     template: Template,
     mode: WritingMode,
-    error: Option<String>,
+    error: Option<(&'static str, String)>,
     _subs: Vec<Subscription>,
 }
 
@@ -49,13 +50,15 @@ impl StartScreen {
     }
 
     pub fn show_new_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = cx.t("new.title_placeholder");
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let subs = vec![cx.subscribe_in(&title, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                this.create(window, cx);
-            }
-        })];
+        let title = cx.new(|cx| InputState::new(window, cx));
+        let subs = vec![
+            widgets::placeholder(&title, "new.title_placeholder", window, cx),
+            cx.subscribe_in(&title, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.create(window, cx);
+                }
+            }),
+        ];
         title.update(cx, |s, cx| s.focus(window, cx));
         self.form = Some(NewForm {
             title,
@@ -91,7 +94,7 @@ impl StartScreen {
         let Some(f) = &mut self.form else { return };
         let title = f.title.read(cx).value().trim().to_string();
         if title.is_empty() {
-            f.error = Some(lang.t("new.error_title"));
+            f.error = Some(("new.error_title", String::new()));
             cx.notify();
             return;
         }
@@ -101,10 +104,10 @@ impl StartScreen {
                 cx.emit(StartEvent::Open(path));
             }
             Err(CreateError::NotEmpty) => {
-                f.error = Some(lang.t("new.error_exists"));
+                f.error = Some(("new.error_exists", String::new()));
             }
             Err(CreateError::Io(e)) => {
-                f.error = Some(lang.t_args("new.error_failed", &[("error", &e.to_string())]));
+                f.error = Some(("new.error_failed", e.to_string()));
             }
         }
         cx.notify();
@@ -183,7 +186,9 @@ impl StartScreen {
                     }))
                     .into_any_element(),
             ))
-            .when_some(f.error.clone(), |d, e| d.child(div().text_sm().text_color(c.danger).child(e)))
+            .when_some(f.error.as_ref(), |d, (key, error)| {
+                d.child(div().text_sm().text_color(c.danger).child(lang.t_args(key, &[("error", error)])))
+            })
             .child(
                 div()
                     .flex()

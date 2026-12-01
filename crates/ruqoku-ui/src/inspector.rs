@@ -85,12 +85,15 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let lang = cx.lang();
-        let synopsis = cx.new(|cx| TextareaState::new(window, cx).placeholder(lang.t("inspector.synopsis_hint")));
-        let notes = cx.new(|cx| TextareaState::new(window, cx).placeholder(lang.t("inspector.notes_hint")));
-        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder(lang.t("inspector.add_keyword")));
-        let snapshot_title = cx.new(|cx| InputState::new(window, cx).placeholder(lang.t("inspector.snapshot_title")));
+        let synopsis = cx.new(|cx| TextareaState::new(window, cx));
+        let notes = cx.new(|cx| TextareaState::new(window, cx));
+        let keyword = cx.new(|cx| InputState::new(window, cx));
+        let snapshot_title = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
+            widgets::placeholder(&synopsis, "inspector.synopsis_hint", window, cx),
+            widgets::placeholder(&notes, "inspector.notes_hint", window, cx),
+            widgets::placeholder(&keyword, "inspector.add_keyword", window, cx),
+            widgets::placeholder(&snapshot_title, "inspector.snapshot_title", window, cx),
             cx.subscribe(&synopsis, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
                 InputEvent::Change => this.save_plain(TextKind::Synopsis, cx),
                 InputEvent::Focus => input.update(cx, |s, cx| s.set_selection_focus(None, cx)),

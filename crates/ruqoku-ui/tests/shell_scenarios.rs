@@ -1856,7 +1856,7 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     assert_eq!(manifest(cx).label(&orange).unwrap().name, "Orange");
     assert_eq!(text(cx, &orange_field), "Orange");
     let taken = cx.update(|cx| cx.t("tree.error.name_taken"));
-    assert_eq!(values.read_with(cx, |v, _| v.error().map(str::to_string)), Some(taken));
+    assert_eq!(values.read_with(cx, |v, cx| v.error(cx)), Some(taken));
 
     let title = values.read_with(cx, |v, _| v.title_field(ValueKind::Label));
     retype(cx, &title, "視点人物");
@@ -2505,11 +2505,21 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     let doc = win.ws.read_with(cx, |ws, cx| ws.project().read(cx).open_doc(&untitled).unwrap().clone());
     let title = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.title().to_string());
     let lang = |cx: &mut TestAppContext| cx.update(|cx| cx.lang());
+    let hints = |cx: &mut TestAppContext| {
+        win.ws.read_with(cx, |ws, cx| {
+            let search = ws.title_search().read(cx).presentation().placeholder().to_string();
+            let synopsis = ws.inspector().read(cx).synopsis_input().read(cx).presentation().placeholder().to_string();
+            [search, synopsis]
+        })
+    };
+    let hints_in = |lang: Lang| [lang.t("search.title_hint"), lang.t("inspector.synopsis_hint")];
     assert_eq!(title(cx), Lang::En.t("item.untitled"));
+    assert_eq!(hints(cx), hints_in(Lang::En));
 
     cx.update(toggle_language);
     assert_eq!(lang(cx), Lang::Ja);
     assert_eq!(title(cx), Lang::Ja.t("item.untitled"));
+    assert_eq!(hints(cx), hints_in(Lang::Ja));
     win.with(cx, frame);
     assert_eq!(cx.read_global::<EditorConfig, _>(|c, _| c.settings().language), Some(Lang::Ja));
     cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
@@ -2519,6 +2529,7 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     cx.update(toggle_language);
     assert_eq!(lang(cx), Lang::En);
     assert_eq!(title(cx), Lang::En.t("item.untitled"));
+    assert_eq!(hints(cx), hints_in(Lang::En));
     cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
     assert_eq!(AppSettings::load_from(&settings).0.language, Some(Lang::En));
     win.close(cx);

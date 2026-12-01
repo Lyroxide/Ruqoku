@@ -33,13 +33,15 @@ impl Focusable for SnapshotPrompt {
 
 impl SnapshotPrompt {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let placeholder = cx.t("inspector.snapshot_title");
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                this.take(cx);
-            }
-        })];
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let subs = vec![
+            widgets::placeholder(&input, "inspector.snapshot_title", window, cx),
+            cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.take(cx);
+                }
+            }),
+        ];
         input.update(cx, |s, cx| s.focus(window, cx));
         SnapshotPrompt { input, focus: cx.focus_handle(), _subs: subs }
     }

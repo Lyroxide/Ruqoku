@@ -42,6 +42,7 @@ use crate::replace_preview::ReplacePreview;
 use crate::search::{SearchPanel, SidebarTab};
 use crate::snapshot_prompt::SnapshotPrompt;
 use crate::tree::{TreeCommand, TreeEvent, TreeView};
+use crate::widgets;
 
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
@@ -158,10 +159,10 @@ impl Workspace {
         let (tab, share) = (state.inspector_tab.unwrap_or_default(), state.synopsis_share);
         let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, share, window, cx));
         let search = cx.new(|cx| SearchPanel::new(project.clone(), window, cx));
-        let hint = cx.t("search.title_hint");
-        let title_search = cx.new(|cx| text_input::InputState::new(window, cx).placeholder(hint));
+        let title_search = cx.new(|cx| text_input::InputState::new(window, cx));
         let tree_focus = tree.read(cx).focus_handle(cx);
         let subs = vec![
+            widgets::placeholder(&title_search, "search.title_hint", window, cx),
             cx.subscribe_in(&title_search, window, |ws: &mut Self, _, ev: &text_input::InputEvent, window, cx| {
                 match ev {
                     text_input::InputEvent::Change => ws.title_typed(window, cx),

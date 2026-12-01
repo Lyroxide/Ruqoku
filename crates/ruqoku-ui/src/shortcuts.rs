@@ -70,10 +70,10 @@ fn locked(cx: &App) -> Option<&Problem> {
 
 impl ShortcutEditor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let placeholder = cx.t("shortcuts.search");
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let query = cx.new(|cx| InputState::new(window, cx));
         let focus = cx.focus_handle();
         let subs = vec![
+            widgets::placeholder(&query, "shortcuts.search", window, cx),
             cx.subscribe(&query, |_, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify();

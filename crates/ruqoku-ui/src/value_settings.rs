@@ -6,7 +6,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, SharedString, Styled,
+    AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, SharedString, Styled,
     Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
@@ -32,7 +32,7 @@ pub struct ValueSettings {
     label_title: Entity<InputState>,
     status_title: Entity<InputState>,
     rows: HashMap<(ValueKind, String), Row>,
-    error: Option<(ValueKind, String, String)>,
+    error: Option<(ValueKind, String, &'static str)>,
     _subs: Vec<Subscription>,
 }
 
@@ -78,8 +78,8 @@ impl ValueSettings {
         }
     }
 
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_ref().map(|(_, _, msg)| msg.as_str())
+    pub fn error(&self, cx: &App) -> Option<String> {
+        self.error.as_ref().map(|(_, _, key)| cx.t(key))
     }
 
     pub fn commit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -204,7 +204,7 @@ impl ValueSettings {
                         self.merge(id.to_string(), into, window, cx)
                     }
                     (StoreError::EmptyName, _) => {}
-                    (e, _) => self.error = Some((kind, id.to_string(), cx.t(e.key()))),
+                    (e, _) => self.error = Some((kind, id.to_string(), e.key())),
                 }
             }
         }
@@ -216,7 +216,7 @@ impl ValueSettings {
         let hex = to_hex(color);
         match project.update(cx, |p, cx| p.values(cx, |p| p.recolor_value(kind, id, &hex))) {
             Ok(()) => self.clear_error(kind, id),
-            Err(e) => self.error = Some((kind, id.to_string(), cx.t(e.key()))),
+            Err(e) => self.error = Some((kind, id.to_string(), e.key())),
         }
         cx.notify();
     }
@@ -275,7 +275,7 @@ impl ValueSettings {
         let Some(project) = self.project.upgrade() else { return };
         match project.update(cx, |p, cx| p.values(cx, |p| p.remove_value(kind, id))) {
             Ok(()) => self.clear_error(kind, id),
-            Err(e) => self.error = Some((kind, id.to_string(), cx.t(e.key()))),
+            Err(e) => self.error = Some((kind, id.to_string(), e.key())),
         }
         cx.notify();
     }
@@ -297,7 +297,7 @@ impl ValueSettings {
                 let _ = this.update(cx, |this: &mut Self, cx| {
                     let Some(project) = this.project.upgrade() else { return };
                     if let Err(e) = project.update(cx, |p, cx| p.values(cx, |p| p.merge_keywords(&from, &into))) {
-                        this.error = Some((ValueKind::Keyword, from.clone(), cx.t(e.key())));
+                        this.error = Some((ValueKind::Keyword, from.clone(), e.key()));
                     }
                     cx.notify();
                 });
@@ -390,7 +390,7 @@ impl ValueSettings {
                 .tooltip(lang.t("inspector.delete"))
                 .on_click(cx.listener(move |this, _, window, cx| this.delete(kind, gone.clone(), window, cx))),
         );
-        let error = self.error.as_ref().filter(|(k, i, _)| *k == kind && i == id).map(|(_, _, msg)| msg.clone());
+        let error = self.error.as_ref().filter(|(k, i, _)| *k == kind && i == id).map(|(_, _, key)| lang.t(key));
         div()
             .border_b_1()
             .border_color(c.border)
