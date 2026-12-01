@@ -6,8 +6,9 @@ use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
-    Styled, StyledText, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::doc::Pos;
@@ -20,7 +21,7 @@ use ruqoku_editor::Translate;
 
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::chrome;
-use crate::widgets;
+use crate::widgets::{self, IconButton};
 
 /// Past this many matches the search stops, and says so.
 pub const MAX_HITS: usize = 10_000;
@@ -42,18 +43,25 @@ pub fn sidebar_tabs<T: 'static>(
     current: SidebarTab,
     other: fn(&mut T, &mut Window, &mut Context<T>),
     cx: &mut Context<T>,
-) -> Div {
+) -> Stateful<Div> {
     let lang = cx.lang();
     let tab = |id: &'static str, label: String, which: SidebarTab, cx: &mut Context<T>| {
-        Button::new(id).ghost().xsmall().label(label).selected(which == current).on_click(cx.listener(
-            move |this, _, window, cx| {
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .label(label)
+            .role(Role::RadioButton)
+            .selected(which == current)
+            .toggled(which == current)
+            .on_click(cx.listener(move |this, _, window, cx| {
                 if which != current {
                     other(this, window, cx);
                 }
-            },
-        ))
+            }))
     };
     div()
+        .id("sidebar-tabs")
+        .role(Role::RadioGroup)
         .flex()
         .items_center()
         .gap_1()
@@ -558,8 +566,12 @@ impl SearchPanel {
         let mut out = Vec::with_capacity(range.len());
         for j in range {
             let Some(&row) = self.rows.get(j) else { break };
+            let id = match row {
+                Row::Item(i) => format!("search-item-{}", self.results[i].id),
+                Row::Hit(i, k) => format!("search-hit-{}-{k}", self.results[i].id),
+            };
             let el = div()
-                .id(SharedString::from(format!("search-row-{j}")))
+                .id(SharedString::from(id))
                 .h(px(ROW))
                 .flex()
                 .items_center()
@@ -571,20 +583,35 @@ impl SearchPanel {
                 Row::Item(i) => {
                     let r = &self.results[i];
                     let title = p.item(&r.id).map(|it| display_title(it, lang)).unwrap_or_default();
-                    el.px_2()
+                    let hits = i18n::format_int(r.hits.len());
+                    el.role(Role::ListBoxOption)
+                        .aria_label(title.clone())
+                        .aria_description(lang.t_args("search.hits", &[("n", &hits)]))
+                        .px_2()
                         .justify_between()
                         .child(div().min_w_0().truncate().child(title))
-                        .child(div().flex_none().text_xs().text_color(c.muted).child(i18n::format_int(r.hits.len())))
+                        .child(div().flex_none().text_xs().text_color(c.muted).child(hits))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, 0, cx)))
                 }
                 Row::Hit(i, k) => {
-                    let hit = &self.results[i].hits[k];
+                    let r = &self.results[i];
+                    let hit = &r.hits[k];
                     let (text, hl) = trim_lead(&hit.excerpt, hit.highlight.clone(), LEAD);
-                    el.pl(px(20.0))
+                    let field = (hit.field != Field::Text).then(|| lang.t(hit.field.key()));
+                    let name = match &field {
+                        Some(field) => format!("{field} {text}"),
+                        None => text.to_string(),
+                    };
+                    let title = p.item(&r.id).map(|it| display_title(it, lang)).unwrap_or_default();
+                    el.role(Role::ListBoxOption)
+                        .aria_label(name)
+                        .aria_description(title)
+                        .aria_selected(self.current == Some((i, k)))
+                        .pl(px(20.0))
                         .pr_2()
                         .when(self.current == Some((i, k)), |d| d.bg(c.selected))
-                        .when(hit.field != Field::Text, |d| {
-                            d.child(div().flex_none().text_xs().text_color(c.muted).child(lang.t(hit.field.key())))
+                        .when_some(field, |d, field| {
+                            d.child(div().flex_none().text_xs().text_color(c.muted).child(field))
                         })
                         .child(div().min_w_0().truncate().child(StyledText::new(text).with_highlights([(hl, mark)])))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, k, cx)))
@@ -632,7 +659,9 @@ impl Render for SearchPanel {
                     .xsmall()
                     .label(label)
                     .selected(on)
+                    .toggled(on)
                     .tooltip(lang.t(tip))
+                    .accessibility_label(lang.t(tip))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
             };
         let options = div()
@@ -659,6 +688,7 @@ impl Render for SearchPanel {
                     .xsmall()
                     .label(lang.t(f.key()))
                     .selected(self.fields.contains(&f))
+                    .toggled(self.fields.contains(&f))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_field(f, cx))),
             );
         }
@@ -675,6 +705,7 @@ impl Render for SearchPanel {
                         .xsmall()
                         .label(title)
                         .selected(on)
+                        .toggled(on)
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_root(r.clone(), cx))),
                 );
             }
@@ -697,8 +728,11 @@ impl Render for SearchPanel {
                         Button::new("search-toggle-replace")
                             .ghost()
                             .xsmall()
-                            .icon(if replacing { IconName::ChevronDown } else { IconName::ChevronRight })
-                            .tooltip(lang.t("find.show_replace"))
+                            .icon_tip(
+                                if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
+                                lang.t("find.show_replace"),
+                            )
+                            .toggled(replacing)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.replacing = !this.replacing;
                                 cx.notify();
@@ -718,8 +752,7 @@ impl Render for SearchPanel {
                             Button::new("search-replace-all")
                                 .ghost()
                                 .xsmall()
-                                .icon(IconName::Replace)
-                                .tooltip(lang.t("search.replace_all"))
+                                .icon_tip(IconName::Replace, lang.t("search.replace_all"))
                                 .disabled(!can_replace)
                                 .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                         ),
@@ -729,7 +762,8 @@ impl Render for SearchPanel {
             .child(fields)
             .child(roots)
             .when_some(self.status(cx), |d, (s, bad)| {
-                d.child(div().text_xs().text_color(if bad { c.danger } else { c.muted }).child(s))
+                let tone = if bad { c.danger } else { c.muted };
+                d.child(widgets::readout("search-status", s, bad).text_xs().text_color(tone))
             });
         let list = uniform_list(
             "search-rows",
@@ -737,8 +771,7 @@ impl Render for SearchPanel {
             cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
         )
         .track_scroll(&self.scroll)
-        .flex_1()
-        .min_h_0()
+        .size_full()
         .py_1();
         div()
             .track_focus(&self.focus)
@@ -751,7 +784,15 @@ impl Render for SearchPanel {
             .bg(c.sidebar)
             .child(toolbar)
             .child(form)
-            .child(list)
+            .child(
+                div()
+                    .id("search-results")
+                    .role(Role::ListBox)
+                    .aria_label(lang.t("search.title"))
+                    .flex_1()
+                    .min_h_0()
+                    .child(list),
+            )
     }
 }
 

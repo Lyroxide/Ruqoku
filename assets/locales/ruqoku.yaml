@@ -13,16 +13,17 @@ count.reading: {en: "Reading time", ja: "読了時間"}
 
 # Emphasis marks
 mark.standard: {en: "Standard (sesame)", ja: "標準（ゴマ）"}
-mark.sesame_filled: {en: "Sesame", ja: "ゴマ"}
+mark.sesame_filled: {en: "Filled sesame", ja: "黒ゴマ"}
 mark.sesame_open: {en: "Open sesame", ja: "白ゴマ"}
-mark.dot_filled: {en: "Dot", ja: "黒丸"}
-mark.dot_open: {en: "Open dot", ja: "白丸"}
-mark.circle_filled: {en: "Bullseye", ja: "蛇の目"}
-mark.circle_open: {en: "Circle", ja: "丸"}
-mark.double_circle_filled: {en: "Filled double circle", ja: "二重丸（黒）"}
-mark.double_circle_open: {en: "Double circle", ja: "二重丸"}
-mark.triangle_filled: {en: "Triangle", ja: "黒三角"}
+mark.dot_filled: {en: "Filled dot", ja: "小黒丸"}
+mark.dot_open: {en: "Open dot", ja: "小白丸"}
+mark.circle_filled: {en: "Filled circle", ja: "黒丸"}
+mark.circle_open: {en: "Open circle", ja: "白丸"}
+mark.double_circle_filled: {en: "Filled double circle", ja: "蛇の目"}
+mark.double_circle_open: {en: "Open double circle", ja: "二重丸"}
+mark.triangle_filled: {en: "Filled triangle", ja: "黒三角"}
 mark.triangle_open: {en: "Open triangle", ja: "白三角"}
+mark.middle_dot: {en: "Middle dot", ja: "中黒"}
 
 # Posting profiles
 profile.kakuyomu: {en: "カクヨム", ja: "カクヨム"}
@@ -195,6 +196,7 @@ status.manuscript: {en: "Manuscript {n}", ja: "原稿 {n}"}
 status.counting: {en: "Manuscript: counting…", ja: "原稿：集計中…"}
 status.warnings: {en: "{n} warnings", ja: "警告 {n}件"}
 notice.show: {en: "Show", ja: "表示"}
+notice.dismiss: {en: "Dismiss", ja: "閉じる"}
 tree.title: {en: "Tree", ja: "ツリー"}
 tree.toggle: {en: "Show or hide the tree", ja: "ツリーの表示を切り替え"}
 tree.restore: {en: "Restore", ja: "元に戻す"}
@@ -377,6 +379,9 @@ settings.new_status: {en: "New status", ja: "新しいステータス"}
 settings.colour: {en: "Colour", ja: "色"}
 settings.move_up: {en: "Move up", ja: "上へ移動"}
 settings.move_down: {en: "Move down", ja: "下へ移動"}
+settings.value_name: {en: "Name", ja: "名前"}
+settings.decrease: {en: "{name}: decrease", ja: "{name}：減らす"}
+settings.increase: {en: "{name}: increase", ja: "{name}：増やす"}
 settings.no_keywords: {en: "No keywords yet. Typing one in the inspector adds it.", ja: "キーワードはまだありません。インスペクタで入力すると追加されます。"}
 settings.delete_value: {en: "Delete “{name}”?", ja: "「{name}」を削除しますか？"}
 settings.delete_detail: {en: "{n} items have it and will lose it. This cannot be undone.", ja: "付いている{n}項目から外れます。この操作は取り消せません。"}
@@ -621,6 +626,7 @@ inspector.keywords: {en: "Keywords", ja: "キーワード"}
 inspector.add_keyword: {en: "Add a keyword", ja: "キーワードを追加"}
 inspector.remove_keyword: {en: "Remove keyword", ja: "キーワードを外す"}
 inspector.include: {en: "Include in export", ja: "書き出しに含める"}
+inspector.include_mixed: {en: "Include in export: mixed", ja: "書き出しに含める：混在"}
 inspector.created: {en: "Created", ja: "作成"}
 inspector.modified: {en: "Modified", ja: "更新"}
 inspector.chars_own: {en: "Characters", ja: "文字数"}
@@ -664,6 +670,7 @@ search.title: {en: "Search", ja: "検索"}
 search.placeholder: {en: "Search in project", ja: "プロジェクト内を検索"}
 search.title_hint: {en: "Search the project, or > for commands", ja: "プロジェクトを検索（> でコマンド）"}
 search.summary: {en: "{n} results in {items} items", ja: "{items}項目に{n}件"}
+search.hits: {en: "Results: {n}", ja: "{n}件"}
 search.searching: {en: "Searching…", ja: "検索中…"}
 search.truncated: {en: "Too many results; showing the first ones", ja: "結果が多すぎるため、最初の分だけを表示しています"}
 search.unreadable: {en: "{n} could not be read", ja: "{n}件を読み込めませんでした"}

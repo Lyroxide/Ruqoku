@@ -7,8 +7,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
-    prelude::*, px, rgb,
+    Orientation, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Toggled,
+    WeakEntity, Window, div, prelude::*, px, rgb,
 };
 
 use ruqoku_core::count::CountBasis;
@@ -30,7 +30,7 @@ use crate::project::ProjectModel;
 use crate::shortcuts::ShortcutEditor;
 use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
-use crate::widgets;
+use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
@@ -288,8 +288,11 @@ impl SettingsPage {
         cx.notify();
     }
 
-    pub(crate) fn row(c: &Chrome, label: String, control: impl IntoElement) -> AnyElement {
+    pub(crate) fn row(c: &Chrome, id: &str, label: String, control: impl IntoElement) -> AnyElement {
         div()
+            .id(SharedString::from(format!("row-{id}")))
+            .role(Role::Group)
+            .aria_label(label.clone())
             .py_2()
             .flex()
             .items_center()
@@ -319,14 +322,29 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    fn mark_choice<T: Copy + PartialEq + 'static>(
+        id: &str,
+        options: Vec<(T, char, String)>,
+        current: T,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        let options = options.into_iter().map(|(v, mark, name)| (v, mark.to_string(), Some(name), true));
+        widgets::named_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
+            .justify_end()
+            .into_any_element()
+    }
+
     fn toggle(
         id: &str,
+        name: &str,
         checked: bool,
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let entity = cx.entity().downgrade();
         Switch::new(SharedString::from(id.to_string()))
+            .accessibility_label(name.to_string())
             .checked(checked)
             .on_click(move |v: &bool, _, cx: &mut App| {
                 let v = *v;
@@ -339,11 +357,13 @@ impl SettingsPage {
 
     fn stepper(
         id: &str,
+        name: &str,
         value: String,
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, i32, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         let on2 = on.clone();
+        let lang = cx.lang();
         div()
             .flex()
             .items_center()
@@ -352,15 +372,24 @@ impl SettingsPage {
                 Button::new(SharedString::from(format!("{id}-minus")))
                     .xsmall()
                     .ghost()
-                    .icon(IconName::Minus)
+                    .icon_tip(IconName::Minus, lang.t_args("settings.decrease", &[("name", name)]))
                     .on_click(cx.listener(move |this, _, _, cx| on(this, -1, cx))),
             )
-            .child(div().w(px(56.0)).text_center().text_sm().child(value))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-value")))
+                    .role(Role::Label)
+                    .aria_value(value.clone())
+                    .w(px(56.0))
+                    .text_center()
+                    .text_sm()
+                    .child(value),
+            )
             .child(
                 Button::new(SharedString::from(format!("{id}-plus")))
                     .xsmall()
                     .ghost()
-                    .icon(IconName::Plus)
+                    .icon_tip(IconName::Plus, lang.t_args("settings.increase", &[("name", name)]))
                     .on_click(cx.listener(move |this, _, _, cx| on2(this, 1, cx))),
             )
             .into_any_element()
@@ -376,7 +405,7 @@ impl SettingsPage {
         write: impl Fn(&mut AppSettings, T) + Clone + 'static,
     ) -> AnyElement {
         let control = Self::choice(id, options, current, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
-        Self::row(c, cx.t(key), control)
+        Self::row(c, id, cx.t(key), control)
     }
 
     fn toggle_row(
@@ -387,8 +416,9 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         write: impl Fn(&mut AppSettings, bool) + 'static,
     ) -> AnyElement {
-        let control = Self::toggle(id, on, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
-        Self::row(c, cx.t(key), control)
+        let name = cx.t(key);
+        let control = Self::toggle(id, &name, on, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
+        Self::row(c, id, name, control)
     }
 
     fn stepper_row(
@@ -399,8 +429,9 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         write: impl Fn(&mut AppSettings, i32) + Clone + 'static,
     ) -> AnyElement {
-        let control = Self::stepper(id, value, cx, move |this, d, cx| this.set(cx, |s| write(s, d)));
-        Self::row(c, cx.t(key), control)
+        let name = cx.t(key);
+        let control = Self::stepper(id, &name, value, cx, move |this, d, cx| this.set(cx, |s| write(s, d)));
+        Self::row(c, id, name, control)
     }
 
     fn general(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -412,13 +443,16 @@ impl SettingsPage {
             (ThemeChoice::Light, lang.t("theme.light")),
             (ThemeChoice::Dark, lang.t("theme.dark")),
         ];
-        let mut accents = div().flex().gap_1();
+        let mut accents = div().id("accents").role(Role::RadioGroup).flex().gap_1();
         for (i, a) in Accent::ALL.iter().enumerate() {
             let a = *a;
             let sel = s.accent == a;
             accents = accents.child(
                 div()
                     .id(SharedString::from(format!("accent-{i}")))
+                    .role(Role::RadioButton)
+                    .aria_label(lang.t(a.key()))
+                    .aria_toggled(if sel { Toggled::True } else { Toggled::False })
                     .size(px(20.0))
                     .rounded_full()
                     .bg(rgb(a.rgb()))
@@ -431,7 +465,7 @@ impl SettingsPage {
         vec![
             Self::choice_row(c, "settings.language", "lang", langs, lang, cx, |s, l| s.language = Some(l)),
             Self::toggle_row(c, "settings.reopen_last", "reopen", s.reopen_last, cx, |s, v| s.reopen_last = v),
-            Self::row(c, lang.t("settings.accent"), accents),
+            Self::row(c, "accent", lang.t("settings.accent"), accents),
             Self::choice_row(c, "settings.theme", "theme", themes, s.theme, cx, |s, v| s.theme = v),
         ]
     }
@@ -450,6 +484,7 @@ impl SettingsPage {
         vec![
             Self::row(
                 c,
+                "emode",
                 lang.t("settings.mode_for"),
                 Self::choice("emode", modes(lang), mode, cx, |this, m, cx| {
                     this.mode = m;
@@ -458,6 +493,7 @@ impl SettingsPage {
             ),
             Self::row(
                 c,
+                "font",
                 lang.t("settings.font"),
                 Self::choice("font", fonts, font_cur, cx, move |this, i, cx| {
                     if let Some(id) = i.and_then(|i| font_ids.get(i)).cloned() {
@@ -530,17 +566,28 @@ impl SettingsPage {
             (Tcy::TwoDigits, lang.t("settings.tcy_2")),
             (Tcy::UpToThreeDigits, lang.t("settings.tcy_3")),
         ];
-        let marks: Vec<(ExplicitMark, String)> = ExplicitMark::ALL.iter().map(|m| (*m, m.char().to_string())).collect();
+        let marks: Vec<(ExplicitMark, char, String)> =
+            ExplicitMark::ALL.iter().map(|m| (*m, m.char(), lang.t(m.key()))).collect();
         vec![
             Self::choice_row(c, "settings.strictness", "strict", strict, s.strictness, cx, |s, v| s.strictness = v),
             Self::toggle_row(c, "settings.hanging", "hang", s.hanging, cx, |s, v| s.hanging = v),
             Self::choice_row(c, "settings.tcy", "tcy", tcy, s.tcy, cx, |s, v| s.tcy = v),
-            Self::choice_row(c, "settings.mark_vertical", "mv", marks.clone(), s.standard_mark_vertical, cx, |s, v| {
-                s.standard_mark_vertical = v
-            }),
-            Self::choice_row(c, "settings.mark_horizontal", "mh", marks, s.standard_mark_horizontal, cx, |s, v| {
-                s.standard_mark_horizontal = v
-            }),
+            Self::row(
+                c,
+                "mv",
+                lang.t("settings.mark_vertical"),
+                Self::mark_choice("mv", marks.clone(), s.standard_mark_vertical, cx, |this, v, cx| {
+                    this.set(cx, |s| s.standard_mark_vertical = v)
+                }),
+            ),
+            Self::row(
+                c,
+                "mh",
+                lang.t("settings.mark_horizontal"),
+                Self::mark_choice("mh", marks, s.standard_mark_horizontal, cx, |this, v, cx| {
+                    this.set(cx, |s| s.standard_mark_horizontal = v)
+                }),
+            ),
         ]
     }
 
@@ -556,7 +603,12 @@ impl SettingsPage {
             Self::toggle_row(c, "settings.bracket_pairing", "pairing", a.bracket_pairing, cx, |s, v| {
                 s.assists.bracket_pairing = v
             }),
-            Self::row(c, lang.t("settings.pairs"), div().w(px(200.0)).child(Input::new(&self.pairs).xsmall())),
+            Self::row(
+                c,
+                "pairs",
+                lang.t("settings.pairs"),
+                div().w(px(200.0)).child(Input::new(&self.pairs).xsmall().aria_label(lang.t("settings.pairs"))),
+            ),
             Self::toggle_row(c, "settings.wrap_selection", "wrap", a.wrap_selection, cx, |s, v| {
                 s.assists.wrap_selection = v
             }),
@@ -575,8 +627,11 @@ impl SettingsPage {
             Self::toggle_row(c, "settings.warn_period", "warn", a.warn_period, cx, |s, v| s.assists.warn_period = v),
             Self::row(
                 c,
+                "closing",
                 lang.t("settings.warn_closing"),
-                div().w(px(200.0)).child(Input::new(&self.closing).xsmall()),
+                div()
+                    .w(px(200.0))
+                    .child(Input::new(&self.closing).xsmall().aria_label(lang.t("settings.warn_closing"))),
             ),
             Self::choice_row(c, "settings.tab_inserts", "tab", tabs, a.tab_inserts, cx, |s, v| {
                 s.assists.tab_inserts = v
@@ -653,17 +708,22 @@ impl SettingsPage {
         let m = p.read(cx).project().manifest().clone();
         let bases =
             vec![(CountBasis::NoWhitespace, lang.t("count.no_whitespace")), (CountBasis::All, lang.t("count.all"))];
-        let mut narou: Vec<(char, String)> = vec![('・', "・".to_string())];
-        narou.extend(ExplicitMark::ALL.iter().map(|x| (x.char(), x.char().to_string())));
+        let mut narou: Vec<(char, char, String)> = vec![('・', '・', lang.t("mark.middle_dot"))];
+        narou.extend(ExplicitMark::ALL.iter().map(|x| (x.char(), x.char(), lang.t(x.key()))));
         let mut out = Vec::new();
         if let Some(t) = &self.title {
-            out.push(Self::row(c, lang.t("settings.project_title"), div().w(px(260.0)).child(Input::new(t).xsmall())));
+            let name = lang.t("settings.project_title");
+            let input = div().w(px(260.0)).child(Input::new(t).xsmall().aria_label(name.clone()));
+            out.push(Self::row(c, "ptitle", name, input));
         }
         if let Some(a) = &self.author {
-            out.push(Self::row(c, lang.t("settings.author"), div().w(px(260.0)).child(Input::new(a).xsmall())));
+            let name = lang.t("settings.author");
+            let input = div().w(px(260.0)).child(Input::new(a).xsmall().aria_label(name.clone()));
+            out.push(Self::row(c, "author", name, input));
         }
         out.push(Self::row(
             c,
+            "pmode",
             lang.t("settings.default_mode"),
             Self::choice("pmode", modes(lang), m.default_mode, cx, |this, v, cx| {
                 this.update_project(cx, |m| m.default_mode = v)
@@ -671,6 +731,7 @@ impl SettingsPage {
         ));
         out.push(Self::row(
             c,
+            "pcount",
             lang.t("settings.primary_count"),
             Self::choice("pcount", bases, m.primary_count, cx, |this, v, cx| {
                 this.update_project(cx, |m| m.primary_count = v)
@@ -678,10 +739,13 @@ impl SettingsPage {
         ));
         for site in [Site::Kakuyomu, Site::Narou] {
             let on = m.sites.contains(&site);
+            let name = lang.t_args("settings.posting_site", &[("site", &lang.t(site.key()))]);
+            let id = format!("site-{}", util::name_of(&site));
             out.push(Self::row(
                 c,
-                lang.t_args("settings.posting_site", &[("site", &lang.t(site.key()))]),
-                Self::toggle(&format!("site-{}", util::name_of(&site)), on, cx, move |this, v, cx| {
+                &id,
+                name.clone(),
+                Self::toggle(&id, &name, on, cx, move |this, v, cx| {
                     this.update_project(cx, |m| {
                         m.sites.retain(|s| *s != site);
                         if v {
@@ -691,24 +755,29 @@ impl SettingsPage {
                 }),
             ));
         }
+        let name = lang.t("settings.keep_marks");
         out.push(Self::row(
             c,
-            lang.t("settings.keep_marks"),
-            Self::toggle("keep", m.keep_explicit_marks, cx, |this, v, cx| {
+            "keep",
+            name.clone(),
+            Self::toggle("keep", &name, m.keep_explicit_marks, cx, |this, v, cx| {
                 this.update_project(cx, |m| m.keep_explicit_marks = v)
             }),
         ));
         out.push(Self::row(
             c,
+            "narou",
             lang.t("settings.narou_emphasis"),
-            Self::choice("narou", narou, m.narou_emphasis, cx, |this, v, cx| {
+            Self::mark_choice("narou", narou, m.narou_emphasis, cx, |this, v, cx| {
                 this.update_project(cx, |m| m.narou_emphasis = v)
             }),
         ));
+        let name = lang.t("settings.separator_blank");
         out.push(Self::row(
             c,
-            lang.t("settings.separator_blank"),
-            Self::stepper("sep", m.separator_blank_lines.to_string(), cx, |this, d, cx| {
+            "sep",
+            name.clone(),
+            Self::stepper("sep", &name, m.separator_blank_lines.to_string(), cx, |this, d, cx| {
                 this.update_project(cx, |m| {
                     m.separator_blank_lines = (m.separator_blank_lines as i32 + d).clamp(0, 5) as usize
                 })
@@ -717,8 +786,9 @@ impl SettingsPage {
         if let Some(s) = &self.separator {
             out.push(Self::row(
                 c,
+                "sepline",
                 lang.t("settings.separator_line"),
-                div().w(px(200.0)).child(Input::new(s).xsmall()),
+                div().w(px(200.0)).child(Input::new(s).xsmall().aria_label(lang.t("settings.separator_line"))),
             ));
         }
         if let Some(v) = &self.values {
@@ -733,6 +803,10 @@ impl Render for SettingsPage {
         let lang = cx.lang();
         let c = chrome(cx);
         let mut nav = div()
+            .id("settings-nav")
+            .role(Role::TabList)
+            .aria_orientation(Orientation::Vertical)
+            .aria_label(lang.t("settings.title"))
             .w(px(200.0))
             .flex_none()
             .p_2()
@@ -748,6 +822,9 @@ impl Render for SettingsPage {
             nav = nav.child(
                 div()
                     .id(SharedString::from(format!("cat-{i}")))
+                    .role(Role::Tab)
+                    .aria_label(lang.t(k.key()))
+                    .aria_selected(sel)
                     .px_2()
                     .py_1()
                     .rounded(px(6.0))
@@ -823,8 +900,7 @@ impl Render for SettingsPage {
                             Button::new("settings-close")
                                 .ghost()
                                 .small()
-                                .icon(IconName::Close)
-                                .tooltip(lang.t("settings.close"))
+                                .icon_tip(IconName::Close, lang.t("settings.close"))
                                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                         ),
                     ),

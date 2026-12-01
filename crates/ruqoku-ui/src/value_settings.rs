@@ -6,8 +6,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString,
+    Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -17,7 +17,7 @@ use ruqoku_editor::Translate;
 use crate::project::ProjectModel;
 use crate::settings_page::SettingsPage;
 use crate::theme::{Chrome, chrome, parse_hex, to_hex};
-use crate::widgets;
+use crate::widgets::{self, IconButton};
 
 const KINDS: [ValueKind; 3] = [ValueKind::Label, ValueKind::Status, ValueKind::Keyword];
 
@@ -335,7 +335,8 @@ impl ValueSettings {
                     .accessibility_label(lang.t("settings.colour")),
             );
         }
-        line = line.child(div().flex_1().min_w_0().child(Input::new(&row.name).xsmall()));
+        let name = Input::new(&row.name).xsmall().aria_label(lang.t("settings.value_name"));
+        line = line.child(div().flex_1().min_w_0().child(name));
         if kind == ValueKind::Keyword {
             let n = i18n::format_int(usage.get(id).copied().unwrap_or(0));
             let others: Vec<(String, String)> = values.iter().filter(|(o, _)| o != id).cloned().collect();
@@ -366,8 +367,7 @@ impl ValueSettings {
                     Button::new(key("up"))
                         .ghost()
                         .xsmall()
-                        .icon(IconName::ArrowUp)
-                        .tooltip(lang.t("settings.move_up"))
+                        .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
                         .disabled(index == 0)
                         .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &up, -1, cx))),
                 )
@@ -375,8 +375,7 @@ impl ValueSettings {
                     Button::new(key("down"))
                         .ghost()
                         .xsmall()
-                        .icon(IconName::ArrowDown)
-                        .tooltip(lang.t("settings.move_down"))
+                        .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
                         .disabled(index + 1 == values.len())
                         .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &down, 1, cx))),
                 );
@@ -386,8 +385,7 @@ impl ValueSettings {
             Button::new(key("delete"))
                 .ghost()
                 .xsmall()
-                .icon(IconName::Delete)
-                .tooltip(lang.t("inspector.delete"))
+                .icon_tip(IconName::Delete, lang.t("inspector.delete"))
                 .on_click(cx.listener(move |this, _, window, cx| this.delete(kind, gone.clone(), window, cx))),
         );
         let error = self.error.as_ref().filter(|(k, i, _)| *k == kind && i == id).map(|(_, _, key)| lang.t(key));
@@ -395,13 +393,16 @@ impl ValueSettings {
             .border_b_1()
             .border_color(c.border)
             .child(line)
-            .when_some(error, |d, msg| d.child(div().pb_1().text_xs().text_color(c.danger).child(msg)))
+            .when_some(error, |d, msg| {
+                let alert = widgets::readout(SharedString::from(format!("error-{id}")), msg, true);
+                d.child(alert.pb_1().text_xs().text_color(c.danger))
+            })
             .into_any_element()
     }
 
-    fn render_kind(&self, kind: ValueKind, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_kind(&self, kind: ValueKind, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lang = cx.lang();
-        let Some(project) = self.project.upgrade() else { return Vec::new() };
+        let project = self.project.upgrade()?;
         let p = project.read(cx).project();
         let m = p.manifest();
         let usage = if kind == ValueKind::Keyword { p.value_usage(kind) } else { HashMap::new() };
@@ -412,10 +413,11 @@ impl ValueSettings {
             ValueKind::Status => m.status_title.clone(),
             ValueKind::Keyword => lang.t("inspector.keywords"),
         };
-        let mut out = vec![SettingsPage::heading(c, title)];
+        let mut out = vec![SettingsPage::heading(c, title.clone())];
         if kind != ValueKind::Keyword {
-            let field = Input::new(&self.title_field(kind)).xsmall();
-            out.push(SettingsPage::row(c, lang.t("settings.field_title"), div().w(px(200.0)).child(field)));
+            let field = Input::new(&self.title_field(kind)).xsmall().aria_label(lang.t("settings.field_title"));
+            let field = div().w(px(200.0)).child(field);
+            out.push(SettingsPage::row(c, "field-title", lang.t("settings.field_title"), field));
         }
         for i in 0..values.len() {
             out.push(self.render_value(kind, i, &values, &usage, c, cx));
@@ -444,7 +446,8 @@ impl ValueSettings {
                     .into_any_element(),
             );
         }
-        out
+        let id = SharedString::from(format!("values-{kind:?}"));
+        Some(div().id(id).role(Role::Group).aria_label(title).flex().flex_col().children(out).into_any_element())
     }
 }
 

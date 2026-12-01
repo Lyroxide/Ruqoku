@@ -5,8 +5,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*,
-    px,
+    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use ruqoku_core::project::{CreateError, Project, Template, WritingMode};
@@ -118,14 +118,19 @@ impl StartScreen {
         let c = chrome(cx);
         let f = self.form.as_ref().unwrap();
         let seg = |id: &'static str, label: String, on: bool, set: fn(&mut NewForm)| {
-            Button::new(id).small().label(label).selected(on).when(!on, |b| b.ghost()).on_click(cx.listener(
-                move |s, _, _, cx| {
+            Button::new(id)
+                .small()
+                .label(label)
+                .role(Role::RadioButton)
+                .selected(on)
+                .toggled(on)
+                .when(!on, |b| b.ghost())
+                .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(f) = &mut s.form {
                         set(f);
                     }
                     cx.notify();
-                },
-            ))
+                }))
         };
         let field = |label: String, body: AnyElement| {
             div().flex().flex_col().gap_1().child(div().text_xs().text_color(c.muted).child(label)).child(body)
@@ -143,14 +148,26 @@ impl StartScreen {
             .rounded(px(8.0))
             .shadow_lg()
             .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("start.new")))
-            .child(field(lang.t("new.title"), Input::new(&f.title).into_any_element()))
+            .child(field(lang.t("new.title"), Input::new(&f.title).aria_label(lang.t("new.title")).into_any_element()))
             .child(field(
                 lang.t("new.parent"),
                 div()
+                    .id("new-parent")
+                    .role(Role::Group)
+                    .aria_label(lang.t("new.parent"))
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(div().flex_1().text_sm().truncate().child(parent))
+                    .child(
+                        div()
+                            .id("new-parent-path")
+                            .role(Role::Label)
+                            .aria_value(parent.clone())
+                            .flex_1()
+                            .text_sm()
+                            .truncate()
+                            .child(parent),
+                    )
                     .child(
                         Button::new("new-choose")
                             .small()
@@ -163,6 +180,9 @@ impl StartScreen {
             .child(field(
                 lang.t("new.template"),
                 div()
+                    .id("new-template")
+                    .role(Role::RadioGroup)
+                    .aria_label(lang.t("new.template"))
                     .flex()
                     .gap_1()
                     .child(seg("tpl-web", lang.t("template.web_novel"), f.template == Template::WebNovel, |f| {
@@ -176,6 +196,9 @@ impl StartScreen {
             .child(field(
                 lang.t("new.mode"),
                 div()
+                    .id("new-mode")
+                    .role(Role::RadioGroup)
+                    .aria_label(lang.t("new.mode"))
                     .flex()
                     .gap_1()
                     .child(seg("mode-v", lang.t("mode.vertical"), f.mode == WritingMode::Vertical, |f| {
@@ -187,7 +210,8 @@ impl StartScreen {
                     .into_any_element(),
             ))
             .when_some(f.error.as_ref(), |d, (key, error)| {
-                d.child(div().text_sm().text_color(c.danger).child(lang.t_args(key, &[("error", error)])))
+                let text = lang.t_args(key, &[("error", error)]);
+                d.child(widgets::readout("new-error", text, true).text_sm().text_color(c.danger))
             })
             .child(
                 div()
@@ -219,19 +243,22 @@ impl Render for StartScreen {
         if self.recent.projects.is_empty() {
             list = list.child(div().py_4().text_sm().text_color(c.muted).child(lang.t("start.none")));
         }
-        for (i, p) in self.recent.projects.clone().into_iter().enumerate() {
+        for p in self.recent.projects.clone() {
             let exists = RecentList::exists(&p);
             let path = p.path.clone();
             let path2 = p.path.clone();
             let opened = lang.format_timestamp(p.last_opened);
             let mut row = div()
-                .id(SharedString::from(format!("recent-{i}")))
+                .id(SharedString::from(format!("recent-{}", p.path.display())))
                 .px_3()
                 .py_2()
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
                 .gap_3()
+                .role(if exists { Role::Button } else { Role::Group })
+                .aria_label(p.title.clone())
+                .aria_description(if exists { p.path.display().to_string() } else { lang.t("start.missing") })
                 .when(exists, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
                 .when(!exists, |d| d.opacity(0.5))
                 .child(
@@ -259,7 +286,7 @@ impl Render for StartScreen {
                 row = row.on_click(cx.listener(move |_, _, _, cx| cx.emit(StartEvent::Open(path.clone()))));
             } else {
                 row = row.child(
-                    Button::new(SharedString::from(format!("recent-rm-{i}")))
+                    Button::new(SharedString::from(format!("recent-rm-{}", p.path.display())))
                         .xsmall()
                         .ghost()
                         .label(lang.t("start.remove"))

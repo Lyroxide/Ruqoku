@@ -2,7 +2,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Role, SharedString, Styled,
     Subscription, Window, div, prelude::*, px,
 };
 
@@ -15,7 +15,7 @@ use ruqoku_editor::keymap::{self, ActiveKeymap};
 
 use crate::settings_page::{AppFiles, SettingsPage};
 use crate::theme::{Chrome, chrome};
-use crate::widgets;
+use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -242,6 +242,9 @@ impl ShortcutEditor {
         for (j, ks) in bound.into_iter().enumerate() {
             let label = ks.to_string();
             let mut chip = div()
+                .id(SharedString::from(format!("sc-{i}-key-{j}")))
+                .role(Role::Group)
+                .aria_label(label.clone())
                 .flex()
                 .items_center()
                 .pl_1()
@@ -255,8 +258,7 @@ impl ShortcutEditor {
                     Button::new(SharedString::from(format!("sc-{i}-del-{j}")))
                         .ghost()
                         .xsmall()
-                        .icon(IconName::Close)
-                        .tooltip(lang.t("shortcuts.remove"))
+                        .icon_tip(IconName::Close, lang.t("shortcuts.remove"))
                         .on_click(cx.listener(move |this, _, _, cx| this.remove(row, &ks, cx))),
                 );
             } else {
@@ -265,18 +267,22 @@ impl ShortcutEditor {
             keys = keys.child(chip);
         }
         let add = if self.recording == Some(Recording::Add(row)) {
-            div().text_xs().text_color(c.accent).child(lang.t("shortcuts.press")).into_any_element()
+            let press = widgets::readout("sc-press", lang.t("shortcuts.press"), false);
+            press.text_xs().text_color(c.accent).into_any_element()
         } else {
             Button::new(SharedString::from(format!("sc-{i}-add")))
                 .ghost()
                 .xsmall()
-                .icon(IconName::Plus)
-                .tooltip(lang.t("shortcuts.add"))
+                .icon_tip(IconName::Plus, lang.t("shortcuts.add"))
                 .disabled(locked)
                 .on_click(cx.listener(move |this, _, window, cx| this.record(Recording::Add(row), window, cx)))
                 .into_any_element()
         };
         div()
+            .id(SharedString::from(format!("sc-row-{i}")))
+            .role(Role::Group)
+            .aria_label(lang.t(row.command.label))
+            .aria_description(lang.t(row.scope.label()))
             .py_1()
             .flex()
             .items_center()
@@ -292,8 +298,7 @@ impl ShortcutEditor {
                     Button::new(SharedString::from(format!("sc-{i}-reset")))
                         .ghost()
                         .xsmall()
-                        .icon(IconName::Undo)
-                        .tooltip(lang.t("shortcuts.reset"))
+                        .icon_tip(IconName::Undo, lang.t("shortcuts.reset"))
                         .on_click(cx.listener(move |this, _, _, cx| this.reset(row, cx))),
                 )
             }))
@@ -318,7 +323,7 @@ impl ShortcutEditor {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().text_xs().text_color(c.warning).child(msg))
+            .child(widgets::readout("sc-conflict", msg, true).flex_1().text_xs().text_color(c.warning))
             .child(
                 Button::new("sc-reassign")
                     .xsmall()
@@ -347,11 +352,12 @@ impl Render for ShortcutEditor {
         let problems: Vec<String> = k.problems().iter().map(|p| p.to_string()).collect();
         if !problems.is_empty() {
             col = col.child(SettingsPage::heading(&c, lang.t("shortcuts.problems")));
-            for p in problems {
-                col = col.child(div().text_xs().text_color(c.warning).child(p));
+            for (n, p) in problems.into_iter().enumerate() {
+                col = col.child(widgets::readout(format!("sc-problem-{n}"), p, false).text_xs().text_color(c.warning));
             }
             if locked_now {
-                col = col.child(div().pt_1().text_xs().text_color(c.muted).child(lang.t("shortcuts.locked")));
+                let locked = widgets::readout("sc-locked", lang.t("shortcuts.locked"), false);
+                col = col.child(locked.pt_1().text_xs().text_color(c.muted));
             }
         }
         let by_keys = match &self.by_keys {
@@ -368,13 +374,15 @@ impl Render for ShortcutEditor {
                     Button::new("sc-clear-keys")
                         .ghost()
                         .xsmall()
-                        .icon(IconName::Close)
-                        .tooltip(lang.t("shortcuts.clear_keys"))
+                        .icon_tip(IconName::Close, lang.t("shortcuts.clear_keys"))
                         .on_click(cx.listener(|this, _, _, cx| this.clear_search_keys(cx))),
                 )
                 .into_any_element(),
             None if self.recording == Some(Recording::Search) => {
-                div().text_xs().text_color(c.accent).child(lang.t("shortcuts.press")).into_any_element()
+                widgets::readout("sc-press", lang.t("shortcuts.press"), false)
+                    .text_xs()
+                    .text_color(c.accent)
+                    .into_any_element()
             }
             None => Button::new("sc-by-keys")
                 .ghost()

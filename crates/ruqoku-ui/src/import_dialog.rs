@@ -320,14 +320,16 @@ impl Render for ImportDialog {
             self.choice.source,
             cx,
             |this, v, _, cx| this.set_source(v, cx),
-        );
+        )
+        .aria_label(lang.t("import.source"));
         let split = widgets::choices(
             "import-split",
             Split::ALL.map(|s| (s, lang.t(s.key()), true)),
             self.choice.split,
             cx,
             |this, v, window, cx| this.set_split(v, window, cx),
-        );
+        )
+        .aria_label(lang.t("import.split"));
         let options = div()
             .px_3()
             .py_2()

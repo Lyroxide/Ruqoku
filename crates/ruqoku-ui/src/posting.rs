@@ -1,6 +1,7 @@
 use gpui_kit::{
     Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::*, px,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::*,
+    px,
 };
 
 use ruqoku_core::doc::{Document, Pos};
@@ -77,6 +78,9 @@ impl Render for Chooser {
         let c = chrome(cx);
         let title = lang.t("copy.title");
         let mut list = div()
+            .id("chooser-list")
+            .role(Role::ListBox)
+            .aria_label(title.clone())
             .key_context(CHOOSER)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ChooserUp, _, cx| this.step(-1, cx)))
@@ -99,6 +103,11 @@ impl Render for Chooser {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("chooser-{i}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(lang.t(p.key()))
+                    .aria_selected(i == self.index)
+                    .when(is_site, |d| d.aria_description(lang.t("copy.posting_site")))
+                    .when(i == self.index, |d| d.aria_active_descendant())
                     .px_2()
                     .py_1()
                     .rounded(px(6.0))

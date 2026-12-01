@@ -15,7 +15,7 @@ use ruqoku_editor::{DocPos, FindQuery, Translate};
 
 use super::{Pane, PaneEvent};
 use crate::theme::chrome;
-use crate::widgets;
+use crate::widgets::{self, IconButton};
 
 pub(super) struct FindBar {
     query: Entity<InputState>,
@@ -310,6 +310,7 @@ impl Pane {
         let lang = cx.lang();
         let c = chrome(cx);
         let empty = bar.query.read(cx).value().is_empty();
+        let alert = bar.error.is_some();
         let status = match (&bar.error, count) {
             (Some(e), _) => Some((lang.t(e), c.danger)),
             _ if empty => None,
@@ -328,7 +329,9 @@ impl Pane {
                     .xsmall()
                     .label(label)
                     .selected(on)
+                    .toggled(on)
                     .tooltip(lang.t(tip))
+                    .accessibility_label(lang.t(tip))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
             };
         let options = div()
@@ -353,16 +356,17 @@ impl Pane {
                     .xsmall()
                     .label("[ ]")
                     .selected(bar.within)
+                    .toggled(bar.within)
                     .tooltip(lang.t("find.within"))
+                    .accessibility_label(lang.t("find.within"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_within(cx))),
             );
         let nav = |id: &'static str, icon: IconName, tip: &str, forward: bool, cx: &mut Context<Self>| {
             Button::new(id)
                 .ghost()
                 .xsmall()
-                .icon(icon)
+                .icon_tip(icon, lang.t(tip))
                 .disabled(empty)
-                .tooltip(lang.t(tip))
                 .on_click(cx.listener(move |this, _, window, cx| this.find_step(forward, window, cx)))
         };
         let replacing = bar.replacing;
@@ -374,8 +378,11 @@ impl Pane {
                 Button::new("find-toggle-replace")
                     .ghost()
                     .xsmall()
-                    .icon(if replacing { IconName::ChevronDown } else { IconName::ChevronRight })
-                    .tooltip(lang.t("find.show_replace"))
+                    .icon_tip(
+                        if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
+                        lang.t("find.show_replace"),
+                    )
+                    .toggled(replacing)
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(b) = &mut this.find {
                             b.replacing = !b.replacing;
@@ -385,21 +392,16 @@ impl Pane {
             )
             .child(div().flex_1().min_w_0().child(Input::new(&bar.query).xsmall()))
             .child(options)
-            .child(
-                div()
-                    .flex_none()
-                    .min_w(px(64.0))
-                    .text_xs()
-                    .when_some(status, |d, (s, color)| d.text_color(color).child(s)),
-            )
+            .child(div().flex_none().min_w(px(64.0)).text_xs().when_some(status, |d, (s, color)| {
+                d.text_color(color).child(widgets::readout("find-status", s, alert))
+            }))
             .child(nav("find-prev", IconName::ArrowUp, "find.previous", false, cx))
             .child(nav("find-next", IconName::ArrowDown, "find.next", true, cx))
             .child(
                 Button::new("find-close")
                     .ghost()
                     .xsmall()
-                    .icon(IconName::Close)
-                    .tooltip(lang.t("find.close"))
+                    .icon_tip(IconName::Close, lang.t("find.close"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
             );
         let second = replacing.then(|| {

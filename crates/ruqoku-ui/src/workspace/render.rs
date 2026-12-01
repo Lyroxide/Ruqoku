@@ -2,9 +2,10 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
+use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnyElement, AppContext, Axis, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::*, px,
+    AnyElement, AppContext, Axis, Context, DragMoveEvent, Entity, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, Role, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::export::Profile;
@@ -22,8 +23,19 @@ use crate::actions::*;
 use crate::finder::FinderKind;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
+use crate::widgets::{self, IconButton};
 
 const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
+
+/// GPUI leaves a cached view's nodes out of the accessibility tree whenever it
+/// reuses the cache.
+fn panel<V: Render>(view: &Entity<V>, window: &Window) -> AnyElement {
+    if window.is_a11y_active() {
+        div().size_full().child(view.clone()).into_any_element()
+    } else {
+        view.clone().cached(StyleRefinement::default().size_full()).into_any_element()
+    }
+}
 
 impl Workspace {
     fn render_title_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
@@ -68,18 +80,18 @@ impl Workspace {
                         Button::new("tb-tree")
                             .ghost()
                             .small()
-                            .icon(IconName::PanelLeft)
+                            .icon_tip(IconName::PanelLeft, lang.t("tree.toggle"))
                             .selected(tree_visible)
-                            .tooltip(lang.t("tree.toggle"))
+                            .toggled(tree_visible)
                             .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx))),
                     )
                     .child(
                         Button::new("tb-inspector")
                             .ghost()
                             .small()
-                            .icon(IconName::PanelRight)
+                            .icon_tip(IconName::PanelRight, lang.t("inspector.toggle"))
                             .selected(inspector_visible)
-                            .tooltip(lang.t("inspector.toggle"))
+                            .toggled(inspector_visible)
                             .on_click(
                                 cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
                             ),
@@ -88,16 +100,14 @@ impl Workspace {
                         Button::new("tb-settings")
                             .ghost()
                             .small()
-                            .icon(IconName::Settings)
-                            .tooltip(lang.t("settings.title"))
+                            .icon_tip(IconName::Settings, lang.t("settings.title"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings))),
                     )
                     .child(
                         Button::new("tb-close")
                             .ghost()
                             .small()
-                            .icon(IconName::FolderClosed)
-                            .tooltip(lang.t("project.close"))
+                            .icon_tip(IconName::FolderClosed, lang.t("project.close"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close))),
                     ),
             )
@@ -178,14 +188,19 @@ impl Workspace {
             (p.item().cloned(), p.mode(cx))
         };
         let warnings = item.map_or(0, |id| self.project.update(cx, |p, cx| p.warnings(&id, cx)));
-        let mut left = div().flex().items_center().gap_4().child(div().text_color(save_color).child(save_text));
+        let mut left = div().flex().items_center().gap_4().child(
+            div()
+                .id("save-status")
+                .role(Role::Status)
+                .aria_label(save_text.clone())
+                .when(failing, |d| widgets::announce(d, Live::Assertive))
+                .text_color(save_color)
+                .child(save_text),
+        );
         if failing {
             left = left.child(
-                div()
-                    .id("save-copy")
-                    .cursor_pointer()
+                widgets::text_button("save-copy", lang.t("save.copy_elsewhere"))
                     .text_color(c.accent)
-                    .child(lang.t("save.copy_elsewhere"))
                     .on_click(cx.listener(|ws, _, window, cx| ws.save_copy_elsewhere(window, cx))),
             );
         }
@@ -193,57 +208,46 @@ impl Workspace {
             let (theirs, compare) = (path.clone(), path.clone());
             left = left
                 .child(
-                    div()
-                        .id("conflict-mine")
-                        .cursor_pointer()
+                    widgets::text_button("conflict-mine", lang.t("save.keep_mine"))
                         .text_color(c.accent)
-                        .child(lang.t("save.keep_mine"))
                         .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(path.clone(), true, cx))),
                 )
                 .child(
-                    div()
-                        .id("conflict-theirs")
-                        .cursor_pointer()
+                    widgets::text_button("conflict-theirs", lang.t("save.use_theirs"))
                         .text_color(c.accent)
-                        .child(lang.t("save.use_theirs"))
                         .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(theirs.clone(), false, cx))),
                 )
                 .child(
-                    div()
-                        .id("conflict-compare")
-                        .cursor_pointer()
+                    widgets::text_button("conflict-compare", lang.t("save.compare"))
                         .text_color(c.accent)
-                        .child(lang.t("save.compare"))
                         .on_click(cx.listener(move |ws, _, _, cx| ws.open_compare(compare.clone(), cx))),
                 );
         }
-        left = left.child(div().child(manuscript));
+        left = left.child(div().id("manuscript").role(Role::Label).aria_value(manuscript.clone()).child(manuscript));
         if warnings > 0 {
             left = left.child(
-                div()
-                    .id("status-warnings")
-                    .cursor_pointer()
-                    .text_color(c.warning)
-                    .child(lang.t_args("status.warnings", &[("n", &i18n::format_int(warnings))]))
-                    .on_click(cx.listener(|ws, _, window, cx| ws.next_warning(&NextWarning, window, cx))),
+                widgets::text_button(
+                    "status-warnings",
+                    lang.t_args("status.warnings", &[("n", &i18n::format_int(warnings))]),
+                )
+                .aria_description(lang.t("cmd.next_warning"))
+                .text_color(c.warning)
+                .on_click(cx.listener(|ws, _, window, cx| ws.next_warning(&NextWarning, window, cx))),
             );
         }
         let mut right = div().flex().items_center().gap_4().child(
-            div()
-                .id("status-lang")
-                .cursor_pointer()
-                .child(lang.native_name())
+            widgets::text_button("status-lang", lang.native_name())
+                .aria_description(lang.t("settings.language"))
                 .on_click(cx.listener(|_, _, _, cx| crate::app::toggle_language(cx))),
         );
         if let Some(m) = mode {
+            let name = match m {
+                WritingMode::Vertical => lang.t("mode.vertical"),
+                WritingMode::Horizontal => lang.t("mode.horizontal"),
+            };
             right = right.child(
-                div()
-                    .id("status-mode")
-                    .cursor_pointer()
-                    .child(match m {
-                        WritingMode::Vertical => lang.t("mode.vertical"),
-                        WritingMode::Horizontal => lang.t("mode.horizontal"),
-                    })
+                widgets::text_button("status-mode", name)
+                    .aria_description(lang.t("mode.toggle"))
                     .on_click(cx.listener(move |_, _, _, cx| pane.update(cx, |p, cx| p.toggle_mode(cx)))),
             );
         }
@@ -276,7 +280,7 @@ impl Render for Workspace {
                 .h_full()
                 .when(overlay, |d| d.absolute().top_0().right_0().shadow_lg().occlude())
                 .when(!overlay, |d| d.relative())
-                .child(self.inspector.clone().cached(StyleRefinement::default().size_full()))
+                .child(panel(&self.inspector, window))
                 .child(
                     resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
                         .inside(HandleEdge::Leading)
@@ -296,10 +300,8 @@ impl Render for Workspace {
                 .h_full()
                 .on_drag_move(cx.listener(Self::drag_tree_edge))
                 .child(match self.sidebar {
-                    SidebarTab::Tree => self.tree.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
-                    SidebarTab::Search => {
-                        self.search.clone().cached(StyleRefinement::default().size_full()).into_any_element()
-                    }
+                    SidebarTab::Tree => panel(&self.tree, window),
+                    SidebarTab::Search => panel(&self.search, window),
                 })
                 .child(
                     resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)

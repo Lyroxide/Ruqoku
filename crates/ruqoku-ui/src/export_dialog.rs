@@ -6,9 +6,9 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Subscription, Task, UniformListScrollHandle, Window, div, px,
-    uniform_list,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
 use ruqoku_core::count::CountBasis;
@@ -346,7 +346,17 @@ impl Render for ExportDialog {
             .h(px(220.0))
             .py_1();
         let label = |key: &str| div().w(px(130.0)).flex_none().text_sm().text_color(c.muted).child(lang.t(key));
-        let row = |key: &str, content: Div| div().flex().items_start().gap_2().child(label(key)).child(content);
+        let row = |key: &str, content: AnyElement| {
+            div()
+                .id(SharedString::from(key.to_string()))
+                .role(Role::Group)
+                .aria_label(lang.t(key))
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(label(key))
+                .child(content)
+        };
         let scope = widgets::choices(
             "export-scope",
             Scope::ALL.map(|s| (s, lang.t(s.key()), self.members(s).is_some())),
@@ -378,7 +388,8 @@ impl Render for ExportDialog {
             self.choice.opts.separator_blank_lines,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.separator_blank_lines = v),
-        );
+        )
+        .aria_label(lang.t("export.blank_lines"));
         let endings = widgets::choices(
             "export-endings",
             [(false, "LF".to_string(), true), (true, "CRLF".to_string(), true)],
@@ -398,7 +409,7 @@ impl Render for ExportDialog {
             .flex()
             .flex_col()
             .gap_1()
-            .child(Input::new(&self.template).small())
+            .child(Input::new(&self.template).small().aria_label(lang.t("export.names")))
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.names_hint")));
         let separator = div()
             .flex_1()
@@ -408,21 +419,21 @@ impl Render for ExportDialog {
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.blank_lines")))
             .child(blank)
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.line")))
-            .child(div().flex_1().child(Input::new(&self.separator).small()));
+            .child(div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line"))));
         let options = div()
             .px_3()
             .py_2()
             .flex()
             .flex_col()
             .gap_2()
-            .child(row("export.scope", scope))
-            .child(row("export.profile", profile))
-            .child(row("export.split", split))
-            .child(row("export.names", names))
-            .child(row("export.titles", titles))
-            .child(row("export.separator", separator))
-            .child(row("export.line_endings", endings))
-            .child(row("export.encoding", encoding));
+            .child(row("export.scope", scope.into_any_element()))
+            .child(row("export.profile", profile.into_any_element()))
+            .child(row("export.split", split.into_any_element()))
+            .child(row("export.names", names.into_any_element()))
+            .child(row("export.titles", titles.into_any_element()))
+            .child(row("export.separator", separator.into_any_element()))
+            .child(row("export.line_endings", endings.into_any_element()))
+            .child(row("export.encoding", encoding.into_any_element()));
         let panel = div()
             .key_context(CHOOSER)
             .track_focus(&self.focus)

@@ -3,8 +3,9 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{IconName, Sizable};
+use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    Context, EventEmitter, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Render, SharedString,
+    Context, EventEmitter, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 
@@ -13,6 +14,7 @@ use ruqoku_core::project::ItemId;
 use ruqoku_editor::Translate;
 
 use crate::theme::chrome;
+use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Jump {
@@ -134,6 +136,7 @@ impl Render for Notices {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let show = cx.t("notice.show");
+        let dismiss = cx.t("notice.dismiss");
         let mut col = div()
             .id("notices")
             .absolute()
@@ -156,7 +159,11 @@ impl Render for Notices {
             }));
         for n in &self.list {
             let id = n.id;
+            let headline = div().id("text").role(Role::Label).aria_value(n.text.clone());
+            let headline = widgets::announce(headline, if n.error { Live::Assertive } else { Live::Polite });
             let mut card = div()
+                .id(SharedString::from(format!("notice-{id}")))
+                .role(if n.error { Role::Alert } else { Role::Status })
                 .p_3()
                 .flex()
                 .flex_col()
@@ -172,12 +179,12 @@ impl Render for Notices {
                         .flex()
                         .justify_between()
                         .gap_2()
-                        .child(div().text_color(if n.error { c.danger } else { c.fg }).child(n.text.clone()))
+                        .child(headline.text_color(if n.error { c.danger } else { c.fg }).child(n.text.clone()))
                         .child(
                             Button::new(SharedString::from(format!("notice-x-{id}")))
                                 .ghost()
                                 .xsmall()
-                                .icon(IconName::Close)
+                                .icon_tip(IconName::Close, dismiss.clone())
                                 .on_click(cx.listener(move |n, _, _, cx| n.dismiss(id, cx))),
                         ),
                 );
@@ -189,15 +196,18 @@ impl Render for Notices {
                 .flex_col()
                 .gap_1();
             for (k, (text, jump)) in n.detail.iter().enumerate() {
-                let mut row =
-                    div().flex().gap_2().text_xs().text_color(c.muted).child(div().flex_1().child(text.clone()));
+                let line = div()
+                    .id(SharedString::from(format!("line-{k}")))
+                    .role(Role::Label)
+                    .aria_value(text.clone())
+                    .flex_1()
+                    .child(text.clone());
+                let mut row = div().flex().gap_2().text_xs().text_color(c.muted).child(line);
                 if let Some(j) = jump.clone() {
                     row = row.child(
-                        div()
-                            .id(SharedString::from(format!("notice-{id}-{k}")))
-                            .cursor_pointer()
+                        widgets::text_button(SharedString::from(format!("notice-{id}-{k}")), show.clone())
+                            .aria_description(text.clone())
                             .text_color(c.accent)
-                            .child(show.clone())
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(NoticeEvent::Show(j.clone())))),
                     );
                 }

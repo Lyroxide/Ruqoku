@@ -8,9 +8,8 @@ use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement,
-    MouseButton, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, prelude::*, px,
+    IntoElement, MouseButton, MouseUpEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -25,7 +24,7 @@ use ruqoku_editor::Translate;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
-use crate::widgets;
+use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InspectorEvent {
@@ -568,7 +567,12 @@ impl Inspector {
                 div()
                     .h(gpui_kit::relative(self.share))
                     .min_h(px(60.0))
-                    .child(Textarea::new(&self.synopsis).h_full().readonly(!ready)),
+                    .child(
+                        Textarea::new(&self.synopsis)
+                            .aria_label(lang.t("inspector.synopsis"))
+                            .h_full()
+                            .readonly(!ready),
+                    ),
             )
             .child(
                 div()
@@ -587,7 +591,12 @@ impl Inspector {
                     })),
             )
             .child(label(lang.t("inspector.notes")))
-            .child(div().flex_1().min_h(px(60.0)).child(Textarea::new(&self.notes).h_full().readonly(!ready)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(60.0))
+                    .child(Textarea::new(&self.notes).aria_label(lang.t("inspector.notes")).h_full().readonly(!ready)),
+            )
             .into_any_element()
     }
 
@@ -642,6 +651,8 @@ impl Inspector {
             chips = chips.child(
                 div()
                     .id(SharedString::from(format!("kw-{k}")))
+                    .role(Role::Group)
+                    .aria_label(kw.name.clone())
                     .flex()
                     .items_center()
                     .gap_1()
@@ -655,8 +666,7 @@ impl Inspector {
                         Button::new(SharedString::from(format!("kw-x-{k}")))
                             .ghost()
                             .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip(lang.t("inspector.remove_keyword"))
+                            .icon_tip(IconName::Close, lang.t("inspector.remove_keyword"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_meta(MetaChange::RemoveKeyword(id.clone()), cx)
                             })),
@@ -709,8 +719,11 @@ impl Inspector {
             }
         });
         let count = |n: Option<usize>| n.map(|n| lang.format_chars(n)).unwrap_or_else(|| "—".into());
-        let row = |name: String, value: AnyElement| {
+        let row = |key: &'static str, name: String, value: AnyElement| {
             div()
+                .id(key)
+                .role(Role::Group)
+                .aria_label(name.clone())
                 .flex()
                 .items_center()
                 .gap_2()
@@ -718,7 +731,8 @@ impl Inspector {
                 .child(div().w(px(96.0)).flex_none().text_xs().text_color(c.muted).child(name))
                 .child(div().flex_1().min_w_0().child(value))
         };
-        let text = |s: String| div().text_sm().child(s).into_any_element();
+        let text =
+            |s: String| div().id("value").role(Role::Label).aria_value(s.clone()).text_sm().child(s).into_any_element();
         div()
             .id("inspector-metadata")
             .size_full()
@@ -727,22 +741,28 @@ impl Inspector {
             .flex()
             .flex_col()
             .gap_1()
-            .child(row(m.label_title.clone(), label_menu.into_any_element()))
-            .child(row(m.status_title.clone(), status_menu.into_any_element()))
+            .child(row("row-label", m.label_title.clone(), label_menu.into_any_element()))
+            .child(row("row-status", m.status_title.clone(), status_menu.into_any_element()))
             .child(row(
+                "row-keywords",
                 lang.t("inspector.keywords"),
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(chips)
-                    .child(Input::new(&self.keyword).xsmall())
+                    .child(Input::new(&self.keyword).xsmall().aria_label(lang.t("inspector.keywords")))
                     .child(suggest)
                     .into_any_element(),
             ))
             .child(row(
+                "row-include",
                 lang.t("inspector.include"),
                 Checkbox::new("insp-include")
+                    .accessibility_label(match include {
+                        Some(_) => lang.t("inspector.include"),
+                        None => lang.t("inspector.include_mixed"),
+                    })
                     .checked(include_on)
                     .when(include.is_none(), |c| c.label(mixed.clone()))
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -750,10 +770,14 @@ impl Inspector {
                     }))
                     .into_any_element(),
             ))
-            .when_some(created, |d, t| d.child(row(lang.t("inspector.created"), text(lang.format_timestamp(t)))))
-            .when_some(modified, |d, t| d.child(row(lang.t("inspector.modified"), text(lang.format_timestamp(t)))))
-            .child(row(lang.t("inspector.chars_own"), text(count(own))))
-            .child(row(lang.t("inspector.chars_all"), text(count(all))))
+            .when_some(created, |d, t| {
+                d.child(row("row-created", lang.t("inspector.created"), text(lang.format_timestamp(t))))
+            })
+            .when_some(modified, |d, t| {
+                d.child(row("row-modified", lang.t("inspector.modified"), text(lang.format_timestamp(t))))
+            })
+            .child(row("row-chars-own", lang.t("inspector.chars_own"), text(count(own))))
+            .child(row("row-chars-all", lang.t("inspector.chars_all"), text(count(all))))
             .into_any_element()
     }
 
@@ -788,8 +812,17 @@ impl Inspector {
                 }
             });
             let (r_id, d_id) = (s.id.clone(), s.id.clone());
+            let detail = format!(
+                "{when}　{}{}",
+                lang.format_chars(s.chars),
+                diff.map(|d| format!("（{d}）")).unwrap_or_default()
+            );
             list = list.child(
                 div()
+                    .id(SharedString::from(format!("snap-{}", s.id.as_str())))
+                    .role(Role::Group)
+                    .aria_label(title.clone())
+                    .aria_description(detail.clone())
                     .flex()
                     .items_center()
                     .justify_between()
@@ -803,13 +836,7 @@ impl Inspector {
                             .flex_col()
                             .min_w_0()
                             .child(div().text_sm().truncate().child(title))
-                            .child(
-                                div().text_xs().text_color(c.muted).child(format!(
-                                    "{when}　{}{}",
-                                    lang.format_chars(s.chars),
-                                    diff.map(|d| format!("（{d}）")).unwrap_or_default()
-                                )),
-                            ),
+                            .child(div().text_xs().text_color(c.muted).child(detail)),
                     )
                     .child(
                         div()
@@ -819,8 +846,7 @@ impl Inspector {
                                 Button::new(SharedString::from(format!("snap-r-{}", s.id.as_str())))
                                     .ghost()
                                     .xsmall()
-                                    .icon(IconName::Undo2)
-                                    .tooltip(lang.t("inspector.restore"))
+                                    .icon_tip(IconName::Undo2, lang.t("inspector.restore"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.restore_snapshot(r_id.clone(), window, cx)
                                     })),
@@ -829,8 +855,7 @@ impl Inspector {
                                 Button::new(SharedString::from(format!("snap-d-{}", s.id.as_str())))
                                     .ghost()
                                     .xsmall()
-                                    .icon(IconName::Delete)
-                                    .tooltip(lang.t("inspector.delete"))
+                                    .icon_tip(IconName::Delete, lang.t("inspector.delete"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.delete_snapshot(d_id.clone(), window, cx)
                                     })),
@@ -873,14 +898,16 @@ impl Render for Inspector {
             [one] => p.item(one).map(|it| display_title(it, lang)).unwrap_or_default(),
             many => lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]),
         };
-        let mut tabs = div().flex().items_center().gap_1();
+        let mut tabs = div().id("insp-tabs").role(Role::RadioGroup).flex().items_center().gap_1();
         for t in InspectorTab::ALL {
             tabs = tabs.child(
                 Button::new(SharedString::from(format!("insp-tab-{}", t.key())))
                     .ghost()
                     .xsmall()
                     .label(lang.t(t.key()))
+                    .role(Role::RadioButton)
                     .selected(self.tab == t)
+                    .toggled(self.tab == t)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx))),
             );
         }

@@ -9,8 +9,8 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*,
-    px,
+    ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use ruqoku_core::count::{self, Counts};
@@ -26,6 +26,7 @@ use crate::notices::Notices;
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::chrome;
 use crate::tree::DraggedItems;
+use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneEvent {
@@ -780,7 +781,7 @@ impl Pane {
         let lang = cx.lang();
         let c = chrome(cx);
         let nav = |id: &'static str, icon: IconName, tip: String, enabled: bool, forward: bool, cx: &mut Context<Self>| {
-            Button::new(id).ghost().xsmall().icon(icon).disabled(!enabled).tooltip(tip).on_click(cx.listener(
+            Button::new(id).ghost().xsmall().icon_tip(icon, tip).disabled(!enabled).on_click(cx.listener(
                 move |this, _, window, cx| {
                     // Buttons don't take focus, so the pane takes it (PN-4).
                     this.focus(window, cx);
@@ -806,10 +807,11 @@ impl Pane {
                 // Enter and Esc end the edit, and go no further.
                 .on_action(|_: &text_input::Enter, _, _| {})
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_title(window, cx)))
-                .child(Input::new(&t.input).xsmall())
+                .child(Input::new(&t.input).xsmall().aria_label(lang.t("cmd.tree_rename")))
                 .into_any_element(),
             None => {
                 let editable = self.titled_item(cx).is_some();
+                let name = last.clone();
                 div()
                     .id("pane-title")
                     .min_w(px(40.0))
@@ -818,7 +820,11 @@ impl Pane {
                     .text_color(c.fg)
                     .child(last)
                     .when(editable, |d| {
-                        d.cursor_text().on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
+                        d.role(Role::Button)
+                            .aria_label(name)
+                            .aria_description(lang.t("cmd.tree_rename"))
+                            .cursor_text()
+                            .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
                     })
                     .into_any_element()
             }
@@ -844,7 +850,7 @@ impl Pane {
         let (can_split, can_close, locked) = (self.can_split, self.can_close, self.locked);
         let labels =
             [lang.t("pane.split_right"), lang.t("pane.split_down"), lang.t("pane.lock"), lang.t("pane.close")];
-        Button::new("pane-menu").ghost().xsmall().icon(IconName::Ellipsis).tooltip(lang.t("pane.menu")).dropdown_menu(
+        Button::new("pane-menu").ghost().xsmall().icon_tip(IconName::Ellipsis, lang.t("pane.menu")).dropdown_menu(
             move |menu, _, _| {
                 let emit = |ev: PaneEvent| {
                     let w = weak.clone();
@@ -871,17 +877,24 @@ impl Pane {
         let lang = cx.lang();
         let continuous = self.is_continuous();
         let button = |id: &'static str, label: String, wants: bool, cx: &mut Context<Self>| {
-            Button::new(id).ghost().xsmall().label(label).selected(wants == continuous).on_click(cx.listener(
-                move |this, _, window, cx| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .label(label)
+                .role(Role::RadioButton)
+                .selected(wants == continuous)
+                .toggled(wants == continuous)
+                .on_click(cx.listener(move |this, _, window, cx| {
                     if this.is_continuous() == wants {
                         this.focus(window, cx);
                     } else {
                         this.toggle_view(window, cx);
                     }
-                },
-            ))
+                }))
         };
         div()
+            .id("pane-view")
+            .role(Role::RadioGroup)
             .flex()
             .items_center()
             .child(button("pane-view-editor", lang.t("pane.view_editor"), false, cx))
@@ -954,9 +967,9 @@ impl Render for Pane {
             (e.mode(), e.zoom(), e.caret_source().read(cx).buffer().is_read_only())
         };
         let find = self.render_find(cx);
-        let mode_label = match mode {
-            WritingMode::Vertical => lang.t("mode.toggle_v"),
-            WritingMode::Horizontal => lang.t("mode.toggle_h"),
+        let (mode_label, mode_name) = match mode {
+            WritingMode::Vertical => (lang.t("mode.toggle_v"), lang.t("mode.vertical")),
+            WritingMode::Horizontal => (lang.t("mode.toggle_h"), lang.t("mode.horizontal")),
         };
         let view_switch = self.view_switch(cx);
         let title = self.render_title(read_only, cx);
@@ -973,6 +986,7 @@ impl Render for Pane {
                             .ghost()
                             .small()
                             .label(mode_label)
+                            .accessibility_label(mode_name)
                             .tooltip(lang.t("mode.toggle"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 // Buttons don't take focus, so the pane takes it (PN-4).
@@ -1012,13 +1026,13 @@ impl Render for Pane {
                     .when_some(where_, |d, w| d.child(div().truncate().child(w))),
             )
             .child(
-                div().id("pane-zoom").cursor_pointer().child(format!("{}%", (zoom * 100.0).round() as i32)).on_click(
-                    cx.listener(|this, _, _, cx| {
+                widgets::text_button("pane-zoom", format!("{}%", (zoom * 100.0).round() as i32))
+                    .aria_description(cx.t("cmd.zoom_reset"))
+                    .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(e) = &this.editor {
                             e.update(cx, |e, cx| e.set_zoom(1.0, cx));
                         }
-                    }),
-                ),
+                    })),
             );
         root.child(header).children(find).child(div().flex_1().min_h_0().child(editor)).child(footer)
     }

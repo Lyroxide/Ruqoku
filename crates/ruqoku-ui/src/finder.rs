@@ -1,7 +1,8 @@
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use ruqoku_core::fuzzy;
@@ -190,7 +191,17 @@ fn command_entries(lang: Lang, cx: &App) -> Vec<Entry> {
 impl Render for Finder {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
-        let mut list = div().flex().flex_col().max_h(px(380.0)).overflow_hidden();
+        let mut list = div()
+            .id("finder-list")
+            .role(Role::ListBox)
+            .aria_label(cx.t(match self.kind {
+                FinderKind::Items => "cmd.quick_open",
+                FinderKind::Commands => "cmd.command_palette",
+            }))
+            .flex()
+            .flex_col()
+            .max_h(px(380.0))
+            .overflow_hidden();
         if self.shown.is_empty() {
             list = list.child(div().px_3().py_2().text_sm().text_color(c.muted).child(cx.t("finder.nothing")));
         }
@@ -203,7 +214,11 @@ impl Render for Finder {
             }
             list = list.child(
                 div()
-                    .id(SharedString::from(format!("finder-{row}")))
+                    .id(SharedString::from(format!("finder-{i}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(e.label.clone())
+                    .aria_selected(row == self.index)
+                    .when(!e.detail.is_empty(), |d| d.aria_description(e.detail.clone()))
                     .px_3()
                     .py_1()
                     .rounded(px(6.0))

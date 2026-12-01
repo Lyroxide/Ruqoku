@@ -1,16 +1,33 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    App, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    PromptLevel, SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    App, Context, Div, ElementId, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    PromptLevel, Role, SharedString, Stateful, Styled, Subscription, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::project::MetaChange;
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::theme::Chrome;
+
+pub trait IconButton {
+    fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> Self;
+}
+
+impl IconButton for Button {
+    fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> Self {
+        let tip = tip.into();
+        self.icon(icon.into()).tooltip(tip.clone()).accessibility_label(tip)
+    }
+}
+
+pub fn text_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    div().id(id).role(Role::Button).aria_label(text.clone()).cursor_pointer().child(text)
+}
 
 pub fn modal(
     id: &'static str,
@@ -34,11 +51,22 @@ pub fn modal(
         .child(div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel))
 }
 
+pub fn readout(id: impl Into<ElementId>, text: impl Into<SharedString>, alert: bool) -> Stateful<Div> {
+    let text = text.into();
+    let d = div().id(id).aria_label(text.clone()).child(text);
+    if alert { announce(d.role(Role::Alert), Live::Assertive) } else { d.role(Role::Status) }
+}
+
+pub fn announce(d: Stateful<Div>, live: Live) -> Stateful<Div> {
+    d.a11y_synthetic_children(move |b| b.parent_node().set_live(live))
+}
+
 pub fn header(c: &Chrome, title: String) -> Div {
     div().px_3().py_2().border_b_1().border_color(c.border).text_sm().child(title)
 }
 
 pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm: Button) -> Div {
+    let tone = if error { c.danger } else { c.muted };
     div()
         .px_3()
         .py_2()
@@ -48,7 +76,7 @@ pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm:
         .items_center()
         .justify_between()
         .gap_2()
-        .child(div().min_w_0().truncate().text_xs().text_color(if error { c.danger } else { c.muted }).child(summary))
+        .child(readout("summary", summary, error).min_w_0().truncate().text_xs().text_color(tone))
         .child(div().flex().gap_2().child(cancel).child(confirm))
 }
 
@@ -58,16 +86,30 @@ pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
     current: T,
     cx: &Context<V>,
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
-) -> Div {
-    let mut d = div().flex().flex_wrap().gap_1();
-    for (i, (v, label, enabled)) in options.into_iter().enumerate() {
+) -> Stateful<Div> {
+    let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
+    named_choices(id, options, current, cx, on)
+}
+
+pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &str,
+    options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
+    current: T,
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> Stateful<Div> {
+    let mut d = div().id(SharedString::from(id.to_string())).role(Role::RadioGroup).flex().flex_wrap().gap_1();
+    for (i, (v, label, name, enabled)) in options.into_iter().enumerate() {
         let on = on.clone();
         let sel = v == current;
         d = d.child(
             Button::new(SharedString::from(format!("{id}-{i}")))
                 .xsmall()
                 .label(label)
+                .when_some(name, |b, name| b.tooltip(name.clone()).accessibility_label(name))
+                .role(Role::RadioButton)
                 .selected(sel)
+                .toggled(sel)
                 .disabled(!enabled)
                 .when(!sel, |b| b.ghost())
                 .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx))),

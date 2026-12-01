@@ -10,9 +10,9 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, point, px, uniform_list,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, div, point, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::i18n;
@@ -30,7 +30,7 @@ use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::search::{SidebarTab, sidebar_tabs};
 use crate::theme::{chrome, parse_hex};
-use crate::widgets;
+use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeCommand {
@@ -990,7 +990,7 @@ impl TreeView {
                 Some(r) if r.item == id => div()
                     .flex_1()
                     .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
-                    .child(Input::new(&r.input).xsmall())
+                    .child(Input::new(&r.input).xsmall().aria_label(lang.t("cmd.tree_rename")))
                     .into_any_element(),
                 _ => {
                     let dim = it.title.trim().is_empty()
@@ -1018,6 +1018,12 @@ impl TreeView {
             let (id_file_move, id_file_drop) = (id.clone(), id.clone());
             let mut row = div()
                 .id(SharedString::from(format!("tr-{id}")))
+                .role(Role::TreeItem)
+                .aria_label(display_title(it, lang))
+                .aria_selected(selected)
+                .when(self.cursor.as_ref() == Some(&id), |d| d.aria_active_descendant())
+                .aria_level(depth + 1)
+                .when(has_children, |d| d.aria_expanded(expanded))
                 .relative()
                 .h(px(ROW_HEIGHT))
                 .mx_1()
@@ -1090,8 +1096,7 @@ impl TreeView {
                     Button::new(SharedString::from(format!("restore-{id}")))
                         .ghost()
                         .xsmall()
-                        .icon(IconName::Undo2)
-                        .tooltip(lang.t("tree.restore"))
+                        .icon_tip(IconName::Undo2, lang.t("tree.restore"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.restore(std::slice::from_ref(&id_r), cx)
@@ -1355,16 +1360,14 @@ impl Render for TreeView {
                         Button::new("tree-new-doc")
                             .ghost()
                             .xsmall()
-                            .icon(IconName::Plus)
-                            .tooltip(lang.t("item.new_document"))
+                            .icon_tip(IconName::Plus, lang.t("item.new_document"))
                             .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx))),
                     )
                     .child(
                         Button::new("tree-new-folder")
                             .ghost()
                             .xsmall()
-                            .icon(IconName::Folder)
-                            .tooltip(lang.t("item.new_folder"))
+                            .icon_tip(IconName::Folder, lang.t("item.new_folder"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)),
                             ),
@@ -1392,6 +1395,8 @@ impl Render for TreeView {
         let nothing = (count == 0 && self.filtering())
             .then(|| div().px_3().py_2().text_sm().text_color(c.muted).child(lang.t("tree.filter_none")));
         div()
+            .id("tree-view")
+            .role(Role::Group)
             .key_context(TREE)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &TreeUp, _, cx| this.step(-1, false, cx)))
@@ -1430,6 +1435,8 @@ impl Render for TreeView {
             .child(
                 div()
                     .id("tree-list")
+                    .role(Role::Tree)
+                    .aria_label(cx.t("tree.title"))
                     .flex_1()
                     .min_h_0()
                     .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
