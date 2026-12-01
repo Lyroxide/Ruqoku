@@ -491,6 +491,7 @@ pub fn run() {
         let options = WindowOptions {
             window_bounds: Some(placement::opening_bounds(saved, cx)),
             window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
+            app_id: Some("ruqoku".into()),
             ..gpui_kit::component::TitleBar::window_options()
         };
         let opened = gpui_kit::open_window(options, cx, |window, cx| {

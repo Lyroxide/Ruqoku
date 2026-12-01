@@ -1985,7 +1985,7 @@ Reference machine: a four-core laptop from 2019 with integrated graphics and an 
 
 | Platform | Artefacts | Integration |
 |---|---|---|
-| Linux | `.tar.gz`, AppImage, an AUR package (source and binary). Flatpak `[Later]` | Desktop entry, icon, MIME type `application/x-ruqoku-project` for `project.ruqoku` |
+| Linux | `.tar.gz`, AppImage, an AUR package (source and binary). Flatpak `[Later]` | Desktop entry `ruqoku.desktop` with `StartupWMClass=ruqoku`, matching the window's app ID `ruqoku`, which every package keeps, icon, MIME type `application/x-ruqoku-project` for `project.ruqoku` |
 | macOS | Universal application bundle in a `.dmg`, signed and notarised when a developer identity is available | File association for `project.ruqoku` |
 | Windows | Per-user installer (no administrator rights) and a portable `.zip` | File association, Start menu entry |
 
