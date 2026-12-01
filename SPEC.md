@@ -2013,6 +2013,7 @@ Reference machine: a four-core laptop from 2019 with integrated graphics and an 
 - **AC-6** Motion respects the system's reduced-motion preference. Nothing flashes.
 - **AC-7** Pointer targets are at least 24 × 24 logical pixels.
 - **AC-8** The interface and the editor scale with the system's display scaling; editor text scales independently to 300% (ED-23).
+- **AC-9** A notice that goes by itself stays once the pointer moves onto the notices, and goes a few seconds after the pointer leaves them, a key is pressed or the document is edited, which covers text from an input method. A pointer that is already resting where a notice appears does not hold it.
 
 ---
 

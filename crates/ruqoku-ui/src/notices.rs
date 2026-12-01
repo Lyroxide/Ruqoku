@@ -4,8 +4,8 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::{
-    Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    Context, EventEmitter, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 
 use ruqoku_core::doc::Pos;
@@ -26,6 +26,8 @@ pub struct Notice {
     pub detail: Vec<(String, Option<Jump>)>,
     pub error: bool,
     pub action: Option<NoticeAction>,
+    sticky: bool,
+    linger: Option<Task<()>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +58,7 @@ const LINGER: Duration = Duration::from_secs(5);
 pub struct Notices {
     list: Vec<Notice>,
     next: u64,
+    hovered: bool,
 }
 
 impl EventEmitter<NoticeEvent> for Notices {}
@@ -82,27 +85,42 @@ impl Notices {
     ) {
         self.next += 1;
         let id = self.next;
-        self.list.push(Notice { id, text, detail, error, action });
+        let linger = (!sticky && !self.hovered).then(|| Self::linger(id, cx));
+        self.list.push(Notice { id, text, detail, error, action, sticky, linger });
         if self.list.len() > SHOWN {
             self.list.remove(0);
-        }
-        if !sticky {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(LINGER).await;
-                let _ = this.update(cx, |n: &mut Notices, cx| n.dismiss(id, cx));
-            })
-            .detach();
         }
         cx.notify();
     }
 
+    fn linger(id: u64, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LINGER).await;
+            let _ = this.update(cx, |n: &mut Notices, cx| n.dismiss(id, cx));
+        })
+    }
+
+    pub fn hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.hovered == hovered {
+            return;
+        }
+        self.hovered = hovered;
+        for n in self.list.iter_mut().filter(|n| !n.sticky) {
+            n.linger = (!hovered).then(|| Self::linger(n.id, cx));
+        }
+    }
+
     pub fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
         self.list.retain(|n| n.id != id);
+        if self.list.is_empty() {
+            self.hovered = false;
+        }
         cx.notify();
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.list.clear();
+        self.hovered = false;
         cx.notify();
     }
 
@@ -116,7 +134,26 @@ impl Render for Notices {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let show = cx.t("notice.show");
-        let mut col = div().absolute().bottom(px(64.0)).right(px(16.0)).flex().flex_col().gap_2().w(px(360.0));
+        let mut col = div()
+            .id("notices")
+            .absolute()
+            .bottom(px(64.0))
+            .right(px(16.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(360.0))
+            .occlude()
+            .on_mouse_move(cx.listener(|n, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button.is_none() && !cx.has_active_drag() {
+                    n.hover(true, cx);
+                }
+            }))
+            .on_hover(cx.listener(|n, hovered: &bool, _, cx| {
+                if !*hovered {
+                    n.hover(false, cx);
+                }
+            }));
         for n in &self.list {
             let id = n.id;
             let mut card = div()
@@ -148,7 +185,6 @@ impl Render for Notices {
                 .id(SharedString::from(format!("notice-detail-{id}")))
                 .max_h(px(240.0))
                 .overflow_y_scroll()
-                .occlude()
                 .flex()
                 .flex_col()
                 .gap_1();

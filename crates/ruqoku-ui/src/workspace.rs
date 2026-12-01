@@ -193,7 +193,11 @@ impl Workspace {
             cx.observe(&project, |_, _, cx| cx.notify()),
             cx.subscribe(&project, |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
                 ProjectEvent::Repaired => ws.load_report(cx),
-                ProjectEvent::TextChanged(_) | ProjectEvent::Counted | ProjectEvent::Loaded(..) => cx.notify(),
+                ProjectEvent::TextChanged(_) => {
+                    ws.notices.update(cx, |n, cx| n.hover(false, cx));
+                    cx.notify();
+                }
+                ProjectEvent::Counted | ProjectEvent::Loaded(..) => cx.notify(),
                 ProjectEvent::PlainChanged(..) | ProjectEvent::PlainSaved(_) | ProjectEvent::SnapshotTaken(..) => {}
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),

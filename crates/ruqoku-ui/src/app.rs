@@ -372,6 +372,10 @@ impl RuqokuApp {
             return;
         }
         let project = self.workspace().map(|w| w.read(cx).project().downgrade());
+        // Settings hides the notices, so the pointer can't be seen leaving them.
+        if let Some(notices) = self.workspace().map(|w| w.read(cx).notices().clone()) {
+            notices.update(cx, |n, cx| n.hover(false, cx));
+        }
         let page = cx.new(|cx| SettingsPage::new(project, window, cx));
         self._subs.push(cx.subscribe_in(
             &page,

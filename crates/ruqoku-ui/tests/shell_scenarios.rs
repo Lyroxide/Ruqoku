@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Entity, Focusable, InputEvent, Keystroke,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext, Window, WindowBounds, point,
-    px, size,
+    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, Focusable,
+    InputEvent, InputHandler, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    TestAppContext, Window, WindowBounds, point, px, size,
 };
 
 use gpui_kit::component::input::InputState;
@@ -1189,6 +1189,72 @@ fn a_copy_for_posting_with_an_unreadable_document_copies_nothing(cx: &mut TestAp
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
     let shown = notices.read_with(cx, |n, _| n.list().iter().map(|n| (n.error, n.text.clone())).collect::<Vec<_>>());
     assert!(matches!(shown.as_slice(), [(true, text)] if text.contains('B')), "{shown:?}");
+}
+
+#[gpui::test]
+fn a_notice_stays_while_the_pointer_is_over_the_notices(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    notices.update(cx, |n, cx| {
+        n.text("first", cx);
+        n.post_with("problems".into(), vec![("a ruby too long".into(), None)], false, true, None, cx);
+    });
+    let point_at = |cx: &mut TestAppContext, x: f32, y: f32| {
+        win.with(cx, |w, cx| {
+            frame(w, cx);
+            let moved =
+                MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() };
+            w.dispatch_event(moved.to_platform_input(), cx);
+            frame(w, cx);
+        });
+    };
+    let shown_after = |cx: &mut TestAppContext, secs: u64| {
+        cx.executor().advance_clock(Duration::from_secs(secs));
+        cx.run_until_parked();
+        win.with(cx, frame);
+        notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>())
+    };
+    point_at(cx, 1100.0, 736.0);
+    assert_eq!(shown_after(cx, 6), ["first", "problems"], "the pointer is on the detail list");
+    notices.update(cx, |n, cx| n.text("second", cx));
+    assert_eq!(shown_after(cx, 6), ["first", "problems", "second"], "a notice posted under the pointer waits too");
+    point_at(cx, 400.0, 400.0);
+    assert_eq!(shown_after(cx, 4), ["first", "problems", "second"]);
+    assert_eq!(shown_after(cx, 2), ["problems"], "only those that go by themselves go");
+
+    point_at(cx, 1100.0, 736.0);
+    notices.update(cx, |n, cx| n.text("third", cx));
+    win.press(cx, "right");
+    assert_eq!(shown_after(cx, 4), ["problems", "third"]);
+    assert_eq!(shown_after(cx, 2), ["problems"], "a key press lets them go");
+
+    point_at(cx, 1100.0, 650.0);
+    notices.update(cx, |n, cx| n.text("fourth", cx));
+    win.with(cx, frame);
+    assert_eq!(shown_after(cx, 6), ["problems"], "a pointer resting where a notice appears does not hold it");
+
+    win.open_item(cx, &f.a);
+    cx.run_until_parked();
+    point_at(cx, 1100.0, 736.0);
+    notices.update(cx, |n, cx| n.text("fifth", cx));
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).unwrap();
+    win.with(cx, |w, cx| {
+        let bounds = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(1280.0), px(820.0)) };
+        ElementInputHandler::new(bounds, editor).replace_text_in_range(None, "雨", w, cx);
+        frame(w, cx);
+    });
+    assert_eq!(shown_after(cx, 6), ["problems"], "text from an input method lets them go");
+
+    notices.update(cx, |n, cx| n.text("sixth", cx));
+    win.with(cx, |w, cx| {
+        let (position, modifiers, button) = (point(px(1100.0), px(737.0)), Modifiers::default(), MouseButton::Left);
+        let dragged = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
+        w.dispatch_event(dragged.to_platform_input(), cx);
+        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    assert_eq!(shown_after(cx, 6), ["problems"], "a drag across the notices does not hold them");
+    win.close(cx);
 }
 
 #[gpui::test]
