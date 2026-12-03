@@ -212,21 +212,14 @@ pub fn display_family_id(id: &FamilyId, registry: &FontRegistry) -> String {
     }
 }
 
-/// Returns the registered GPUI private family name for `id` if a face for it
-/// is already loaded (without eagerly loading unselected fonts, FN-17).
-pub fn loaded_gpui_family(id: &FamilyId, cx: &App) -> Option<String> {
-    let fonts = &cx.global::<EditorConfig>().engine().fonts;
-    fonts.faces().into_iter().find(|f| &f.family == id).map(|f| f.private_name.clone())
-}
-
-/// Ensures the active font `id` is loaded and registered with GPUI so the
-/// Settings preview renders in that typeface (FN-5, FN-17). Call only for the
-/// currently selected font.
+/// Ensures the font `id` is loaded and registered with GPUI so a Settings
+/// preview renders in that typeface (FN-5). Of the system fonts, call it only
+/// for the selected one (FN-17).
 pub fn ensure_gpui_family(id: &FamilyId, cx: &mut App) -> Option<String> {
-    if let Some(name) = loaded_gpui_family(id, cx) {
-        return Some(name);
-    }
     let fonts = cx.global::<EditorConfig>().engine().fonts.clone();
+    if let Some(face) = fonts.faces().into_iter().find(|f| &f.family == id) {
+        return Some(face.private_name.clone());
+    }
     if !fonts.has_family(id) {
         return None;
     }

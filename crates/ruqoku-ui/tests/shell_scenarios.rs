@@ -3158,6 +3158,37 @@ fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn imported_fonts_preview_in_their_own_typeface(cx: &mut TestAppContext) {
+    use ruqoku_core::font::FamilyId;
+
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let fonts_dir = dir.path().join("fonts");
+    fs::create_dir_all(&fonts_dir).unwrap();
+    let font = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/klee-one/KleeOne-Regular.ttf"));
+    let page = cx.open_window(size(px(900.0), px(900.0)), |w, cx| SettingsPage::new(None, w, cx));
+    page.update(cx, |p, w, cx| {
+        p.set_fonts_dir(fonts_dir);
+        p.import_font_path(font, cx);
+        p.show_fonts(w, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
+
+    let fonts = cx.read_global::<EditorConfig, _>(|c, _| c.engine().fonts.clone());
+    let imported: Vec<FamilyId> =
+        fonts.families().into_iter().map(|f| f.id).filter(|id| matches!(id, FamilyId::Imported(_))).collect();
+    assert_eq!(imported.len(), 1, "{imported:?}");
+    assert!(
+        fonts.faces().iter().any(|f| f.family == imported[0]),
+        "the imported font is loaded for its preview line"
+    );
+}
+
+#[gpui::test]
 fn opening_a_settings_category_ends_the_search(cx: &mut TestAppContext) {
     use ruqoku_ui::settings_page::Category;
 

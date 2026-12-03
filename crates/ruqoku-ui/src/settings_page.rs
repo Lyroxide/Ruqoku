@@ -2138,7 +2138,7 @@ impl SettingsPage {
             let remove_label = lang.t("fonts.remove");
             for (i, fam) in imported.into_iter().enumerate() {
                 let id = fam.id.clone();
-                let preview_family = fonts_ui::loaded_gpui_family(&fam.id, cx);
+                let preview_family = fonts_ui::ensure_gpui_family(&fam.id, cx);
                 let mut terms = terms_of(&["settings.fonts", "fonts.remove", "fonts.badge.imported"]);
                 terms.push(fam.name.clone());
                 out.push(Entry {
