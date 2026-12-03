@@ -3324,3 +3324,46 @@ fn open_recent_lists_the_projects_that_exist(cx: &mut TestAppContext) {
     let titles = menus.iter().find_map(|m| recent_titles(&m.items));
     assert_eq!(titles, Some(vec!["here".to_string()]), "a project whose folder is gone is left out (SH-17)");
 }
+
+#[gpui::test]
+fn a_short_document_shows_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+    let episode = {
+        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let id = p.create_item(ItemKind::Text, "第一話", Place::LastIn(ms)).unwrap();
+        let text = "\u{3000}放課後の教室は、いつもより静かだった。\n\u{3000}窓の外では夕焼けが校庭を赤く染めている。\n\
+                    「明日も来る？」と彼女は訊いた。\n\u{3000}僕は答えられなかった。十二月の風が、カーテンを揺らしていた。\n\
+                    「また明日。」\n\u{3000}東京から来た転校生の名前を、僕はまだ知らない。";
+        p.save_text(&id, notation::read_document(text), Vec::new());
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        id
+    };
+    let width = 1056.0;
+    let win = open_sized(cx, &root, size(px(width), px(820.0)));
+    win.open_item(cx, &episode);
+    let (left, right) = (win.tree_width(cx), width - win.ws.read_with(cx, |ws, _| ws.inspector_width()));
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).unwrap();
+    for mode in [WritingMode::Vertical, WritingMode::Horizontal] {
+        win.with(cx, |w, cx| {
+            editor.update(cx, |e, cx| e.set_mode(mode, cx));
+            frame(w, cx);
+        });
+        let carets = win.with(cx, |w, cx| {
+            editor.update(cx, |e, cx| {
+                let n = e.text_length_utf16(w, cx).unwrap();
+                (0..=n).map(|i| e.bounds_for_range(i..i, Bounds::default(), w, cx).unwrap()).collect::<Vec<_>>()
+            })
+        });
+        for b in carets {
+            assert!(
+                b.left() >= px(left) && b.right() <= px(right),
+                "{mode:?}: text at {b:?} lies outside {left}..{right}, the part of the pane the inspector leaves (SH-3)"
+            );
+        }
+    }
+    win.close(cx);
+}

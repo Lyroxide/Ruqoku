@@ -125,8 +125,20 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_panes(&self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        div().flex_1().min_w_0().h_full().flex().child(self.render_node(self.layout.root(), Vec::new(), c, cx)).into_any_element()
+    /// `covered` is how much of the panes' trailing edge the inspector lies
+    /// over (SH-3). The panes keep their size under it but are drawn only
+    /// beside it, and an editor keeps its text to the part that is drawn.
+    fn render_panes(&self, covered: f32, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let panes = div().flex_1().min_w_0().h_full().flex();
+        let root = self.render_node(self.layout.root(), Vec::new(), c, cx);
+        if covered == 0.0 {
+            return panes.child(root).into_any_element();
+        }
+        let full_size = div().absolute().inset_0().right(px(-covered)).flex().child(root);
+        panes
+            .relative()
+            .child(div().absolute().inset_0().right(px(covered)).overflow_hidden().child(full_size))
+            .into_any_element()
     }
 
     fn render_node(&self, node: &Node<Slot>, path: layout::Path, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
@@ -321,7 +333,8 @@ impl Render for Workspace {
                         .on_double_click(cx.listener(|ws, _, _, cx| ws.reset_tree_width(cx))),
                 )
         });
-        let panes = self.render_panes(&c, cx);
+        let covered = if overlay && self.state.inspector_visible { self.inspector_width() } else { 0.0 };
+        let panes = self.render_panes(covered, &c, cx);
         let recovery = self.render_recovery(&c, cx);
         let compare = self.render_compare(&c, cx);
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
