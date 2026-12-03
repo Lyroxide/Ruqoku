@@ -231,7 +231,7 @@ impl Workspace {
                 .child(
                     widgets::text_button("conflict-compare", lang.t("save.compare"))
                         .text_color(c.accent)
-                        .on_click(cx.listener(move |ws, _, _, cx| ws.open_compare(compare.clone(), cx))),
+                        .on_click(cx.listener(move |ws, _, window, cx| ws.open_compare(compare.clone(), window, cx))),
                 );
         }
         left = left.child(div().id("manuscript").role(Role::Label).aria_value(manuscript.clone()).child(manuscript));

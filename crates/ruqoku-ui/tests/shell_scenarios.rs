@@ -2247,7 +2247,7 @@ fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
     flush(cx, &win);
     let path = text_path(&f, &f.a);
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path.clone()]);
-    win.ws(cx, |ws, _, cx| ws.open_compare(path.clone(), cx));
+    win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.compare().map(|(p, n)| (p.clone(), n))), Some((path.clone(), 1)));
     win.ws(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), true, cx));
     assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_none()), "settling closes the comparison");
@@ -2803,7 +2803,7 @@ fn conflict_compare_dismisses_on_escape_and_close_flush_does_not_loop(cx: &mut T
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Conflict(path.clone()));
 
     // Compare dialog opens, takes focus, and dismisses cleanly on Escape without leaking to the editor.
-    win.ws(cx, |ws, _, cx| ws.open_compare(path.clone(), cx));
+    win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
     assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_some()));
     win.press(cx, "escape");
     assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_none()), "Escape closes Compare");
@@ -3222,4 +3222,51 @@ fn the_recovery_dialog_fits_a_short_window(cx: &mut TestAppContext) {
     let panel = gpui_kit::VisualTestContext::from_window(win.window, cx).debug_bounds("recovery").expect("the dialog");
     assert!(panel.bottom() <= height, "the dialog runs to {:?}, past the window's {height:?}", panel.bottom());
     win.close(cx);
+}
+
+#[gpui::test]
+fn comparing_a_conflict_leaves_other_windows_typing(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let g = fixture();
+    let other = open(cx, &g.root);
+    other.open_item(cx, &g.a);
+    assert!(other.editor_focused(cx, 0));
+
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    win.type_text(cx, "四");
+    let path = text_path(&f, &f.a);
+    fs::write(&path, "外の版\n").unwrap();
+    outside(cx, &win, &[path.clone()]);
+    flush(cx, &win);
+    win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
+    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_some()));
+    assert!(other.editor_focused(cx, 0), "the other project's editor keeps the keyboard");
+    win.press(cx, "escape");
+    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_none()), "the comparison has the keyboard in its window");
+    other.close(cx);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_recovery_dialog_leaves_other_windows_typing(cx: &mut TestAppContext) {
+    setup(cx);
+    let (f, g) = (fixture(), fixture());
+    std::thread::sleep(Duration::from_millis(20));
+    ruqoku_core::recovery::write_unsaved(&f.root, &[(text_path(&f, &f.a), "一二三と続き\n".into())]);
+    let first = open(cx, &f.root);
+    let other = open(cx, &g.root);
+    other.open_item(cx, &g.a);
+    assert!(other.editor_focused(cx, 0));
+    first.with(cx, frame);
+    cx.run_until_parked();
+    assert!(other.editor_focused(cx, 0), "the other project's editor keeps the keyboard");
+    assert_eq!(first.ws.read_with(cx, |ws, _| ws.recovery().len()), 1);
+    let tree = first.tree(cx);
+    assert!(
+        !first.with(cx, |w, cx| tree.read(cx).focus_handle(cx).contains_focused(w, cx)),
+        "the dialog has the keyboard in its own window, not the tree behind it"
+    );
+    other.close(cx);
+    first.close(cx);
 }

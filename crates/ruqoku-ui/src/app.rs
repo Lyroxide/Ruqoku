@@ -306,7 +306,7 @@ impl RuqokuApp {
                 SaveStatus::Conflict(path) => {
                     self.settings = None;
                     let notices = ws.update(cx, |w, cx| {
-                        w.open_compare(path, cx);
+                        w.open_compare(path, window, cx);
                         w.notices().clone()
                     });
                     notices.update(cx, |n, cx| n.error(cx.t("save.conflict"), cx));

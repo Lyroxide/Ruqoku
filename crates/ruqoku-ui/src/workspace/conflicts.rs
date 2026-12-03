@@ -5,8 +5,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::Sizable;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, FocusHandle, Global, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use ruqoku_core::project::{ItemId, MANIFEST, Scan, TextKind, display_title};
@@ -19,34 +19,6 @@ use crate::actions::ChooserCancel;
 use crate::compare::{Aligned, Comparison};
 use crate::theme::Chrome;
 use crate::widgets;
-
-struct ConflictModalFocus {
-    compare: FocusHandle,
-    recovery: FocusHandle,
-    recovery_focused: bool,
-}
-
-impl Global for ConflictModalFocus {}
-
-fn modal_focus(cx: &mut App) -> (FocusHandle, FocusHandle) {
-    if let Some(f) = cx.try_global::<ConflictModalFocus>() {
-        return (f.compare.clone(), f.recovery.clone());
-    }
-    let compare = cx.focus_handle();
-    let recovery = cx.focus_handle();
-    cx.set_global(ConflictModalFocus {
-        compare: compare.clone(),
-        recovery: recovery.clone(),
-        recovery_focused: false,
-    });
-    (compare, recovery)
-}
-
-fn focus_in_windows(focus: FocusHandle, cx: &mut App) {
-    for w in cx.windows() {
-        let _ = cx.update_window(w, |_, window, cx| focus.focus(window, cx));
-    }
-}
 
 impl Workspace {
     pub(super) fn check_outside(&mut self, cx: &mut Context<Self>) {
@@ -120,20 +92,9 @@ impl Workspace {
 
     pub(super) fn render_recovery(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.recovery.is_empty() {
-            if cx.try_global::<ConflictModalFocus>().is_some_and(|f| f.recovery_focused) {
-                cx.global_mut::<ConflictModalFocus>().recovery_focused = false;
-            }
             return None;
         }
-        let (_, focus) = modal_focus(cx);
-        if !cx.global::<ConflictModalFocus>().recovery_focused {
-            cx.global_mut::<ConflictModalFocus>().recovery_focused = true;
-            let focus_later = focus.clone();
-            cx.spawn(async move |_, cx| {
-                cx.update(|cx| focus_in_windows(focus_later, cx));
-            })
-            .detach();
-        }
+        let focus = self.recovery_focus.clone();
         let lang = cx.lang();
         let mut list = div().flex().flex_col().gap_4();
         for (i, (r, view)) in self.recovery.iter().enumerate() {
@@ -212,7 +173,7 @@ impl Workspace {
         )
     }
 
-    pub fn open_compare(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn open_compare(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
         let mine = self.queue(cx).pending_bytes(&path).unwrap_or_default();
         let title = self.conflict_title(&path, cx);
         let p = path.clone();
@@ -220,20 +181,15 @@ impl Workspace {
             let theirs = std::fs::read(&p).unwrap_or_default();
             Aligned::new(&String::from_utf8_lossy(&mine), &String::from_utf8_lossy(&theirs))
         });
-        cx.spawn(async move |ws, cx| {
+        cx.spawn_in(window, async move |ws, cx| {
             let aligned = aligned.await;
-            let focus = ws.update(cx, |ws, cx| {
+            let _ = ws.update_in(cx, |ws, window, cx| {
                 if ws.queue(cx).conflicts().contains(&path) {
                     ws.compare = Some(ConflictCompare { path, title, view: Comparison::new(aligned) });
+                    ws.compare_focus.focus(window, cx);
                     cx.notify();
-                    Some(modal_focus(cx).0)
-                } else {
-                    None
                 }
             });
-            if let Ok(Some(focus)) = focus {
-                cx.update(|cx| focus_in_windows(focus, cx));
-            }
         })
         .detach();
     }
@@ -264,7 +220,7 @@ impl Workspace {
         let (mine, theirs) = (cmp.path.clone(), cmp.path.clone());
         let title = cmp.title.clone();
         let diff_view = cmp.view.render(labels, px(400.0), c);
-        let (focus, _) = modal_focus(cx);
+        let focus = self.compare_focus.clone();
         let buttons = div()
             .flex()
             .gap_2()

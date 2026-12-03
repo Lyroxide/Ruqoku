@@ -123,7 +123,9 @@ pub struct Workspace {
     layout: Layout<Slot>,
     active: usize,
     recovery: Vec<(RecoveredText, Comparison)>,
+    recovery_focus: FocusHandle,
     compare: Option<ConflictCompare>,
+    compare_focus: FocusHandle,
     finder: Option<(Entity<Finder>, Subscription)>,
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
     import: Option<PendingImport>,
@@ -230,7 +232,9 @@ impl Workspace {
             layout,
             active: 0,
             recovery: Vec::new(),
+            recovery_focus: cx.focus_handle(),
             compare: None,
+            compare_focus: cx.focus_handle(),
             finder: None,
             snapshot_prompt: None,
             import: None,
@@ -265,10 +269,13 @@ impl Workspace {
                 })
                 .collect::<Vec<_>>()
         });
-        cx.spawn(async move |ws, cx| {
+        cx.spawn_in(window, async move |ws, cx| {
             let found = found.await;
-            let _ = ws.update(cx, |ws, cx| {
+            let _ = ws.update_in(cx, |ws, window, cx| {
                 ws.recovery = found.into_iter().map(|(r, a)| (r, Comparison::new(a))).collect();
+                if !ws.recovery.is_empty() {
+                    ws.recovery_focus.focus(window, cx);
+                }
                 cx.notify();
             });
         })
