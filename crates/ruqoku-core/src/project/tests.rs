@@ -1852,3 +1852,21 @@ fn app_assists_apply_in_full_while_the_project_uses_them() {
     assert!(p.manifest().effective_assists(&app).warn_period, "and on again");
     assert!(reopen(&p).manifest().effective_assists(&app).warn_period);
 }
+
+#[test]
+fn next_undo_names_a_command_until_it_is_undone() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms));
+    p.rename(&b, "乙").unwrap();
+    let renamed = p.next_undo();
+    p.restore_snapshot(&a, &notation::read_document("一"), notation::read_document("初稿")).unwrap();
+    let restored = p.next_undo();
+    assert!(restored.is_some() && restored != renamed);
+    flush(&p);
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.next_undo(), renamed, "undoing the restore leaves the rename next");
+    p.redo().unwrap().unwrap();
+    assert!(![renamed, restored].contains(&p.next_undo()), "a redone command is a new one");
+}

@@ -3108,3 +3108,51 @@ fn palette_dispatches_tree_commands_while_editing(cx: &mut TestAppContext) {
     );
     win.close(cx);
 }
+
+#[gpui::test]
+fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::InspectorTab;
+    use ruqoku_ui::actions::TreeUndo;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    let snap = project.read_with(cx, |m, _| {
+        m.project().take_snapshot(&f.a, &notation::read_document("初稿"), SnapshotKind::Manual, "", None).id
+    });
+    flush(cx, &win);
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_only(&f.a, cx));
+    cx.run_until_parked();
+    assert_eq!(win.inspected(cx), [f.a.clone()]);
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Snapshots, w, cx)));
+    let body = |cx: &mut TestAppContext| {
+        flush(cx, &win);
+        project.read_with(cx, |m, cx| m.current_body(&f.a, cx).unwrap().plain_text())
+    };
+    let offered = |cx: &mut TestAppContext| inspector.read_with(cx, |i, cx| i.can_undo_restore(cx));
+    let title_of_b = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&f.b).unwrap().title.clone());
+
+    project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "乙")).unwrap());
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.restore_snapshot(snap, w, cx)));
+    cx.run_until_parked();
+    assert_eq!(body(cx), "初稿");
+    assert!(offered(cx), "a restore offers Undo restore");
+
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    assert_eq!(body(cx), "一二三", "the tree's undo reverted the restore");
+    assert!(!offered(cx), "once the restore is undone, Undo restore is not offered");
+
+    let synopsis = inspector.read_with(cx, |i, _| i.synopsis_input().clone());
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Synopsis, w, cx)));
+    win.with(cx, |w, cx| {
+        frame(w, cx);
+        synopsis.update(cx, |s, cx| s.focus(w, cx));
+        frame(w, cx);
+        w.dispatch_action(Box::new(TreeUndo), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(title_of_b(cx), "乙", "tree undo in the inspector leaves the rename alone");
+    win.close(cx);
+}

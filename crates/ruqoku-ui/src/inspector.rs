@@ -71,7 +71,7 @@ pub struct Inspector {
     snapshots_of: Option<ItemId>,
     listing: Option<Task<()>>,
     listed_at: Option<u64>,
-    restored_rev: Option<(ItemId, u64)>,
+    restored: Option<(ItemId, u64)>,
     modified: Option<(ItemId, Option<Timestamp>)>,
     _subs: Vec<Subscription>,
 }
@@ -147,7 +147,7 @@ impl Inspector {
             snapshots_of: None,
             listing: None,
             listed_at: None,
-            restored_rev: None,
+            restored: None,
             modified: None,
             _subs: subs,
         }
@@ -189,7 +189,7 @@ impl Inspector {
         self.snapshots.clear();
         self.snapshots_of = None;
         self.listed_at = None;
-        self.restored_rev = None;
+        self.restored = None;
         self.load_texts(window, cx);
         self.load_details(window, cx);
         cx.notify();
@@ -483,7 +483,9 @@ impl Inspector {
         }
     }
 
-    fn restore_snapshot(&mut self, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Restores a snapshot of the document shown (SN-5), as its Restore
+    /// button does.
+    pub fn restore_snapshot(&mut self, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.one().cloned() else { return };
         let p = self.project.read(cx).project();
         let snaps = p.snapshots(&id);
@@ -509,8 +511,7 @@ impl Inspector {
                 });
                 match r {
                     Ok(_) => {
-                        let rev = this.project.read(cx).project().revision();
-                        this.restored_rev = Some((id.clone(), rev));
+                        this.restored = this.project.read(cx).project().next_undo().map(|e| (id.clone(), e));
                         this.notices.update(cx, |n, cx| n.text(cx.t("snapshot.restored"), cx));
                         this.list_snapshots(window, cx);
                     }
@@ -521,9 +522,21 @@ impl Inspector {
         .detach();
     }
 
-    fn undo_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the snapshots tab offers Undo restore for the document shown:
+    /// its last restore is what the tree's undo would revert next (SN-5).
+    pub fn can_undo_restore(&self, cx: &App) -> bool {
+        let next = self.project.read(cx).project().next_undo();
+        self.restored.as_ref().is_some_and(|(id, e)| Some(id) == self.one() && next == Some(*e))
+    }
+
+    /// Undoes the last restore while [`Self::can_undo_restore`]; returns
+    /// whether it did.
+    fn undo_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.can_undo_restore(cx) {
+            return false;
+        }
         let r = self.project.update(cx, |p, cx| p.undo_tree(false, cx));
-        self.restored_rev = None;
+        self.restored = None;
         match r {
             Some(Ok(_)) => {
                 self.list_snapshots(window, cx);
@@ -532,6 +545,7 @@ impl Inspector {
             Some(Err(e)) => self.refused(e, cx),
             None => cx.notify(),
         }
+        true
     }
 
     fn delete_snapshot(&mut self, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
@@ -900,10 +914,7 @@ impl Inspector {
                     ),
             );
         }
-        let can_undo = self
-            .restored_rev
-            .as_ref()
-            .is_some_and(|(rid, rev)| rid == &id && *rev == self.project.read(cx).project().revision());
+        let can_undo = self.can_undo_restore(cx);
         div()
             .id("inspector-snapshots")
             .size_full()
@@ -938,7 +949,9 @@ impl Inspector {
                                 .ghost()
                                 .xsmall()
                                 .label(lang.t("inspector.undo_restore"))
-                                .on_click(cx.listener(|this, _, window, cx| this.undo_restore(window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.undo_restore(window, cx);
+                                })),
                         ),
                 )
             })
@@ -981,7 +994,11 @@ impl Render for Inspector {
         };
         div()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &TreeUndo, window, cx| this.undo_restore(window, cx)))
+            .on_action(cx.listener(|this, _: &TreeUndo, window, cx| {
+                if !this.undo_restore(window, cx) {
+                    cx.propagate();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()

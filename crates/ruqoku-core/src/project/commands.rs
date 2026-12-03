@@ -216,6 +216,7 @@ struct TextRestore {
 }
 
 struct Entry {
+    id: u64,
     subject: Option<ItemId>,
     restores: Vec<Restore>,
     texts: Vec<TextRestore>,
@@ -225,6 +226,7 @@ struct Entry {
 pub(super) struct History {
     undo: VecDeque<Entry>,
     redo: Vec<Entry>,
+    made: u64,
 }
 
 pub(super) type Touched = Vec<(ItemId, Option<Item>)>;
@@ -319,7 +321,7 @@ impl Project {
         }
     }
 
-    fn entry(&self, subject: Option<ItemId>, changed: Touched, texts: Vec<(ItemId, TextKind, Text, Text)>) -> Entry {
+    fn entry(&mut self, subject: Option<ItemId>, changed: Touched, texts: Vec<(ItemId, TextKind, Text, Text)>) -> Entry {
         let restores = changed
             .into_iter()
             .map(|(id, before)| Restore {
@@ -332,7 +334,8 @@ impl Project {
             .into_iter()
             .map(|(id, kind, before, after)| TextRestore { id, kind, expect: after, target: before })
             .collect();
-        Entry { subject, restores, texts }
+        self.history.made += 1;
+        Entry { id: self.history.made, subject, restores, texts }
     }
 
     pub(super) fn record(&mut self, subject: Option<ItemId>, changed: Touched) {
@@ -395,6 +398,13 @@ impl Project {
             self.history.undo.push_back(opposite);
             outcome
         }))
+    }
+
+    /// The command that undo would revert next, by a number no other
+    /// command gets: it stays the same until that command is undone or
+    /// another one is made.
+    pub fn next_undo(&self) -> Option<u64> {
+        self.history.undo.back().map(|e| e.id)
     }
 
     fn current_text(
