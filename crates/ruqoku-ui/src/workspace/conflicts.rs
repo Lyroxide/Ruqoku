@@ -340,6 +340,7 @@ fn dialog_panel(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
+        .debug_selector(|| id.to_string())
         .occlude()
         .w(px(880.0))
         .max_w(gpui_kit::relative(0.94))

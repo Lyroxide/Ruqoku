@@ -83,8 +83,12 @@ struct Win {
 }
 
 fn open(cx: &mut TestAppContext, root: &Path) -> Win {
+    open_sized(cx, root, size(px(1280.0), px(820.0)))
+}
+
+fn open_sized(cx: &mut TestAppContext, root: &Path, window_size: gpui_kit::Size<gpui_kit::Pixels>) -> Win {
     let project = Project::open_unlocked(root, Lang::En).unwrap();
-    let handle = cx.open_window(size(px(1280.0), px(820.0)), move |window, cx| Workspace::new(project, window, cx));
+    let handle = cx.open_window(window_size, move |window, cx| Workspace::new(project, window, cx));
     let ws = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
     let win = Win { window: handle.into(), ws };
     // Focus events reach views only in the active window.
@@ -3203,4 +3207,19 @@ fn opening_a_settings_category_ends_the_search(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(search.read_with(cx, |s, _| s.value().to_string()), "", "the search box is cleared");
     assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Keyboard);
+}
+
+#[gpui::test]
+fn the_recovery_dialog_fits_a_short_window(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    std::thread::sleep(Duration::from_millis(20));
+    let unsaved = [(text_path(&f, &f.a), "一二三と続き\n".into()), (text_path(&f, &f.b), "四五と続き\n".into())];
+    ruqoku_core::recovery::write_unsaved(&f.root, &unsaved);
+    let height = px(480.0);
+    let win = open_sized(cx, &f.root, size(px(1280.0), height));
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.recovery().len()), 2);
+    let panel = gpui_kit::VisualTestContext::from_window(win.window, cx).debug_bounds("recovery").expect("the dialog");
+    assert!(panel.bottom() <= height, "the dialog runs to {:?}, past the window's {height:?}", panel.bottom());
+    win.close(cx);
 }

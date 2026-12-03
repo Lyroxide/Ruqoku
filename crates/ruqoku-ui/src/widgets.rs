@@ -80,11 +80,9 @@ pub fn modal(
         .when(occlude, |d| d.occlude())
         .when(dim, |d| d.bg(gpui_kit::black().opacity(0.2)))
         .on_mouse_down(MouseButton::Left, on_cancel);
-    div()
-        .absolute()
-        .inset_0()
-        .child(backdrop)
-        .child(div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel))
+    div().absolute().inset_0().child(backdrop).child(
+        div().absolute().top(px(top)).bottom_0().left_0().right_0().flex().justify_center().items_start().child(panel),
+    )
 }
 
 pub fn readout(id: impl Into<ElementId>, text: impl Into<SharedString>, alert: bool) -> Stateful<Div> {
