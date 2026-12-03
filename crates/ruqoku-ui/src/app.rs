@@ -408,7 +408,7 @@ impl RuqokuApp {
     fn open_settings_at(&mut self, category: Option<Category>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.settings.clone() {
             if let Some(cat) = category {
-                page.update(cx, |p, cx| p.set_category(cat, cx));
+                page.update(cx, |p, cx| p.set_category(cat, window, cx));
             }
             page.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
@@ -422,7 +422,7 @@ impl RuqokuApp {
         fonts_ui::refresh_system_catalogue(cx);
         let page = cx.new(|cx| SettingsPage::new(project, window, cx));
         if let Some(cat) = category {
-            page.update(cx, |p, cx| p.set_category(cat, cx));
+            page.update(cx, |p, cx| p.set_category(cat, window, cx));
         }
         self._subs.push(cx.subscribe_in(
             &page,

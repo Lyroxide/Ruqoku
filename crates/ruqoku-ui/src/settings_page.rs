@@ -388,20 +388,20 @@ impl SettingsPage {
         self.category
     }
 
-    pub fn set_category(&mut self, category: Category, cx: &mut Context<Self>) {
-        self.show(category, cx);
+    pub fn set_category(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(category, window, cx);
     }
 
-    pub fn show_project(&mut self, cx: &mut Context<Self>) {
-        self.show(Category::Project, cx);
+    pub fn show_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Category::Project, window, cx);
     }
 
-    pub fn show_keyboard(&mut self, cx: &mut Context<Self>) {
-        self.show(Category::Keyboard, cx);
+    pub fn show_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Category::Keyboard, window, cx);
     }
 
-    pub fn show_fonts(&mut self, cx: &mut Context<Self>) {
-        self.show(Category::Fonts, cx);
+    pub fn show_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Category::Fonts, window, cx);
     }
 
     pub fn font_search(&self) -> &Entity<InputState> {
@@ -600,8 +600,11 @@ impl SettingsPage {
         &self.shortcuts
     }
 
-    fn show(&mut self, category: Category, cx: &mut Context<Self>) {
+    fn show(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts.update(cx, |s, cx| s.stop_recording(cx));
+        if !self.search.read(cx).value().is_empty() {
+            self.clear_search(window, cx);
+        }
         self.category = category;
         cx.notify();
     }
@@ -2311,12 +2314,7 @@ impl Render for SettingsPage {
                     .when(sel, |d| d.bg(c.selected))
                     .when(!sel, |d| d.hover(|d| d.bg(c.hover)))
                     .child(lang.t(k.key()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.search.read(cx).value().is_empty() {
-                            this.clear_search(window, cx);
-                        }
-                        this.show(k, cx);
-                    })),
+                    .on_click(cx.listener(move |this, _, window, cx| this.show(k, window, cx))),
             );
         }
         let unsaved = if show_unsaved {

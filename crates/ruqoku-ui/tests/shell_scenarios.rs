@@ -1928,7 +1928,7 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
     let sw = Win { window: page.into(), ws: win.ws.clone() };
     sw.with(cx, |w, _| w.activate_window());
-    page.update(cx, |p, _, cx| p.show_project(cx)).unwrap();
+    page.update(cx, |p, w, cx| p.show_project(w, cx)).unwrap();
     cx.run_until_parked();
     sw.with(cx, frame);
     let values = page.read_with(cx, |p, _| p.values().unwrap().clone()).unwrap();
@@ -2363,8 +2363,8 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     let page = cx.open_window(size(px(900.0), px(1600.0)), |w, cx| SettingsPage::new(None, w, cx));
     let sw = Win { window: page.into(), ws: win.ws.clone() };
     let closed = Rc::new(Cell::new(false));
-    let entity = page.update(cx, |p, _, cx| {
-        p.show_keyboard(cx);
+    let entity = page.update(cx, |p, w, cx| {
+        p.show_keyboard(w, cx);
         cx.entity()
     });
     let c = closed.clone();
@@ -2535,7 +2535,7 @@ fn an_unreadable_keymap_is_kept(cx: &mut TestAppContext) {
         keymap::install(k, cx);
     });
     let page = cx.open_window(size(px(900.0), px(1600.0)), |w, cx| SettingsPage::new(None, w, cx));
-    page.update(cx, |p, _, cx| p.show_keyboard(cx)).unwrap();
+    page.update(cx, |p, w, cx| p.show_keyboard(w, cx)).unwrap();
     let window: AnyWindowHandle = page.into();
     let with = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
         cx.update_window(window, |_, w, cx| f(w, cx)).unwrap()
@@ -3029,9 +3029,9 @@ fn settings_search_invisibles_and_project_assist_overrides(cx: &mut TestAppConte
     let weak = project.downgrade();
     let page = cx.open_window(size(px(900.0), px(900.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
     let sw = Win { window: page.into(), ws: win.ws.clone() };
-    page.update(cx, |p, _, cx| p.set_category(Category::Keyboard, cx)).unwrap();
+    page.update(cx, |p, w, cx| p.set_category(Category::Keyboard, w, cx)).unwrap();
     assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Keyboard);
-    page.update(cx, |p, _, cx| p.set_category(Category::Project, cx)).unwrap();
+    page.update(cx, |p, w, cx| p.set_category(Category::Project, w, cx)).unwrap();
     assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Project);
     let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
     sw.with(cx, |w, cx| {
@@ -3155,4 +3155,21 @@ fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(title_of_b(cx), "乙", "tree undo in the inspector leaves the rename alone");
     win.close(cx);
+}
+
+#[gpui::test]
+fn opening_a_settings_category_ends_the_search(cx: &mut TestAppContext) {
+    use ruqoku_ui::settings_page::Category;
+
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let page = cx.open_window(size(px(900.0), px(900.0)), |w, cx| SettingsPage::new(None, w, cx));
+    let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
+    page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value("不可視", w, cx))).unwrap();
+    page.update(cx, |p, w, cx| p.set_category(Category::Keyboard, w, cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.value().to_string()), "", "the search box is cleared");
+    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Keyboard);
 }
