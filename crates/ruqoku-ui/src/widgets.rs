@@ -47,7 +47,8 @@ pub fn tip_with_key(cx: &App, label_key: &str, cmd_id: &str) -> String {
 }
 
 /// A popup menu item showing `label` and, when bound, the live shortcut for
-/// `cmd_id` right-aligned in muted ink (SH-13, SH-24).
+/// `cmd_id` right-aligned in muted ink (SH-13, SH-24). The label is accessible
+/// text, which names the item for assistive technology (AC-4).
 pub fn menu_item(label: String, cmd_id: &str, cx: &App) -> PopupMenuItem {
     let Some(keys) = shortcut_text(cx, cmd_id) else {
         return PopupMenuItem::new(label);
@@ -60,7 +61,7 @@ pub fn menu_item(label: String, cmd_id: &str, cx: &App) -> PopupMenuItem {
             .items_center()
             .justify_between()
             .gap_4()
-            .child(label.clone())
+            .child(gpui_kit::Text::new("label".into(), label.clone().into()))
             .child(div().flex_none().text_xs().text_color(c.muted).child(keys.clone()))
     })
 }
