@@ -15,7 +15,9 @@ use ruqoku_core::history::Sequence;
 use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::settings::{AppSettings, BoundaryStyle};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
-use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, ViewSelection};
+use ruqoku_editor::{
+    DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, ViewSelection,
+};
 use ruqoku_text::fonts::FontClass;
 use ruqoku_text::{FaceSource, Family, FontRegistry};
 
@@ -1068,11 +1070,7 @@ fn fonts_added_and_removed_while_editing(cx: &mut TestAppContext) {
         id: FamilyId::Imported("Mine".into()),
         name: "Mine".into(),
         class: FontClass::Sans,
-        faces: vec![FaceSource {
-            path: fonts_dir().join("biz-udgothic/BIZUDGothic-Regular.ttf"),
-            index: 0,
-            weight: 400,
-        }],
+        faces: vec![FaceSource::static_face(fonts_dir().join("biz-udgothic/BIZUDGothic-Regular.ttf"), 0, 400)],
     };
     cx.update(|cx| {
         let cfg = cx.global_mut::<EditorConfig>();
@@ -1092,4 +1090,70 @@ fn fonts_added_and_removed_while_editing(cx: &mut TestAppContext) {
     ed.press(cx, "up backspace");
     assert_eq!(text(cx, &m), "縦書きabcxz");
     assert_eq!(ed.caret(cx), (0, "縦書きabcx".len()));
+}
+
+#[gpui::test]
+fn invisible_characters_in_both_modes(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "\u{3000}あ い\tう\n\n\u{3000}え", plain_assists());
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        cx.update(|cx| {
+            cx.global_mut::<EditorConfig>().update_settings(|s| {
+                s.show_invisibles = false;
+                s.show_fullwidth_spaces = false;
+            });
+        });
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        let marks = |cx: &mut TestAppContext| -> Vec<InvisibleMark> {
+            ed.with(cx, frame);
+            ed.view.read_with(cx, |v, _| v.invisible_marks().to_vec())
+        };
+        assert!(marks(cx).is_empty(), "{mode:?}: default off emits no marks");
+
+        cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.show_fullwidth_spaces = true));
+        let fw = marks(cx);
+        assert_eq!(fw.len(), 2, "{mode:?}: only the two full-width spaces");
+        assert!(fw.iter().all(|m| m.kind == InvisibleKind::FullWidthSpace), "{mode:?}: {fw:?}");
+        for m in &fw {
+            assert!(m.bounds.size.width > px(1.0) && m.bounds.size.height > px(1.0), "{mode:?}: {m:?}");
+        }
+
+        cx.update(|cx| {
+            cx.global_mut::<EditorConfig>().update_settings(|s| {
+                s.show_invisibles = true;
+                s.show_fullwidth_spaces = false;
+            });
+        });
+        let all = marks(cx);
+        let kinds: Vec<InvisibleKind> = all.iter().map(|m| m.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                InvisibleKind::FullWidthSpace,
+                InvisibleKind::HalfWidthSpace,
+                InvisibleKind::Tab,
+                InvisibleKind::ParagraphEnd,
+                InvisibleKind::ParagraphEnd,
+                InvisibleKind::FullWidthSpace,
+                InvisibleKind::ParagraphEnd,
+            ],
+            "{mode:?}"
+        );
+        let (p1_fw, p1_sp, p1_tab, p1_end) = (all[0].bounds, all[1].bounds, all[2].bounds, all[3].bounds);
+        let p2_end = all[4].bounds;
+        let p3_fw = all[5].bounds;
+        match mode {
+            WritingMode::Horizontal => {
+                assert!(p1_fw.left() < p1_sp.left() && p1_sp.left() < p1_tab.left() && p1_tab.left() < p1_end.left());
+                assert!(p1_end.top() < p2_end.top() && p2_end.top() < p3_fw.top());
+            }
+            WritingMode::Vertical => {
+                assert!(p1_fw.top() < p1_sp.top() && p1_sp.top() < p1_tab.top() && p1_tab.top() < p1_end.top());
+                assert!(p1_end.left() > p2_end.left() && p2_end.left() > p3_fw.left());
+            }
+        }
+
+        cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.show_invisibles = false));
+        assert!(marks(cx).is_empty(), "{mode:?}: turning off clears marks");
+    }
 }

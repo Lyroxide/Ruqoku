@@ -352,6 +352,10 @@ pub struct AppSettings {
     pub show_title: bool,
     /// ED-21: the caret's line is kept at the centre of the editor.
     pub typewriter_scrolling: bool,
+    /// ED-40: draw faint marks for spaces, tabs and paragraph ends.
+    pub show_invisibles: bool,
+    /// ED-40: draw faint boxes for full-width spaces only.
+    pub show_fullwidth_spaces: bool,
     pub strictness: Strictness,
     pub hanging: bool,
     pub tcy: Tcy,
@@ -388,6 +392,8 @@ impl Default for AppSettings {
             highlight_current_line: false,
             show_title: true,
             typewriter_scrolling: false,
+            show_invisibles: false,
+            show_fullwidth_spaces: false,
             strictness: Strictness::Strict,
             hanging: true,
             tcy: Tcy::TwoDigits,
@@ -495,9 +501,11 @@ mod tests {
         s2.language = Some(Lang::Ja);
         s2.vertical.size = 22.0;
         s2.standard_mark_vertical = ExplicitMark::CircleOpen;
-        s2.horizontal.font = FamilyId::System("ヒラギノ角ゴシック".into());
+        s2.horizontal.font = FamilyId::system("ヒラギノ角ゴシック", Some("W3"));
         s2.highlight_current_line = true;
         s2.typewriter_scrolling = true;
+        s2.show_invisibles = true;
+        s2.show_fullwidth_spaces = true;
         s2.tree_label = TreeLabel::Tint;
         s2.tree_badge = TreeBadge::Chars;
         s2.continuous_titles = false;
@@ -511,7 +519,9 @@ mod tests {
         assert_eq!(s3, s2);
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("font = \"noto-serif-jp\""), "{text}");
-        assert!(text.contains("font = \"system:ヒラギノ角ゴシック\""), "{text}");
+        assert!(text.contains("font = \"system:ヒラギノ角ゴシック::W3\""), "{text}");
+        assert!(text.contains("show_invisibles = true"), "{text}");
+        assert!(text.contains("show_fullwidth_spaces = true"), "{text}");
         assert!(text.contains("tree_badge = \"chars\""), "{text}");
         assert!(text.contains("continuous_boundary = \"space\""), "{text}");
         std::fs::write(&p, "snapshot_limit = 0\n[vertical]\nsize = 200.0\n").unwrap();
@@ -522,6 +532,7 @@ mod tests {
         assert!(s4.reopen_last);
         assert!(s4.continuous_titles && s4.tree_click_scrolls);
         assert_eq!(s4.continuous_boundary, BoundaryStyle::Line);
+        assert!(!s4.show_invisibles && !s4.show_fullwidth_spaces);
         std::fs::write(&p, "this = = no").unwrap();
         let (s5, err) = AppSettings::load_from(&p);
         assert!(err.is_some());

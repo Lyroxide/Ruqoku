@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::project::MetaChange;
+use ruqoku_editor::keymap::ActiveKeymap;
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::theme::Chrome;
@@ -27,6 +28,41 @@ impl IconButton for Button {
 pub fn text_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     div().id(id).role(Role::Button).aria_label(text.clone()).cursor_pointer().child(text)
+}
+
+/// The first live keyboard shortcut bound to `cmd_id`, if any (SH-24).
+pub fn shortcut_text(cx: &App, cmd_id: &str) -> Option<String> {
+    let keymap = cx.try_global::<ActiveKeymap>()?.keymap();
+    keymap.bindings_for(cmd_id).next().map(|b| b.keys.to_string()).filter(|s| !s.is_empty())
+}
+
+/// A localised tooltip or label with the command's live keyboard shortcut
+/// appended in parentheses when bound (SH-24).
+pub fn tip_with_key(cx: &App, label_key: &str, cmd_id: &str) -> String {
+    let label = cx.t(label_key);
+    match shortcut_text(cx, cmd_id) {
+        Some(keys) => format!("{label} ({keys})"),
+        None => label,
+    }
+}
+
+/// A popup menu item showing `label` and, when bound, the live shortcut for
+/// `cmd_id` right-aligned in muted ink (SH-13, SH-24).
+pub fn menu_item(label: String, cmd_id: &str, cx: &App) -> PopupMenuItem {
+    let Some(keys) = shortcut_text(cx, cmd_id) else {
+        return PopupMenuItem::new(label);
+    };
+    PopupMenuItem::element(move |_, cx| {
+        let c = crate::theme::chrome(cx);
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(label.clone())
+            .child(div().flex_none().text_xs().text_color(c.muted).child(keys.clone()))
+    })
 }
 
 pub fn modal(

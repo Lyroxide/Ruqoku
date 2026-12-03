@@ -240,7 +240,7 @@ pub fn convert_paragraph(p: &Paragraph, profile: Profile, opts: &ExportOptions) 
 }
 
 /// Checks a document against a profile's site rules (EX-3).
-pub fn check_document(doc_index: usize, d: &Document, profile: Profile) -> Vec<Problem> {
+pub fn check_document(doc_index: usize, d: &Document, profile: Profile, opts: &ExportOptions) -> Vec<Problem> {
     let Some(site) = profile.site() else { return Vec::new() };
     let mut out = Vec::new();
     for (pi, p) in d.paragraphs().iter().enumerate() {
@@ -253,7 +253,12 @@ pub fn check_document(doc_index: usize, d: &Document, profile: Profile) -> Vec<P
                     push(&mut out, kind);
                 }
             }
-            if site == Site::Kakuyomu && matches!(s.kind, SpanKind::Emphasis(Mark::Standard)) {
+            let emits_double_brackets = match s.kind {
+                SpanKind::Emphasis(Mark::Standard) => true,
+                SpanKind::Emphasis(Mark::Explicit(_)) => !opts.keep_explicit_marks,
+                _ => false,
+            };
+            if site == Site::Kakuyomu && emits_double_brackets {
                 let prev_end = if si > 0 { p.spans[si - 1].end } else { 0 };
                 if s.start > prev_end && p.text[..s.start].chars().last().is_some_and(text::is_bar) {
                     push(&mut out, ProblemKind::BarBeforeEmphasis);
@@ -283,7 +288,7 @@ pub fn convert_documents(
             push_separator(&mut lines, opts);
         }
         lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
-        problems.extend(check_document(i, d, profile));
+        problems.extend(check_document(i, d, profile, opts));
     }
     let chars = docs.iter().map(|d| count::count_document(d).primary(basis)).sum();
     if let Some(site) = profile.site()
@@ -469,7 +474,7 @@ pub fn export_files(
                 lines.extend([title_line(members[i].title), String::new()]);
             }
             lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
-            problems.extend(check_document(i, d, profile));
+            problems.extend(check_document(i, d, profile, opts));
             chars += count::count_document(d).primary(basis);
         }
         if let Some(site) = profile.site()
@@ -581,14 +586,29 @@ mod tests {
 
     #[test]
     fn checks() {
+        let o = ExportOptions::default();
         let d = read_document("｜一二三四五六七八九十一《じゅういち》\n｜《《強》》");
-        let k = check_document(0, &d, Profile::Kakuyomu);
+        let k = check_document(0, &d, Profile::Kakuyomu, &o);
         assert_eq!(k.len(), 1);
         assert_eq!(k[0].kind, ProblemKind::BarBeforeEmphasis);
-        let n = check_document(0, &d, Profile::Narou);
+        let n = check_document(0, &d, Profile::Narou, &o);
         assert!(matches!(n[0].kind, ProblemKind::RubyBaseTooLong { len: 11, max: 10 }));
         let d = read_document("｜A&B《えー》");
-        assert_eq!(check_document(0, &d, Profile::Narou)[0].kind, ProblemKind::RubySymbol);
+        assert_eq!(check_document(0, &d, Profile::Narou, &o)[0].kind, ProblemKind::RubySymbol);
+
+        // EX-3 / Appendix C: an explicit emphasis span preceded by a literal bar
+        // emits `｜《《…》》` on Kakuyomu when keep_explicit_marks is off, but
+        // `｜｜強《●》` when it is on.
+        let explicit = read_document("｜｜強《●》");
+        assert_eq!(
+            check_document(0, &explicit, Profile::Kakuyomu, &o)
+                .into_iter()
+                .map(|p| p.kind)
+                .collect::<Vec<_>>(),
+            [ProblemKind::BarBeforeEmphasis]
+        );
+        let keep = ExportOptions { keep_explicit_marks: true, ..o };
+        assert!(check_document(0, &explicit, Profile::Kakuyomu, &keep).is_empty());
     }
 
     fn manuscript(docs: &[Document]) -> Vec<Member<'_>> {

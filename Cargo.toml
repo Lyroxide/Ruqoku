@@ -56,6 +56,8 @@ miniz_oxide = "0.8"
 thiserror = "2"
 blake3 = "1"
 dirs = "6"
+memmap2 = "0.9"
+fontconfig-parser = { version = "0.5", default-features = false }
 # The project folder is watched (AS-11). GPUI's components use the same version and features.
 notify = "8.2"
 # GPUI uses the same version with these features and more, so this doesn't rebuild GPUI.

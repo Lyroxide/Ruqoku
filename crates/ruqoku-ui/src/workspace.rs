@@ -24,7 +24,7 @@ use ruqoku_core::save_queue::{Failure, SaveQueue};
 use ruqoku_core::layout::{self, Layout, MAX_PANES};
 use ruqoku_core::recovery::{self, RecoveredText};
 use ruqoku_core::keymap::{Scope, command};
-use ruqoku_core::workspace::{INSPECTOR_WIDTHS, PaneState, ViewKind, WindowState, WorkspaceState};
+use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, ViewKind, WindowState, WorkspaceState};
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
@@ -189,6 +189,13 @@ impl Workspace {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
                 NoticeEvent::Action(NoticeAction::SaveRepairs) => ws.save_repairs(cx),
                 NoticeEvent::Action(NoticeAction::OpenFolder(dir)) => cx.open_with_system(dir),
+                NoticeEvent::Action(NoticeAction::UndoTree) => {
+                    if let Some(Err(e)) = ws.project.update(cx, |p, cx| p.undo_tree(false, cx)) {
+                        ws.refused(e, cx);
+                    }
+                    ws.inspector.update(cx, |i, cx| i.snapshots_changed(window, cx));
+                    cx.notify();
+                }
             }),
             cx.observe(&project, |_, _, cx| cx.notify()),
             cx.subscribe(&project, |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
@@ -897,6 +904,23 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_snapshots(&mut self, _: &OpenSnapshots, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.inspector_visible = true;
+        self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Snapshots, window, cx));
+        self.save_state(cx);
+        cx.notify();
+    }
+
+    fn toggle_typewriter(&mut self, _: &ToggleTypewriterScrolling, _: &mut Window, cx: &mut Context<Self>) {
+        crate::settings_page::update_settings(cx, |s| s.typewriter_scrolling = !s.typewriter_scrolling);
+        crate::menus::install(cx);
+    }
+
+    fn toggle_invisibles(&mut self, _: &ToggleInvisibleCharacters, _: &mut Window, cx: &mut Context<Self>) {
+        crate::settings_page::update_settings(cx, |s| s.show_invisibles = !s.show_invisibles);
+        crate::menus::install(cx);
+    }
+
     fn inspector_focused(&self, window: &Window, cx: &App) -> bool {
         let pane_or_tree = self.active_pane().read(cx).editor_focused(window, cx)
             || self.tree.read(cx).focus_handle(cx).contains_focused(window, cx);
@@ -935,15 +959,36 @@ impl Workspace {
                     ws.activate_pane(i, window, cx);
                 }
                 FinderEvent::Run(id) => {
+                    let scope = command(id).map(|c| c.scope);
                     let editor = matches!(
-                        command(id).map(|c| c.scope),
+                        scope,
                         Some(Scope::Editor | Scope::EditorHorizontal | Scope::EditorVertical)
                     );
-                    if from_tree && !editor {
+                    let revealed_tree =
+                        scope == Some(Scope::Tree) && (!ws.state.tree_visible || ws.sidebar != SidebarTab::Tree);
+                    if revealed_tree {
+                        ws.state.tree_visible = true;
+                        ws.sidebar = SidebarTab::Tree;
+                        ws.save_state(cx);
+                        cx.notify();
+                    }
+                    if scope == Some(Scope::Tree) || (from_tree && !editor) {
                         tree.focus(window, cx);
                     }
                     if let Ok(a) = cx.build_action(id, None) {
-                        window.dispatch_action(a, cx);
+                        if revealed_tree {
+                            let tree = tree.clone();
+                            // Frame 1 draws the newly revealed TreeView into the
+                            // dispatch tree; frame 2 dispatches the action to it.
+                            window.on_next_frame(move |window, _| {
+                                window.on_next_frame(move |window, cx| {
+                                    tree.focus(window, cx);
+                                    window.dispatch_action(a, cx);
+                                });
+                            });
+                        } else {
+                            window.dispatch_action(a, cx);
+                        }
                     }
                 }
                 FinderEvent::Dismissed => {}

@@ -36,6 +36,7 @@ pub struct Notice {
 pub enum NoticeAction {
     SaveRepairs,
     OpenFolder(PathBuf),
+    UndoTree,
 }
 
 impl NoticeAction {
@@ -43,6 +44,7 @@ impl NoticeAction {
         match self {
             NoticeAction::SaveRepairs => "load.save_repairs",
             NoticeAction::OpenFolder(_) => "export.open_folder",
+            NoticeAction::UndoTree => "cmd.undo",
         }
     }
 }

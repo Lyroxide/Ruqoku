@@ -1,57 +1,67 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{IconName, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
-    Orientation, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Toggled,
-    WeakEntity, Window, div, prelude::*, px, rgb,
+    Orientation, ParentElement, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Toggled, WeakEntity, Window, div, prelude::*, px, rgb,
 };
 
 use ruqoku_core::count::CountBasis;
 use ruqoku_core::doc::ExplicitMark;
 use ruqoku_core::export::Site;
+use ruqoku_core::font::FamilyId;
+use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
-    Accent, AppSettings, BoundaryStyle, Palette, SNAPSHOT_LIMIT, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel,
+    Accent, AppSettings, AssistSettings, BoundaryStyle, ModeAppearance, Palette, SNAPSHOT_LIMIT, TabInserts, Tcy,
+    ThemeChoice, TreeBadge, TreeLabel, paths,
 };
 use ruqoku_core::text::Strictness;
 use ruqoku_core::util;
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::context::SETTINGS;
+use ruqoku_text::{
+    FaceInfo, IssueSeverity, SystemFontEntry, faces_in_file, import_font_file, remove_imported_family,
+};
 
 use crate::actions::*;
+use crate::fonts_ui::{self, SystemCatalogue};
 use crate::project::ProjectModel;
 use crate::shortcuts::ShortcutEditor;
 use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
 use crate::widgets::{self, IconButton};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Category {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Category {
     General,
     Editor,
     Typesetting,
     Assists,
     Structure,
     Snapshots,
+    Fonts,
     Keyboard,
     Project,
 }
 
 impl Category {
-    const ALL: [Category; 8] = [
+    const ALL: [Category; 9] = [
         Category::General,
         Category::Editor,
         Category::Typesetting,
         Category::Assists,
         Category::Structure,
         Category::Snapshots,
+        Category::Fonts,
         Category::Keyboard,
         Category::Project,
     ];
@@ -64,10 +74,61 @@ impl Category {
             Category::Assists => "settings.assists",
             Category::Structure => "settings.structure",
             Category::Snapshots => "inspector.snapshots",
+            Category::Fonts => "settings.fonts",
             Category::Keyboard => "settings.keyboard",
             Category::Project => "settings.project",
         }
     }
+
+    fn is_app_setting(self) -> bool {
+        !matches!(self, Category::Fonts | Category::Keyboard | Category::Project)
+    }
+}
+
+struct Entry {
+    terms: Vec<String>,
+    heading: bool,
+    element: AnyElement,
+}
+
+fn terms_of(keys: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(keys.len() * Lang::ALL.len());
+    for k in keys {
+        for l in Lang::ALL {
+            out.push(l.t(k));
+        }
+    }
+    out
+}
+
+fn matches_terms(q: &str, terms: &[String]) -> bool {
+    let q = q.trim();
+    q.is_empty() || terms.iter().any(|t| fuzzy::contains(q, t))
+}
+
+fn filter_entries(entries: Vec<Entry>, q: &str, all: bool) -> Vec<AnyElement> {
+    if all || q.trim().is_empty() {
+        return entries.into_iter().map(|e| e.element).collect();
+    }
+    let mut out = Vec::new();
+    let mut pending_heading: Option<AnyElement> = None;
+    let mut heading_matched = false;
+    for e in entries {
+        if e.heading {
+            heading_matched = matches_terms(q, &e.terms);
+            pending_heading = Some(e.element);
+        } else if heading_matched || matches_terms(q, &e.terms) {
+            if let Some(h) = pending_heading.take() {
+                out.push(h);
+            }
+            out.push(e.element);
+        }
+    }
+    out
+}
+
+fn f32_changed(a: f32, b: f32) -> bool {
+    (a - b).abs() > 1e-4
 }
 
 #[derive(Clone, Copy)]
@@ -77,9 +138,16 @@ enum ProjectField {
     Separator,
 }
 
+struct PendingCollection {
+    path: PathBuf,
+    file_name: String,
+    faces: Vec<(FaceInfo, bool)>,
+}
+
 pub enum SettingsEvent {
     Close,
     AppSettingsChanged,
+    Notice(String, bool),
 }
 
 pub struct SettingsPage {
@@ -87,8 +155,17 @@ pub struct SettingsPage {
     category: Category,
     mode: WritingMode,
     project: Option<WeakEntity<ProjectModel>>,
+    search: Entity<InputState>,
+    font_search: Entity<InputState>,
+    show_all_system_fonts: bool,
+    font_validation: Option<(String, Vec<(IssueSeverity, String)>)>,
+    font_notice: Option<(String, bool)>,
+    pending_collection: Option<PendingCollection>,
+    fonts_dir_override: Option<PathBuf>,
     pairs: Entity<InputState>,
     closing: Entity<InputState>,
+    proj_pairs: Option<Entity<InputState>>,
+    proj_closing: Option<Entity<InputState>>,
     title: Option<Entity<InputState>>,
     author: Option<Entity<InputState>>,
     separator: Option<Entity<InputState>>,
@@ -151,9 +228,25 @@ fn modes(lang: Lang) -> Vec<(WritingMode, String)> {
 impl SettingsPage {
     pub fn new(project: Option<WeakEntity<ProjectModel>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let s = cx.global::<EditorConfig>().settings().clone();
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let font_search = cx.new(|cx| InputState::new(window, cx));
         let pairs = cx.new(|cx| InputState::new(window, cx).default_value(s.assists.pairs.clone()));
         let closing = cx.new(|cx| InputState::new(window, cx).default_value(s.assists.warn_closing.clone()));
-        let mut subs = Vec::new();
+        let mut subs = vec![
+            widgets::placeholder(&search, "settings.search", window, cx),
+            cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            widgets::placeholder(&font_search, "fonts.search_placeholder", window, cx),
+            cx.subscribe(&font_search, |_, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            fonts_ui::observe_catalogue(cx),
+        ];
         subs.push(cx.subscribe(&pairs, |this: &mut Self, i, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 let v = i.read(cx).value().to_string();
@@ -171,8 +264,10 @@ impl SettingsPage {
             }
         }));
         let (mut title, mut author, mut separator, mut values) = (None, None, None, None);
+        let (mut proj_pairs, mut proj_closing) = (None, None);
         if let Some(p) = project.as_ref().and_then(|p| p.upgrade()) {
             let m = p.read(cx).project().manifest().clone();
+            let pa = p.read(cx).effective_assists(cx);
             let t = cx.new(|cx| InputState::new(window, cx).default_value(m.title.clone()));
             let a = cx.new(|cx| InputState::new(window, cx).default_value(m.author.clone()));
             let sep =
@@ -188,18 +283,53 @@ impl SettingsPage {
                     }
                 }));
             }
+            let pp = cx.new(|cx| InputState::new(window, cx).default_value(pa.pairs.clone()));
+            let pc = cx.new(|cx| InputState::new(window, cx).default_value(pa.warn_closing.clone()));
+            subs.push(cx.subscribe(&pp, |this: &mut Self, i, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) else { return };
+                    if p.read(cx).project().manifest().use_app_assists {
+                        return;
+                    }
+                    let v = i.read(cx).value().to_string();
+                    if v.chars().count() % 2 == 0 {
+                        this.update_project_assists(cx, |a, _| a.pairs = v);
+                    }
+                }
+            }));
+            subs.push(cx.subscribe(&pc, |this: &mut Self, i, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) else { return };
+                    if p.read(cx).project().manifest().use_app_assists {
+                        return;
+                    }
+                    let v = i.read(cx).value().to_string();
+                    this.update_project_assists(cx, |a, _| a.warn_closing = v);
+                }
+            }));
             title = Some(t);
             author = Some(a);
             separator = Some(sep);
             values = Some(cx.new(|cx| ValueSettings::new(&p, window, cx)));
+            proj_pairs = Some(pp);
+            proj_closing = Some(pc);
         }
         SettingsPage {
             focus: cx.focus_handle(),
             category: Category::General,
             mode: WritingMode::Vertical,
             project,
+            search,
+            font_search,
+            show_all_system_fonts: false,
+            font_validation: None,
+            font_notice: None,
+            pending_collection: None,
+            fonts_dir_override: None,
             pairs,
             closing,
+            proj_pairs,
+            proj_closing,
             title,
             author,
             separator,
@@ -254,12 +384,216 @@ impl SettingsPage {
         self.values.as_ref()
     }
 
+    pub fn category(&self) -> Category {
+        self.category
+    }
+
+    pub fn set_category(&mut self, category: Category, cx: &mut Context<Self>) {
+        self.show(category, cx);
+    }
+
     pub fn show_project(&mut self, cx: &mut Context<Self>) {
         self.show(Category::Project, cx);
     }
 
     pub fn show_keyboard(&mut self, cx: &mut Context<Self>) {
         self.show(Category::Keyboard, cx);
+    }
+
+    pub fn show_fonts(&mut self, cx: &mut Context<Self>) {
+        self.show(Category::Fonts, cx);
+    }
+
+    pub fn font_search(&self) -> &Entity<InputState> {
+        &self.font_search
+    }
+
+    pub fn show_all_system_fonts(&self) -> bool {
+        self.show_all_system_fonts
+    }
+
+    pub fn set_show_all_system_fonts(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.show_all_system_fonts = all;
+        cx.notify();
+    }
+
+    pub fn set_fonts_dir(&mut self, dir: PathBuf) {
+        self.fonts_dir_override = Some(dir);
+    }
+
+    fn fonts_dir(&self) -> PathBuf {
+        self.fonts_dir_override.clone().unwrap_or_else(paths::fonts_dir)
+    }
+
+    pub fn font_validation(&self) -> Option<&(String, Vec<(IssueSeverity, String)>)> {
+        self.font_validation.as_ref()
+    }
+
+    pub fn font_notice(&self) -> Option<&(String, bool)> {
+        self.font_notice.as_ref()
+    }
+
+    pub fn pending_collection_faces(&self) -> Option<Vec<(FaceInfo, bool)>> {
+        self.pending_collection.as_ref().map(|c| c.faces.clone())
+    }
+
+    pub fn toggle_collection_face(&mut self, index: usize, checked: bool, cx: &mut Context<Self>) {
+        if let Some(col) = &mut self.pending_collection
+            && let Some(entry) = col.faces.get_mut(index)
+        {
+            entry.1 = checked;
+            cx.notify();
+        }
+    }
+
+    pub fn cancel_collection_import(&mut self, cx: &mut Context<Self>) {
+        self.pending_collection = None;
+        cx.notify();
+    }
+
+    pub fn confirm_collection_import(&mut self, cx: &mut Context<Self>) {
+        let Some(col) = self.pending_collection.take() else { return };
+        let indices: Vec<u32> = col.faces.iter().filter(|(_, on)| *on).map(|(f, _)| f.index).collect();
+        if indices.is_empty() {
+            cx.notify();
+            return;
+        }
+        self.do_import_font(&col.path, Some(&indices), cx);
+    }
+
+    pub fn import_font_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        if !fonts_ui::is_supported_font_file(&path) {
+            let reason = lang.t("fonts.error.not_a_font");
+            let msg = lang.t_args("fonts.import_refused", &[("reason", &reason)]);
+            self.emit_font_notice(msg, true, cx);
+            return;
+        }
+        match faces_in_file(&path) {
+            Ok(faces) if faces.len() > 1 => {
+                let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+                self.pending_collection =
+                    Some(PendingCollection { path, file_name, faces: faces.into_iter().map(|f| (f, true)).collect() });
+                self.font_notice = None;
+                cx.notify();
+            }
+            Ok(_) => self.do_import_font(&path, None, cx),
+            Err(e) => {
+                let reason = fonts_ui::font_error_reason(&e, lang);
+                let msg = lang.t_args("fonts.import_refused", &[("reason", &reason)]);
+                self.emit_font_notice(msg, true, cx);
+            }
+        }
+    }
+
+    fn do_import_font(&mut self, path: &Path, selected: Option<&[u32]>, cx: &mut Context<Self>) {
+        let dir = self.fonts_dir();
+        let registry = cx.global::<EditorConfig>().engine().fonts.clone();
+        let lang = cx.lang();
+        match import_font_file(path, &dir, selected, &registry) {
+            Ok(summaries) => {
+                let names: Vec<String> = summaries.iter().map(|s| s.family.clone()).collect();
+                let joined = names.join(", ");
+                let mut issues: Vec<(IssueSeverity, String)> = Vec::new();
+                for summary in &summaries {
+                    for item in fonts_ui::validation_messages(&summary.validation, lang) {
+                        if !issues.contains(&item) {
+                            issues.push(item);
+                        }
+                    }
+                }
+                self.font_validation = (!issues.is_empty()).then_some((joined.clone(), issues));
+                let msg = lang.t_args("fonts.import_ok", &[("name", &joined)]);
+                self.emit_font_notice(msg, false, cx);
+                cx.refresh_windows();
+            }
+            Err(e) => {
+                let reason = fonts_ui::font_error_reason(&e, lang);
+                let msg = lang.t_args("fonts.import_refused", &[("reason", &reason)]);
+                self.emit_font_notice(msg, true, cx);
+            }
+        }
+    }
+
+    pub fn remove_imported_font(&mut self, id: FamilyId, cx: &mut Context<Self>) {
+        let dir = self.fonts_dir();
+        let registry = cx.global::<EditorConfig>().engine().fonts.clone();
+        let display = fonts_ui::display_family_id(&id, &registry);
+        let lang = cx.lang();
+        match remove_imported_family(&id, &dir, &registry) {
+            Ok(_) => {
+                let was_used = {
+                    let s = cx.global::<EditorConfig>().settings();
+                    s.vertical.font == id || s.horizontal.font == id
+                };
+                if was_used {
+                    update_settings(cx, |s| {
+                        if s.vertical.font == id {
+                            s.vertical.font = ModeAppearance::default_for(WritingMode::Vertical).font;
+                        }
+                        if s.horizontal.font == id {
+                            s.horizontal.font = ModeAppearance::default_for(WritingMode::Horizontal).font;
+                        }
+                    });
+                    let msg = lang.t_args("fonts.removed_fallback", &[("name", &display)]);
+                    self.emit_font_notice(msg, false, cx);
+                    self.changed(cx);
+                } else {
+                    let msg = lang.t_args("fonts.removed", &[("name", &display)]);
+                    self.emit_font_notice(msg, false, cx);
+                    cx.refresh_windows();
+                }
+            }
+            Err(e) => {
+                let reason = fonts_ui::font_error_reason(&e, lang);
+                self.emit_font_notice(reason, true, cx);
+            }
+        }
+    }
+
+    pub fn select_system_font_entry(&mut self, entry: SystemFontEntry, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        let mode = self.mode;
+        match fonts_ui::select_system_font(&entry, mode, cx) {
+            Ok(validation) => {
+                let msgs = fonts_ui::validation_messages(&validation, lang);
+                let label = format!("{} ({})", entry.family, entry.style);
+                self.font_validation = (!msgs.is_empty()).then_some((label, msgs));
+                self.changed(cx);
+            }
+            Err(e) => {
+                let reason = fonts_ui::font_error_reason(&e, lang);
+                self.emit_font_notice(reason, true, cx);
+            }
+        }
+    }
+
+    fn prompt_add_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = Some(cx.t("fonts.add").into());
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut v))) = rx.await
+                && let Some(p) = v.pop()
+            {
+                let _ = this.update(cx, |page: &mut SettingsPage, cx| page.import_font_path(p, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn emit_font_notice(&mut self, msg: String, is_error: bool, cx: &mut Context<Self>) {
+        self.font_notice = Some((msg.clone(), is_error));
+        cx.emit(SettingsEvent::Notice(msg, is_error));
+        cx.notify();
+    }
+
+    pub fn search(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
+    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
     }
 
     pub fn shortcuts(&self) -> &Entity<ShortcutEditor> {
@@ -288,6 +622,45 @@ impl SettingsPage {
         cx.notify();
     }
 
+    fn update_project_assists(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut AssistSettings, &mut ruqoku_core::project::Manifest),
+    ) {
+        let app = cx.global::<EditorConfig>().settings().assists.clone();
+        self.update_project(cx, |m| {
+            let mut next = m.assists.clone().unwrap_or_else(|| m.effective_assists(&app));
+            f(&mut next, m);
+            m.assists = Some(next);
+        });
+    }
+
+    fn set_use_app_assists(&mut self, use_app: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let app = cx.global::<EditorConfig>().settings().assists.clone();
+        let sync = if !use_app {
+            self.project.as_ref().and_then(|p| p.upgrade()).map(|p| {
+                let m = p.read(cx).project().manifest();
+                m.assists.clone().unwrap_or_else(|| m.effective_assists(&app))
+            })
+        } else {
+            None
+        };
+        self.update_project(cx, |m| {
+            m.use_app_assists = use_app;
+            if !use_app && m.assists.is_none() {
+                m.assists = Some(m.effective_assists(&app));
+            }
+        });
+        if let Some(pa) = sync {
+            if let Some(i) = self.proj_pairs.clone() {
+                i.update(cx, |i, cx| i.set_value(pa.pairs.clone(), window, cx));
+            }
+            if let Some(i) = self.proj_closing.clone() {
+                i.update(cx, |i, cx| i.set_value(pa.warn_closing.clone(), window, cx));
+            }
+        }
+    }
+
     pub(crate) fn row(c: &Chrome, id: &str, label: String, control: impl IntoElement) -> AnyElement {
         div()
             .id(SharedString::from(format!("row-{id}")))
@@ -305,8 +678,34 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    fn row_with_reset(
+        c: &Chrome,
+        id: &str,
+        label: String,
+        control: impl IntoElement,
+        changed: bool,
+        cx: &mut Context<Self>,
+        on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let lang = cx.lang();
+        let reset = div().w(px(24.0)).flex_none().flex().justify_end().when(changed, |d| {
+            d.child(
+                Button::new(SharedString::from(format!("{id}-reset")))
+                    .ghost()
+                    .xsmall()
+                    .icon_tip(IconName::Undo, lang.t("settings.reset"))
+                    .on_click(cx.listener(move |this, _, window, cx| on_reset(this, window, cx))),
+            )
+        });
+        Self::row(c, id, label, div().flex().items_center().gap_1().child(control).child(reset))
+    }
+
     pub(crate) fn heading(c: &Chrome, text: String) -> AnyElement {
         div().pt_4().pb_1().text_xs().text_color(c.muted).child(text).into_any_element()
+    }
+
+    fn heading_entry(c: &Chrome, key: &str, cx: &App) -> Entry {
+        Entry { terms: terms_of(&[key]), heading: true, element: Self::heading(c, cx.t(key)) }
     }
 
     fn choice<T: Copy + PartialEq + 'static>(
@@ -395,17 +794,51 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    fn toggle_in(
+        id: &str,
+        name: &str,
+        checked: bool,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let entity = cx.entity().downgrade();
+        Switch::new(SharedString::from(id.to_string()))
+            .accessibility_label(name.to_string())
+            .checked(checked)
+            .on_click(move |v: &bool, window: &mut Window, cx: &mut App| {
+                let v = *v;
+                if let Some(e) = entity.upgrade() {
+                    e.update(cx, |this, cx| on(this, v, window, cx));
+                }
+            })
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
     fn choice_row<T: Copy + PartialEq + 'static>(
         c: &Chrome,
         key: &str,
         id: &str,
         options: Vec<(T, String)>,
         current: T,
+        default: T,
         cx: &mut Context<Self>,
         write: impl Fn(&mut AppSettings, T) + Clone + 'static,
-    ) -> AnyElement {
+    ) -> Entry {
+        let mut terms = terms_of(&[key]);
+        terms.extend(options.iter().map(|(_, label)| label.clone()));
+        let write_reset = write.clone();
         let control = Self::choice(id, options, current, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
-        Self::row(c, id, cx.t(key), control)
+        let element = Self::row_with_reset(
+            c,
+            id,
+            cx.t(key),
+            control,
+            current != default,
+            cx,
+            move |this, _, cx| this.set(cx, |s| write_reset(s, default)),
+        );
+        Entry { terms, heading: false, element }
     }
 
     fn toggle_row(
@@ -413,29 +846,66 @@ impl SettingsPage {
         key: &str,
         id: &str,
         on: bool,
+        default: bool,
         cx: &mut Context<Self>,
-        write: impl Fn(&mut AppSettings, bool) + 'static,
-    ) -> AnyElement {
+        write: impl Fn(&mut AppSettings, bool) + Clone + 'static,
+    ) -> Entry {
         let name = cx.t(key);
+        let write_reset = write.clone();
         let control = Self::toggle(id, &name, on, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
-        Self::row(c, id, name, control)
+        let element = Self::row_with_reset(
+            c,
+            id,
+            name,
+            control,
+            on != default,
+            cx,
+            move |this, _, cx| this.set(cx, |s| write_reset(s, default)),
+        );
+        Entry { terms: terms_of(&[key]), heading: false, element }
     }
 
+    #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
     fn stepper_row(
         c: &Chrome,
         key: &str,
         id: &str,
         value: String,
+        changed: bool,
         cx: &mut Context<Self>,
         write: impl Fn(&mut AppSettings, i32) + Clone + 'static,
-    ) -> AnyElement {
+        reset: impl Fn(&mut AppSettings) + 'static,
+    ) -> Entry {
         let name = cx.t(key);
         let control = Self::stepper(id, &name, value, cx, move |this, d, cx| this.set(cx, |s| write(s, d)));
-        Self::row(c, id, name, control)
+        let element =
+            Self::row_with_reset(c, id, name, control, changed, cx, move |this, _, cx| this.set(cx, |s| reset(s)));
+        Entry { terms: terms_of(&[key]), heading: false, element }
     }
 
-    fn general(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn proj_assist_toggle(
+        c: &Chrome,
+        key: &str,
+        id: &str,
+        on: bool,
+        app_default: bool,
+        cx: &mut Context<Self>,
+        write: impl Fn(&mut AssistSettings, &mut ruqoku_core::project::Manifest, bool) + Clone + 'static,
+    ) -> Entry {
+        let name = cx.t(key);
+        let write_reset = write.clone();
+        let control = Self::toggle(id, &name, on, cx, move |this, v, cx| {
+            this.update_project_assists(cx, |a, m| write(a, m, v));
+        });
+        let element = Self::row_with_reset(c, id, name, control, on != app_default, cx, move |this, _, cx| {
+            this.update_project_assists(cx, |a, m| write_reset(a, m, app_default));
+        });
+        Entry { terms: terms_of(&[key]), heading: false, element }
+    }
+
+    fn general(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let s = cx.global::<EditorConfig>().settings().clone();
+        let def = AppSettings::default();
         let lang = cx.lang();
         let langs: Vec<(Lang, String)> = Lang::ALL.iter().map(|l| (*l, l.native_name().to_string())).collect();
         let themes = vec![
@@ -462,100 +932,513 @@ impl SettingsPage {
                     .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.accent = a))),
             );
         }
+        let mut lang_terms = terms_of(&["settings.language"]);
+        lang_terms.extend(langs.iter().map(|(_, n)| n.clone()));
+        let mut accent_terms = terms_of(&["settings.accent"]);
+        for a in Accent::ALL {
+            for l in Lang::ALL {
+                accent_terms.push(l.t(a.key()));
+            }
+        }
         vec![
-            Self::choice_row(c, "settings.language", "lang", langs, lang, cx, |s, l| s.language = Some(l)),
-            Self::toggle_row(c, "settings.reopen_last", "reopen", s.reopen_last, cx, |s, v| s.reopen_last = v),
-            Self::row(c, "accent", lang.t("settings.accent"), accents),
-            Self::choice_row(c, "settings.theme", "theme", themes, s.theme, cx, |s, v| s.theme = v),
+            Entry {
+                terms: lang_terms,
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "lang",
+                    lang.t("settings.language"),
+                    Self::choice("lang", langs, lang, cx, |this, l, cx| this.set(cx, |s| s.language = Some(l))),
+                    s.language != def.language,
+                    cx,
+                    |this, _, cx| this.set(cx, |s| s.language = None),
+                ),
+            },
+            Self::toggle_row(c, "settings.reopen_last", "reopen", s.reopen_last, def.reopen_last, cx, |s, v| {
+                s.reopen_last = v
+            }),
+            Entry {
+                terms: accent_terms,
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "accent",
+                    lang.t("settings.accent"),
+                    accents,
+                    s.accent != def.accent,
+                    cx,
+                    move |this, _, cx| this.set(cx, |s| s.accent = def.accent),
+                ),
+            },
+            Self::choice_row(c, "settings.theme", "theme", themes, s.theme, def.theme, cx, |s, v| s.theme = v),
         ]
     }
 
-    fn editor(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_validation_banner(c: &Chrome, name: &str, issues: &[(IssueSeverity, String)]) -> AnyElement {
+        let mut box_el = div()
+            .p_2()
+            .rounded(px(6.0))
+            .bg(c.sidebar)
+            .border_1()
+            .border_color(c.border)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(name.to_string()));
+        for (sev, text) in issues {
+            let color = match sev {
+                IssueSeverity::Warning => c.warning,
+                IssueSeverity::Note => c.muted,
+            };
+            box_el = box_el.child(div().text_xs().text_color(color).child(text.clone()));
+        }
+        box_el.into_any_element()
+    }
+
+    fn font_picker_entry(&mut self, c: &Chrome, mode: WritingMode, ap: &ModeAppearance, def_ap: &ModeAppearance, cx: &mut Context<Self>) -> Entry {
+        let lang = cx.lang();
+        let registry = cx.global::<EditorConfig>().engine().fonts.clone();
+        let families = registry.families();
+        let fq = self.font_search.read(cx).value().trim().to_string();
+        let current_label = fonts_ui::display_family_id(&ap.font, &registry);
+        let preview_family = fonts_ui::ensure_gpui_family(&ap.font, cx);
+
+        let bundled: Vec<_> = families
+            .iter()
+            .filter(|f| matches!(f.id, FamilyId::Bundled(_)) && (fq.is_empty() || fuzzy::contains(&fq, &f.name)))
+            .cloned()
+            .collect();
+        let imported: Vec<_> = families
+            .iter()
+            .filter(|f| matches!(f.id, FamilyId::Imported(_)) && (fq.is_empty() || fuzzy::contains(&fq, &f.name)))
+            .cloned()
+            .collect();
+        let (sys_loading, sys_loaded, sys_families) = match cx.try_global::<SystemCatalogue>() {
+            Some(state) => {
+                let fams: Vec<_> = state
+                    .catalogue
+                    .families(self.show_all_system_fonts)
+                    .into_iter()
+                    .filter(|fam| {
+                        fq.is_empty()
+                            || fuzzy::contains(&fq, &fam.family)
+                            || fam.styles.iter().any(|st| fuzzy::contains(&fq, &st.style))
+                    })
+                    .collect();
+                (state.loading, state.loaded, fams)
+            }
+            None => (false, false, Vec::new()),
+        };
+
+        let mut font_terms = terms_of(&[
+            "settings.font",
+            "fonts.section.bundled",
+            "fonts.section.imported",
+            "fonts.section.system",
+            "fonts.show_all_system",
+        ]);
+        font_terms.extend(families.iter().map(|f| f.name.clone()));
+
+        let def_font = def_ap.font.clone();
+        let changed = ap.font != def_ap.font;
+        let reset = div().w(px(24.0)).flex_none().flex().justify_end().when(changed, |d| {
+            d.child(
+                Button::new("font-reset")
+                    .ghost()
+                    .xsmall()
+                    .icon_tip(IconName::Undo, lang.t("settings.reset"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.font_validation = None;
+                        let def_font = def_font.clone();
+                        this.set(cx, |s| s.appearance_mut(mode).font = def_font);
+                    })),
+            )
+        });
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(div().text_sm().child(lang.t("settings.font")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().text_color(c.muted).child(current_label))
+                    .child(reset),
+            );
+
+        let show_all_label = lang.t("fonts.show_all_system");
+        let show_all_switch = Self::toggle("fonts-show-all", &show_all_label, self.show_all_system_fonts, cx, |this, v, cx| {
+            this.set_show_all_system_fonts(v, cx);
+        });
+        let controls = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.font_search)
+                        .xsmall()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().text_xs().text_color(c.muted).child(show_all_label))
+                    .child(show_all_switch),
+            );
+
+        let mut sections = div().id("font-picker-list").flex().flex_col().gap_2().max_h(px(260.0)).overflow_y_scroll();
+
+        if !bundled.is_empty() || fq.is_empty() {
+            let mut row = div().flex().flex_wrap().gap_1();
+            for (i, fam) in bundled.iter().enumerate() {
+                let id = fam.id.clone();
+                let sel = ap.font == id;
+                row = row.child(
+                    Button::new(SharedString::from(format!("font-bundled-{i}")))
+                        .xsmall()
+                        .ghost()
+                        .selected(sel)
+                        .label(fam.name.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.font_validation = None;
+                            let id = id.clone();
+                            this.set(cx, |s| s.appearance_mut(mode).font = id);
+                        })),
+                );
+            }
+            sections = sections.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(c.muted).child(lang.t("fonts.section.bundled")))
+                    .child(row),
+            );
+        }
+
+        if !imported.is_empty() || fq.is_empty() {
+            let mut body = div().flex().flex_wrap().gap_1();
+            if imported.is_empty() {
+                body = body.child(div().text_xs().text_color(c.muted).child(lang.t("fonts.none_imported")));
+            } else {
+                let badge = lang.t("fonts.badge.imported");
+                for (i, fam) in imported.iter().enumerate() {
+                    let id = fam.id.clone();
+                    let sel = ap.font == id;
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new(SharedString::from(format!("font-imported-{i}")))
+                                    .xsmall()
+                                    .ghost()
+                                    .selected(sel)
+                                    .label(fam.name.clone())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.font_validation = None;
+                                        let id = id.clone();
+                                        this.set(cx, |s| s.appearance_mut(mode).font = id);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .bg(c.sidebar)
+                                    .border_1()
+                                    .border_color(c.border)
+                                    .text_xs()
+                                    .text_color(c.muted)
+                                    .child(badge.clone()),
+                            ),
+                    );
+                }
+            }
+            sections = sections.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(c.muted).child(lang.t("fonts.section.imported")))
+                    .child(body),
+            );
+        }
+
+        if !sys_families.is_empty() || fq.is_empty() || (sys_loading && !sys_loaded) {
+            let mut sys_body = div().flex().flex_col().gap_1();
+            if sys_loading && !sys_loaded {
+                sys_body = sys_body.child(div().text_xs().text_color(c.muted).child(lang.t("fonts.scanning")));
+            } else if sys_families.is_empty() {
+                sys_body = sys_body.child(div().text_xs().text_color(c.muted).child(lang.t("fonts.none_matching")));
+            } else {
+                for (fi, fam) in sys_families.iter().enumerate() {
+                    let mut style_row = div().flex().flex_wrap().items_center().gap_1();
+                    for (si, entry) in fam.styles.iter().enumerate() {
+                        let btn = match &entry.readable {
+                            Ok(()) => {
+                                let style_label =
+                                    if entry.style.is_empty() { entry.weight.to_string() } else { entry.style.clone() };
+                                let sel = matches!(
+                                    &ap.font,
+                                    FamilyId::System { family, style }
+                                    if family.eq_ignore_ascii_case(&entry.family)
+                                        && style.as_deref().is_none_or(|s| s.eq_ignore_ascii_case(&entry.style))
+                                );
+                                let entry_click = entry.clone();
+                                Button::new(SharedString::from(format!("font-sys-{fi}-{si}")))
+                                    .xsmall()
+                                    .ghost()
+                                    .selected(sel)
+                                    .label(style_label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_system_font_entry(entry_click.clone(), cx);
+                                    }))
+                            }
+                            Err(err) => {
+                                let reason = lang.t(err.key());
+                                let label = if entry.style.is_empty() {
+                                    reason
+                                } else {
+                                    format!("{} ({reason})", entry.style)
+                                };
+                                Button::new(SharedString::from(format!("font-sys-{fi}-{si}")))
+                                    .xsmall()
+                                    .ghost()
+                                    .disabled(true)
+                                    .label(label)
+                            }
+                        };
+                        style_row = style_row.child(btn);
+                    }
+                    sys_body = sys_body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_xs().child(fam.family.clone()))
+                            .child(style_row),
+                    );
+                }
+            }
+            sections = sections.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(c.muted).child(lang.t("fonts.section.system")))
+                    .child(sys_body),
+            );
+        }
+
+        if !fq.is_empty() && bundled.is_empty() && imported.is_empty() && sys_families.is_empty() {
+            sections = sections.child(div().text_xs().text_color(c.muted).child(lang.t("fonts.none_matching")));
+        }
+
+        let validation =
+            self.font_validation.as_ref().map(|(name, issues)| Self::render_validation_banner(c, name, issues));
+
+        let element = div()
+            .id("row-font")
+            .role(Role::Group)
+            .aria_label(lang.t("settings.font"))
+            .py_2()
+            .border_b_1()
+            .border_color(c.border)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(header)
+            .child(fonts_ui::render_dual_preview(c, preview_family, lang))
+            .children(validation)
+            .child(controls)
+            .child(sections)
+            .into_any_element();
+
+        Entry { terms: font_terms, heading: false, element }
+    }
+
+    fn editor(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
+        let def = AppSettings::default();
         let mode = self.mode;
         let ap = s.appearance(mode).clone();
-        let families = cx.global::<EditorConfig>().engine().fonts.families();
-        let fonts: Vec<(Option<usize>, String)> =
-            families.iter().enumerate().map(|(i, f)| (Some(i), f.name.clone())).collect();
-        let font_cur = families.iter().position(|f| f.id == ap.font);
-        let font_ids: std::rc::Rc<[_]> = families.into_iter().map(|f| f.id).collect();
+        let def_ap = ModeAppearance::default_for(mode);
         let palettes: Vec<(Palette, String)> = Palette::ALL.iter().map(|p| (*p, lang.t(p.key()))).collect();
+        let mode_terms = terms_of(&[
+            "settings.mode_for",
+            "mode.vertical",
+            "mode.horizontal",
+            "settings.font",
+            "settings.size",
+            "settings.line_spacing",
+            "settings.letter_spacing",
+            "settings.line_length",
+            "settings.fit",
+        ]);
+        let font_entry = self.font_picker_entry(c, mode, &ap, &def_ap, cx);
         vec![
-            Self::row(
+            Entry {
+                terms: mode_terms,
+                heading: false,
+                element: Self::row(
+                    c,
+                    "emode",
+                    lang.t("settings.mode_for"),
+                    Self::choice("emode", modes(lang), mode, cx, |this, m, cx| {
+                        this.mode = m;
+                        cx.notify();
+                    }),
+                ),
+            },
+            font_entry,
+            Self::stepper_row(
                 c,
-                "emode",
-                lang.t("settings.mode_for"),
-                Self::choice("emode", modes(lang), mode, cx, |this, m, cx| {
-                    this.mode = m;
-                    cx.notify();
-                }),
+                "settings.size",
+                "size",
+                format!("{}px", ap.size),
+                f32_changed(ap.size, def_ap.size),
+                cx,
+                move |s, d| s.appearance_mut(mode).size += d as f32,
+                move |s| s.appearance_mut(mode).size = def_ap.size,
             ),
-            Self::row(
+            Self::stepper_row(
                 c,
-                "font",
-                lang.t("settings.font"),
-                Self::choice("font", fonts, font_cur, cx, move |this, i, cx| {
-                    if let Some(id) = i.and_then(|i| font_ids.get(i)).cloned() {
-                        this.set(cx, |s| s.appearance_mut(mode).font = id)
-                    }
-                }),
+                "settings.line_spacing",
+                "lsp",
+                format!("{:.1}", ap.line_spacing),
+                f32_changed(ap.line_spacing, def_ap.line_spacing),
+                cx,
+                move |s, d| {
+                    let a = s.appearance_mut(mode);
+                    a.line_spacing = ((a.line_spacing + d as f32 * 0.1) * 10.0).round() / 10.0;
+                },
+                move |s| s.appearance_mut(mode).line_spacing = def_ap.line_spacing,
             ),
-            Self::stepper_row(c, "settings.size", "size", format!("{}px", ap.size), cx, move |s, d| {
-                s.appearance_mut(mode).size += d as f32
-            }),
-            Self::stepper_row(c, "settings.line_spacing", "lsp", format!("{:.1}", ap.line_spacing), cx, move |s, d| {
-                let a = s.appearance_mut(mode);
-                a.line_spacing = ((a.line_spacing + d as f32 * 0.1) * 10.0).round() / 10.0;
-            }),
             Self::stepper_row(
                 c,
                 "settings.letter_spacing",
                 "lts",
                 format!("{:.2}", ap.letter_spacing),
+                f32_changed(ap.letter_spacing, def_ap.letter_spacing),
                 cx,
                 move |s, d| {
                     let a = s.appearance_mut(mode);
                     a.letter_spacing = ((a.letter_spacing + d as f32 * 0.05) * 100.0).round() / 100.0;
                 },
+                move |s| s.appearance_mut(mode).letter_spacing = def_ap.letter_spacing,
             ),
             Self::stepper_row(
                 c,
                 "settings.line_length",
                 "llen",
                 lang.t_args("settings.chars_n", &[("n", &ap.line_length.to_string())]),
+                ap.line_length != def_ap.line_length,
                 cx,
                 move |s, d| {
                     let a = s.appearance_mut(mode);
                     a.line_length = (a.line_length as i32 + d).max(1) as u32;
                 },
+                move |s| s.appearance_mut(mode).line_length = def_ap.line_length,
             ),
-            Self::toggle_row(c, "settings.fit", "fit", ap.fit, cx, move |s, v| s.appearance_mut(mode).fit = v),
-            Self::heading(c, lang.t("settings.palette")),
-            Self::choice_row(c, "settings.palette_light", "pal-l", palettes.clone(), s.palette_light, cx, |s, p| {
-                s.palette_light = p
+            Self::toggle_row(c, "settings.fit", "fit", ap.fit, def_ap.fit, cx, move |s, v| {
+                s.appearance_mut(mode).fit = v
             }),
-            Self::choice_row(c, "settings.palette_dark", "pal-d", palettes, s.palette_dark, cx, |s, p| {
-                s.palette_dark = p
+            Self::heading_entry(c, "settings.palette", cx),
+            Self::choice_row(
+                c,
+                "settings.palette_light",
+                "pal-l",
+                palettes.clone(),
+                s.palette_light,
+                def.palette_light,
+                cx,
+                |s, p| s.palette_light = p,
+            ),
+            Self::choice_row(
+                c,
+                "settings.palette_dark",
+                "pal-d",
+                palettes,
+                s.palette_dark,
+                def.palette_dark,
+                cx,
+                |s, p| s.palette_dark = p,
+            ),
+            Self::heading_entry(c, "settings.caret", cx),
+            Self::toggle_row(c, "settings.caret_blink", "blink", s.caret_blink, def.caret_blink, cx, |s, v| {
+                s.caret_blink = v
             }),
-            Self::heading(c, lang.t("settings.caret")),
-            Self::toggle_row(c, "settings.caret_blink", "blink", s.caret_blink, cx, |s, v| s.caret_blink = v),
-            Self::stepper_row(c, "settings.caret_width", "cw", format!("{}px", s.caret_width), cx, |s, d| {
-                s.caret_width = (s.caret_width + d as f32).clamp(1.0, 4.0)
+            Self::stepper_row(
+                c,
+                "settings.caret_width",
+                "cw",
+                format!("{}px", s.caret_width),
+                f32_changed(s.caret_width, def.caret_width),
+                cx,
+                |s, d| s.caret_width = (s.caret_width + d as f32).clamp(1.0, 4.0),
+                move |s| s.caret_width = def.caret_width,
+            ),
+            Self::toggle_row(
+                c,
+                "settings.highlight_line",
+                "hline",
+                s.highlight_current_line,
+                def.highlight_current_line,
+                cx,
+                |s, v| s.highlight_current_line = v,
+            ),
+            Self::toggle_row(c, "settings.show_title", "stitle", s.show_title, def.show_title, cx, |s, v| {
+                s.show_title = v
             }),
-            Self::toggle_row(c, "settings.highlight_line", "hline", s.highlight_current_line, cx, |s, v| {
-                s.highlight_current_line = v
-            }),
-            Self::toggle_row(c, "settings.show_title", "stitle", s.show_title, cx, |s, v| s.show_title = v),
-            Self::toggle_row(c, "settings.typewriter", "typewriter", s.typewriter_scrolling, cx, |s, v| {
-                s.typewriter_scrolling = v
-            }),
+            Self::toggle_row(
+                c,
+                "settings.typewriter",
+                "typewriter",
+                s.typewriter_scrolling,
+                def.typewriter_scrolling,
+                cx,
+                |s, v| s.typewriter_scrolling = v,
+            ),
+            Self::toggle_row(
+                c,
+                "settings.show_invisibles",
+                "invisibles",
+                s.show_invisibles,
+                def.show_invisibles,
+                cx,
+                |s, v| s.show_invisibles = v,
+            ),
+            Self::toggle_row(
+                c,
+                "settings.show_fullwidth_spaces",
+                "fwspace",
+                s.show_fullwidth_spaces,
+                def.show_fullwidth_spaces,
+                cx,
+                |s, v| s.show_fullwidth_spaces = v,
+            ),
         ]
     }
 
-    fn typesetting(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn typesetting(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
+        let def = AppSettings::default();
         let strict = vec![
             (Strictness::Strict, lang.t("settings.strict")),
             (Strictness::Normal, lang.t("settings.normal")),
@@ -569,79 +1452,159 @@ impl SettingsPage {
         let marks: Vec<(ExplicitMark, char, String)> =
             ExplicitMark::ALL.iter().map(|m| (*m, m.char(), lang.t(m.key()))).collect();
         vec![
-            Self::choice_row(c, "settings.strictness", "strict", strict, s.strictness, cx, |s, v| s.strictness = v),
-            Self::toggle_row(c, "settings.hanging", "hang", s.hanging, cx, |s, v| s.hanging = v),
-            Self::choice_row(c, "settings.tcy", "tcy", tcy, s.tcy, cx, |s, v| s.tcy = v),
-            Self::row(
-                c,
-                "mv",
-                lang.t("settings.mark_vertical"),
-                Self::mark_choice("mv", marks.clone(), s.standard_mark_vertical, cx, |this, v, cx| {
-                    this.set(cx, |s| s.standard_mark_vertical = v)
-                }),
-            ),
-            Self::row(
-                c,
-                "mh",
-                lang.t("settings.mark_horizontal"),
-                Self::mark_choice("mh", marks, s.standard_mark_horizontal, cx, |this, v, cx| {
-                    this.set(cx, |s| s.standard_mark_horizontal = v)
-                }),
-            ),
+            Self::choice_row(c, "settings.strictness", "strict", strict, s.strictness, def.strictness, cx, |s, v| {
+                s.strictness = v
+            }),
+            Self::toggle_row(c, "settings.hanging", "hang", s.hanging, def.hanging, cx, |s, v| s.hanging = v),
+            Self::choice_row(c, "settings.tcy", "tcy", tcy, s.tcy, def.tcy, cx, |s, v| s.tcy = v),
+            Entry {
+                terms: terms_of(&["settings.mark_vertical"]),
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "mv",
+                    lang.t("settings.mark_vertical"),
+                    Self::mark_choice("mv", marks.clone(), s.standard_mark_vertical, cx, |this, v, cx| {
+                        this.set(cx, |s| s.standard_mark_vertical = v)
+                    }),
+                    s.standard_mark_vertical != def.standard_mark_vertical,
+                    cx,
+                    move |this, _, cx| this.set(cx, |s| s.standard_mark_vertical = def.standard_mark_vertical),
+                ),
+            },
+            Entry {
+                terms: terms_of(&["settings.mark_horizontal"]),
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "mh",
+                    lang.t("settings.mark_horizontal"),
+                    Self::mark_choice("mh", marks, s.standard_mark_horizontal, cx, |this, v, cx| {
+                        this.set(cx, |s| s.standard_mark_horizontal = v)
+                    }),
+                    s.standard_mark_horizontal != def.standard_mark_horizontal,
+                    cx,
+                    move |this, _, cx| this.set(cx, |s| s.standard_mark_horizontal = def.standard_mark_horizontal),
+                ),
+            },
         ]
     }
 
-    fn assists(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn assists(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let a = cx.global::<EditorConfig>().settings().assists.clone();
+        let def = AssistSettings::default();
         let tabs = vec![
             (TabInserts::FullWidthSpace, lang.t("settings.tab_fullwidth")),
             (TabInserts::Tab, lang.t("settings.tab_tab")),
             (TabInserts::Nothing, lang.t("settings.tab_nothing")),
         ];
+        let def_pairs = def.pairs.clone();
+        let def_closing = def.warn_closing.clone();
         vec![
-            Self::toggle_row(c, "settings.bracket_pairing", "pairing", a.bracket_pairing, cx, |s, v| {
-                s.assists.bracket_pairing = v
-            }),
-            Self::row(
+            Self::toggle_row(
                 c,
-                "pairs",
-                lang.t("settings.pairs"),
-                div().w(px(200.0)).child(Input::new(&self.pairs).xsmall().aria_label(lang.t("settings.pairs"))),
+                "settings.bracket_pairing",
+                "pairing",
+                a.bracket_pairing,
+                def.bracket_pairing,
+                cx,
+                |s, v| s.assists.bracket_pairing = v,
             ),
-            Self::toggle_row(c, "settings.wrap_selection", "wrap", a.wrap_selection, cx, |s, v| {
-                s.assists.wrap_selection = v
-            }),
-            Self::toggle_row(c, "settings.convert_notation", "conv", a.convert_notation, cx, |s, v| {
-                s.assists.convert_notation = v
-            }),
-            Self::toggle_row(c, "settings.indent_manuscript", "indm", a.indent_manuscript, cx, |s, v| {
-                s.assists.indent_manuscript = v
-            }),
-            Self::toggle_row(c, "settings.indent_elsewhere", "inde", a.indent_elsewhere, cx, |s, v| {
-                s.assists.indent_elsewhere = v
-            }),
-            Self::toggle_row(c, "settings.indent_pasted", "indp", a.indent_pasted, cx, |s, v| {
-                s.assists.indent_pasted = v
-            }),
-            Self::toggle_row(c, "settings.warn_period", "warn", a.warn_period, cx, |s, v| s.assists.warn_period = v),
-            Self::row(
+            Entry {
+                terms: terms_of(&["settings.pairs"]),
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "pairs",
+                    lang.t("settings.pairs"),
+                    div().w(px(200.0)).child(Input::new(&self.pairs).xsmall().aria_label(lang.t("settings.pairs"))),
+                    a.pairs != def.pairs,
+                    cx,
+                    move |this, window, cx| {
+                        let v = def_pairs.clone();
+                        this.pairs.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+                        this.set(cx, |s| s.assists.pairs = v);
+                    },
+                ),
+            },
+            Self::toggle_row(
                 c,
-                "closing",
-                lang.t("settings.warn_closing"),
-                div()
-                    .w(px(200.0))
-                    .child(Input::new(&self.closing).xsmall().aria_label(lang.t("settings.warn_closing"))),
+                "settings.wrap_selection",
+                "wrap",
+                a.wrap_selection,
+                def.wrap_selection,
+                cx,
+                |s, v| s.assists.wrap_selection = v,
             ),
-            Self::choice_row(c, "settings.tab_inserts", "tab", tabs, a.tab_inserts, cx, |s, v| {
+            Self::toggle_row(
+                c,
+                "settings.convert_notation",
+                "conv",
+                a.convert_notation,
+                def.convert_notation,
+                cx,
+                |s, v| s.assists.convert_notation = v,
+            ),
+            Self::toggle_row(
+                c,
+                "settings.indent_manuscript",
+                "indm",
+                a.indent_manuscript,
+                def.indent_manuscript,
+                cx,
+                |s, v| s.assists.indent_manuscript = v,
+            ),
+            Self::toggle_row(
+                c,
+                "settings.indent_elsewhere",
+                "inde",
+                a.indent_elsewhere,
+                def.indent_elsewhere,
+                cx,
+                |s, v| s.assists.indent_elsewhere = v,
+            ),
+            Self::toggle_row(
+                c,
+                "settings.indent_pasted",
+                "indp",
+                a.indent_pasted,
+                def.indent_pasted,
+                cx,
+                |s, v| s.assists.indent_pasted = v,
+            ),
+            Self::toggle_row(c, "settings.warn_period", "warn", a.warn_period, def.warn_period, cx, |s, v| {
+                s.assists.warn_period = v
+            }),
+            Entry {
+                terms: terms_of(&["settings.warn_closing"]),
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "closing",
+                    lang.t("settings.warn_closing"),
+                    div()
+                        .w(px(200.0))
+                        .child(Input::new(&self.closing).xsmall().aria_label(lang.t("settings.warn_closing"))),
+                    a.warn_closing != def.warn_closing,
+                    cx,
+                    move |this, window, cx| {
+                        let v = def_closing.clone();
+                        this.closing.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+                        this.set(cx, |s| s.assists.warn_closing = v);
+                    },
+                ),
+            },
+            Self::choice_row(c, "settings.tab_inserts", "tab", tabs, a.tab_inserts, def.tab_inserts, cx, |s, v| {
                 s.assists.tab_inserts = v
             }),
         ]
     }
 
-    fn structure(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn structure(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
+        let def = AppSettings::default();
         let labels =
             vec![(TreeLabel::Dot, lang.t("settings.tree_label_dot")), (TreeLabel::Tint, lang.t("settings.tree_label_tint"))];
         let status = match self.project.as_ref().and_then(|p| p.upgrade()) {
@@ -658,54 +1621,103 @@ impl SettingsPage {
             (BoundaryStyle::Space, lang.t("settings.boundary_space")),
         ];
         vec![
-            Self::heading(c, lang.t("pane.view_continuous")),
-            Self::toggle_row(c, "settings.continuous_titles", "cv-titles", s.continuous_titles, cx, |s, v| {
-                s.continuous_titles = v
-            }),
+            Self::heading_entry(c, "pane.view_continuous", cx),
+            Self::toggle_row(
+                c,
+                "settings.continuous_titles",
+                "cv-titles",
+                s.continuous_titles,
+                def.continuous_titles,
+                cx,
+                |s, v| s.continuous_titles = v,
+            ),
             Self::choice_row(
                 c,
                 "settings.continuous_boundary",
                 "cv-boundary",
                 boundaries,
                 s.continuous_boundary,
+                def.continuous_boundary,
                 cx,
                 |s, v| s.continuous_boundary = v,
             ),
-            Self::toggle_row(c, "settings.tree_click_scrolls", "cv-tree-scrolls", s.tree_click_scrolls, cx, |s, v| {
-                s.tree_click_scrolls = v
-            }),
-            Self::heading(c, lang.t("tree.title")),
-            Self::choice_row(c, "settings.tree_label", "tree-label", labels, s.tree_label, cx, |s, v| s.tree_label = v),
-            Self::choice_row(c, "settings.tree_badge", "tree-badge", badges, s.tree_badge, cx, |s, v| s.tree_badge = v),
+            Self::toggle_row(
+                c,
+                "settings.tree_click_scrolls",
+                "cv-tree-scrolls",
+                s.tree_click_scrolls,
+                def.tree_click_scrolls,
+                cx,
+                |s, v| s.tree_click_scrolls = v,
+            ),
+            Self::heading_entry(c, "tree.title", cx),
+            Self::choice_row(
+                c,
+                "settings.tree_label",
+                "tree-label",
+                labels,
+                s.tree_label,
+                def.tree_label,
+                cx,
+                |s, v| s.tree_label = v,
+            ),
+            Self::choice_row(
+                c,
+                "settings.tree_badge",
+                "tree-badge",
+                badges,
+                s.tree_badge,
+                def.tree_badge,
+                cx,
+                |s, v| s.tree_badge = v,
+            ),
         ]
     }
 
-    fn snapshots(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn snapshots(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let s = cx.global::<EditorConfig>().settings().clone();
+        let def = AppSettings::default();
         let (min, max) = SNAPSHOT_LIMIT;
         vec![
-            Self::toggle_row(c, "settings.snapshot_daily", "snap-daily", s.snapshot_daily, cx, |s, v| {
-                s.snapshot_daily = v
-            }),
+            Self::toggle_row(
+                c,
+                "settings.snapshot_daily",
+                "snap-daily",
+                s.snapshot_daily,
+                def.snapshot_daily,
+                cx,
+                |s, v| s.snapshot_daily = v,
+            ),
             Self::stepper_row(
                 c,
                 "settings.snapshot_limit",
                 "snap-limit",
                 i18n::format_int(s.snapshot_limit as usize),
+                s.snapshot_limit != def.snapshot_limit,
                 cx,
                 move |s, d| s.snapshot_limit = s.snapshot_limit.saturating_add_signed(d).clamp(min, max),
+                move |s| s.snapshot_limit = def.snapshot_limit,
             ),
         ]
     }
 
-    fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
-            return vec![
-                div().py_4().text_sm().text_color(c.muted).child(lang.t("settings.no_project")).into_any_element(),
-            ];
+            return vec![Entry {
+                terms: terms_of(&["settings.project", "settings.no_project"]),
+                heading: false,
+                element: div()
+                    .py_4()
+                    .text_sm()
+                    .text_color(c.muted)
+                    .child(lang.t("settings.no_project"))
+                    .into_any_element(),
+            }];
         };
         let m = p.read(cx).project().manifest().clone();
+        let app_assists = cx.global::<EditorConfig>().settings().assists.clone();
+        let pa = p.read(cx).effective_assists(cx);
         let bases =
             vec![(CountBasis::NoWhitespace, lang.t("count.no_whitespace")), (CountBasis::All, lang.t("count.all"))];
         let mut narou: Vec<(char, char, String)> = vec![('・', '・', lang.t("mark.middle_dot"))];
@@ -714,87 +1726,495 @@ impl SettingsPage {
         if let Some(t) = &self.title {
             let name = lang.t("settings.project_title");
             let input = div().w(px(260.0)).child(Input::new(t).xsmall().aria_label(name.clone()));
-            out.push(Self::row(c, "ptitle", name, input));
+            out.push(Entry {
+                terms: terms_of(&["settings.project_title"]),
+                heading: false,
+                element: Self::row(c, "ptitle", name, input),
+            });
         }
         if let Some(a) = &self.author {
             let name = lang.t("settings.author");
             let input = div().w(px(260.0)).child(Input::new(a).xsmall().aria_label(name.clone()));
-            out.push(Self::row(c, "author", name, input));
+            out.push(Entry {
+                terms: terms_of(&["settings.author"]),
+                heading: false,
+                element: Self::row(c, "author", name, input),
+            });
         }
-        out.push(Self::row(
-            c,
-            "pmode",
-            lang.t("settings.default_mode"),
-            Self::choice("pmode", modes(lang), m.default_mode, cx, |this, v, cx| {
-                this.update_project(cx, |m| m.default_mode = v)
-            }),
-        ));
-        out.push(Self::row(
-            c,
-            "pcount",
-            lang.t("settings.primary_count"),
-            Self::choice("pcount", bases, m.primary_count, cx, |this, v, cx| {
-                this.update_project(cx, |m| m.primary_count = v)
-            }),
-        ));
+        out.push(Entry {
+            terms: terms_of(&["settings.default_mode"]),
+            heading: false,
+            element: Self::row(
+                c,
+                "pmode",
+                lang.t("settings.default_mode"),
+                Self::choice("pmode", modes(lang), m.default_mode, cx, |this, v, cx| {
+                    this.update_project(cx, |m| m.default_mode = v)
+                }),
+            ),
+        });
+        out.push(Entry {
+            terms: terms_of(&["settings.primary_count", "count.no_whitespace", "count.all"]),
+            heading: false,
+            element: Self::row_with_reset(
+                c,
+                "pcount",
+                lang.t("settings.primary_count"),
+                Self::choice("pcount", bases, m.primary_count, cx, |this, v, cx| {
+                    this.update_project(cx, |m| m.primary_count = v)
+                }),
+                m.primary_count != CountBasis::NoWhitespace,
+                cx,
+                |this, _, cx| this.update_project(cx, |m| m.primary_count = CountBasis::NoWhitespace),
+            ),
+        });
         for site in [Site::Kakuyomu, Site::Narou] {
             let on = m.sites.contains(&site);
             let name = lang.t_args("settings.posting_site", &[("site", &lang.t(site.key()))]);
             let id = format!("site-{}", util::name_of(&site));
-            out.push(Self::row(
-                c,
-                &id,
-                name.clone(),
-                Self::toggle(&id, &name, on, cx, move |this, v, cx| {
-                    this.update_project(cx, |m| {
-                        m.sites.retain(|s| *s != site);
-                        if v {
-                            m.sites.push(site);
-                        }
-                    })
-                }),
-            ));
+            let mut terms = terms_of(&[site.key()]);
+            for l in Lang::ALL {
+                terms.push(l.t_args("settings.posting_site", &[("site", &l.t(site.key()))]));
+            }
+            out.push(Entry {
+                terms,
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    &id,
+                    name.clone(),
+                    Self::toggle(&id, &name, on, cx, move |this, v, cx| {
+                        this.update_project(cx, |m| {
+                            m.sites.retain(|s| *s != site);
+                            if v {
+                                m.sites.push(site);
+                            }
+                        })
+                    }),
+                    on,
+                    cx,
+                    move |this, _, cx| this.update_project(cx, |m| m.sites.retain(|s| *s != site)),
+                ),
+            });
         }
         let name = lang.t("settings.keep_marks");
-        out.push(Self::row(
-            c,
-            "keep",
-            name.clone(),
-            Self::toggle("keep", &name, m.keep_explicit_marks, cx, |this, v, cx| {
-                this.update_project(cx, |m| m.keep_explicit_marks = v)
-            }),
-        ));
-        out.push(Self::row(
-            c,
-            "narou",
-            lang.t("settings.narou_emphasis"),
-            Self::mark_choice("narou", narou, m.narou_emphasis, cx, |this, v, cx| {
-                this.update_project(cx, |m| m.narou_emphasis = v)
-            }),
-        ));
-        let name = lang.t("settings.separator_blank");
-        out.push(Self::row(
-            c,
-            "sep",
-            name.clone(),
-            Self::stepper("sep", &name, m.separator_blank_lines.to_string(), cx, |this, d, cx| {
-                this.update_project(cx, |m| {
-                    m.separator_blank_lines = (m.separator_blank_lines as i32 + d).clamp(0, 5) as usize
-                })
-            }),
-        ));
-        if let Some(s) = &self.separator {
-            out.push(Self::row(
+        out.push(Entry {
+            terms: terms_of(&["settings.keep_marks"]),
+            heading: false,
+            element: Self::row_with_reset(
                 c,
-                "sepline",
-                lang.t("settings.separator_line"),
-                div().w(px(200.0)).child(Input::new(s).xsmall().aria_label(lang.t("settings.separator_line"))),
+                "keep",
+                name.clone(),
+                Self::toggle("keep", &name, m.keep_explicit_marks, cx, |this, v, cx| {
+                    this.update_project(cx, |m| m.keep_explicit_marks = v)
+                }),
+                m.keep_explicit_marks,
+                cx,
+                |this, _, cx| this.update_project(cx, |m| m.keep_explicit_marks = false),
+            ),
+        });
+        out.push(Entry {
+            terms: terms_of(&["settings.narou_emphasis"]),
+            heading: false,
+            element: Self::row_with_reset(
+                c,
+                "narou",
+                lang.t("settings.narou_emphasis"),
+                Self::mark_choice("narou", narou, m.narou_emphasis, cx, |this, v, cx| {
+                    this.update_project(cx, |m| m.narou_emphasis = v)
+                }),
+                m.narou_emphasis != '・',
+                cx,
+                |this, _, cx| this.update_project(cx, |m| m.narou_emphasis = '・'),
+            ),
+        });
+        let name = lang.t("settings.separator_blank");
+        out.push(Entry {
+            terms: terms_of(&["settings.separator_blank"]),
+            heading: false,
+            element: Self::row_with_reset(
+                c,
+                "sep",
+                name.clone(),
+                Self::stepper("sep", &name, m.separator_blank_lines.to_string(), cx, |this, d, cx| {
+                    this.update_project(cx, |m| {
+                        m.separator_blank_lines = (m.separator_blank_lines as i32 + d).clamp(0, 5) as usize
+                    })
+                }),
+                m.separator_blank_lines != 1,
+                cx,
+                |this, _, cx| this.update_project(cx, |m| m.separator_blank_lines = 1),
+            ),
+        });
+        if let Some(s) = self.separator.clone() {
+            let s_reset = s.clone();
+            out.push(Entry {
+                terms: terms_of(&["settings.separator_line"]),
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "sepline",
+                    lang.t("settings.separator_line"),
+                    div().w(px(200.0)).child(Input::new(&s).xsmall().aria_label(lang.t("settings.separator_line"))),
+                    !m.separator_line.is_empty(),
+                    cx,
+                    move |this, window, cx| {
+                        s_reset.update(cx, |i, cx| i.set_value("", window, cx));
+                        this.update_project(cx, |m| m.separator_line.clear());
+                    },
+                ),
+            });
+        }
+        out.push(Self::heading_entry(c, "settings.assists", cx));
+        let use_app_name = lang.t("settings.use_app_assists");
+        out.push(Entry {
+            terms: terms_of(&["settings.use_app_assists", "settings.assists"]),
+            heading: false,
+            element: Self::row_with_reset(
+                c,
+                "p-use-app-assists",
+                use_app_name.clone(),
+                Self::toggle_in("p-use-app-assists", &use_app_name, m.use_app_assists, cx, |this, v, window, cx| {
+                    this.set_use_app_assists(v, window, cx);
+                }),
+                !m.use_app_assists,
+                cx,
+                |this, window, cx| this.set_use_app_assists(true, window, cx),
+            ),
+        });
+        if !m.use_app_assists {
+            let tabs = vec![
+                (TabInserts::FullWidthSpace, lang.t("settings.tab_fullwidth")),
+                (TabInserts::Tab, lang.t("settings.tab_tab")),
+                (TabInserts::Nothing, lang.t("settings.tab_nothing")),
+            ];
+            out.push(Self::proj_assist_toggle(
+                c,
+                "settings.bracket_pairing",
+                "p-pairing",
+                pa.bracket_pairing,
+                app_assists.bracket_pairing,
+                cx,
+                |a, _, v| a.bracket_pairing = v,
             ));
+            if let Some(pp) = self.proj_pairs.clone() {
+                let def_pairs = app_assists.pairs.clone();
+                let pp_reset = pp.clone();
+                out.push(Entry {
+                    terms: terms_of(&["settings.pairs"]),
+                    heading: false,
+                    element: Self::row_with_reset(
+                        c,
+                        "p-pairs",
+                        lang.t("settings.pairs"),
+                        div().w(px(200.0)).child(Input::new(&pp).xsmall().aria_label(lang.t("settings.pairs"))),
+                        pa.pairs != app_assists.pairs,
+                        cx,
+                        move |this, window, cx| {
+                            let v = def_pairs.clone();
+                            pp_reset.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+                            this.update_project_assists(cx, |a, _| a.pairs = v);
+                        },
+                    ),
+                });
+            }
+            out.push(Self::proj_assist_toggle(
+                c,
+                "settings.wrap_selection",
+                "p-wrap",
+                pa.wrap_selection,
+                app_assists.wrap_selection,
+                cx,
+                |a, _, v| a.wrap_selection = v,
+            ));
+            out.push(Self::proj_assist_toggle(
+                c,
+                "settings.convert_notation",
+                "p-conv",
+                pa.convert_notation,
+                app_assists.convert_notation,
+                cx,
+                |a, _, v| a.convert_notation = v,
+            ));
+            out.push(Self::proj_assist_toggle(
+                c,
+                "settings.indent_manuscript",
+                "p-indm",
+                pa.indent_manuscript,
+                app_assists.indent_manuscript,
+                cx,
+                |a, _, v| a.indent_manuscript = v,
+            ));
+            out.push(Self::proj_assist_toggle(
+                c,
+                "settings.indent_elsewhere",
+                "p-inde",
+                pa.indent_elsewhere,
+                app_assists.indent_elsewhere,
+                cx,
+                |a, _, v| a.indent_elsewhere = v,
+            ));
+            out.push(Self::proj_assist_toggle(
+                c,
+                "settings.indent_pasted",
+                "p-indp",
+                pa.indent_pasted,
+                app_assists.indent_pasted,
+                cx,
+                |a, _, v| a.indent_pasted = v,
+            ));
+            out.push(Self::proj_assist_toggle(
+                c,
+                "settings.warn_period",
+                "p-warn",
+                pa.warn_period,
+                app_assists.warn_period,
+                cx,
+                |a, m, v| {
+                    a.warn_period = v;
+                    m.warn_period = v;
+                },
+            ));
+            if let Some(pc) = self.proj_closing.clone() {
+                let def_closing = app_assists.warn_closing.clone();
+                let pc_reset = pc.clone();
+                out.push(Entry {
+                    terms: terms_of(&["settings.warn_closing"]),
+                    heading: false,
+                    element: Self::row_with_reset(
+                        c,
+                        "p-closing",
+                        lang.t("settings.warn_closing"),
+                        div().w(px(200.0)).child(Input::new(&pc).xsmall().aria_label(lang.t("settings.warn_closing"))),
+                        pa.warn_closing != app_assists.warn_closing,
+                        cx,
+                        move |this, window, cx| {
+                            let v = def_closing.clone();
+                            pc_reset.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+                            this.update_project_assists(cx, |a, _| a.warn_closing = v);
+                        },
+                    ),
+                });
+            }
+            let def_tab = app_assists.tab_inserts;
+            let mut tab_terms = terms_of(&["settings.tab_inserts"]);
+            tab_terms.extend(tabs.iter().map(|(_, l)| l.clone()));
+            out.push(Entry {
+                terms: tab_terms,
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "p-tab",
+                    lang.t("settings.tab_inserts"),
+                    Self::choice("p-tab", tabs, pa.tab_inserts, cx, |this, v, cx| {
+                        this.update_project_assists(cx, |a, _| a.tab_inserts = v)
+                    }),
+                    pa.tab_inserts != def_tab,
+                    cx,
+                    move |this, _, cx| this.update_project_assists(cx, |a, _| a.tab_inserts = def_tab),
+                ),
+            });
         }
         if let Some(v) = &self.values {
-            out.push(v.clone().into_any_element());
+            let mut terms = terms_of(&["field.label", "field.status", "inspector.keywords"]);
+            terms.push(m.label_title.clone());
+            terms.push(m.status_title.clone());
+            out.push(Entry { terms, heading: false, element: v.clone().into_any_element() });
         }
         out
+    }
+
+    fn fonts(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+        let lang = cx.lang();
+        let registry = cx.global::<EditorConfig>().engine().fonts.clone();
+        let imported: Vec<_> =
+            registry.families().into_iter().filter(|f| matches!(f.id, FamilyId::Imported(_))).collect();
+        let mut out = Vec::new();
+        out.push(Entry {
+            terms: terms_of(&["settings.fonts", "fonts.add", "fonts.imported_help"]),
+            heading: false,
+            element: div()
+                .py_2()
+                .border_b_1()
+                .border_color(c.border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(div().text_xs().text_color(c.muted).flex_1().child(lang.t("fonts.imported_help")))
+                .child(
+                    Button::new("fonts-add")
+                        .small()
+                        .primary()
+                        .label(lang.t("fonts.add"))
+                        .on_click(cx.listener(|this, _, window, cx| this.prompt_add_font(window, cx))),
+                )
+                .into_any_element(),
+        });
+        if let Some((msg, is_error)) = &self.font_notice {
+            let color = if *is_error { c.danger } else { c.muted };
+            out.push(Entry {
+                terms: terms_of(&["settings.fonts"]),
+                heading: false,
+                element: div().pt_2().text_xs().text_color(color).child(msg.clone()).into_any_element(),
+            });
+        }
+        if let Some((name, issues)) = &self.font_validation {
+            out.push(Entry {
+                terms: terms_of(&["settings.fonts"]),
+                heading: false,
+                element: div().pt_2().child(Self::render_validation_banner(c, name, issues)).into_any_element(),
+            });
+        }
+        if let Some(col) = &self.pending_collection {
+            let any_checked = col.faces.iter().any(|(_, on)| *on);
+            let mut card = div()
+                .mt_2()
+                .p_3()
+                .rounded(px(6.0))
+                .bg(c.sidebar)
+                .border_1()
+                .border_color(c.border)
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(lang.t_args("fonts.collection_title", &[("file", &col.file_name)])),
+                );
+            for (i, (face, checked)) in col.faces.iter().enumerate() {
+                let family = if face.family.is_empty() { col.file_name.clone() } else { face.family.clone() };
+                let style = if face.style.is_empty() { face.weight.to_string() } else { face.style.clone() };
+                let label = format!("{family} — {style} ({})", face.weight);
+                card = card.child(
+                    Checkbox::new(SharedString::from(format!("font-col-face-{i}")))
+                        .checked(*checked)
+                        .label(label)
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| this.toggle_collection_face(i, *on, cx))),
+                );
+            }
+            card = card.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("font-col-cancel")
+                            .xsmall()
+                            .ghost()
+                            .label(lang.t("common.cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_collection_import(cx))),
+                    )
+                    .child(
+                        Button::new("font-col-confirm")
+                            .xsmall()
+                            .primary()
+                            .disabled(!any_checked)
+                            .label(lang.t("fonts.collection_import"))
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_collection_import(cx))),
+                    ),
+            );
+            out.push(Entry {
+                terms: terms_of(&["settings.fonts", "fonts.collection_import"]),
+                heading: false,
+                element: card.into_any_element(),
+            });
+        }
+        if imported.is_empty() {
+            out.push(Entry {
+                terms: terms_of(&["settings.fonts", "fonts.none_imported"]),
+                heading: false,
+                element: div()
+                    .py_4()
+                    .text_sm()
+                    .text_color(c.muted)
+                    .child(lang.t("fonts.none_imported"))
+                    .into_any_element(),
+            });
+        } else {
+            let badge = lang.t("fonts.badge.imported");
+            let remove_label = lang.t("fonts.remove");
+            for (i, fam) in imported.into_iter().enumerate() {
+                let id = fam.id.clone();
+                let preview_family = fonts_ui::loaded_gpui_family(&fam.id, cx);
+                let mut terms = terms_of(&["settings.fonts", "fonts.remove", "fonts.badge.imported"]);
+                terms.push(fam.name.clone());
+                out.push(Entry {
+                    terms,
+                    heading: false,
+                    element: div()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(c.border)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().text_sm().child(fam.name.clone()))
+                                        .child(
+                                            div()
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .bg(c.sidebar)
+                                                .border_1()
+                                                .border_color(c.border)
+                                                .text_xs()
+                                                .text_color(c.muted)
+                                                .child(badge.clone()),
+                                        ),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("font-remove-{i}")))
+                                        .xsmall()
+                                        .ghost()
+                                        .label(remove_label.clone())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_imported_font(id.clone(), cx);
+                                        })),
+                                ),
+                        )
+                        .child(fonts_ui::render_dual_preview(c, preview_family, lang))
+                        .into_any_element(),
+                });
+            }
+        }
+        out
+    }
+
+    fn entries_for(&mut self, category: Category, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+        match category {
+            Category::General => self.general(c, cx),
+            Category::Editor => self.editor(c, cx),
+            Category::Typesetting => self.typesetting(c, cx),
+            Category::Assists => self.assists(c, cx),
+            Category::Structure => self.structure(c, cx),
+            Category::Snapshots => self.snapshots(c, cx),
+            Category::Fonts => self.fonts(c, cx),
+            Category::Keyboard => vec![Entry {
+                terms: terms_of(&["settings.keyboard", "cmd.open_keyboard_shortcuts", "shortcuts.reset_all"]),
+                heading: false,
+                element: self.shortcuts.clone().into_any_element(),
+            }],
+            Category::Project => self.project(c, cx),
+        }
+    }
+
+    fn matching_rows(&mut self, category: Category, q: &str, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let all = q.trim().is_empty() || matches_terms(q, &terms_of(&[category.key()]));
+        let entries = self.entries_for(category, c, cx);
+        filter_entries(entries, q, all)
     }
 }
 
@@ -802,6 +2222,63 @@ impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
+        let query = self.search.read(cx).value().to_string();
+        let searching = !query.trim().is_empty();
+
+        let (visible_cats, rows, show_unsaved): (Vec<Category>, Vec<AnyElement>, bool) = if searching {
+            let mut cats = Vec::new();
+            let mut out = Vec::new();
+            let mut any_app = false;
+            for k in Category::ALL {
+                let matched = self.matching_rows(k, &query, &c, cx);
+                if !matched.is_empty() {
+                    cats.push(k);
+                    any_app |= k.is_app_setting();
+                    out.push(
+                        div()
+                            .pt_3()
+                            .pb_1()
+                            .text_xs()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(c.muted)
+                            .child(lang.t(k.key()))
+                            .into_any_element(),
+                    );
+                    out.extend(matched);
+                }
+            }
+            if out.is_empty() {
+                out.push(
+                    div()
+                        .py_4()
+                        .text_sm()
+                        .text_color(c.muted)
+                        .child(lang.t("settings.search_none"))
+                        .into_any_element(),
+                );
+            }
+            (cats, out, any_app)
+        } else {
+            let rows = self.matching_rows(self.category, "", &c, cx);
+            (Category::ALL.to_vec(), rows, self.category.is_app_setting())
+        };
+
+        let search_box = div()
+            .pb_1()
+            .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
+                if this.search.read(cx).value().is_empty() {
+                    cx.propagate();
+                } else {
+                    this.clear_search(window, cx);
+                }
+            }))
+            .child(
+                Input::new(&self.search)
+                    .xsmall()
+                    .cleanable(true)
+                    .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
+            );
+
         let mut nav = div()
             .id("settings-nav")
             .role(Role::TabList)
@@ -815,10 +2292,14 @@ impl Render for SettingsPage {
             .gap_1()
             .border_r_1()
             .border_color(c.border)
-            .bg(c.sidebar);
+            .bg(c.sidebar)
+            .child(search_box);
         for (i, k) in Category::ALL.iter().enumerate() {
             let k = *k;
-            let sel = self.category == k;
+            if searching && !visible_cats.contains(&k) {
+                continue;
+            }
+            let sel = !searching && self.category == k;
             nav = nav.child(
                 div()
                     .id(SharedString::from(format!("cat-{i}")))
@@ -833,27 +2314,16 @@ impl Render for SettingsPage {
                     .when(sel, |d| d.bg(c.selected))
                     .when(!sel, |d| d.hover(|d| d.bg(c.hover)))
                     .child(lang.t(k.key()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(k, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !this.search.read(cx).value().is_empty() {
+                            this.clear_search(window, cx);
+                        }
+                        this.show(k, cx);
+                    })),
             );
         }
-        let rows = match self.category {
-            Category::General => self.general(&c, cx),
-            Category::Editor => self.editor(&c, cx),
-            Category::Typesetting => self.typesetting(&c, cx),
-            Category::Assists => self.assists(&c, cx),
-            Category::Structure => self.structure(&c, cx),
-            Category::Snapshots => self.snapshots(&c, cx),
-            Category::Keyboard => vec![self.shortcuts.clone().into_any_element()],
-            Category::Project => self.project(&c, cx),
-        };
-        let unsaved = match self.category {
-            Category::Keyboard | Category::Project => None,
-            Category::General
-            | Category::Editor
-            | Category::Typesetting
-            | Category::Assists
-            | Category::Structure
-            | Category::Snapshots => match &cx.global::<AppFiles>().settings {
+        let unsaved = if show_unsaved {
+            match &cx.global::<AppFiles>().settings {
                 SettingsFile::Writable(_) => None,
                 SettingsFile::Unreadable { path, error } => {
                     let heading = lang.t_args("settings.unreadable", &[("path", &path.display().to_string())]);
@@ -870,7 +2340,9 @@ impl Render for SettingsPage {
                             .child(div().text_color(c.muted).child(lang.t("settings.unsaved"))),
                     )
                 }
-            },
+            }
+        } else {
+            None
         };
         let body = div()
             .id("settings-body")
@@ -894,7 +2366,19 @@ impl Render for SettingsPage {
             .text_color(c.fg)
             .child(
                 gpui_kit::component::TitleBar::new()
-                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("settings.title")))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(crate::menus::title_bar_menu_button(cx))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child(lang.t("settings.title")),
+                            ),
+                    )
                     .child(
                         div().pr_2().child(
                             Button::new("settings-close")

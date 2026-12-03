@@ -8,4 +8,4 @@ pub mod view;
 
 pub use config::{EditorConfig, Translate};
 pub use model::{DocConfig, DocEvent, DocModel, FirstEditWatch};
-pub use view::{DocPos, EditorEvent, EditorView, FindMatch, FindQuery, ViewSelection};
+pub use view::{DocPos, EditorEvent, EditorView, FindMatch, FindQuery, InvisibleKind, InvisibleMark, ViewSelection};

@@ -21,6 +21,7 @@ use ruqoku_editor::keymap::{self, context::WORKSPACE};
 use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, Workspace, WorkspaceEvent};
 use crate::actions::*;
 use crate::finder::FinderKind;
+use crate::menus;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
@@ -63,6 +64,7 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .overflow_hidden()
+                    .child(menus::title_bar_menu_button(cx))
                     .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("app.name")))
                     .child(div().text_sm().text_color(c.muted).truncate().child(title)),
             )
@@ -80,7 +82,7 @@ impl Workspace {
                         Button::new("tb-tree")
                             .ghost()
                             .small()
-                            .icon_tip(IconName::PanelLeft, lang.t("tree.toggle"))
+                            .icon_tip(IconName::PanelLeft, widgets::tip_with_key(cx, "tree.toggle", "ruqoku::ToggleTree"))
                             .selected(tree_visible)
                             .toggled(tree_visible)
                             .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx))),
@@ -89,7 +91,10 @@ impl Workspace {
                         Button::new("tb-inspector")
                             .ghost()
                             .small()
-                            .icon_tip(IconName::PanelRight, lang.t("inspector.toggle"))
+                            .icon_tip(
+                                IconName::PanelRight,
+                                widgets::tip_with_key(cx, "inspector.toggle", "ruqoku::ToggleInspector"),
+                            )
                             .selected(inspector_visible)
                             .toggled(inspector_visible)
                             .on_click(
@@ -100,14 +105,20 @@ impl Workspace {
                         Button::new("tb-settings")
                             .ghost()
                             .small()
-                            .icon_tip(IconName::Settings, lang.t("settings.title"))
+                            .icon_tip(
+                                IconName::Settings,
+                                widgets::tip_with_key(cx, "settings.title", "ruqoku::OpenSettings"),
+                            )
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings))),
                     )
                     .child(
                         Button::new("tb-close")
                             .ghost()
                             .small()
-                            .icon_tip(IconName::FolderClosed, lang.t("project.close"))
+                            .icon_tip(
+                                IconName::FolderClosed,
+                                widgets::tip_with_key(cx, "project.close", "ruqoku::CloseProject"),
+                            )
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close))),
                     ),
             )
@@ -355,6 +366,23 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|ws, _: &TakeSnapshotTitled, w, cx| ws.ask_snapshot_title(w, cx)))
             .on_action(cx.listener(Self::toggle_inspector))
+            .on_action(cx.listener(Self::open_snapshots))
+            .on_action(cx.listener(Self::toggle_typewriter))
+            .on_action(cx.listener(Self::toggle_invisibles))
+            .on_action(cx.listener(|ws, _: &ruqoku_editor::actions::ToggleWritingMode, w, cx| {
+                ws.with_active(w, cx, |p, _, cx| p.toggle_mode(cx))
+            }))
+            .on_action(cx.listener(|ws, _: &EmptyTrash, w, cx| ws.delete_for_good(None, w, cx)))
+            .on_action(cx.listener(|ws, _: &Duplicate, w, cx| {
+                let items = ws.subject(false, w, cx);
+                if !items.is_empty() {
+                    ws.duplicate_items(items, w, cx);
+                }
+            }))
+            .on_action(cx.listener(|ws, _: &ConvertItem, w, cx| {
+                let items = ws.subject(false, w, cx);
+                ws.convert_items(items, cx);
+            }))
             .on_action(cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.toggle_continuous(w, cx)))
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
             .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))

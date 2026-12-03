@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 gpui_kit::actions!(
     ruqoku,
     [
@@ -6,6 +8,8 @@ gpui_kit::actions!(
         CloseProject,
         Quit,
         OpenSettings,
+        OpenKeyboardShortcuts,
+        About,
         CloseSettings,
         SaveNow,
         NewDocument,
@@ -13,6 +17,13 @@ gpui_kit::actions!(
         ToggleTree,
         ToggleInspector,
         ToggleContinuous,
+        ToggleTypewriterScrolling,
+        ToggleInvisibleCharacters,
+        OpenProjectSettings,
+        OpenSnapshots,
+        EmptyTrash,
+        Duplicate,
+        ConvertItem,
         CopyForPosting,
         CopyKakuyomu,
         CopyNarou,
@@ -70,3 +81,9 @@ gpui_kit::actions!(
         DismissNotices,
     ]
 );
+
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = ruqoku, no_json, no_register)]
+pub struct OpenRecentProject {
+    pub path: PathBuf,
+}

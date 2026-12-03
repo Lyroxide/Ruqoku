@@ -21,6 +21,7 @@ use ruqoku_core::timestamp::Timestamp;
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::Translate;
 
+use crate::actions::TreeUndo;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
@@ -53,6 +54,7 @@ struct PendingReveal {
 pub struct Inspector {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
+    focus: FocusHandle,
     items: Vec<ItemId>,
     tab: InspectorTab,
     share: f32,
@@ -69,6 +71,7 @@ pub struct Inspector {
     snapshots_of: Option<ItemId>,
     listing: Option<Task<()>>,
     listed_at: Option<u64>,
+    restored_rev: Option<(ItemId, u64)>,
     modified: Option<(ItemId, Option<Timestamp>)>,
     _subs: Vec<Subscription>,
 }
@@ -127,6 +130,7 @@ impl Inspector {
         Inspector {
             project,
             notices,
+            focus: cx.focus_handle(),
             items: Vec::new(),
             tab,
             share: if share.is_finite() { share.clamp(0.15, 0.85) } else { 0.4 },
@@ -143,6 +147,7 @@ impl Inspector {
             snapshots_of: None,
             listing: None,
             listed_at: None,
+            restored_rev: None,
             modified: None,
             _subs: subs,
         }
@@ -184,6 +189,7 @@ impl Inspector {
         self.snapshots.clear();
         self.snapshots_of = None;
         self.listed_at = None;
+        self.restored_rev = None;
         self.load_texts(window, cx);
         self.load_details(window, cx);
         cx.notify();
@@ -430,8 +436,10 @@ impl Inspector {
         }
         let title = self.snapshot_title.read(cx).value().trim().to_string();
         self.snapshot_title.update(cx, |s, cx| s.set_value("", window, cx));
-        let open = self.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone());
-        let file = self.project.read(cx).project().body_file(&id);
+        let m = self.project.read(cx);
+        m.queue().flush_soon();
+        let open = m.open_doc(&id).map(|d| d.read(cx).doc().clone());
+        let file = m.project().body_file(&id);
         let read = cx.background_spawn(async move {
             match open {
                 Some(d) => Ok(d),
@@ -501,6 +509,8 @@ impl Inspector {
                 });
                 match r {
                     Ok(_) => {
+                        let rev = this.project.read(cx).project().revision();
+                        this.restored_rev = Some((id.clone(), rev));
                         this.notices.update(cx, |n, cx| n.text(cx.t("snapshot.restored"), cx));
                         this.list_snapshots(window, cx);
                     }
@@ -509,6 +519,19 @@ impl Inspector {
             });
         })
         .detach();
+    }
+
+    fn undo_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let r = self.project.update(cx, |p, cx| p.undo_tree(false, cx));
+        self.restored_rev = None;
+        match r {
+            Some(Ok(_)) => {
+                self.list_snapshots(window, cx);
+                cx.notify();
+            }
+            Some(Err(e)) => self.refused(e, cx),
+            None => cx.notify(),
+        }
     }
 
     fn delete_snapshot(&mut self, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
@@ -634,11 +657,25 @@ impl Inspector {
         let (pick1, none1) = (pick.clone(), none.clone());
         let labels: Vec<_> = m.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
         let label_menu = Button::new("insp-label").ghost().small().label(label_text).dropdown_menu(move |menu, _, _| {
-            widgets::value_menu(menu, &none1, &labels, widgets::MenuCheck::Mixed, MetaChange::Label, pick1.clone())
+            widgets::value_menu(
+                menu,
+                &none1,
+                &labels,
+                widgets::MenuCheck::from_shared(label_now.as_ref()),
+                MetaChange::Label,
+                pick1.clone(),
+            )
         });
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
         let status_menu = Button::new("insp-status").ghost().small().label(status_text).dropdown_menu(move |menu, _, _| {
-            widgets::value_menu(menu, &none, &statuses, widgets::MenuCheck::Mixed, MetaChange::Status, pick.clone())
+            widgets::value_menu(
+                menu,
+                &none,
+                &statuses,
+                widgets::MenuCheck::from_shared(status_now.as_ref()),
+                MetaChange::Status,
+                pick.clone(),
+            )
         });
         let common: Vec<String> =
             items[0].keywords.iter().filter(|k| items.iter().all(|it| it.keywords.contains(k))).cloned().collect();
@@ -812,11 +849,11 @@ impl Inspector {
                 }
             });
             let (r_id, d_id) = (s.id.clone(), s.id.clone());
-            let detail = format!(
-                "{when}　{}{}",
-                lang.format_chars(s.chars),
-                diff.map(|d| format!("（{d}）")).unwrap_or_default()
-            );
+            let chars = lang.format_chars(s.chars);
+            let detail = match diff {
+                Some(d) => lang.t_args("inspector.snapshot_detail_diff", &[("when", &when), ("chars", &chars), ("diff", &d)]),
+                None => lang.t_args("inspector.snapshot_detail", &[("when", &when), ("chars", &chars)]),
+            };
             list = list.child(
                 div()
                     .id(SharedString::from(format!("snap-{}", s.id.as_str())))
@@ -863,6 +900,10 @@ impl Inspector {
                     ),
             );
         }
+        let can_undo = self
+            .restored_rev
+            .as_ref()
+            .is_some_and(|(rid, rev)| rid == &id && *rev == self.project.read(cx).project().revision());
         div()
             .id("inspector-snapshots")
             .size_full()
@@ -879,6 +920,28 @@ impl Inspector {
                         .on_click(cx.listener(|this, _, window, cx| this.take_snapshot(window, cx))),
                 ),
             )
+            .when(can_undo, |d| {
+                d.child(
+                    div()
+                        .id("snap-restored-bar")
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .bg(c.hover)
+                        .child(div().text_xs().text_color(c.muted).child(lang.t("snapshot.restored")))
+                        .child(
+                            Button::new("snap-undo-restore")
+                                .ghost()
+                                .xsmall()
+                                .label(lang.t("inspector.undo_restore"))
+                                .on_click(cx.listener(|this, _, window, cx| this.undo_restore(window, cx))),
+                        ),
+                )
+            })
             .child(list)
             .into_any_element()
     }
@@ -917,6 +980,8 @@ impl Render for Inspector {
             InspectorTab::Snapshots => self.render_snapshots(cx),
         };
         div()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &TreeUndo, window, cx| this.undo_restore(window, cx)))
             .size_full()
             .flex()
             .flex_col()

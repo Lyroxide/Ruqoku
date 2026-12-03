@@ -899,41 +899,311 @@ fn recovered_text_is_used_after_a_snapshot() {
     assert!(crate::recovery::pending(q.root()).is_empty());
 }
 
-#[test]
-fn interrupted_split_recovers() {
-    let mut completed = false;
+fn assert_no_journal_leftovers(root: &Path) {
+    let dir = root.join(".ruqoku").join("journal");
+    if let Ok(rd) = fs::read_dir(dir) {
+        let leftover: Vec<_> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".json"))
+            .collect();
+        assert!(leftover.is_empty(), "leftover journal records: {leftover:?}");
+    }
+}
+
+/// Stops a multi-file operation before every step (`CrashAt::new(n)`),
+/// reopens the project, and asserts that recovery yields either the exact
+/// state before or the exact state after, with no text lost (AS-15, AS-16).
+fn crash_at_every_step<S, R>(
+    setup: impl Fn() -> (Dir, S),
+    run: impl Fn(&mut Project, &S) -> R,
+    verify: impl Fn(usize, &Project, &S, &R, bool) -> bool,
+) {
+    let mut saw_rolled_back = false;
+    let mut saw_completed = false;
     for n in 0.. {
-        let (dir, mut p) = new_project(Template::Blank);
-        let a = written(&mut p, "A", "一\n二");
-        drop(p);
+        let (dir, state) = setup();
         let timing =
             Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
-        let mut p = Project::open_unlocked_with(&dir, SaveQueue::with(timing, Box::new(fsx::CrashAt::new(n))), Lang::En).unwrap();
-        let b = p.split(&a, &doc("一\n二"), Pos::new(1, 0), "B").unwrap().subject.unwrap();
+        let mut p =
+            Project::open_unlocked_with(&dir, SaveQueue::with(timing, Box::new(fsx::CrashAt::new(n))), Lang::En)
+                .unwrap();
+        let res = run(&mut p, &state);
         let crashed = p.queue().flush(Duration::from_secs(5)).is_err();
         drop(p);
         let q = Project::open_unlocked(&dir, Lang::En).unwrap();
+        assert_no_journal_leftovers(&dir);
+        let kinds: Vec<RepairKind> = q.repairs().iter().map(|r| r.kind.clone()).collect();
         if !crashed {
-            assert!(q.repairs().is_empty());
-            assert!(completed, "the commit point was never reached");
+            assert!(kinds.is_empty(), "clean finish should have no repairs: {kinds:?}");
+            assert!(verify(n, &q, &state, &res, true), "clean finish must be in after state");
+            assert!(saw_rolled_back, "never hit a pre-commit crash");
+            assert!(saw_completed, "never hit a post-commit crash");
             break;
         }
-        let kinds: Vec<RepairKind> = q.repairs().iter().map(|r| r.kind.clone()).collect();
-        match q.item(&b) {
-            Some(_) => {
-                completed = true;
-                assert_eq!(kinds, [RepairKind::OperationCompleted], "step {n}");
-                assert_eq!((body(&q, &a), body(&q, &b)), ("一".into(), "二".into()), "step {n}");
-            }
-            None => {
-                let expected: &[RepairKind] = if n == 0 { &[] } else { &[RepairKind::OperationRolledBack] };
-                assert_eq!(kinds, expected, "step {n}");
-                assert_eq!(body(&q, &a), "一\n二", "step {n}");
-                assert!(!q.item_dir(&b).exists(), "step {n}");
+        let is_after = verify(n, &q, &state, &res, false);
+        if is_after {
+            saw_completed = true;
+            assert_eq!(kinds, [RepairKind::OperationCompleted], "step {n}");
+        } else {
+            let expected: &[RepairKind] = if n == 0 { &[] } else { &[RepairKind::OperationRolledBack] };
+            assert_eq!(kinds, expected, "step {n}");
+            if n > 0 {
+                saw_rolled_back = true;
             }
         }
-        assert!(n < 50);
+        assert!(n < 100, "too many crash steps");
     }
+}
+
+#[test]
+fn interrupted_split_recovers() {
+    crash_at_every_step(
+        || {
+            let (dir, mut p) = new_project(Template::Blank);
+            let a = written(&mut p, "A", "一\n二");
+            drop(p);
+            (dir, a)
+        },
+        |p, a| p.split(a, &doc("一\n二"), Pos::new(1, 0), "B").unwrap().subject.unwrap(),
+        |n, q, a, b, _| match q.item(b) {
+            Some(_) => {
+                assert_eq!((body(q, a), body(q, b)), ("一".into(), "二".into()), "step {n}");
+                true
+            }
+            None => {
+                assert_eq!(body(q, a), "一\n二", "step {n}");
+                assert!(!q.item_dir(b).exists(), "step {n}");
+                false
+            }
+        },
+    );
+}
+
+#[test]
+fn interrupted_merge_recovers() {
+    crash_at_every_step(
+        || {
+            let (dir, mut p) = new_project(Template::Blank);
+            let a = written(&mut p, "A", "あ");
+            let b = written(&mut p, "B", "い");
+            let d = text(&mut p, ItemKind::Text, "D", Place::LastIn(b.clone()));
+            flush(&p);
+            drop(p);
+            (dir, (a, b, d))
+        },
+        |p, (a, b, _)| {
+            let plan = vec![a.clone(), b.clone()];
+            let input = MergeInput {
+                bodies: vec![doc("あ"), doc("い")],
+                synopses: vec![String::new(), String::new()],
+                notes: vec![String::new(), String::new()],
+            };
+            p.merge(&plan, input).unwrap();
+        },
+        |n, q, (a, b, d), _, _| {
+            let ms = q.manifest().manuscript.clone();
+            if q.in_trash(b) {
+                assert_eq!(titles(q, &ms), ["A"], "step {n}");
+                assert_eq!(titles(q, a), ["D"], "step {n}");
+                assert_eq!(body(q, a), "あ\n\nい", "step {n}");
+                assert_eq!(body(q, b), "い", "step {n}");
+                assert!(q.snapshots(a).list().iter().any(|s| s.reason == Some(Reason::Merge)), "step {n}");
+                assert!(q.snapshots(b).list().iter().any(|s| s.reason == Some(Reason::Merge)), "step {n}");
+                true
+            } else {
+                assert_eq!(titles(q, &ms), ["A", "B"], "step {n}");
+                assert_eq!(titles(q, b), ["D"], "step {n}");
+                assert_eq!((body(q, a), body(q, b)), ("あ".into(), "い".into()), "step {n}");
+                assert!(q.snapshots(a).list().is_empty(), "step {n}");
+                assert!(q.snapshots(b).list().is_empty(), "step {n}");
+                assert_eq!(q.item(d).unwrap().parent.as_ref(), Some(b), "step {n}");
+                false
+            }
+        },
+    );
+}
+
+#[test]
+fn interrupted_restore_snapshot_recovers() {
+    crash_at_every_step(
+        || {
+            let (dir, mut p) = new_project(Template::Blank);
+            let a = written(&mut p, "A", "初稿");
+            let snap = p.take_snapshot(&a, &doc("初稿"), SnapshotKind::Manual, "v1", None);
+            p.save_text(&a, doc("改稿"), vec![]);
+            flush(&p);
+            drop(p);
+            (dir, (a, snap.id))
+        },
+        |p, (a, snap)| {
+            let saved = p.snapshots(a).read(snap).unwrap();
+            p.restore_snapshot(a, &doc("改稿"), saved).unwrap();
+        },
+        |n, q, (a, _), _, _| {
+            let text = body(q, a);
+            let snaps = q.snapshots(a).list();
+            if text == "初稿" {
+                assert_eq!(snaps.len(), 2, "step {n}");
+                assert_eq!(snaps[0].reason, Some(Reason::Restore), "step {n}");
+                assert_eq!(q.snapshots(a).read(&snaps[0].id).unwrap().plain_text(), "改稿", "step {n}");
+                true
+            } else {
+                assert_eq!(text, "改稿", "step {n}");
+                assert_eq!(snaps.len(), 1, "step {n}");
+                false
+            }
+        },
+    );
+}
+
+#[test]
+fn interrupted_empty_trash_recovers() {
+    crash_at_every_step(
+        || {
+            let (dir, mut p) = new_project(Template::Blank);
+            let a = written(&mut p, "A", "消す一");
+            let b = written(&mut p, "B", "消す二");
+            let keep = written(&mut p, "Keep", "残す");
+            p.move_to_trash(&[a.clone(), b.clone()]).unwrap();
+            flush(&p);
+            drop(p);
+            (dir, (a, b, keep))
+        },
+        |p, _| {
+            assert_eq!(p.empty_trash(), 2);
+        },
+        |n, q, (a, b, keep), _, _| {
+            assert_eq!(body(q, keep), "残す", "step {n}");
+            if q.item(a).is_none() {
+                assert!(q.item(b).is_none(), "step {n}");
+                assert!(!q.item_dir(a).exists() && !q.item_dir(b).exists(), "step {n}");
+                true
+            } else {
+                assert!(q.in_trash(a) && q.in_trash(b), "step {n}");
+                assert_eq!((body(q, a), body(q, b)), ("消す一".into(), "消す二".into()), "step {n}");
+                false
+            }
+        },
+    );
+}
+
+#[test]
+fn interrupted_remove_value_recovers() {
+    crash_at_every_step(
+        || {
+            let (dir, mut p) = new_project(Template::Blank);
+            let a = written(&mut p, "A", "一");
+            let b = written(&mut p, "B", "二");
+            let red = p.manifest().labels[0].id.clone();
+            p.set_meta(&[a.clone(), b.clone()], MetaChange::Label(Some(red.clone()))).unwrap();
+            flush(&p);
+            drop(p);
+            (dir, (a, b, red))
+        },
+        |p, (_, _, red)| {
+            p.remove_value(ValueKind::Label, red).unwrap();
+        },
+        |n, q, (a, b, red), _, _| {
+            assert_eq!((body(q, a), body(q, b)), ("一".into(), "二".into()), "step {n}");
+            if q.manifest().label(red).is_none() {
+                assert_eq!(q.item(a).unwrap().label, None, "step {n}");
+                assert_eq!(q.item(b).unwrap().label, None, "step {n}");
+                true
+            } else {
+                assert_eq!(q.item(a).unwrap().label.as_deref(), Some(red.as_str()), "step {n}");
+                assert_eq!(q.item(b).unwrap().label.as_deref(), Some(red.as_str()), "step {n}");
+                false
+            }
+        },
+    );
+}
+
+#[test]
+fn interrupted_replace_in_project_recovers() {
+    crash_at_every_step(
+        || {
+            let (dir, mut p) = new_project(Template::Blank);
+            let a = written(&mut p, "猫の章", "猫が鳴く");
+            let b = written(&mut p, "B", "犬");
+            p.save_plain(&b, TextKind::Notes, "猫のメモ");
+            flush(&p);
+            drop(p);
+            (dir, (a, b))
+        },
+        |p, (a, b)| {
+            let items = [
+                Replacement {
+                    id: a.clone(),
+                    title: Some("犬の章".into()),
+                    texts: vec![(TextKind::Body, Text::Body(doc("猫が鳴く")), Text::Body(doc("犬が鳴く")))],
+                },
+                Replacement {
+                    id: b.clone(),
+                    title: None,
+                    texts: vec![(TextKind::Notes, Text::Plain("猫のメモ".into()), Text::Plain("犬のメモ".into()))],
+                },
+            ];
+            p.replace_in_project(&items).unwrap();
+        },
+        |n, q, (a, b), _, _| {
+            if body(q, a) == "犬が鳴く" {
+                assert_eq!(q.item(a).unwrap().title, "犬の章", "step {n}");
+                assert_eq!(q.plain_file(b, TextKind::Notes).read().unwrap(), "犬のメモ", "step {n}");
+                assert!(q.snapshots(a).list().iter().any(|s| s.reason == Some(Reason::Replace)), "step {n}");
+                true
+            } else {
+                assert_eq!(body(q, a), "猫が鳴く", "step {n}");
+                assert_eq!(q.item(a).unwrap().title, "猫の章", "step {n}");
+                assert_eq!(q.plain_file(b, TextKind::Notes).read().unwrap(), "猫のメモ", "step {n}");
+                assert!(q.snapshots(a).list().is_empty(), "step {n}");
+                false
+            }
+        },
+    );
+}
+
+#[test]
+fn interrupted_rebalance_recovers() {
+    crash_at_every_step(
+        || {
+            let (dir, mut p) = new_project(Template::Blank);
+            let a = written(&mut p, "A", "一");
+            let b = written(&mut p, "B", "二");
+            let c = written(&mut p, "C", "三");
+            // Give A and B identical order keys so inserting C between them forces a rebalance (PF-19).
+            let set_order = |p: &Project, id: &ItemId, key: &str| {
+                let path = p.item_dir(id).join("item.toml");
+                let mut d: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+                d["order"] = toml_edit::value(key);
+                fs::write(&path, d.to_string()).unwrap();
+            };
+            let (first, second, t1, t2) = if a < b { (a, b, "一", "二") } else { (b, a, "二", "一") };
+            set_order(&p, &first, "V");
+            set_order(&p, &second, "V");
+            set_order(&p, &c, "z");
+            drop(p);
+            (dir, (first, second, c, t1, t2))
+        },
+        |p, (first, _, c, _, _)| {
+            p.move_items(std::slice::from_ref(c), Place::After(first.clone())).unwrap();
+        },
+        |n, q, (first, second, c, t1, t2), _, _| {
+            let ms = q.manifest().manuscript.clone();
+            let children = q.children(&ms);
+            assert_eq!((body(q, first), body(q, second), body(q, c)), ((*t1).into(), (*t2).into(), "三".into()), "step {n}");
+            if children == [first.clone(), c.clone(), second.clone()] {
+                let orders: Vec<&str> = children.iter().map(|id| q.item(id).unwrap().order.as_str()).collect();
+                assert!(orders[0] < orders[1] && orders[1] < orders[2], "step {n}: {orders:?}");
+                true
+            } else {
+                assert_eq!(children, [first.clone(), second.clone(), c.clone()], "step {n}");
+                assert_eq!(q.item(first).unwrap().order, "V", "step {n}");
+                assert_eq!(q.item(second).unwrap().order, "V", "step {n}");
+                false
+            }
+        },
+    );
 }
 
 #[test]
@@ -970,6 +1240,30 @@ fn split_points() {
         let b = o.subject.unwrap();
         assert_eq!((body(&p, &a), body(&p, &b)), (head.to_string(), tail.to_string()), "{at:?}");
     }
+}
+
+#[test]
+fn split_keeps_children_on_original() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "一\n二\n三");
+    let c1 = text(&mut p, ItemKind::Text, "Child 1", Place::LastIn(a.clone()));
+    let c2 = text(&mut p, ItemKind::Folder, "Child 2", Place::LastIn(a.clone()));
+    let ms = p.manifest().manuscript.clone();
+
+    let o = p.split(&a, &doc("一\n二\n三"), Pos::new(1, 0), "A 2").unwrap();
+    let b = o.subject.unwrap();
+
+    // ED-50: the new part is a sibling after A, while A keeps its children.
+    assert_eq!(titles(&p, &ms), ["A", "A 2"]);
+    assert_eq!(titles(&p, &a), ["Child 1", "Child 2"]);
+    assert!(p.children(&b).is_empty());
+    assert_eq!(p.item(&c1).unwrap().parent.as_ref(), Some(&a));
+    assert_eq!(p.item(&c2).unwrap().parent.as_ref(), Some(&a));
+
+    let q = reopen(&p);
+    assert_eq!(titles(&q, &ms), ["A", "A 2"]);
+    assert_eq!(titles(&q, &a), ["Child 1", "Child 2"]);
+    assert!(q.children(&b).is_empty());
 }
 
 #[test]

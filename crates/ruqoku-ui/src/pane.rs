@@ -5,12 +5,12 @@ use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::*, px,
+    MouseButton, ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::*, px,
 };
 
 use ruqoku_core::count::{self, Counts};
@@ -777,6 +777,37 @@ impl Pane {
         (before, last)
     }
 
+    fn confirm_rewrite_utf8(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else { return };
+        let model = editor.read(cx).caret_source().clone();
+        if !model.read(cx).buffer().is_read_only() {
+            return;
+        }
+        let id = model.read(cx).item().clone();
+        let lang = cx.lang();
+        let confirmed = widgets::confirm(
+            &lang.t("doc.rewrite_utf8_confirm"),
+            Some(&lang.t("doc.rewrite_utf8_detail")),
+            "doc.rewrite_utf8",
+            window,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if confirmed.await {
+                let _ = this.update(cx, |this: &mut Pane, cx| {
+                    model.update(cx, |m, cx| {
+                        m.edit(cx, |b| b.set_read_only(false));
+                        cx.notify();
+                    });
+                    this.project.read(cx).queue_text(&id, cx);
+                    this.project.read(cx).queue().flush_soon();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn render_title(&self, read_only: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let c = chrome(cx);
@@ -789,8 +820,22 @@ impl Pane {
                 },
             ))
         };
-        let back = nav("pane-back", IconName::ArrowLeft, lang.t("pane.back"), self.can_go_back(), false, cx);
-        let forward = nav("pane-forward", IconName::ArrowRight, lang.t("pane.forward"), self.can_go_forward(), true, cx);
+        let back = nav(
+            "pane-back",
+            IconName::ArrowLeft,
+            widgets::tip_with_key(cx, "pane.back", "ruqoku::GoBack"),
+            self.can_go_back(),
+            false,
+            cx,
+        );
+        let forward = nav(
+            "pane-forward",
+            IconName::ArrowRight,
+            widgets::tip_with_key(cx, "pane.forward", "ruqoku::GoForward"),
+            self.can_go_forward(),
+            true,
+            cx,
+        );
         let p = self.project.read(cx).project();
         let text_kind = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
         let icon = match self.continuous.as_slice() {
@@ -840,7 +885,15 @@ impl Pane {
             .when_some(icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(c.muted)))
             .child(div().min_w_0().truncate().text_color(c.muted).child(before))
             .child(title)
-            .when(read_only, |d| d.child(div().text_xs().text_color(c.warning).child(lang.t("doc.read_only"))))
+            .when(read_only, |d| {
+                d.child(
+                    widgets::text_button("doc-read-only", lang.t("doc.read_only"))
+                        .text_xs()
+                        .text_color(c.warning)
+                        .aria_description(lang.t("doc.rewrite_utf8"))
+                        .on_click(cx.listener(|this, _, window, cx| this.confirm_rewrite_utf8(window, cx))),
+                )
+            })
             .when(self.locked, |d| d.child(div().text_xs().text_color(c.accent).child(lang.t("pane.locked"))))
     }
 
@@ -851,7 +904,7 @@ impl Pane {
         let labels =
             [lang.t("pane.split_right"), lang.t("pane.split_down"), lang.t("pane.lock"), lang.t("pane.close")];
         Button::new("pane-menu").ghost().xsmall().icon_tip(IconName::Ellipsis, lang.t("pane.menu")).dropdown_menu(
-            move |menu, _, _| {
+            move |menu, _, cx| {
                 let emit = |ev: PaneEvent| {
                     let w = weak.clone();
                     move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -859,16 +912,32 @@ impl Pane {
                     }
                 };
                 let w = weak.clone();
-                menu.item(PopupMenuItem::new(labels[0].clone()).disabled(!can_split).on_click(emit(PaneEvent::SplitRight)))
-                    .item(PopupMenuItem::new(labels[1].clone()).disabled(!can_split).on_click(emit(PaneEvent::SplitDown)))
-                    .item(PopupMenuItem::new(labels[2].clone()).checked(locked).on_click(move |_, window, cx| {
-                        let _ = w.update(cx, |p, cx| {
-                            p.set_locked(!p.locked, cx);
-                            p.focus(window, cx);
-                        });
-                    }))
-                    .separator()
-                    .item(PopupMenuItem::new(labels[3].clone()).disabled(!can_close).on_click(emit(PaneEvent::Close)))
+                menu.item(
+                    widgets::menu_item(labels[0].clone(), "ruqoku::SplitRight", cx)
+                        .disabled(!can_split)
+                        .on_click(emit(PaneEvent::SplitRight)),
+                )
+                .item(
+                    widgets::menu_item(labels[1].clone(), "ruqoku::SplitDown", cx)
+                        .disabled(!can_split)
+                        .on_click(emit(PaneEvent::SplitDown)),
+                )
+                .item(
+                    widgets::menu_item(labels[2].clone(), "ruqoku::ToggleLockPane", cx)
+                        .checked(locked)
+                        .on_click(move |_, window, cx| {
+                            let _ = w.update(cx, |p, cx| {
+                                p.set_locked(!p.locked, cx);
+                                p.focus(window, cx);
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    widgets::menu_item(labels[3].clone(), "ruqoku::ClosePane", cx)
+                        .disabled(!can_close)
+                        .on_click(emit(PaneEvent::Close)),
+                )
             },
         )
     }
@@ -909,6 +978,14 @@ impl Render for Pane {
         let accent = c.accent;
         let root = div()
             .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        this.focus(window, cx);
+                    }
+                }),
+            )
             .flex_1()
             .min_w_0()
             .h_full()
@@ -987,7 +1064,7 @@ impl Render for Pane {
                             .small()
                             .label(mode_label)
                             .accessibility_label(mode_name)
-                            .tooltip(lang.t("mode.toggle"))
+                            .tooltip(widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 // Buttons don't take focus, so the pane takes it (PN-4).
                                 this.focus(window, cx);

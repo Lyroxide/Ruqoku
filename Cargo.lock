@@ -5775,13 +5775,17 @@ name = "ruqoku-text"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "fontconfig-parser",
  "harfrust 0.16.0",
  "icu_properties",
  "icu_segmenter",
+ "memmap2",
  "read-fonts 0.47.0",
  "ruqoku-core",
+ "serde",
  "tempfile",
  "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
  "tracing",
  "write-fonts",
 ]

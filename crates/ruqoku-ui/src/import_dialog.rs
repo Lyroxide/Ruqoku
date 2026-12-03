@@ -158,7 +158,7 @@ impl ImportDialog {
         self.generation += 1;
         cx.notify();
         let Some(files) = self.files.clone() else { return };
-        let Ok(options) = self.choice.options() else { return };
+        let Ok(options) = self.choice.options_with_title(cx.t("import.numbered_title")) else { return };
         let (generation, basis) = (self.generation, self.basis);
         let read = cx.background_spawn(async move { read_all(&files, &options, basis) });
         self.reading = cx.spawn(async move |this, cx| {
@@ -357,7 +357,7 @@ impl Render for ImportDialog {
                 )
             });
         let skipped = (!self.skipped.is_empty()).then(|| {
-            let names = self.skipped.join("、");
+            let names = self.skipped.join(&lang.t("common.list_sep"));
             div()
                 .px_3()
                 .pb_1()

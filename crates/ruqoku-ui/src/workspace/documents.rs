@@ -5,7 +5,8 @@ use gpui_kit::{App, AppContext, Context, Task, Window};
 use ruqoku_core::doc::Document;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{
-    ItemId, MergeInput, SnapshotKind, StoreError, Text, TextKind, display_title, title_from_selection,
+    ItemId, ItemKind, MergeInput, MetaChange, SnapshotKind, StoreError, Text, TextKind, display_title,
+    title_from_selection,
 };
 use ruqoku_editor::Translate;
 
@@ -152,6 +153,7 @@ impl Workspace {
     pub(super) fn take_snapshots(&mut self, items: Vec<ItemId>, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
         let m = self.project.read(cx);
+        m.queue().flush_soon();
         let p = m.project();
         let (mut open, mut files) = (Vec::new(), Vec::new());
         for id in items.into_iter().filter(|id| p.is_document(id)) {
@@ -324,6 +326,27 @@ impl Workspace {
                 self.save_state(cx);
             }
             Err(e) => self.refused(e, cx),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn convert_items(&mut self, items: Vec<ItemId>, cx: &mut Context<Self>) {
+        let next = {
+            let p = self.project.read(cx).project();
+            if items.is_empty() || items.iter().any(|id| p.item(id).is_none_or(|i| i.kind == ItemKind::Root)) {
+                return;
+            }
+            if items.iter().all(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Text)) {
+                ItemKind::Folder
+            } else if items.iter().all(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Folder)) {
+                ItemKind::Text
+            } else {
+                return;
+            }
+        };
+        let r = self.project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(&items, MetaChange::Kind(next))));
+        if let Err(e) = r {
+            self.refused(e, cx);
         }
         cx.notify();
     }

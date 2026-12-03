@@ -20,8 +20,10 @@ use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_text::FontRegistry;
 
 use crate::actions::*;
+use crate::fonts_ui;
+use crate::menus;
 use crate::placement;
-use crate::settings_page::{AppFiles, SettingsEvent, SettingsPage, update_settings};
+use crate::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage, update_settings};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
 use crate::widgets;
@@ -51,6 +53,7 @@ pub fn toggle_language(cx: &mut App) {
         Lang::Ja => Lang::En,
     };
     update_settings(cx, |s| s.language = Some(next));
+    menus::install(cx);
     cx.refresh_windows();
 }
 
@@ -78,10 +81,31 @@ impl RuqokuApp {
         app.set_title(window, cx);
         app._subs.push(cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)));
         app._subs.push(cx.observe_global_in::<EditorConfig>(window, |app, window, cx| app.set_title(window, cx)));
+        app._subs.push(cx.observe_global_in::<fonts_ui::SystemCatalogue>(window, |app, _, cx| {
+            app.flush_font_notices(cx);
+        }));
         if let Some(p) = reopen {
             app.open_path(&p, false, window, cx);
         }
         app
+    }
+
+    fn flush_font_notices(&self, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspace().cloned() else { return };
+        let items = fonts_ui::drain_font_notices(cx);
+        if items.is_empty() {
+            return;
+        }
+        let notices = ws.read(cx).notices().clone();
+        notices.update(cx, |n, cx| {
+            for (msg, is_error) in items {
+                if is_error {
+                    n.error(msg, cx);
+                } else {
+                    n.text(msg, cx);
+                }
+            }
+        });
     }
 
     fn set_title(&self, window: &mut Window, cx: &App) {
@@ -160,6 +184,7 @@ impl RuqokuApp {
                 let mut recent = RecentList::load();
                 recent.touch(&root, &title, chars);
                 let _ = recent.save();
+                menus::install(cx);
                 self.screen_subs.clear();
                 self.screen_subs.push(cx.subscribe_in(
                     &ws,
@@ -172,6 +197,7 @@ impl RuqokuApp {
                 self.screen = Screen::Project(ws);
                 self.settings = None;
                 self.set_title(window, cx);
+                self.flush_font_notices(cx);
                 cx.notify();
             }
             Err(OpenError::Locked(LockError::OtherHost(info))) => {
@@ -275,8 +301,19 @@ impl RuqokuApp {
         let Some(then) = self.after_flush.take() else { return };
         ws.update(cx, |w, cx| w.commit_compositions(window, cx));
         match r {
-            Ok(()) if ws.read(cx).queue(cx).status() != SaveStatus::Saved => self.flush_then(then, window, cx),
-            Ok(()) => then(self, window, cx),
+            Ok(()) => match ws.read(cx).queue(cx).status() {
+                SaveStatus::Saved => then(self, window, cx),
+                SaveStatus::Conflict(path) => {
+                    self.settings = None;
+                    let notices = ws.update(cx, |w, cx| {
+                        w.open_compare(path, cx);
+                        w.notices().clone()
+                    });
+                    notices.update(cx, |n, cx| n.error(cx.t("save.conflict"), cx));
+                    cx.notify();
+                }
+                _ => self.flush_then(then, window, cx),
+            },
             Err(failures) => self.ask_failing(ws, &failures, then, window, cx),
         }
     }
@@ -322,6 +359,7 @@ impl RuqokuApp {
             let mut recent = RecentList::load();
             recent.update_count(&root, &title, chars);
             let _ = recent.save();
+            menus::install(cx);
         }
         self.discard_ok = false;
         let start = cx.new(StartScreen::new);
@@ -367,8 +405,13 @@ impl RuqokuApp {
         );
     }
 
-    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+    fn open_settings_at(&mut self, category: Option<Category>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.settings.clone() {
+            if let Some(cat) = category {
+                page.update(cx, |p, cx| p.set_category(cat, cx));
+            }
+            page.read(cx).focus_handle(cx).focus(window, cx);
+            cx.notify();
             return;
         }
         let project = self.workspace().map(|w| w.read(cx).project().downgrade());
@@ -376,7 +419,11 @@ impl RuqokuApp {
         if let Some(notices) = self.workspace().map(|w| w.read(cx).notices().clone()) {
             notices.update(cx, |n, cx| n.hover(false, cx));
         }
+        fonts_ui::refresh_system_catalogue(cx);
         let page = cx.new(|cx| SettingsPage::new(project, window, cx));
+        if let Some(cat) = category {
+            page.update(cx, |p, cx| p.set_category(cat, cx));
+        }
         self._subs.push(cx.subscribe_in(
             &page,
             window,
@@ -384,13 +431,62 @@ impl RuqokuApp {
                 SettingsEvent::Close => this.close_settings(&CloseSettings, window, cx),
                 SettingsEvent::AppSettingsChanged => {
                     theme::apply(Some(window), cx);
+                    menus::install(cx);
                     cx.notify();
+                }
+                SettingsEvent::Notice(msg, is_error) => {
+                    if let Some(ws) = this.workspace().cloned() {
+                        let notices = ws.read(cx).notices().clone();
+                        let msg = msg.clone();
+                        let is_error = *is_error;
+                        notices.update(cx, |n, cx| {
+                            if is_error {
+                                n.error(msg, cx);
+                            } else {
+                                n.text(msg, cx);
+                            }
+                        });
+                    }
                 }
             },
         ));
         page.read(cx).focus_handle(cx).focus(window, cx);
         self.settings = Some(page);
         cx.notify();
+    }
+
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(None, window, cx);
+    }
+
+    fn open_keyboard_shortcuts(&mut self, _: &OpenKeyboardShortcuts, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Some(Category::Keyboard), window, cx);
+    }
+
+    fn open_project_settings(&mut self, _: &OpenProjectSettings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace().is_some() {
+            self.open_settings_at(Some(Category::Project), window, cx);
+        }
+    }
+
+    fn open_recent(&mut self, a: &OpenRecentProject, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path(&a.path, false, window, cx);
+    }
+
+    fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        let name = lang.t("app.name_full");
+        let tagline = lang.t("app.tagline");
+        let msg = lang.t_args("app.about_title", &[("name", &name), ("version", env!("CARGO_PKG_VERSION"))]);
+        let detail = lang.t_args(
+            "app.about_detail",
+            &[
+                ("tagline", &tagline),
+                ("license", env!("CARGO_PKG_LICENSE")),
+                ("repo", env!("CARGO_PKG_REPOSITORY")),
+            ],
+        );
+        self.show_message(PromptLevel::Info, msg, Some(detail), window, cx);
     }
 
     fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -419,10 +515,14 @@ impl Render for RuqokuApp {
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_project))
+            .on_action(cx.listener(Self::open_recent))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::close_project))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::open_keyboard_shortcuts))
+            .on_action(cx.listener(Self::open_project_settings))
+            .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_settings))
             .size_full()
             .font_family(cx.global::<UiFont>().0.clone())
@@ -470,6 +570,9 @@ pub fn run() {
         };
         cx.set_global(EditorConfig::new(settings, registry));
         cx.set_global(files);
+        cx.set_global(fonts_ui::SystemCatalogue::default());
+        fonts_ui::init_imported_fonts(cx);
+        fonts_ui::refresh_system_catalogue(cx);
         let emergency = ruqoku_core::recovery::Emergency::new();
         emergency.install(std::thread::current().id());
         cx.set_global(EmergencyWriter(emergency));
@@ -485,6 +588,7 @@ pub fn run() {
         .detach();
         cx.set_global(UiFont(gpui_kit::component::ActiveTheme::theme(cx).font_family.clone()));
         install_keymap(cx);
+        menus::install(cx);
         #[cfg(target_os = "linux")]
         theme::ask_system(cx);
         theme::apply(None, cx);

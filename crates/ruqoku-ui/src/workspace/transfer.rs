@@ -129,7 +129,11 @@ impl Workspace {
         let model = self.project.read(cx);
         model.queue().flush_soon();
         let texts = model.export_texts_of(&subject, cx);
-        let manifest = model.project().manifest().clone();
+        let manifest = (!texts.is_empty()).then(|| model.project().manifest().clone());
+        let Some(manifest) = manifest else {
+            self.nothing_to_copy(cx);
+            return;
+        };
         self.copying = Some(cx.spawn(async move |ws, cx| {
             let mut docs = Vec::new();
             for (id, text) in texts {

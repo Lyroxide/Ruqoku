@@ -229,6 +229,8 @@ impl ShortcutEditor {
         let files = cx.global::<AppFiles>();
         files.queue.write_now(&files.keymap, Folder::Create, overrides.text().into_bytes());
         keymap::install(Keymap::new(keymap::platform(cx), &overrides), cx);
+        crate::menus::install(cx);
+        cx.refresh_windows();
         cx.notify();
     }
 

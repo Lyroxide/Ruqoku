@@ -9,6 +9,7 @@ mod nav;
 mod pos;
 mod rows;
 
+pub use element::{InvisibleKind, InvisibleMark};
 pub use find::{FindMatch, FindQuery};
 pub use pos::{DocPos, ViewSelection};
 
@@ -103,6 +104,7 @@ pub struct EditorView {
     ruby: Option<Entity<RubyPopover>>,
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
     find: Option<find::Find>,
+    last_invisibles: Vec<InvisibleMark>,
     source_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -165,6 +167,7 @@ impl EditorView {
             ruby: None,
             group: None,
             find: None,
+            last_invisibles: Vec::new(),
             source_subs: Vec::new(),
             _subs: subs,
         };
@@ -420,6 +423,11 @@ impl EditorView {
 
     pub fn zoom(&self) -> f32 {
         self.zoom
+    }
+
+    /// The invisible-character marks emitted in the last painted frame (ED-40).
+    pub fn invisible_marks(&self) -> &[InvisibleMark] {
+        &self.last_invisibles
     }
 
     pub fn set_mode(&mut self, mode: WritingMode, cx: &mut Context<Self>) {

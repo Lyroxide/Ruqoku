@@ -14,7 +14,7 @@ use ruqoku_text::Affinity;
 
 use super::{DocPos, EditorEvent, EditorView, ViewSelection};
 use crate::actions::*;
-use crate::config::{EditorConfig, Translate};
+use crate::config::Translate;
 use crate::ruby::{RubyPopover, RubyPopoverEvent};
 
 impl EditorView {
@@ -171,7 +171,8 @@ impl EditorView {
     }
 
     pub(super) fn insert_tab(&mut self, _: &InsertTab, _: &mut Window, cx: &mut Context<Self>) {
-        match cx.global::<EditorConfig>().settings().assists.tab_inserts {
+        let Some(s) = self.sources.get(self.sel.start().src) else { return };
+        match s.model.read(cx).config().tab_inserts {
             TabInserts::FullWidthSpace => self.insert_text("\u{3000}", false, cx),
             TabInserts::Tab => self.insert_text("\t", false, cx),
             TabInserts::Nothing => {}

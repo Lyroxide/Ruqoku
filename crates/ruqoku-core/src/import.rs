@@ -35,6 +35,8 @@ impl Source {
     }
 }
 
+pub const DEFAULT_NUMBERED_TITLE: &str = "{title} {n}";
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub source: Source,
@@ -42,11 +44,26 @@ pub struct Options {
     pub middle_dot_emphasis: bool,
     /// Lines matching this start a new document titled with the line (EX-11).
     pub separator: Option<Regex>,
+    /// Template for numbering unnamed parts after a symbol-only separator
+    /// (EX-11, ED-43), replacing `{title}` and `{n}`. Defaults to `"{title} {n}"`.
+    pub numbered_title: String,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { source: Source::Canonical, middle_dot_emphasis: true, separator: None }
+        Options {
+            source: Source::Canonical,
+            middle_dot_emphasis: true,
+            separator: None,
+            numbered_title: DEFAULT_NUMBERED_TITLE.into(),
+        }
+    }
+}
+
+impl Options {
+    pub fn with_numbered_title(mut self, template: impl Into<String>) -> Self {
+        self.numbered_title = template.into();
+        self
     }
 }
 
@@ -130,7 +147,16 @@ impl Choice {
                 Some(Regex::new(&self.pattern).map_err(|_| PatternError::Invalid)?)
             }
         };
-        Ok(Options { source: self.source, middle_dot_emphasis: self.middle_dot_emphasis, separator })
+        Ok(Options {
+            source: self.source,
+            middle_dot_emphasis: self.middle_dot_emphasis,
+            separator,
+            numbered_title: DEFAULT_NUMBERED_TITLE.into(),
+        })
+    }
+
+    pub fn options_with_title(&self, numbered_title: impl Into<String>) -> Result<Options, PatternError> {
+        Ok(self.options()?.with_numbered_title(numbered_title))
     }
 }
 
@@ -276,10 +302,32 @@ pub fn read(text: &str, title: &str, o: &Options) -> Vec<Imported> {
                 part.lines.drain(..lead);
             }
             let paras = part.lines.iter().map(|l| read_line(l, o)).collect();
-            let title = part.title.unwrap_or_else(|| format!("{title} {}", n + 1));
+            let title = part.title.unwrap_or_else(|| format_numbered_title(&o.numbered_title, title, n + 1));
             Imported { title, doc: Document::from_paragraphs(paras) }
         })
         .collect()
+}
+
+fn format_numbered_title(template: &str, title: &str, n: usize) -> String {
+    let tpl = if template.is_empty() { DEFAULT_NUMBERED_TITLE } else { template };
+    let num = n.to_string();
+    let mut out = String::new();
+    let mut rest = tpl;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let (val, len) = if rest.starts_with("{title}") {
+            (title, 7)
+        } else if rest.starts_with("{n}") {
+            (num.as_str(), 3)
+        } else {
+            ("{", 1)
+        };
+        out.push_str(val);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn read_line(line: &str, o: &Options) -> Paragraph {
@@ -492,6 +540,10 @@ mod tests {
         assert_eq!(titles(&docs), ["話", "話 2", "話 3"]);
         assert_eq!(docs.iter().map(|d| d.doc.plain_text()).collect::<Vec<_>>(), ["一", "二", "三"]);
         assert_eq!(titles(&read("＊＊＊\n一\n＊＊＊\n二", "話", &o)), ["話 1", "話 2"]);
+        let custom = Choice { split: Split::Asterisks, ..Choice::default() }
+            .options_with_title("{title}（{n}）")
+            .unwrap();
+        assert_eq!(titles(&read("＊＊＊\n一\n＊＊＊\n二", "話{n}", &custom)), ["話{n}（1）", "話{n}（2）"]);
         assert_eq!(titles(&read("＊＊＊\n", "話", &o)), ["話"]);
         let o = Choice { split: Split::Episodes, ..Choice::default() }.options().unwrap();
         let docs = read("第一話　始まり\n\n本文\n\n第二話\n", "f", &o);

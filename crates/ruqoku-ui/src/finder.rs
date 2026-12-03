@@ -1,8 +1,10 @@
+use std::ops::Range;
+
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::fuzzy;
@@ -47,6 +49,8 @@ struct Entry {
 }
 
 const ROWS: usize = 50;
+const ROW: f32 = 28.0;
+const MAX_LIST_H: f32 = 380.0;
 
 pub struct Finder {
     kind: FinderKind,
@@ -55,6 +59,7 @@ pub struct Finder {
     index: usize,
     input: Entity<InputState>,
     focus: FocusHandle,
+    scroll: UniformListScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -94,7 +99,16 @@ impl Finder {
             }),
         ];
         input.update(cx, |s, cx| s.focus(window, cx));
-        let mut f = Finder { kind, entries, shown: Vec::new(), index: 0, input, focus: cx.focus_handle(), _subs: subs };
+        let mut f = Finder {
+            kind,
+            entries,
+            shown: Vec::new(),
+            index: 0,
+            input,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            _subs: subs,
+        };
         f.refilter(cx);
         f
     }
@@ -124,6 +138,7 @@ impl Finder {
             })
             .collect();
         self.index = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -131,6 +146,7 @@ impl Finder {
         let n = self.shown.len() as isize;
         if n > 0 {
             self.index = (self.index as isize + d).rem_euclid(n) as usize;
+            self.scroll.scroll_to_item(self.index, ScrollStrategy::Nearest);
             cx.notify();
         }
     }
@@ -141,6 +157,45 @@ impl Finder {
             Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), other_pane }),
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
         }
+    }
+
+    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = chrome(cx);
+        let mut out = Vec::with_capacity(range.len());
+        for row in range {
+            let Some((i, hits)) = self.shown.get(row) else { break };
+            let e = &self.entries[*i];
+            let mut label = div().flex().min_w_0().truncate();
+            for (k, ch) in e.label.chars().enumerate() {
+                let s = div().child(ch.to_string());
+                label = label.child(if hits.contains(&k) { s.text_color(c.accent) } else { s });
+            }
+            out.push(
+                div()
+                    .id(SharedString::from(format!("finder-{i}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(e.label.clone())
+                    .aria_selected(row == self.index)
+                    .when(!e.detail.is_empty(), |d| d.aria_description(e.detail.clone()))
+                    .h(px(ROW))
+                    .px_3()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .when(row == self.index, |d| d.bg(c.selected))
+                    .hover(|d| d.bg(c.hover))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(label)
+                    .child(div().flex_none().text_xs().text_color(c.muted).child(e.detail.clone()))
+                    .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+                        this.confirm(row, ev.modifiers().alt, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
     }
 }
 
@@ -191,50 +246,39 @@ fn command_entries(lang: Lang, cx: &App) -> Vec<Entry> {
 impl Render for Finder {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
-        let mut list = div()
-            .id("finder-list")
-            .role(Role::ListBox)
-            .aria_label(cx.t(match self.kind {
-                FinderKind::Items => "cmd.quick_open",
-                FinderKind::Commands => "cmd.command_palette",
-            }))
-            .flex()
-            .flex_col()
-            .max_h(px(380.0))
-            .overflow_hidden();
-        if self.shown.is_empty() {
-            list = list.child(div().px_3().py_2().text_sm().text_color(c.muted).child(cx.t("finder.nothing")));
-        }
-        for (row, (i, hits)) in self.shown.iter().enumerate() {
-            let e = &self.entries[*i];
-            let mut label = div().flex().min_w_0().truncate();
-            for (k, ch) in e.label.chars().enumerate() {
-                let s = div().child(ch.to_string());
-                label = label.child(if hits.contains(&k) { s.text_color(c.accent) } else { s });
-            }
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("finder-{i}")))
-                    .role(Role::ListBoxOption)
-                    .aria_label(e.label.clone())
-                    .aria_selected(row == self.index)
-                    .when(!e.detail.is_empty(), |d| d.aria_description(e.detail.clone()))
-                    .px_3()
-                    .py_1()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .when(row == self.index, |d| d.bg(c.selected))
-                    .hover(|d| d.bg(c.hover))
-                    .flex()
-                    .justify_between()
-                    .gap_3()
-                    .child(label)
-                    .child(div().flex_none().text_xs().text_color(c.muted).child(e.detail.clone()))
-                    .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
-                        this.confirm(row, ev.modifiers().alt, cx)
-                    })),
-            );
-        }
+        let list_label = cx.t(match self.kind {
+            FinderKind::Items => "cmd.quick_open",
+            FinderKind::Commands => "cmd.command_palette",
+        });
+        let list = if self.shown.is_empty() {
+            div()
+                .id("finder-list")
+                .role(Role::ListBox)
+                .aria_label(list_label)
+                .px_3()
+                .py_2()
+                .text_sm()
+                .text_color(c.muted)
+                .child(cx.t("finder.nothing"))
+                .into_any_element()
+        } else {
+            let h = (self.shown.len() as f32 * ROW).min(MAX_LIST_H);
+            div()
+                .id("finder-list")
+                .role(Role::ListBox)
+                .aria_label(list_label)
+                .h(px(h))
+                .child(
+                    uniform_list(
+                        "finder-rows",
+                        self.shown.len(),
+                        cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full(),
+                )
+                .into_any_element()
+        };
         let panel = div()
             .key_context(CHOOSER)
             .track_focus(&self.focus)

@@ -8,6 +8,7 @@ use ruqoku_core::doc::Document;
 use ruqoku_core::export::Site;
 use ruqoku_core::history::Sequence;
 use ruqoku_core::project::ItemId;
+use ruqoku_core::settings::TabInserts;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocConfig {
@@ -15,6 +16,7 @@ pub struct DocConfig {
     /// Closing brackets watched by the `。」` warning, or empty when it is off (TA-13).
     pub warn_closing: Vec<char>,
     pub indent_pasted: bool,
+    pub tab_inserts: TabInserts,
     pub sites: Vec<Site>,
 }
 
@@ -24,6 +26,7 @@ impl Default for DocConfig {
             assist: AssistConfig::default(),
             warn_closing: vec!['」', '』'],
             indent_pasted: false,
+            tab_inserts: TabInserts::FullWidthSpace,
             sites: Vec::new(),
         }
     }

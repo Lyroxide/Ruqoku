@@ -14,6 +14,26 @@ use super::EditorView;
 use super::geom::Geom;
 use crate::config::{self, EditorConfig};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvisibleKind {
+    FullWidthSpace,
+    HalfWidthSpace,
+    Tab,
+    ParagraphEnd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InvisibleMark {
+    pub kind: InvisibleKind,
+    pub bounds: Bounds<Pixels>,
+}
+
+pub(super) struct InvisibleDraw {
+    pub mark: InvisibleMark,
+    pub color: Hsla,
+    pub polylines: Vec<Vec<Point<Pixels>>>,
+}
+
 pub(super) enum Draw {
     Glyph { origin: Point<Pixels>, font: FontId, glyph: u32, size: f32, color: Hsla },
     Svg { bounds: Bounds<Pixels>, key: SharedString, data: Arc<[u8]>, color: Hsla },
@@ -39,6 +59,7 @@ pub(super) struct Frame {
     pub found_current: Hsla,
     pub draws: Vec<Draw>,
     pub quads: Vec<(Bounds<Pixels>, Hsla)>,
+    pub invisibles: Vec<InvisibleDraw>,
     pub lines: Vec<Stroke>,
     pub caret: Option<(Bounds<Pixels>, Hsla)>,
     pub vertical: bool,
@@ -183,6 +204,9 @@ impl Element for EditorElement {
             for (b, c) in &f.quads {
                 window.paint_quad(fill(*b, *c));
             }
+            for inv in &f.invisibles {
+                paint_invisible(window, inv);
+            }
             for d in &f.draws {
                 match d {
                     Draw::Glyph { origin, font, glyph, size, color } => {
@@ -240,6 +264,36 @@ impl Element for EditorElement {
                 window.paint_quad(fill(r, c));
             }
         });
+    }
+}
+
+fn paint_invisible(window: &mut Window, inv: &InvisibleDraw) {
+    match inv.mark.kind {
+        InvisibleKind::FullWidthSpace => {
+            window.paint_quad(outline(inv.mark.bounds, inv.color, gpui_kit::BorderStyle::Solid));
+        }
+        InvisibleKind::HalfWidthSpace => {
+            window.paint_quad(fill(inv.mark.bounds, inv.color));
+        }
+        InvisibleKind::Tab | InvisibleKind::ParagraphEnd => {
+            for pts in &inv.polylines {
+                paint_polyline(window, pts, 1.0, inv.color);
+            }
+        }
+    }
+}
+
+fn paint_polyline(window: &mut Window, pts: &[Point<Pixels>], thickness: f32, color: Hsla) {
+    if pts.len() < 2 {
+        return;
+    }
+    let mut pb = PathBuilder::stroke(px(thickness));
+    pb.move_to(pts[0]);
+    for &p in &pts[1..] {
+        pb.line_to(p);
+    }
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
     }
 }
 

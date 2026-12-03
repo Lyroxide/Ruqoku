@@ -7,6 +7,7 @@ use super::{APP_VERSION, FORMAT, ValueKind, WritingMode};
 use crate::count::CountBasis;
 use crate::export::{ExportOptions, Site};
 use crate::i18n::Lang;
+use crate::settings::AssistSettings;
 use crate::timestamp::Timestamp;
 use crate::util;
 
@@ -72,6 +73,10 @@ pub struct Manifest {
     pub trash: ItemId,
     /// Whether the `。」` warning is on for this project (TA-13 "Ignore in this project").
     pub warn_period: bool,
+    /// Whether the project uses the application's typing-assist defaults (§15).
+    pub use_app_assists: bool,
+    /// Project-level typing-assist overrides, applied when `use_app_assists` is false (§15).
+    pub assists: Option<AssistSettings>,
     /// The renamable titles of the label and status fields (MD-2).
     pub label_title: String,
     pub status_title: String,
@@ -109,6 +114,8 @@ impl Manifest {
             research,
             trash,
             warn_period: true,
+            use_app_assists: true,
+            assists: None,
             label_title: lang.t("field.label"),
             status_title: lang.t("field.status"),
             labels: LABELS
@@ -138,6 +145,22 @@ impl Manifest {
             crlf: false,
             bom: false,
         }
+    }
+
+    /// The effective typing-assist settings for this project (§15): the
+    /// application's when `use_app_assists` is on, otherwise the project's
+    /// overrides. Project-wide `warn_period == false` (TA-13) suppresses
+    /// the period-before-bracket warning in either case.
+    pub fn effective_assists(&self, app: &AssistSettings) -> AssistSettings {
+        let mut a = if self.use_app_assists {
+            app.clone()
+        } else {
+            self.assists.clone().unwrap_or_else(|| app.clone())
+        };
+        if !self.warn_period {
+            a.warn_period = false;
+        }
+        a
     }
 
     pub fn label(&self, id: &str) -> Option<&Label> {
@@ -220,7 +243,11 @@ impl Manifest {
         d["export"]["separator_blank_lines"] = value(self.separator_blank_lines as i64);
         d["export"]["separator_line"] = value(&self.separator_line);
         tbl(&mut d, "assists");
+        d["assists"]["use_app_defaults"] = value(self.use_app_assists);
         d["assists"]["warn_period_before_bracket"] = value(self.warn_period);
+        if let Some(t) = d.get_mut("assists").and_then(|v| v.as_table_mut()) {
+            write_assists(t, self.assists.as_ref());
+        }
         tbl(&mut d, "fields");
         d["fields"]["label_title"] = value(&self.label_title);
         d["fields"]["status_title"] = value(&self.status_title);
@@ -271,6 +298,8 @@ impl Manifest {
                 .clamp(0, 20) as usize,
             separator_line: s_of(get("export", "separator_line")).unwrap_or_default(),
             warn_period: get("assists", "warn_period_before_bracket").and_then(|v| v.as_bool()).unwrap_or(true),
+            use_app_assists: get("assists", "use_app_defaults").and_then(|v| v.as_bool()).unwrap_or(true),
+            assists: d.get("assists").and_then(|v| v.as_table_like()).and_then(read_assists),
             manuscript: root("manuscript")?,
             research: root("research")?,
             trash: root("trash")?,
@@ -341,5 +370,116 @@ fn write_rows<'a>(
         d.remove(key);
     } else {
         d[key] = TItem::ArrayOfTables(out);
+    }
+}
+
+const ASSIST_KEYS: [&str; 11] = [
+    "bracket_pairing",
+    "pairs",
+    "wrap_selection",
+    "convert_notation",
+    "indent_manuscript",
+    "indent_elsewhere",
+    "indent_suppressing",
+    "indent_pasted",
+    "warn_period",
+    "warn_closing",
+    "tab_inserts",
+];
+
+fn write_assists(t: &mut Table, assists: Option<&AssistSettings>) {
+    let Some(a) = assists else {
+        for k in ASSIST_KEYS {
+            t.remove(k);
+        }
+        return;
+    };
+    t["bracket_pairing"] = value(a.bracket_pairing);
+    t["pairs"] = value(&a.pairs);
+    t["wrap_selection"] = value(a.wrap_selection);
+    t["convert_notation"] = value(a.convert_notation);
+    t["indent_manuscript"] = value(a.indent_manuscript);
+    t["indent_elsewhere"] = value(a.indent_elsewhere);
+    match &a.indent_suppressing {
+        Some(s) => t["indent_suppressing"] = value(s),
+        None => {
+            t.remove("indent_suppressing");
+        }
+    }
+    t["indent_pasted"] = value(a.indent_pasted);
+    t["warn_period"] = value(a.warn_period);
+    t["warn_closing"] = value(&a.warn_closing);
+    t["tab_inserts"] = value(util::name_of(&a.tab_inserts));
+}
+
+fn read_assists(t: &dyn toml_edit::TableLike) -> Option<AssistSettings> {
+    let use_app = t.get("use_app_defaults").and_then(|v| v.as_bool()).unwrap_or(true);
+    let any = ASSIST_KEYS.iter().any(|k| t.get(k).is_some());
+    if use_app && !any {
+        return None;
+    }
+    let d = AssistSettings::default();
+    let b = |k: &str, def: bool| t.get(k).and_then(|v| v.as_bool()).unwrap_or(def);
+    let s = |k: &str, def: String| t.get(k).and_then(|v| v.as_str()).map(str::to_string).unwrap_or(def);
+    Some(AssistSettings {
+        bracket_pairing: b("bracket_pairing", d.bracket_pairing),
+        pairs: s("pairs", d.pairs),
+        wrap_selection: b("wrap_selection", d.wrap_selection),
+        convert_notation: b("convert_notation", d.convert_notation),
+        indent_manuscript: b("indent_manuscript", d.indent_manuscript),
+        indent_elsewhere: b("indent_elsewhere", d.indent_elsewhere),
+        indent_suppressing: t.get("indent_suppressing").and_then(|v| v.as_str()).map(str::to_string),
+        indent_pasted: b("indent_pasted", d.indent_pasted),
+        warn_period: b("warn_period", d.warn_period),
+        warn_closing: s("warn_closing", d.warn_closing),
+        tab_inserts: named(t.get("tab_inserts")).unwrap_or(d.tab_inserts),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::TabInserts;
+
+    #[test]
+    fn project_assists_override_round_trips_and_stays_compatible() {
+        let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
+        let mut m = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja);
+        assert!(m.use_app_assists);
+        assert!(m.assists.is_none());
+        let app = AssistSettings { pairs: "「」".into(), ..AssistSettings::default() };
+        assert_eq!(m.effective_assists(&app), app);
+
+        let toml = m.to_toml();
+        let back = Manifest::from_toml(&toml, Lang::Ja).unwrap();
+        assert!(back.use_app_assists && back.assists.is_none() && back.warn_period);
+
+        // Legacy manifest with only warn_period_before_bracket = false still works.
+        let legacy = toml.replace("use_app_defaults = true\n", "").replace(
+            "warn_period_before_bracket = true",
+            "warn_period_before_bracket = false",
+        );
+        let back = Manifest::from_toml(&legacy, Lang::Ja).unwrap();
+        assert!(back.use_app_assists && back.assists.is_none() && !back.warn_period);
+        assert!(!back.effective_assists(&app).warn_period);
+
+        // Project overrides replace app defaults when use_app_assists is off.
+        m.use_app_assists = false;
+        m.assists = Some(AssistSettings {
+            bracket_pairing: false,
+            pairs: "「」『』".into(),
+            indent_manuscript: false,
+            indent_elsewhere: true,
+            indent_suppressing: Some("「".into()),
+            indent_pasted: true,
+            warn_period: false,
+            warn_closing: "」".into(),
+            tab_inserts: TabInserts::Tab,
+            ..AssistSettings::default()
+        });
+        let back = Manifest::from_toml(&m.to_toml(), Lang::Ja).unwrap();
+        assert!(!back.use_app_assists);
+        assert_eq!(back.assists, m.assists);
+        assert_eq!(back.effective_assists(&app), m.assists.clone().unwrap());
     }
 }

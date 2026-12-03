@@ -1,0 +1,341 @@
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{IconName, Sizable};
+use gpui_kit::{
+    Action, AnyElement, App, Context, InteractiveElement, IntoElement, Menu, MenuItem, MouseButton, OsAction,
+    ParentElement, Window, div,
+};
+
+use ruqoku_core::recent::RecentList;
+use ruqoku_editor::actions as ed;
+use ruqoku_editor::{EditorConfig, Translate};
+
+use crate::actions::*;
+use crate::widgets::{self, IconButton};
+
+#[derive(Clone)]
+enum Entry {
+    Command {
+        label_key: &'static str,
+        cmd_id: &'static str,
+        action: fn() -> Box<dyn Action>,
+        os_action: Option<OsAction>,
+        checked: Option<fn(&App) -> bool>,
+    },
+    Submenu {
+        label_key: &'static str,
+        items: &'static [Entry],
+    },
+    Recent,
+    Separator,
+}
+
+struct TopMenu {
+    label_key: &'static str,
+    items: &'static [Entry],
+}
+
+const fn cmd(label_key: &'static str, cmd_id: &'static str, action: fn() -> Box<dyn Action>) -> Entry {
+    Entry::Command { label_key, cmd_id, action, os_action: None, checked: None }
+}
+
+const fn os_cmd(
+    label_key: &'static str,
+    cmd_id: &'static str,
+    action: fn() -> Box<dyn Action>,
+    os_action: OsAction,
+) -> Entry {
+    Entry::Command { label_key, cmd_id, action, os_action: Some(os_action), checked: None }
+}
+
+const fn toggle_cmd(
+    label_key: &'static str,
+    cmd_id: &'static str,
+    action: fn() -> Box<dyn Action>,
+    checked: fn(&App) -> bool,
+) -> Entry {
+    Entry::Command { label_key, cmd_id, action, os_action: None, checked: Some(checked) }
+}
+
+fn typewriter_on(cx: &App) -> bool {
+    cx.try_global::<EditorConfig>().is_some_and(|c| c.settings().typewriter_scrolling)
+}
+
+fn invisibles_on(cx: &App) -> bool {
+    cx.try_global::<EditorConfig>().is_some_and(|c| c.settings().show_invisibles)
+}
+
+const COPY_AS_ITEMS: &[Entry] = &[
+    cmd("cmd.copy_kakuyomu", "ruqoku::CopyKakuyomu", || Box::new(CopyKakuyomu)),
+    cmd("cmd.copy_narou", "ruqoku::CopyNarou", || Box::new(CopyNarou)),
+    cmd("cmd.copy_plain_readings", "ruqoku::CopyPlainReadings", || Box::new(CopyPlainReadings)),
+    cmd("cmd.copy_plain_text", "ruqoku::CopyPlainText", || Box::new(CopyPlainText)),
+];
+
+const FILE_ITEMS: &[Entry] = &[
+    cmd("cmd.new_project", "ruqoku::NewProject", || Box::new(NewProject)),
+    cmd("cmd.open_project", "ruqoku::OpenProject", || Box::new(OpenProject)),
+    Entry::Recent,
+    Entry::Separator,
+    cmd("cmd.new_document", "ruqoku::NewDocument", || Box::new(NewDocument)),
+    cmd("cmd.new_folder", "ruqoku::NewFolder", || Box::new(NewFolder)),
+    Entry::Separator,
+    cmd("cmd.import_text_files", "ruqoku::ImportTextFiles", || Box::new(ImportTextFiles)),
+    cmd("cmd.export", "ruqoku::Export", || Box::new(Export)),
+    cmd("cmd.copy_for_posting", "ruqoku::CopyForPosting", || Box::new(CopyForPosting)),
+    Entry::Submenu { label_key: "menu.copy_as", items: COPY_AS_ITEMS },
+    Entry::Separator,
+    cmd("cmd.save_now", "ruqoku::SaveNow", || Box::new(SaveNow)),
+    cmd("cmd.take_snapshot", "ruqoku::TakeSnapshot", || Box::new(TakeSnapshot)),
+    cmd("cmd.take_snapshot_titled", "ruqoku::TakeSnapshotTitled", || Box::new(TakeSnapshotTitled)),
+    Entry::Separator,
+    cmd("cmd.open_settings", "ruqoku::OpenSettings", || Box::new(OpenSettings)),
+    cmd("cmd.close_project", "ruqoku::CloseProject", || Box::new(CloseProject)),
+    cmd("cmd.quit", "ruqoku::Quit", || Box::new(Quit)),
+];
+
+const EDIT_ITEMS: &[Entry] = &[
+    os_cmd("cmd.undo", "rq_editor::Undo", || Box::new(ed::Undo), OsAction::Undo),
+    os_cmd("cmd.redo", "rq_editor::Redo", || Box::new(ed::Redo), OsAction::Redo),
+    Entry::Separator,
+    os_cmd("cmd.cut", "rq_editor::Cut", || Box::new(ed::Cut), OsAction::Cut),
+    os_cmd("cmd.copy", "rq_editor::Copy", || Box::new(ed::Copy), OsAction::Copy),
+    os_cmd("cmd.paste", "rq_editor::Paste", || Box::new(ed::Paste), OsAction::Paste),
+    cmd("cmd.paste_without_assists", "rq_editor::PasteWithoutAssists", || Box::new(ed::PasteWithoutAssists)),
+    cmd("cmd.copy_plain_reading", "rq_editor::CopyPlainReading", || Box::new(ed::CopyPlainReading)),
+    os_cmd("cmd.select_all", "rq_editor::SelectAll", || Box::new(ed::SelectAll), OsAction::SelectAll),
+    Entry::Separator,
+    cmd("cmd.find", "ruqoku::Find", || Box::new(Find)),
+    cmd("cmd.replace", "ruqoku::Replace", || Box::new(Replace)),
+    cmd("cmd.find_next", "ruqoku::FindNext", || Box::new(FindNext)),
+    cmd("cmd.find_previous", "ruqoku::FindPrevious", || Box::new(FindPrevious)),
+    cmd("cmd.find_in_project", "ruqoku::FindInProject", || Box::new(FindInProject)),
+    Entry::Separator,
+    cmd("cmd.ruby", "rq_editor::Ruby", || Box::new(ed::Ruby)),
+    cmd("cmd.emphasis", "rq_editor::Emphasis", || Box::new(ed::Emphasis)),
+    cmd("cmd.format_indentation", "rq_editor::FormatIndentation", || Box::new(ed::FormatIndentation)),
+    cmd("cmd.quick_fix", "rq_editor::QuickFix", || Box::new(ed::QuickFix)),
+];
+
+const VIEW_ITEMS: &[Entry] = &[
+    cmd("cmd.toggle_continuous", "ruqoku::ToggleContinuous", || Box::new(ToggleContinuous)),
+    cmd("cmd.toggle_writing_mode", "rq_editor::ToggleWritingMode", || Box::new(ed::ToggleWritingMode)),
+    Entry::Separator,
+    cmd("cmd.toggle_tree", "ruqoku::ToggleTree", || Box::new(ToggleTree)),
+    cmd("cmd.toggle_inspector", "ruqoku::ToggleInspector", || Box::new(ToggleInspector)),
+    Entry::Separator,
+    cmd("cmd.split_right", "ruqoku::SplitRight", || Box::new(SplitRight)),
+    cmd("cmd.split_down", "ruqoku::SplitDown", || Box::new(SplitDown)),
+    cmd("cmd.close_pane", "ruqoku::ClosePane", || Box::new(ClosePane)),
+    cmd("cmd.toggle_lock_pane", "ruqoku::ToggleLockPane", || Box::new(ToggleLockPane)),
+    Entry::Separator,
+    cmd("cmd.zoom_in", "rq_editor::ZoomIn", || Box::new(ed::ZoomIn)),
+    cmd("cmd.zoom_out", "rq_editor::ZoomOut", || Box::new(ed::ZoomOut)),
+    cmd("cmd.zoom_reset", "rq_editor::ZoomReset", || Box::new(ed::ZoomReset)),
+    Entry::Separator,
+    toggle_cmd("cmd.toggle_typewriter", "ruqoku::ToggleTypewriterScrolling", || Box::new(ToggleTypewriterScrolling), typewriter_on),
+    toggle_cmd("cmd.toggle_invisibles", "ruqoku::ToggleInvisibleCharacters", || Box::new(ToggleInvisibleCharacters), invisibles_on),
+    Entry::Separator,
+    cmd("cmd.quick_open", "ruqoku::QuickOpen", || Box::new(QuickOpen)),
+    cmd("cmd.command_palette", "ruqoku::CommandPalette", || Box::new(CommandPalette)),
+];
+
+const DOCUMENT_ITEMS: &[Entry] = &[
+    cmd("cmd.take_snapshot", "ruqoku::TakeSnapshot", || Box::new(TakeSnapshot)),
+    cmd("cmd.take_snapshot_titled", "ruqoku::TakeSnapshotTitled", || Box::new(TakeSnapshotTitled)),
+    cmd("cmd.open_snapshots", "ruqoku::OpenSnapshots", || Box::new(OpenSnapshots)),
+    Entry::Separator,
+    cmd("cmd.split_at_caret", "ruqoku::SplitAtCaret", || Box::new(SplitAtCaret)),
+    cmd("cmd.split_with_title", "ruqoku::SplitWithTitle", || Box::new(SplitWithTitle)),
+    cmd("cmd.merge", "ruqoku::Merge", || Box::new(Merge)),
+    Entry::Separator,
+    cmd("cmd.duplicate", "ruqoku::Duplicate", || Box::new(Duplicate)),
+    cmd("cmd.convert_item", "ruqoku::ConvertItem", || Box::new(ConvertItem)),
+    cmd("cmd.tree_trash", "ruqoku::TreeTrash", || Box::new(TreeTrash)),
+];
+
+const PROJECT_ITEMS: &[Entry] = &[
+    cmd("cmd.open_project_settings", "ruqoku::OpenProjectSettings", || Box::new(OpenProjectSettings)),
+    cmd("cmd.open_snapshots", "ruqoku::OpenSnapshots", || Box::new(OpenSnapshots)),
+    Entry::Separator,
+    cmd("cmd.empty_trash", "ruqoku::EmptyTrash", || Box::new(EmptyTrash)),
+];
+
+const WINDOW_ITEMS: &[Entry] = &[
+    cmd("cmd.focus_pane_left", "ruqoku::FocusPaneLeft", || Box::new(FocusPaneLeft)),
+    cmd("cmd.focus_pane_right", "ruqoku::FocusPaneRight", || Box::new(FocusPaneRight)),
+    cmd("cmd.focus_pane_up", "ruqoku::FocusPaneUp", || Box::new(FocusPaneUp)),
+    cmd("cmd.focus_pane_down", "ruqoku::FocusPaneDown", || Box::new(FocusPaneDown)),
+    Entry::Separator,
+    cmd("cmd.go_back", "ruqoku::GoBack", || Box::new(GoBack)),
+    cmd("cmd.go_forward", "ruqoku::GoForward", || Box::new(GoForward)),
+    cmd("cmd.previous_document", "ruqoku::PreviousDocument", || Box::new(PreviousDocument)),
+    cmd("cmd.next_document", "ruqoku::NextDocument", || Box::new(NextDocument)),
+];
+
+const HELP_ITEMS: &[Entry] = &[
+    cmd("cmd.open_keyboard_shortcuts", "ruqoku::OpenKeyboardShortcuts", || Box::new(OpenKeyboardShortcuts)),
+    cmd("cmd.about", "ruqoku::About", || Box::new(About)),
+];
+
+const TOP_MENUS: &[TopMenu] = &[
+    TopMenu { label_key: "menu.file", items: FILE_ITEMS },
+    TopMenu { label_key: "menu.edit", items: EDIT_ITEMS },
+    TopMenu { label_key: "menu.view", items: VIEW_ITEMS },
+    TopMenu { label_key: "menu.document", items: DOCUMENT_ITEMS },
+    TopMenu { label_key: "menu.project", items: PROJECT_ITEMS },
+    TopMenu { label_key: "menu.window", items: WINDOW_ITEMS },
+    TopMenu { label_key: "menu.help", items: HELP_ITEMS },
+];
+
+/// Builds the native application menus (§4.9, SH-13) for the current language,
+/// shortcuts, settings and recent-project list.
+pub fn build_native_menus(cx: &App) -> Vec<Menu> {
+    let lang = cx.lang();
+    let mut menus = Vec::with_capacity(TOP_MENUS.len() + 1);
+    #[cfg(target_os = "macos")]
+    {
+        menus.push(Menu::new(lang.t("app.name")).items([
+            MenuItem::action(lang.t("cmd.about"), About),
+            MenuItem::separator(),
+            MenuItem::action(lang.t("cmd.open_settings"), OpenSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", gpui_kit::SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action(lang.t("cmd.quit"), Quit),
+        ]));
+    }
+    for top in TOP_MENUS {
+        menus.push(Menu::new(lang.t(top.label_key)).items(build_native_entries(top.items, cx)));
+    }
+    menus
+}
+
+/// Installs (or refreshes) the native application menus via `cx.set_menus`.
+/// Call at startup and whenever the interface language, shortcuts, toggle
+/// settings or recent-project list change (SH-13, SH-24).
+pub fn install(cx: &mut App) {
+    cx.set_menus(build_native_menus(cx));
+}
+
+fn build_native_entries(entries: &[Entry], cx: &App) -> Vec<MenuItem> {
+    let lang = cx.lang();
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            Entry::Command { label_key, action, os_action, checked, .. } => {
+                out.push(MenuItem::Action {
+                    name: lang.t(label_key).into(),
+                    action: (action)(),
+                    os_action: *os_action,
+                    checked: checked.is_some_and(|f| f(cx)),
+                    disabled: false,
+                });
+            }
+            Entry::Submenu { label_key, items } => {
+                out.push(MenuItem::submenu(Menu::new(lang.t(label_key)).items(build_native_entries(items, cx))));
+            }
+            Entry::Recent => {
+                let items = recent_native_items(cx);
+                out.push(MenuItem::submenu(Menu::new(lang.t("menu.open_recent")).items(items)));
+            }
+            Entry::Separator => out.push(MenuItem::separator()),
+        }
+    }
+    out
+}
+
+fn recent_native_items(cx: &App) -> Vec<MenuItem> {
+    let recent = RecentList::load();
+    let mut out = Vec::new();
+    for p in recent.projects {
+        if RecentList::exists(&p) {
+            out.push(MenuItem::action(p.title, OpenRecentProject { path: p.path }));
+        }
+    }
+    if out.is_empty() {
+        out.push(MenuItem::action(cx.t("start.none"), OpenProject).disabled(true));
+    }
+    out
+}
+
+fn build_popup_entries(
+    mut menu: PopupMenu,
+    entries: &'static [Entry],
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let lang = cx.lang();
+    for entry in entries {
+        match entry {
+            Entry::Command { label_key, cmd_id, action, checked, .. } => {
+                let mut item = widgets::menu_item(lang.t(label_key), cmd_id, cx).action((action)());
+                if let Some(f) = checked {
+                    item = item.checked(f(cx));
+                }
+                menu = menu.item(item);
+            }
+            Entry::Submenu { label_key, items } => {
+                let items = *items;
+                menu = menu.submenu(lang.t(label_key), window, cx, move |sub, window, cx| {
+                    build_popup_entries(sub, items, window, cx)
+                });
+            }
+            Entry::Recent => {
+                menu = menu.submenu(lang.t("menu.open_recent"), window, cx, |mut sub, _, cx| {
+                    let recent = RecentList::load();
+                    let mut count = 0;
+                    for p in recent.projects {
+                        if RecentList::exists(&p) {
+                            sub = sub.item(
+                                PopupMenuItem::new(p.title).action(Box::new(OpenRecentProject { path: p.path })),
+                            );
+                            count += 1;
+                        }
+                    }
+                    if count == 0 {
+                        sub = sub.item(PopupMenuItem::new(cx.t("start.none")).disabled(true));
+                    }
+                    sub
+                });
+            }
+            Entry::Separator => {
+                menu = menu.separator();
+            }
+        }
+    }
+    menu
+}
+
+/// The leading `[=]` application menu button for `TitleBar` on non-macOS
+/// platforms (§4.9, SH-13, SH-6). On macOS the native menu bar holds the same
+/// menus, so this returns an empty element.
+pub fn title_bar_menu_button(cx: &App) -> AnyElement {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        gpui_kit::Empty.into_any_element()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let tip = cx.t("menu.app");
+        div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(Button::new("tb-menu").ghost().small().icon_tip(IconName::Menu, tip).dropdown_menu(
+                |mut menu, window, cx| {
+                    if let Some(prev) = window.focused(cx) {
+                        menu = menu.action_context(prev);
+                    }
+                    let lang = cx.lang();
+                    for top in TOP_MENUS {
+                        let items = top.items;
+                        menu = menu.submenu(lang.t(top.label_key), window, cx, move |sub, window, cx| {
+                            build_popup_entries(sub, items, window, cx)
+                        });
+                    }
+                    menu
+                },
+            ))
+            .into_any_element()
+    }
+}

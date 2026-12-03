@@ -5,7 +5,9 @@ use std::sync::Arc;
 use gpui_kit::{App, Font, FontFeatures, FontId, FontStyle, FontWeight, Global, SharedString, px};
 use read_fonts::model::glyph::outline::{DrawOptions, PathSink};
 
+use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
+use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::AppSettings;
 use ruqoku_text::{Engine, Face, FaceId, FontRegistry};
 
@@ -78,6 +80,19 @@ impl EditorConfig {
 
     pub fn engine(&self) -> &Arc<Engine> {
         &self.engine
+    }
+
+    /// Resolves the active font fallback chain for `mode`, honoring any style
+    /// stored on a [`FamilyId::System`] (FN-13, FN-14).
+    pub fn font_chain(&self, mode: WritingMode, weight: u16) -> Vec<FaceId> {
+        self.font_chain_for(&self.settings.appearance(mode).font, mode, weight)
+    }
+
+    /// Resolves the fallback chain for an explicit `family`, honoring any style
+    /// stored on a [`FamilyId::System`] (FN-13, FN-14).
+    pub fn font_chain_for(&self, family: &FamilyId, mode: WritingMode, weight: u16) -> Vec<FaceId> {
+        let style = family.system_family().and_then(|(_, s)| s);
+        self.engine.fonts.chain_style(family, style, mode, weight)
     }
 
     pub fn dark(&self) -> bool {

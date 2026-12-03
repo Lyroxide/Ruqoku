@@ -10,6 +10,7 @@ use ruqoku_core::project::{
     StoreError, Text, TextKind, ValueKind, display_title,
 };
 use ruqoku_core::save_queue::SaveQueue;
+use ruqoku_core::settings::AssistSettings;
 use ruqoku_core::timestamp::{Day, Timestamp};
 use ruqoku_core::warnings;
 use ruqoku_core::watch::{Batch, FolderWatcher};
@@ -495,14 +496,20 @@ impl ProjectModel {
         }
     }
 
+    /// The project's effective typing-assist settings (§15).
+    pub fn effective_assists(&self, cx: &App) -> AssistSettings {
+        self.project.manifest().effective_assists(&cx.global::<EditorConfig>().settings().assists)
+    }
+
     fn config_for(&self, id: &ItemId, cx: &App) -> DocConfig {
-        let s = &cx.global::<EditorConfig>().settings().assists;
         let m = self.project.manifest();
+        let s = self.effective_assists(cx);
         let indent = self.project.indent_enabled(id, s.indent_manuscript, s.indent_elsewhere);
         DocConfig {
             assist: s.config(indent),
-            warn_closing: if s.warn_period && m.warn_period { s.closing_watched() } else { Vec::new() },
+            warn_closing: if s.warn_period { s.closing_watched() } else { Vec::new() },
             indent_pasted: s.indent_pasted,
+            tab_inserts: s.tab_inserts,
             sites: m.sites.clone(),
         }
     }
@@ -648,20 +655,18 @@ impl ProjectModel {
         total.or(self.counts.last_manuscript)
     }
 
-    /// The texts of a subject to convert, in tree order (§3.4): each subject
-    /// item, then its descendants that are included in export. Open documents
-    /// are taken as they are now.
+    /// The texts of a subject to convert, in tree order (§3.4), keeping only
+    /// items included in export (MD-9). Open documents are taken as they are
+    /// now.
     pub fn export_texts_of(&self, subject: &[ItemId], cx: &App) -> Vec<(ItemId, ExportText)> {
         let mut out = Vec::new();
-        for s in subject {
-            for id in self.project.subtree(s) {
-                let Some(it) = self.project.item(&id) else { continue };
-                if !it.kind.has_text() || (&id != s && !it.include_in_export) {
-                    continue;
-                }
-                let text = self.export_text(&id, cx);
-                out.push((id, text));
+        for id in self.project.members(subject) {
+            let Some(it) = self.project.item(&id) else { continue };
+            if !it.kind.has_text() || !it.include_in_export {
+                continue;
             }
+            let text = self.export_text(&id, cx);
+            out.push((id, text));
         }
         out
     }

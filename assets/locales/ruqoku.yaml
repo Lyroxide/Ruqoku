@@ -119,8 +119,11 @@ format.indent_done: {en: "Indented {n} paragraphs", ja: "{n}段落を字下げ�
 app.name: {en: "Ruqoku", ja: "鏤刻"}
 app.name_full: {en: "Ruqoku 鏤刻", ja: "鏤刻 Ruqoku"}
 app.tagline: {en: "A quiet place to write Japanese stories", ja: "日本語の物語を書くための静かな場所"}
+app.about_title: {en: "{name} {version}", ja: "{name} {version}"}
+app.about_detail: {en: "{tagline}\nLicense: {license}\n{repo}", ja: "{tagline}\nライセンス：{license}\n{repo}"}
 common.ok: {en: "OK", ja: "OK"}
 common.cancel: {en: "Cancel", ja: "キャンセル"}
+common.list_sep: {en: ", ", ja: "、"}
 
 # Start screen and new project
 start.recent: {en: "Recent projects", ja: "最近のプロジェクト"}
@@ -185,6 +188,9 @@ pane.no_document: {en: "Choose a document in the tree", ja: "ツリーから文�
 pane.split_right: {en: "Split right", ja: "右に分割"}
 pane.close: {en: "Close pane", ja: "ペインを閉じる"}
 doc.read_only: {en: "Read-only", ja: "読み取り専用"}
+doc.rewrite_utf8: {en: "Rewrite as UTF-8", ja: "UTF-8として書き直す"}
+doc.rewrite_utf8_confirm: {en: "Rewrite this file as UTF-8?", ja: "このファイルをUTF-8として書き直しますか？"}
+doc.rewrite_utf8_detail: {en: "Invalid bytes were replaced with placeholder characters (\uFFFD) when the file was opened. Rewriting makes the document editable and replaces the file on disk.", ja: "ファイルを開いたとき、不正なバイト列は置換文字（\uFFFD）に置き換えられました。書き直すと文書を編集できるようになり、ディスク上のファイルが上書きされます。"}
 doc.read_failed: {en: "The document could not be read: {error}", ja: "文書を読み込めませんでした：{error}"}
 mode.vertical: {en: "Vertical", ja: "縦書き"}
 mode.horizontal: {en: "Horizontal", ja: "横書き"}
@@ -389,6 +395,12 @@ settings.merge: {en: "Merge", ja: "統合"}
 settings.merge_into: {en: "Merge into…", ja: "統合…"}
 settings.merge_confirm: {en: "Merge “{from}” into “{into}”?", ja: "「{from}」を「{into}」に統合しますか？"}
 settings.merge_detail: {en: "The {n} items with “{from}” get “{into}” instead, and “{from}” is deleted. This cannot be undone.", ja: "「{from}」が付いた{n}項目には代わりに「{into}」が付き、「{from}」は削除されます。この操作は取り消せません。"}
+settings.search: {en: "Search settings", ja: "設定を検索"}
+settings.search_none: {en: "No matching settings", ja: "一致する設定はありません"}
+settings.reset: {en: "Reset to default", ja: "既定に戻す"}
+settings.show_invisibles: {en: "Show invisible characters", ja: "不可視文字を表示"}
+settings.show_fullwidth_spaces: {en: "Show full-width spaces only", ja: "全角スペースのみ表示"}
+settings.use_app_assists: {en: "Use application defaults", ja: "アプリの既定値を使う"}
 
 # Commands (§16): names in the command palette, menus and shortcut editor
 cmd.prev_char: {en: "Previous character", ja: "前の文字へ"}
@@ -518,6 +530,15 @@ cmd.chooser_down: {en: "Next choice", ja: "次の選択肢へ"}
 cmd.chooser_confirm: {en: "Choose", ja: "決定"}
 cmd.chooser_confirm_aside: {en: "Choose, in the next pane", ja: "次のペインで決定"}
 cmd.chooser_cancel: {en: "Close the list", ja: "一覧を閉じる"}
+cmd.empty_trash: {en: "Empty trash", ja: "ごみ箱を空にする"}
+cmd.duplicate: {en: "Duplicate", ja: "複製"}
+cmd.convert_item: {en: "Convert between folder and document", ja: "フォルダと文書を変換"}
+cmd.toggle_typewriter: {en: "Toggle typewriter scrolling", ja: "タイプライタースクロールを切り替え"}
+cmd.toggle_invisibles: {en: "Show or hide invisible characters", ja: "不可視文字の表示を切り替え"}
+cmd.open_keyboard_shortcuts: {en: "Keyboard shortcuts", ja: "キーボードショートカット"}
+cmd.open_project_settings: {en: "Project settings", ja: "プロジェクト設定"}
+cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
+cmd.about: {en: "About Ruqoku", ja: "Ruqokuについて"}
 
 # Where shortcuts apply (§16.1)
 scope.global: {en: "Everywhere", ja: "全体"}
@@ -546,6 +567,7 @@ recovery.recovered: {en: "Recovered", ja: "復旧したテキスト"}
 recovery.on_disk: {en: "On disk", ja: "ディスク上"}
 recovery.use: {en: "Use recovered text", ja: "復旧したテキストを使う"}
 recovery.discard: {en: "Discard", ja: "破棄"}
+recovery.item_kind: {en: "{title} — {kind}", ja: "{title}（{kind}）"}
 
 # Tree selection, drag and drop and context menu (§4.3)
 tree.n_items: {en: "{n} items", ja: "{n}項目"}
@@ -582,6 +604,19 @@ import.unreadable: {en: "Could not be read: {error}", ja: "読めませんでし
 import.skipped: {en: "Not .txt files, left out: {files}", ja: ".txt ではないため除外：{files}"}
 import.summary: {en: "{n} documents, {chars}", ja: "{n}件の文書、{chars}"}
 import.confirm: {en: "Import", ja: "読み込む"}
+import.numbered_title: {en: "{title} {n}", ja: "{title}（{n}）"}
+
+# Application menus (§4.9)
+menu.app: {en: "Menu", ja: "メニュー"}
+menu.file: {en: "File", ja: "ファイル"}
+menu.open_recent: {en: "Open recent", ja: "最近開いたプロジェクト"}
+menu.copy_as: {en: "Copy as", ja: "形式を指定してコピー"}
+menu.edit: {en: "Edit", ja: "編集"}
+menu.view: {en: "View", ja: "表示"}
+menu.document: {en: "Document", ja: "文書"}
+menu.project: {en: "Project", ja: "プロジェクト"}
+menu.window: {en: "Window", ja: "ウィンドウ"}
+menu.help: {en: "Help", ja: "ヘルプ"}
 tree.import_txt_only: {en: "Only .txt files can be imported", ja: "読み込めるのは .txt ファイルだけです"}
 tree.import_failed: {en: "Could not read {file}: {error}", ja: "{file}を読めませんでした：{error}"}
 tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く"}
@@ -636,7 +671,10 @@ inspector.no_snapshots: {en: "No snapshots yet", ja: "スナップショット�
 inspector.no_snapshots_here: {en: "Snapshots are kept for documents", ja: "スナップショットは文書ごとに保存されます"}
 inspector.manual_snapshot: {en: "Snapshot", ja: "スナップショット"}
 inspector.same: {en: "same as now", ja: "現在と同じ"}
+inspector.snapshot_detail: {en: "{when} · {chars}", ja: "{when}　{chars}"}
+inspector.snapshot_detail_diff: {en: "{when} · {chars} ({diff})", ja: "{when}　{chars}（{diff}）"}
 inspector.restore: {en: "Restore this snapshot", ja: "このスナップショットに戻す"}
+inspector.undo_restore: {en: "Undo restore", ja: "復元を取り消す"}
 inspector.delete: {en: "Delete", ja: "削除"}
 inspector.delete_snapshot: {en: "Delete this snapshot permanently?", ja: "このスナップショットを完全に削除しますか？"}
 snapshot.restored: {en: "Snapshot restored", ja: "スナップショットに戻しました"}
@@ -686,3 +724,37 @@ replace.cancel: {en: "Cancel", ja: "キャンセル"}
 replace.confirm: {en: "Replace", ja: "置換"}
 replace.nothing: {en: "Nothing to replace", ja: "置換するものがありません"}
 replace.done: {en: "Replaced {n} in {items} items", ja: "{items}項目で{n}件を置換しました"}
+
+# Fonts (§18)
+settings.fonts: {en: "Fonts", ja: "フォント"}
+fonts.add: {en: "Add font…", ja: "フォントを追加…"}
+fonts.remove: {en: "Remove", ja: "削除"}
+fonts.none_imported: {en: "No imported fonts yet", ja: "インポートしたフォントはまだありません"}
+fonts.imported_help: {en: "Imported font files are copied into Ruqoku’s font folder so they stay available if the original moves.", ja: "インポートしたフォントファイルはRuqokuのフォントフォルダにコピーされるため、元のファイルを移動しても使えます。"}
+fonts.section.bundled: {en: "Bundled", ja: "同梱"}
+fonts.section.imported: {en: "Imported", ja: "インポート"}
+fonts.section.system: {en: "System", ja: "システム"}
+fonts.badge.imported: {en: "Imported", ja: "インポート"}
+fonts.search_placeholder: {en: "Search fonts", ja: "フォントを検索"}
+fonts.show_all_system: {en: "Show all families", ja: "すべてのファミリーを表示"}
+fonts.scanning: {en: "Scanning system fonts…", ja: "システムフォントを検索中…"}
+fonts.none_matching: {en: "No matching fonts", ja: "一致するフォントがありません"}
+fonts.preview_sample: {en: "吾輩は猫である。「縦・横」", ja: "吾輩は猫である。「縦・横」"}
+fonts.preview_horizontal: {en: "Horizontal", ja: "横"}
+fonts.preview_vertical: {en: "Vertical", ja: "縦"}
+fonts.collection_title: {en: "Choose faces to import from {file}", ja: "{file} からインポートする書体を選択"}
+fonts.collection_import: {en: "Import selected", ja: "選択した書体をインポート"}
+fonts.import_ok: {en: "Imported {name}", ja: "「{name}」をインポートしました"}
+fonts.import_refused: {en: "Could not import font: {reason}", ja: "フォントをインポートできませんでした：{reason}"}
+fonts.removed: {en: "Removed {name}", ja: "「{name}」を削除しました"}
+fonts.removed_fallback: {en: "Removed {name}; documents using it now use the default font", ja: "「{name}」を削除しました。使用中の文書は既定のフォントに戻ります"}
+fonts.unreadable_startup: {en: "Skipped unreadable font file: {file}", ja: "読み込めないフォントファイルをスキップしました：{file}"}
+fonts.system_missing: {en: "System font “{name}” is not installed; using the default font", ja: "システムフォント「{name}」が見つからないため、既定のフォントを使用します"}
+fonts.validate.missing_japanese: {en: "Missing characters will be drawn in the fallback font", ja: "収録されていない文字は代替フォントで表示されます"}
+fonts.validate.no_vert: {en: "Punctuation and brackets will use the fallback font in vertical writing", ja: "縦書きの句読点や括弧は代替フォントで表示されます"}
+fonts.validate.no_vmtx: {en: "Glyphs will be centred in vertical writing", ja: "縦書きでは文字が中央揃えで配置されます"}
+fonts.validate.variable: {en: "The instance matching the chosen style will be used", ja: "選択したスタイルに対応するインスタンスが使用されます"}
+fonts.error.permission_denied: {en: "Permission denied", ja: "アクセス権がありません"}
+fonts.error.unreadable: {en: "Cannot read font file", ja: "フォントファイルを読み込めません"}
+fonts.error.not_a_font: {en: "Not a valid font file", ja: "有効なフォントファイルではありません"}
+fonts.error.no_outlines: {en: "Font has no glyph outlines", ja: "グリフのアウトラインがありません"}

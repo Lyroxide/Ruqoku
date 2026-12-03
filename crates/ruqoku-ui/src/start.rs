@@ -14,8 +14,10 @@ use ruqoku_core::recent::RecentList;
 use ruqoku_core::settings::paths;
 use ruqoku_editor::Translate;
 
+use crate::actions::OpenSettings;
+use crate::menus;
 use crate::theme::chrome;
-use crate::widgets;
+use crate::widgets::{self, IconButton};
 
 pub enum StartEvent {
     Open(PathBuf),
@@ -293,6 +295,7 @@ impl Render for StartScreen {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.recent.remove(&path2);
                             let _ = s.recent.save();
+                            menus::install(cx);
                             cx.notify();
                         })),
                 );
@@ -340,27 +343,56 @@ impl Render for StartScreen {
                     .child(list),
             );
         let form = if self.form.is_some() { Some(self.render_form(cx)) } else { None };
+        let title_bar = gpui_kit::component::TitleBar::new()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .overflow_hidden()
+                    .child(menus::title_bar_menu_button(cx))
+                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("app.name"))),
+            )
+            .child(
+                div().flex().items_center().gap_1().pr_2().child(
+                    Button::new("start-settings")
+                        .ghost()
+                        .small()
+                        .icon_tip(IconName::Settings, widgets::tip_with_key(cx, "settings.title", "ruqoku::OpenSettings"))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+                ),
+            );
         div()
             .track_focus(&self.focus)
             .size_full()
-            .relative()
             .flex()
-            .items_center()
-            .justify_center()
+            .flex_col()
             .bg(c.surround)
             .text_color(c.fg)
-            .child(main)
-            .when_some(form, |d, f| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(gpui_kit::hsla(0.0, 0.0, 0.0, 0.25))
-                        .child(f),
-                )
-            })
+            .child(title_bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(main)
+                    .when_some(form, |d, f| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(gpui_kit::hsla(0.0, 0.0, 0.0, 0.25))
+                                .child(f),
+                        )
+                    }),
+            )
     }
 }

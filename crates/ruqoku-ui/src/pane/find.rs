@@ -361,11 +361,11 @@ impl Pane {
                     .accessibility_label(lang.t("find.within"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_within(cx))),
             );
-        let nav = |id: &'static str, icon: IconName, tip: &str, forward: bool, cx: &mut Context<Self>| {
+        let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
             Button::new(id)
                 .ghost()
                 .xsmall()
-                .icon_tip(icon, lang.t(tip))
+                .icon_tip(icon, widgets::tip_with_key(cx, tip, cmd_id))
                 .disabled(empty)
                 .on_click(cx.listener(move |this, _, window, cx| this.find_step(forward, window, cx)))
         };
@@ -380,7 +380,7 @@ impl Pane {
                     .xsmall()
                     .icon_tip(
                         if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
-                        lang.t("find.show_replace"),
+                        widgets::tip_with_key(cx, "find.show_replace", "ruqoku::Replace"),
                     )
                     .toggled(replacing)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -395,13 +395,13 @@ impl Pane {
             .child(div().flex_none().min_w(px(64.0)).text_xs().when_some(status, |d, (s, color)| {
                 d.text_color(color).child(widgets::readout("find-status", s, alert))
             }))
-            .child(nav("find-prev", IconName::ArrowUp, "find.previous", false, cx))
-            .child(nav("find-next", IconName::ArrowDown, "find.next", true, cx))
+            .child(nav("find-prev", IconName::ArrowUp, "find.previous", "ruqoku::FindPrevious", false, cx))
+            .child(nav("find-next", IconName::ArrowDown, "find.next", "ruqoku::FindNext", true, cx))
             .child(
                 Button::new("find-close")
                     .ghost()
                     .xsmall()
-                    .icon_tip(IconName::Close, lang.t("find.close"))
+                    .icon_tip(IconName::Close, widgets::tip_with_key(cx, "find.close", "ruqoku::CloseFind"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
             );
         let second = replacing.then(|| {

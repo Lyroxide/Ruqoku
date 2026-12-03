@@ -12,6 +12,10 @@ fn bundled(id: &str) -> FamilyId {
     FamilyId::Bundled(id.into())
 }
 
+fn system_id(name: &str) -> FamilyId {
+    FamilyId::from(format!("system:{name}"))
+}
+
 fn bundled_file(id: &str, file: &str) -> Vec<u8> {
     std::fs::read(assets_dir().unwrap().join("fonts").join(id).join(file)).unwrap()
 }
@@ -64,12 +68,21 @@ fn imported(name: &str, path: &std::path::Path, faces: &[FaceInfo], class: FontC
         id: FamilyId::Imported(name.into()),
         name: name.into(),
         class,
-        faces: faces.iter().map(|f| FaceSource { path: path.into(), index: f.index, weight: f.weight }).collect(),
+        faces: faces
+            .iter()
+            .map(|f| FaceSource {
+                path: path.into(),
+                index: f.index,
+                weight: f.weight,
+                style: f.style.clone(),
+                named_instance: None,
+            })
+            .collect(),
     }
 }
 
 fn single(path: &std::path::Path) -> Vec<FaceInfo> {
-    faces_in(&std::fs::read(path).unwrap()).unwrap()
+    faces_in_file(path).unwrap()
 }
 
 fn family_name_in(data: &[u8]) -> String {
@@ -81,6 +94,124 @@ fn family_name_in(data: &[u8]) -> String {
         .and_then(|r| r.string(name.string_data()).ok())
         .map(|s| s.to_string())
         .unwrap()
+}
+
+/// Builds a copy of a bundled TTF with specific tables stripped (for FN-6 tests).
+fn strip_tables(bytes: &[u8], drop_tags: &[&[u8; 4]]) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::types::Tag;
+    let fref = FontRef::new(bytes).unwrap();
+    let mut b = FontBuilder::new();
+    for record in fref.table_directory().table_records() {
+        let tag = record.tag();
+        if drop_tags.iter().any(|t| Tag::new(t) == tag) {
+            continue;
+        }
+        if let Some(data) = fref.table_data(tag) {
+            b.add_raw(tag, data.as_bytes());
+        }
+    }
+    b.build()
+}
+
+/// Builds a copy of a bundled TTF whose `cmap` only maps ASCII `'A'` (for FN-6 / FN-12 tests).
+fn latin_only_font(bytes: &[u8], family_name: &str) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::types::{GlyphId, NameId, Tag};
+    let fref = FontRef::new(bytes).unwrap();
+    let gid_a = fref.cmap().unwrap().map_codepoint('A' as u32).unwrap_or(GlyphId::new(1));
+    let cmap = Cmap::from_mappings([( 'A', gid_a )]).unwrap();
+    let mut records = Vec::new();
+    for (id, s) in [(1u16, family_name), (2, "Regular"), (4, family_name), (16, family_name), (17, "Regular")] {
+        records.push(NameRecord::new(3, 1, 0x409, NameId::new(id), String::from(s).into()));
+    }
+    records.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
+    let mut b = FontBuilder::new();
+    b.add_table(&Name::new(records)).unwrap();
+    b.add_table(&cmap).unwrap();
+    for record in fref.table_directory().table_records() {
+        let tag = record.tag();
+        if b.contains(tag) || [b"GSUB", b"vmtx", b"vhea"].iter().any(|t| Tag::new(t) == tag) {
+            continue;
+        }
+        if let Some(data) = fref.table_data(tag) {
+            b.add_raw(tag, data.as_bytes());
+        }
+    }
+    b.build()
+}
+
+/// Builds a synthetic TrueType variable font (`fvar` + `HVAR`) from a bundled static TTF,
+/// with a `wght` axis (100..900, default 400), named instances `Regular` (400) and
+/// `Bold` (700), and +100 advance width at `wght=900` (+60 at `wght=700`).
+fn synthetic_variable_ttf(base_bytes: &[u8], family_name: &str) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::fvar::{Fvar, InstanceRecord, VariationAxisRecord};
+    use write_fonts::tables::hvar::Hvar;
+    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::tables::variations::{
+        DeltaSetIndexMap, EntryFormat, ItemVariationData, ItemVariationStore, RegionAxisCoordinates, VariationRegion,
+        VariationRegionList,
+    };
+    use write_fonts::types::{F2Dot14, Fixed, NameId, Tag};
+
+    let fref = FontRef::new(base_bytes).unwrap();
+    let mut records = Vec::new();
+    for (id, s) in [
+        (1u16, family_name),
+        (2, "Regular"),
+        (4, family_name),
+        (16, family_name),
+        (17, "Regular"),
+        (256, "Weight"),
+        (257, "Regular"),
+        (258, "Bold"),
+    ] {
+        records.push(NameRecord::new(3, 1, 0x409, NameId::new(id), String::from(s).into()));
+    }
+    records.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
+
+    let mut fvar = Fvar::default();
+    fvar.axis_instance_arrays.axes.push(VariationAxisRecord {
+        axis_tag: Tag::new(b"wght"),
+        min_value: Fixed::from_i32(100),
+        default_value: Fixed::from_i32(400),
+        max_value: Fixed::from_i32(900),
+        flags: 0,
+        axis_name_id: NameId::new(256),
+    });
+    fvar.axis_instance_arrays.instances.push(InstanceRecord {
+        subfamily_name_id: NameId::new(257),
+        flags: 0,
+        coordinates: vec![Fixed::from_i32(400)],
+        post_script_name_id: None,
+    });
+    fvar.axis_instance_arrays.instances.push(InstanceRecord {
+        subfamily_name_id: NameId::new(258),
+        flags: 0,
+        coordinates: vec![Fixed::from_i32(700)],
+        post_script_name_id: None,
+    });
+
+    let region = VariationRegion::new(vec![RegionAxisCoordinates::new(
+        F2Dot14::from_f32(0.0),
+        F2Dot14::from_f32(1.0),
+        F2Dot14::from_f32(1.0),
+    )]);
+    let region_list = VariationRegionList::new(1, vec![region]);
+    let data = ItemVariationData::new(1, 0, vec![0], vec![100u8]);
+    let store = ItemVariationStore::new(region_list, vec![Some(data)]);
+    let map = DeltaSetIndexMap::format_0(EntryFormat::empty(), 1, vec![0]);
+    let hvar = Hvar::new(store, Some(map), None, None);
+
+    let mut b = FontBuilder::new();
+    b.add_table(&Name::new(records)).unwrap();
+    b.add_table(&fvar).unwrap();
+    b.add_table(&hvar).unwrap();
+    b.copy_missing_tables(fref);
+    b.build()
 }
 
 #[test]
@@ -97,18 +228,190 @@ fn rename_gives_private_name_and_keeps_glyphs() {
 #[test]
 fn bundled_fonts_pass_vertical_checks() {
     let r = registry();
-    let sample = "あいうえおかきくけこさしすせそアイウエオカキクケコ亜唖娃阿哀愛挨姶逢葵茜穐悪握渥旭葦芦鯵梓圧斡扱宛姐虻飴絢綾鮎或粟袷安庵按暗案闇鞍杏以伊位依偉囲夷委威尉惟意慰易椅為畏異移維緯胃萎衣謂違遺医井亥域育郁磯一壱溢逸稲茨芋鰯允印咽員因姻引飲淫胤蔭院陰隠韻吋右宇烏羽迂雨卯鵜窺丑碓臼渦嘘唄欝蔚鰻姥厩浦瓜閏噂云運雲荏餌叡営嬰影映曳栄永泳洩瑛盈穎頴英衛詠鋭液疫益駅悦謁越閲榎厭円";
+    let fonts_root = assets_dir().unwrap().join("fonts");
     for fam in BUNDLED {
-        for &(w, _) in fam.files {
+        for &(w, file) in fam.files {
+            let path = fonts_root.join(fam.id).join(file);
+            let v = validate_file_face(&path, 0).unwrap_or_else(|e| panic!("{}: {e}", fam.id));
+            assert!(v.is_clean(), "{} failed FN-6 checks: {v:?}", fam.id);
+            assert!(v.issues().is_empty(), "{} had issues: {:?}", fam.id, v.issues());
             let id = r.load(&bundled(fam.id), w).unwrap_or_else(|e| panic!("{}: {e}", fam.id));
             let f = r.face(id);
             assert_eq!(f.weight, w, "{}", fam.id);
             assert!(f.has_vert, "{} lacks vert/vrt2", fam.id);
             assert!(f.has_vmtx, "{} lacks vmtx", fam.id);
-            let missing: String = sample.chars().filter(|&c| f.glyph_for(c).is_none()).collect();
-            assert!(missing.is_empty(), "{} lacks {missing}", fam.id);
         }
     }
+}
+
+#[test]
+fn validation_reports_refusals_warnings_and_notes() {
+    assert_eq!(validate_face(b"not a font", 0), Err(FontError::NotAFont));
+
+    let base = bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf");
+    let no_outlines = strip_tables(&base, &[b"glyf", b"loca"]);
+    assert_eq!(validate_face(&no_outlines, 0), Err(FontError::NoOutlines));
+
+    let no_vert_vmtx = strip_tables(&base, &[b"GSUB", b"vmtx"]);
+    let v = validate_face(&no_vert_vmtx, 0).unwrap();
+    assert!(v.has_jp_coverage);
+    assert!(!v.has_vert);
+    assert!(!v.has_vmtx);
+    assert!(!v.is_variable);
+    assert!(v.has_warnings());
+    assert!(v.has_notes());
+    assert_eq!(v.issues(), [FontIssue::NoVerticalAlternates, FontIssue::NoVerticalMetrics]);
+    assert_eq!(FontIssue::NoVerticalAlternates.severity(), IssueSeverity::Warning);
+    assert_eq!(FontIssue::NoVerticalMetrics.severity(), IssueSeverity::Note);
+
+    let latin = latin_only_font(&base, "Latin Only");
+    let v = validate_face(&latin, 0).unwrap();
+    assert!(!v.has_jp_coverage);
+    assert!(v.missing_jp_count > 2_900);
+    assert!(v.issues().contains(&FontIssue::MissingJapanese));
+
+    let var = synthetic_variable_ttf(&base, "Var Gothic");
+    let v = validate_face(&var, 0).unwrap();
+    assert!(v.is_variable);
+    assert!(!v.has_warnings());
+    assert_eq!(v.issues(), [FontIssue::VariableFont]);
+    assert_eq!(FontIssue::VariableFont.severity(), IssueSeverity::Note);
+}
+
+#[test]
+fn variable_font_pins_named_instance_and_bakes_static_font() {
+    let dir = TempDir::new();
+    let base = bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf");
+    let var_bytes = synthetic_variable_ttf(&base, "Var Gothic");
+    let path = dir.file("VarGothic.ttf", &var_bytes);
+
+    let instances = named_instances_in(&var_bytes, 0).unwrap();
+    assert_eq!(
+        instances,
+        [
+            NamedInstanceInfo { index: 0, style: "Regular".into(), weight: 400 },
+            NamedInstanceInfo { index: 1, style: "Bold".into(), weight: 700 },
+        ]
+    );
+
+    let r = registry();
+    let fam_id = FamilyId::Imported("Var Gothic".into());
+    let fam = Family {
+        id: fam_id.clone(),
+        name: "Var Gothic".into(),
+        class: FontClass::Sans,
+        faces: instances
+            .iter()
+            .map(|inst| FaceSource {
+                path: path.clone(),
+                index: 0,
+                weight: inst.weight,
+                style: inst.style.clone(),
+                named_instance: Some(inst.index),
+            })
+            .collect(),
+    };
+    r.add_family(fam).unwrap();
+
+    let reg_id = r.load_style(&fam_id, Some("Regular"), 400).unwrap();
+    let bold_id = r.load_style(&fam_id, Some("Bold"), 700).unwrap();
+    assert_ne!(reg_id, bold_id);
+
+    let reg = r.face(reg_id);
+    let bold = r.face(bold_id);
+    assert_eq!((reg.weight, bold.weight), (400, 700));
+    assert_ne!(reg.private_name, bold.private_name);
+    assert!(bold.private_name.ends_with("i0v1"), "{}", bold.private_name);
+
+    // The non-default Bold instance is baked into a static TrueType font (no fvar/HVAR)
+    // whose hmtx advances include the +60 HVAR delta at wght=700.
+    let baked_ref = FontRef::new(&bold.data).unwrap();
+    assert!(baked_ref.table_data(read_fonts::types::Tag::new(b"fvar")).is_none());
+    assert!(baked_ref.table_data(read_fonts::types::Tag::new(b"HVAR")).is_none());
+    assert_eq!(baked_ref.os2().unwrap().us_weight_class(), 700);
+    assert_eq!(family_name_in(&bold.data), bold.private_name);
+
+    let gid = reg.glyph_for('漢').unwrap();
+    let reg_adv = reg.h_advance(gid);
+    let bold_adv = bold.h_advance(gid);
+    assert!((bold_adv - reg_adv - 60.0).abs() <= 1.0, "reg={reg_adv}, bold={bold_adv}");
+
+    let shaped_reg = crate::shaping::shape(&reg, crate::shaping::Dir::Ltr, "漢");
+    let shaped_bold = crate::shaping::shape(&bold, crate::shaping::Dir::Ltr, "漢");
+    assert!((shaped_bold[0].x_advance - shaped_reg[0].x_advance - 60.0).abs() <= 1.0);
+    assert!(bold.font.outline_glyphs().get(read_fonts::types::GlyphId::new(gid)).is_some());
+}
+
+#[test]
+fn system_catalogue_filters_japanese_expands_variable_and_reports_unreadable() {
+    let dir = TempDir::new();
+    let base = bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf");
+    dir.file("BIZUDGothic-Regular.ttf", &base);
+    dir.file("VarGothic.ttf", &synthetic_variable_ttf(&base, "Var Gothic"));
+    dir.file("LatinOnly.ttf", &latin_only_font(&base, "Latin Only"));
+    dir.file("NoOutlines.ttf", &strip_tables(&base, &[b"glyf", b"loca"]));
+    dir.file("Broken.ttf", b"not a font");
+
+    let cat = SystemFontCatalogue::scan_dirs(&[dir.path().to_path_buf()]);
+    let jp_only = cat.families(false);
+    let jp_names: Vec<&str> = jp_only.iter().map(|f| f.family.as_str()).collect();
+    assert!(jp_names.contains(&"BIZ UDGothic"), "{jp_names:?}");
+    assert!(jp_names.contains(&"Var Gothic"), "{jp_names:?}");
+    assert!(!jp_names.contains(&"Latin Only"), "{jp_names:?}");
+    assert!(!jp_names.contains(&"Broken"), "{jp_names:?}");
+
+    let all = cat.families(true);
+    let all_names: Vec<&str> = all.iter().map(|f| f.family.as_str()).collect();
+    assert!(all_names.contains(&"Latin Only"), "{all_names:?}");
+    assert!(all_names.contains(&"Broken"), "{all_names:?}");
+    let broken = all.iter().find(|f| f.family == "Broken").unwrap();
+    assert_eq!(broken.styles[0].readable, Err(SystemFontError::NotAFont));
+
+    let var_fam = jp_only.iter().find(|f| f.family == "Var Gothic").unwrap();
+    let var_styles: Vec<(&str, Option<u32>)> =
+        var_fam.styles.iter().map(|s| (s.style.as_str(), s.named_instance)).collect();
+    assert_eq!(var_styles, [("Regular", Some(0)), ("Bold", Some(1))]);
+
+    let sys_id = FamilyId::system("Var Gothic", Some("Bold"));
+    let sys_bold = cat.family_for_id(&sys_id).unwrap();
+    assert_eq!(sys_bold.faces.len(), 1);
+    assert_eq!(sys_bold.faces[0].weight, 700);
+    assert_eq!(sys_bold.faces[0].named_instance, Some(1));
+    let r = registry();
+    r.add_family(sys_bold).unwrap();
+    let loaded = r.face(r.load(&sys_id, 400).unwrap());
+    assert_eq!(loaded.weight, 700);
+}
+
+#[test]
+fn imported_fonts_import_scan_and_remove() {
+    let src_dir = TempDir::new();
+    let fonts_dir = TempDir::new();
+    let regular = bundled_file("noto-sans-jp", "NotoSansJP-Regular.otf");
+    let bold = bundled_file("noto-sans-jp", "NotoSansJP-Bold.otf");
+    let ttc = src_dir.file("NotoPair.ttc", &collection(&[&regular, &bold]));
+
+    let r = registry();
+    let summaries = import_font_file(&ttc, fonts_dir.path(), Some(&[1]), &r).unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].family, "Noto Sans JP");
+    assert_eq!(summaries[0].face_count, 1);
+    assert!(summaries[0].validation.is_clean());
+    let imported_id = summaries[0].id.clone();
+    assert_eq!(r.face(r.load(&imported_id, 400).unwrap()).weight, 700, "only bold face was imported");
+
+    // Corrupt file alongside imported font is skipped with a problem on startup scan (FN-7).
+    fonts_dir.file("corrupt.ttf", b"garbage");
+    let r2 = registry();
+    let problems = scan_imported_fonts(fonts_dir.path(), &r2);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].error, FontError::NotAFont);
+    assert_eq!(r2.face(r2.load(&imported_id, 400).unwrap()).weight, 700, "manifest preserved collection selection");
+
+    // Removing deletes the copied file and falls back to default (FN-5).
+    remove_imported_family(&imported_id, fonts_dir.path(), &r2).unwrap();
+    assert!(!r2.has_family(&imported_id));
+    assert!(!fonts_dir.path().join("NotoPair.ttc").exists());
 }
 
 #[test]
@@ -153,7 +456,7 @@ fn chain_order() {
 #[test]
 fn missing_family_falls_back_to_the_mode_default() {
     let r = registry();
-    let gone = FamilyId::System("Nowhere Mincho".into());
+    let gone = system_id("Nowhere Mincho");
     assert_eq!(r.load(&gone, 400), Err(FontError::UnknownFamily));
     let family = |c: &[FaceId]| c.iter().map(|&id| r.face(id).family.to_string()).collect::<Vec<_>>();
     assert_eq!(family(&r.chain(&gone, WritingMode::Vertical, 400)), ["noto-serif-jp", "noto-sans-jp"]);
@@ -232,10 +535,10 @@ fn same_bytes_by_two_paths_are_one_face() {
     let (a, b) = (dir.file("a.ttf", &bytes), dir.file("b.ttf", &bytes));
     let r = registry();
     r.add_family(imported("A", &a, &single(&a), FontClass::Serif)).unwrap();
-    let system = Family { id: FamilyId::System("B".into()), ..imported("B", &b, &single(&b), FontClass::Serif) };
+    let system = Family { id: system_id("B"), ..imported("B", &b, &single(&b), FontClass::Serif) };
     r.add_family(system).unwrap();
     let id = r.load(&FamilyId::Imported("A".into()), 400).unwrap();
-    assert_eq!(r.load(&FamilyId::System("B".into()), 400), Ok(id));
+    assert_eq!(r.load(&system_id("B"), 400), Ok(id));
     assert_eq!(r.take_unregistered().iter().filter(|f| f.id == id).count(), 1);
     assert_eq!(r.load(&bundled("klee-one"), 400), Ok(id));
 }
@@ -256,9 +559,9 @@ fn bundled_families_are_fixed() {
 fn unusable_files_are_reported() {
     let dir = TempDir::new();
     let r = registry();
-    let source = |path: PathBuf, index| FaceSource { path, index, weight: 400 };
+    let source = |path: PathBuf, index| FaceSource::static_face(path, index, 400);
     let family = |name: &str, s: FaceSource| Family {
-        id: FamilyId::System(name.into()),
+        id: system_id(name),
         name: name.into(),
         class: FontClass::Sans,
         faces: vec![s],
@@ -270,14 +573,14 @@ fn unusable_files_are_reported() {
         ("Second", source(font, 1), FontError::NotAFont),
     ] {
         r.add_family(family(name, s)).unwrap();
-        let id = FamilyId::System(name.into());
+        let id = system_id(name);
         assert_eq!(r.load(&id, 400), Err(err), "{name}");
         let sans = r.load(&bundled("noto-sans-jp"), 400).unwrap();
         assert_eq!(r.chain(&id, WritingMode::Horizontal, 400)[0], sans, "{name}");
     }
     assert_eq!(faces_in(b"not a font at all"), Err(FontError::NotAFont));
 
-    let gone = FamilyId::System("Gone".into());
+    let gone = system_id("Gone");
     dir.file("gone.ttf", &bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf"));
     assert_eq!(r.load(&gone, 400), Err(FontError::Unreadable(std::io::ErrorKind::NotFound)));
     r.add_family(r.family(&gone).unwrap()).unwrap();

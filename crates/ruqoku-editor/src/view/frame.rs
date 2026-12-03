@@ -14,7 +14,7 @@ use ruqoku_core::warnings;
 use ruqoku_text::layout::ParagraphLayout;
 use ruqoku_text::{Engine, FaceId, Style};
 
-use super::element::{Frame, GlyphCtx, emit_glyphs};
+use super::element::{Frame, GlyphCtx, InvisibleDraw, InvisibleKind, InvisibleMark, emit_glyphs};
 use super::geom::Geom;
 use super::rows::{Estimate, RowRef};
 use super::{DocPos, EditorView};
@@ -25,7 +25,7 @@ impl EditorView {
         let s = cfg.settings();
         let ap = s.appearance(self.mode);
         let size = (ap.size * self.zoom).round().max(4.0);
-        let chain = cfg.engine().fonts.chain(&ap.font, self.mode, 400);
+        let chain = cfg.font_chain(self.mode, 400);
         let margin = (size * 2.0).max(24.0);
         let avail = match self.mode {
             WritingMode::Horizontal => bounds.size.width.as_f32() - 2.0 * margin,
@@ -239,6 +239,7 @@ impl EditorView {
         let palette = if cfg.dark() { settings.palette_dark } else { settings.palette_light };
         let caret_width = settings.caret_width;
         let (highlight_line, typewriter) = (settings.highlight_current_line, settings.typewriter_scrolling);
+        let (show_invisibles, show_fullwidth_spaces) = (settings.show_invisibles, settings.show_fullwidth_spaces);
         let (bg, ink, secondary) = palette.colors();
         let accent = settings.accent.rgb();
         let multi = self.sources.len() > 1;
@@ -355,6 +356,7 @@ impl EditorView {
             },
             draws: Vec::new(),
             quads: Vec::new(),
+            invisibles: Vec::new(),
             lines: Vec::new(),
             caret: None,
             vertical: self.mode == WritingMode::Vertical,
@@ -410,6 +412,17 @@ impl EditorView {
             };
             let Some(l) = self.layout_row(row, &g, &engine, cx) else { continue };
             emit_glyphs(&mut f, &l, pb, ink_c, &ctx, cx);
+            if show_invisibles || show_fullwidth_spaces {
+                let mut faint = secondary_c;
+                faint.a = if palette.is_dark() { 0.45 } else { 0.42 };
+                let composed = self
+                    .composing
+                    .as_ref()
+                    .filter(|c| c.src == src && c.comp.para == i)
+                    .map(|c| c.comp.composed_paragraph(self.doc(src, cx)).0.text);
+                let text = composed.as_deref().unwrap_or(&self.rows.row(row).para.text);
+                emit_invisibles(&mut f, &l, text, pb, faint, show_invisibles, &g, cull, scroll);
+            }
             if let Some(fd) = &self.find
                 && !self.composing.as_ref().is_some_and(|c| c.src == src && c.comp.para == i)
             {
@@ -515,6 +528,109 @@ impl EditorView {
             };
             f.caret = Some((r, to_hsla(accent)));
         }
+        if f.invisibles.is_empty() {
+            self.last_invisibles.clear();
+        } else {
+            self.last_invisibles = f.invisibles.iter().map(|d| d.mark).collect();
+        }
         f
+    }
+}
+
+fn inset(a: f32, b: f32, pad: f32) -> (f32, f32) {
+    let span = b - a;
+    let p = pad.min((span - 2.0).max(0.0) / 2.0);
+    (a + p, (b - p).max(a + p + 1.0))
+}
+
+#[allow(clippy::too_many_arguments, reason = "internal helper taking frame and layout geometry")]
+fn emit_invisibles(
+    f: &mut Frame,
+    l: &ParagraphLayout,
+    text: &str,
+    pb: f32,
+    color: Hsla,
+    show_all: bool,
+    g: &Geom,
+    cull: Bounds<Pixels>,
+    scroll: f32,
+) {
+    let size = l.size;
+    for cb in &l.clusters {
+        let Some(cluster) = text.get(cb.start as usize..cb.end as usize) else { continue };
+        match cluster {
+            "\u{3000}" => {
+                let (e0, e1) = l.line_em(cb.line as usize);
+                let pad = (size * 0.16).max(1.5);
+                let (i0, i1) = inset(cb.inline0, cb.inline1, pad);
+                let (b0, b1) = inset(pb + e0, pb + e1, pad);
+                let bounds = g.rect(i0, i1, b0, b1, scroll);
+                if cull.intersects(&bounds) {
+                    f.invisibles.push(InvisibleDraw {
+                        mark: InvisibleMark { kind: InvisibleKind::FullWidthSpace, bounds },
+                        color,
+                        polylines: Vec::new(),
+                    });
+                }
+            }
+            " " if show_all => {
+                let (e0, e1) = l.line_em(cb.line as usize);
+                let im = (cb.inline0 + cb.inline1) / 2.0;
+                let bm = pb + (e0 + e1) / 2.0;
+                let r = (size * 0.085).clamp(1.25, 2.5);
+                let bounds = g.rect(im - r, im + r, bm - r, bm + r, scroll);
+                if cull.intersects(&bounds) {
+                    f.invisibles.push(InvisibleDraw {
+                        mark: InvisibleMark { kind: InvisibleKind::HalfWidthSpace, bounds },
+                        color,
+                        polylines: Vec::new(),
+                    });
+                }
+            }
+            "\t" if show_all => {
+                let (e0, e1) = l.line_em(cb.line as usize);
+                let bm = pb + (e0 + e1) / 2.0;
+                let cell = (cb.inline1 - cb.inline0).max(4.0);
+                let len = (cell * 0.55).min(size * 0.85).max(4.0);
+                let a = (cb.inline0 + cb.inline1 - len) / 2.0;
+                let b = a + len;
+                let w = (size * 0.18).clamp(2.5, 4.5);
+                let bounds = g.rect(a, b, bm - w, bm + w, scroll);
+                if cull.intersects(&bounds) {
+                    let polylines = vec![
+                        vec![g.point(a, bm, scroll), g.point(b, bm, scroll)],
+                        vec![g.point(b - w, bm - w, scroll), g.point(b, bm, scroll), g.point(b - w, bm + w, scroll)],
+                    ];
+                    f.invisibles.push(InvisibleDraw {
+                        mark: InvisibleMark { kind: InvisibleKind::Tab, bounds },
+                        color,
+                        polylines,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if show_all {
+        let last = l.line_count().saturating_sub(1);
+        let ext = l.lines.get(last).map_or(0.0, |x| x.extent);
+        let (e0, e1) = l.line_em(last);
+        let i0 = ext + size * 0.14;
+        let i1 = i0 + (size * 0.42).max(5.0);
+        let b0 = pb + e0 + size * 0.20;
+        let b1 = pb + e1 - size * 0.24;
+        let w = (size * 0.15).clamp(2.0, 4.0);
+        let bounds = g.rect(i0, i1, b0.min(b1 - w), (b1 + w).max(b0 + 1.0), scroll);
+        if cull.intersects(&bounds) {
+            let polylines = vec![
+                vec![g.point(i1, b0, scroll), g.point(i1, b1, scroll), g.point(i0, b1, scroll)],
+                vec![g.point(i0 + w, b1 - w, scroll), g.point(i0, b1, scroll), g.point(i0 + w, b1 + w, scroll)],
+            ];
+            f.invisibles.push(InvisibleDraw {
+                mark: InvisibleMark { kind: InvisibleKind::ParagraphEnd, bounds },
+                color,
+                polylines,
+            });
+        }
     }
 }

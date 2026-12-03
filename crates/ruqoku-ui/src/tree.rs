@@ -720,8 +720,9 @@ impl TreeView {
         let Some(place) = p.drop_place(target, at, self.open_rows.contains(target)) else {
             return self.refused(StoreError::CannotHold, cx);
         };
+        let numbered_title = cx.t("import.numbered_title");
         let read = cx.background_spawn(async move {
-            let options = import::Options::default();
+            let options = import::Options::default().with_numbered_title(numbered_title);
             txt.into_iter()
                 .map(|path| {
                     let f = import::read_file(&path);
@@ -1143,7 +1144,7 @@ fn context_menu(
     if *id == manifest.trash {
         let empty = p.children(id).is_empty();
         return menu.item(
-            PopupMenuItem::new(lang.t("tree.empty_trash"))
+            widgets::menu_item(lang.t("tree.empty_trash"), "ruqoku::EmptyTrash", cx)
                 .disabled(empty)
                 .on_click(emit(TreeEvent::Run(TreeCommand::EmptyTrash, Vec::new()))),
         );
@@ -1156,7 +1157,7 @@ fn context_menu(
             .collect();
         return menu
             .item(
-                PopupMenuItem::new(lang.t("cmd.tree_restore"))
+                widgets::menu_item(lang.t("cmd.tree_restore"), "ruqoku::TreeRestore", cx)
                     .disabled(tops.is_empty())
                     .on_click(act(tree, move |t, _, cx| t.restore(&tops, cx))),
             )
@@ -1182,32 +1183,36 @@ fn context_menu(
     let dir = p.item_dir(id);
     let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
     let mut menu = menu
-        .item(PopupMenuItem::new(lang.t("item.new_document")).on_click(act(tree, move |t, w, cx| {
-            t.create_at(&i1, ItemKind::Text, w, cx)
-        })))
-        .item(PopupMenuItem::new(lang.t("item.new_folder")).on_click(act(tree, move |t, w, cx| {
-            t.create_at(&i2, ItemKind::Folder, w, cx)
-        })))
+        .item(widgets::menu_item(lang.t("item.new_document"), "ruqoku::NewDocument", cx).on_click(act(
+            tree,
+            move |t, w, cx| t.create_at(&i1, ItemKind::Text, w, cx),
+        )))
+        .item(widgets::menu_item(lang.t("item.new_folder"), "ruqoku::NewFolder", cx).on_click(act(
+            tree,
+            move |t, w, cx| t.create_at(&i2, ItemKind::Folder, w, cx),
+        )))
         .separator();
     if one && !p.is_fixed_root(id) {
         menu = menu.item(
-            PopupMenuItem::new(lang.t("cmd.tree_rename")).on_click(act(tree, move |t, w, cx| t.start_rename(&i3, w, cx))),
+            widgets::menu_item(lang.t("cmd.tree_rename"), "ruqoku::TreeRename", cx)
+                .on_click(act(tree, move |t, w, cx| t.start_rename(&i3, w, cx))),
         );
     }
     if !root {
-        let item = with_reason(lang.t("tree.duplicate"), duplicate);
+        let item = with_reason(lang.t("tree.duplicate"), "ruqoku::Duplicate", duplicate, cx);
         menu = menu.item(item.on_click(emit(TreeEvent::Run(TreeCommand::Duplicate, targets.clone()))));
     }
     if !root && all_kind(ItemKind::Text) {
         let ids = targets.clone();
-        menu = menu.item(PopupMenuItem::new(lang.t("tree.convert_folder")).on_click(act(tree, move |t, _, cx| {
-            t.set_meta(&ids, MetaChange::Kind(ItemKind::Folder), cx)
-        })));
+        menu = menu.item(widgets::menu_item(lang.t("tree.convert_folder"), "ruqoku::ConvertItem", cx).on_click(act(
+            tree,
+            move |t, _, cx| t.set_meta(&ids, MetaChange::Kind(ItemKind::Folder), cx),
+        )));
     } else if !root && all_kind(ItemKind::Folder) {
         let ids = targets.clone();
-        menu = menu.item(PopupMenuItem::new(lang.t("tree.convert_document")).on_click(act(tree, move |t, _, cx| {
-            t.set_meta(&ids, MetaChange::Kind(ItemKind::Text), cx)
-        })));
+        menu = menu.item(widgets::menu_item(lang.t("tree.convert_document"), "ruqoku::ConvertItem", cx).on_click(
+            act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Kind(ItemKind::Text), cx)),
+        ));
     }
     if !root {
         let (tree, ids) = (tree.clone(), targets.clone());
@@ -1255,10 +1260,18 @@ fn context_menu(
     }
     menu = menu.separator();
     if !texts.is_empty() {
-        menu = menu.item(
-            PopupMenuItem::new(lang.t("cmd.take_snapshot"))
-                .on_click(emit(TreeEvent::Run(TreeCommand::Snapshot, texts.clone()))),
-        );
+        menu = menu
+            .item(
+                widgets::menu_item(lang.t("cmd.take_snapshot"), "ruqoku::TakeSnapshot", cx)
+                    .on_click(emit(TreeEvent::Run(TreeCommand::Snapshot, texts.clone()))),
+            )
+            .item(widgets::menu_item(lang.t("cmd.take_snapshot_titled"), "ruqoku::TakeSnapshotTitled", cx).on_click({
+                let tree = tree.clone();
+                move |_, window, cx| {
+                    let _ = tree.update(cx, |t, cx| t.focus.focus(window, cx));
+                    window.dispatch_action(Box::new(TakeSnapshotTitled), cx);
+                }
+            }));
     }
     if opens && !panes.is_empty() {
         let (tree3, ids3) = (tree.clone(), targets.clone());
@@ -1290,12 +1303,15 @@ fn context_menu(
         )
         .separator()
         .item(
-            PopupMenuItem::new(lang.t("cmd.copy_for_posting"))
+            widgets::menu_item(lang.t("cmd.copy_for_posting"), "ruqoku::CopyForPosting", cx)
                 .on_click(emit(TreeEvent::Run(TreeCommand::CopyForPosting, targets.clone()))),
         )
-        .item(PopupMenuItem::new(lang.t("cmd.export")).on_click(emit(TreeEvent::Run(TreeCommand::Export, targets.clone()))));
+        .item(
+            widgets::menu_item(lang.t("cmd.export"), "ruqoku::Export", cx)
+                .on_click(emit(TreeEvent::Run(TreeCommand::Export, targets.clone()))),
+        );
     if !root {
-        let item = with_reason(lang.t("cmd.merge"), merge);
+        let item = with_reason(lang.t("cmd.merge"), "ruqoku::Merge", merge, cx);
         menu = menu.item(item.on_click(emit(TreeEvent::Run(TreeCommand::Merge, targets.clone()))));
     }
     menu = menu.separator();
@@ -1304,14 +1320,17 @@ fn context_menu(
     }
     if !root {
         let ids = targets.clone();
-        menu = menu.item(PopupMenuItem::new(lang.t("cmd.tree_trash")).on_click(act(tree, move |t, _, cx| t.trash(&ids, cx))));
+        menu = menu.item(
+            widgets::menu_item(lang.t("cmd.tree_trash"), "ruqoku::TreeTrash", cx)
+                .on_click(act(tree, move |t, _, cx| t.trash(&ids, cx))),
+        );
     }
     menu
 }
 
-fn with_reason(label: String, reason: Option<String>) -> PopupMenuItem {
+fn with_reason(label: String, cmd_id: &str, reason: Option<String>, cx: &App) -> PopupMenuItem {
     match reason {
-        None => PopupMenuItem::new(label),
+        None => widgets::menu_item(label, cmd_id, cx),
         Some(why) => PopupMenuItem::element(move |_, cx| {
             let c = chrome(cx);
             div()
@@ -1360,14 +1379,20 @@ impl Render for TreeView {
                         Button::new("tree-new-doc")
                             .ghost()
                             .xsmall()
-                            .icon_tip(IconName::Plus, lang.t("item.new_document"))
+                            .icon_tip(
+                                IconName::Plus,
+                                widgets::tip_with_key(cx, "item.new_document", "ruqoku::NewDocument"),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx))),
                     )
                     .child(
                         Button::new("tree-new-folder")
                             .ghost()
                             .xsmall()
-                            .icon_tip(IconName::Folder, lang.t("item.new_folder"))
+                            .icon_tip(
+                                IconName::Folder,
+                                widgets::tip_with_key(cx, "item.new_folder", "ruqoku::NewFolder"),
+                            )
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)),
                             ),

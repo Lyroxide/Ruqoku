@@ -4,12 +4,17 @@
 //! A [`Family`] lists faces in font files. The bundled families come from
 //! the asset folder; imported and system families are added and removed
 //! while the application runs (§18.3, §18.4). A face is loaded when a chain
-//! first needs it (FN-17): extracted from its collection, given a private
-//! name and kept under a [`FaceId`] that is never reused. Removing a family
-//! takes it out of every later chain, while layouts that still name its
-//! faces keep working, and so do the caches keyed by face.
+//! first needs it (FN-17): memory-mapped, extracted from its collection,
+//! pinned to its named instance if variable (FN-14), given a private name,
+//! and kept under a [`FaceId`] that is never reused. Removing a family takes
+//! it out of every later chain, while layouts that still name its faces keep
+//! working, and so do the caches keyed by face.
 
 mod face;
+mod imported;
+mod jis;
+mod mmap;
+mod system;
 #[cfg(test)]
 mod tests;
 
@@ -17,11 +22,22 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use read_fonts::FontRef;
+
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::project::WritingMode;
 
-use face::ContentKey;
-pub use face::{Face, FaceInfo, faces_in, is_ignorable};
+use face::{ContentKey, resolve_named_instance};
+use mmap::MappedFile;
+
+pub use face::{
+    Face, FaceInfo, FontIssue, FontValidation, IssueSeverity, NamedInstanceInfo, faces_in, faces_in_file, is_ignorable,
+    named_instances_in, validate_face, validate_file_face,
+};
+pub use imported::{
+    FontProblem, ImportedFaceSummary, import_font_file, remove_imported_family, scan_imported_fonts,
+};
+pub use system::{SystemFontCatalogue, SystemFontEntry, SystemFontError, SystemFontFamily};
 
 /// A loaded face. Ids are never reused, so caches may key on them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -52,17 +68,38 @@ pub enum FontError {
     Rewrite(String),
 }
 
+type SourceKey = (PathBuf, u32, Option<u32>, Option<String>);
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FaceSource {
     pub path: PathBuf,
     /// Its place in a collection file; 0 in a single-face file.
     pub index: u32,
     pub weight: u16,
+    /// Style name (e.g. "Regular", "Bold"), used when matching a requested style.
+    pub style: String,
+    /// Named instance index in a variable font's `fvar` table, if pinned to one (FN-14).
+    pub named_instance: Option<u32>,
 }
 
 impl FaceSource {
-    fn key(&self) -> (PathBuf, u32) {
-        (self.path.clone(), self.index)
+    pub fn static_face(path: PathBuf, index: u32, weight: u16) -> Self {
+        FaceSource {
+            path,
+            index,
+            weight,
+            style: if weight == 700 { "Bold".into() } else { "Regular".into() },
+            named_instance: None,
+        }
+    }
+
+    fn key(&self, requested_style: Option<&str>) -> SourceKey {
+        let style_key = if self.named_instance.is_some() {
+            None
+        } else {
+            requested_style.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase)
+        };
+        (self.path.clone(), self.index, self.named_instance, style_key)
     }
 }
 
@@ -78,6 +115,15 @@ pub struct Family {
 impl Family {
     fn nearest(&self, weight: u16) -> Option<&FaceSource> {
         self.faces.iter().min_by_key(|f| f.weight.abs_diff(weight))
+    }
+
+    fn select(&self, style: Option<&str>, weight: u16) -> Option<&FaceSource> {
+        if let Some(style) = style.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(found) = self.faces.iter().find(|f| f.style.eq_ignore_ascii_case(style))
+        {
+            return Some(found);
+        }
+        self.nearest(weight)
     }
 }
 
@@ -99,7 +145,7 @@ impl BundledFamily {
             faces: self
                 .files
                 .iter()
-                .map(|&(weight, file)| FaceSource { path: dir.join(self.id).join(file), index: 0, weight })
+                .map(|&(weight, file)| FaceSource::static_face(dir.join(self.id).join(file), 0, weight))
                 .collect(),
         }
     }
@@ -178,7 +224,7 @@ struct Inner {
     families: Vec<Family>,
     faces: HashMap<FaceId, Arc<Face>>,
     by_content: HashMap<ContentKey, FaceId>,
-    sources: HashMap<(PathBuf, u32), Result<FaceId, FontError>>,
+    sources: HashMap<SourceKey, Result<FaceId, FontError>>,
     unregistered: Vec<FaceId>,
 }
 
@@ -188,9 +234,7 @@ impl Inner {
     }
 
     fn invalidate_source_cache(&mut self, family: &Family) {
-        for s in &family.faces {
-            self.sources.remove(&s.key());
-        }
+        self.sources.retain(|(path, index, ..), _| !family.faces.iter().any(|s| s.path == *path && s.index == *index));
     }
 }
 
@@ -226,6 +270,10 @@ impl FontRegistry {
 
     pub fn family(&self, id: &FamilyId) -> Option<Family> {
         self.read().family(id).cloned()
+    }
+
+    pub fn has_family(&self, id: &FamilyId) -> bool {
+        self.read().family(id).is_some()
     }
 
     /// Adds an imported or system family, or replaces the family with its
@@ -276,36 +324,52 @@ impl FontRegistry {
         self.read().faces.values().cloned().collect()
     }
 
-    /// Loads the face of a family closest to `weight`, reading its file the
+    /// Loads the face of a family closest to `weight`, mapping its file the
     /// first time only (FN-17). A failure is remembered too, until the
     /// family is added again.
     pub fn load(&self, family: &FamilyId, weight: u16) -> Result<FaceId, FontError> {
-        let source = {
+        self.load_style(family, None, weight)
+    }
+
+    /// Loads the face of a family matching `style` if given, else closest to
+    /// `weight` (FN-13, FN-14, FN-17).
+    pub fn load_style(&self, family: &FamilyId, style: Option<&str>, weight: u16) -> Result<FaceId, FontError> {
+        let (source, cache_key) = {
             let inner = self.read();
-            let source = inner.family(family).and_then(|f| f.nearest(weight)).ok_or(FontError::UnknownFamily)?;
-            if let Some(r) = inner.sources.get(&source.key()) {
+            let source =
+                inner.family(family).and_then(|f| f.select(style, weight)).ok_or(FontError::UnknownFamily)?;
+            let cache_key = source.key(style);
+            if let Some(r) = inner.sources.get(&cache_key) {
                 return r.clone();
             }
-            source.clone()
+            (source.clone(), cache_key)
         };
-        let result = self.load_source(family, &source);
+        let result = self.load_source(family, &source, style);
         if let Err(e) = &result {
             tracing::warn!(%family, path = %source.path.display(), error = %e, "font failed to load");
         }
         let mut inner = self.write();
         if inner.family(family).is_some_and(|f| f.faces.contains(&source)) {
-            inner.sources.insert(source.key(), result.clone());
+            inner.sources.insert(cache_key, result.clone());
         }
         result
     }
 
-    fn load_source(&self, family: &FamilyId, source: &FaceSource) -> Result<FaceId, FontError> {
-        let file = std::fs::read(&source.path).map_err(|e| FontError::Unreadable(e.kind()))?;
-        let key = ContentKey::of(&file, source.index);
+    fn load_source(
+        &self,
+        family: &FamilyId,
+        source: &FaceSource,
+        requested_style: Option<&str>,
+    ) -> Result<FaceId, FontError> {
+        let mapped = MappedFile::open(&source.path).map_err(|e| FontError::Unreadable(e.kind()))?;
+        let fref = FontRef::from_index(&mapped, source.index).map_err(|_| FontError::NotAFont)?;
+        let style_hint = requested_style.or_else(|| (!source.style.is_empty()).then_some(source.style.as_str()));
+        let instance = resolve_named_instance(&fref, source.named_instance, style_hint, source.weight);
+        let key = ContentKey::of(&mapped, source.index, instance);
         if let Some(&id) = self.read().by_content.get(&key) {
             return Ok(id);
         }
-        let parsed = Face::parse(&file, key, family.clone())?;
+        let parsed = Face::parse(&mapped, key, family.clone())?;
         let mut inner = self.write();
         if let Some(&id) = inner.by_content.get(&key) {
             return Ok(id);
@@ -330,8 +394,23 @@ impl FontRegistry {
     /// Noto face. A family that is missing or cannot be loaded is replaced
     /// by the default for the writing mode (FN-5, FN-16).
     pub fn chain(&self, family: &FamilyId, mode: WritingMode, weight: u16) -> Vec<FaceId> {
+        self.chain_style(family, None, mode, weight)
+    }
+
+    /// Style-aware variant of [`Self::chain`] (FN-13, FN-14).
+    pub fn chain_style(
+        &self,
+        family: &FamilyId,
+        style: Option<&str>,
+        mode: WritingMode,
+        weight: u16,
+    ) -> Vec<FaceId> {
         let default = FamilyId::default_for(mode);
-        let primary = [family, &default].into_iter().find_map(|f| Some((f, self.load(f, weight).ok()?)));
+        let primary = self
+            .load_style(family, style, weight)
+            .ok()
+            .map(|id| (family, id))
+            .or_else(|| self.load(&default, weight).ok().map(|id| (&default, id)));
         let class = primary.and_then(|(f, _)| self.read().family(f).map(|f| f.class)).unwrap_or(FontClass::Serif);
         let (same, other) = match class {
             FontClass::Serif => (SERIF_FALLBACK, SANS_FALLBACK),

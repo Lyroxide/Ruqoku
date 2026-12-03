@@ -2637,3 +2637,474 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     assert_eq!(AppSettings::load_from(&settings).0.language, Some(Lang::En));
     win.close(cx);
 }
+
+#[gpui::test]
+fn m2_exit_criterion_200_document_manuscript(cx: &mut TestAppContext) {
+    use ruqoku_core::export::{Split as ExportSplit, Titles};
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "長編", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+    let (chapters, episodes) = {
+        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let mut chapters = Vec::with_capacity(10);
+        let mut episodes = Vec::with_capacity(200);
+        for c in 0..10 {
+            let ch = p.create_item(ItemKind::Folder, &format!("第{}章", c + 1), Place::LastIn(ms.clone())).unwrap();
+            for e in 0..20 {
+                let ep = p
+                    .create_item(ItemKind::Text, &format!("第{}話", c * 20 + e + 1), Place::LastIn(ch.clone()))
+                    .unwrap();
+                episodes.push(ep);
+            }
+            chapters.push(ch);
+        }
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        for (idx, ep) in episodes.iter().enumerate() {
+            let (c, e) = (idx / 20, idx % 20);
+            p.save_text(ep, notation::read_document(&format!("旧語・第{}章第{}話", c + 1, e + 1)), Vec::new());
+        }
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        (chapters, episodes)
+    };
+
+    let win = open(cx, &root);
+    let project = win.project(cx);
+    let tree = win.tree(cx);
+    let text_count = |cx: &mut TestAppContext| {
+        project.read_with(cx, |m, _| {
+            let p = m.project();
+            p.manuscript_documents().into_iter().filter(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Text)).count()
+        })
+    };
+    assert_eq!(text_count(cx), 200, "200-document manuscript");
+    assert_eq!(project.read_with(cx, |m, _| m.project().manuscript_documents().len()), 210, "200 episodes + 10 chapters");
+
+    // Restructure via multi-move: move the last two episodes of chapter 1 into chapter 2.
+    let moved = vec![episodes[18].clone(), episodes[19].clone()];
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_items(&moved, Place::LastIn(chapters[1].clone()))).unwrap());
+    for id in &moved {
+        assert_eq!(project.read_with(cx, |m, _| m.project().item(id).unwrap().parent.clone()), Some(chapters[1].clone()));
+    }
+
+    // Split episode 1 at the caret, then merge the split pieces back.
+    let ep0 = episodes[0].clone();
+    win.open_item(cx, &ep0);
+    win.press(cx, "down down");
+    win.press(cx, "ctrl-k");
+    assert_eq!(text_count(cx), 201, "split creates a new document");
+    let ch0_children: Vec<ItemId> =
+        project.read_with(cx, |m, _| m.project().children(&chapters[0]).to_vec());
+    let split_part = ch0_children[1].clone();
+    tree.update(cx, |t, cx| t.select_items(&[ep0.clone(), split_part.clone()], cx));
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-shift-m");
+    assert_eq!(text_count(cx), 200, "merge restores 200 documents");
+    assert!(
+        project.read_with(cx, |m, cx| m.current_body(&ep0, cx).unwrap().plain_text()).contains("旧語"),
+        "merged document preserves its text"
+    );
+
+    // Project search & replace across all 200 documents via preview.
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    win.press(cx, "ctrl-shift-f");
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("旧語", w, cx)));
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.results().len()), 200, "all 200 documents match");
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
+    cx.run_until_parked();
+    let with = search.read_with(cx, |s, _| s.replace_input().clone());
+    win.with(cx, |w, cx| {
+        with.update(cx, |s, cx| {
+            s.set_value("新語", w, cx);
+            s.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    win.press(cx, "enter");
+    assert!(win.ws.read_with(cx, |ws, _| ws.replace_preview().is_some()));
+    win.press(cx, "enter");
+    assert!(win.ws.read_with(cx, |ws, _| ws.replace_preview().is_none()));
+    assert!(project.read_with(cx, |m, cx| m.current_body(&episodes[199], cx).unwrap().plain_text()).starts_with("新語"));
+
+    // Revise in split panes and Continuous view (live shared DocModel).
+    win.open_item(cx, &ep0);
+    win.press(cx, "ctrl-\\");
+    win.ws(cx, |ws, w, cx| ws.open_in(1, &chapters[0], false, w, cx));
+    assert!(win.pane(cx, 1).read_with(cx, |p, _| p.is_continuous()));
+    win.focus_pane(cx, 0);
+    win.press(cx, "end");
+    win.type_text(cx, "追記");
+    let pane1_first = win.pane(cx, 1).read_with(cx, |p, cx| p.editor().unwrap().read(cx).source(0).clone());
+    assert!(text(cx, &pane1_first).contains("追記"), "Continuous view reflects live edits from split pane");
+
+    // Take a manual snapshot, edit, restore the snapshot, and undo the restore (SN-1, SN-5).
+    win.press(cx, "ctrl-shift-s");
+    flush(cx, &win);
+    let doc0 = win.doc(cx, 0);
+    let before_temp = text(cx, &doc0);
+    win.press(cx, "end");
+    win.type_text(cx, "一時");
+    assert!(text(cx, &doc0).contains("一時"));
+    let snap_doc = project.read_with(cx, |m, _| {
+        let snaps = m.project().snapshots(&ep0);
+        let manual = snaps.list().into_iter().find(|s| s.kind == SnapshotKind::Manual).expect("manual snapshot");
+        snaps.read(&manual.id).unwrap()
+    });
+    let current = project.read_with(cx, |m, cx| m.current_body(&ep0, cx).unwrap());
+    project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.restore_snapshot(&ep0, &current, snap_doc)).unwrap());
+    assert_eq!(text(cx, &doc0), before_temp, "restore brings back snapshot text");
+    project.update(cx, |m, cx| m.undo_tree(false, cx).unwrap().unwrap());
+    assert!(text(cx, &doc0).contains("一時"), "snapshot restore is undoable");
+
+    // Full manuscript export.
+    win.press(cx, "ctrl-shift-e");
+    let dialog = win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned()).expect("export dialog");
+    cx.run_until_parked();
+    dialog.update(cx, |d, cx| {
+        d.choose(cx, |c| c.files.split = ExportSplit::One);
+        d.choose(cx, |c| c.files.titles = Titles::Omit);
+        d.choose(cx, |c| c.opts.crlf = false);
+    });
+    cx.run_until_parked();
+    let out = tempfile::TempDir::new().unwrap();
+    let out_dir = out.path().to_path_buf();
+    win.press(cx, "enter");
+    cx.simulate_path_prompt_response(move |_| Some(vec![out_dir]));
+    cx.run_until_parked();
+    assert!(win.ws.read_with(cx, |ws, _| ws.export_dialog().is_none()));
+    let exported = fs::read_to_string(out.path().join("01_長編.txt")).unwrap();
+    assert!(exported.contains("新語・第10章第20話"), "export includes replaced text through doc 200");
+    assert!(exported.contains("追記"), "export includes live revisions");
+    assert!(!exported.contains("旧語"), "all 200 occurrences were replaced");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn conflict_compare_dismisses_on_escape_and_close_flush_does_not_loop(cx: &mut TestAppContext) {
+    use ruqoku_core::save_queue::SaveStatus;
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    win.type_text(cx, "四");
+    let path = text_path(&f, &f.a);
+    fs::write(&path, "外の版\n").unwrap();
+    outside(cx, &win, &[path.clone()]);
+    flush(cx, &win);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Conflict(path.clone()));
+
+    // prepare_close completes without hanging even while SaveStatus::Conflict is active (AS-12).
+    let close_flush = win.ws(cx, |ws, w, cx| ws.prepare_close(w, cx));
+    assert!(cx.foreground_executor().block_test(close_flush).is_ok());
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Conflict(path.clone()));
+
+    // Compare dialog opens, takes focus, and dismisses cleanly on Escape without leaking to the editor.
+    win.ws(cx, |ws, _, cx| ws.open_compare(path.clone(), cx));
+    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_some()));
+    win.press(cx, "escape");
+    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_none()), "Escape closes Compare");
+    win.ws(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), true, cx));
+    flush(cx, &win);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Saved);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn clicking_empty_pane_activates_it(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    // Split while pane 0 is empty so both panes are empty.
+    win.press(cx, "ctrl-\\");
+    assert_eq!(win.panes(cx).len(), 2);
+    assert_eq!(win.active(cx), 1);
+
+    let click = |cx: &mut TestAppContext, x: f32, y: f32| {
+        let (position, modifiers, button) = (point(px(x), px(y)), Modifiers::default(), MouseButton::Left);
+        win.with(cx, |w, cx| {
+            w.dispatch_event(
+                MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }.to_platform_input(),
+                cx,
+            );
+            frame(w, cx);
+            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+    };
+
+    // Click inside empty pane 0's body (left half of pane area between tree and inspector).
+    let tw = win.tree_width(cx);
+    let iw = win.ws.read_with(cx, |ws, _| ws.inspector_width());
+    let pane0_x = tw + 100.0;
+    let pane1_x = 1280.0 - iw - 100.0;
+    click(cx, pane0_x, 400.0);
+    assert_eq!(win.active(cx), 0, "PN-4: clicking empty pane body activates pane 0");
+
+    // Click inside empty pane 1's body.
+    click(cx, pane1_x, 400.0);
+    assert_eq!(win.active(cx), 1, "PN-4: clicking empty pane body activates pane 1");
+
+    // Click inside empty pane 0's header.
+    click(cx, pane0_x, 52.0);
+    assert_eq!(win.active(cx), 0, "PN-4: clicking pane header activates pane 0");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn invalid_utf8_opens_read_only_and_rewrite_makes_it_editable(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let path = text_path(&f, &f.a);
+    fs::write(&path, b"abc\xffdef\n").unwrap();
+
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    assert!(doc.read_with(cx, |m, _| m.buffer().is_read_only()), "PF-14: invalid UTF-8 opens read-only");
+    assert_eq!(text(cx, &doc), "abc\u{FFFD}def");
+
+    // Typing while read-only changes nothing and leaves the raw bytes intact on disk.
+    win.type_text(cx, "X");
+    flush(cx, &win);
+    assert_eq!(text(cx, &doc), "abc\u{FFFD}def");
+    assert_eq!(fs::read(&path).unwrap(), b"abc\xffdef\n");
+
+    // Confirming rewrite clears read-only and saves valid UTF-8.
+    let project = win.project(cx);
+    doc.update(cx, |m, cx| {
+        m.edit(cx, |b| b.set_read_only(false));
+        cx.notify();
+    });
+    project.read_with(cx, |p, cx| {
+        p.queue_text(&f.a, cx);
+        p.queue().flush_soon();
+    });
+    flush(cx, &win);
+    assert!(!doc.read_with(cx, |m, _| m.buffer().is_read_only()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "abc\u{FFFD}def\n");
+
+    // Subsequent edits now work and persist.
+    win.press(cx, "end");
+    win.type_text(cx, "Z");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "abc\u{FFFD}defZ\n");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn copy_for_posting_respects_include_in_export_and_tree_order(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::CopyPlainText;
+    setup(cx);
+    let f = fixture();
+    let (ch, c1, c2) = {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let ch = p.create_item(ItemKind::Folder, "Ch", Place::LastIn(ms)).unwrap();
+        let c1 = p.create_item(ItemKind::Text, "C1", Place::LastIn(ch.clone())).unwrap();
+        let c2 = p.create_item(ItemKind::Text, "C2", Place::LastIn(ch.clone())).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.save_text(&ch, notation::read_document("フォルダ本文"), Vec::new());
+        p.save_text(&c1, notation::read_document("除外"), Vec::new());
+        p.save_text(&c2, notation::read_document("含む"), Vec::new());
+        p.set_meta(&[ch.clone(), c1.clone()], MetaChange::IncludeInExport(false)).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        (ch, c1, c2)
+    };
+
+    let win = open(cx, &f.root);
+    let project = win.project(cx);
+    let ids: Vec<ItemId> = project.read_with(cx, |m, cx| {
+        m.export_texts_of(&[c2.clone(), ch.clone(), f.b.clone(), f.a.clone(), c2.clone()], cx)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    });
+    assert_eq!(ids, [f.a.clone(), f.b.clone(), c2.clone()], "MD-9 & EX-4: §3.4 order, deduplicated, excluded omitted");
+
+    // Copying a selection whose items are all excluded posts copy.nothing and does not overwrite the clipboard.
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".into())));
+    let tree = win.tree(cx);
+    tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(&c1), cx));
+    win.focus_tree(cx);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(CopyPlainText), cx));
+    cx.run_until_parked();
+    assert_eq!(cx.read_from_clipboard().and_then(|i| i.text()).as_deref(), Some("kept"));
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let expected = cx.update(|cx| cx.t("copy.nothing"));
+    assert!(notices.read_with(cx, |n, _| n.list().iter().any(|n| n.text == expected)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
+    use gpui_kit::MenuItem;
+    use ruqoku_ui::{menus, widgets};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
+    cx.update(|cx| {
+        install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
+        cx.set_global(files);
+        menus::install(cx);
+    });
+
+    fn collect_actions(items: &[MenuItem], out: &mut Vec<&'static str>) {
+        for it in items {
+            match it {
+                MenuItem::Action { action, .. } => out.push(action.name()),
+                MenuItem::Submenu(sub) => collect_actions(&sub.items, out),
+                _ => {}
+            }
+        }
+    }
+
+    let en_menus = cx.update(|cx| menus::build_native_menus(cx));
+    let names: Vec<String> = en_menus.iter().map(|m| m.name.to_string()).collect();
+    for expected in ["File", "Edit", "View", "Document", "Project", "Window", "Help"] {
+        assert!(names.contains(&expected.to_string()), "missing top-level menu {expected}: {names:?}");
+    }
+    let mut actions = Vec::new();
+    for m in &en_menus {
+        collect_actions(&m.items, &mut actions);
+    }
+    for required in [
+        "ruqoku::CopyKakuyomu",
+        "ruqoku::CopyNarou",
+        "ruqoku::CopyPlainReadings",
+        "ruqoku::CopyPlainText",
+        "ruqoku::OpenKeyboardShortcuts",
+        "ruqoku::About",
+        "ruqoku::ToggleTypewriterScrolling",
+        "ruqoku::ToggleInvisibleCharacters",
+    ] {
+        assert!(actions.contains(&required), "menu missing action {required}");
+    }
+
+    // SH-24: live shortcut text updates as soon as ActiveKeymap changes.
+    let before = cx.update(|cx| widgets::shortcut_text(cx, "ruqoku::SplitRight")).expect("default binding");
+    assert!(cx.update(|cx| widgets::tip_with_key(cx, "pane.split_right", "ruqoku::SplitRight")).contains(&before));
+    cx.update(|cx| {
+        let cmd = command("ruqoku::SplitRight").unwrap();
+        let k = cx.global::<ActiveKeymap>().keymap();
+        let f9 = Keys::parse("f9", k.platform()).unwrap();
+        let mut o = k.adding(cmd, Scope::Workspace, &f9);
+        for old in k.keys_of(cmd, Scope::Workspace) {
+            let tmp = Keymap::new(k.platform(), &o);
+            o = tmp.removing(cmd, Scope::Workspace, &old);
+        }
+        keymap::install(Keymap::new(keymap::platform(cx), &o), cx);
+        menus::install(cx);
+    });
+    assert_eq!(cx.update(|cx| widgets::shortcut_text(cx, "ruqoku::SplitRight")).as_deref(), Some("f9"));
+    assert!(cx.update(|cx| widgets::tip_with_key(cx, "pane.split_right", "ruqoku::SplitRight")).contains("f9"));
+
+    // Language switch rebuilds menus in Japanese.
+    cx.update(toggle_language);
+    let ja_menus = cx.update(|cx| menus::build_native_menus(cx));
+    let ja_names: Vec<String> = ja_menus.iter().map(|m| m.name.to_string()).collect();
+    for expected in ["ファイル", "編集", "表示", "文書", "プロジェクト", "ウィンドウ", "ヘルプ"] {
+        assert!(ja_names.contains(&expected.to_string()), "missing JA menu {expected}: {ja_names:?}");
+    }
+}
+
+#[gpui::test]
+fn settings_search_invisibles_and_project_assist_overrides(cx: &mut TestAppContext) {
+    use ruqoku_core::settings::{AssistSettings, TabInserts};
+    use ruqoku_ui::actions::ToggleInvisibleCharacters;
+    use ruqoku_ui::settings_page::{Category, update_settings};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let settings_path = dir.path().join("settings.toml");
+    let (files, _) = AppFiles::load(settings_path.clone(), dir.path().join("keymap.toml"));
+    let queue = files.queue.clone();
+    cx.update(|cx| {
+        install(AppSettings::default(), cx);
+        cx.set_global(files);
+    });
+    let f = fixture();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let project = win.project(cx);
+
+    // SettingsPage category jump + search input (EN & JA) + clear.
+    let weak = project.downgrade();
+    let page = cx.open_window(size(px(900.0), px(900.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    page.update(cx, |p, _, cx| p.set_category(Category::Keyboard, cx)).unwrap();
+    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Keyboard);
+    page.update(cx, |p, _, cx| p.set_category(Category::Project, cx)).unwrap();
+    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Project);
+    let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
+    sw.with(cx, |w, cx| {
+        search.update(cx, |s, cx| s.set_value("不可視", w, cx));
+        frame(w, cx);
+    });
+    assert_eq!(search.read_with(cx, |s, _| s.value().to_string()), "不可視");
+    page.update(cx, |p, w, cx| p.clear_search(w, cx)).unwrap();
+    sw.with(cx, frame);
+    assert!(search.read_with(cx, |s, _| s.value().is_empty()));
+
+    // ED-40 ToggleInvisibleCharacters action & persistence.
+    assert!(!cx.read_global::<EditorConfig, _>(|c, _| c.settings().show_invisibles));
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleInvisibleCharacters), cx));
+    cx.run_until_parked();
+    assert!(cx.read_global::<EditorConfig, _>(|c, _| c.settings().show_invisibles));
+    cx.update(|cx| update_settings(cx, |s| s.show_fullwidth_spaces = true));
+    queue.flush(Duration::from_secs(5)).unwrap();
+    let reloaded = AppSettings::load_from(&settings_path).0;
+    assert!(reloaded.show_invisibles && reloaded.show_fullwidth_spaces);
+
+    // §15 Project typing-assist overrides propagate via effective_assists into DocConfig.
+    let doc = win.doc(cx, 0);
+    assert!(doc.read_with(cx, |m, _| m.config().assist.bracket_pairing));
+    assert_eq!(doc.read_with(cx, |m, _| m.config().tab_inserts), TabInserts::FullWidthSpace);
+    project.update(cx, |m, cx| {
+        m.update_manifest(cx, |man| {
+            man.use_app_assists = false;
+            man.assists = Some(AssistSettings {
+                bracket_pairing: false,
+                tab_inserts: TabInserts::Tab,
+                ..AssistSettings::default()
+            });
+        })
+    });
+    let eff = project.read_with(cx, |m, cx| m.effective_assists(cx));
+    assert!(!eff.bracket_pairing);
+    assert_eq!(eff.tab_inserts, TabInserts::Tab);
+    assert!(!doc.read_with(cx, |m, _| m.config().assist.bracket_pairing));
+    assert_eq!(doc.read_with(cx, |m, _| m.config().tab_inserts), TabInserts::Tab);
+
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn palette_dispatches_tree_commands_while_editing(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let tree = win.tree(cx);
+    win.open_item(cx, &f.b);
+    assert!(win.editor_focused(cx, 0));
+
+    // Hide the tree sidebar while editing.
+    win.press(cx, "ctrl-shift-l");
+
+    // Open command palette and invoke a Scope::Tree command ("Move item up").
+    win.press(cx, "ctrl-shift-p");
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("palette open").clone());
+    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Move item up", w, cx)));
+    win.press(cx, "enter");
+    for _ in 0..2 {
+        win.with(cx, |w, cx| {
+            w.simulate_next_frame(cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()));
+    assert_eq!(tree_titles(cx, &win), ["B", "A"], "SH-11: Tree-scoped command ran from palette while editing");
+    assert!(
+        win.with(cx, |w, cx| tree.read(cx).focus_handle(cx).contains_focused(w, cx)),
+        "tree is visible and focused"
+    );
+    win.close(cx);
+}
