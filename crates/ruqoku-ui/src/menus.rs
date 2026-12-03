@@ -2,11 +2,11 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::{
-    Action, AnyElement, App, Context, InteractiveElement, IntoElement, Menu, MenuItem, MouseButton, OsAction,
-    ParentElement, Window, div,
+    Action, AnyElement, App, Context, Global, InteractiveElement, IntoElement, Menu, MenuItem, MouseButton,
+    OsAction, ParentElement, Window, div,
 };
 
-use ruqoku_core::recent::RecentList;
+use ruqoku_core::recent::{RecentList, RecentProject};
 use ruqoku_editor::actions as ed;
 use ruqoku_editor::{EditorConfig, Translate};
 
@@ -212,10 +212,25 @@ pub fn build_native_menus(cx: &App) -> Vec<Menu> {
 }
 
 /// Installs (or refreshes) the native application menus via `cx.set_menus`.
-/// Call at startup and whenever the interface language, shortcuts, toggle
-/// settings or recent-project list change (SH-13, SH-24).
+/// Call whenever the interface language, shortcuts or toggle settings change
+/// (SH-13, SH-24). [`set_recent`] installs them when the recent list changes.
 pub fn install(cx: &mut App) {
     cx.set_menus(build_native_menus(cx));
+}
+
+/// The projects the native Open Recent menu lists: those of the recent list
+/// whose folders existed when it was last set (SH-17).
+struct RecentMenu(Vec<RecentProject>);
+
+impl Global for RecentMenu {}
+
+/// Lists the projects of `recent` that still exist under Open Recent and
+/// installs the menus. Call at startup and wherever the recent list is saved,
+/// so the other rebuilds don't touch the disk.
+pub fn set_recent(recent: &RecentList, cx: &mut App) {
+    let shown = recent.projects.iter().filter(|p| RecentList::exists(p)).cloned().collect();
+    cx.set_global(RecentMenu(shown));
+    install(cx);
 }
 
 fn build_native_entries(entries: &[Entry], cx: &App) -> Vec<MenuItem> {
@@ -246,13 +261,9 @@ fn build_native_entries(entries: &[Entry], cx: &App) -> Vec<MenuItem> {
 }
 
 fn recent_native_items(cx: &App) -> Vec<MenuItem> {
-    let recent = RecentList::load();
-    let mut out = Vec::new();
-    for p in recent.projects {
-        if RecentList::exists(&p) {
-            out.push(MenuItem::action(p.title, OpenRecentProject { path: p.path }));
-        }
-    }
+    let shown = cx.try_global::<RecentMenu>().map_or(&[][..], |r| &r.0);
+    let mut out: Vec<MenuItem> =
+        shown.iter().map(|p| MenuItem::action(p.title.clone(), OpenRecentProject { path: p.path.clone() })).collect();
     if out.is_empty() {
         out.push(MenuItem::action(cx.t("start.none"), OpenProject).disabled(true));
     }

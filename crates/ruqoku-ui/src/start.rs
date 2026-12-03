@@ -295,7 +295,7 @@ impl Render for StartScreen {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.recent.remove(&path2);
                             let _ = s.recent.save();
-                            menus::install(cx);
+                            menus::set_recent(&s.recent, cx);
                             cx.notify();
                         })),
                 );

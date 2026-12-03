@@ -3294,3 +3294,33 @@ fn the_palette_lists_every_command(cx: &mut TestAppContext) {
     assert_eq!(ran.get(), Some(last), "Up from the first command reaches the last one");
     win.close(cx);
 }
+
+#[gpui::test]
+fn open_recent_lists_the_projects_that_exist(cx: &mut TestAppContext) {
+    use gpui_kit::MenuItem;
+    use ruqoku_core::recent::RecentList;
+    use ruqoku_ui::menus;
+
+    setup(cx);
+    let f = fixture();
+    let mut recent = RecentList::default();
+    recent.touch(Path::new("/nowhere/gone"), "gone", None);
+    recent.touch(&f.root, "here", None);
+    cx.update(|cx| menus::set_recent(&recent, cx));
+
+    fn recent_titles(items: &[MenuItem]) -> Option<Vec<String>> {
+        items.iter().find_map(|it| match it {
+            MenuItem::Submenu(sub) if sub.name.as_ref() == "Open recent" => Some(
+                sub.items
+                    .iter()
+                    .filter_map(|i| if let MenuItem::Action { name, .. } = i { Some(name.to_string()) } else { None })
+                    .collect(),
+            ),
+            MenuItem::Submenu(sub) => recent_titles(&sub.items),
+            _ => None,
+        })
+    }
+    let menus = cx.update(|cx| menus::build_native_menus(cx));
+    let titles = menus.iter().find_map(|m| recent_titles(&m.items));
+    assert_eq!(titles, Some(vec!["here".to_string()]), "a project whose folder is gone is left out (SH-17)");
+}

@@ -184,7 +184,7 @@ impl RuqokuApp {
                 let mut recent = RecentList::load();
                 recent.touch(&root, &title, chars);
                 let _ = recent.save();
-                menus::install(cx);
+                menus::set_recent(&recent, cx);
                 self.screen_subs.clear();
                 self.screen_subs.push(cx.subscribe_in(
                     &ws,
@@ -359,7 +359,7 @@ impl RuqokuApp {
             let mut recent = RecentList::load();
             recent.update_count(&root, &title, chars);
             let _ = recent.save();
-            menus::install(cx);
+            menus::set_recent(&recent, cx);
         }
         self.discard_ok = false;
         let start = cx.new(StartScreen::new);
@@ -588,7 +588,7 @@ pub fn run() {
         .detach();
         cx.set_global(UiFont(gpui_kit::component::ActiveTheme::theme(cx).font_family.clone()));
         install_keymap(cx);
-        menus::install(cx);
+        menus::set_recent(&RecentList::load(), cx);
         #[cfg(target_os = "linux")]
         theme::ask_system(cx);
         theme::apply(None, cx);
