@@ -414,6 +414,31 @@ fn imported_fonts_import_scan_and_remove() {
     assert!(!fonts_dir.path().join("NotoPair.ttc").exists());
 }
 
+fn imported_weights(r: &FontRegistry, id: &FamilyId) -> Vec<u16> {
+    let mut weights: Vec<u16> = r.family(id).map(|f| f.faces.iter().map(|s| s.weight).collect()).unwrap_or_default();
+    weights.sort_unstable();
+    weights
+}
+
+#[test]
+fn importing_one_face_again_keeps_the_whole_collection_after_restart() {
+    let src_dir = TempDir::new();
+    let fonts_dir = TempDir::new();
+    let regular = bundled_file("noto-sans-jp", "NotoSansJP-Regular.otf");
+    let bold = bundled_file("noto-sans-jp", "NotoSansJP-Bold.otf");
+    let ttc = src_dir.file("NotoPair.ttc", &collection(&[&regular, &bold]));
+    let id = FamilyId::Imported("Noto Sans JP".into());
+
+    let r = registry();
+    import_font_file(&ttc, fonts_dir.path(), None, &r).unwrap();
+    import_font_file(&ttc, fonts_dir.path(), Some(&[1]), &r).unwrap();
+    assert_eq!(imported_weights(&r, &id), [400, 700]);
+
+    let restarted = registry();
+    assert_eq!(scan_imported_fonts(fonts_dir.path(), &restarted), []);
+    assert_eq!(imported_weights(&restarted, &id), [400, 700]);
+}
+
 #[test]
 fn noto_has_all_marks() {
     let r = registry();

@@ -1,6 +1,6 @@
 //! Imported font storage, startup scanning, import and removal (FN-4, FN-5, FN-6, FN-7).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use read_fonts::FileRef;
@@ -32,14 +32,56 @@ pub struct ImportedFaceSummary {
     pub validation: FontValidation,
 }
 
+/// The faces imported from one file in the imported fonts folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FaceSelection {
+    All,
+    Only(BTreeSet<u32>),
+}
+
+impl FaceSelection {
+    fn contains(&self, index: u32) -> bool {
+        match self {
+            FaceSelection::All => true,
+            FaceSelection::Only(indices) => indices.contains(&index),
+        }
+    }
+
+    /// This selection with the faces `more` added, out of the `total` in the file.
+    fn with(self, more: &BTreeSet<u32>, total: u32) -> Self {
+        match self {
+            FaceSelection::All => FaceSelection::All,
+            FaceSelection::Only(mut indices) => {
+                indices.extend(more);
+                if indices.len() >= total as usize { FaceSelection::All } else { FaceSelection::Only(indices) }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct ImportedManifest {
-    /// Per-file selected collection face indices (when a subset of faces was chosen on import).
+    /// The face indices imported from each collection file that was not
+    /// imported whole. Read it through [`Self::selection`]: a file it does
+    /// not list was imported whole.
     files: BTreeMap<String, Vec<u32>>,
 }
 
 impl ImportedManifest {
+    fn selection(&self, file: &str) -> FaceSelection {
+        self.files
+            .get(file)
+            .map_or(FaceSelection::All, |indices| FaceSelection::Only(indices.iter().copied().collect()))
+    }
+
+    fn set_selection(&mut self, file: &str, selection: FaceSelection) {
+        match selection {
+            FaceSelection::All => self.files.remove(file),
+            FaceSelection::Only(indices) => self.files.insert(file.to_string(), indices.into_iter().collect()),
+        };
+    }
+
     fn load(dir: &Path) -> Self {
         let path = dir.join(MANIFEST_FILE);
         match std::fs::read_to_string(&path) {
@@ -83,8 +125,7 @@ pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<FontProbl
     let mut grouped: BTreeMap<String, (FontClass, Vec<FaceSource>)> = BTreeMap::new();
     for path in files {
         let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-        let selected = manifest.files.get(file_name).map(Vec::as_slice);
-        match collect_faces_from_file(&path, selected) {
+        match collect_faces_from_file(&path, &manifest.selection(file_name)) {
             Ok(items) => {
                 for (name, class, sources, _) in items {
                     let entry = grouped.entry(name).or_insert_with(|| (class, Vec::new()));
@@ -125,30 +166,25 @@ pub fn import_font_file(
         FileRef::Font(_) => 1u32,
         FileRef::Collection(c) => c.len(),
     };
-    let chosen: Vec<u32> = match selected_indices {
+    let chosen: BTreeSet<u32> = match selected_indices {
         Some(indices) if !indices.is_empty() => {
-            let mut v = Vec::new();
-            for &i in indices {
-                if i >= total_faces {
-                    return Err(FontError::NotAFont);
-                }
-                if !v.contains(&i) {
-                    v.push(i);
-                }
+            if indices.iter().any(|&i| i >= total_faces) {
+                return Err(FontError::NotAFont);
             }
-            v
+            indices.iter().copied().collect()
         }
         _ => (0..total_faces).collect(),
     };
+    let chosen_faces = FaceSelection::Only(chosen.clone());
 
     // Validate before touching the destination folder.
-    let preview = collect_faces_from_bytes(src, &mapped, Some(&chosen))?;
+    let preview = collect_faces_from_bytes(src, &mapped, &chosen_faces)?;
     if preview.is_empty() {
         return Err(FontError::NoFaces);
     }
 
     std::fs::create_dir_all(dir).map_err(|e| FontError::Unreadable(e.kind()))?;
-    let dest = copy_into_fonts_dir(src, &mapped, dir)?;
+    let (dest, copied) = copy_into_fonts_dir(src, &mapped, dir)?;
     let dest_name = dest
         .file_name()
         .and_then(|s| s.to_str())
@@ -156,21 +192,11 @@ pub fn import_font_file(
         .to_string();
 
     let mut manifest = ImportedManifest::load(dir);
-    let mut merged_indices = manifest.files.get(&dest_name).cloned().unwrap_or_default();
-    for &i in &chosen {
-        if !merged_indices.contains(&i) {
-            merged_indices.push(i);
-        }
-    }
-    merged_indices.sort_unstable();
-    if merged_indices.len() < total_faces as usize {
-        manifest.files.insert(dest_name, merged_indices);
-    } else {
-        manifest.files.remove(&dest_name);
-    }
+    let before = if copied { FaceSelection::Only(BTreeSet::new()) } else { manifest.selection(&dest_name) };
+    manifest.set_selection(&dest_name, before.with(&chosen, total_faces));
     manifest.save(dir)?;
 
-    let collected = collect_faces_from_file(&dest, Some(&chosen))?;
+    let collected = collect_faces_from_file(&dest, &chosen_faces)?;
     let mut summaries = Vec::with_capacity(collected.len());
     for (name, class, mut new_faces, validation) in collected {
         let id = FamilyId::Imported(name.clone());
@@ -246,7 +272,9 @@ pub fn remove_imported_family(id: &FamilyId, dir: &Path, registry: &FontRegistry
     Ok(removed)
 }
 
-fn copy_into_fonts_dir(src: &Path, src_bytes: &[u8], dir: &Path) -> Result<PathBuf, FontError> {
+/// Copies `src` into `dir` unless a file with the same bytes is there
+/// already. Returns the file's path in `dir` and whether it was copied now.
+fn copy_into_fonts_dir(src: &Path, src_bytes: &[u8], dir: &Path) -> Result<(PathBuf, bool), FontError> {
     let src_hash = blake3::hash(src_bytes);
     let file_name = src.file_name().and_then(|s| s.to_str()).unwrap_or("font.ttf");
     let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("font");
@@ -256,12 +284,12 @@ fn copy_into_fonts_dir(src: &Path, src_bytes: &[u8], dir: &Path) -> Result<PathB
     for n in 1u32.. {
         if !candidate.exists() {
             ruqoku_core::fsx::write_atomic(&candidate, src_bytes).map_err(|e| FontError::Unreadable(e.kind()))?;
-            return Ok(candidate);
+            return Ok((candidate, true));
         }
         if let Ok(existing) = MappedFile::open(&candidate)
             && blake3::hash(&existing) == src_hash
         {
-            return Ok(candidate);
+            return Ok((candidate, false));
         }
         candidate = dir.join(format!("{stem}-{n}.{ext}"));
     }
@@ -270,7 +298,7 @@ fn copy_into_fonts_dir(src: &Path, src_bytes: &[u8], dir: &Path) -> Result<PathB
 
 type CollectedFamily = (String, FontClass, Vec<FaceSource>, FontValidation);
 
-fn collect_faces_from_file(path: &Path, selected: Option<&[u32]>) -> Result<Vec<CollectedFamily>, FontError> {
+fn collect_faces_from_file(path: &Path, selected: &FaceSelection) -> Result<Vec<CollectedFamily>, FontError> {
     let mapped = MappedFile::open(path).map_err(|e| FontError::Unreadable(e.kind()))?;
     collect_faces_from_bytes(path, &mapped, selected)
 }
@@ -278,7 +306,7 @@ fn collect_faces_from_file(path: &Path, selected: Option<&[u32]>) -> Result<Vec<
 fn collect_faces_from_bytes(
     path: &Path,
     bytes: &[u8],
-    selected: Option<&[u32]>,
+    selected: &FaceSelection,
 ) -> Result<Vec<CollectedFamily>, FontError> {
     let file_ref = FileRef::new(bytes).map_err(|_| FontError::NotAFont)?;
     let font_refs: Vec<(u32, read_fonts::FontRef<'_>)> = match file_ref {
@@ -286,7 +314,7 @@ fn collect_faces_from_bytes(
         FileRef::Collection(c) => {
             let mut v = Vec::with_capacity(c.len() as usize);
             for idx in 0..c.len() {
-                if selected.is_some_and(|s| !s.contains(&idx)) {
+                if !selected.contains(idx) {
                     continue;
                 }
                 let f = c.get(idx).map_err(|_| FontError::NotAFont)?;
