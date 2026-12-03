@@ -3270,3 +3270,27 @@ fn a_recovery_dialog_leaves_other_windows_typing(cx: &mut TestAppContext) {
     other.close(cx);
     first.close(cx);
 }
+
+#[gpui::test]
+fn the_palette_lists_every_command(cx: &mut TestAppContext) {
+    use ruqoku_core::keymap::COMMANDS;
+    use ruqoku_ui::finder::FinderEvent;
+
+    let (_f, win) = start(cx);
+    win.press(cx, "ctrl-shift-p");
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("the palette").clone());
+    let ran = Rc::new(Cell::new(None));
+    let seen = ran.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&finder, move |_, ev: &FinderEvent, _| {
+            if let FinderEvent::Run(id) = ev {
+                seen.set(Some(*id));
+            }
+        })
+    });
+    win.press(cx, "up");
+    win.press(cx, "enter");
+    let last = COMMANDS.iter().rfind(|c| c.palette).unwrap().id;
+    assert_eq!(ran.get(), Some(last), "Up from the first command reaches the last one");
+    win.close(cx);
+}

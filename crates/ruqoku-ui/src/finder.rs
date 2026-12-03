@@ -48,7 +48,6 @@ struct Entry {
     search: String,
 }
 
-const ROWS: usize = 50;
 const ROW: f32 = 28.0;
 const MAX_LIST_H: f32 = 380.0;
 
@@ -131,7 +130,6 @@ impl Finder {
         let ranked = fuzzy::rank(&q, &self.entries, |e| &e.search);
         self.shown = ranked
             .into_iter()
-            .take(ROWS)
             .map(|(i, m)| {
                 let n = self.entries[i].label.chars().count();
                 (i, m.positions.into_iter().filter(|&p| p < n).collect())
