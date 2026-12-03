@@ -293,7 +293,7 @@ impl SettingsPage {
                     }
                     let v = i.read(cx).value().to_string();
                     if v.chars().count() % 2 == 0 {
-                        this.update_project_assists(cx, |a, _| a.pairs = v);
+                        this.update_project_assists(cx, |a| a.pairs = v);
                     }
                 }
             }));
@@ -304,7 +304,7 @@ impl SettingsPage {
                         return;
                     }
                     let v = i.read(cx).value().to_string();
-                    this.update_project_assists(cx, |a, _| a.warn_closing = v);
+                    this.update_project_assists(cx, |a| a.warn_closing = v);
                 }
             }));
             title = Some(t);
@@ -625,12 +625,12 @@ impl SettingsPage {
     fn update_project_assists(
         &mut self,
         cx: &mut Context<Self>,
-        f: impl FnOnce(&mut AssistSettings, &mut ruqoku_core::project::Manifest),
+        f: impl FnOnce(&mut AssistSettings),
     ) {
         let app = cx.global::<EditorConfig>().settings().assists.clone();
         self.update_project(cx, |m| {
             let mut next = m.assists.clone().unwrap_or_else(|| m.effective_assists(&app));
-            f(&mut next, m);
+            f(&mut next);
             m.assists = Some(next);
         });
     }
@@ -890,15 +890,15 @@ impl SettingsPage {
         on: bool,
         app_default: bool,
         cx: &mut Context<Self>,
-        write: impl Fn(&mut AssistSettings, &mut ruqoku_core::project::Manifest, bool) + Clone + 'static,
+        write: impl Fn(&mut AssistSettings, bool) + Clone + 'static,
     ) -> Entry {
         let name = cx.t(key);
         let write_reset = write.clone();
         let control = Self::toggle(id, &name, on, cx, move |this, v, cx| {
-            this.update_project_assists(cx, |a, m| write(a, m, v));
+            this.update_project_assists(cx, |a| write(a, v));
         });
         let element = Self::row_with_reset(c, id, name, control, on != app_default, cx, move |this, _, cx| {
-            this.update_project_assists(cx, |a, m| write_reset(a, m, app_default));
+            this.update_project_assists(cx, |a| write_reset(a, app_default));
         });
         Entry { terms: terms_of(&[key]), heading: false, element }
     }
@@ -1895,7 +1895,7 @@ impl SettingsPage {
                 pa.bracket_pairing,
                 app_assists.bracket_pairing,
                 cx,
-                |a, _, v| a.bracket_pairing = v,
+                |a, v| a.bracket_pairing = v,
             ));
             if let Some(pp) = self.proj_pairs.clone() {
                 let def_pairs = app_assists.pairs.clone();
@@ -1913,7 +1913,7 @@ impl SettingsPage {
                         move |this, window, cx| {
                             let v = def_pairs.clone();
                             pp_reset.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
-                            this.update_project_assists(cx, |a, _| a.pairs = v);
+                            this.update_project_assists(cx, |a| a.pairs = v);
                         },
                     ),
                 });
@@ -1925,7 +1925,7 @@ impl SettingsPage {
                 pa.wrap_selection,
                 app_assists.wrap_selection,
                 cx,
-                |a, _, v| a.wrap_selection = v,
+                |a, v| a.wrap_selection = v,
             ));
             out.push(Self::proj_assist_toggle(
                 c,
@@ -1934,7 +1934,7 @@ impl SettingsPage {
                 pa.convert_notation,
                 app_assists.convert_notation,
                 cx,
-                |a, _, v| a.convert_notation = v,
+                |a, v| a.convert_notation = v,
             ));
             out.push(Self::proj_assist_toggle(
                 c,
@@ -1943,7 +1943,7 @@ impl SettingsPage {
                 pa.indent_manuscript,
                 app_assists.indent_manuscript,
                 cx,
-                |a, _, v| a.indent_manuscript = v,
+                |a, v| a.indent_manuscript = v,
             ));
             out.push(Self::proj_assist_toggle(
                 c,
@@ -1952,7 +1952,7 @@ impl SettingsPage {
                 pa.indent_elsewhere,
                 app_assists.indent_elsewhere,
                 cx,
-                |a, _, v| a.indent_elsewhere = v,
+                |a, v| a.indent_elsewhere = v,
             ));
             out.push(Self::proj_assist_toggle(
                 c,
@@ -1961,7 +1961,7 @@ impl SettingsPage {
                 pa.indent_pasted,
                 app_assists.indent_pasted,
                 cx,
-                |a, _, v| a.indent_pasted = v,
+                |a, v| a.indent_pasted = v,
             ));
             out.push(Self::proj_assist_toggle(
                 c,
@@ -1970,10 +1970,7 @@ impl SettingsPage {
                 pa.warn_period,
                 app_assists.warn_period,
                 cx,
-                |a, m, v| {
-                    a.warn_period = v;
-                    m.warn_period = v;
-                },
+                |a, v| a.warn_period = v,
             ));
             if let Some(pc) = self.proj_closing.clone() {
                 let def_closing = app_assists.warn_closing.clone();
@@ -1991,7 +1988,7 @@ impl SettingsPage {
                         move |this, window, cx| {
                             let v = def_closing.clone();
                             pc_reset.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
-                            this.update_project_assists(cx, |a, _| a.warn_closing = v);
+                            this.update_project_assists(cx, |a| a.warn_closing = v);
                         },
                     ),
                 });
@@ -2007,11 +2004,11 @@ impl SettingsPage {
                     "p-tab",
                     lang.t("settings.tab_inserts"),
                     Self::choice("p-tab", tabs, pa.tab_inserts, cx, |this, v, cx| {
-                        this.update_project_assists(cx, |a, _| a.tab_inserts = v)
+                        this.update_project_assists(cx, |a| a.tab_inserts = v)
                     }),
                     pa.tab_inserts != def_tab,
                     cx,
-                    move |this, _, cx| this.update_project_assists(cx, |a, _| a.tab_inserts = def_tab),
+                    move |this, _, cx| this.update_project_assists(cx, |a| a.tab_inserts = def_tab),
                 ),
             });
         }

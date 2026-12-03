@@ -71,8 +71,6 @@ pub struct Manifest {
     pub manuscript: ItemId,
     pub research: ItemId,
     pub trash: ItemId,
-    /// Whether the `。」` warning is on for this project (TA-13 "Ignore in this project").
-    pub warn_period: bool,
     /// Whether the project uses the application's typing-assist defaults (§15).
     pub use_app_assists: bool,
     /// Project-level typing-assist overrides, applied when `use_app_assists` is false (§15).
@@ -113,7 +111,6 @@ impl Manifest {
             manuscript,
             research,
             trash,
-            warn_period: true,
             use_app_assists: true,
             assists: None,
             label_title: lang.t("field.label"),
@@ -149,18 +146,13 @@ impl Manifest {
 
     /// The effective typing-assist settings for this project (§15): the
     /// application's when `use_app_assists` is on, otherwise the project's
-    /// overrides. Project-wide `warn_period == false` (TA-13) suppresses
-    /// the period-before-bracket warning in either case.
+    /// overrides.
     pub fn effective_assists(&self, app: &AssistSettings) -> AssistSettings {
-        let mut a = if self.use_app_assists {
+        if self.use_app_assists {
             app.clone()
         } else {
             self.assists.clone().unwrap_or_else(|| app.clone())
-        };
-        if !self.warn_period {
-            a.warn_period = false;
         }
-        a
     }
 
     pub fn label(&self, id: &str) -> Option<&Label> {
@@ -244,7 +236,6 @@ impl Manifest {
         d["export"]["separator_line"] = value(&self.separator_line);
         tbl(&mut d, "assists");
         d["assists"]["use_app_defaults"] = value(self.use_app_assists);
-        d["assists"]["warn_period_before_bracket"] = value(self.warn_period);
         if let Some(t) = d.get_mut("assists").and_then(|v| v.as_table_mut()) {
             write_assists(t, self.assists.as_ref());
         }
@@ -297,7 +288,6 @@ impl Manifest {
                 .unwrap_or(1)
                 .clamp(0, 20) as usize,
             separator_line: s_of(get("export", "separator_line")).unwrap_or_default(),
-            warn_period: get("assists", "warn_period_before_bracket").and_then(|v| v.as_bool()).unwrap_or(true),
             use_app_assists: get("assists", "use_app_defaults").and_then(|v| v.as_bool()).unwrap_or(true),
             assists: d.get("assists").and_then(|v| v.as_table_like()).and_then(read_assists),
             manuscript: root("manuscript")?,
@@ -452,16 +442,7 @@ mod tests {
 
         let toml = m.to_toml();
         let back = Manifest::from_toml(&toml, Lang::Ja).unwrap();
-        assert!(back.use_app_assists && back.assists.is_none() && back.warn_period);
-
-        // Legacy manifest with only warn_period_before_bracket = false still works.
-        let legacy = toml.replace("use_app_defaults = true\n", "").replace(
-            "warn_period_before_bracket = true",
-            "warn_period_before_bracket = false",
-        );
-        let back = Manifest::from_toml(&legacy, Lang::Ja).unwrap();
-        assert!(back.use_app_assists && back.assists.is_none() && !back.warn_period);
-        assert!(!back.effective_assists(&app).warn_period);
+        assert!(back.use_app_assists && back.assists.is_none());
 
         // Project overrides replace app defaults when use_app_assists is off.
         m.use_app_assists = false;

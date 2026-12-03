@@ -1831,3 +1831,24 @@ fn scans_run_on_any_thread() {
     send::<Scan>();
     send::<Reload>();
 }
+
+#[test]
+fn app_assists_apply_in_full_while_the_project_uses_them() {
+    let (_dir, p) = new_project(Template::Blank);
+    let app = crate::settings::AssistSettings::default();
+    assert!(app.warn_period);
+    let path = p.root().join(MANIFEST);
+    let mut d: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(d["assists"]["use_app_defaults"].as_bool(), Some(true));
+    d["assists"]["warn_period_before_bracket"] = toml_edit::value(false);
+    d["assists"]["warn_period"] = toml_edit::value(false);
+    fs::write(&path, d.to_string()).unwrap();
+
+    let mut p = reopen(&p);
+    assert!(p.manifest().effective_assists(&app).warn_period, "the application's 。」 warning applies");
+    p.update_manifest(|m| m.use_app_assists = false);
+    assert!(!p.manifest().effective_assists(&app).warn_period, "the project's override turns it off");
+    p.update_manifest(|m| m.assists.as_mut().unwrap().warn_period = true);
+    assert!(p.manifest().effective_assists(&app).warn_period, "and on again");
+    assert!(reopen(&p).manifest().effective_assists(&app).warn_period);
+}
