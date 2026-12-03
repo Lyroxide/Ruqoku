@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use read_fonts::model::Font;
-use read_fonts::model::glyph::outline::{DrawMemory, UnscaledOutlineSink};
+use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, OutlineGlyph, PathSink, UnscaledOutlineSink};
 use read_fonts::tables::glyf::PointFlags;
 use read_fonts::types::{GlyphId, Tag};
 use read_fonts::{FileRef, FontRef, TableProvider};
@@ -382,31 +382,13 @@ fn pin_if_variable(
     if instanced.normalized_coords().is_empty() {
         return Ok((data, instanced, inst_weight));
     }
-    // For TrueType variable fonts (`glyf`), bake outlines and metrics into a
-    // static standalone font so GPUI's rasterizer and harfrust agree identically
-    // on every outline and advance (AR-10, FN-14).
-    if original.table_data(Tag::new(b"glyf")).is_some()
-        && original.table_data(Tag::new(b"loca")).is_some()
-        && let Ok(baked) = bake_truetype_instance(original, &instanced, private_name, inst_weight)
-    {
-        let baked_data = Arc::new(baked);
-        let baked_shared: Arc<dyn AsRef<[u8]> + Send + Sync> = baked_data.clone();
-        if let Some(baked_font) = Font::new(baked_shared, 0) {
-            return Ok((baked_data, baked_font, inst_weight));
-        }
-    }
-    // Fallback for CFF2 variable fonts: rewrite hmtx/vmtx/OS/2 to the instance's
-    // metrics so framework advance verification agrees, while keeping the
-    // instanced `Font` for harfrust shaping and outline drawing.
-    if let Ok(rewritten) = rewrite_instance_metrics(original, &instanced, private_name, inst_weight) {
-        let rw_data = Arc::new(rewritten);
-        let rw_shared: Arc<dyn AsRef<[u8]> + Send + Sync> = rw_data.clone();
-        if let Some(rw_base) = Font::new(rw_shared, 0) {
-            let rw_inst = rw_base.instance_builder().named_instance(idx).build();
-            return Ok((rw_data, rw_inst, inst_weight));
-        }
-    }
-    Ok((data, instanced, inst_weight))
+    // Bake the instance into a static standalone font, so that GPUI's
+    // rasterizer, harfrust and the engine read the same outlines and advances
+    // whatever a renderer does with variations (AR-10, FN-14).
+    let baked = Arc::new(bake_instance(original, &instanced, private_name, inst_weight)?);
+    let baked_shared: Arc<dyn AsRef<[u8]> + Send + Sync> = baked.clone();
+    let baked_font = Font::new(baked_shared, 0).ok_or(FontError::NotAFont)?;
+    Ok((baked, baked_font, inst_weight))
 }
 
 struct ContourCollector {
@@ -446,9 +428,55 @@ impl UnscaledOutlineSink for ContourCollector {
     }
 }
 
-/// Bakes a TrueType variable font at `instanced`'s location into a static font
-/// binary with `private_name` (FN-14, AR-10).
-fn bake_truetype_instance(
+/// Font units: less than the rounding of `glyf`'s whole-unit points.
+const CUBIC_TOLERANCE: f64 = 0.5;
+
+/// Collects an outline as lines and quadratic curves for a `glyf` glyph,
+/// each cubic curve replaced by quadratic ones within [`CUBIC_TOLERANCE`].
+#[derive(Default)]
+struct QuadraticPath {
+    path: kurbo::BezPath,
+    current: kurbo::Point,
+}
+
+fn point(x: f32, y: f32) -> kurbo::Point {
+    kurbo::Point::new(f64::from(x), f64::from(y))
+}
+
+impl PathSink for QuadraticPath {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.current = point(x, y);
+        self.path.move_to(self.current);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.current = point(x, y);
+        self.path.line_to(self.current);
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.current = point(x, y);
+        self.path.quad_to(point(cx0, cy0), self.current);
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let cubic = kurbo::CubicBez::new(self.current, point(cx0, cy0), point(cx1, cy1), point(x, y));
+        match cubic.approx_spline(CUBIC_TOLERANCE) {
+            Some(spline) => spline.to_quads().for_each(|q| self.path.quad_to(q.p1, q.p2)),
+            None => cubic.to_quads(CUBIC_TOLERANCE).for_each(|(_, _, q)| self.path.quad_to(q.p1, q.p2)),
+        }
+        self.current = cubic.p3;
+    }
+
+    fn close(&mut self) {
+        self.path.close_path();
+    }
+}
+
+/// Bakes a variable font at `instanced`'s location into a static TrueType
+/// font binary with `private_name` (FN-14, AR-10). Other outlines, such as
+/// `CFF2` charstrings, become `glyf` outlines.
+fn bake_instance(
     original: &FontRef<'_>,
     instanced: &Font,
     private_name: &str,
@@ -494,23 +522,34 @@ fn bake_truetype_instance(
 
     for gid_u32 in 0..num_glyphs {
         let gid = GlyphId::new(gid_u32);
-        let mut collector = ContourCollector::new();
-        let drawn = outlines.get(gid).and_then(|g| g.draw_unscaled(DrawMemory::Scratch, &mut collector).ok());
-
-        let glyph = if collector.contours.is_empty() {
-            Glyph::Empty
-        } else {
-            let pts: usize = collector.contours.iter().map(|c| c.len()).sum();
-            max_points = max_points.max(pts.min(u16::MAX as usize) as u16);
-            max_contours = max_contours.max(collector.contours.len().min(u16::MAX as usize) as u16);
-            let mut simple = SimpleGlyph {
-                bbox: Default::default(),
-                contours: collector.contours,
-                instructions: Vec::new(),
-                overlaps: drawn.is_some_and(|d| d.has_overlaps),
-            };
-            simple.recompute_bounding_box();
-            Glyph::Simple(simple)
+        let (simple, x_bearing) = match outlines.get(gid) {
+            Some(outline @ OutlineGlyph::Glyf(_)) => {
+                let mut collector = ContourCollector::new();
+                let drawn = outline.draw_unscaled(DrawMemory::Scratch, &mut collector).ok();
+                let simple = (!collector.contours.is_empty()).then(|| SimpleGlyph {
+                    bbox: Default::default(),
+                    contours: collector.contours,
+                    instructions: Vec::new(),
+                    overlaps: drawn.is_some_and(|d| d.has_overlaps),
+                });
+                (simple, drawn.and_then(|d| d.x_bearing))
+            }
+            Some(outline) => {
+                let mut path = QuadraticPath::default();
+                let drawn = outline.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut path);
+                (drawn.ok().and_then(|_| SimpleGlyph::from_bezpath(&path.path).ok()), None)
+            }
+            None => (None, None),
+        };
+        let glyph = match simple {
+            Some(mut simple) => {
+                let pts: usize = simple.contours.iter().map(|c| c.len()).sum();
+                max_points = max_points.max(pts.min(u16::MAX as usize) as u16);
+                max_contours = max_contours.max(simple.contours.len().min(u16::MAX as usize) as u16);
+                simple.recompute_bounding_box();
+                Glyph::Simple(simple)
+            }
+            None => Glyph::Empty,
         };
 
         let bbox = glyph.bbox();
@@ -522,8 +561,7 @@ fn bake_truetype_instance(
         }
 
         let adv = gmetrics.h_advance(gid).round().clamp(0.0, u16::MAX as f32) as u16;
-        let lsb = drawn
-            .and_then(|d| d.x_bearing)
+        let lsb = x_bearing
             .map(|x| x.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16)
             .or_else(|| bbox.map(|bb| bb.x_min))
             .or_else(|| orig_hmtx.as_ref().and_then(|t| t.side_bearing(gid)))
@@ -609,15 +647,23 @@ fn bake_truetype_instance(
 
     let mut maxp: Maxp = original.maxp().map_err(|_| FontError::NotAFont)?.to_owned_table();
     maxp.num_glyphs = num_glyphs_u16;
-    if maxp.max_points.is_some() {
-        maxp.max_points = Some(max_points);
-        maxp.max_contours = Some(max_contours);
-        maxp.max_composite_points = Some(0);
-        maxp.max_composite_contours = Some(0);
-        maxp.max_size_of_instructions = Some(0);
-        maxp.max_component_elements = Some(0);
-        maxp.max_component_depth = Some(0);
+    maxp.max_points = Some(max_points);
+    maxp.max_contours = Some(max_contours);
+    maxp.max_composite_points = Some(0);
+    maxp.max_composite_contours = Some(0);
+    maxp.max_zones.get_or_insert(1);
+    for field in [
+        &mut maxp.max_twilight_points,
+        &mut maxp.max_storage,
+        &mut maxp.max_function_defs,
+        &mut maxp.max_instruction_defs,
+        &mut maxp.max_stack_elements,
+    ] {
+        field.get_or_insert(0);
     }
+    maxp.max_size_of_instructions = Some(0);
+    maxp.max_component_elements = Some(0);
+    maxp.max_component_depth = Some(0);
     b.add_table(&maxp).map_err(|e| FontError::Rewrite(e.to_string()))?;
 
     if let Ok(os2_ref) = original.os2() {
@@ -626,8 +672,10 @@ fn bake_truetype_instance(
         b.add_table(&os2).map_err(|e| FontError::Rewrite(e.to_string()))?;
     }
 
-    const STRIP: &[&[u8; 4]] =
-        &[b"fvar", b"gvar", b"avar", b"HVAR", b"VVAR", b"MVAR", b"cvar", b"STAT", b"fpgm", b"prep", b"cvt ", b"DSIG"];
+    const STRIP: &[&[u8; 4]] = &[
+        b"fvar", b"gvar", b"avar", b"HVAR", b"VVAR", b"MVAR", b"cvar", b"STAT", b"fpgm", b"prep", b"cvt ", b"DSIG",
+        b"CFF2",
+    ];
     for record in original.table_directory().table_records() {
         let tag = record.tag();
         if b.contains(tag) || STRIP.iter().any(|t| Tag::new(t) == tag) {
@@ -637,50 +685,6 @@ fn bake_truetype_instance(
             b.add_raw(tag, data.as_bytes());
         }
     }
-    Ok(b.build())
-}
-
-fn rewrite_instance_metrics(
-    original: &FontRef<'_>,
-    instanced: &Font,
-    private_name: &str,
-    weight: u16,
-) -> Result<Vec<u8>, FontError> {
-    use write_fonts::FontBuilder;
-    use write_fonts::from_obj::ToOwnedTable;
-    use write_fonts::tables::hhea::Hhea;
-    use write_fonts::tables::hmtx::{Hmtx, LongMetric};
-    use write_fonts::tables::os2::Os2;
-    use write_fonts::types::UfWord;
-
-    let num_glyphs = instanced.num_glyphs();
-    let num_glyphs_u16 = u16::try_from(num_glyphs).map_err(|_| FontError::Rewrite("too many glyphs".into()))?;
-    let gmetrics = instanced.glyph_metrics();
-    let orig_hmtx = original.hmtx().ok();
-    let mut h_metrics = Vec::with_capacity(num_glyphs as usize);
-    let mut adv_max = 0u16;
-    for gid_u32 in 0..num_glyphs {
-        let gid = GlyphId::new(gid_u32);
-        let adv = gmetrics.h_advance(gid).round().clamp(0.0, u16::MAX as f32) as u16;
-        let lsb = orig_hmtx.as_ref().and_then(|t| t.side_bearing(gid)).unwrap_or(0);
-        adv_max = adv_max.max(adv);
-        h_metrics.push(LongMetric::new(adv, lsb));
-    }
-    let mut b = FontBuilder::new();
-    b.add_table(&private_name_table(private_name)).map_err(|e| FontError::Rewrite(e.to_string()))?;
-    b.add_table(&Hmtx::new(h_metrics, Vec::new())).map_err(|e| FontError::Rewrite(e.to_string()))?;
-    if let Ok(hhea_ref) = original.hhea() {
-        let mut hhea: Hhea = hhea_ref.to_owned_table();
-        hhea.number_of_h_metrics = num_glyphs_u16;
-        hhea.advance_width_max = UfWord::new(adv_max);
-        b.add_table(&hhea).map_err(|e| FontError::Rewrite(e.to_string()))?;
-    }
-    if let Ok(os2_ref) = original.os2() {
-        let mut os2: Os2 = os2_ref.to_owned_table();
-        os2.us_weight_class = weight;
-        b.add_table(&os2).map_err(|e| FontError::Rewrite(e.to_string()))?;
-    }
-    b.copy_missing_tables(original.clone());
     Ok(b.build())
 }
 

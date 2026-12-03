@@ -5779,6 +5779,7 @@ dependencies = [
  "harfrust 0.16.0",
  "icu_properties",
  "icu_segmenter",
+ "kurbo 0.13.1",
  "memmap2",
  "read-fonts 0.47.0",
  "ruqoku-core",

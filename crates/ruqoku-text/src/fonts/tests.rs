@@ -144,10 +144,26 @@ fn latin_only_font(bytes: &[u8], family_name: &str) -> Vec<u8> {
 }
 
 /// Builds a synthetic TrueType variable font (`fvar` + `HVAR`) from a bundled static TTF,
-/// with a `wght` axis (100..900, default 400), named instances `Regular` (400) and
-/// `Bold` (700), and +100 advance width at `wght=900` (+60 at `wght=700`).
+/// with the axis, instances and advance deltas of [`wght_variation_tables`].
 fn synthetic_variable_ttf(base_bytes: &[u8], family_name: &str) -> Vec<u8> {
     use write_fonts::FontBuilder;
+
+    let fref = FontRef::new(base_bytes).unwrap();
+    let (name, fvar, hvar) = wght_variation_tables(family_name);
+    let mut b = FontBuilder::new();
+    b.add_table(&name).unwrap();
+    b.add_table(&fvar).unwrap();
+    b.add_table(&hvar).unwrap();
+    b.copy_missing_tables(fref);
+    b.build()
+}
+
+/// The `name`, `fvar` and `HVAR` tables of a variable font with a `wght` axis
+/// (100..900, default 400), named instances `Regular` (400) and `Bold` (700),
+/// and +100 advance width for every glyph at `wght=900` (+60 at `wght=700`).
+fn wght_variation_tables(
+    family_name: &str,
+) -> (write_fonts::tables::name::Name, write_fonts::tables::fvar::Fvar, write_fonts::tables::hvar::Hvar) {
     use write_fonts::tables::fvar::{Fvar, InstanceRecord, VariationAxisRecord};
     use write_fonts::tables::hvar::Hvar;
     use write_fonts::tables::name::{Name, NameRecord};
@@ -157,7 +173,6 @@ fn synthetic_variable_ttf(base_bytes: &[u8], family_name: &str) -> Vec<u8> {
     };
     use write_fonts::types::{F2Dot14, Fixed, NameId, Tag};
 
-    let fref = FontRef::new(base_bytes).unwrap();
     let mut records = Vec::new();
     for (id, s) in [
         (1u16, family_name),
@@ -205,13 +220,163 @@ fn synthetic_variable_ttf(base_bytes: &[u8], family_name: &str) -> Vec<u8> {
     let store = ItemVariationStore::new(region_list, vec![Some(data)]);
     let map = DeltaSetIndexMap::format_0(EntryFormat::empty(), 1, vec![0]);
     let hvar = Hvar::new(store, Some(map), None, None);
+    (Name::new(records), fvar, hvar)
+}
+
+/// A charstring from operators and integer operands written as text, such as
+/// `"100 0 rmoveto 300 200 1 blend 0 rlineto"`.
+fn charstring(source: &str) -> Vec<u8> {
+    source
+        .split_whitespace()
+        .flat_map(|token| match token {
+            "rlineto" => vec![5],
+            "rrcurveto" => vec![8],
+            "blend" => vec![16],
+            "rmoveto" => vec![21],
+            n => [&[28u8][..], &n.parse::<i16>().unwrap().to_be_bytes()].concat(),
+        })
+        .collect()
+}
+
+/// A `CFF2` table holding `glyphs`, whose `blend` operators use one region of
+/// the one axis that peaks at its maximum.
+fn cff2_table(glyphs: &[Vec<u8>]) -> Vec<u8> {
+    fn index(items: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = (items.len() as u32).to_be_bytes().to_vec();
+        if items.is_empty() {
+            return out;
+        }
+        out.push(4);
+        let mut offset = 1u32;
+        out.extend(offset.to_be_bytes());
+        for item in items {
+            offset += item.len() as u32;
+            out.extend(offset.to_be_bytes());
+        }
+        out.extend(items.concat());
+        out
+    }
+    let int32 = |v: usize| [&[29u8][..], &(v as i32).to_be_bytes()].concat();
+    let be16 = |v: u16| v.to_be_bytes().to_vec();
+    let be32 = |v: u32| v.to_be_bytes().to_vec();
+    let store = [
+        be16(1),
+        be32(12), // region list
+        be16(1),
+        be32(22), // item variation data
+        be16(1),
+        be16(1), // one axis, one region
+        be16(0),
+        be16(0x4000),
+        be16(0x4000), // from 0, peaking at 1, to 1
+        be16(0),
+        be16(0),
+        be16(1),
+        be16(0), // no items, no word deltas, region 0
+    ]
+    .concat();
+
+    const HEADER: usize = 5;
+    const TOP_DICT: usize = 19;
+    let global_subrs = index(&[]);
+    let charstrings = index(glyphs);
+    let charstrings_at = HEADER + TOP_DICT + global_subrs.len();
+    let store_at = charstrings_at + charstrings.len();
+    let fd_array_at = store_at + 2 + store.len();
+    let fd_array_len = 4 + 1 + 2 * 4 + 11;
+    let font_dict = [int32(0), int32(fd_array_at + fd_array_len), vec![18]].concat();
+    let top_dict =
+        [int32(charstrings_at), vec![17], int32(store_at), vec![24], int32(fd_array_at), vec![12, 36]].concat();
+    assert_eq!(top_dict.len(), TOP_DICT);
+    [
+        vec![2, 0, HEADER as u8],
+        be16(TOP_DICT as u16),
+        top_dict,
+        global_subrs,
+        charstrings,
+        be16(store.len() as u16),
+        store,
+        index(&[font_dict]),
+    ]
+    .concat()
+}
+
+/// Builds a synthetic CFF2 variable font with the axis, instances and
+/// advance deltas of [`wght_variation_tables`]. `A` is a box 300 units wider
+/// at `wght=900`; `漢` also has a curve that moves with the weight.
+fn synthetic_variable_cff2(family_name: &str) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::from_obj::ToOwnedTable;
+    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::tables::hhea::Hhea;
+    use write_fonts::tables::hmtx::{Hmtx, LongMetric};
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::types::{GlyphId, Tag};
+
+    let glyphs = [
+        charstring(""),
+        charstring("100 100 rmoveto 400 300 1 blend 0 rlineto 0 500 rlineto -400 -300 1 blend 0 rlineto"),
+        charstring(
+            "100 0 rmoveto 300 200 1 blend 0 rlineto 100 50 1 blend 0 100 100 0 100 rrcurveto \
+             -500 -250 1 blend 0 rlineto",
+        ),
+    ];
+    let noto = bundled_file("noto-sans-jp", "NotoSansJP-Regular.otf");
+    let base = FontRef::new(&noto).unwrap();
+    let mut hhea: Hhea = base.hhea().unwrap().to_owned_table();
+    hhea.number_of_h_metrics = glyphs.len() as u16;
+    let metrics = vec![LongMetric::new(500, 0), LongMetric::new(600, 100), LongMetric::new(700, 100)];
+    let (name, fvar, hvar) = wght_variation_tables(family_name);
 
     let mut b = FontBuilder::new();
-    b.add_table(&Name::new(records)).unwrap();
+    b.add_table(&name).unwrap();
     b.add_table(&fvar).unwrap();
     b.add_table(&hvar).unwrap();
-    b.copy_missing_tables(fref);
+    b.add_table(&Cmap::from_mappings([('A', GlyphId::new(1)), ('漢', GlyphId::new(2))]).unwrap()).unwrap();
+    b.add_table(&hhea).unwrap();
+    b.add_table(&Hmtx::new(metrics, Vec::new())).unwrap();
+    b.add_table(&Maxp::new(glyphs.len() as u16)).unwrap();
+    b.add_raw(Tag::new(b"CFF2"), cff2_table(&glyphs));
+    for tag in [b"head", b"OS/2"] {
+        b.add_raw(Tag::new(tag), base.table_data(Tag::new(tag)).unwrap().as_bytes().to_vec());
+    }
     b.build()
+}
+
+fn model_font(bytes: Vec<u8>) -> read_fonts::model::Font {
+    let shared: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync> = std::sync::Arc::new(bytes);
+    read_fonts::model::Font::new(shared, 0).unwrap()
+}
+
+/// A glyph's outline in font units.
+fn outline(font: &read_fonts::model::Font, glyph: read_fonts::types::GlyphId) -> kurbo::BezPath {
+    use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathElement};
+    let mut elements: Vec<PathElement> = Vec::new();
+    font.outline_glyphs().get(glyph).unwrap().draw(&DrawOptions::new(), DrawMemory::Scratch, &mut elements).unwrap();
+    let p = |x: f32, y: f32| (f64::from(x), f64::from(y));
+    let mut path = kurbo::BezPath::new();
+    for e in elements {
+        match e {
+            PathElement::MoveTo { x, y } => path.move_to(p(x, y)),
+            PathElement::LineTo { x, y } => path.line_to(p(x, y)),
+            PathElement::QuadTo { cx0, cy0, x, y } => path.quad_to(p(cx0, cy0), p(x, y)),
+            PathElement::CurveTo { cx0, cy0, cx1, cy1, x, y } => path.curve_to(p(cx0, cy0), p(cx1, cy1), p(x, y)),
+            PathElement::Close => path.close_path(),
+        }
+    }
+    path
+}
+
+/// How far, in font units, a point of either outline can be from the other.
+fn outline_distance(a: &kurbo::BezPath, b: &kurbo::BezPath) -> f64 {
+    use kurbo::{ParamCurve, ParamCurveNearest};
+    let one_way = |from: &kurbo::BezPath, to: &kurbo::BezPath| {
+        from.segments()
+            .flat_map(|s| (0..=32).map(move |i| s.eval(f64::from(i) / 32.0)))
+            .map(|pt| to.segments().map(|s| s.nearest(pt, 1e-6).distance_sq).fold(f64::INFINITY, f64::min).sqrt())
+            .fold(0.0, f64::max)
+    };
+    one_way(a, b).max(one_way(b, a))
 }
 
 #[test]
@@ -340,6 +505,48 @@ fn variable_font_pins_named_instance_and_bakes_static_font() {
     let shaped_bold = crate::shaping::shape(&bold, crate::shaping::Dir::Ltr, "漢");
     assert!((shaped_bold[0].x_advance - shaped_reg[0].x_advance - 60.0).abs() <= 1.0);
     assert!(bold.font.outline_glyphs().get(read_fonts::types::GlyphId::new(gid)).is_some());
+}
+
+#[test]
+fn a_cff2_variable_font_style_is_drawn_and_spaced_as_its_named_instance() {
+    let dir = TempDir::new();
+    let bytes = synthetic_variable_cff2("Var Mincho");
+    let path = dir.file("VarMincho.otf", &bytes);
+    let id = FamilyId::Imported("Var Mincho".into());
+    let faces = named_instances_in(&bytes, 0)
+        .unwrap()
+        .into_iter()
+        .map(|inst| FaceSource {
+            path: path.clone(),
+            index: 0,
+            weight: inst.weight,
+            style: inst.style,
+            named_instance: Some(inst.index),
+        })
+        .collect();
+    let r = registry();
+    r.add_family(Family { id: id.clone(), name: "Var Mincho".into(), class: FontClass::Serif, faces }).unwrap();
+    let bold = r.face(r.load_style(&id, Some("Bold"), 700).unwrap());
+    assert_eq!(bold.weight, 700);
+
+    let original = model_font(bytes);
+    let instance = original.instance_builder().named_instance(1).build();
+    // The bytes the framework is given, as a renderer that sets no variations reads them.
+    let handed = model_font(bold.data.to_vec());
+    for c in ['A', '漢'] {
+        let glyph = bold.font.charmap().map_unicode(c).unwrap();
+        let wanted = outline(&instance, glyph);
+        assert!(outline_distance(&outline(&original, glyph), &wanted) > 100.0, "{c}: Bold differs from the default");
+        let handed_off = outline_distance(&outline(&handed, glyph), &wanted);
+        assert!(handed_off <= 1.5, "{c}: the framework's outline is {handed_off} units off");
+        let engine_off = outline_distance(&outline(&bold.font, glyph), &wanted);
+        assert!(engine_off <= 1.5, "{c}: the engine's outline is {engine_off} units off");
+
+        let advance = instance.glyph_metrics().h_advance(glyph);
+        assert!((handed.glyph_metrics().h_advance(glyph) - advance).abs() <= 0.5, "{c}: framework advance");
+        assert!((bold.h_advance(glyph.to_u32()) - advance).abs() <= 0.5, "{c}: engine advance");
+    }
+    assert!(handed.axes().is_empty(), "a renderer that applies a weight has nothing to vary");
 }
 
 #[test]
