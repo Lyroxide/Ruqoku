@@ -40,6 +40,10 @@ enum FaceSelection {
 }
 
 impl FaceSelection {
+    /// No faces: nothing imported yet from a file just copied in, or a file
+    /// whose families were removed but which could not be deleted yet.
+    const NONE: FaceSelection = FaceSelection::Only(BTreeSet::new());
+
     fn contains(&self, index: u32) -> bool {
         match self {
             FaceSelection::All => true,
@@ -64,7 +68,8 @@ impl FaceSelection {
 struct ImportedManifest {
     /// The face indices imported from each collection file that was not
     /// imported whole. Read it through [`Self::selection`]: a file it does
-    /// not list was imported whole.
+    /// not list was imported whole, and a file listed with no faces is one
+    /// a removal could not delete.
     files: BTreeMap<String, Vec<u32>>,
 }
 
@@ -93,8 +98,10 @@ impl ImportedManifest {
     fn save(&self, dir: &Path) -> Result<(), FontError> {
         let path = dir.join(MANIFEST_FILE);
         if self.files.is_empty() {
-            let _ = std::fs::remove_file(&path);
-            return Ok(());
+            return match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(FontError::Unreadable(e.kind())),
+                _ => Ok(()),
+            };
         }
         let text = toml::to_string_pretty(self).map_err(|e| FontError::Rewrite(e.to_string()))?;
         ruqoku_core::fsx::write_atomic(&path, text.as_bytes()).map_err(|e| FontError::Unreadable(e.kind()))
@@ -125,7 +132,11 @@ pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<FontProbl
     let mut grouped: BTreeMap<String, (FontClass, Vec<FaceSource>)> = BTreeMap::new();
     for path in files {
         let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-        match collect_faces_from_file(&path, &manifest.selection(file_name)) {
+        let selection = manifest.selection(file_name);
+        if selection == FaceSelection::NONE {
+            continue;
+        }
+        match collect_faces_from_file(&path, &selection) {
             Ok(items) => {
                 for (name, class, sources, _) in items {
                     let entry = grouped.entry(name).or_insert_with(|| (class, Vec::new()));
@@ -192,7 +203,7 @@ pub fn import_font_file(
         .to_string();
 
     let mut manifest = ImportedManifest::load(dir);
-    let before = if copied { FaceSelection::Only(BTreeSet::new()) } else { manifest.selection(&dest_name) };
+    let before = if copied { FaceSelection::NONE } else { manifest.selection(&dest_name) };
     manifest.set_selection(&dest_name, before.with(&chosen, total_faces));
     manifest.save(dir)?;
 
@@ -218,56 +229,56 @@ pub fn import_font_file(
     Ok(summaries)
 }
 
-/// Removes an imported family from `registry`, deletes any font files in `dir`
-/// no longer referenced by other imported families, and updates `imported.toml`
-/// (FN-5).
+/// Removes an imported family (FN-5).
+///
+/// The removal takes effect in one write of `imported.toml` in `dir`, which
+/// keeps only the faces other imported families use from each of the
+/// family's files. If that write fails, the error is returned and the
+/// family stays, in `registry` and after a restart. Otherwise the family
+/// leaves `registry` and the files left with no faces are deleted. A file
+/// that cannot be deleted stays listed with no faces, so it stays hidden,
+/// and the next removal deletes it.
 pub fn remove_imported_family(id: &FamilyId, dir: &Path, registry: &FontRegistry) -> Result<Family, FontError> {
     if !matches!(id, FamilyId::Imported(_)) {
         return Err(FontError::Bundled);
     }
-    let removed = registry.remove_family(id)?;
-    let still_used: HashSet<PathBuf> = registry
+    let family = registry.family(id).ok_or(FontError::UnknownFamily)?;
+    let others: Vec<FaceSource> = registry
         .families()
         .into_iter()
-        .filter(|f| matches!(f.id, FamilyId::Imported(_)))
-        .flat_map(|f| f.faces.into_iter().map(|s| s.path))
+        .filter(|f| matches!(f.id, FamilyId::Imported(_)) && f.id != *id)
+        .flat_map(|f| f.faces)
         .collect();
     let mut manifest = ImportedManifest::load(dir);
-    let mut manifest_changed = false;
-    let removed_paths: HashSet<PathBuf> = removed.faces.iter().map(|s| s.path.clone()).collect();
-    for path in removed_paths {
-        if still_used.contains(&path) {
-            // Another imported family shares this collection file; prune only removed indices.
-            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                let remaining_indices: Vec<u32> = registry
-                    .families()
-                    .into_iter()
-                    .filter(|f| matches!(f.id, FamilyId::Imported(_)))
-                    .flat_map(|f| f.faces.into_iter())
-                    .filter(|s| s.path == path)
-                    .map(|s| s.index)
-                    .collect();
-                if !remaining_indices.is_empty() {
-                    let mut uniq = remaining_indices;
-                    uniq.sort_unstable();
-                    uniq.dedup();
-                    manifest.files.insert(name.to_string(), uniq);
-                    manifest_changed = true;
-                }
-            }
+    let paths: HashSet<&Path> = family.faces.iter().map(|s| s.path.as_path()).collect();
+    for path in paths {
+        if path.parent() != Some(dir) {
             continue;
         }
-        if path.parent() == Some(dir) {
-            let _ = std::fs::remove_file(&path);
-            if let Some(name) = path.file_name().and_then(|s| s.to_str())
-                && manifest.files.remove(name).is_some()
-            {
-                manifest_changed = true;
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        let kept = others.iter().filter(|s| s.path == path).map(|s| s.index).collect();
+        manifest.set_selection(name, FaceSelection::Only(kept));
+    }
+    manifest.save(dir)?;
+    let removed = registry.remove_family(id)?;
+
+    let unused: Vec<String> =
+        manifest.files.iter().filter(|(_, faces)| faces.is_empty()).map(|(name, _)| name.clone()).collect();
+    if unused.is_empty() {
+        return Ok(removed);
+    }
+    for name in unused {
+        match std::fs::remove_file(dir.join(&name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!(file = %name, error = %e, "removed font file could not be deleted; it stays hidden");
+            }
+            _ => {
+                manifest.files.remove(&name);
             }
         }
     }
-    if manifest_changed {
-        let _ = manifest.save(dir);
+    if let Err(error) = manifest.save(dir) {
+        tracing::warn!(%error, "could not forget deleted font files in imported.toml");
     }
     Ok(removed)
 }

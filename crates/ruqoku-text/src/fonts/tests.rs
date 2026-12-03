@@ -439,6 +439,78 @@ fn importing_one_face_again_keeps_the_whole_collection_after_restart() {
     assert_eq!(imported_weights(&restarted, &id), [400, 700]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_removal_the_fonts_folder_refuses_keeps_the_family_until_retried() {
+    use std::os::unix::fs::PermissionsExt;
+    let src_dir = TempDir::new();
+    let fonts_dir = TempDir::new();
+    let regular = bundled_file("noto-sans-jp", "NotoSansJP-Regular.otf");
+    let bold = bundled_file("noto-sans-jp", "NotoSansJP-Bold.otf");
+    let ttc = src_dir.file("NotoPair.ttc", &collection(&[&regular, &bold]));
+    let id = FamilyId::Imported("Noto Sans JP".into());
+    let r = registry();
+    import_font_file(&ttc, fonts_dir.path(), Some(&[1]), &r).unwrap();
+    let set_mode = |mode| std::fs::set_permissions(fonts_dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+
+    set_mode(0o555);
+    let refused = remove_imported_family(&id, fonts_dir.path(), &r);
+    set_mode(0o755);
+    assert!(matches!(refused, Err(FontError::Unreadable(_))), "{refused:?}");
+    assert_eq!(imported_weights(&r, &id), [700]);
+    let restarted = registry();
+    scan_imported_fonts(fonts_dir.path(), &restarted);
+    assert_eq!(imported_weights(&restarted, &id), [700]);
+
+    remove_imported_family(&id, fonts_dir.path(), &r).unwrap();
+    assert!(!r.has_family(&id));
+    let restarted = registry();
+    assert_eq!(scan_imported_fonts(fonts_dir.path(), &restarted), []);
+    assert!(!restarted.has_family(&id));
+    assert!(!fonts_dir.path().join("NotoPair.ttc").exists());
+}
+
+#[test]
+fn removing_a_family_keeps_the_faces_other_families_share_with_it() {
+    let src_dir = TempDir::new();
+    let fonts_dir = TempDir::new();
+    let gothic = bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf");
+    let klee = bundled_file("klee-one", "KleeOne-Regular.ttf");
+    let mincho = bundled_file("biz-udmincho", "BIZUDMincho-Regular.ttf");
+    let ttc = src_dir.file("Three.ttc", &collection(&[&gothic, &klee, &mincho]));
+    let (gothic_id, klee_id) = (FamilyId::Imported("BIZ UDGothic".into()), FamilyId::Imported("Klee One".into()));
+    let r = registry();
+    import_font_file(&ttc, fonts_dir.path(), Some(&[0, 1]), &r).unwrap();
+
+    remove_imported_family(&gothic_id, fonts_dir.path(), &r).unwrap();
+    let restarted = registry();
+    assert_eq!(scan_imported_fonts(fonts_dir.path(), &restarted), []);
+    let imported = |r: &FontRegistry| {
+        r.families().into_iter().filter(|f| matches!(f.id, FamilyId::Imported(_))).map(|f| f.id).collect::<Vec<_>>()
+    };
+    assert_eq!(imported(&r), [klee_id.clone()]);
+    assert_eq!(imported(&restarted), [klee_id]);
+    assert!(fonts_dir.path().join("Three.ttc").exists());
+}
+
+#[test]
+fn a_font_file_a_removal_could_not_delete_stays_hidden_until_the_next_removal() {
+    let src_dir = TempDir::new();
+    let fonts_dir = TempDir::new();
+    let leftover = fonts_dir.file("Leftover.ttf", &bundled_file("klee-one", "KleeOne-Regular.ttf"));
+    fonts_dir.file("imported.toml", b"[files]\n\"Leftover.ttf\" = []\n");
+    let gothic = src_dir.file("Gothic.ttf", &bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf"));
+
+    let r = registry();
+    assert_eq!(scan_imported_fonts(fonts_dir.path(), &r), []);
+    assert!(!r.has_family(&FamilyId::Imported("Klee One".into())));
+
+    import_font_file(&gothic, fonts_dir.path(), None, &r).unwrap();
+    remove_imported_family(&FamilyId::Imported("BIZ UDGothic".into()), fonts_dir.path(), &r).unwrap();
+    assert!(!leftover.exists());
+    assert!(!fonts_dir.path().join("Gothic.ttf").exists());
+}
+
 #[test]
 fn noto_has_all_marks() {
     let r = registry();
