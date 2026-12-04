@@ -203,6 +203,26 @@ pub fn card_at_point(
     })
 }
 
+/// The card a drag at `p` drops beside or into, with half the gap on either
+/// side counting as part of the card, and how far across the card `p` is
+/// (0..1, left to right).
+pub fn drag_target(
+    count: usize,
+    cols: usize,
+    layout: CardsLayout,
+    pad: f32,
+    rtl: bool,
+    p: (f32, f32),
+) -> Option<(usize, f32)> {
+    let (card_w, card_h) = layout.card_size();
+    let gap = layout.spacing.px();
+    (0..count).find_map(|i| {
+        let (cx, cy, cw, ch) = card_rect(i, cols, card_w, card_h, gap, pad, rtl);
+        let inside = p.0 >= cx - gap / 2.0 && p.0 <= cx + cw + gap / 2.0 && p.1 >= cy && p.1 <= cy + ch;
+        inside.then(|| (i, ((p.0 - cx) / cw).clamp(0.0, 1.0)))
+    })
+}
+
 /// Indices of cards intersecting the rubber-band rectangle spanned by `a` and `b`,
 /// in ascending order. Reversed drags are handled.
 pub fn cards_in_rect(
@@ -403,6 +423,18 @@ mod tests {
         assert_eq!(card_at_point(5, 3, layout, 20.0, false, (230.0, 180.0)), Some(4));
         assert_eq!(card_at_point(5, 3, layout, 20.0, true, (50.0, 50.0)), Some(2));
         assert_eq!(card_at_point(5, 3, layout, 20.0, true, (500.0, 50.0)), Some(0));
+    }
+
+    #[test]
+    fn a_drag_in_the_gap_between_cards_lands_beside_them() {
+        // Cards 200 wide with a 10 gap: card 0 spans 20..220, card 1 spans 230..430.
+        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact };
+        assert_eq!(drag_target(5, 3, layout, 20.0, false, (120.0, 50.0)), Some((0, 0.5)));
+        assert_eq!(drag_target(5, 3, layout, 20.0, false, (224.0, 50.0)), Some((0, 1.0)), "left half of the gap");
+        assert_eq!(drag_target(5, 3, layout, 20.0, false, (226.0, 50.0)), Some((1, 0.0)), "right half of the gap");
+        assert_eq!(drag_target(5, 3, layout, 20.0, true, (224.0, 50.0)), Some((2, 1.0)));
+        assert_eq!(drag_target(5, 3, layout, 20.0, false, (120.0, 175.0)), None, "the gap between rows");
+        assert_eq!(drag_target(5, 3, layout, 20.0, false, (600.0, 200.0)), None, "empty space after the last card");
     }
 
     #[test]

@@ -888,7 +888,7 @@ Every child of the subject is a **card**. Moving a card moves the manuscript sec
 - **CD-6** In Lanes, a card with no value for the field sits in an "Unassigned" lane. With keywords as the field, the user picks which keywords get lanes, and a card with several of them appears in the lane of the first.
 - **CD-7** In Freeform, positions are stored per item per container. New cards appear at the next free spot near the last selected card. **"Apply order to manuscript"** reorders the items by position (reading order: top to bottom rows, each left to right, or right to left by setting) after showing a preview. **"Tidy"** snaps cards to a grid without changing their relative arrangement.
 - **CD-8** Reordering by drag in Grid and Lanes is undoable from the tree's undo stack.
-- **CD-9** When the subject is a collection, the cards are its members: dragging reorders a manual collection and is disabled for a rule-based one. When the subject is a multi-selection, the cards are the selected items in tree order and dragging to reorder is disabled, because the cards may come from different parents; Lanes and Freeform still work.
+- **CD-9** When the subject is a collection, the cards are its members: dragging reorders a manual collection and is disabled for a rule-based one. When the subject is a multi-selection, the cards are the selected items in tree order and dragging to reorder is disabled, because the cards may come from different parents; creating a card (CD-3) is disabled too, because a new item would not be among the selected ones. Lanes and Freeform still work.
 
 ### 6.3 Outline view
 

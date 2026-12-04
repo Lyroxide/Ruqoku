@@ -11,7 +11,8 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, prelude::*, px, relative,
 };
@@ -57,8 +58,9 @@ pub enum PaneEvent {
     FindBeyond { forward: bool },
 }
 
+/// The pane whose width slider is dragged; every pane's slider sees the drag.
 #[derive(Clone)]
-struct DragCardWidth;
+struct DragCardWidth(EntityId);
 
 impl Render for DragCardWidth {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -311,6 +313,11 @@ impl Pane {
         if self.open_in_other != on {
             self.open_in_other = on;
             cx.emit(PaneEvent::Changed);
+            // PN-8: the card already selected is shown at once.
+            let sel = if on { self.cards().map(|v| v.read(cx).selection()).unwrap_or_default() } else { Vec::new() };
+            if let [one] = sel.as_slice() {
+                cx.emit(PaneEvent::OpenInOther(one.clone()));
+            }
             cx.notify();
         }
     }
@@ -553,10 +560,6 @@ impl Pane {
                 CardsEvent::OpenInOther(id) => {
                     cx.emit(PaneEvent::OpenInOther(id.clone()));
                 }
-                CardsEvent::LayoutChanged(layout) => {
-                    this.cards_layout = *layout;
-                    cx.emit(PaneEvent::CardsLayoutChanged(*layout));
-                }
             }),
             cx.observe(&view, |_, _, cx| cx.notify()),
         ];
@@ -660,13 +663,16 @@ impl Pane {
                     caret,
                 })
             }
-            PaneContent::Cards { subject, .. } => Some(NavEntry {
-                view: ViewKind::Cards,
-                subject: subject.clone(),
-                item: None,
-                mode: self.mode,
-                caret: None,
-            }),
+            PaneContent::Cards { subject, view } => {
+                let v = view.read(cx);
+                Some(NavEntry {
+                    view: ViewKind::Cards,
+                    subject: subject.clone(),
+                    item: v.selection().into_iter().next(),
+                    mode: self.mode,
+                    caret: Some(CaretState { para: 0, off: 0, scroll: v.scroll_y() }),
+                })
+            }
         }
     }
 
@@ -712,7 +718,10 @@ impl Pane {
                 self.caret_once_shown(to.item.zip(to.caret), cx);
             }
             ViewKind::Cards => {
-                self.show_cards(to.subject, None, window, cx);
+                self.show_cards(to.subject, to.item, window, cx);
+                if let (Some(c), Some(v)) = (to.caret, self.cards()) {
+                    v.update(cx, |v, cx| v.restore_scroll(c.scroll, cx));
+                }
             }
         }
         if focused {
@@ -1146,9 +1155,13 @@ impl Pane {
         self.editor().map(|e| e.read(cx).selection())
     }
 
-    /// Commits a composition in progress and queues the result at once, for
-    /// a flush or a switch that follows (AS-8).
+    /// Commits a composition in progress, or a card being renamed or given a
+    /// synopsis, and queues the result at once, for a flush or a switch that
+    /// follows (AS-8).
     pub fn commit_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(v) = self.cards().cloned() {
+            v.update(cx, |v, cx| v.commit_edit(true, window, cx));
+        }
         let Some(e) = self.editor().cloned() else { return };
         if !e.read(cx).is_composing() {
             return;
@@ -1698,8 +1711,11 @@ impl Pane {
                     }
                 }),
             )
-            .on_drag(DragCardWidth, |d, _, _, cx| cx.new(|_| d.clone()))
+            .on_drag(DragCardWidth(cx.entity_id()), |d, _, _, cx| cx.new(|_| d.clone()))
             .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DragCardWidth>, _, cx| {
+                if ev.drag(cx).0 != cx.entity_id() {
+                    return;
+                }
                 let w = width_from_x(ev.event.position.x, ev.bounds);
                 this.update_cards_layout(|l| l.width = w, cx);
             }));

@@ -3676,6 +3676,15 @@ fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
         frame(w, cx);
     });
 
+    // A root keeps the view it was last shown in, like a folder.
+    win.with(cx, |w, cx| {
+        tree.update(cx, |_, cx| cx.emit(TreeEvent::OpenCards(vec![ms.clone()])));
+        frame(w, cx);
+    });
+    win.open_item(cx, &f.a);
+    win.open_item(cx, &ms);
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Cards), vec![ms.clone()]));
+
     win.open_item(cx, &f.a);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
     win.with(cx, |w, cx| {
@@ -3777,6 +3786,96 @@ fn cards_view_switching_and_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cards_back_returns_to_the_card_and_scroll_it_left(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::actions::{CardsOpen, GoBack};
+
+    let (_f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let scenes: Vec<_> = (0..40)
+        .map(|i| {
+            let title = format!("S{i}");
+            project.update(cx, |p, cx| {
+                p.command(cx, |pr| pr.create_item(ItemKind::Text, &title, Place::LastIn(ms.clone()))).unwrap()
+            })
+        })
+        .collect();
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    win.with(cx, |w, cx| {
+        cards.update(cx, |v, cx| v.restore_scroll(-300.0, cx));
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.scroll_y()), -300.0);
+
+    cards.update(cx, |v, cx| v.select_only(&scenes[20], cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsOpen), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(GoBack), cx);
+        frame(w, cx);
+    });
+    win.with(cx, frame);
+    let back = pane.read_with(cx, |p, _| p.cards().cloned()).expect("back on the board");
+    assert_eq!(back.read_with(cx, |v, _| v.selection()), vec![scenes[20].clone()]);
+    assert_eq!(back.read_with(cx, |v, _| v.scroll_y()), -300.0, "PN-6: the board is where it was left");
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::GridMove;
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+    let (ms, scenes) = {
+        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let scenes: Vec<_> =
+            (1..=3).map(|i| p.create_item(ItemKind::Text, &format!("{i}"), Place::LastIn(ms.clone())).unwrap()).collect();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        (ms, scenes)
+    };
+    let win = open_sized(cx, &root, size(px(1056.0), px(820.0)));
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    win.with(cx, frame);
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    cards.update(cx, |v, cx| {
+        v.select_only(&scenes[0], cx);
+        v.step_selection(GridMove::Down, false, cx);
+    });
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.selection()),
+        vec![scenes[2].clone()],
+        "two cards fit beside the inspector, so the third wraps below the first (SH-3)"
+    );
+    win.close(cx);
+}
+
+#[gpui::test]
 fn cards_selection_navigation_and_inspector(cx: &mut TestAppContext) {
     use ruqoku_core::settings::GridDirection;
     use ruqoku_ui::actions::{CardsLeft, CardsRight, CardsSelectAll, CardsSelectRight};
@@ -3856,7 +3955,7 @@ fn cards_selection_navigation_and_inspector(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cards_inline_editing_sync_and_standin(cx: &mut TestAppContext) {
-    use ruqoku_ui::actions::CardsRename;
+    use ruqoku_ui::actions::{CardsRename, ToggleContinuous};
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -3925,6 +4024,20 @@ fn cards_inline_editing_sync_and_standin(cx: &mut TestAppContext) {
     let syn_in2 = cards.read_with(cx, |v, _| v.synopsis_input().cloned()).unwrap();
     assert_eq!(syn_in2.read_with(cx, |s, _| s.value().to_string()), "Mio offers hers.");
     win.with(cx, |w, cx| cards.update(cx, |v, cx| v.cancel_edit(w, cx)));
+
+    // A rename still being typed is kept when the pane switches view.
+    win.with(cx, |w, cx| {
+        cards.update(cx, |v, cx| v.start_rename(&f.a, w, cx));
+        frame(w, cx);
+    });
+    let title_in = cards.read_with(cx, |v, _| v.title_input().cloned()).unwrap();
+    win.with(cx, |w, cx| {
+        title_in.update(cx, |s, cx| s.set_value("Scene Two", w, cx));
+        w.dispatch_action(Box::new(ToggleContinuous), cx);
+        frame(w, cx);
+    });
+    assert!(pane.read_with(cx, |p, _| p.is_continuous()));
+    assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone()), "Scene Two");
 
     win.close(cx);
 }
@@ -4095,14 +4208,15 @@ fn cards_open_in_other_pane_keeps_focus(cx: &mut TestAppContext) {
     win.with(cx, |w, cx| {
         pane0.update(cx, |p, cx| {
             p.open_cards(vec![ms.clone()], w, cx);
-            p.set_open_in_other(true, cx);
             p.focus(w, cx);
         });
         frame(w, cx);
     });
     let cards = pane0.read_with(cx, |p, _| p.cards().cloned()).unwrap();
 
+    // Turning the toggle on shows the card already selected.
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    pane0.update(cx, |p, cx| p.set_open_in_other(true, cx));
     cx.run_until_parked();
     win.with(cx, frame);
 

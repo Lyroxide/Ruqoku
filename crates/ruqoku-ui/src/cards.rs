@@ -38,7 +38,6 @@ pub enum CardsEvent {
     SelectionChanged,
     OpenItem(ItemId),
     OpenInOther(ItemId),
-    LayoutChanged(CardsLayout),
 }
 
 enum CardEdit {
@@ -93,6 +92,8 @@ pub struct CardsView {
     drop: Option<CardDrop>,
     rubber_band: Option<RubberBand>,
     scroll: ScrollHandle,
+    /// A scroll position from the pane's history, applied once the board is measured (PN-6).
+    pending_scroll: Option<f32>,
     viewport_width: Rc<Cell<f32>>,
     viewport_height: Rc<Cell<f32>>,
     board_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -145,6 +146,7 @@ impl CardsView {
             drop: None,
             rubber_band: None,
             scroll: ScrollHandle::new(),
+            pending_scroll: None,
             viewport_width: Rc::new(Cell::new(0.0)),
             viewport_height: Rc::new(Cell::new(0.0)),
             board_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -196,6 +198,15 @@ impl CardsView {
             self.layout = clamped;
             cx.notify();
         }
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll.offset().y.as_f32()
+    }
+
+    pub fn restore_scroll(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.pending_scroll = Some(y);
+        cx.notify();
     }
 
     pub fn title_input(&self) -> Option<&Entity<InputState>> {
@@ -537,7 +548,7 @@ impl CardsView {
     fn active_card(&self) -> Option<ItemId> {
         self.cursor
             .clone()
-            .filter(|id| self.cards.contains(id))
+            .filter(|id| self.selection.contains(id))
             .or_else(|| self.selection().into_iter().next())
     }
 
@@ -595,7 +606,8 @@ impl CardsView {
         if p.item(id).is_none_or(|it| it.kind == ItemKind::Root) {
             return;
         }
-        let original = self.texts.get(id).map(|t| t.synopsis.clone()).unwrap_or_default();
+        // Until the synopsis is read, an edit would start empty and overwrite it.
+        let Some(original) = self.texts.get(id).map(|t| t.synopsis.clone()) else { return };
         let placeholder = cx.t("inspector.synopsis_hint");
         let initial = original.clone();
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(initial));
@@ -748,26 +760,26 @@ impl CardsView {
         cx.notify();
     }
 
-    fn drag_over_card(&mut self, id: &ItemId, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        if self.container.is_none() || !bounds.contains(&pos) {
-            return;
-        }
-        cx.stop_propagation();
-        let fraction = (pos.x - bounds.left()).as_f32() / bounds.size.width.as_f32().max(1.0);
-        let can_hold = self.project.read(cx).project().item(id).is_some_and(|it| it.kind.can_have_children());
-        let at = cards::drop_zone(fraction, can_hold, Self::is_rtl(cx));
-        let next = Some(CardDrop::OnCard(id.clone(), at));
-        if self.drop != next {
-            self.drop = next;
-            cx.notify();
-        }
-    }
-
     fn drag_over_board(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         if self.container.is_none() {
             return;
         }
-        let next = if bounds.contains(&pos) { Some(CardDrop::BoardEnd) } else { None };
+        let next = if !bounds.contains(&pos) {
+            None
+        } else {
+            let local = self.board_local(pos);
+            let rtl = Self::is_rtl(cx);
+            let (count, cols) = (self.cards.len(), self.current_cols());
+            match cards::drag_target(count, cols, self.layout, BOARD_PAD, rtl, (local.x.as_f32(), local.y.as_f32())) {
+                Some((i, fraction)) => {
+                    let id = self.cards[i].clone();
+                    let can_hold =
+                        self.project.read(cx).project().item(&id).is_some_and(|it| it.kind.can_have_children());
+                    Some(CardDrop::OnCard(id, cards::drop_zone(fraction, can_hold, rtl)))
+                }
+                None => Some(CardDrop::BoardEnd),
+            }
+        };
         if self.drop != next {
             self.drop = next;
             cx.notify();
@@ -1123,11 +1135,9 @@ impl CardsView {
 
         let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
-        let can_reorder = self.container.is_some();
         let dragged = self.targets(id);
 
-        let (id_click, id_right, id_move, id_drop, id_menu) =
-            (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let (id_click, id_right, id_menu) = (id.clone(), id.clone(), id.clone());
         let weak = cx.entity().downgrade();
 
         let is_editing_this = self.editing.as_ref().is_some_and(|e| match e {
@@ -1190,25 +1200,6 @@ impl CardsView {
             card = card.on_drag(DraggedItems::new(dragged, drag_label), |d: &DraggedItems, _, _, cx| {
                 cx.new(|_| d.clone())
             });
-        }
-
-        if can_reorder {
-            card = card
-                .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                    this.drag_over_card(&id_move, ev.event.position, ev.bounds, cx);
-                }))
-                .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
-                    cx.stop_propagation();
-                    match this.drop.clone() {
-                        Some(CardDrop::OnCard(t, at)) if t == id_drop => {
-                            this.drop_items(Some((&id_drop, at)), &d.items, cx);
-                        }
-                        _ => {
-                            this.drop = None;
-                            cx.notify();
-                        }
-                    }
-                }));
         }
 
         let card_el = div()
@@ -1345,6 +1336,11 @@ impl Render for CardsView {
         };
         let min_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
         let content_h = rows_h.max(min_h);
+        if self.viewport_width.get() > 0.0
+            && let Some(y) = self.pending_scroll.take()
+        {
+            self.scroll.set_offset(point(px(0.0), px(y)));
+        }
 
         let card_ids = self.cards.clone();
         let mut rendered_cards = Vec::with_capacity(card_ids.len() + 1);
@@ -1394,8 +1390,10 @@ impl Render for CardsView {
         let weak_vp = cx.entity().downgrade();
         let viewport_probe = canvas(
             move |bounds, window, _| {
-                let w = bounds.size.width.as_f32();
-                let h = bounds.size.height.as_f32();
+                // Cards wrap in the part of the board that is drawn, beside an inspector lying over it (SH-3).
+                let visible = bounds.intersect(&window.content_mask().bounds);
+                let w = visible.size.width.as_f32();
+                let h = visible.size.height.as_f32();
                 let w_changed = w > 0.0 && (vw_measure.get() - w).abs() > 0.5;
                 let h_changed = h > 0.0 && (vh_measure.get() - h).abs() > 0.5;
                 if w_changed {
@@ -1460,11 +1458,10 @@ impl Render for CardsView {
                 }))
                 .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
                     cx.stop_propagation();
-                    if this.drop == Some(CardDrop::BoardEnd) {
-                        this.drop_items(None, &d.items, cx);
-                    } else {
-                        this.drop = None;
-                        cx.notify();
+                    match this.drop.clone() {
+                        Some(CardDrop::OnCard(target, at)) => this.drop_items(Some((&target, at)), &d.items, cx),
+                        Some(CardDrop::BoardEnd) => this.drop_items(None, &d.items, cx),
+                        None => cx.notify(),
                     }
                 }));
         }

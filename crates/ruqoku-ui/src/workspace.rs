@@ -619,7 +619,7 @@ impl Workspace {
         match p.item(id).map(|it| it.kind) {
             Some(ItemKind::Text) if !is_container(p, id) => ViewKind::Editor,
             Some(ItemKind::Text) => self.state.views.get(id).copied().unwrap_or(ViewKind::Editor),
-            Some(ItemKind::Folder) => self.state.views.get(id).copied().unwrap_or(ViewKind::Continuous),
+            Some(ItemKind::Folder | ItemKind::Root) => self.state.views.get(id).copied().unwrap_or(ViewKind::Continuous),
             _ => ViewKind::Continuous,
         }
     }
