@@ -163,7 +163,7 @@ impl EditorView {
         let with = f.query.matcher.replacement(line, range.start.off..range.end.off, template);
         let before = self.sel_in(src).unwrap_or(Selection::new(range.start, range.end));
         let edit = self.edit_doc(src, cx, |b| {
-            b.replace(StepKind::Command, range, &[Paragraph::new(with)], InsertMode::Typed, before)
+            b.replace(StepKind::Replace, range, &[Paragraph::new(with)], InsertMode::Typed, before)
         });
         let Some(e) = edit else { return false };
         self.sel = ViewSelection::caret(DocPos::new(src, e.inserted_end));

@@ -406,20 +406,11 @@ fn sum_changes(changes: &[Change]) -> DiffCounts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct StepEntry {
     in_manuscript: bool,
+    /// First seen as an undo: a step made before this session, whose undo
+    /// counts as a new edit here and whose redo takes that back.
+    inverted: bool,
     added: DualUnsigned,
     deleted: DualUnsigned,
-}
-
-impl StepEntry {
-    fn from_forward_changes(in_manuscript: bool, changes: &[Change]) -> Self {
-        let diff = sum_changes(changes);
-        StepEntry { in_manuscript, added: diff.inserted, deleted: diff.removed }
-    }
-
-    fn from_reverted_changes(in_manuscript: bool, changes: &[Change]) -> Self {
-        let diff = sum_changes(changes);
-        StepEntry { in_manuscript, added: diff.removed, deleted: diff.inserted }
-    }
 }
 
 /// Live writing session ledger built from buffer deltas (TG-9–TG-12, TG-15–TG-17).
@@ -428,6 +419,8 @@ pub struct SessionLedger {
     session_id: String,
     day: Day,
     manuscript_net: DualCount,
+    /// The manuscript net since the current writing day began (TG-6, TG-12).
+    day_net: DualCount,
     other_net: DualCount,
     added: DualUnsigned,
     deleted: DualUnsigned,
@@ -442,6 +435,7 @@ impl SessionLedger {
             session_id: util::new_ulid(),
             day,
             manuscript_net: DualCount::ZERO,
+            day_net: DualCount::ZERO,
             other_net: DualCount::ZERO,
             added: DualUnsigned::ZERO,
             deleted: DualUnsigned::ZERO,
@@ -461,6 +455,10 @@ impl SessionLedger {
 
     pub fn manuscript_net(&self) -> DualCount {
         self.manuscript_net
+    }
+
+    pub fn day_net(&self) -> DualCount {
+        self.day_net
     }
 
     pub fn other_net(&self) -> DualCount {
@@ -483,8 +481,23 @@ impl SessionLedger {
         self.last_edit_at
     }
 
-    fn bucket_mut(&mut self, in_manuscript: bool) -> &mut DualCount {
-        if in_manuscript { &mut self.manuscript_net } else { &mut self.other_net }
+    fn apply(&mut self, e: StepEntry, forward: bool) {
+        let mut net = DualCount::ZERO;
+        if forward {
+            self.added.add(e.added);
+            self.deleted.add(e.deleted);
+            net.add_diff(e.added, e.deleted);
+        } else {
+            self.added.saturating_sub(e.added);
+            self.deleted.saturating_sub(e.deleted);
+            net.sub_diff(e.added, e.deleted);
+        }
+        if e.in_manuscript {
+            self.manuscript_net.add(net);
+            self.day_net.add(net);
+        } else {
+            self.other_net.add(net);
+        }
     }
 
     fn note_active(&mut self, now_unix: i64) {
@@ -508,43 +521,26 @@ impl SessionLedger {
                     let diff = sum_changes(&applied.changes);
                     let entry = self.steps.entry(seq).or_insert(StepEntry {
                         in_manuscript,
+                        inverted: false,
                         added: DualUnsigned::ZERO,
                         deleted: DualUnsigned::ZERO,
                     });
                     entry.added.add(diff.inserted);
                     entry.deleted.add(diff.removed);
-                    let bucket = entry.in_manuscript;
-                    self.added.add(diff.inserted);
-                    self.deleted.add(diff.removed);
-                    self.bucket_mut(bucket).add_diff(diff.inserted, diff.removed);
+                    let part = StepEntry { added: diff.inserted, deleted: diff.removed, ..*entry };
+                    self.apply(part, true);
                     self.note_active(now_unix);
                 }
-                Cause::Undo { kind, seq } => {
+                Cause::Undo { kind, seq } | Cause::Redo { kind, seq } => {
                     if !kind.counts_as_writing() {
                         continue;
                     }
-                    let entry = self
-                        .steps
-                        .get(&seq)
-                        .copied()
-                        .unwrap_or_else(|| StepEntry::from_reverted_changes(in_manuscript, &applied.changes));
-                    self.added.saturating_sub(entry.added);
-                    self.deleted.saturating_sub(entry.deleted);
-                    self.bucket_mut(entry.in_manuscript).sub_diff(entry.added, entry.deleted);
-                    self.note_active(now_unix);
-                }
-                Cause::Redo { kind, seq } => {
-                    if !kind.counts_as_writing() {
-                        continue;
-                    }
-                    let entry = self
-                        .steps
-                        .get(&seq)
-                        .copied()
-                        .unwrap_or_else(|| StepEntry::from_forward_changes(in_manuscript, &applied.changes));
-                    self.added.add(entry.added);
-                    self.deleted.add(entry.deleted);
-                    self.bucket_mut(entry.in_manuscript).add_diff(entry.added, entry.deleted);
+                    let undo = matches!(applied.cause, Cause::Undo { .. });
+                    let entry = *self.steps.entry(seq).or_insert_with(|| {
+                        let diff = sum_changes(&applied.changes);
+                        StepEntry { in_manuscript, inverted: undo, added: diff.inserted, deleted: diff.removed }
+                    });
+                    self.apply(entry, undo == entry.inverted);
                     self.note_active(now_unix);
                 }
             }
@@ -553,6 +549,9 @@ impl SessionLedger {
 
     pub fn reset(&mut self, day: Day) {
         self.session_id = util::new_ulid();
+        if day != self.day {
+            self.day_net = DualCount::ZERO;
+        }
         self.day = day;
         self.manuscript_net = DualCount::ZERO;
         self.other_net = DualCount::ZERO;
@@ -574,6 +573,7 @@ impl SessionLedger {
             true
         } else {
             self.day = current_day;
+            self.day_net = DualCount::ZERO;
             false
         }
     }
@@ -649,7 +649,7 @@ impl TargetNoticeTracker {
 
     pub fn seed_doc(&mut self, id: &ItemId, current: usize, target: Option<usize>) {
         match target {
-            Some(t) if t > 0 && current >= t => {
+            Some(t) if t > 0 && (current >= t || self.docs.get(id) == Some(&t)) => {
                 self.docs.insert(id.clone(), t);
             }
             _ => {
@@ -676,9 +676,11 @@ impl TargetNoticeTracker {
     }
 }
 
+/// Marks a target already met as notified, keeping the mark of one that has
+/// fired while it stays the same.
 fn seed_slot(slot: &mut Option<usize>, current: usize, target: Option<usize>) {
     match target {
-        Some(t) if t > 0 && current >= t => *slot = Some(t),
+        Some(t) if t > 0 && (current >= t || *slot == Some(t)) => *slot = Some(t),
         _ => *slot = None,
     }
 }
@@ -929,16 +931,19 @@ mod tests {
         let mut ledger = SessionLedger::new(d1);
         let id1 = ledger.session_id().to_string();
 
-        let mut buf = Buffer::new(Document::new(), false, Sequence::new());
+        let sequence = Sequence::new();
+        let mut buf = Buffer::new(Document::new(), false, sequence.clone());
         buf.replace(StepKind::Paste, Pos::new(0, 0)..Pos::new(0, 0), &[Paragraph::new("物語")], InsertMode::Paste, Selection::default());
         ledger.record_delta(&buf.take_delta().unwrap(), true, 500);
         assert_eq!(ledger.manuscript_net().no_whitespace, 2);
+        assert_eq!(ledger.day_net().no_whitespace, 2);
 
         assert!(!ledger.maybe_rollover(d1, true));
         assert!(!ledger.maybe_rollover(d2, false));
         assert_eq!(ledger.day(), d2);
         assert_eq!(ledger.session_id(), id1);
         assert_eq!(ledger.manuscript_net().no_whitespace, 2);
+        assert_eq!(ledger.day_net(), DualCount::ZERO);
 
         let d3 = day(2026, 11, 13);
         assert!(ledger.maybe_rollover(d3, true));
@@ -949,10 +954,29 @@ mod tests {
         assert_eq!(ledger.active_secs(), 0);
         assert_eq!(ledger.last_edit_at(), None);
 
+        let mut other = Buffer::new(Document::new(), false, sequence);
+        other.replace(StepKind::Paste, Pos::new(0, 0)..Pos::new(0, 0), &[Paragraph::new("あいう")], InsertMode::Paste, Selection::default());
+        ledger.record_delta(&other.take_delta().unwrap(), true, 550);
+        let three = DualUnsigned { no_whitespace: 3, all: 3 };
+        assert_eq!(ledger.added(), three);
+
         buf.undo();
         ledger.record_delta(&buf.take_delta().unwrap(), true, 600);
-        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: -2, all: -2 });
-        assert_eq!(ledger.added(), DualUnsigned::ZERO);
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 1, all: 1 });
+        assert_eq!(ledger.added(), three);
+        assert_eq!(ledger.deleted(), DualUnsigned { no_whitespace: 2, all: 2 });
+
+        buf.redo();
+        ledger.record_delta(&buf.take_delta().unwrap(), true, 610);
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 3, all: 3 });
+        assert_eq!(ledger.added(), three);
+        assert_eq!(ledger.deleted(), DualUnsigned::ZERO);
+
+        ledger.reset(d3);
+        assert_eq!(ledger.manuscript_net(), DualCount::ZERO);
+        assert_eq!(ledger.day_net().no_whitespace, 3, "a same-day reset keeps the day's tally");
+        assert!(ledger.maybe_rollover(day(2026, 11, 14), true));
+        assert_eq!(ledger.day_net(), DualCount::ZERO);
     }
 
     #[test]
@@ -1004,7 +1028,7 @@ mod tests {
         assert!(tracker.check_session(500, Some(500)));
         assert!(!tracker.check_session(600, Some(500)));
         tracker.seed_session(400, Some(500));
-        assert!(tracker.check_session(500, Some(500)));
+        assert!(!tracker.check_session(500, Some(500)));
         tracker.reset_session();
         assert!(tracker.check_session(500, Some(500)));
 
@@ -1013,6 +1037,8 @@ mod tests {
         assert!(!tracker.check_doc(&id, 3000, Some(3000)));
         assert!(!tracker.check_doc(&id, 3000, Some(4000)));
         assert!(tracker.check_doc(&id, 4000, Some(4000)));
+        assert!(!tracker.check_doc(&id, 4000, Some(4000)));
+        tracker.seed_doc(&id, 3900, Some(4000));
         assert!(!tracker.check_doc(&id, 4000, Some(4000)));
         assert!(!tracker.check_doc(&id, 4000, None));
         assert!(tracker.check_doc(&id, 4000, Some(4000)));

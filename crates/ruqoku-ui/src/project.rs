@@ -246,25 +246,21 @@ impl ProjectModel {
         self.project.manifest().targets.remaining_writing_days(today)
     }
 
+    /// The daily amount, figured from the manuscript as the writing day
+    /// began, so it holds all day (TG-6).
     pub fn daily_needed(&mut self, cx: &App) -> Option<usize> {
         let current = self.manuscript_count(cx)?;
+        let basis = self.project.manifest().primary_count;
+        let day_begun = (current as i64 - self.session.day_net().primary(basis)).max(0) as usize;
         let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
         let today = targets::history_day(Timestamp::now(), day_start);
-        self.project.manifest().targets.daily_needed(current, today)
+        self.project.manifest().targets.daily_needed(day_begun, today)
     }
 
     pub fn effective_session_target(&mut self, cx: &App) -> Option<usize> {
-        let targets = self.project.manifest().targets.clone();
-        match targets.session? {
+        match self.project.manifest().targets.session? {
             SessionTarget::Fixed(n) => Some(n.get()),
-            SessionTarget::Daily => {
-                let current = self.manuscript_count(cx)?;
-                let session = self.session_count(cx);
-                let baseline = (current as i64 - session).max(0) as usize;
-                let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
-                let today = targets::history_day(Timestamp::now(), day_start);
-                targets.daily_needed(baseline, today)
-            }
+            SessionTarget::Daily => self.daily_needed(cx),
         }
     }
 
@@ -282,11 +278,18 @@ impl ProjectModel {
             (s.day_start_hour, s.restart_session_on_day_change)
         };
         let today = targets::history_day(Timestamp::now(), day_start);
+        if today == self.session.day() {
+            return false;
+        }
         let restarted = self.session.maybe_rollover(today, restart);
         if restarted {
             self.notice_tracker.reset_session();
-            cx.notify();
+        } else {
+            // The daily amount changed with the day: one the kept session already meets is no crossing.
+            let target = self.effective_session_target(cx).filter(|&t| t > 0);
+            self.notice_tracker.seed_session(self.session_count(cx), target);
         }
+        cx.notify();
         restarted
     }
 

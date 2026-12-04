@@ -210,43 +210,27 @@ impl Inspector {
             || self.target_max.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    /// The target of the one selected document. The target fields edit a
+    /// single document, so one value never overwrites a mixed selection.
+    fn edited_target(&self, cx: &App) -> Option<Option<DocumentTarget>> {
+        let it = self.project.read(cx).project().item(self.one()?)?;
+        it.kind.has_text().then_some(it.target)
+    }
+
     fn sync_target_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
-        let p = self.project.read(cx).project();
-        let items: Vec<_> = self.items.iter().filter_map(|id| p.item(id)).cloned().collect();
-        if items.is_empty() || !items.iter().all(|it| it.kind.has_text()) {
-            self.synced_target = (String::new(), String::new());
-            self.target_chars.update(cx, |s, cx| {
-                s.set_placeholder(lang.t("target.chars_placeholder"), window, cx);
-                s.set_value("", window, cx);
-            });
-            self.target_max.update(cx, |s, cx| {
-                s.set_placeholder(lang.t("target.max_placeholder"), window, cx);
-                s.set_value("", window, cx);
-            });
-            return;
-        }
-        let common_chars = widgets::common_value(&items, |it| it.target.map(DocumentTarget::chars));
-        let common_max = widgets::common_value(&items, |it| it.target.and_then(DocumentTarget::max_chars));
-        let (chars_val, chars_ph) = match common_chars {
-            Some(Some(n)) => (n.to_string(), lang.t("target.chars_placeholder")),
-            Some(None) => (String::new(), lang.t("target.chars_placeholder")),
-            None => (String::new(), lang.t("meta.mixed")),
-        };
-        let (max_val, max_ph) = match common_max {
-            Some(Some(n)) => (n.to_string(), lang.t("target.max_placeholder")),
-            Some(None) => (String::new(), lang.t("target.max_placeholder")),
-            None => (String::new(), lang.t("meta.mixed")),
-        };
+        let target = self.edited_target(cx).flatten();
+        let chars_val = target.map(|t| t.chars().to_string()).unwrap_or_default();
+        let max_val = target.and_then(DocumentTarget::max_chars).map(|n| n.to_string()).unwrap_or_default();
         self.synced_target = (chars_val.clone(), max_val.clone());
         self.target_chars.update(cx, |s, cx| {
-            s.set_placeholder(chars_ph, window, cx);
+            s.set_placeholder(lang.t("target.chars_placeholder"), window, cx);
             if s.value().as_ref() != chars_val.as_str() {
                 s.set_value(chars_val, window, cx);
             }
         });
         self.target_max.update(cx, |s, cx| {
-            s.set_placeholder(max_ph, window, cx);
+            s.set_placeholder(lang.t("target.max_placeholder"), window, cx);
             if s.value().as_ref() != max_val.as_str() {
                 s.set_value(max_val, window, cx);
             }
@@ -259,13 +243,7 @@ impl Inspector {
         if chars_raw == self.synced_target.0 && max_raw == self.synced_target.1 {
             return;
         }
-        let items: Vec<_> = {
-            let p = self.project.read(cx).project();
-            self.items.iter().filter_map(|id| p.item(id)).cloned().collect()
-        };
-        if items.is_empty() || !items.iter().all(|it| it.kind.has_text()) {
-            return;
-        }
+        let Some(old) = self.edited_target(cx) else { return };
         let chars_trimmed = chars_raw.trim();
         let max_trimmed = max_raw.trim();
         let new_target = if chars_trimmed.is_empty() {
@@ -290,8 +268,7 @@ impl Inspector {
                 DocumentTarget::new(chars, max)
             }
         };
-        let common = widgets::common_value(&items, |it| it.target);
-        if common != Some(new_target) {
+        if new_target != old {
             self.set_meta(MetaChange::Target(new_target), cx);
         }
         self.sync_target_inputs(window, cx);
@@ -925,7 +902,7 @@ impl Inspector {
             let cur = own?;
             Some((cur, t, TargetStatus::progress(cur, t.chars(), t.max_chars())))
         });
-        let target_section = all_have_text.then(|| {
+        let target_section = (self.one().is_some() && all_have_text).then(|| {
             let mut section = div()
                 .flex()
                 .flex_col()

@@ -68,6 +68,8 @@ pub enum StepKind {
     Cut,
     Span,
     Assist,
+    /// One find match replaced (ED-33). Replace all is a `Command` (TG-16).
+    Replace,
     Command,
 }
 
@@ -83,6 +85,7 @@ impl StepKind {
                 | StepKind::Paste
                 | StepKind::Cut
                 | StepKind::Assist
+                | StepKind::Replace
         )
     }
 }

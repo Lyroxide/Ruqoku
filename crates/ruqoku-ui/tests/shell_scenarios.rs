@@ -1363,6 +1363,30 @@ fn readings_are_found_but_not_replaced(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replacing_one_match_is_writing_and_replace_all_is_not(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と猫と猫", "犬");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let project = win.project(cx);
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
+    let query = Query::new("猫");
+    editor.update(cx, |e, cx| e.set_find(Some(FindQuery { matcher: Matcher::new(&query).unwrap(), within: None }), cx));
+    assert!(editor.update(cx, |e, cx| e.replace_match(0, "犬犬", cx)));
+    cx.run_until_parked();
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 1);
+    assert_eq!(project.read_with(cx, |p, _| p.session().added().no_whitespace), 2);
+
+    assert_eq!(editor.update(cx, |e, cx| e.replace_all("狐", cx)), 2);
+    cx.run_until_parked();
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "犬犬と狐と狐");
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 1, "replace all is left out (TG-16)");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn project_search_opens_matches(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
@@ -3524,6 +3548,11 @@ fn project_targets_notices_fire_once_and_statistics_popover_reports_counts(cx: &
 
     win.type_text(cx, "xy");
     assert_eq!(notice_count(cx), 2, "document and session target notices should each fire once");
+    assert_eq!(
+        project.update(cx, |p, cx| (p.daily_needed(cx), p.effective_session_target(cx))),
+        (Some(2), Some(2)),
+        "the daily amount holds for the day as the writer writes"
+    );
 
     win.type_text(cx, "z");
     assert_eq!(notice_count(cx), 3, "only manuscript target notice should fire");
