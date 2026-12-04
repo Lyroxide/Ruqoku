@@ -582,7 +582,8 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
             let base_adv: f32 = (i..end).map(cadv).sum();
             let ruby_adv: f32 = rs.adv.iter().sum();
             let unit = base_adv.max(ruby_adv);
-            if unit <= style.line_length || end - i < 2 {
+            // TY-11: a reading too long for the line is squeezed or cut, never the base.
+            if base_adv <= style.line_length || end - i < 2 {
                 let fit = fit_ruby(&rs.adv, 0..rs.n(), style.line_length);
                 units.push(Unit {
                     clusters: i..end,
@@ -716,6 +717,12 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
         true
     };
     let first_char = |u: usize| -> Option<char> { s[byte_at(u)..].chars().next() };
+    let span_of = |u: usize| match units.get(u).map(|x| &x.kind) {
+        Some(UKind::Ruby { span, .. }) => Some(*span),
+        _ => None,
+    };
+    // A span divided across lines starts a line of its own, so it is divided as few times as possible.
+    let opens_divided = |u: usize| span_of(u).is_some_and(|sp| span_of(u + 1) == Some(sp) && (u == 0 || span_of(u - 1) != Some(sp)));
     let width = |u: usize, pen: f32| -> f32 {
         match units[u].kind {
             UKind::Tab => tab_width(pen, style.size),
@@ -730,7 +737,7 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
         let mut i = start;
         while i < n {
             let w = width(i, pen);
-            if pen + w > limit && i > start {
+            if i > start && (pen + w > limit || opens_divided(i)) {
                 break;
             }
             pen += w;
@@ -1164,30 +1171,36 @@ mod tests {
     }
 
     #[test]
-    fn long_ruby_is_divided() {
+    fn long_base_is_divided_from_a_line_start() {
         let e = engine();
         let st = style(&e, WritingMode::Horizontal, 4.0);
-        let p = notation::read_paragraph("｜一二三四五六《いちにさんしごろくななはち》");
+        let p = notation::read_paragraph("あ｜一二三四五六《いちにさんしごろくななはち》");
         let l = e.layout(&p, &st);
-        assert!(l.lines.len() >= 2);
+        assert_eq!(lines(&l, &p.text)[0], "あ", "the divided span starts a line");
+        assert!(l.lines.len() >= 3);
         assert!(l.rubies.len() >= 2);
     }
 
     #[test]
-    fn divided_ruby_parts_fit_the_line() {
+    fn long_reading_keeps_its_base_whole() {
         let e = engine();
         let st = style(&e, WritingMode::Horizontal, 4.0);
-        let p = notation::read_paragraph(&format!("｜一二《{}》", "い".repeat(40)));
+        let p = notation::read_paragraph(&format!("あい｜一二《{}》う", "い".repeat(40)));
         let l = e.layout(&p, &st);
-        assert_eq!(l.rubies.len(), 2);
-        for r in &l.rubies {
-            assert!(r.inline1 - r.inline0 <= st.line_length + 0.01, "{r:?}");
-            assert!(r.truncated);
-        }
+        assert_eq!(lines(&l, &p.text), vec!["あい", "一二", "う"]);
+        assert_eq!(l.rubies.len(), 1);
+        let r = &l.rubies[0];
+        assert!(r.inline1 - r.inline0 <= st.line_length + 0.01, "{r:?}");
+        assert!(r.truncated);
         assert!(l.lines.iter().all(|x| x.extent <= st.line_length + 0.01), "{:?}", l.lines);
         let ruby_glyphs = l.glyphs.iter().filter(|g| g.layer == Layer::Ruby);
         assert!(ruby_glyphs.clone().count() > 0);
         assert!(ruby_glyphs.clone().all(|g| g.inline >= -0.01 && g.inline <= st.line_length + 0.01));
+        let p = notation::read_paragraph("あい｜必殺技《ひっさつのいちげき》");
+        let l = e.layout(&p, &st);
+        assert_eq!(lines(&l, &p.text), vec!["あい", "必殺技"], "squeezed, not divided");
+        assert_eq!(l.rubies.len(), 1);
+        assert!(!l.rubies[0].truncated);
     }
 
     #[test]

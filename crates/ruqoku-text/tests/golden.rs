@@ -24,7 +24,7 @@ fn corpus() -> Vec<(String, String)> {
         ("ruby shorter than its base", "｜東京都《とうきょうと》に住む"),
         ("ruby longer than its base", "あ｜字《ながいよみがな》あ"),
         ("ruby divided across lines", "あいう｜一二三四五六七八九十《いちにさんしごろくしちはちきゅうじゅう》え"),
-        ("ruby too long to divide", "｜一二《いいいいいいいいいいいいいいいいいいいいいいいい》"),
+        ("reading longer than the line", "｜一二《いいいいいいいいいいいいいいいいいいいいいいいい》"),
         ("emoji in ruby", "｜漢字《😀》です"),
         ("standard emphasis skips punctuation", "《《強、調》》する"),
         ("mixed Latin", "日本語とEnglish textの混在。Word"),

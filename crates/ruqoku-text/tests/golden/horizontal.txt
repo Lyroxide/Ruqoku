@@ -232,92 +232,91 @@ ruby span 0 line 0 inline 20.00..90.00 block 6.00..16.00
 
 ## ruby divided across lines
 あいう｜一二三四五六七八九十《いちにさんしごろくしちはちきゅうじゅう》え
-line 0 0..24 "あいう一二三四五" extent 160.00
-line 1 24..42 "六七八九十え" extent 120.00
+line 0 0..9 "あいう" extent 60.00
+line 1 9..24 "一二三四五" extent 100.00
+line 2 24..42 "六七八九十え" extent 120.00
 cluster 0..3 line 0 inline 0.00..20.00
 cluster 3..6 line 0 inline 20.00..40.00
 cluster 6..9 line 0 inline 40.00..60.00
-cluster 9..12 line 0 inline 60.00..80.00
-cluster 12..15 line 0 inline 80.00..100.00
-cluster 15..18 line 0 inline 100.00..120.00
-cluster 18..21 line 0 inline 120.00..140.00
-cluster 21..24 line 0 inline 140.00..160.00
-cluster 24..27 line 1 inline 0.00..20.00
-cluster 27..30 line 1 inline 20.00..40.00
-cluster 30..33 line 1 inline 40.00..60.00
-cluster 33..36 line 1 inline 60.00..80.00
-cluster 36..39 line 1 inline 80.00..100.00
-cluster 39..42 line 1 inline 100.00..120.00
+cluster 9..12 line 1 inline 0.00..20.00
+cluster 12..15 line 1 inline 20.00..40.00
+cluster 15..18 line 1 inline 40.00..60.00
+cluster 18..21 line 1 inline 60.00..80.00
+cluster 21..24 line 1 inline 80.00..100.00
+cluster 24..27 line 2 inline 0.00..20.00
+cluster 27..30 line 2 inline 20.00..40.00
+cluster 30..33 line 2 inline 40.00..60.00
+cluster 33..36 line 2 inline 60.00..80.00
+cluster 36..39 line 2 inline 80.00..100.00
+cluster 39..42 line 2 inline 100.00..120.00
 glyph base upright face 0 #1208 size 20.00 at 0.00 33.60
 glyph base upright face 0 #1210 size 20.00 at 20.00 33.60
 glyph base upright face 0 #1212 size 20.00 at 40.00 33.60
+glyph base upright face 0 #2384 size 20.00 at 0.00 69.60
+glyph base upright face 0 #2476 size 20.00 at 20.00 69.60
+glyph base upright face 0 #2392 size 20.00 at 40.00 69.60
+glyph base upright face 0 #3942 size 20.00 at 60.00 69.60
+glyph base upright face 0 #2481 size 20.00 at 80.00 69.60
+glyph base upright face 0 #3010 size 20.00 at 0.00 105.60
+glyph base upright face 0 #2387 size 20.00 at 20.00 105.60
+glyph base upright face 0 #3008 size 20.00 at 40.00 105.60
+glyph base upright face 0 #2454 size 20.00 at 60.00 105.60
+glyph base upright face 0 #3364 size 20.00 at 80.00 105.60
+glyph base upright face 0 #1214 size 20.00 at 100.00 105.60
+glyph ruby upright face 0 #1210 size 10.00 at 5.00 50.80
+glyph ruby upright face 0 #1239 size 10.00 at 15.00 50.80
+glyph ruby upright face 0 #1249 size 10.00 at 25.00 50.80
+glyph ruby upright face 0 #1227 size 10.00 at 35.00 50.80
+glyph ruby upright face 0 #1289 size 10.00 at 45.00 50.80
+glyph ruby upright face 0 #1229 size 10.00 at 55.00 50.80
+glyph ruby upright face 0 #1226 size 10.00 at 65.00 50.80
+glyph ruby upright face 0 #1283 size 10.00 at 75.00 50.80
+glyph ruby upright face 0 #1221 size 10.00 at 85.00 50.80
+glyph ruby upright face 0 #1229 size 10.00 at 0.00 86.80
+glyph ruby upright face 0 #1239 size 10.00 at 10.00 86.80
+glyph ruby upright face 0 #1253 size 10.00 at 20.00 86.80
+glyph ruby upright face 0 #1239 size 10.00 at 30.00 86.80
+glyph ruby upright face 0 #1219 size 10.00 at 40.00 86.80
+glyph ruby upright face 0 #1275 size 10.00 at 50.00 86.80
+glyph ruby upright face 0 #1212 size 10.00 at 60.00 86.80
+glyph ruby upright face 0 #1230 size 10.00 at 70.00 86.80
+glyph ruby upright face 0 #1275 size 10.00 at 80.00 86.80
+glyph ruby upright face 0 #1212 size 10.00 at 90.00 86.80
+ruby span 0 line 1 inline 5.00..95.00 block 42.00..52.00
+ruby span 0 line 2 inline 0.00..100.00 block 78.00..88.00
+
+## reading longer than the line
+｜一二《いいいいいいいいいいいいいいいいいいいいいいいい》
+line 0 0..6 "一二" extent 160.00
+cluster 0..3 line 0 inline 60.00..80.00
+cluster 3..6 line 0 inline 80.00..100.00
 glyph base upright face 0 #2384 size 20.00 at 60.00 33.60
 glyph base upright face 0 #2476 size 20.00 at 80.00 33.60
-glyph base upright face 0 #2392 size 20.00 at 100.00 33.60
-glyph base upright face 0 #3942 size 20.00 at 120.00 33.60
-glyph base upright face 0 #2481 size 20.00 at 140.00 33.60
-glyph base upright face 0 #3010 size 20.00 at 0.00 69.60
-glyph base upright face 0 #2387 size 20.00 at 20.00 69.60
-glyph base upright face 0 #3008 size 20.00 at 40.00 69.60
-glyph base upright face 0 #2454 size 20.00 at 60.00 69.60
-glyph base upright face 0 #3364 size 20.00 at 80.00 69.60
-glyph base upright face 0 #1214 size 20.00 at 100.00 69.60
-glyph ruby upright face 0 #1210 size 10.00 at 65.00 14.80
-glyph ruby upright face 0 #1239 size 10.00 at 75.00 14.80
-glyph ruby upright face 0 #1249 size 10.00 at 85.00 14.80
-glyph ruby upright face 0 #1227 size 10.00 at 95.00 14.80
-glyph ruby upright face 0 #1289 size 10.00 at 105.00 14.80
-glyph ruby upright face 0 #1229 size 10.00 at 115.00 14.80
-glyph ruby upright face 0 #1226 size 10.00 at 125.00 14.80
-glyph ruby upright face 0 #1283 size 10.00 at 135.00 14.80
-glyph ruby upright face 0 #1221 size 10.00 at 145.00 14.80
-glyph ruby upright face 0 #1229 size 10.00 at 0.00 50.80
-glyph ruby upright face 0 #1239 size 10.00 at 10.00 50.80
-glyph ruby upright face 0 #1253 size 10.00 at 20.00 50.80
-glyph ruby upright face 0 #1239 size 10.00 at 30.00 50.80
-glyph ruby upright face 0 #1219 size 10.00 at 40.00 50.80
-glyph ruby upright face 0 #1275 size 10.00 at 50.00 50.80
-glyph ruby upright face 0 #1212 size 10.00 at 60.00 50.80
-glyph ruby upright face 0 #1230 size 10.00 at 70.00 50.80
-glyph ruby upright face 0 #1275 size 10.00 at 80.00 50.80
-glyph ruby upright face 0 #1212 size 10.00 at 90.00 50.80
-ruby span 0 line 0 inline 65.00..155.00 block 6.00..16.00
-ruby span 0 line 1 inline 0.00..100.00 block 42.00..52.00
-
-## ruby too long to divide
-｜一二《いいいいいいいいいいいいいいいいいいいいいいいい》
-line 0 0..3 "一" extent 120.00
-line 1 3..6 "二" extent 120.00
-cluster 0..3 line 0 inline 50.00..70.00
-cluster 3..6 line 1 inline 50.00..70.00
-glyph base upright face 0 #2384 size 20.00 at 50.00 33.60
-glyph base upright face 0 #2476 size 20.00 at 50.00 69.60
 glyph ruby upright face 0 #1210 size 10.00 at 0.00 14.80
-glyph ruby upright face 0 #1210 size 10.00 at 10.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 6.67 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 13.33 14.80
 glyph ruby upright face 0 #1210 size 10.00 at 20.00 14.80
-glyph ruby upright face 0 #1210 size 10.00 at 30.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 26.67 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 33.33 14.80
 glyph ruby upright face 0 #1210 size 10.00 at 40.00 14.80
-glyph ruby upright face 0 #1210 size 10.00 at 50.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 46.67 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 53.33 14.80
 glyph ruby upright face 0 #1210 size 10.00 at 60.00 14.80
-glyph ruby upright face 0 #1210 size 10.00 at 70.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 66.67 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 73.33 14.80
 glyph ruby upright face 0 #1210 size 10.00 at 80.00 14.80
-glyph ruby upright face 0 #1210 size 10.00 at 90.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 86.67 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 93.33 14.80
 glyph ruby upright face 0 #1210 size 10.00 at 100.00 14.80
-glyph ruby upright face 0 #1210 size 10.00 at 110.00 14.80
-glyph ruby upright face 0 #1210 size 10.00 at 0.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 10.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 20.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 30.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 40.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 50.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 60.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 70.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 80.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 90.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 100.00 50.80
-glyph ruby upright face 0 #1210 size 10.00 at 110.00 50.80
-ruby span 0 line 0 inline 0.00..120.00 block 6.00..16.00
-ruby span 0 line 1 inline 0.00..120.00 block 42.00..52.00
+glyph ruby upright face 0 #1210 size 10.00 at 106.67 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 113.33 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 120.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 126.67 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 133.33 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 140.00 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 146.67 14.80
+glyph ruby upright face 0 #1210 size 10.00 at 153.33 14.80
+ruby span 0 line 0 inline 0.00..160.00 block 6.00..16.00
 
 ## emoji in ruby
 ｜漢字《😀》です
