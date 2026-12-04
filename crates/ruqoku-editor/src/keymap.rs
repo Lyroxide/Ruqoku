@@ -7,6 +7,7 @@ use ruqoku_core::keymap::{COMMANDS, Keymap, Platform, Problem, Scope, command};
 pub mod context {
     pub const WORKSPACE: &str = "RqWorkspace";
     pub const TREE: &str = "RqTree";
+    pub const CARDS: &str = "RqCards";
     pub const CHOOSER: &str = "RqChooser";
     pub const SETTINGS: &str = "RqSettings";
     pub const EDITOR: &str = "RqEditor";
@@ -28,6 +29,7 @@ pub fn predicate(scope: Scope) -> Option<String> {
         Scope::EditorHorizontal => format!("{EDITOR} && !{VERTICAL} && !{COMPOSING}"),
         Scope::EditorVertical => format!("{EDITOR} && {VERTICAL} && !{COMPOSING}"),
         Scope::Tree => TREE.to_string(),
+        Scope::Cards => CARDS.to_string(),
         Scope::Chooser => CHOOSER.to_string(),
         Scope::Settings => SETTINGS.to_string(),
         Scope::RubyPopover => RUBY_POPOVER.to_string(),

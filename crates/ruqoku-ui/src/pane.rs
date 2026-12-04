@@ -1,18 +1,22 @@
 mod find;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, prelude::*, px, relative,
 };
 
+use ruqoku_core::cards::{CARD_WIDTH, CardAspect, CardSpacing, CardsLayout};
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
@@ -23,38 +27,69 @@ use ruqoku_core::workspace::{CaretState, PaneState, ViewKind};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Translate, ViewSelection};
 
 use crate::actions::CloseFind;
+use crate::cards::{CardsEvent, CardsView};
 use crate::notices::Notices;
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::chrome;
 use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PaneEvent {
     Activated,
     /// What it shows, its view, the document holding the caret, its writing
     /// mode or its zoom changed: the layout is saved (SH-4).
     Changed,
+    /// The selection inside a Cards view changed (CD-2).
+    SelectionChanged,
     SplitRight,
     SplitDown,
     Close,
     Dropped(Vec<ItemId>),
     SelectInTree(ItemId),
     OpenAlone(ItemId),
+    /// Open `item` in another pane without taking focus (PN-8).
+    OpenInOther(ItemId),
+    /// Per-project Cards grid settings changed (CD-1).
+    CardsLayoutChanged(CardsLayout),
     /// The find bar, opened from project search, went past the last match
     /// or before the first: the next or previous result goes on (SR-4).
     FindBeyond { forward: bool },
+}
+
+#[derive(Clone)]
+struct DragCardWidth;
+
+impl Render for DragCardWidth {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+enum PaneContent {
+    Empty,
+    Editor {
+        item: ItemId,
+        editor: Option<Entity<EditorView>>,
+    },
+    Continuous {
+        subject: Vec<ItemId>,
+        item: Option<ItemId>,
+        members: Vec<ItemId>,
+        members_at: Option<u64>,
+        editor: Option<Entity<EditorView>>,
+    },
+    Cards {
+        subject: Vec<ItemId>,
+        view: Entity<CardsView>,
+    },
 }
 
 pub struct Pane {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
     focus: FocusHandle,
-    item: Option<ItemId>,
-    continuous: Vec<ItemId>,
-    members: Vec<ItemId>,
-    members_at: Option<u64>,
-    editor: Option<Entity<EditorView>>,
+    content: PaneContent,
     pending: HashSet<ItemId>,
     unreadable: HashSet<ItemId>,
     pending_jump: Option<(ItemId, Range<Pos>)>,
@@ -62,6 +97,9 @@ pub struct Pane {
     mode: Option<WritingMode>,
     zoom: f32,
     carets: HashMap<ItemId, CaretState>,
+    cards_layout: CardsLayout,
+    open_in_other: bool,
+    slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     marked: bool,
     can_split: bool,
     can_close: bool,
@@ -70,7 +108,7 @@ pub struct Pane {
     locked: bool,
     title_edit: Option<TitleEdit>,
     target_edit: Option<TargetEdit>,
-    editor_subs: Vec<Subscription>,
+    content_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -95,22 +133,28 @@ impl Focusable for Pane {
 }
 
 impl Pane {
-    /// An empty pane with the writing mode and zoom of `state`. What it shows
-    /// is given by [`Self::restore`], [`Self::open`] or [`Self::open_continuous`].
+    /// An empty pane with the writing mode, zoom and cards layout of `state`.
+    /// What it shows is given by [`Self::restore`], [`Self::open`],
+    /// [`Self::open_continuous`] or [`Self::open_cards`].
     pub fn new(
         project: Entity<ProjectModel>,
         notices: Entity<Notices>,
         state: &PaneState,
+        cards_layout: CardsLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         let subs = vec![
             cx.on_focus_in(&focus, window, |_, _, cx| cx.emit(PaneEvent::Activated)),
-            cx.on_focus(&focus, window, |this: &mut Self, window, cx| {
-                if let Some(e) = &this.editor {
+            cx.on_focus(&focus, window, |this: &mut Self, window, cx| match &this.content {
+                PaneContent::Editor { editor: Some(e), .. } | PaneContent::Continuous { editor: Some(e), .. } => {
                     e.read(cx).focus_handle(cx).focus(window, cx);
                 }
+                PaneContent::Cards { view, .. } => {
+                    view.read(cx).focus_handle(cx).focus(window, cx);
+                }
+                _ => {}
             }),
             cx.observe_in(&project, window, |this: &mut Self, _, window, cx| {
                 this.project_changed(window, cx);
@@ -126,11 +170,7 @@ impl Pane {
             project,
             notices,
             focus,
-            item: None,
-            continuous: Vec::new(),
-            members: Vec::new(),
-            members_at: None,
-            editor: None,
+            content: PaneContent::Empty,
             pending: HashSet::new(),
             unreadable: HashSet::new(),
             pending_jump: None,
@@ -138,6 +178,9 @@ impl Pane {
             mode: state.mode,
             zoom: if state.zoom > 0.0 { state.zoom.clamp(0.5, 3.0) } else { 1.0 },
             carets: state.carets.clone(),
+            cards_layout: cards_layout.clamped(),
+            open_in_other: state.open_in_other,
+            slider_bounds: Rc::new(Cell::new(Bounds::default())),
             marked: false,
             can_split: true,
             can_close: false,
@@ -146,7 +189,7 @@ impl Pane {
             locked: state.locked,
             title_edit: None,
             target_edit: None,
-            editor_subs: Vec::new(),
+            content_subs: Vec::new(),
             _subs: subs,
         }
     }
@@ -154,95 +197,245 @@ impl Pane {
     /// The document shown, or in the Continuous view the one holding the
     /// caret (CV-8).
     pub fn item(&self) -> Option<&ItemId> {
-        self.item.as_ref()
+        match &self.content {
+            PaneContent::Editor { item, .. } => Some(item),
+            PaneContent::Continuous { item, .. } => item.as_ref(),
+            PaneContent::Empty | PaneContent::Cards { .. } => None,
+        }
     }
 
-    /// The items a Continuous view stitches; empty in the Editor view.
+    /// The items a Continuous view stitches; empty in other views.
     pub fn continuous(&self) -> &[ItemId] {
-        &self.continuous
+        match &self.content {
+            PaneContent::Continuous { subject, .. } => subject,
+            _ => &[],
+        }
     }
 
     pub fn is_continuous(&self) -> bool {
-        !self.continuous.is_empty()
+        matches!(self.content, PaneContent::Continuous { .. })
+    }
+
+    pub fn cards(&self) -> Option<&Entity<CardsView>> {
+        match &self.content {
+            PaneContent::Cards { view, .. } => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn is_cards(&self) -> bool {
+        matches!(self.content, PaneContent::Cards { .. })
+    }
+
+    pub fn view_kind(&self) -> Option<ViewKind> {
+        match &self.content {
+            PaneContent::Empty => None,
+            PaneContent::Editor { .. } => Some(ViewKind::Editor),
+            PaneContent::Continuous { .. } => Some(ViewKind::Continuous),
+            PaneContent::Cards { .. } => Some(ViewKind::Cards),
+        }
+    }
+
+    pub fn subject(&self) -> Vec<ItemId> {
+        match &self.content {
+            PaneContent::Empty => Vec::new(),
+            PaneContent::Editor { item, .. } => vec![item.clone()],
+            PaneContent::Continuous { subject, .. } | PaneContent::Cards { subject, .. } => subject.clone(),
+        }
     }
 
     /// The pane's subject when it is one item, and the view it is shown in
-    /// (§6): a document in the Editor view, or an item in the Continuous view.
+    /// (§6): a document in Editor, or an item in Continuous or Cards.
     pub fn subject_view(&self) -> Option<(ItemId, ViewKind)> {
-        match self.continuous.as_slice() {
-            [] => self.item.clone().map(|id| (id, ViewKind::Editor)),
-            [one] => Some((one.clone(), ViewKind::Continuous)),
-            _ => None,
+        match &self.content {
+            PaneContent::Empty => None,
+            PaneContent::Editor { item, .. } => Some((item.clone(), ViewKind::Editor)),
+            PaneContent::Continuous { subject, .. } => match subject.as_slice() {
+                [one] => Some((one.clone(), ViewKind::Continuous)),
+                _ => None,
+            },
+            PaneContent::Cards { subject, .. } => match subject.as_slice() {
+                [one] => Some((one.clone(), ViewKind::Cards)),
+                _ => None,
+            },
+        }
+    }
+
+    /// Items the inspector should show when this pane is active (§4.6, CD-2).
+    pub fn inspected_items(&self, cx: &App) -> Vec<ItemId> {
+        match &self.content {
+            PaneContent::Cards { subject, view } => {
+                let sel = view.read(cx).selection();
+                if !sel.is_empty() {
+                    sel
+                } else if subject.len() == 1 {
+                    subject.clone()
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => self.item().cloned().into_iter().collect(),
         }
     }
 
     /// The documents the pane shows or is reading to show, which the project
     /// keeps open (§20.6).
     pub fn shown_items(&self) -> Vec<ItemId> {
-        if self.is_continuous() { self.members.clone() } else { self.item.iter().cloned().collect() }
+        match &self.content {
+            PaneContent::Editor { item, .. } => vec![item.clone()],
+            PaneContent::Continuous { members, .. } => members.clone(),
+            PaneContent::Empty | PaneContent::Cards { .. } => Vec::new(),
+        }
     }
 
     pub fn shows(&self, id: &ItemId) -> bool {
-        if self.is_continuous() { self.members.contains(id) } else { self.item.as_ref() == Some(id) }
+        match &self.content {
+            PaneContent::Editor { item, .. } => item == id,
+            PaneContent::Continuous { members, .. } => members.contains(id),
+            PaneContent::Empty | PaneContent::Cards { .. } => false,
+        }
     }
 
     pub fn editor(&self) -> Option<&Entity<EditorView>> {
-        self.editor.as_ref()
+        match &self.content {
+            PaneContent::Editor { editor, .. } | PaneContent::Continuous { editor, .. } => editor.as_ref(),
+            PaneContent::Empty | PaneContent::Cards { .. } => None,
+        }
     }
 
-    /// What the layout saves of the pane (SH-4), and what a split copies
-    /// (PN-2). In the Continuous view the caret is kept with its document.
+    pub fn open_in_other(&self) -> bool {
+        self.open_in_other
+    }
+
+    pub fn set_open_in_other(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.open_in_other != on {
+            self.open_in_other = on;
+            cx.emit(PaneEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    pub fn cards_layout(&self) -> CardsLayout {
+        self.cards_layout
+    }
+
+    pub fn set_cards_layout(&mut self, layout: CardsLayout, cx: &mut Context<Self>) {
+        let clamped = layout.clamped();
+        self.cards_layout = clamped;
+        if let PaneContent::Cards { view, .. } = &self.content {
+            view.update(cx, |v, cx| v.set_layout(clamped, cx));
+        }
+        cx.notify();
+    }
+
+    fn update_cards_layout(&mut self, f: impl FnOnce(&mut CardsLayout), cx: &mut Context<Self>) {
+        let mut next = self.cards_layout;
+        f(&mut next);
+        next = next.clamped();
+        if next != self.cards_layout {
+            self.set_cards_layout(next, cx);
+            cx.emit(PaneEvent::CardsLayoutChanged(next));
+        }
+    }
+
+    /// What the layout saves of the pane (SH-4), and what a split copies (PN-2).
     pub fn state(&self, cx: &App) -> PaneState {
         let mut carets = self.carets.clone();
-        let continuous_caret = if self.continuous.is_empty() {
-            carets.extend(self.caret(cx));
-            None
-        } else {
-            self.caret(cx).map(|(_, c)| c)
-        };
-        PaneState {
-            item: self.item.clone(),
-            continuous: self.continuous.clone(),
-            continuous_caret,
-            mode: self.mode,
-            zoom: self.zoom,
-            carets,
-            locked: self.locked,
+        match &self.content {
+            PaneContent::Empty => PaneState {
+                item: None,
+                view: None,
+                subject: Vec::new(),
+                continuous: Vec::new(),
+                continuous_caret: None,
+                mode: self.mode,
+                zoom: self.zoom,
+                carets,
+                locked: self.locked,
+                open_in_other: self.open_in_other,
+            },
+            PaneContent::Editor { item, .. } => {
+                carets.extend(self.caret(cx));
+                PaneState {
+                    item: Some(item.clone()),
+                    view: Some(ViewKind::Editor),
+                    subject: vec![item.clone()],
+                    continuous: Vec::new(),
+                    continuous_caret: None,
+                    mode: self.mode,
+                    zoom: self.zoom,
+                    carets,
+                    locked: self.locked,
+                    open_in_other: self.open_in_other,
+                }
+            }
+            PaneContent::Continuous { subject, item, .. } => PaneState {
+                item: item.clone(),
+                view: Some(ViewKind::Continuous),
+                subject: subject.clone(),
+                continuous: subject.clone(),
+                continuous_caret: self.caret(cx).map(|(_, c)| c),
+                mode: self.mode,
+                zoom: self.zoom,
+                carets,
+                locked: self.locked,
+                open_in_other: self.open_in_other,
+            },
+            PaneContent::Cards { subject, .. } => PaneState {
+                item: None,
+                view: Some(ViewKind::Cards),
+                subject: subject.clone(),
+                continuous: Vec::new(),
+                continuous_caret: None,
+                mode: self.mode,
+                zoom: self.zoom,
+                carets,
+                locked: self.locked,
+                open_in_other: self.open_in_other,
+            },
         }
     }
 
     pub fn restore(&mut self, state: &PaneState, window: &mut Window, cx: &mut Context<Self>) {
-        if state.continuous.is_empty() {
-            if let Some(id) = &state.item {
-                self.open(id, window, cx);
+        self.open_in_other = state.open_in_other;
+        match state.resolved_view() {
+            None => {}
+            Some((ViewKind::Editor, subject)) => {
+                if let Some(id) = subject.first() {
+                    self.open(id, window, cx);
+                }
             }
-            return;
+            Some((ViewKind::Continuous, subject)) => {
+                let caret = state.item.as_ref().and_then(|id| Some((id.clone(), state.continuous_caret?)));
+                self.open_continuous(subject, window, cx);
+                self.caret_once_shown(caret, cx);
+            }
+            Some((ViewKind::Cards, subject)) => {
+                self.open_cards(subject, window, cx);
+            }
         }
-        let caret = state.item.as_ref().and_then(|id| Some((id.clone(), state.continuous_caret?)));
-        self.open_continuous(state.continuous.clone(), window, cx);
-        self.caret_once_shown(caret, cx);
     }
 
     fn caret_once_shown(&mut self, caret: Option<(ItemId, CaretState)>, cx: &mut Context<Self>) {
         match caret {
-            Some((id, c)) if self.editor.is_some() => self.place_caret(&id, c, cx),
+            Some((id, c)) if self.editor().is_some() => self.place_caret(&id, c, cx),
             c => self.pending_caret = c,
         }
     }
 
     pub fn mode(&self, cx: &App) -> Option<WritingMode> {
-        self.editor.as_ref().map(|e| e.read(cx).mode())
+        self.editor().map(|e| e.read(cx).mode())
     }
 
     pub fn caret(&self, cx: &App) -> Option<(ItemId, CaretState)> {
-        let e = self.editor.as_ref()?.read(cx);
+        let e = self.editor()?.read(cx);
         let s = e.selection();
         let id = e.source(s.head.src).read(cx).item().clone();
         Some((id, CaretState { para: s.head.pos.para, off: s.head.pos.off, scroll: e.scroll() }))
     }
 
     fn remember_caret(&mut self, cx: &App) {
-        if !self.is_continuous() {
+        if matches!(self.content, PaneContent::Editor { .. }) {
             let here = self.caret(cx);
             self.carets.extend(here);
         }
@@ -251,9 +444,8 @@ impl Pane {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(window, cx);
         self.remember_caret(cx);
-        self.continuous.clear();
-        self.members.clear();
-        self.members_at = None;
+        self.content = PaneContent::Empty;
+        self.content_subs.clear();
         self.pending.clear();
         self.unreadable.clear();
         self.pending_jump = None;
@@ -268,19 +460,18 @@ impl Pane {
     /// background and shown when it arrives; one that cannot be read leaves
     /// a notice.
     pub fn open(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave(|e| e.continuous.is_empty() && e.item.as_ref() == Some(id), cx);
+        self.leave(|e| e.view == ViewKind::Editor && e.item.as_ref() == Some(id), cx);
         self.reset(window, cx);
         self.load(id, window, cx);
     }
 
     fn load(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         match self.project.update(cx, |p, cx| p.load_doc(id, cx)) {
-            DocState::Ready(model) => self.show(vec![model], window, cx),
+            DocState::Ready(model) => self.show_editor(id.clone(), model, window, cx),
             DocState::Loading => {
                 self.pending.insert(id.clone());
-                self.item = Some(id.clone());
-                self.editor = None;
-                self.editor_subs.clear();
+                self.content = PaneContent::Editor { item: id.clone(), editor: None };
+                self.content_subs.clear();
                 cx.emit(PaneEvent::Changed);
                 cx.notify();
             }
@@ -290,51 +481,193 @@ impl Pane {
     /// Shows the documents of a container or a multi-selection as one text
     /// (§6.1), once all of them are read.
     pub fn open_continuous(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave(|e| e.continuous == subject, cx);
+        self.leave(|e| e.view == ViewKind::Continuous && e.subject == subject, cx);
         self.reset(window, cx);
         self.show_continuous(subject, window, cx);
     }
 
     fn show_continuous(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
-        self.continuous = subject;
-        self.item = None;
-        self.editor = None;
-        self.editor_subs.clear();
+        self.content = PaneContent::Continuous {
+            subject,
+            item: None,
+            members: Vec::new(),
+            members_at: None,
+            editor: None,
+        };
+        self.content_subs.clear();
         self.refresh_members(window, cx);
         cx.emit(PaneEvent::Changed);
         cx.notify();
     }
 
-    /// `Mod+1` (§6): the Editor view of a document becomes the Continuous
-    /// view of it and its descendants; the Continuous view becomes the
-    /// Editor view of the document holding the caret. The caret stays.
+    /// Shows a container or multi-selection in the Cards view (§6.2).
+    pub fn open_cards(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_cards_selecting(subject, None, window, cx);
+    }
+
+    pub fn open_cards_selecting(
+        &mut self,
+        subject: Vec<ItemId>,
+        select: Option<ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave(|e| e.view == ViewKind::Cards && e.subject == subject, cx);
+        self.reset(window, cx);
+        self.show_cards(subject, select, window, cx);
+    }
+
+    fn show_cards(
+        &mut self,
+        subject: Vec<ItemId>,
+        select: Option<ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find = None;
+        let project = self.project.clone();
+        let notices = self.notices.clone();
+        let layout = self.cards_layout;
+        let view = cx.new(|cx| CardsView::new(project, notices, subject.clone(), layout, select, window, cx));
+        self.content_subs = vec![
+            cx.subscribe_in(&view, window, |this: &mut Self, view, ev: &CardsEvent, window, cx| match ev {
+                CardsEvent::SelectionChanged => {
+                    cx.emit(PaneEvent::SelectionChanged);
+                    if this.open_in_other {
+                        let sel = view.read(cx).selection();
+                        if let [one] = sel.as_slice() {
+                            cx.emit(PaneEvent::OpenInOther(one.clone()));
+                        }
+                    }
+                    cx.notify();
+                }
+                CardsEvent::OpenItem(id) => {
+                    let container = is_container(this.project.read(cx).project(), id);
+                    if container {
+                        this.open_cards(vec![id.clone()], window, cx);
+                    } else {
+                        this.open(id, window, cx);
+                    }
+                    this.focus(window, cx);
+                }
+                CardsEvent::OpenInOther(id) => {
+                    cx.emit(PaneEvent::OpenInOther(id.clone()));
+                }
+                CardsEvent::LayoutChanged(layout) => {
+                    this.cards_layout = *layout;
+                    cx.emit(PaneEvent::CardsLayoutChanged(*layout));
+                }
+            }),
+            cx.observe(&view, |_, _, cx| cx.notify()),
+        ];
+        self.content = PaneContent::Cards { subject, view };
+        cx.emit(PaneEvent::Changed);
+        cx.notify();
+    }
+
+    /// `Mod+2` (§6.2): from Continuous opens Cards of the same subject; from
+    /// Editor opens Cards of `[id]` if container, else parent container with
+    /// `id` selected.
+    pub fn view_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.content {
+            PaneContent::Empty => {}
+            PaneContent::Cards { .. } => {
+                self.focus(window, cx);
+            }
+            PaneContent::Continuous { subject, .. } => {
+                let subject = subject.clone();
+                self.open_cards(subject, window, cx);
+                self.focus(window, cx);
+            }
+            PaneContent::Editor { item, .. } => {
+                let id = item.clone();
+                let (container, parent) = {
+                    let p = self.project.read(cx).project();
+                    (is_container(p, &id), p.item(&id).and_then(|it| it.parent.clone()))
+                };
+                if container {
+                    self.open_cards(vec![id], window, cx);
+                } else if let Some(parent) = parent {
+                    self.open_cards_selecting(vec![parent], Some(id), window, cx);
+                } else {
+                    self.open_cards(vec![id], window, cx);
+                }
+                self.focus(window, cx);
+            }
+        }
+    }
+
+    /// `Mod+1` (§6): Editor <-> Continuous keeping the caret; from Cards opens
+    /// Continuous of the same subject.
     pub fn toggle_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.item.clone() else { return };
-        let at = self.selection(cx).map(|s| s.head.pos);
-        if self.is_continuous() {
-            self.open(&id, window, cx);
-        } else {
-            self.open_continuous(vec![id.clone()], window, cx);
+        match &self.content {
+            PaneContent::Empty => {}
+            PaneContent::Editor { item, .. } => {
+                let id = item.clone();
+                let at = self.selection(cx).map(|s| s.head.pos);
+                self.open_continuous(vec![id.clone()], window, cx);
+                if let Some(p) = at {
+                    self.jump_to(&id, p, cx);
+                }
+                self.focus(window, cx);
+            }
+            PaneContent::Continuous { item, .. } => {
+                let Some(id) = item.clone() else { return };
+                let at = self.selection(cx).map(|s| s.head.pos);
+                self.open(&id, window, cx);
+                if let Some(p) = at {
+                    self.jump_to(&id, p, cx);
+                }
+                self.focus(window, cx);
+            }
+            PaneContent::Cards { subject, .. } => {
+                if subject.is_empty() {
+                    return;
+                }
+                let subject = subject.clone();
+                self.open_continuous(subject, window, cx);
+                self.focus(window, cx);
+            }
         }
-        if let Some(p) = at {
-            self.jump_to(&id, p, cx);
-        }
-        self.focus(window, cx);
     }
 
     fn here(&self, cx: &App) -> Option<NavEntry> {
-        if self.item.is_none() && self.continuous.is_empty() {
-            return None;
-        }
-        let (item, caret) = match self.caret(cx) {
-            Some((id, c)) => (Some(id), Some(c)),
-            None if self.is_continuous() => {
-                let pending = self.pending_caret.clone();
-                (pending.as_ref().map(|(id, _)| id.clone()).or(self.item.clone()), pending.map(|(_, c)| c))
+        match &self.content {
+            PaneContent::Empty => None,
+            PaneContent::Editor { item, .. } => {
+                let caret = self.caret(cx).map(|(_, c)| c).or_else(|| self.carets.get(item).copied());
+                Some(NavEntry {
+                    view: ViewKind::Editor,
+                    subject: vec![item.clone()],
+                    item: Some(item.clone()),
+                    mode: self.mode,
+                    caret,
+                })
             }
-            None => (self.item.clone(), self.item.as_ref().and_then(|id| self.carets.get(id).copied())),
-        };
-        Some(NavEntry { item, continuous: self.continuous.clone(), mode: self.mode, caret })
+            PaneContent::Continuous { subject, item, .. } => {
+                let (item, caret) = match self.caret(cx) {
+                    Some((id, c)) => (Some(id), Some(c)),
+                    None => {
+                        let pending = self.pending_caret.clone();
+                        (pending.as_ref().map(|(id, _)| id.clone()).or_else(|| item.clone()), pending.map(|(_, c)| c))
+                    }
+                };
+                Some(NavEntry {
+                    view: ViewKind::Continuous,
+                    subject: subject.clone(),
+                    item,
+                    mode: self.mode,
+                    caret,
+                })
+            }
+            PaneContent::Cards { subject, .. } => Some(NavEntry {
+                view: ViewKind::Cards,
+                subject: subject.clone(),
+                item: None,
+                mode: self.mode,
+                caret: None,
+            }),
+        }
     }
 
     fn leave(&mut self, same: impl Fn(&NavEntry) -> bool, cx: &App) {
@@ -366,15 +699,21 @@ impl Pane {
         let focused = self.focus.contains_focused(window, cx);
         self.reset(window, cx);
         self.mode = to.mode;
-        if to.continuous.is_empty() {
-            let Some(id) = to.item else { return };
-            if let Some(c) = to.caret {
-                self.carets.insert(id.clone(), c);
+        match to.view {
+            ViewKind::Editor => {
+                let Some(id) = to.item.or_else(|| to.subject.into_iter().next()) else { return };
+                if let Some(c) = to.caret {
+                    self.carets.insert(id.clone(), c);
+                }
+                self.load(&id, window, cx);
             }
-            self.load(&id, window, cx);
-        } else {
-            self.show_continuous(to.continuous, window, cx);
-            self.caret_once_shown(to.item.zip(to.caret), cx);
+            ViewKind::Continuous => {
+                self.show_continuous(to.subject, window, cx);
+                self.caret_once_shown(to.item.zip(to.caret), cx);
+            }
+            ViewKind::Cards => {
+                self.show_cards(to.subject, None, window, cx);
+            }
         }
         if focused {
             self.focus(window, cx);
@@ -387,7 +726,7 @@ impl Pane {
     /// it; the Editor view shows the document before or after its own in
     /// tree order, under the same root.
     pub fn step_document(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.item.clone() else { return };
+        let Some(id) = self.item().cloned() else { return };
         if self.is_continuous() {
             let shown = self.source_items(cx);
             let Some(i) = shown.iter().position(|s| *s == id) else { return };
@@ -417,8 +756,8 @@ impl Pane {
         }
     }
 
-    /// The item whose title the header can edit: the document shown, or
-    /// the one item the Continuous view stitches. A fixed root keeps its name.
+    /// The item whose title the header can edit: the single subject item, if
+    /// it is not a fixed root.
     pub fn titled_item(&self, cx: &App) -> Option<ItemId> {
         let (id, _) = self.subject_view()?;
         let p = self.project.read(cx).project();
@@ -474,10 +813,8 @@ impl Pane {
     }
 
     pub fn edit_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_continuous() {
-            return;
-        }
-        let Some(id) = self.item.clone() else { return };
+        let PaneContent::Editor { item, .. } = &self.content else { return };
+        let id = item.clone();
         let p = self.project.read(cx).project();
         if !p.is_document(&id) {
             return;
@@ -515,9 +852,9 @@ impl Pane {
         };
         if let Some(new_target) = next
             && new_target != old
-            && let Err(e) = self
-                .project
-                .update(cx, |p, cx| p.command(cx, |s| s.set_meta(std::slice::from_ref(&t.item), MetaChange::Target(new_target))))
+            && let Err(e) = self.project.update(cx, |p, cx| {
+                p.command(cx, |s| s.set_meta(std::slice::from_ref(&t.item), MetaChange::Target(new_target)))
+            })
         {
             self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
         }
@@ -535,21 +872,41 @@ impl Pane {
     }
 
     fn project_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let p = self.project.read(cx).project();
-        if self.is_continuous() {
-            if self.members_at != Some(p.revision()) {
-                self.refresh_members(window, cx);
+        match &mut self.content {
+            PaneContent::Empty => {}
+            PaneContent::Continuous { members_at, .. } => {
+                let rev = self.project.read(cx).project().revision();
+                if *members_at != Some(rev) {
+                    self.refresh_members(window, cx);
+                }
             }
-        } else if self.item.as_ref().is_some_and(|id| p.item(id).is_none()) {
-            self.item = None;
-            self.editor = None;
-            self.editor_subs.clear();
-            cx.emit(PaneEvent::Changed);
+            PaneContent::Editor { item, .. } => {
+                if self.project.read(cx).project().item(item).is_none() {
+                    self.content = PaneContent::Empty;
+                    self.content_subs.clear();
+                    cx.emit(PaneEvent::Changed);
+                }
+            }
+            PaneContent::Cards { subject, view } => {
+                let p = self.project.read(cx).project();
+                let before = subject.len();
+                subject.retain(|id| p.item(id).is_some());
+                if subject.is_empty() {
+                    self.content = PaneContent::Empty;
+                    self.content_subs.clear();
+                    cx.emit(PaneEvent::Changed);
+                } else if subject.len() != before {
+                    let next = subject.clone();
+                    let view = view.clone();
+                    view.update(cx, |v, cx| v.set_subject(next, cx));
+                    cx.emit(PaneEvent::Changed);
+                }
+            }
         }
     }
 
     pub(crate) fn sync_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.continuous.is_empty() {
+        if self.is_continuous() {
             self.refresh_members(window, cx);
         }
     }
@@ -559,17 +916,20 @@ impl Pane {
     }
 
     fn refresh_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_continuous() {
-            return;
-        }
+        let subject = match &self.content {
+            PaneContent::Continuous { subject, .. } => subject.clone(),
+            _ => return,
+        };
         let (revision, wanted) = {
             let p = self.project.read(cx).project();
             let wanted: Vec<ItemId> =
-                p.text_members(&self.continuous).into_iter().filter(|id| !self.unreadable.contains(id)).collect();
+                p.text_members(&subject).into_iter().filter(|id| !self.unreadable.contains(id)).collect();
             (p.revision(), wanted)
         };
-        self.members_at = Some(revision);
-        self.members = wanted.clone();
+        if let PaneContent::Continuous { members, members_at, .. } = &mut self.content {
+            *members_at = Some(revision);
+            *members = wanted.clone();
+        }
         let mut ready: Vec<(ItemId, Entity<DocModel>)> = Vec::new();
         for id in &wanted {
             match self.project.update(cx, |m, cx| m.load_doc(id, cx)) {
@@ -591,18 +951,23 @@ impl Pane {
         let mut models: Vec<Entity<DocModel>> =
             ready.iter().filter(|(id, m)| keep(id, m)).map(|(_, m)| m.clone()).collect();
         if models.is_empty() {
-            models.extend(Self::fallback_to_empty_folder(&self.continuous, &ready));
+            models.extend(Self::fallback_to_empty_folder(&subject, &ready));
         }
         if models.is_empty() {
-            self.editor = None;
-            self.editor_subs.clear();
-            if self.item.take().is_some() {
+            let had_item = if let PaneContent::Continuous { item, editor, .. } = &mut self.content {
+                *editor = None;
+                item.take().is_some()
+            } else {
+                false
+            };
+            self.content_subs.clear();
+            if had_item {
                 cx.emit(PaneEvent::Changed);
             }
             cx.notify();
             return;
         }
-        match self.editor.clone() {
+        match self.editor().cloned() {
             Some(e) => {
                 let same = {
                     let v = e.read(cx);
@@ -617,13 +982,13 @@ impl Pane {
                     self.select_in(&id, range, cx);
                 }
             }
-            None => self.show(models, window, cx),
+            None => self.show_continuous_editor(models, window, cx),
         }
         cx.notify();
     }
 
     fn source_items(&self, cx: &App) -> Vec<ItemId> {
-        let Some(e) = &self.editor else { return Vec::new() };
+        let Some(e) = self.editor() else { return Vec::new() };
         let e = e.read(cx);
         (0..e.source_count()).map(|i| e.source(i).read(cx).item().clone()).collect()
     }
@@ -632,17 +997,19 @@ impl Pane {
         if !self.pending.remove(id) {
             return;
         }
+        let continuous = self.is_continuous();
         if let Some(e) = error {
             let title = self.project.read(cx).project().item(id).map(|it| display_title(it, cx.lang()));
             let msg = cx.t_args("doc.read_failed", &[("error", e)]);
             let msg = match title {
-                Some(t) if self.is_continuous() => format!("{t}: {msg}"),
+                Some(t) if continuous => format!("{t}: {msg}"),
                 _ => msg,
             };
             self.notices.update(cx, |n, cx| n.error(msg, cx));
-            if !self.is_continuous() {
+            if !continuous {
                 self.pending_jump = None;
-                self.item = None;
+                self.content = PaneContent::Empty;
+                self.content_subs.clear();
                 cx.emit(PaneEvent::Changed);
                 cx.notify();
                 return;
@@ -650,22 +1017,47 @@ impl Pane {
             self.unreadable.insert(id.clone());
         }
         let focused = self.focus.contains_focused(window, cx);
-        if self.is_continuous() {
+        if continuous {
             if self.pending.is_empty() {
                 self.refresh_members(window, cx);
             }
         } else if let DocState::Ready(model) = self.project.update(cx, |p, cx| p.load_doc(id, cx)) {
-            self.show(vec![model], window, cx);
+            self.show_editor(id.clone(), model, window, cx);
         }
-        if focused && self.editor.is_some() {
+        if focused && self.editor().is_some() {
             self.focus(window, cx);
         }
     }
 
-    fn show(&mut self, models: Vec<Entity<DocModel>>, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending.clear();
+    fn show_editor(&mut self, id: ItemId, model: Entity<DocModel>, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.build_editor(vec![model], self.carets.get(&id).copied(), window, cx);
+        self.content = PaneContent::Editor { item: id, editor: Some(editor) };
+        self.after_editor_shown(cx);
+    }
+
+    fn show_continuous_editor(
+        &mut self,
+        models: Vec<Entity<DocModel>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let first = models[0].read(cx).item().clone();
-        let caret = if self.is_continuous() { None } else { self.carets.get(&first).copied() };
+        let editor = self.build_editor(models, None, window, cx);
+        if let PaneContent::Continuous { item, editor: slot, .. } = &mut self.content {
+            *item = Some(first);
+            *slot = Some(editor);
+        }
+        self.after_editor_shown(cx);
+    }
+
+    fn build_editor(
+        &mut self,
+        models: Vec<Entity<DocModel>>,
+        caret: Option<CaretState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorView> {
+        self.pending.clear();
         let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
         let zoom = self.zoom;
         let editor = cx.new(|cx| {
@@ -676,7 +1068,7 @@ impl Pane {
             }
             e
         });
-        self.editor_subs = vec![
+        self.content_subs = vec![
             cx.subscribe(&editor, |this: &mut Self, _, ev: &EditorEvent, cx| match ev {
                 EditorEvent::Hint(s) => this.notices.update(cx, |n, cx| n.text(s.clone(), cx)),
                 EditorEvent::ModeChanged(m) => {
@@ -696,8 +1088,10 @@ impl Pane {
             }),
             cx.observe(&editor, |_, _, cx| cx.notify()),
         ];
-        self.editor = Some(editor);
-        self.item = Some(first);
+        editor
+    }
+
+    fn after_editor_shown(&mut self, cx: &mut Context<Self>) {
         self.caret_moved(cx);
         if let Some((id, c)) = self.pending_caret.take() {
             self.place_caret(&id, c, cx);
@@ -714,21 +1108,33 @@ impl Pane {
     }
 
     fn caret_moved(&mut self, cx: &mut Context<Self>) {
-        let Some(e) = &self.editor else { return };
+        let Some(e) = self.editor() else { return };
         let id = e.read(cx).caret_source().read(cx).item().clone();
-        if self.item.as_ref() != Some(&id) {
-            self.item = Some(id);
+        let changed = match &mut self.content {
+            PaneContent::Editor { item, .. } => {
+                let c = *item != id;
+                *item = id;
+                c
+            }
+            PaneContent::Continuous { item, .. } => {
+                let c = item.as_ref() != Some(&id);
+                *item = Some(id);
+                c
+            }
+            _ => false,
+        };
+        if changed {
             cx.emit(PaneEvent::Changed);
         }
     }
 
     fn source_of(&self, id: &ItemId, cx: &App) -> Option<usize> {
-        let e = self.editor.as_ref()?.read(cx);
+        let e = self.editor()?.read(cx);
         (0..e.source_count()).find(|&i| e.source(i).read(cx).item() == id)
     }
 
     fn place_caret(&mut self, id: &ItemId, c: CaretState, cx: &mut Context<Self>) {
-        let (Some(src), Some(e)) = (self.source_of(id, cx), self.editor.clone()) else { return };
+        let (Some(src), Some(e)) = (self.source_of(id, cx), self.editor().cloned()) else { return };
         e.update(cx, |e, cx| {
             e.set_selection(ViewSelection::caret(DocPos::new(src, Pos::new(c.para, c.off))), cx);
             e.set_scroll(c.scroll);
@@ -737,13 +1143,13 @@ impl Pane {
     }
 
     pub fn selection(&self, cx: &App) -> Option<ViewSelection> {
-        self.editor.as_ref().map(|e| e.read(cx).selection())
+        self.editor().map(|e| e.read(cx).selection())
     }
 
     /// Commits a composition in progress and queues the result at once, for
     /// a flush or a switch that follows (AS-8).
     pub fn commit_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = self.editor.clone() else { return };
+        let Some(e) = self.editor().cloned() else { return };
         if !e.read(cx).is_composing() {
             return;
         }
@@ -753,14 +1159,22 @@ impl Pane {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        match &self.editor {
-            Some(e) => e.read(cx).focus_handle(cx).focus(window, cx),
-            None => self.focus.focus(window, cx),
+        match &self.content {
+            PaneContent::Editor { editor: Some(e), .. } | PaneContent::Continuous { editor: Some(e), .. } => {
+                e.read(cx).focus_handle(cx).focus(window, cx)
+            }
+            PaneContent::Cards { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
+            _ => self.focus.focus(window, cx),
         }
     }
 
     pub fn editor_focused(&self, window: &Window, cx: &App) -> bool {
-        self.editor.as_ref().is_some_and(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx))
+        self.editor().is_some_and(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx))
+    }
+
+    pub fn pane_focused(&self, window: &Window, cx: &App) -> bool {
+        self.editor_focused(window, cx)
+            || self.cards().is_some_and(|v| v.read(cx).focus_handle(cx).contains_focused(window, cx))
     }
 
     pub fn arrange(&mut self, marked: bool, can_split: bool, can_close: bool, cx: &mut Context<Self>) {
@@ -771,7 +1185,7 @@ impl Pane {
     }
 
     pub fn toggle_mode(&mut self, cx: &mut Context<Self>) {
-        if let Some(e) = &self.editor {
+        if let Some(e) = self.editor() {
             e.update(cx, |e, cx| {
                 let m = e.mode().toggled();
                 e.set_mode(m, cx);
@@ -789,7 +1203,7 @@ impl Pane {
     /// read, and scrolls it into view (SR-4). False when the pane does not
     /// show it.
     pub fn select_in(&mut self, id: &ItemId, range: Range<Pos>, cx: &mut Context<Self>) -> bool {
-        if let (Some(src), Some(e)) = (self.source_of(id, cx), self.editor.clone()) {
+        if let (Some(src), Some(e)) = (self.source_of(id, cx), self.editor().cloned()) {
             e.update(cx, |e, cx| {
                 if range.is_empty() {
                     e.jump_to(DocPos::new(src, range.start), cx);
@@ -811,19 +1225,19 @@ impl Pane {
     }
 
     pub fn next_warning(&mut self, cx: &mut Context<Self>) {
-        if let Some(e) = &self.editor {
+        if let Some(e) = self.editor() {
             e.update(cx, |e, cx| e.goto_next_warning(cx));
         }
     }
 
     pub fn caret_anchor(&mut self, cx: &mut Context<Self>) -> Option<Point<Pixels>> {
-        self.editor.as_ref()?.update(cx, |e, cx| e.caret_anchor(cx))
+        self.editor()?.update(cx, |e, cx| e.caret_anchor(cx))
     }
 
     /// Full statistics for the pane's active document/continuous subject and its
     /// current text selection (§10.4).
     pub fn active_stats(&self, cx: &mut Context<Self>) -> (Option<Stats>, Option<Stats>) {
-        let Some(editor) = self.editor.clone() else { return (None, None) };
+        let Some(editor) = self.editor().cloned() else { return (None, None) };
         let items = self.source_items(cx);
         let mut counts = Counts::default();
         for id in &items {
@@ -848,7 +1262,7 @@ impl Pane {
     }
 
     fn render_footer_count(&self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let Some(editor) = self.editor.clone() else { return div().into_any_element() };
+        let Some(editor) = self.editor().cloned() else { return div().into_any_element() };
         let lang = cx.lang();
         if let Some(t) = &self.target_edit {
             return div()
@@ -876,8 +1290,7 @@ impl Pane {
             return div().child(lang.format_chars(total)).into_any_element();
         }
         let doc_target = self
-            .item
-            .as_ref()
+            .item()
             .and_then(|id| self.project.read(cx).project().item(id))
             .and_then(|it| it.target);
         match doc_target {
@@ -924,21 +1337,50 @@ impl Pane {
         }
     }
 
-    fn crumbs(&self, cx: &App) -> (String, String) {
+    fn crumb_path(&self, cx: &App) -> (Vec<(ItemId, String)>, String) {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
-        let mut path = match self.continuous.as_slice() {
-            [] => self.item.as_ref().map(|id| p.path_titles(id, lang)).unwrap_or_default(),
-            [one] => p.path_titles(one, lang),
-            many => return (String::new(), lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))])),
+        let single = match &self.content {
+            PaneContent::Empty => return (Vec::new(), String::new()),
+            PaneContent::Editor { item, .. } => item,
+            PaneContent::Continuous { subject, .. } | PaneContent::Cards { subject, .. } => match subject.as_slice() {
+                [one] => one,
+                many => {
+                    return (
+                        Vec::new(),
+                        lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]),
+                    );
+                }
+            },
         };
-        let last = path.pop().unwrap_or_default();
-        let before = path.iter().map(|t| format!("{t} / ")).collect();
-        (before, last)
+        let mut chain = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur = p.item(single);
+        while let Some(it) = cur {
+            if !seen.insert(it.id.clone()) {
+                break;
+            }
+            chain.push((it.id.clone(), display_title(it, lang)));
+            cur = it.parent.as_ref().and_then(|pid| p.item(pid));
+        }
+        chain.reverse();
+        let last = chain.pop().map(|(_, t)| t).unwrap_or_default();
+        (chain, last)
+    }
+
+    fn click_crumb(&mut self, anc: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let current_single = self.subject_view().map(|(id, _)| id);
+        if self.is_continuous() {
+            self.open_continuous(vec![anc.clone()], window, cx);
+        } else {
+            let select = current_single.filter(|c| self.project.read(cx).project().children(anc).contains(c));
+            self.open_cards_selecting(vec![anc.clone()], select, window, cx);
+        }
+        self.focus(window, cx);
     }
 
     fn confirm_rewrite_utf8(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else { return };
+        let Some(editor) = self.editor().cloned() else { return };
         let model = editor.read(cx).caret_source().clone();
         if !model.read(cx).buffer().is_read_only() {
             return;
@@ -998,13 +1440,28 @@ impl Pane {
         );
         let p = self.project.read(cx).project();
         let text_kind = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
-        let icon = match self.continuous.as_slice() {
-            [] if self.item.is_none() => None,
-            [] => Some(IconName::FileText),
-            [one] if text_kind(one) => Some(IconName::FileText),
-            _ => Some(IconName::Folder),
+        let icon = match &self.content {
+            PaneContent::Empty => None,
+            PaneContent::Editor { .. } => Some(IconName::FileText),
+            PaneContent::Continuous { subject, .. } | PaneContent::Cards { subject, .. } => match subject.as_slice() {
+                [one] if text_kind(one) => Some(IconName::FileText),
+                _ => Some(IconName::Folder),
+            },
         };
-        let (before, last) = self.crumbs(cx);
+        let (ancestors, last) = self.crumb_path(cx);
+        let mut crumb_els: Vec<AnyElement> = Vec::with_capacity(ancestors.len() * 2);
+        for (anc_id, anc_title) in ancestors {
+            let id_click = anc_id.clone();
+            crumb_els.push(
+                widgets::text_button(SharedString::from(format!("crumb-{anc_id}")), anc_title)
+                    .flex_none()
+                    .text_color(c.muted)
+                    .hover(|d| d.text_color(c.fg))
+                    .on_click(cx.listener(move |this, _, window, cx| this.click_crumb(&id_click, window, cx)))
+                    .into_any_element(),
+            );
+            crumb_els.push(div().flex_none().text_color(c.muted).child("/").into_any_element());
+        }
         let title = match &self.title_edit {
             Some(t) => div()
                 .w(px(200.0))
@@ -1035,15 +1492,19 @@ impl Pane {
             }
         };
         div()
+            .flex_1()
             .flex()
             .items_center()
             .gap_1()
             .min_w_0()
+            .overflow_hidden()
             .text_sm()
             .child(back)
             .child(forward)
             .when_some(icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(c.muted)))
-            .child(div().min_w_0().truncate().text_color(c.muted).child(before))
+            .when(!crumb_els.is_empty(), |d| {
+                d.child(div().flex().items_center().gap_1().min_w_0().overflow_hidden().children(crumb_els))
+            })
             .child(title)
             .when(read_only, |d| {
                 d.child(
@@ -1104,31 +1565,217 @@ impl Pane {
 
     fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
-        let continuous = self.is_continuous();
-        let button = |id: &'static str, label: String, wants: bool, cx: &mut Context<Self>| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .label(label)
-                .role(Role::RadioButton)
-                .selected(wants == continuous)
-                .toggled(wants == continuous)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.is_continuous() == wants {
-                        this.focus(window, cx);
-                    } else {
-                        this.toggle_view(window, cx);
-                    }
-                }))
+        let current = self.view_kind();
+        let editor_target: Option<ItemId> = match &self.content {
+            PaneContent::Editor { item, .. } => Some(item.clone()),
+            PaneContent::Continuous { item, .. } => item.clone(),
+            PaneContent::Cards { subject, .. } => match subject.as_slice() {
+                [one] if self.project.read(cx).project().item(one).is_some_and(|it| it.kind == ItemKind::Text) => {
+                    Some(one.clone())
+                }
+                _ => None,
+            },
+            PaneContent::Empty => None,
         };
-        div()
-            .id("pane-view")
-            .role(Role::RadioGroup)
+        let mut group = div().id("pane-view").role(Role::RadioGroup).flex().items_center();
+        if let Some(target) = editor_target {
+            let active = current == Some(ViewKind::Editor);
+            group = group.child(
+                Button::new("pane-view-editor")
+                    .ghost()
+                    .xsmall()
+                    .label(lang.t("pane.view_editor"))
+                    .role(Role::RadioButton)
+                    .selected(active)
+                    .toggled(active)
+                    .on_click(cx.listener(move |this, _, window, cx| match this.view_kind() {
+                        Some(ViewKind::Editor) => this.focus(window, cx),
+                        Some(ViewKind::Continuous) => this.toggle_view(window, cx),
+                        Some(ViewKind::Cards) => {
+                            this.open(&target, window, cx);
+                            this.focus(window, cx);
+                        }
+                        None => {}
+                    })),
+            );
+        }
+        let cont_active = current == Some(ViewKind::Continuous);
+        let cards_active = current == Some(ViewKind::Cards);
+        group
+            .child(
+                Button::new("pane-view-continuous")
+                    .ghost()
+                    .xsmall()
+                    .label(lang.t("pane.view_continuous"))
+                    .role(Role::RadioButton)
+                    .selected(cont_active)
+                    .toggled(cont_active)
+                    .on_click(cx.listener(|this, _, window, cx| match this.view_kind() {
+                        Some(ViewKind::Continuous) => this.focus(window, cx),
+                        Some(ViewKind::Editor) | Some(ViewKind::Cards) => this.toggle_view(window, cx),
+                        None => {}
+                    })),
+            )
+            .child(
+                Button::new("pane-view-cards")
+                    .ghost()
+                    .xsmall()
+                    .label(lang.t("pane.view_cards"))
+                    .role(Role::RadioButton)
+                    .selected(cards_active)
+                    .toggled(cards_active)
+                    .on_click(cx.listener(|this, _, window, cx| this.view_cards(window, cx))),
+            )
+    }
+
+    fn cards_controls(&self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lang = cx.lang();
+        let layout = self.cards_layout.clamped();
+        let (min_w, max_w) = CARD_WIDTH;
+        let frac = ((layout.width - min_w) / (max_w - min_w)).clamp(0.0, 1.0);
+        let sb = self.slider_bounds.clone();
+        let sb_click = self.slider_bounds.clone();
+        let width_label = lang.t("cards.width");
+        let width_value = format!("{}px", layout.width.round() as i32);
+        let tip = format!("{width_label}: {width_value}");
+
+        let slider_probe = canvas(
+            move |bounds, _, _| {
+                sb.set(bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        let width_from_x = move |x: Pixels, bounds: Bounds<Pixels>| {
+            let f = ((x - bounds.left()).as_f32() / bounds.size.width.as_f32().max(1.0)).clamp(0.0, 1.0);
+            (min_w + f * (max_w - min_w)).round()
+        };
+
+        let slider = div()
+            .id("cards-width-slider")
+            .role(Role::Slider)
+            .aria_label(width_label)
+            .aria_value(width_value)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .relative()
+            .w(px(84.0))
+            .h(px(20.0))
+            .mx_1()
             .flex()
             .items_center()
-            .child(button("pane-view-editor", lang.t("pane.view_editor"), false, cx))
-            .child(button("pane-view-continuous", lang.t("pane.view_continuous"), true, cx))
+            .cursor_pointer()
+            .child(slider_probe)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(4.0))
+                    .rounded_full()
+                    .bg(c.border)
+                    .child(div().h_full().rounded_full().bg(c.accent).w(relative(frac))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(frac))
+                    .ml(px(-5.0))
+                    .size(px(10.0))
+                    .rounded_full()
+                    .bg(c.accent)
+                    .border_1()
+                    .border_color(c.bg),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let bounds = sb_click.get();
+                    if bounds.size.width.as_f32() > 0.0 {
+                        let w = width_from_x(ev.position.x, bounds);
+                        this.update_cards_layout(|l| l.width = w, cx);
+                    }
+                }),
+            )
+            .on_drag(DragCardWidth, |d, _, _, cx| cx.new(|_| d.clone()))
+            .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DragCardWidth>, _, cx| {
+                let w = width_from_x(ev.event.position.x, ev.bounds);
+                this.update_cards_layout(|l| l.width = w, cx);
+            }));
+
+        let weak = cx.entity().downgrade();
+        let grid_label = lang.t("cards.arrangement_grid");
+        let aspect_heading = lang.t("cards.aspect");
+        let spacing_heading = lang.t("cards.spacing");
+        let spacing_labels: Vec<(CardSpacing, String)> =
+            CardSpacing::ALL.into_iter().map(|s| (s, lang.t(s.key()))).collect();
+
+        let options = Button::new("cards-options")
+            .ghost()
+            .xsmall()
+            .label(grid_label.clone())
+            .tooltip(lang.t("cards.options"))
+            .accessibility_label(lang.t("cards.options"))
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu
+                    .item(PopupMenuItem::new(grid_label.clone()).checked(true))
+                    .separator()
+                    .label(aspect_heading.clone());
+                for aspect in CardAspect::ALL {
+                    let w = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(aspect.label())
+                            .checked(layout.aspect == aspect)
+                            .on_click(move |_, _, cx| {
+                                let _ = w.update(cx, |p, cx| p.update_cards_layout(|l| l.aspect = aspect, cx));
+                            }),
+                    );
+                }
+                menu = menu.separator().label(spacing_heading.clone());
+                for (spacing, label) in &spacing_labels {
+                    let sp = *spacing;
+                    let w = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(layout.spacing == sp)
+                            .on_click(move |_, _, cx| {
+                                let _ = w.update(cx, |p, cx| p.update_cards_layout(|l| l.spacing = sp, cx));
+                            }),
+                    );
+                }
+                menu
+            });
+
+        let open_other = Button::new("pane-open-other")
+            .ghost()
+            .xsmall()
+            .icon_tip(IconName::PanelRightOpen, lang.t("cards.open_in_other"))
+            .selected(self.open_in_other)
+            .toggled(self.open_in_other)
+            .on_click(cx.listener(|this, _, window, cx| {
+                let next = !this.open_in_other;
+                this.set_open_in_other(next, cx);
+                this.focus(window, cx);
+            }));
+
+        div()
+            .h(px(28.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .border_b_1()
+            .border_color(c.border)
+            .bg(c.bg)
+            .child(div().flex().items_center().gap_1().child(options))
+            .child(div().flex().items_center().gap_1().child(open_other).child(slider))
     }
+}
+
+fn is_container(p: &Project, id: &ItemId) -> bool {
+    p.item(id).is_some_and(|it| it.kind != ItemKind::Text || !p.children(id).is_empty())
 }
 
 impl Render for Pane {
@@ -1158,12 +1805,7 @@ impl Render for Pane {
                 } else {
                     cx.propagate();
                 }
-            }))
-            .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
-                this.focus(window, cx);
-                cx.emit(PaneEvent::Dropped(d.items.clone()));
-            }))
-            .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent));
+            }));
         let menu = self.pane_menu(cx);
         let header = div()
             .h(px(34.0))
@@ -1174,9 +1816,76 @@ impl Render for Pane {
             .gap_2()
             .border_b_1()
             .border_color(c.border)
-            .bg(c.bg);
+            .bg(c.bg)
+            .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
+                this.focus(window, cx);
+                cx.emit(PaneEvent::Dropped(d.items.clone()));
+            }))
+            .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent));
         let root = root.child(div().h(px(2.0)).flex_none().bg(if self.marked { c.accent } else { c.bg }));
-        let Some(editor) = self.editor.clone() else {
+
+        if let PaneContent::Cards { view, .. } = &self.content {
+            let view = view.clone();
+            let title = self.render_title(false, cx);
+            let view_switch = self.view_switch(cx);
+            let controls = self.cards_controls(&c, cx);
+            let header = header.child(title).child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(view_switch)
+                    .child(menu),
+            );
+            let (card_count, total_chars, selected_count) = view.update(cx, |v, cx| v.footer_stats(cx));
+            let single = view.read(cx).is_single_container();
+            let cards_label = lang.t_args("cards.n_cards", &[("n", &i18n::format_int(card_count))]);
+            let chars_label = lang.format_chars(total_chars);
+            let sel_label = (selected_count > 1)
+                .then(|| lang.t_args("cards.n_selected", &[("n", &i18n::format_int(selected_count))]));
+            let view_for_new = view.clone();
+            let footer = div()
+                .h(px(26.0))
+                .px_3()
+                .flex()
+                .items_center()
+                .justify_between()
+                .border_t_1()
+                .border_color(c.border)
+                .bg(c.bg)
+                .text_xs()
+                .text_color(c.muted)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .min_w_0()
+                        .child(cards_label)
+                        .child(chars_label)
+                        .when_some(sel_label, |d, s| d.child(s)),
+                )
+                .when(single, |d| {
+                    d.child(
+                        Button::new("cards-new")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .label(lang.t("cards.new_card"))
+                            .on_click(move |_, window, cx| {
+                                view_for_new.update(cx, |v, cx| v.new_card(window, cx));
+                            }),
+                    )
+                });
+            return root
+                .child(header)
+                .child(controls)
+                .child(div().flex_1().min_h_0().child(view))
+                .child(footer);
+        }
+
+        let Some(editor) = self.editor().cloned() else {
             let message = if !self.pending.is_empty() {
                 lang.t("pane.loading")
             } else if self.is_continuous() {
@@ -1185,8 +1894,13 @@ impl Render for Pane {
                 lang.t("pane.no_document")
             };
             let title = self.render_title(false, cx);
+            let view_switch = self.view_kind().is_some().then(|| self.view_switch(cx));
             return root
-                .child(header.child(title).child(div().flex().items_center().gap_1().child(menu)))
+                .child(
+                    header
+                        .child(title)
+                        .child(div().flex_none().flex().items_center().gap_1().children(view_switch).child(menu)),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -1196,6 +1910,11 @@ impl Render for Pane {
                         .bg(c.surround)
                         .text_color(c.muted)
                         .text_sm()
+                        .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
+                            this.focus(window, cx);
+                            cx.emit(PaneEvent::Dropped(d.items.clone()));
+                        }))
+                        .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
                         .child(message),
                 );
         };
@@ -1210,33 +1929,32 @@ impl Render for Pane {
         };
         let view_switch = self.view_switch(cx);
         let title = self.render_title(read_only, cx);
-        let header = header
-            .child(title)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(view_switch)
-                    .child(
-                        Button::new("pane-mode")
-                            .ghost()
-                            .small()
-                            .label(mode_label)
-                            .accessibility_label(mode_name)
-                            .tooltip(widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                // Buttons don't take focus, so the pane takes it (PN-4).
-                                this.focus(window, cx);
-                                this.toggle_mode(cx);
-                            })),
-                    )
-                    .child(menu),
-            );
+        let header = header.child(title).child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(view_switch)
+                .child(
+                    Button::new("pane-mode")
+                        .ghost()
+                        .small()
+                        .label(mode_label)
+                        .accessibility_label(mode_name)
+                        .tooltip(widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            // Buttons don't take focus, so the pane takes it (PN-4).
+                            this.focus(window, cx);
+                            this.toggle_mode(cx);
+                        })),
+                )
+                .child(menu),
+        );
         let where_ = self.is_continuous().then(|| {
             let n = editor.read(cx).source_count();
             let p = self.project.read(cx).project();
-            let title = self.item.as_ref().and_then(|id| p.item(id)).map(|it| display_title(it, lang)).unwrap_or_default();
+            let title = self.item().and_then(|id| p.item(id)).map(|it| display_title(it, lang)).unwrap_or_default();
             format!(
                 "{}　{}",
                 lang.t_args("pane.n_documents", &[("n", &i18n::format_int(n))]),
@@ -1267,23 +1985,41 @@ impl Render for Pane {
                 widgets::text_button("pane-zoom", format!("{}%", (zoom * 100.0).round() as i32))
                     .aria_description(cx.t("cmd.zoom_reset"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(e) = &this.editor {
+                        if let Some(e) = this.editor() {
                             e.update(cx, |e, cx| e.set_zoom(1.0, cx));
                         }
                     })),
             );
-        root.child(header).children(find).child(div().flex_1().min_h_0().child(editor)).child(footer)
+        root.child(header)
+            .children(find)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
+                        this.focus(window, cx);
+                        cx.emit(PaneEvent::Dropped(d.items.clone()));
+                    }))
+                    .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
+                    .child(editor),
+            )
+            .child(footer)
     }
 }
 
 fn retain_existing(e: &mut NavEntry, p: &Project) -> bool {
-    if e.continuous.is_empty() {
-        return e.item.as_ref().is_some_and(|id| p.item(id).is_some());
+    match e.view {
+        ViewKind::Editor => {
+            e.subject.retain(|id| p.item(id).is_some());
+            e.item.as_ref().is_some_and(|id| p.item(id).is_some())
+        }
+        ViewKind::Continuous | ViewKind::Cards => {
+            e.subject.retain(|id| p.item(id).is_some());
+            if e.item.as_ref().is_some_and(|id| p.item(id).is_none()) {
+                e.item = None;
+                e.caret = None;
+            }
+            !e.subject.is_empty()
+        }
     }
-    e.continuous.retain(|id| p.item(id).is_some());
-    if e.item.as_ref().is_some_and(|id| p.item(id).is_none()) {
-        e.item = None;
-        e.caret = None;
-    }
-    !e.continuous.is_empty()
 }

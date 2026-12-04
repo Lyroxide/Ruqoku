@@ -22,8 +22,8 @@ use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
-    Accent, AppSettings, AssistSettings, BoundaryStyle, DAY_START_HOUR, ModeAppearance, Palette, READING_SPEED,
-    SNAPSHOT_LIMIT, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel, paths,
+    Accent, AppSettings, AssistSettings, BoundaryStyle, CardLabel, DAY_START_HOUR, GridDirection, ModeAppearance,
+    Palette, READING_SPEED, SNAPSHOT_LIMIT, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel, paths,
 };
 use ruqoku_core::targets::{ProjectTargets, SessionTarget, Weekday, WeekdaySet};
 use ruqoku_core::text::Strictness;
@@ -1758,6 +1758,14 @@ impl SettingsPage {
             (BoundaryStyle::Line, lang.t("settings.boundary_line")),
             (BoundaryStyle::Space, lang.t("settings.boundary_space")),
         ];
+        let card_labels = vec![
+            (CardLabel::Stripe, lang.t("settings.cards_label_stripe")),
+            (CardLabel::Tint, lang.t("settings.cards_label_tint")),
+        ];
+        let card_directions = vec![
+            (GridDirection::LeftToRight, lang.t("settings.cards_ltr")),
+            (GridDirection::RightToLeft, lang.t("settings.cards_rtl")),
+        ];
         vec![
             Self::heading_entry(c, "pane.view_continuous", cx),
             Self::toggle_row(
@@ -1787,6 +1795,27 @@ impl SettingsPage {
                 def.tree_click_scrolls,
                 cx,
                 |s, v| s.tree_click_scrolls = v,
+            ),
+            Self::heading_entry(c, "pane.view_cards", cx),
+            Self::choice_row(
+                c,
+                "settings.cards_label",
+                "cards-label",
+                card_labels,
+                s.cards_label,
+                def.cards_label,
+                cx,
+                |s, v| s.cards_label = v,
+            ),
+            Self::choice_row(
+                c,
+                "settings.cards_direction",
+                "cards-direction",
+                card_directions,
+                s.cards_direction,
+                def.cards_direction,
+                cx,
+                |s, v| s.cards_direction = v,
             ),
             Self::heading_entry(c, "tree.title", cx),
             Self::choice_row(

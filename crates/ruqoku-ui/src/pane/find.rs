@@ -96,13 +96,13 @@ impl Pane {
     /// many there are.
     pub fn find_count(&self, cx: &mut App) -> Option<(Option<usize>, usize)> {
         self.find.as_ref()?;
-        let e = self.editor.clone()?;
+        let e = self.editor().cloned()?;
         Some(e.update(cx, |e, cx| (e.current_match(cx), e.matches(cx).len())))
     }
 
     /// The selected text when it lies within one paragraph (ED-32, SR-1).
     pub fn selected_phrase(&self, cx: &App) -> Option<String> {
-        let e = self.editor.as_ref()?.read(cx);
+        let e = self.editor()?.read(cx);
         let (src, sel) = e.selection().in_one()?;
         let (a, b) = (sel.start(), sel.end());
         (a != b && a.para == b.para).then(|| e.source(src).read(cx).doc().para(a.para).text[a.off..b.off].to_string())
@@ -164,7 +164,7 @@ impl Pane {
     }
 
     pub(super) fn find_changed(&mut self, select: bool, reset_scope: bool, cx: &mut Context<Self>) {
-        let editor = self.editor.clone();
+        let editor = self.editor().cloned();
         let Some(bar) = &mut self.find else { return };
         let text = bar.query.read(cx).value().to_string();
         bar.applied = text.clone();
@@ -206,7 +206,7 @@ impl Pane {
             return self.open_find(false, window, cx);
         }
         let linked = bar.linked;
-        let Some(e) = self.editor.clone() else {
+        let Some(e) = self.editor().cloned() else {
             if linked {
                 cx.emit(PaneEvent::FindBeyond { forward });
             }
@@ -229,7 +229,7 @@ impl Pane {
         if self.find.take().is_none() {
             return;
         }
-        if let Some(e) = &self.editor {
+        if let Some(e) = self.editor() {
             e.update(cx, |e, cx| e.set_find(None, cx));
         }
         self.focus(window, cx);
@@ -239,7 +239,7 @@ impl Pane {
     /// "Replace" (ED-33): the current match is replaced, as one undo step,
     /// and the next one selected. A match in ruby text is skipped (ED-35).
     pub fn replace_one(&mut self, cx: &mut Context<Self>) {
-        let (Some(bar), Some(e)) = (&self.find, self.editor.clone()) else { return };
+        let (Some(bar), Some(e)) = (&self.find, self.editor().cloned()) else { return };
         let with = bar.with.read(cx).value().to_string();
         let skipped = e.update(cx, |e, cx| {
             let skipped = match e.current_match(cx) {
@@ -262,7 +262,7 @@ impl Pane {
     /// automatic snapshot of every document it changes (SN-3).
     pub fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(window, cx);
-        let (Some(bar), Some(e)) = (&self.find, self.editor.clone()) else { return };
+        let (Some(bar), Some(e)) = (&self.find, self.editor().cloned()) else { return };
         let with = bar.with.read(cx).value().to_string();
         let docs = e.update(cx, |e, cx| e.replaceable(cx));
         for (src, _) in &docs {

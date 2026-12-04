@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 
 use crate::project::{ItemId, WritingMode};
-use crate::workspace::CaretState;
+use crate::workspace::{CaretState, ViewKind};
 
 /// How many places a pane remembers in each direction (PN-6).
 pub const DEPTH: usize = 50;
@@ -13,24 +13,17 @@ pub const DEPTH: usize = 50;
 /// its caret and scroll position (PN-6).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavEntry {
-    /// The document shown, or in the Continuous view the one holding the caret.
+    pub view: ViewKind,
+    pub subject: Vec<ItemId>,
     pub item: Option<ItemId>,
-    /// The items the Continuous view stitched; empty for the Editor view.
-    pub continuous: Vec<ItemId>,
-    /// The writing mode chosen in the pane; `None` for the project's default.
     pub mode: Option<WritingMode>,
-    /// Where the caret was in `item`, and the scroll position.
     pub caret: Option<CaretState>,
 }
 
 impl NavEntry {
     /// Whether two places show the same subject in the same view.
     pub fn same_subject(&self, other: &NavEntry) -> bool {
-        match (self.continuous.is_empty(), other.continuous.is_empty()) {
-            (true, true) => self.item == other.item,
-            (false, false) => self.continuous == other.continuous,
-            _ => false,
-        }
+        self.view == other.view && self.subject == other.subject
     }
 }
 
@@ -122,8 +115,9 @@ mod tests {
 
     fn doc(id: &ItemId, para: usize) -> NavEntry {
         NavEntry {
+            view: ViewKind::Editor,
+            subject: vec![id.clone()],
             item: Some(id.clone()),
-            continuous: Vec::new(),
             mode: None,
             caret: Some(CaretState { para, off: 0, scroll: 0.0 }),
         }
@@ -131,9 +125,20 @@ mod tests {
 
     fn cont(ids: &[&ItemId]) -> NavEntry {
         NavEntry {
+            view: ViewKind::Continuous,
+            subject: ids.iter().map(|i| (*i).clone()).collect(),
             item: Some(ids[0].clone()),
-            continuous: ids.iter().map(|i| (*i).clone()).collect(),
             mode: Some(WritingMode::Vertical),
+            caret: None,
+        }
+    }
+
+    fn cards(ids: &[&ItemId]) -> NavEntry {
+        NavEntry {
+            view: ViewKind::Cards,
+            subject: ids.iter().map(|i| (*i).clone()).collect(),
+            item: None,
+            mode: None,
             caret: None,
         }
     }
@@ -144,23 +149,30 @@ mod tests {
         let mut h = NavHistory::default();
         assert!(!h.can_go_back() && !h.can_go_forward());
         h.push(doc(&a, 1));
+        h.push(cards(&[&a]));
         h.push(doc(&b, 2));
         assert_eq!(h.back(Some(doc(&c, 3))), Some(doc(&b, 2)));
-        assert_eq!(h.back(Some(doc(&b, 4))), Some(doc(&a, 1)));
+        assert_eq!(h.back(Some(doc(&b, 4))), Some(cards(&[&a])));
+        assert_eq!(h.back(Some(cards(&[&a]))), Some(doc(&a, 1)));
         assert_eq!(h.back(Some(doc(&a, 1))), None, "nothing further back");
         assert!(h.can_go_forward());
-        assert_eq!(h.forward(Some(doc(&a, 5))), Some(doc(&b, 4)), "B as it was left");
-        assert_eq!(h.back(Some(doc(&b, 4))), Some(doc(&a, 5)));
+        assert_eq!(h.forward(Some(doc(&a, 5))), Some(cards(&[&a])));
+        assert_eq!(h.forward(Some(cards(&[&a]))), Some(doc(&b, 4)), "B as it was left");
+        assert_eq!(h.back(Some(doc(&b, 4))), Some(cards(&[&a])));
         h.push(doc(&a, 5));
         assert!(!h.can_go_forward(), "going somewhere new drops what was ahead");
     }
 
     #[test]
     fn views_are_places() {
-        let a = ItemId::generate();
+        let (a, b) = (ItemId::generate(), ItemId::generate());
         assert!(!doc(&a, 0).same_subject(&cont(&[&a])));
+        assert!(!doc(&a, 0).same_subject(&cards(&[&a])));
+        assert!(!cont(&[&a]).same_subject(&cards(&[&a])));
         assert!(doc(&a, 0).same_subject(&doc(&a, 9)));
         assert!(cont(&[&a]).same_subject(&NavEntry { item: None, ..cont(&[&a]) }));
+        assert!(cards(&[&a, &b]).same_subject(&cards(&[&a, &b])));
+        assert!(!cards(&[&a]).same_subject(&cards(&[&a, &b])));
     }
 
     #[test]

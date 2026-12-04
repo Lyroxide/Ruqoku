@@ -3627,3 +3627,534 @@ fn targets_settings_category_renders_with_and_without_project(cx: &mut TestAppCo
     let _ = f;
     win.close(cx);
 }
+
+#[gpui::test]
+fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::{CardAspect, CardSpacing, CardsLayout};
+    use ruqoku_core::workspace::ViewKind;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+
+    let folder = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Folder, "Ch 1", Place::LastIn(ms.clone()))).unwrap()
+    });
+    let s1 = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Text, "S1", Place::LastIn(folder.clone()))).unwrap()
+    });
+    let s2 = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Text, "S2", Place::LastIn(folder.clone()))).unwrap()
+    });
+    project.update(cx, |p, _| {
+        p.project().save_text(&s1, notation::read_document("あいうえ"), Vec::new());
+        p.project().save_text(&s2, notation::read_document("かき"), Vec::new());
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+    });
+
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    win.with(cx, |w, cx| {
+        tree.update(cx, |_, cx| cx.emit(TreeEvent::OpenCards(vec![folder.clone()])));
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+
+    let pane = win.pane(cx, 0);
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).expect("cards view");
+    assert_eq!(cards.read_with(cx, |c, _| c.cards().to_vec()), vec![s1.clone(), s2.clone()]);
+    assert_eq!(cards.update(cx, |c, cx| c.footer_stats(cx)), (2, 6, 0));
+
+    let custom = CardsLayout { width: 280.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Wide };
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.set_cards_layout(custom, cx);
+            cx.emit(PaneEvent::CardsLayoutChanged(custom));
+            p.set_open_in_other(true, cx);
+        });
+        frame(w, cx);
+    });
+
+    win.open_item(cx, &f.a);
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+    win.with(cx, |w, cx| {
+        tree.update(cx, |_, cx| cx.emit(TreeEvent::Open { item: folder.clone(), focus: true }));
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+    assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![folder.clone()]);
+
+    win.close(cx);
+    let win2 = open(cx, &f.root);
+    let pane2 = win2.pane(cx, 0);
+    assert_eq!(pane2.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+    assert_eq!(pane2.read_with(cx, |p, _| p.subject()), vec![folder]);
+    assert_eq!(pane2.read_with(cx, |p, _| p.cards_layout()), custom);
+    assert!(pane2.read_with(cx, |p, _| p.open_in_other()));
+    win2.close(cx);
+}
+
+#[gpui::test]
+fn cards_view_switching_and_history(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::actions::{GoBack, GoForward, ToggleContinuous, ViewCards};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let child_of_a = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Text, "A1", Place::LastIn(f.a.clone()))).unwrap()
+    });
+
+    let pane = win.pane(cx, 0);
+
+    win.open_item(cx, &f.b);
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ViewCards), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+    assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![ms.clone()]);
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert_eq!(cards.read_with(cx, |c, _| c.selection()), vec![f.b.clone()]);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ToggleContinuous), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Continuous));
+    assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![ms.clone()]);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(GoBack), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+    assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![ms.clone()]);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(GoBack), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+    assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(f.b.clone()));
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(GoForward), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(GoForward), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Continuous));
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open(&f.a, w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ViewCards), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+    assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![f.a.clone()]);
+    let cards_a = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert_eq!(cards_a.read_with(cx, |c, _| c.cards().to_vec()), vec![child_of_a]);
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_selection_navigation_and_inspector(cx: &mut TestAppContext) {
+    use ruqoku_core::settings::GridDirection;
+    use ruqoku_ui::actions::{CardsLeft, CardsRight, CardsSelectAll, CardsSelectRight};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let c = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
+    });
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
+    assert_eq!(inspector.read_with(cx, |i, _| i.items().to_vec()), vec![ms.clone()]);
+
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    cx.run_until_parked();
+    assert_eq!(inspector.read_with(cx, |i, _| i.items().to_vec()), vec![f.a.clone()]);
+
+    cards.update(cx, |v, cx| v.toggle_selected(&c, cx));
+    cx.run_until_parked();
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone(), c.clone()]);
+    assert_eq!(inspector.read_with(cx, |i, _| i.items().to_vec()), vec![f.a.clone(), c.clone()]);
+
+    cards.update(cx, |v, cx| v.select_range(&f.a, cx));
+    cx.run_until_parked();
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone(), f.b.clone(), c.clone()]);
+
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsRight), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsSelectRight), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone(), c.clone()]);
+
+    cx.update(|cx| {
+        cx.global_mut::<EditorConfig>().update_settings(|s| s.cards_direction = GridDirection::RightToLeft);
+    });
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsLeft), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsRight), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone()]);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsSelectAll), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone(), f.b.clone(), c.clone()]);
+    assert_eq!(inspector.read_with(cx, |i, _| i.items().to_vec()), vec![f.a, f.b, c]);
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_inline_editing_sync_and_standin(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::CardsRename;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let pane = win.pane(cx, 0);
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    cx.run_until_parked();
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsRename), cx);
+        frame(w, cx);
+    });
+    let title_in = cards.read_with(cx, |v, _| v.title_input().cloned()).expect("title input active");
+    win.with(cx, |w, cx| title_in.update(cx, |s, cx| s.set_value("Scene One", w, cx)));
+    win.focus_input(cx, &title_in);
+    win.press(cx, "enter");
+    assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone()), "Scene One");
+
+    win.with(cx, |w, cx| {
+        cards.update(cx, |v, cx| v.start_synopsis_edit(&f.a, w, cx));
+        frame(w, cx);
+    });
+    let syn_in = cards.read_with(cx, |v, _| v.synopsis_input().cloned()).expect("synopsis textarea active");
+    assert_eq!(syn_in.read_with(cx, |s, _| s.value().to_string()), "");
+    win.with(cx, |w, cx| {
+        cards.update(cx, |v, cx| v.cancel_edit(w, cx));
+        frame(w, cx);
+    });
+    project.read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
+    assert_eq!(project.read_with(cx, |p, _| p.project().plain_file(&f.a, TextKind::Synopsis).read().unwrap()), "");
+
+    win.with(cx, |w, cx| {
+        cards.update(cx, |v, cx| v.start_synopsis_edit(&f.a, w, cx));
+        frame(w, cx);
+    });
+    let syn_in = cards.read_with(cx, |v, _| v.synopsis_input().cloned()).unwrap();
+    win.with(cx, |w, cx| {
+        syn_in.update(cx, |s, cx| s.set_value("Akira forgets his umbrella.", w, cx));
+        cards.update(cx, |v, cx| v.commit_edit(true, w, cx));
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    let insp_syn = inspector.read_with(cx, |i, _| i.synopsis_input().clone());
+    assert_eq!(insp_syn.read_with(cx, |s, _| s.value().to_string()), "Akira forgets his umbrella.");
+
+    project.update(cx, |p, cx| p.save_plain(&f.a, TextKind::Synopsis, "Mio offers hers.", cx));
+    cx.run_until_parked();
+    win.with(cx, |w, cx| {
+        cards.update(cx, |v, cx| v.start_synopsis_edit(&f.a, w, cx));
+        frame(w, cx);
+    });
+    let syn_in2 = cards.read_with(cx, |v, _| v.synopsis_input().cloned()).unwrap();
+    assert_eq!(syn_in2.read_with(cx, |s, _| s.value().to_string()), "Mio offers hers.");
+    win.with(cx, |w, cx| cards.update(cx, |v, cx| v.cancel_edit(w, cx)));
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_keyboard_create_trash_undo_and_open(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::actions::{CardsNew, CardsOpen, CardsRedo, CardsTrash, CardsUndo};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let folder = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Folder, "Act 2", Place::LastIn(ms.clone()))).unwrap()
+    });
+    let inner = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Text, "Inner", Place::LastIn(folder.clone()))).unwrap()
+    });
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsNew), cx);
+        frame(w, cx);
+    });
+    let created = cards.read_with(cx, |v, _| v.selection()[0].clone());
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.cards().to_vec()),
+        vec![f.a.clone(), created.clone(), f.b.clone(), folder.clone()]
+    );
+    let title_in = cards.read_with(cx, |v, _| v.title_input().cloned()).expect("inline rename on new card");
+    win.with(cx, |w, cx| title_in.update(cx, |s, cx| s.set_value("Between", w, cx)));
+    win.focus_input(cx, &title_in);
+    win.press(cx, "enter");
+    assert_eq!(project.read_with(cx, |p, _| p.project().item(&created).unwrap().title.clone()), "Between");
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsTrash), cx);
+        frame(w, cx);
+    });
+    assert!(project.read_with(cx, |p, _| p.project().in_trash(&created)));
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), folder.clone()]);
+    assert!(win.ws.read_with(cx, |ws, cx| {
+        ws.notices().read(cx).list().iter().any(|n| n.action == Some(NoticeAction::UndoTree))
+    }));
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsUndo), cx);
+        frame(w, cx);
+    });
+    assert!(!project.read_with(cx, |p, _| p.project().in_trash(&created)));
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.cards().to_vec()),
+        vec![f.a.clone(), created.clone(), f.b.clone(), folder.clone()]
+    );
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsRedo), cx);
+        frame(w, cx);
+    });
+    assert!(project.read_with(cx, |p, _| p.project().in_trash(&created)));
+
+    cards.update(cx, |v, cx| v.select_only(&folder, cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsOpen), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+    assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![folder]);
+    let inner_cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert_eq!(inner_cards.read_with(cx, |v, _| v.cards().to_vec()), vec![inner.clone()]);
+
+    inner_cards.update(cx, |v, cx| v.select_only(&inner, cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsOpen), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+    assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(inner));
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_drag_reorder_nest_undo_and_multi_selection_guard(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::CardsUndo;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let research = project.read_with(cx, |p, _| p.project().manifest().research.clone());
+    let c = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
+    });
+    let note = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Text, "Note", Place::LastIn(research))).unwrap()
+    });
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+
+    cards.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&c), cx));
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![c.clone(), f.a.clone(), f.b.clone()]);
+
+    cards.update(cx, |v, cx| v.drop_items(Some((&f.b, DropAt::After)), std::slice::from_ref(&c), cx));
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
+
+    cards.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Into)), std::slice::from_ref(&f.b), cx));
+    assert_eq!(project.read_with(cx, |p, _| p.project().children(&f.a).to_vec()), vec![f.b.clone()]);
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), c.clone()]);
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsUndo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
+
+    cards.update(cx, |v, cx| v.drop_items(None, std::slice::from_ref(&note), cx));
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.cards().to_vec()),
+        vec![f.a.clone(), f.b.clone(), c.clone(), note.clone()]
+    );
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.open_cards(vec![f.a.clone(), c.clone()], w, cx));
+        frame(w, cx);
+    });
+    let multi = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert!(!multi.read_with(cx, |v, _| v.is_single_container()));
+    multi.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&c), cx));
+    assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), vec![f.a, f.b, c, note]);
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_open_in_other_pane_keeps_focus(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::actions::CardsRight;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+
+    let pane0 = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane0.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.set_open_in_other(true, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane0.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+
+    assert_eq!(win.panes(cx).len(), 2);
+    let pane1 = win.pane(cx, 1);
+    assert_eq!(pane1.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+    assert_eq!(pane1.read_with(cx, |p, _| p.item().cloned()), Some(f.a.clone()));
+    assert!(!pane1.read_with(cx, |p, _| p.open_in_other()));
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.active_pane().entity_id()), pane0.entity_id());
+    assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsRight), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
+    assert_eq!(pane1.read_with(cx, |p, _| p.item().cloned()), Some(f.b));
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.active_pane().entity_id()), pane0.entity_id());
+    assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn keymap_has_all_cards_actions_and_zero_conflicts(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.read(|cx| {
+        let km = cx.global::<ActiveKeymap>().keymap();
+        assert!(km.problems().is_empty(), "keymap problems: {:?}", km.problems());
+        for id in [
+            "ruqoku::ViewCards",
+            "ruqoku::CardsLeft",
+            "ruqoku::CardsRight",
+            "ruqoku::CardsUp",
+            "ruqoku::CardsDown",
+            "ruqoku::CardsSelectLeft",
+            "ruqoku::CardsSelectRight",
+            "ruqoku::CardsSelectUp",
+            "ruqoku::CardsSelectDown",
+            "ruqoku::CardsNew",
+            "ruqoku::CardsOpen",
+            "ruqoku::CardsRename",
+            "ruqoku::CardsTrash",
+            "ruqoku::CardsUndo",
+            "ruqoku::CardsRedo",
+            "ruqoku::CardsSelectAll",
+        ] {
+            assert!(command(id).is_some(), "missing command {id}");
+            assert!(cx.build_action(id, None).is_ok(), "action not registered for {id}");
+        }
+    });
+}

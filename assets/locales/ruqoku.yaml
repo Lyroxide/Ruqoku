@@ -299,6 +299,12 @@ settings.continuous_boundary: {en: "Boundary between documents", ja: "文書の�
 settings.boundary_line: {en: "Line", ja: "線"}
 settings.boundary_space: {en: "Extra space only", ja: "余白のみ"}
 settings.tree_click_scrolls: {en: "Clicking a document in the tree scrolls to it in the continuous view", ja: "ツリーで文書をクリックしたとき連続表示の中でその文書へ移動"}
+settings.cards_label: {en: "Card label colour", ja: "カードのラベル色"}
+settings.cards_label_stripe: {en: "Stripe", ja: "帯"}
+settings.cards_label_tint: {en: "Card tint", ja: "カード全体"}
+settings.cards_direction: {en: "Row direction", ja: "カードの並び方向"}
+settings.cards_ltr: {en: "Left to right", ja: "左から右"}
+settings.cards_rtl: {en: "Right to left", ja: "右から左"}
 settings.snapshot_daily: {en: "Take an automatic snapshot at the first edit of each day", ja: "その日最初の編集の前に自動スナップショットを撮る"}
 settings.snapshot_limit: {en: "Automatic snapshots kept per document", ja: "文書ごとに残す自動スナップショットの数"}
 settings.no_project: {en: "Open a project to change its settings", ja: "プロジェクトを開くと設定を変更できます"}
@@ -550,6 +556,7 @@ scope.editor: {en: "Editor", ja: "エディタ"}
 scope.editor_horizontal: {en: "Editor, horizontal", ja: "エディタ（横書き）"}
 scope.editor_vertical: {en: "Editor, vertical", ja: "エディタ（縦書き）"}
 scope.tree: {en: "Tree", ja: "ツリー"}
+scope.cards: {en: "Cards", ja: "カード"}
 scope.chooser: {en: "Lists", ja: "一覧"}
 scope.settings: {en: "Settings", ja: "設定"}
 scope.ruby_popover: {en: "Ruby box", ja: "ルビ入力欄"}
@@ -623,6 +630,7 @@ menu.help: {en: "Help", ja: "ヘルプ"}
 tree.import_txt_only: {en: "Only .txt files can be imported", ja: "読み込めるのは .txt ファイルだけです"}
 tree.import_failed: {en: "Could not read {file}: {error}", ja: "{file}を読めませんでした：{error}"}
 tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く"}
+tree.open_cards: {en: "Open in cards view", ja: "カード表示で開く"}
 tree.reveal: {en: "Show in file manager", ja: "ファイルマネージャで表示"}
 trash.confirm: {en: "Delete {n} items ({chars}) permanently?", ja: "{n}項目（{chars}）を完全に削除しますか？"}
 trash.confirm_detail: {en: "This cannot be undone.", ja: "この操作は取り消せません。"}
@@ -637,6 +645,7 @@ cmd.tree_select_down: {en: "Extend selection down", ja: "選択を下に広げ�
 pane.n_items: {en: "{n} items", ja: "{n}項目"}
 pane.view_editor: {en: "Editor", ja: "エディタ"}
 pane.view_continuous: {en: "Continuous", ja: "連続"}
+pane.view_cards: {en: "Cards", ja: "カード"}
 pane.no_text: {en: "Nothing here has text yet", ja: "本文のある項目がまだありません"}
 pane.n_documents: {en: "{n} documents", ja: "{n}文書"}
 pane.in_document: {en: "in: {title}", ja: "現在：{title}"}
@@ -647,6 +656,39 @@ pane.back: {en: "Back", ja: "戻る"}
 pane.forward: {en: "Forward", ja: "進む"}
 pane.all_locked: {en: "Every pane is locked", ja: "すべてのペインが固定されています"}
 cmd.toggle_continuous: {en: "Switch between the editor and the continuous view", ja: "エディタと連続表示を切り替え"}
+
+# Cards view (§6.2)
+cmd.view_cards: {en: "Cards view", ja: "カード表示"}
+cmd.cards_left: {en: "Card to the left", ja: "左のカードへ"}
+cmd.cards_right: {en: "Card to the right", ja: "右のカードへ"}
+cmd.cards_up: {en: "Card above", ja: "上のカードへ"}
+cmd.cards_down: {en: "Card below", ja: "下のカードへ"}
+cmd.cards_select_left: {en: "Extend selection left", ja: "選択を左に広げる"}
+cmd.cards_select_right: {en: "Extend selection right", ja: "選択を右に広げる"}
+cmd.cards_select_up: {en: "Extend selection up", ja: "選択を上に広げる"}
+cmd.cards_select_down: {en: "Extend selection down", ja: "選択を下に広げる"}
+cmd.cards_new: {en: "New card after selection", ja: "選択の後ろに新しいカードを作成"}
+cmd.cards_open: {en: "Open card", ja: "カードを開く"}
+cmd.cards_rename: {en: "Rename card", ja: "カードの名前を変更"}
+cmd.cards_trash: {en: "Move card to trash", ja: "カードをごみ箱に移動"}
+cmd.cards_undo: {en: "Undo in cards", ja: "カードの操作を元に戻す"}
+cmd.cards_redo: {en: "Redo in cards", ja: "カードの操作をやり直す"}
+cmd.cards_select_all: {en: "Select all cards", ja: "すべてのカードを選択"}
+cards.spacing_compact: {en: "Compact", ja: "狭い"}
+cards.spacing_normal: {en: "Normal", ja: "標準"}
+cards.spacing_wide: {en: "Wide", ja: "広い"}
+cards.empty: {en: "No cards here yet", ja: "カードはまだありません"}
+cards.new_card: {en: "New card", ja: "新しいカード"}
+cards.n_cards: {en: "{n} cards", ja: "{n}枚のカード"}
+cards.n_selected: {en: "{n} selected", ja: "{n}枚を選択中"}
+cards.open_in_other: {en: "Open selection in other pane", ja: "選択したカードを別のペインで開く"}
+cards.width: {en: "Card width", ja: "カードの幅"}
+cards.options: {en: "Cards options", ja: "カード表示の設定"}
+cards.arrangement_grid: {en: "Grid", ja: "グリッド"}
+cards.aspect: {en: "Aspect ratio", ja: "縦横比"}
+cards.spacing: {en: "Spacing", ja: "間隔"}
+cards.edit_synopsis: {en: "Edit synopsis", ja: "あらすじを編集"}
+cards.open_other_pane: {en: "Open in other pane", ja: "別のペインで開く"}
 
 # Inspector (§4.6)
 inspector.toggle: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}

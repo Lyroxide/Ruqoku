@@ -216,7 +216,8 @@ impl Workspace {
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
         ];
         let saved = state.layout().unwrap_or_else(|| Layout::single(PaneState::default()));
-        let layout = saved.map_ref(|s| make_slot(&project, &notices, s, window, cx));
+        let cards_layout = state.cards;
+        let layout = saved.map_ref(|s| make_slot(&project, &notices, s, cards_layout, window, cx));
         if let Some(e) = cx.try_global::<crate::app::EmergencyWriter>() {
             e.0.register(project.read(cx).project().root(), project.read(cx).queue());
         }
@@ -419,8 +420,8 @@ impl Workspace {
             .iter()
             .map(|s| {
                 let pane = s.pane.read(cx);
-                match pane.continuous() {
-                    [] => pane.item().and_then(title),
+                match pane.subject().as_slice() {
+                    [] => None,
                     [one] => title(one),
                     many => Some(lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))])),
                 }
@@ -472,6 +473,13 @@ impl Workspace {
                 }
                 self.save_state(cx);
             }
+            PaneEvent::SelectionChanged => {
+                if i == self.active {
+                    self.inspect_tree = false;
+                    self.inspect_result = None;
+                    self.update_inspector(window, cx);
+                }
+            }
             PaneEvent::SplitRight => self.split(i, layout::Axis::Row, window, cx),
             PaneEvent::SplitDown => self.split(i, layout::Axis::Column, window, cx),
             PaneEvent::Close => self.close_pane(i, window, cx),
@@ -492,6 +500,15 @@ impl Workspace {
                     p.open(id, window, cx);
                     p.focus(window, cx);
                 });
+            }
+            PaneEvent::OpenInOther(id) => self.open_in_other_pane(i, id, window, cx),
+            PaneEvent::CardsLayoutChanged(layout) => {
+                let clamped = layout.clamped();
+                self.state.cards = clamped;
+                for p in self.panes() {
+                    p.update(cx, |p, cx| p.set_cards_layout(clamped, cx));
+                }
+                self.save_state(cx);
             }
             PaneEvent::FindBeyond { forward } => self.find_beyond(i, *forward, window, cx),
         }
@@ -514,7 +531,7 @@ impl Workspace {
         } else if let Some(id) = &self.inspect_result {
             vec![id.clone()]
         } else {
-            self.active_pane().read(cx).item().cloned().into_iter().collect()
+            self.active_pane().read(cx).inspected_items(cx)
         };
         self.inspector.update(cx, |i, cx| i.set_items(items, window, cx));
     }
@@ -543,22 +560,58 @@ impl Workspace {
         }
         let view = self.view_for(id, cx);
         let Some(pane) = self.pane_at(i) else { return };
-        let (continuous, shows, subject) = {
+        let (view_kind, shows, same_subject) = {
             let pn = pane.read(cx);
-            (pn.is_continuous(), pn.shows(id), pn.continuous() == std::slice::from_ref(id))
+            (pn.view_kind(), pn.shows(id), pn.subject() == std::slice::from_ref(id))
         };
-        if continuous && (subject || (scrolls && shows)) {
+        if view_kind == Some(ViewKind::Continuous) && (same_subject || (scrolls && shows)) {
             pane.update(cx, |p, cx| p.reveal(id, cx));
-        } else if view == ViewKind::Editor {
-            if continuous || pane.read(cx).item() != Some(id) {
-                pane.update(cx, |p, cx| p.open(id, window, cx));
-            }
         } else {
-            pane.update(cx, |p, cx| p.open_continuous(vec![id.clone()], window, cx));
+            match view {
+                ViewKind::Editor => {
+                    if view_kind != Some(ViewKind::Editor) || pane.read(cx).item() != Some(id) {
+                        pane.update(cx, |p, cx| p.open(id, window, cx));
+                    }
+                }
+                ViewKind::Continuous => {
+                    pane.update(cx, |p, cx| p.open_continuous(vec![id.clone()], window, cx));
+                }
+                ViewKind::Cards => {
+                    if view_kind != Some(ViewKind::Cards) || !same_subject {
+                        pane.update(cx, |p, cx| p.open_cards(vec![id.clone()], window, cx));
+                    }
+                }
+            }
         }
         if focus {
             pane.update(cx, |p, cx| p.focus(window, cx));
         }
+    }
+
+    fn open_in_other_pane(&mut self, source: usize, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.project.read(cx).project().opens_in_pane(id) {
+            return;
+        }
+        let n = self.layout.count();
+        let target = (1..n).map(|k| (source + k) % n).find(|&i| !self.is_locked(i, cx)).or_else(|| {
+            match self.insert_pane(source, layout::Axis::Row, &PaneState::default(), false, window, cx) {
+                Some(created) => {
+                    if created <= self.active {
+                        self.active += 1;
+                    }
+                    self.activated(window, cx);
+                    Some(created)
+                }
+                None => {
+                    let msg = cx.t("pane.all_locked");
+                    self.notices.update(cx, |n, cx| n.text(msg, cx));
+                    None
+                }
+            }
+        });
+        let Some(target) = target else { return };
+        self.open_in(target, id, false, window, cx);
+        self.save_state(cx);
     }
 
     fn view_for(&self, id: &ItemId, cx: &App) -> ViewKind {
@@ -634,19 +687,54 @@ impl Workspace {
         pane.update(cx, |p, cx| p.toggle_view(window, cx));
     }
 
-    fn split(&mut self, i: usize, axis: layout::Axis, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout.count() >= MAX_PANES {
+    fn view_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane().clone();
+        if pane.read(cx).view_kind().is_some() {
+            pane.update(cx, |p, cx| p.view_cards(window, cx));
             return;
         }
+        let selected = self.tree.read(cx).selection(cx);
+        let subject = if selected.is_empty() {
+            vec![self.project.read(cx).project().manifest().manuscript.clone()]
+        } else {
+            selected
+        };
+        pane.update(cx, |p, cx| {
+            p.open_cards(subject, window, cx);
+            p.focus(window, cx);
+        });
+    }
+
+    fn insert_pane(
+        &mut self,
+        i: usize,
+        axis: layout::Axis,
+        state: &PaneState,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        if self.layout.count() >= MAX_PANES {
+            return None;
+        }
+        let slot = make_slot(&self.project, &self.notices, state, self.state.cards, window, cx);
+        let pane = slot.pane.clone();
+        let j = self.layout.split(i, axis, slot).ok()?;
+        if restore {
+            pane.update(cx, |p, cx| p.restore(state, window, cx));
+        }
+        Some(j)
+    }
+
+    fn split(&mut self, i: usize, axis: layout::Axis, window: &mut Window, cx: &mut Context<Self>) {
         let Some(from) = self.pane_at(i) else { return };
         let state = PaneState { locked: false, ..from.read(cx).state(cx) };
-        let slot = make_slot(&self.project, &self.notices, &state, window, cx);
-        let pane = slot.pane.clone();
-        let Ok(j) = self.layout.split(i, axis, slot) else { return };
-        pane.update(cx, |p, cx| p.restore(&state, window, cx));
+        let Some(j) = self.insert_pane(i, axis, &state, true, window, cx) else { return };
         self.active = j;
         self.activated(window, cx);
-        pane.update(cx, |p, cx| p.focus(window, cx));
+        if let Some(pane) = self.pane_at(j) {
+            pane.update(cx, |p, cx| p.focus(window, cx));
+        }
         self.save_state(cx);
     }
 
@@ -713,7 +801,7 @@ impl Workspace {
 
     pub fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
-        if pane.read(cx).editor().is_some() {
+        if pane.read(cx).editor().is_some() || pane.read(cx).is_cards() {
             pane.update(cx, |p, cx| p.focus(window, cx));
         } else {
             self.tree.read(cx).focus_handle(cx).focus(window, cx);
@@ -750,8 +838,7 @@ impl Workspace {
                 let pane = self.active_pane().clone();
                 let here = {
                     let p = pane.read(cx);
-                    p.is_locked()
-                        && (p.continuous() == std::slice::from_ref(item) || !p.is_continuous() && p.item() == Some(item))
+                    p.is_locked() && p.subject() == std::slice::from_ref(item)
                 };
                 if here {
                     if *focus {
@@ -769,6 +856,15 @@ impl Workspace {
                 let Some(i) = self.unlocked_pane(window, cx) else { return };
                 let Some(pane) = self.pane_at(i) else { return };
                 pane.update(cx, |p, cx| p.open_continuous(items.clone(), window, cx));
+                self.activate_pane(i, window, cx);
+            }
+            TreeEvent::OpenCards(items) => {
+                let Some(i) = self.unlocked_pane(window, cx) else { return };
+                let Some(pane) = self.pane_at(i) else { return };
+                pane.update(cx, |p, cx| {
+                    p.open_cards(items.clone(), window, cx);
+                    p.focus(window, cx);
+                });
                 self.activate_pane(i, window, cx);
             }
             TreeEvent::SelectionChanged => {
@@ -941,7 +1037,7 @@ impl Workspace {
     }
 
     fn inspector_focused(&self, window: &Window, cx: &App) -> bool {
-        let pane_or_tree = self.active_pane().read(cx).editor_focused(window, cx)
+        let pane_or_tree = self.active_pane().read(cx).pane_focused(window, cx)
             || self.tree.read(cx).focus_handle(cx).contains_focused(window, cx);
         !pane_or_tree && self.focus.contains_focused(window, cx)
     }
@@ -979,9 +1075,9 @@ impl Workspace {
                 }
                 FinderEvent::Run(id) => {
                     let scope = command(id).map(|c| c.scope);
-                    let editor = matches!(
+                    let pane_scope = matches!(
                         scope,
-                        Some(Scope::Editor | Scope::EditorHorizontal | Scope::EditorVertical)
+                        Some(Scope::Editor | Scope::EditorHorizontal | Scope::EditorVertical | Scope::Cards)
                     );
                     let revealed_tree =
                         scope == Some(Scope::Tree) && (!ws.state.tree_visible || ws.sidebar != SidebarTab::Tree);
@@ -991,7 +1087,7 @@ impl Workspace {
                         ws.save_state(cx);
                         cx.notify();
                     }
-                    if scope == Some(Scope::Tree) || (from_tree && !editor) {
+                    if scope == Some(Scope::Tree) || (from_tree && !pane_scope) {
                         tree.focus(window, cx);
                     }
                     if let Ok(a) = cx.build_action(id, None) {
@@ -1150,11 +1246,12 @@ fn make_slot(
     project: &Entity<ProjectModel>,
     notices: &Entity<Notices>,
     state: &PaneState,
+    cards_layout: ruqoku_core::cards::CardsLayout,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Slot {
     let (project, notices) = (project.clone(), notices.clone());
-    let pane = cx.new(|cx| Pane::new(project, notices, state, window, cx));
+    let pane = cx.new(|cx| Pane::new(project, notices, state, cards_layout, window, cx));
     let subs = vec![cx.subscribe_in(&pane, window, Workspace::on_pane_event)];
     Slot { pane, _subs: subs }
 }

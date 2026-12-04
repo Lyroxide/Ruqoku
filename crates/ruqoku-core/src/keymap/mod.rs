@@ -44,6 +44,7 @@ pub enum Scope {
     /// The editor in vertical writing, where the arrow keys turn (§5.5).
     EditorVertical,
     Tree,
+    Cards,
     /// A list to choose from, such as the posting profiles.
     Chooser,
     Settings,
@@ -51,13 +52,14 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 9] = [
+    pub const ALL: [Scope; 10] = [
         Scope::Global,
         Scope::Workspace,
         Scope::Editor,
         Scope::EditorHorizontal,
         Scope::EditorVertical,
         Scope::Tree,
+        Scope::Cards,
         Scope::Chooser,
         Scope::Settings,
         Scope::RubyPopover,
@@ -72,6 +74,7 @@ impl Scope {
             Scope::EditorHorizontal => "editor-horizontal",
             Scope::EditorVertical => "editor-vertical",
             Scope::Tree => "tree",
+            Scope::Cards => "cards",
             Scope::Chooser => "chooser",
             Scope::Settings => "settings",
             Scope::RubyPopover => "ruby-popover",
@@ -91,6 +94,7 @@ impl Scope {
             Scope::EditorHorizontal => "scope.editor_horizontal",
             Scope::EditorVertical => "scope.editor_vertical",
             Scope::Tree => "scope.tree",
+            Scope::Cards => "scope.cards",
             Scope::Chooser => "scope.chooser",
             Scope::Settings => "scope.settings",
             Scope::RubyPopover => "scope.ruby_popover",

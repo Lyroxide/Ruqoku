@@ -56,6 +56,7 @@ pub enum TreeEvent {
     OpenInNext(ItemId),
     OpenIn { items: Vec<ItemId>, target: PaneTarget },
     OpenContinuous(Vec<ItemId>),
+    OpenCards(Vec<ItemId>),
     SelectionChanged,
     Run(TreeCommand, Vec<ItemId>),
     ExpansionChanged,
@@ -1361,6 +1362,10 @@ fn context_menu(
         .item(
             PopupMenuItem::new(lang.t("tree.open_continuous"))
                 .on_click(emit(TreeEvent::OpenContinuous(targets.clone()))),
+        )
+        .item(
+            PopupMenuItem::new(lang.t("tree.open_cards"))
+                .on_click(emit(TreeEvent::OpenCards(targets.clone()))),
         )
         .separator()
         .item(

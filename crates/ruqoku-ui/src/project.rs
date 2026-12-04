@@ -641,6 +641,7 @@ impl ProjectModel {
 
     pub fn save_plain(&mut self, id: &ItemId, kind: TextKind, text: &str, cx: &mut Context<Self>) {
         self.project.save_plain(id, kind, text);
+        cx.emit(ProjectEvent::PlainChanged(id.clone(), kind, text.to_string()));
         cx.emit(ProjectEvent::PlainSaved(id.clone()));
     }
 

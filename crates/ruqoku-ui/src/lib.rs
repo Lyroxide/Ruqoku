@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod app;
+pub mod cards;
 pub mod compare;
 pub mod export_dialog;
 pub mod finder;

@@ -211,6 +211,26 @@ pub enum BoundaryStyle {
     Space,
 }
 
+/// How a card shows its item's label colour (§6.2, §15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardLabel {
+    /// A stripe along the card's leading edge.
+    #[default]
+    Stripe,
+    /// A tint over the whole card.
+    Tint,
+}
+
+/// Reading direction of rows in the Cards grid (§6.2, §15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridDirection {
+    #[default]
+    LeftToRight,
+    RightToLeft,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModeAppearance {
@@ -375,6 +395,10 @@ pub struct AppSettings {
     /// CV-9: clicking a document in the tree that the active pane's
     /// Continuous view shows scrolls to it rather than leaving the view.
     pub tree_click_scrolls: bool,
+    /// §6.2: how a card shows its item's label colour.
+    pub cards_label: CardLabel,
+    /// §6.2: reading direction of rows in the Cards grid.
+    pub cards_direction: GridDirection,
     /// SN-3: an automatic snapshot before the first edit of each day.
     pub snapshot_daily: bool,
     /// SN-4: the automatic snapshots each document keeps.
@@ -418,6 +442,8 @@ impl Default for AppSettings {
             continuous_titles: true,
             continuous_boundary: BoundaryStyle::Line,
             tree_click_scrolls: true,
+            cards_label: CardLabel::Stripe,
+            cards_direction: GridDirection::LeftToRight,
             snapshot_daily: false,
             snapshot_limit: 20,
             notify_target: true,
@@ -530,6 +556,8 @@ mod tests {
         s2.continuous_titles = false;
         s2.continuous_boundary = BoundaryStyle::Space;
         s2.tree_click_scrolls = false;
+        s2.cards_label = CardLabel::Tint;
+        s2.cards_direction = GridDirection::RightToLeft;
         s2.snapshot_daily = true;
         s2.snapshot_limit = 5;
         s2.notify_target = false;
@@ -547,6 +575,8 @@ mod tests {
         assert!(text.contains("show_fullwidth_spaces = true"), "{text}");
         assert!(text.contains("tree_badge = \"chars\""), "{text}");
         assert!(text.contains("continuous_boundary = \"space\""), "{text}");
+        assert!(text.contains("cards_label = \"tint\""), "{text}");
+        assert!(text.contains("cards_direction = \"right_to_left\""), "{text}");
         assert!(text.contains("notify_target = false"), "{text}");
         assert!(text.contains("day_start_hour = 6"), "{text}");
         assert!(text.contains("restart_session_on_day_change = true"), "{text}");
@@ -571,6 +601,8 @@ mod tests {
         assert!(s4.reopen_last);
         assert!(s4.continuous_titles && s4.tree_click_scrolls);
         assert_eq!(s4.continuous_boundary, BoundaryStyle::Line);
+        assert_eq!(s4.cards_label, CardLabel::Stripe);
+        assert_eq!(s4.cards_direction, GridDirection::LeftToRight);
         assert!(!s4.show_invisibles && !s4.show_fullwidth_spaces);
         std::fs::write(&p, "this = = no").unwrap();
         let (s5, err) = AppSettings::load_from(&p);

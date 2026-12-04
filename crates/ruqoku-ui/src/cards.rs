@@ -1,0 +1,1511 @@
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName, Sizable};
+use gpui_kit::{
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, canvas, div, point, prelude::*, px,
+};
+
+use ruqoku_core::cards::{self, CardsLayout, GridMove};
+use ruqoku_core::i18n;
+use ruqoku_core::project::{DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, display_title};
+use ruqoku_core::settings::{CardLabel, GridDirection};
+use ruqoku_core::targets::TargetStatus;
+use ruqoku_editor::keymap::context::CARDS;
+use ruqoku_editor::{EditorConfig, Translate};
+
+use crate::actions::*;
+use crate::notices::{NoticeAction, Notices};
+use crate::project::{ProjectEvent, ProjectModel};
+use crate::theme::{Chrome, chrome, parse_hex};
+use crate::tree::DraggedItems;
+use crate::widgets;
+
+const BOARD_PAD: f32 = 20.0;
+const STANDIN_MAX_CHARS: usize = 240;
+const MAX_KEYWORD_CHIPS: usize = 5;
+const FALLBACK_VIEWPORT_WIDTH: f32 = 800.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CardsEvent {
+    SelectionChanged,
+    OpenItem(ItemId),
+    OpenInOther(ItemId),
+    LayoutChanged(CardsLayout),
+}
+
+enum CardEdit {
+    Title {
+        item: ItemId,
+        input: Entity<InputState>,
+        _subs: Vec<Subscription>,
+    },
+    Synopsis {
+        item: ItemId,
+        input: Entity<TextareaState>,
+        original: String,
+        _subs: Vec<Subscription>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CardDrop {
+    OnCard(ItemId, DropAt),
+    BoardEnd,
+}
+
+#[derive(Clone, Debug)]
+struct RubberBand {
+    start: Point<Pixels>,
+    current: Point<Pixels>,
+    base: Vec<ItemId>,
+    additive: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CardText {
+    synopsis: String,
+    standin: Option<String>,
+}
+
+pub struct CardsView {
+    project: Entity<ProjectModel>,
+    notices: Entity<Notices>,
+    focus: FocusHandle,
+    subject: Vec<ItemId>,
+    cards: Vec<ItemId>,
+    container: Option<ItemId>,
+    cards_at: Option<u64>,
+    layout: CardsLayout,
+    selection: Vec<ItemId>,
+    cursor: Option<ItemId>,
+    anchor: Option<ItemId>,
+    editing: Option<CardEdit>,
+    texts: HashMap<ItemId, CardText>,
+    loading_texts: HashSet<ItemId>,
+    drop: Option<CardDrop>,
+    rubber_band: Option<RubberBand>,
+    scroll: ScrollHandle,
+    viewport_width: Rc<Cell<f32>>,
+    viewport_height: Rc<Cell<f32>>,
+    board_bounds: Rc<Cell<Bounds<Pixels>>>,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<CardsEvent> for CardsView {}
+
+impl Focusable for CardsView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl CardsView {
+    pub fn new(
+        project: Entity<ProjectModel>,
+        notices: Entity<Notices>,
+        subject: Vec<ItemId>,
+        layout: CardsLayout,
+        initial_selection: Option<ItemId>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subs = vec![
+            cx.observe(&project, |this: &mut Self, _, cx| {
+                this.refresh_cards(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| {
+                this.on_project_event(ev, cx);
+            }),
+            cx.observe_global::<EditorConfig>(|_, cx| cx.notify()),
+        ];
+        let mut view = CardsView {
+            project,
+            notices,
+            focus: cx.focus_handle(),
+            subject,
+            cards: Vec::new(),
+            container: None,
+            cards_at: None,
+            layout: layout.clamped(),
+            selection: Vec::new(),
+            cursor: None,
+            anchor: None,
+            editing: None,
+            texts: HashMap::new(),
+            loading_texts: HashSet::new(),
+            drop: None,
+            rubber_band: None,
+            scroll: ScrollHandle::new(),
+            viewport_width: Rc::new(Cell::new(0.0)),
+            viewport_height: Rc::new(Cell::new(0.0)),
+            board_bounds: Rc::new(Cell::new(Bounds::default())),
+            _subs: subs,
+        };
+        view.refresh_cards(cx);
+        if let Some(id) = initial_selection
+            && view.cards.contains(&id)
+        {
+            view.selection = vec![id.clone()];
+            view.cursor = Some(id.clone());
+            view.anchor = Some(id);
+        }
+        view
+    }
+
+    pub fn subject(&self) -> &[ItemId] {
+        &self.subject
+    }
+
+    pub fn set_subject(&mut self, subject: Vec<ItemId>, cx: &mut Context<Self>) {
+        if self.subject != subject {
+            self.subject = subject;
+            self.cards_at = None;
+            self.refresh_cards(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn cards(&self) -> &[ItemId] {
+        &self.cards
+    }
+
+    pub fn is_single_container(&self) -> bool {
+        self.container.is_some()
+    }
+
+    pub fn selection(&self) -> Vec<ItemId> {
+        self.cards.iter().filter(|id| self.selection.contains(id)).cloned().collect()
+    }
+
+    pub fn layout(&self) -> CardsLayout {
+        self.layout
+    }
+
+    pub fn set_layout(&mut self, layout: CardsLayout, cx: &mut Context<Self>) {
+        let clamped = layout.clamped();
+        if self.layout != clamped {
+            self.layout = clamped;
+            cx.notify();
+        }
+    }
+
+    pub fn title_input(&self) -> Option<&Entity<InputState>> {
+        match &self.editing {
+            Some(CardEdit::Title { input, .. }) => Some(input),
+            _ => None,
+        }
+    }
+
+    pub fn synopsis_input(&self) -> Option<&Entity<TextareaState>> {
+        match &self.editing {
+            Some(CardEdit::Synopsis { input, .. }) => Some(input),
+            _ => None,
+        }
+    }
+
+    /// Returns `(card_count, total_chars, selected_count)` for the pane footer.
+    pub fn footer_stats(&self, cx: &mut App) -> (usize, usize, usize) {
+        let total = self.project.update(cx, |m, cx| {
+            let basis = m.project().manifest().primary_count;
+            let mut seen = HashSet::new();
+            let mut sum = 0;
+            for card in &self.cards {
+                for id in m.project().subtree(card) {
+                    if m.project().is_document(&id) && seen.insert(id.clone()) {
+                        sum += m.counts(&id, cx).unwrap_or_default().primary(basis);
+                    }
+                }
+            }
+            sum
+        });
+        (self.cards.len(), total, self.selection().len())
+    }
+
+    fn is_rtl(cx: &App) -> bool {
+        cx.global::<EditorConfig>().settings().cards_direction == GridDirection::RightToLeft
+    }
+
+    fn effective_viewport_width(&self) -> f32 {
+        let measured = self.viewport_width.get();
+        if measured > 0.0 {
+            return measured;
+        }
+        let sb = self.scroll.bounds().size.width.as_f32();
+        if sb > 0.0 { sb } else { FALLBACK_VIEWPORT_WIDTH }
+    }
+
+    fn current_cols(&self) -> usize {
+        let (card_w, _) = self.layout.card_size();
+        let gap = self.layout.spacing.px();
+        cards::columns(self.effective_viewport_width(), card_w, gap, BOARD_PAD)
+    }
+
+    fn refresh_cards(&mut self, cx: &mut Context<Self>) {
+        let rev = self.project.read(cx).project().revision();
+        if self.cards_at == Some(rev) {
+            return;
+        }
+        let (cards, container, docs) = {
+            let p = self.project.read(cx).project();
+            let (cards, container) = cards::card_items(p, &self.subject);
+            let mut seen = HashSet::new();
+            let mut docs = Vec::new();
+            for card in &cards {
+                for id in p.subtree(card) {
+                    if p.is_document(&id) && seen.insert(id.clone()) {
+                        docs.push(id);
+                    }
+                }
+            }
+            (cards, container, docs)
+        };
+        self.cards_at = Some(rev);
+        self.cards = cards;
+        self.container = container;
+
+        let card_set: HashSet<&ItemId> = self.cards.iter().collect();
+        let before = self.selection.len();
+        self.selection.retain(|id| card_set.contains(id));
+        if self.cursor.as_ref().is_some_and(|id| !card_set.contains(id)) {
+            self.cursor = self.selection.first().cloned();
+        }
+        if self.anchor.as_ref().is_some_and(|id| !card_set.contains(id)) {
+            self.anchor = self.cursor.clone();
+        }
+        if self.selection.len() != before {
+            cx.emit(CardsEvent::SelectionChanged);
+        }
+
+        self.texts.retain(|id, _| card_set.contains(id));
+        self.loading_texts.retain(|id| card_set.contains(id));
+
+        if !docs.is_empty() {
+            self.project.update(cx, |m, cx| m.ensure_counted(&docs, cx));
+        }
+        self.load_missing_texts(cx);
+    }
+
+    fn load_missing_texts(&mut self, cx: &mut Context<Self>) {
+        let mut jobs = Vec::new();
+        {
+            let m = self.project.read(cx);
+            let p = m.project();
+            for id in &self.cards {
+                if self.texts.contains_key(id) || self.loading_texts.contains(id) {
+                    continue;
+                }
+                let syn_file = p.plain_file(id, TextKind::Synopsis);
+                let (open_standin, body_file) = if p.is_document(id) {
+                    match m.open_doc(id) {
+                        Some(doc) => {
+                            let s = cards::text_standin(doc.read(cx).doc(), STANDIN_MAX_CHARS);
+                            (Some(s), None)
+                        }
+                        None => (None, Some(p.body_file(id))),
+                    }
+                } else {
+                    (None, None)
+                };
+                jobs.push((id.clone(), syn_file, open_standin, body_file));
+            }
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        for (id, _, _, _) in &jobs {
+            self.loading_texts.insert(id.clone());
+        }
+        let read = cx.background_spawn(async move {
+            jobs.into_iter()
+                .map(|(id, syn_file, open_standin, body_file)| {
+                    let synopsis = syn_file.read().unwrap_or_default();
+                    let standin = if synopsis.trim().is_empty() {
+                        let raw = match open_standin {
+                            Some(s) => Some(s),
+                            None => body_file
+                                .and_then(|f| f.read().ok())
+                                .map(|b| cards::text_standin(&b.doc, STANDIN_MAX_CHARS)),
+                        };
+                        raw.filter(|s| !s.trim().is_empty())
+                    } else {
+                        None
+                    };
+                    (id, CardText { synopsis, standin })
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let loaded = read.await;
+            let _ = this.update(cx, |this: &mut CardsView, cx| {
+                for (id, text) in loaded {
+                    this.loading_texts.remove(&id);
+                    if this.cards.contains(&id) {
+                        this.texts.entry(id).or_insert(text);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
+        match ev {
+            ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.cards.contains(id) => {
+                if text.trim().is_empty() {
+                    let standin = self.compute_open_standin(id, cx);
+                    if standin.is_some() || !self.project.read(cx).project().is_document(id) {
+                        self.texts.insert(id.clone(), CardText { synopsis: text.clone(), standin });
+                    } else {
+                        self.texts.remove(id);
+                        self.loading_texts.remove(id);
+                        self.load_missing_texts(cx);
+                    }
+                } else {
+                    self.texts.insert(id.clone(), CardText { synopsis: text.clone(), standin: None });
+                }
+                cx.notify();
+            }
+            ProjectEvent::TextChanged(id) if self.cards.contains(id) => {
+                let needs_standin = self.texts.get(id).is_some_and(|t| t.synopsis.trim().is_empty());
+                if needs_standin {
+                    if let Some(standin) = self.compute_open_standin(id, cx) {
+                        if let Some(entry) = self.texts.get_mut(id) {
+                            entry.standin = Some(standin);
+                        }
+                    } else if self.project.read(cx).open_doc(id).is_some() {
+                        if let Some(entry) = self.texts.get_mut(id) {
+                            entry.standin = None;
+                        }
+                    } else {
+                        self.texts.remove(id);
+                        self.loading_texts.remove(id);
+                        self.load_missing_texts(cx);
+                    }
+                }
+                cx.notify();
+            }
+            ProjectEvent::Counted => cx.notify(),
+            _ => {}
+        }
+    }
+
+    fn compute_open_standin(&self, id: &ItemId, cx: &App) -> Option<String> {
+        let doc = self.project.read(cx).open_doc(id)?;
+        let s = cards::text_standin(doc.read(cx).doc(), STANDIN_MAX_CHARS);
+        (!s.trim().is_empty()).then_some(s)
+    }
+
+    fn refused(&mut self, e: StoreError, cx: &mut Context<Self>) {
+        self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
+    }
+
+    pub fn select_only(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if !self.cards.contains(id) {
+            return;
+        }
+        let changed = self.selection.as_slice() != std::slice::from_ref(id);
+        self.selection = vec![id.clone()];
+        self.cursor = Some(id.clone());
+        self.anchor = Some(id.clone());
+        if changed {
+            cx.emit(CardsEvent::SelectionChanged);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_selected(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if !self.cards.contains(id) {
+            return;
+        }
+        match self.selection.iter().position(|s| s == id) {
+            Some(i) => {
+                self.selection.remove(i);
+            }
+            None => self.selection.push(id.clone()),
+        }
+        self.cursor = Some(id.clone());
+        self.anchor = Some(id.clone());
+        cx.emit(CardsEvent::SelectionChanged);
+        cx.notify();
+    }
+
+    pub fn select_range(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        let anchor = self.anchor.clone().unwrap_or_else(|| id.clone());
+        let (Some(a), Some(b)) =
+            (self.cards.iter().position(|c| *c == anchor), self.cards.iter().position(|c| c == id))
+        else {
+            return self.select_only(id, cx);
+        };
+        let (lo, hi) = (a.min(b), a.max(b));
+        let next: Vec<ItemId> = self.cards[lo..=hi].to_vec();
+        let changed = self.selection != next;
+        self.selection = next;
+        self.cursor = Some(id.clone());
+        if changed {
+            cx.emit(CardsEvent::SelectionChanged);
+        }
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if self.cards.is_empty() {
+            return;
+        }
+        let changed = self.selection != self.cards;
+        self.selection = self.cards.clone();
+        if self.cursor.is_none() {
+            self.cursor = self.cards.first().cloned();
+        }
+        if self.anchor.is_none() {
+            self.anchor = self.cursor.clone();
+        }
+        if changed {
+            cx.emit(CardsEvent::SelectionChanged);
+        }
+        cx.notify();
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selection.is_empty() {
+            self.selection.clear();
+            self.cursor = None;
+            self.anchor = None;
+            cx.emit(CardsEvent::SelectionChanged);
+            cx.notify();
+        }
+    }
+
+    pub fn step_selection(&mut self, dir: GridMove, extend: bool, cx: &mut Context<Self>) {
+        if self.cards.is_empty() {
+            return;
+        }
+        let cols = self.current_cols();
+        let rtl = Self::is_rtl(cx);
+        let cur = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
+        let next_idx = match cur {
+            Some(i) => cards::step_index(i, self.cards.len(), cols, dir, rtl),
+            None => 0,
+        };
+        let id = self.cards[next_idx].clone();
+        self.scroll_card_into_view(next_idx, cols, rtl);
+        if extend {
+            self.select_range(&id, cx);
+        } else {
+            self.select_only(&id, cx);
+        }
+    }
+
+    fn scroll_card_into_view(&self, index: usize, cols: usize, rtl: bool) {
+        let viewport_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
+        if viewport_h <= 0.0 {
+            return;
+        }
+        let (card_w, card_h) = self.layout.card_size();
+        let gap = self.layout.spacing.px();
+        let (_, y, _, h) = cards::card_rect(index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+        let off = self.scroll.offset();
+        let visible_top = -off.y.as_f32();
+        let visible_bottom = visible_top + viewport_h;
+        let top = (y - BOARD_PAD).max(0.0);
+        let bottom = y + h + BOARD_PAD;
+        let new_y = if top < visible_top {
+            -top
+        } else if bottom > visible_bottom {
+            -(bottom - viewport_h).max(0.0)
+        } else {
+            off.y.as_f32()
+        };
+        if (new_y - off.y.as_f32()).abs() > 0.5 {
+            self.scroll.set_offset(point(off.x, px(new_y)));
+        }
+    }
+
+    fn targets(&self, id: &ItemId) -> Vec<ItemId> {
+        if self.selection.contains(id) { self.selection() } else { vec![id.clone()] }
+    }
+
+    fn active_card(&self) -> Option<ItemId> {
+        self.cursor
+            .clone()
+            .filter(|id| self.cards.contains(id))
+            .or_else(|| self.selection().into_iter().next())
+    }
+
+    pub fn new_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(container) = self.container.clone() else { return };
+        self.commit_edit(false, window, cx);
+        let place = match self.active_card() {
+            Some(sel) => Place::After(sel),
+            None => Place::LastIn(container),
+        };
+        match self.project.update(cx, |p, cx| p.command(cx, |s| s.create_item(ItemKind::Text, "", place))) {
+            Ok(id) => {
+                self.refresh_cards(cx);
+                self.select_only(&id, cx);
+                if let Some(idx) = self.cards.iter().position(|c| c == &id) {
+                    self.scroll_card_into_view(idx, self.current_cols(), Self::is_rtl(cx));
+                }
+                self.start_rename(&id, window, cx);
+            }
+            Err(e) => self.refused(e, cx),
+        }
+    }
+
+    pub fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_card() {
+            cx.emit(CardsEvent::OpenItem(id));
+        }
+    }
+
+    pub fn start_rename(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_edit(false, window, cx);
+        let p = self.project.read(cx).project();
+        if p.is_fixed_root(id) || p.in_trash(id) {
+            return;
+        }
+        let Some(title) = p.item(id).map(|it| it.title.clone()) else { return };
+        let placeholder = cx.t("item.untitled");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
+        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => this.commit_edit(true, window, cx),
+            InputEvent::Blur => this.commit_edit(false, window, cx),
+            _ => {}
+        })];
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        self.editing = Some(CardEdit::Title { item: id.clone(), input, _subs: subs });
+        cx.notify();
+    }
+
+    pub fn start_synopsis_edit(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_edit(false, window, cx);
+        let p = self.project.read(cx).project();
+        if p.item(id).is_none_or(|it| it.kind == ItemKind::Root) {
+            return;
+        }
+        let original = self.texts.get(id).map(|t| t.synopsis.clone()).unwrap_or_default();
+        let placeholder = cx.t("inspector.synopsis_hint");
+        let initial = original.clone();
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(initial));
+        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::Blur) {
+                this.commit_edit(false, window, cx);
+            }
+        })];
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+        });
+        self.editing = Some(CardEdit::Synopsis { item: id.clone(), input, original, _subs: subs });
+        cx.notify();
+    }
+
+    pub fn commit_edit(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.editing.take() else { return };
+        match edit {
+            CardEdit::Title { item, input, .. } => {
+                let new = input.read(cx).value().trim().to_string();
+                let old = self.project.read(cx).project().item(&item).map(|i| i.title.clone()).unwrap_or_default();
+                if new != old
+                    && let Err(e) = self.project.update(cx, |p, cx| p.command(cx, |s| s.rename(&item, &new)))
+                {
+                    self.refused(e, cx);
+                }
+            }
+            CardEdit::Synopsis { item, input, original, .. } => {
+                let new = input.read(cx).value().to_string();
+                if new != original {
+                    self.project.update(cx, |p, cx| p.save_plain(&item, TextKind::Synopsis, &new, cx));
+                }
+            }
+        }
+        if refocus {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn trash_selected(&mut self, cx: &mut Context<Self>) {
+        let ids = self.selection();
+        self.trash(&ids, cx);
+    }
+
+    fn trash(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
+        let p = self.project.read(cx).project();
+        let ids: Vec<ItemId> = ids
+            .iter()
+            .filter(|id| p.item(id).is_some_and(|i| i.kind != ItemKind::Root) && !p.in_trash(id))
+            .cloned()
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let first_idx = self.cards.iter().position(|c| ids.contains(c));
+        match self.project.update(cx, |p, cx| p.command(cx, |s| s.move_to_trash(&ids))) {
+            Ok(()) => {
+                self.refresh_cards(cx);
+                let next = first_idx
+                    .and_then(|i| self.cards.get(i.min(self.cards.len().saturating_sub(1))))
+                    .cloned();
+                match next {
+                    Some(n) => self.select_only(&n, cx),
+                    None => self.clear_selection(cx),
+                }
+                self.notices.update(cx, |n, cx| {
+                    n.post_with(cx.t("tree.trashed"), Vec::new(), false, false, Some(NoticeAction::UndoTree), cx)
+                });
+            }
+            Err(e) => self.refused(e, cx),
+        }
+        cx.notify();
+    }
+
+    fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        match self.project.update(cx, |p, cx| p.undo_tree(redo, cx)) {
+            None => {}
+            Some(Ok(o)) => {
+                self.refresh_cards(cx);
+                if let Some(s) = o.subject.filter(|s| self.cards.contains(s)) {
+                    self.select_only(&s, cx);
+                }
+                cx.notify();
+            }
+            Some(Err(e)) => self.refused(e, cx),
+        }
+    }
+
+    fn set_meta(&mut self, ids: &[ItemId], change: MetaChange, cx: &mut Context<Self>) {
+        if let Err(e) = self.project.update(cx, |p, cx| p.command(cx, |s| s.set_meta(ids, change))) {
+            self.refused(e, cx);
+        }
+        cx.notify();
+    }
+
+    /// Reorders or nests `items` on a single-container board (CD-5, CD-8, CD-9).
+    /// `target: Some((id, at))` drops relative to a card; `None` appends to the board container.
+    pub fn drop_items(&mut self, target: Option<(&ItemId, DropAt)>, items: &[ItemId], cx: &mut Context<Self>) {
+        self.drop = None;
+        let Some(container) = self.container.clone() else {
+            cx.notify();
+            return;
+        };
+        if items.is_empty() {
+            cx.notify();
+            return;
+        }
+        let place = match target {
+            Some((target_id, at)) => {
+                if items.contains(target_id) {
+                    cx.notify();
+                    return;
+                }
+                let p = self.project.read(cx).project();
+                match p.drop_place(target_id, at, false) {
+                    Some(place) => place,
+                    None => {
+                        self.refused(StoreError::CannotHold, cx);
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            None => Place::LastIn(container),
+        };
+        match self.project.update(cx, |p, cx| p.command(cx, |s| s.move_items(items, place))) {
+            Ok(()) => {
+                self.refresh_cards(cx);
+                let kept: Vec<ItemId> = self.cards.iter().filter(|id| items.contains(id)).cloned().collect();
+                if !kept.is_empty() {
+                    let changed = self.selection != kept;
+                    self.cursor = kept.first().cloned();
+                    self.anchor = self.cursor.clone();
+                    self.selection = kept;
+                    if changed {
+                        cx.emit(CardsEvent::SelectionChanged);
+                    }
+                }
+            }
+            Err(e) => self.refused(e, cx),
+        }
+        cx.notify();
+    }
+
+    fn drag_over_card(&mut self, id: &ItemId, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.container.is_none() || !bounds.contains(&pos) {
+            return;
+        }
+        cx.stop_propagation();
+        let fraction = (pos.x - bounds.left()).as_f32() / bounds.size.width.as_f32().max(1.0);
+        let can_hold = self.project.read(cx).project().item(id).is_some_and(|it| it.kind.can_have_children());
+        let at = cards::drop_zone(fraction, can_hold, Self::is_rtl(cx));
+        let next = Some(CardDrop::OnCard(id.clone(), at));
+        if self.drop != next {
+            self.drop = next;
+            cx.notify();
+        }
+    }
+
+    fn drag_over_board(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.container.is_none() {
+            return;
+        }
+        let next = if bounds.contains(&pos) { Some(CardDrop::BoardEnd) } else { None };
+        if self.drop != next {
+            self.drop = next;
+            cx.notify();
+        }
+    }
+
+    fn board_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
+        let origin = self.board_bounds.get().origin;
+        point(window_pos.x - origin.x, window_pos.y - origin.y)
+    }
+
+    fn board_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_edit(false, window, cx);
+        self.focus.focus(window, cx);
+        let local = self.board_local(ev.position);
+        let cols = self.current_cols();
+        let rtl = Self::is_rtl(cx);
+        if cards::card_at_point(
+            self.cards.len(),
+            cols,
+            self.layout,
+            BOARD_PAD,
+            rtl,
+            (local.x.as_f32(), local.y.as_f32()),
+        )
+        .is_some()
+        {
+            return;
+        }
+        let additive = ev.modifiers.secondary(cx) || ev.modifiers.shift;
+        if !additive {
+            self.clear_selection(cx);
+        }
+        self.rubber_band = Some(RubberBand {
+            start: local,
+            current: local,
+            base: if additive { self.selection.clone() } else { Vec::new() },
+            additive,
+        });
+        cx.notify();
+    }
+
+    fn board_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            if self.rubber_band.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let local = self.board_local(ev.position);
+        let Some(rb) = &mut self.rubber_band else { return };
+        rb.current = local;
+        let (start, current, base, additive) = (rb.start, rb.current, rb.base.clone(), rb.additive);
+        let cols = self.current_cols();
+        let rtl = Self::is_rtl(cx);
+        let indices = cards::cards_in_rect(
+            self.cards.len(),
+            cols,
+            self.layout,
+            BOARD_PAD,
+            rtl,
+            (start.x.as_f32(), start.y.as_f32()),
+            (current.x.as_f32(), current.y.as_f32()),
+        );
+        let mut next: Vec<ItemId> = if additive { base } else { Vec::new() };
+        for i in indices {
+            if let Some(id) = self.cards.get(i)
+                && !next.contains(id)
+            {
+                next.push(id.clone());
+            }
+        }
+        if self.selection != next {
+            self.selection = next;
+            self.cursor = self.selection.last().cloned();
+            if self.anchor.is_none() {
+                self.anchor = self.selection.first().cloned();
+            }
+            cx.emit(CardsEvent::SelectionChanged);
+        }
+        cx.notify();
+    }
+
+    fn board_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.rubber_band.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn card_click(&mut self, id: &ItemId, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.commit_edit(false, window, cx);
+        }
+        self.focus.focus(window, cx);
+        let m = ev.modifiers();
+        if m.secondary(cx) {
+            self.toggle_selected(id, cx);
+        } else if m.shift {
+            self.select_range(id, cx);
+        } else {
+            self.select_only(id, cx);
+        }
+    }
+
+    fn card_footer_info(&self, id: &ItemId, c: &Chrome, cx: &mut Context<Self>) -> (String, gpui_kit::Hsla, Option<String>) {
+        let p = self.project.read(cx).project();
+        let Some(it) = p.item(id) else {
+            return (String::new(), c.muted, None);
+        };
+        let basis = p.manifest().primary_count;
+        let status_name = it.status.as_deref().and_then(|s| p.manifest().status(s)).map(|s| s.name.clone());
+        let is_text = it.kind == ItemKind::Text;
+        let target = it.target;
+        let count = if is_text {
+            self.project.update(cx, |m, cx| m.counts(id, cx)).map(|cnt| cnt.primary(basis))
+        } else {
+            let docs: Vec<ItemId> =
+                p.subtree(id).into_iter().filter(|d| p.is_document(d)).collect();
+            if docs.is_empty() {
+                Some(0)
+            } else {
+                self.project.update(cx, |m, cx| {
+                    let mut sum = 0;
+                    for d in &docs {
+                        sum += m.counts(d, cx)?.primary(basis);
+                    }
+                    Some(sum)
+                })
+            }
+        };
+        let Some(n) = count else {
+            return ("…".into(), c.muted, status_name);
+        };
+        if is_text
+            && let Some(t) = target
+        {
+            let status = TargetStatus::progress(n, t.chars(), t.max_chars());
+            let tone = match status {
+                TargetStatus::Over { .. } => c.warning,
+                TargetStatus::Met { .. } => c.success,
+                TargetStatus::Progress { .. } => c.muted,
+            };
+            let label = format!("{} / {}", i18n::format_int(n), i18n::format_int(t.chars()));
+            return (label, tone, status_name);
+        }
+        (i18n::format_int(n), c.muted, status_name)
+    }
+
+    fn render_card(
+        &mut self,
+        index: usize,
+        id: &ItemId,
+        cols: usize,
+        rtl: bool,
+        c: &Chrome,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, Option<AnyElement>)> {
+        let lang = cx.lang();
+        let settings = cx.global::<EditorConfig>().settings();
+        let label_mode = settings.cards_label;
+        let (card_w, card_h) = self.layout.card_size();
+        let gap = self.layout.spacing.px();
+        let (x, y, w, h) = cards::card_rect(index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+
+        let (title_text, title_empty, kind, label_color, keywords, drag_label) = {
+            let p = self.project.read(cx).project();
+            let it = p.item(id)?;
+            let label_color =
+                it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
+            let keywords: Vec<(String, gpui_kit::Hsla)> = it
+                .keywords
+                .iter()
+                .filter_map(|k| {
+                    let kw = p.manifest().keyword(k)?;
+                    Some((kw.name.clone(), parse_hex(&kw.color).unwrap_or(c.accent)))
+                })
+                .take(MAX_KEYWORD_CHIPS)
+                .collect();
+            let dragged = self.targets(id);
+            let drag_label = match dragged.as_slice() {
+                [one] => p.item(one).map(|i| display_title(i, lang)).unwrap_or_default(),
+                many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
+            };
+            (display_title(it, lang), it.title.trim().is_empty(), it.kind, label_color, keywords, drag_label)
+        };
+
+        let (count_label, count_tone, status_name) = self.card_footer_info(id, c, cx);
+        let selected = self.selection.contains(id);
+        let dragging = cx.has_active_drag();
+        let drop_at = match &self.drop {
+            Some(CardDrop::OnCard(target, at)) if dragging && target == id => Some(*at),
+            _ => None,
+        };
+        let editing_title = match &self.editing {
+            Some(CardEdit::Title { item, input, .. }) if item == id => Some(input.clone()),
+            _ => None,
+        };
+        let editing_synopsis = match &self.editing {
+            Some(CardEdit::Synopsis { item, input, .. }) if item == id => Some(input.clone()),
+            _ => None,
+        };
+        let card_text = self.texts.get(id).cloned().unwrap_or_default();
+
+        let icon = match kind {
+            ItemKind::Text => IconName::FileText,
+            _ => IconName::Folder,
+        };
+
+        let id_icon = id.clone();
+        let icon_el = div()
+            .id(SharedString::from(format!("card-icon-{id}")))
+            .flex_none()
+            .p_0p5()
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .hover(|d| d.bg(c.hover))
+            .child(Icon::new(icon).small().text_color(c.muted))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if ev.click_count() >= 2 && !ev.modifiers().modified() {
+                    cx.stop_propagation();
+                    cx.emit(CardsEvent::OpenItem(id_icon.clone()));
+                } else {
+                    cx.stop_propagation();
+                    this.card_click(&id_icon, ev, window, cx);
+                }
+            }));
+
+        let id_title = id.clone();
+        let title_el: AnyElement = match editing_title {
+            Some(input) => div()
+                .flex_1()
+                .min_w_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_action(|_: &text_input::Enter, _, _| {})
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
+                .child(Input::new(&input).xsmall().aria_label(lang.t("cmd.cards_rename")))
+                .into_any_element(),
+            None => div()
+                .id(SharedString::from(format!("card-title-{id}")))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(if title_empty { c.muted } else { c.fg })
+                .child(title_text.clone())
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.click_count() >= 2 && !ev.modifiers().modified() {
+                        cx.stop_propagation();
+                        this.select_only(&id_title, cx);
+                        this.start_rename(&id_title, window, cx);
+                    }
+                }))
+                .into_any_element(),
+        };
+
+        let chips: Vec<AnyElement> = keywords
+            .into_iter()
+            .enumerate()
+            .map(|(ki, (name, color))| {
+                div()
+                    .id(SharedString::from(format!("card-kw-{id}-{ki}")))
+                    .size(px(8.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(color)
+                    .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                    .into_any_element()
+            })
+            .collect();
+
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .px_2p5()
+            .py_1p5()
+            .border_b_1()
+            .border_color(c.border.opacity(0.6))
+            .child(icon_el)
+            .child(title_el)
+            .when(!chips.is_empty(), |d| d.child(div().flex().items_center().gap_1().flex_none().children(chips)));
+
+        let id_body = id.clone();
+        let body: AnyElement = match editing_synopsis {
+            Some(input) => div()
+                .flex_1()
+                .min_h_0()
+                .p_1p5()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .capture_action(cx.listener(|this, action: &text_input::Enter, window, cx| {
+                    if action.secondary {
+                        cx.stop_propagation();
+                        this.commit_edit(true, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
+                .child(
+                    Textarea::new(&input)
+                        .xsmall()
+                        .appearance(false)
+                        .bordered(false)
+                        .h_full()
+                        .aria_label(lang.t("inspector.synopsis")),
+                )
+                .into_any_element(),
+            None => {
+                let (text, muted) = if !card_text.synopsis.trim().is_empty() {
+                    (card_text.synopsis, false)
+                } else if let Some(standin) = card_text.standin {
+                    (standin, true)
+                } else {
+                    (String::new(), true)
+                };
+                div()
+                    .id(SharedString::from(format!("card-body-{id}")))
+                    .flex_1()
+                    .min_h_0()
+                    .px_2p5()
+                    .py_1p5()
+                    .child(
+                        div()
+                            .size_full()
+                            .overflow_hidden()
+                            .text_xs()
+                            .line_height(px(16.0))
+                            .text_color(if muted { c.muted } else { c.fg })
+                            .child(text),
+                    )
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        if ev.click_count() >= 2 && !ev.modifiers().modified() {
+                            cx.stop_propagation();
+                            this.select_only(&id_body, cx);
+                            this.start_synopsis_edit(&id_body, window, cx);
+                        }
+                    }))
+                    .into_any_element()
+            }
+        };
+
+        let footer = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2p5()
+            .py_1()
+            .text_xs()
+            .border_t_1()
+            .border_color(c.border.opacity(0.45))
+            .child(div().flex_none().text_color(count_tone).child(count_label))
+            .when_some(status_name, |d, st| d.child(div().min_w_0().truncate().text_color(c.muted).child(st)));
+
+        let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
+        let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
+        let can_reorder = self.container.is_some();
+        let dragged = self.targets(id);
+
+        let (id_click, id_right, id_move, id_drop, id_menu) =
+            (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let weak = cx.entity().downgrade();
+
+        let is_editing_this = self.editing.as_ref().is_some_and(|e| match e {
+            CardEdit::Title { item, .. } | CardEdit::Synopsis { item, .. } => item == id,
+        });
+
+        let mut card = div()
+            .id(SharedString::from(format!("card-{id}")))
+            .role(Role::ListItem)
+            .aria_label(title_text)
+            .aria_selected(selected)
+            .size_full()
+            .rounded(px(8.0))
+            .bg(c.bg)
+            .border_1()
+            .border_color(if drop_at == Some(DropAt::Into) {
+                c.accent
+            } else if selected {
+                c.accent
+            } else {
+                c.border
+            })
+            .when(drop_at == Some(DropAt::Into) || selected, |d| d.border_2())
+            .shadow_xs()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .relative()
+            .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
+            .when(selected, |d| d.child(div().absolute().inset_0().bg(c.selected.opacity(0.5))))
+            .when_some(stripe, |d, col| {
+                let bar = div().absolute().top_0().bottom_0().w(px(4.0)).bg(col);
+                d.child(if rtl { bar.right_0() } else { bar.left_0() })
+            })
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .when(stripe.is_some() && !rtl, |d| d.pl(px(4.0)))
+                    .when(stripe.is_some() && rtl, |d| d.pr(px(4.0)))
+                    .child(header)
+                    .child(body)
+                    .child(footer),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                this.card_click(&id_click, ev, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    if !this.selection.contains(&id_right) {
+                        this.select_only(&id_right, cx);
+                    }
+                }),
+            );
+
+        if !is_editing_this {
+            card = card.on_drag(DraggedItems::new(dragged, drag_label), |d: &DraggedItems, _, _, cx| {
+                cx.new(|_| d.clone())
+            });
+        }
+
+        if can_reorder {
+            card = card
+                .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
+                    this.drag_over_card(&id_move, ev.event.position, ev.bounds, cx);
+                }))
+                .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
+                    cx.stop_propagation();
+                    match this.drop.clone() {
+                        Some(CardDrop::OnCard(t, at)) if t == id_drop => {
+                            this.drop_items(Some((&id_drop, at)), &d.items, cx);
+                        }
+                        _ => {
+                            this.drop = None;
+                            cx.notify();
+                        }
+                    }
+                }));
+        }
+
+        let card_el = div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .child(card.context_menu(move |menu, window, cx| card_context_menu(&weak, &id_menu, menu, window, cx)))
+            .into_any_element();
+
+        let drop_bar = match drop_at {
+            Some(DropAt::Before) => {
+                let bx = if rtl { x + w + gap * 0.5 - 1.5 } else { x - gap * 0.5 - 1.5 };
+                Some(div().absolute().left(px(bx)).top(px(y)).w(px(3.0)).h(px(h)).rounded_full().bg(c.accent).into_any_element())
+            }
+            Some(DropAt::After) => {
+                let bx = if rtl { x - gap * 0.5 - 1.5 } else { x + w + gap * 0.5 - 1.5 };
+                Some(div().absolute().left(px(bx)).top(px(y)).w(px(3.0)).h(px(h)).rounded_full().bg(c.accent).into_any_element())
+            }
+            _ => None,
+        };
+
+        Some((card_el, drop_bar))
+    }
+}
+
+fn act(
+    view: &WeakEntity<CardsView>,
+    f: impl Fn(&mut CardsView, &mut Window, &mut Context<CardsView>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let view = view.clone();
+    move |_, window, cx| {
+        let _ = view.update(cx, |v, cx| f(v, window, cx));
+    }
+}
+
+fn card_context_menu(
+    view: &WeakEntity<CardsView>,
+    id: &ItemId,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(v) = view.upgrade() else { return menu };
+    let lang = cx.lang();
+    let targets = v.read(cx).targets(id);
+    let project = v.read(cx).project.clone();
+    let p = project.read(cx).project();
+    if p.item(id).is_none() {
+        return menu;
+    }
+    let manifest = p.manifest().clone();
+    let one = targets.len() == 1;
+    let label_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.label.clone()));
+    let status_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
+
+    let (id_open, id_other, id_rename, id_syn) = (id.clone(), id.clone(), id.clone(), id.clone());
+    let mut menu = menu
+        .item(widgets::menu_item(lang.t("cmd.cards_open"), "ruqoku::CardsOpen", cx).on_click(act(
+            view,
+            move |_, _, cx| cx.emit(CardsEvent::OpenItem(id_open.clone())),
+        )))
+        .item(
+            PopupMenuItem::new(lang.t("cards.open_other_pane"))
+                .on_click(act(view, move |_, _, cx| cx.emit(CardsEvent::OpenInOther(id_other.clone())))),
+        )
+        .separator();
+
+    if one && !p.is_fixed_root(id) {
+        menu = menu
+            .item(widgets::menu_item(lang.t("cmd.cards_rename"), "ruqoku::CardsRename", cx).on_click(act(
+                view,
+                move |v, w, cx| v.start_rename(&id_rename, w, cx),
+            )))
+            .item(
+                PopupMenuItem::new(lang.t("cards.edit_synopsis"))
+                    .on_click(act(view, move |v, w, cx| v.start_synopsis_edit(&id_syn, w, cx))),
+            )
+            .separator();
+    }
+
+    let (view_meta, ids_meta) = (view.clone(), targets.clone());
+    let pick = move |change: MetaChange, cx: &mut App| {
+        let _ = view_meta.update(cx, |v, cx| v.set_meta(&ids_meta, change, cx));
+    };
+    let none = lang.t("meta.none");
+    let (pick1, none1) = (pick.clone(), none.clone());
+    let labels: Vec<_> = manifest.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
+    menu = menu.submenu(manifest.label_title.clone(), window, cx, move |m, _, _| {
+        widgets::value_menu(
+            m,
+            &none1,
+            &labels,
+            widgets::MenuCheck::from_shared(label_now.as_ref()),
+            MetaChange::Label,
+            pick1.clone(),
+        )
+    });
+    let statuses: Vec<_> = manifest.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+    menu = menu.submenu(manifest.status_title.clone(), window, cx, move |m, _, _| {
+        widgets::value_menu(
+            m,
+            &none,
+            &statuses,
+            widgets::MenuCheck::from_shared(status_now.as_ref()),
+            MetaChange::Status,
+            pick.clone(),
+        )
+    });
+
+    let ids_trash = targets;
+    menu.separator().item(
+        widgets::menu_item(lang.t("cmd.cards_trash"), "ruqoku::CardsTrash", cx)
+            .on_click(act(view, move |v, _, cx| v.trash(&ids_trash, cx))),
+    )
+}
+
+impl Render for CardsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_cards(cx);
+        let lang = cx.lang();
+        let c = chrome(cx);
+        let rtl = Self::is_rtl(cx);
+        let (card_w, card_h) = self.layout.card_size();
+        let gap = self.layout.spacing.px();
+        let cols = self.current_cols();
+        let count = self.cards.len();
+        let rows = if count == 0 { 0 } else { count.div_ceil(cols) };
+        let rows_h = if rows == 0 {
+            BOARD_PAD * 2.0
+        } else {
+            BOARD_PAD * 2.0 + rows as f32 * card_h + (rows - 1) as f32 * gap
+        };
+        let min_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
+        let content_h = rows_h.max(min_h);
+
+        let card_ids = self.cards.clone();
+        let mut rendered_cards = Vec::with_capacity(card_ids.len() + 1);
+        for (i, id) in card_ids.iter().enumerate() {
+            if let Some((el, bar)) = self.render_card(i, id, cols, rtl, &c, cx) {
+                rendered_cards.push(el);
+                if let Some(bar) = bar {
+                    rendered_cards.push(bar);
+                }
+            }
+        }
+
+        let dragging = cx.has_active_drag();
+        let board_end_indicator = if dragging && self.drop == Some(CardDrop::BoardEnd) && self.container.is_some() {
+            if count > 0 {
+                let (lx, ly, lw, lh) = cards::card_rect(count - 1, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+                let bx = if rtl { lx - gap * 0.5 - 1.5 } else { lx + lw + gap * 0.5 - 1.5 };
+                Some(div().absolute().left(px(bx)).top(px(ly)).w(px(3.0)).h(px(lh)).rounded_full().bg(c.accent))
+            } else {
+                Some(div().absolute().inset(px(BOARD_PAD)).rounded(px(8.0)).border_2().border_color(c.accent))
+            }
+        } else {
+            None
+        };
+
+        let rubber_band_overlay = self.rubber_band.as_ref().and_then(|rb| {
+            let w = (rb.start.x - rb.current.x).abs();
+            let h = (rb.start.y - rb.current.y).abs();
+            (w.as_f32() > 2.0 || h.as_f32() > 2.0).then(|| {
+                let x0 = rb.start.x.min(rb.current.x);
+                let y0 = rb.start.y.min(rb.current.y);
+                div()
+                    .absolute()
+                    .left(x0)
+                    .top(y0)
+                    .w(w)
+                    .h(h)
+                    .bg(c.accent.opacity(0.14))
+                    .border_1()
+                    .border_color(c.accent.opacity(0.75))
+                    .rounded(px(2.0))
+            })
+        });
+
+        let vw_measure = self.viewport_width.clone();
+        let vh_measure = self.viewport_height.clone();
+        let weak_vp = cx.entity().downgrade();
+        let viewport_probe = canvas(
+            move |bounds, window, _| {
+                let w = bounds.size.width.as_f32();
+                let h = bounds.size.height.as_f32();
+                let w_changed = w > 0.0 && (vw_measure.get() - w).abs() > 0.5;
+                let h_changed = h > 0.0 && (vh_measure.get() - h).abs() > 0.5;
+                if w_changed {
+                    vw_measure.set(w);
+                }
+                if h_changed {
+                    vh_measure.set(h);
+                }
+                if w_changed || h_changed {
+                    let weak = weak_vp.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        let bb_measure = self.board_bounds.clone();
+        let board_probe = canvas(
+            move |bounds, _, _| {
+                bb_measure.set(bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        let empty_hint = (count == 0).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(c.muted)
+                .child(lang.t("cards.empty"))
+        });
+
+        let mut content = div()
+            .id("cards-board-content")
+            .relative()
+            .w_full()
+            .h(px(content_h))
+            .child(board_probe)
+            .children(empty_hint)
+            .children(rendered_cards)
+            .children(board_end_indicator)
+            .children(rubber_band_overlay)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::board_mouse_down))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.board_mouse_move(ev, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)));
+
+        if self.container.is_some() {
+            content = content
+                .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
+                    this.drag_over_board(ev.event.position, ev.bounds, cx);
+                }))
+                .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
+                    cx.stop_propagation();
+                    if this.drop == Some(CardDrop::BoardEnd) {
+                        this.drop_items(None, &d.items, cx);
+                    } else {
+                        this.drop = None;
+                        cx.notify();
+                    }
+                }));
+        }
+
+        let is_editing = self.editing.is_some();
+        div()
+            .id("cards-view")
+            .role(Role::List)
+            .aria_label(lang.t("pane.view_cards"))
+            .when(!is_editing, |d| d.key_context(CARDS))
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &CardsLeft, _, cx| this.step_selection(GridMove::Left, false, cx)))
+            .on_action(cx.listener(|this, _: &CardsRight, _, cx| this.step_selection(GridMove::Right, false, cx)))
+            .on_action(cx.listener(|this, _: &CardsUp, _, cx| this.step_selection(GridMove::Up, false, cx)))
+            .on_action(cx.listener(|this, _: &CardsDown, _, cx| this.step_selection(GridMove::Down, false, cx)))
+            .on_action(cx.listener(|this, _: &CardsSelectLeft, _, cx| this.step_selection(GridMove::Left, true, cx)))
+            .on_action(cx.listener(|this, _: &CardsSelectRight, _, cx| this.step_selection(GridMove::Right, true, cx)))
+            .on_action(cx.listener(|this, _: &CardsSelectUp, _, cx| this.step_selection(GridMove::Up, true, cx)))
+            .on_action(cx.listener(|this, _: &CardsSelectDown, _, cx| this.step_selection(GridMove::Down, true, cx)))
+            .on_action(cx.listener(|this, _: &CardsNew, window, cx| this.new_card(window, cx)))
+            .on_action(cx.listener(|this, _: &CardsOpen, _, cx| this.open_selected(cx)))
+            .on_action(cx.listener(|this, _: &CardsRename, window, cx| {
+                if let Some(id) = this.active_card() {
+                    this.start_rename(&id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CardsTrash, _, cx| this.trash_selected(cx)))
+            .on_action(cx.listener(|this, _: &CardsUndo, _, cx| this.undo(false, cx)))
+            .on_action(cx.listener(|this, _: &CardsRedo, _, cx| this.undo(true, cx)))
+            .on_action(cx.listener(|this, _: &CardsSelectAll, _, cx| this.select_all(cx)))
+            .relative()
+            .size_full()
+            .bg(c.surround)
+            .child(viewport_probe)
+            .child(
+                div()
+                    .id("cards-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(content),
+            )
+    }
+}

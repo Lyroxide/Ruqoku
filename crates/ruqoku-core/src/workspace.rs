@@ -69,6 +69,13 @@ impl WindowState {
 pub struct PaneState {
     /// The document shown, or in the Continuous view the one holding the caret.
     pub item: Option<ItemId>,
+    /// The view shown in this pane (§6). Absent in older workspace files, which
+    /// infer the view from [`Self::continuous`] and [`Self::item`].
+    #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewKind>,
+    /// The subject shown in [`Self::view`]: one item or a multi-selection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subject: Vec<ItemId>,
     /// The items the Continuous view stitches together (§6.1): one container
     /// or a multi-selection. Empty for the Editor view.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -83,22 +90,57 @@ pub struct PaneState {
     /// The pane ignores requests from the tree to open something (PN-5).
     #[serde(skip_serializing_if = "is_false")]
     pub locked: bool,
+    /// Opening a card in this pane targets another pane instead of replacing it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub open_in_other: bool,
 }
 
 fn is_false(b: &bool) -> bool {
     !b
 }
 
+fn is_default_cards(c: &crate::cards::CardsLayout) -> bool {
+    *c == crate::cards::CardsLayout::default()
+}
+
 impl Default for PaneState {
     fn default() -> Self {
         PaneState {
             item: None,
+            view: None,
+            subject: Vec::new(),
             continuous: Vec::new(),
             continuous_caret: None,
             mode: None,
             zoom: 1.0,
             carets: HashMap::new(),
             locked: false,
+            open_in_other: false,
+        }
+    }
+}
+
+impl PaneState {
+    /// Resolves the pane's view and subject, reading both the tagged `(view, subject)`
+    /// fields and the legacy `(continuous, item)` representation seamlessly.
+    pub fn resolved_view(&self) -> Option<(ViewKind, Vec<ItemId>)> {
+        match self.view {
+            Some(kind) => {
+                if !self.subject.is_empty() {
+                    Some((kind, self.subject.clone()))
+                } else if kind == ViewKind::Continuous && !self.continuous.is_empty() {
+                    Some((ViewKind::Continuous, self.continuous.clone()))
+                } else {
+                    self.item.as_ref().map(|id| (kind, vec![id.clone()]))
+                }
+            }
+            None => {
+                if !self.continuous.is_empty() {
+                    Some((ViewKind::Continuous, self.continuous.clone()))
+                } else {
+                    self.item.as_ref().map(|id| (ViewKind::Editor, vec![id.clone()]))
+                }
+            }
         }
     }
 }
@@ -108,6 +150,7 @@ impl Default for PaneState {
 pub enum ViewKind {
     Editor,
     Continuous,
+    Cards,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,6 +185,9 @@ pub struct WorkspaceState {
     /// this version does not know is dropped; the others are kept.
     #[serde(deserialize_with = "known_entries", skip_serializing_if = "HashMap::is_empty")]
     pub views: HashMap<ItemId, ViewKind>,
+    /// Per-project layout settings for the Cards view (CD-1).
+    #[serde(default, skip_serializing_if = "is_default_cards")]
+    pub cards: crate::cards::CardsLayout,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -196,6 +242,7 @@ impl Default for WorkspaceState {
             inspector_tab: None,
             synopsis_share: 0.4,
             views: HashMap::new(),
+            cards: crate::cards::CardsLayout::default(),
         }
     }
 }
@@ -277,7 +324,14 @@ mod tests {
         assert_eq!(back.layout().unwrap().panes()[0], &pane);
         assert_eq!(back.inspector_tab, Some(InspectorTab::Snapshots));
         let plain = serde_json::to_string(&PaneState::default()).unwrap();
-        assert!(!plain.contains("continuous") && !plain.contains("locked"), "{plain}");
+        assert!(
+            !plain.contains("continuous")
+                && !plain.contains("locked")
+                && !plain.contains("view")
+                && !plain.contains("subject")
+                && !plain.contains("open_in_other"),
+            "{plain}"
+        );
         let locked = PaneState { locked: true, ..PaneState::default() };
         let back: PaneState = serde_json::from_str(&serde_json::to_string(&locked).unwrap()).unwrap();
         assert!(back.locked, "PN-5: a locked pane stays locked");
@@ -287,18 +341,62 @@ mod tests {
 
     #[test]
     fn views_of_containers() {
-        let (a, b) = (ItemId::generate(), ItemId::generate());
+        let (a, b, c) = (ItemId::generate(), ItemId::generate(), ItemId::generate());
         let mut s = WorkspaceState::default();
         assert!(!String::from_utf8(s.to_bytes()).unwrap().contains("views"));
         s.views.insert(a.clone(), ViewKind::Editor);
         s.views.insert(b.clone(), ViewKind::Continuous);
+        s.views.insert(c.clone(), ViewKind::Cards);
         let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
         assert_eq!(back.views, s.views);
-        let json =
-            format!(r#"{{"tree_width": 300.0, "views": {{"{a}": "cards", "{b}": "continuous", "../x": "editor"}}}}"#);
+        let json = format!(
+            r#"{{"tree_width": 300.0, "views": {{"{a}": "cards", "{b}": "continuous", "{c}": "timeline", "../x": "editor"}}}}"#
+        );
         let s: WorkspaceState = serde_json::from_str(&json).unwrap();
         assert_eq!(s.tree_width, 300.0);
-        assert_eq!(s.views.into_iter().collect::<Vec<_>>(), [(b, ViewKind::Continuous)]);
+        assert_eq!(s.views.get(&a), Some(&ViewKind::Cards));
+        assert_eq!(s.views.get(&b), Some(&ViewKind::Continuous));
+        assert_eq!(s.views.get(&c), None, "unknown future view is dropped");
+        assert_eq!(s.views.len(), 2);
+    }
+
+    #[test]
+    fn cards_pane_state_and_resolved_view() {
+        let (a, b) = (ItemId::generate(), ItemId::generate());
+        assert_eq!(PaneState::default().resolved_view(), None);
+
+        let legacy_editor = PaneState { item: Some(a.clone()), ..PaneState::default() };
+        assert_eq!(legacy_editor.resolved_view(), Some((ViewKind::Editor, vec![a.clone()])));
+
+        let legacy_cont = PaneState { item: Some(b.clone()), continuous: vec![a.clone()], ..PaneState::default() };
+        assert_eq!(legacy_cont.resolved_view(), Some((ViewKind::Continuous, vec![a.clone()])));
+
+        let cards_pane = PaneState {
+            view: Some(ViewKind::Cards),
+            subject: vec![a.clone(), b.clone()],
+            open_in_other: true,
+            ..PaneState::default()
+        };
+        assert_eq!(cards_pane.resolved_view(), Some((ViewKind::Cards, vec![a.clone(), b.clone()])));
+        let back: PaneState = serde_json::from_str(&serde_json::to_string(&cards_pane).unwrap()).unwrap();
+        assert_eq!(back, cards_pane);
+        assert!(back.open_in_other);
+
+        let future: PaneState =
+            serde_json::from_str(&format!(r#"{{"view": "timeline", "subject": ["{a}"]}}"#)).unwrap();
+        assert_eq!(future.view, None);
+        assert_eq!(future.resolved_view(), None);
+
+        let def_ws = WorkspaceState::default();
+        assert!(!String::from_utf8(def_ws.to_bytes()).unwrap().contains("\"cards\""));
+        let custom_cards = crate::cards::CardsLayout {
+            width: 260.0,
+            aspect: crate::cards::CardAspect::FourThree,
+            spacing: crate::cards::CardSpacing::Wide,
+        };
+        let ws = WorkspaceState { cards: custom_cards, ..WorkspaceState::default() };
+        let ws_back: WorkspaceState = serde_json::from_slice(&ws.to_bytes()).unwrap();
+        assert_eq!(ws_back.cards, custom_cards);
     }
 
     #[test]

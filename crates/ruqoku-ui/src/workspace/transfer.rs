@@ -71,6 +71,16 @@ impl Workspace {
             }
         }
         let pane = self.active_pane().read(cx);
+        if pane.is_cards() {
+            let sel = pane.inspected_items(cx);
+            if !sel.is_empty() {
+                return sel;
+            }
+            if whole_view {
+                return pane.subject();
+            }
+            return Vec::new();
+        }
         if whole_view && pane.is_continuous() {
             return pane.continuous().to_vec();
         }
