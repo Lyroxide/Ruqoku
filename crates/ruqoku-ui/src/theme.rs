@@ -78,6 +78,7 @@ pub struct Chrome {
     pub hover: Hsla,
     pub selected: Hsla,
     pub accent: Hsla,
+    pub success: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
 }
@@ -98,6 +99,7 @@ pub fn chrome(cx: &App) -> Chrome {
         hover: t.colors.list_hover,
         selected,
         accent,
+        success: t.colors.success,
         danger: t.colors.danger,
         warning: t.colors.warning,
     }

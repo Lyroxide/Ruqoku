@@ -8,16 +8,17 @@ use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, 
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::nav::{NavEntry, NavHistory};
-use ruqoku_core::project::{ItemId, ItemKind, Project, WritingMode, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, MetaChange, Project, WritingMode, display_title};
+use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, PaneState, ViewKind};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Translate, ViewSelection};
 
@@ -68,11 +69,18 @@ pub struct Pane {
     history: NavHistory,
     locked: bool,
     title_edit: Option<TitleEdit>,
+    target_edit: Option<TargetEdit>,
     editor_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
 
 struct TitleEdit {
+    item: ItemId,
+    input: Entity<InputState>,
+    _subs: Vec<Subscription>,
+}
+
+struct TargetEdit {
     item: ItemId,
     input: Entity<InputState>,
     _subs: Vec<Subscription>,
@@ -137,6 +145,7 @@ impl Pane {
             history: NavHistory::default(),
             locked: state.locked,
             title_edit: None,
+            target_edit: None,
             editor_subs: Vec::new(),
             _subs: subs,
         }
@@ -250,6 +259,7 @@ impl Pane {
         self.pending_jump = None;
         self.pending_caret = None;
         self.commit_title(false, window, cx);
+        self.commit_target(false, window, cx);
         self.project.read(cx).queue().flush_soon();
     }
 
@@ -454,6 +464,71 @@ impl Pane {
 
     fn cancel_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.title_edit.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn target_input(&self) -> Option<&Entity<InputState>> {
+        self.target_edit.as_ref().map(|t| &t.input)
+    }
+
+    pub fn edit_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_continuous() {
+            return;
+        }
+        let Some(id) = self.item.clone() else { return };
+        let p = self.project.read(cx).project();
+        if !p.is_document(&id) {
+            return;
+        }
+        let current = p.item(&id).and_then(|it| it.target).map(|t| t.chars().to_string()).unwrap_or_default();
+        let placeholder = cx.t("target.chars_placeholder");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(current));
+        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => this.commit_target(true, window, cx),
+            InputEvent::Blur => this.commit_target(false, window, cx),
+            _ => {}
+        })];
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        self.target_edit = Some(TargetEdit { item: id, input, _subs: subs });
+        cx.notify();
+    }
+
+    fn commit_target(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.target_edit.take() else { return };
+        let raw = t.input.read(cx).value().trim().to_string();
+        let old = self.project.read(cx).project().item(&t.item).and_then(|it| it.target);
+        let next = if raw.is_empty() {
+            Some(None)
+        } else {
+            widgets::parse_count(&raw).map(|n| {
+                if n == 0 {
+                    None
+                } else {
+                    DocumentTarget::new(n, old.and_then(DocumentTarget::max_chars))
+                }
+            })
+        };
+        if let Some(new_target) = next
+            && new_target != old
+            && let Err(e) = self
+                .project
+                .update(cx, |p, cx| p.command(cx, |s| s.set_meta(std::slice::from_ref(&t.item), MetaChange::Target(new_target))))
+        {
+            self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
+        }
+        if refocus {
+            self.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn cancel_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.target_edit.take().is_some() {
             self.focus(window, cx);
             cx.notify();
         }
@@ -745,23 +820,108 @@ impl Pane {
         self.editor.as_ref()?.update(cx, |e, cx| e.caret_anchor(cx))
     }
 
-    fn footer_count(&self, cx: &mut Context<Self>) -> String {
-        let Some(editor) = self.editor.clone() else { return String::new() };
-        let basis = self.project.read(cx).project().manifest().primary_count;
-        let lang = cx.lang();
-        if editor.read(cx).selection().is_empty() {
-            let mut total = 0;
-            for id in self.source_items(cx) {
-                total += self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().primary(basis);
+    /// Full statistics for the pane's active document/continuous subject and its
+    /// current text selection (§10.4).
+    pub fn active_stats(&self, cx: &mut Context<Self>) -> (Option<Stats>, Option<Stats>) {
+        let Some(editor) = self.editor.clone() else { return (None, None) };
+        let items = self.source_items(cx);
+        let mut counts = Counts::default();
+        for id in &items {
+            if let Some(c) = self.project.update(cx, |p, cx| p.counts(id, cx)) {
+                counts.add(&c);
             }
-            return lang.format_chars(total);
         }
-        let e = editor.read(cx);
-        let mut c = Counts::default();
-        for (src, r) in e.selected_ranges(cx) {
-            c.add(&count::count_range(e.source(src).read(cx).doc(), r.start, r.end));
+        let doc_stats = (!items.is_empty()).then_some(Stats { counts, documents: items.len() });
+        let sel_stats = if editor.read(cx).selection().is_empty() {
+            None
+        } else {
+            let e = editor.read(cx);
+            let mut c = Counts::default();
+            let mut srcs = HashSet::new();
+            for (src, r) in e.selected_ranges(cx) {
+                srcs.insert(src);
+                c.add(&count::count_range(e.source(src).read(cx).doc(), r.start, r.end));
+            }
+            Some(Stats { counts: c, documents: srcs.len().max(1) })
+        };
+        (doc_stats, sel_stats)
+    }
+
+    fn render_footer_count(&self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let Some(editor) = self.editor.clone() else { return div().into_any_element() };
+        let lang = cx.lang();
+        if let Some(t) = &self.target_edit {
+            return div()
+                .w(px(110.0))
+                .on_action(|_: &text_input::Enter, _, _| {})
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_target(window, cx)))
+                .child(Input::new(&t.input).xsmall().aria_label(lang.t("target.document")))
+                .into_any_element();
         }
-        lang.t_args("count.selection_of", &[("n", &lang.format_chars(c.primary(basis)))])
+        let basis = self.project.read(cx).project().manifest().primary_count;
+        if !editor.read(cx).selection().is_empty() {
+            let e = editor.read(cx);
+            let mut counts = Counts::default();
+            for (src, r) in e.selected_ranges(cx) {
+                counts.add(&count::count_range(e.source(src).read(cx).doc(), r.start, r.end));
+            }
+            let text = lang.t_args("count.selection_of", &[("n", &lang.format_chars(counts.primary(basis)))]);
+            return div().child(text).into_any_element();
+        }
+        let mut total = 0;
+        for id in self.source_items(cx) {
+            total += self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().primary(basis);
+        }
+        if self.is_continuous() {
+            return div().child(lang.format_chars(total)).into_any_element();
+        }
+        let doc_target = self
+            .item
+            .as_ref()
+            .and_then(|id| self.project.read(cx).project().item(id))
+            .and_then(|it| it.target);
+        match doc_target {
+            Some(target) => {
+                let status = TargetStatus::progress(total, target.chars(), target.max_chars());
+                let percent = match status {
+                    TargetStatus::Progress { percent, .. }
+                    | TargetStatus::Met { percent }
+                    | TargetStatus::Over { percent, .. } => percent,
+                };
+                let tone = match status {
+                    TargetStatus::Over { .. } => c.warning,
+                    TargetStatus::Met { .. } => c.success,
+                    TargetStatus::Progress { .. } => c.muted,
+                };
+                let counts_label = format!("{} / {}", i18n::format_int(total), lang.format_chars(target.chars()));
+                let pct_label = match status {
+                    TargetStatus::Over { .. } => {
+                        format!("{percent}% ({})", lang.t("target.over_short"))
+                    }
+                    _ => format!("{percent}%"),
+                };
+                div()
+                    .id("pane-target")
+                    .role(Role::Button)
+                    .aria_label(format!("{counts_label} {pct_label}"))
+                    .aria_description(lang.t("target.set_document"))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .hover(|d| d.text_color(c.fg))
+                    .child(counts_label)
+                    .child(widgets::target_bar(status, Some(56.0), 5.0, c))
+                    .child(div().text_color(tone).child(pct_label))
+                    .on_click(cx.listener(|this, _, window, cx| this.edit_target(window, cx)))
+                    .into_any_element()
+            }
+            None => widgets::text_button("pane-target", lang.format_chars(total))
+                .aria_description(lang.t("target.set_document"))
+                .hover(|d| d.text_color(c.fg))
+                .on_click(cx.listener(|this, _, window, cx| this.edit_target(window, cx)))
+                .into_any_element(),
+        }
     }
 
     fn crumbs(&self, cx: &App) -> (String, String) {
@@ -1097,9 +1257,10 @@ impl Render for Pane {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap_4()
                     .min_w_0()
-                    .child(div().child(self.footer_count(cx)))
+                    .child(self.render_footer_count(&c, cx))
                     .when_some(where_, |d, w| d.child(div().truncate().child(w))),
             )
             .child(

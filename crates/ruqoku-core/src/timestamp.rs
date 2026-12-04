@@ -6,8 +6,37 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
 
 pub type Day = time::Date;
+
+const DAY_FMT: &[time::format_description::FormatItem<'static>] = format_description!("[year]-[month]-[day]");
+
+pub fn format_day(day: Day) -> String {
+    day.format(DAY_FMT).unwrap_or_else(|_| format!("{:04}-{:02}-{:02}", day.year(), u8::from(day.month()), day.day()))
+}
+
+pub fn parse_day(s: &str) -> Option<Day> {
+    Day::parse(s, DAY_FMT).ok()
+}
+
+pub fn day_to_toml(day: Day) -> toml_edit::Item {
+    let s = format_day(day);
+    match toml_edit::Datetime::from_str(&s) {
+        Ok(dt) => toml_edit::value(dt),
+        Err(_) => toml_edit::value(s),
+    }
+}
+
+/// Reads a TOML local date (`YYYY-MM-DD`) or a string holding one.
+pub fn day_from_toml(item: Option<&toml_edit::Item>) -> Option<Day> {
+    let v = item?;
+    match v.as_datetime() {
+        Some(dt) if dt.date.is_some() && dt.time.is_none() && dt.offset.is_none() => parse_day(&dt.to_string()),
+        Some(_) => None,
+        None => parse_day(v.as_str()?),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Timestamp(OffsetDateTime);
@@ -32,10 +61,18 @@ impl Timestamp {
         self.0
     }
 
+    pub fn at_offset(self, offset: time::UtcOffset) -> OffsetDateTime {
+        self.0.to_offset(offset)
+    }
+
+    pub fn to_local(self) -> OffsetDateTime {
+        self.0.to_offset(local_offset())
+    }
+
     /// The calendar day it falls on where the writer is, or in UTC when the
     /// local offset cannot be known.
     pub fn local_date(self) -> Day {
-        self.0.to_offset(local_offset()).date()
+        self.to_local().date()
     }
 
     /// The writer's calendar day now, and the Unix second it ends at.
@@ -64,7 +101,7 @@ impl Timestamp {
     }
 }
 
-fn local_offset() -> time::UtcOffset {
+pub fn local_offset() -> time::UtcOffset {
     time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
 }
 
@@ -127,5 +164,22 @@ mod tests {
         assert_eq!(now.local_date(), day);
         assert!(now.datetime().unix_timestamp() < ends && ends - now.datetime().unix_timestamp() <= 25 * 3600);
         assert_eq!(Timestamp::from_unix(ends).unwrap().local_date(), day.next_day().unwrap());
+    }
+
+    #[test]
+    fn day_toml_round_trip() {
+        let day = Day::from_calendar_date(2027, time::Month::March, 31).unwrap();
+        assert_eq!(format_day(day), "2027-03-31");
+        assert_eq!(parse_day("2027-03-31"), Some(day));
+        assert_eq!(parse_day("2027-02-29"), None);
+        assert_eq!(parse_day("2027/03/31"), None);
+        let item = day_to_toml(day);
+        let dt = item.as_datetime().unwrap();
+        assert!(dt.date.is_some() && dt.time.is_none() && dt.offset.is_none());
+        assert_eq!(day_from_toml(Some(&item)), Some(day));
+        assert_eq!(day_from_toml(Some(&toml_edit::value("2027-03-31"))), Some(day));
+        let full: toml_edit::Datetime = "2027-03-31T09:00:00Z".parse().unwrap();
+        assert_eq!(day_from_toml(Some(&toml_edit::value(full))), None);
+        assert_eq!(day_from_toml(None), None);
     }
 }

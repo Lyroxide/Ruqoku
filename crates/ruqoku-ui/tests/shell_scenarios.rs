@@ -3367,3 +3367,234 @@ fn a_short_document_shows_beside_the_inspector_in_a_narrow_window(cx: &mut TestA
     }
     win.close(cx);
 }
+
+#[gpui::test]
+fn session_ledger_tracks_edits_undo_redo_non_writing_and_reset(cx: &mut TestAppContext) {
+    use ruqoku_core::count::CountBasis;
+    use ruqoku_editor::actions::{FormatIndentation, Redo, Undo};
+    use ruqoku_ui::actions::ResetSession;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let research_doc = project.update(cx, |p, cx| {
+        let research = p.project().manifest().research.clone();
+        p.command(cx, |pr| pr.create_item(ItemKind::Text, "Note", Place::LastIn(research))).unwrap()
+    });
+
+    win.open_item(cx, &f.a);
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 0);
+
+    win.type_text(cx, "abcd");
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 4);
+    assert_eq!(project.read_with(cx, |p, _| p.session().added().primary(CountBasis::NoWhitespace)), 4);
+
+    win.press(cx, "backspace");
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
+    assert_eq!(project.read_with(cx, |p, _| p.session().deleted().primary(CountBasis::NoWhitespace)), 1);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(Undo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 4);
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(Redo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(FormatIndentation), cx);
+        frame(w, cx);
+    });
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
+
+    win.open_item(cx, &research_doc);
+    win.type_text(cx, "xy");
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
+    assert_eq!(project.read_with(cx, |p, _| p.session().other_net().primary(CountBasis::NoWhitespace)), 2);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ResetSession), cx);
+        frame(w, cx);
+    });
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 0);
+    assert_eq!(project.read_with(cx, |p, _| p.session().added().no_whitespace), 0);
+    assert_eq!(project.read_with(cx, |p, _| p.session().other_net().no_whitespace), 0);
+    let notices = win.ws.read_with(cx, |ws, cx| ws.notices().read(cx).list().len());
+    assert!(notices >= 1, "resetting session should post a confirmation notice");
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn document_target_persists_undoes_and_renders_in_inspector_footer_and_tree(cx: &mut TestAppContext) {
+    use ruqoku_core::targets::DocumentTarget;
+    use ruqoku_core::workspace::InspectorTab;
+    use ruqoku_ui::actions::{TreeRedo, TreeUndo};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    win.open_item(cx, &f.a);
+
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| {
+        inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Metadata, w, cx));
+        frame(w, cx);
+    });
+    let chars_in = inspector.read_with(cx, |i, _| i.target_chars_input().clone());
+    let max_in = inspector.read_with(cx, |i, _| i.target_max_input().clone());
+    win.with(cx, |w, cx| {
+        chars_in.update(cx, |s, cx| s.set_value("10", w, cx));
+        max_in.update(cx, |s, cx| s.set_value("20", w, cx));
+    });
+    win.focus_input(cx, &max_in);
+    win.press(cx, "enter");
+
+    let expected = DocumentTarget::new(10, Some(20));
+    assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().target), expected);
+
+    let queue = project.read_with(cx, |p, _| p.queue().clone());
+    queue.flush(Duration::from_secs(5)).unwrap();
+    let reopened = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert_eq!(reopened.item(&f.a).unwrap().target, expected);
+    drop(reopened);
+
+    win.focus_tree(cx);
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(TreeUndo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().target), None);
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(TreeRedo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().target), expected);
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.edit_target(w, cx));
+        frame(w, cx);
+    });
+    let footer_in = pane.read_with(cx, |p, _| p.target_input().cloned()).expect("inline target input");
+    win.with(cx, |w, cx| footer_in.update(cx, |s, cx| s.set_value("15", w, cx)));
+    win.focus_input(cx, &footer_in);
+    win.press(cx, "enter");
+    assert_eq!(
+        project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().target),
+        DocumentTarget::new(15, Some(20))
+    );
+
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.tree_badge = TreeBadge::Target));
+    cx.run_until_parked();
+    win.with(cx, frame);
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn project_targets_notices_fire_once_and_statistics_popover_reports_counts(cx: &mut TestAppContext) {
+    use std::num::NonZeroUsize;
+    use ruqoku_core::targets::{self, DocumentTarget, SessionTarget, WeekdaySet};
+    use ruqoku_core::timestamp::Timestamp;
+    use ruqoku_ui::actions::OpenStatistics;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+
+    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
+    let today = targets::history_day(Timestamp::now(), day_start);
+    let tomorrow = today.next_day().unwrap();
+    project.update(cx, |p, cx| {
+        p.update_targets(cx, |t| {
+            t.manuscript = NonZeroUsize::new(8);
+            t.deadline = Some(tomorrow);
+            t.writing_days = WeekdaySet::ALL;
+            t.session = Some(SessionTarget::Daily);
+        });
+        p.command(cx, |pr| pr.set_meta(std::slice::from_ref(&f.a), MetaChange::Target(DocumentTarget::new(5, None))))
+            .unwrap();
+    });
+    assert_eq!(project.update(cx, |p, cx| p.effective_session_target(cx)), Some(2));
+
+    win.open_item(cx, &f.a);
+    let notice_count = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, cx| ws.notices().read(cx).list().len());
+    assert_eq!(notice_count(cx), 0);
+
+    win.type_text(cx, "xy");
+    assert_eq!(notice_count(cx), 2, "document and session target notices should each fire once");
+
+    win.type_text(cx, "z");
+    assert_eq!(notice_count(cx), 3, "only manuscript target notice should fire");
+
+    win.type_text(cx, "w");
+    assert_eq!(notice_count(cx), 3);
+
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).unwrap();
+    win.with(cx, |w, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_selection(ViewSelection { anchor: DocPos::new(0, Pos::new(0, 0)), head: DocPos::new(0, Pos::new(0, 2)) }, cx);
+        });
+        w.dispatch_action(Box::new(OpenStatistics), cx);
+        frame(w, cx);
+    });
+    let popover = win.ws.read_with(cx, |ws, _| ws.stats_popover().cloned()).expect("statistics popover open");
+    let snap = popover.update(cx, |s, cx| s.snapshot(cx));
+    let ms = snap.manuscript.expect("manuscript stats");
+    let doc = snap.document.expect("document stats");
+    let sel = snap.selection.expect("selection stats");
+    assert_eq!(ms.counts.no_whitespace, 9);
+    assert_eq!(ms.documents, 2);
+    assert_eq!(doc.counts.no_whitespace, 7);
+    assert_eq!(doc.documents, 1);
+    assert_eq!(sel.counts.no_whitespace, 2);
+    assert_eq!(ms.counts.paper_pages(), 1);
+
+    win.press(cx, "escape");
+    assert!(win.ws.read_with(cx, |ws, _| ws.stats_popover().is_none()));
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn targets_settings_category_renders_with_and_without_project(cx: &mut TestAppContext) {
+    use ruqoku_core::targets::{SessionTarget, WeekdaySet};
+    use ruqoku_ui::settings_page::Category;
+    use std::num::NonZeroUsize;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    project.update(cx, |p, cx| {
+        p.update_targets(cx, |t| {
+            t.manuscript = NonZeroUsize::new(10_000);
+            t.writing_days = WeekdaySet::ALL;
+            t.session = Some(SessionTarget::Daily);
+        });
+    });
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+
+    let handle = cx.open_window(size(px(900.0), px(700.0)), move |w, cx| {
+        let mut page = SettingsPage::new(Some(project.downgrade()), w, cx);
+        page.show_targets(w, cx);
+        page
+    });
+    cx.update_window(handle.into(), |_, w, cx| frame(w, cx)).unwrap();
+    let cat = handle.read_with(cx, |page, _| page.category()).unwrap();
+    assert_eq!(cat, Category::Targets);
+    cx.update_window(handle.into(), |_, w, _| w.remove_window()).unwrap();
+
+    let handle2 = cx.open_window(size(px(900.0), px(700.0)), |w, cx| {
+        let mut page = SettingsPage::new(None, w, cx);
+        page.show_targets(w, cx);
+        page
+    });
+    cx.update_window(handle2.into(), |_, w, cx| frame(w, cx)).unwrap();
+    cx.update_window(handle2.into(), |_, w, _| w.remove_window()).unwrap();
+
+    let _ = f;
+    win.close(cx);
+}

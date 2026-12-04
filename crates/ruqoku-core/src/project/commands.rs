@@ -8,6 +8,7 @@ use crate::doc::{Document, Paragraph, Pos};
 use crate::journal::Operation;
 use crate::order;
 use crate::save_queue::{Content, Folder};
+use crate::targets::DocumentTarget;
 use crate::timestamp::Timestamp;
 
 /// Why a tree command was refused. Nothing changed and nothing was written.
@@ -111,6 +112,7 @@ pub enum MetaChange {
     RemoveKeyword(String),
     IncludeInExport(bool),
     IndentAssist(IndentAssist),
+    Target(Option<DocumentTarget>),
     /// Converts a folder to a document or back (§3.2). Only those two kinds
     /// convert, and nothing else about the item changes.
     Kind(ItemKind),
@@ -649,6 +651,7 @@ impl Project {
                 MetaChange::RemoveKeyword(k) => it.keywords.retain(|x| *x != k),
                 MetaChange::IncludeInExport(v) => it.include_in_export = v,
                 MetaChange::IndentAssist(v) => it.indent_assist = v,
+                MetaChange::Target(t) => it.target = t,
                 MetaChange::Kind(k) => it.kind = k,
             }
         }

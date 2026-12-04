@@ -1870,3 +1870,44 @@ fn next_undo_names_a_command_until_it_is_undone() {
     p.redo().unwrap().unwrap();
     assert!(![renamed, restored].contains(&p.next_undo()), "a redone command is a new one");
 }
+
+#[test]
+fn document_target_round_trip_unknown_keys_and_undo() {
+    let (dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "第一話", Place::LastIn(ms));
+    let t1 = DocumentTarget::new(3000, Some(6000)).unwrap();
+    let t2 = DocumentTarget::new(4000, None).unwrap();
+
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Target(Some(t1))).unwrap();
+    assert_eq!(p.item(&a).unwrap().target, Some(t1));
+    flush(&p);
+
+    let path = p.item_dir(&a).join("item.toml");
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("[target]") && raw.contains("chars = 3000") && raw.contains("max_chars = 6000"), "{raw}");
+    fs::write(&path, raw.replace("max_chars = 6000", "max_chars = 6000\nfuture_field = \"keep\"")).unwrap();
+
+    let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+    assert_eq!(p.item(&a).unwrap().target, Some(t1));
+
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Target(Some(t2))).unwrap();
+    flush(&p);
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("chars = 4000") && !raw.contains("max_chars") && raw.contains("future_field = \"keep\""), "{raw}");
+
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().target, Some(t1));
+    p.redo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().target, Some(t2));
+
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Target(None)).unwrap();
+    assert_eq!(p.item(&a).unwrap().target, None);
+    flush(&p);
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains("[target]"), "{raw}");
+    assert_eq!(reopen(&p).item(&a).unwrap().target, None);
+
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().target, Some(t2));
+}

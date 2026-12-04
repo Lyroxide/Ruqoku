@@ -7,9 +7,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, MouseButton, MouseUpEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -17,9 +17,10 @@ use ruqoku_core::project::{
     ItemId, ItemKind, MetaChange, Project, SnapshotId, SnapshotInfo, SnapshotKind, StoreError, TextKind, ValueKind,
     display_title,
 };
+use ruqoku_core::targets::{DocumentTarget, TargetStatus};
 use ruqoku_core::timestamp::Timestamp;
 use ruqoku_core::workspace::InspectorTab;
-use ruqoku_editor::Translate;
+use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::TreeUndo;
 use crate::notices::Notices;
@@ -66,6 +67,9 @@ pub struct Inspector {
     revealed: Option<(TextKind, Range<usize>)>,
     reading: Option<Task<()>>,
     keyword: Entity<InputState>,
+    target_chars: Entity<InputState>,
+    target_max: Entity<InputState>,
+    synced_target: (String, String),
     snapshot_title: Entity<InputState>,
     snapshots: Vec<SnapshotInfo>,
     snapshots_of: Option<ItemId>,
@@ -90,6 +94,8 @@ impl Inspector {
         let synopsis = cx.new(|cx| TextareaState::new(window, cx));
         let notes = cx.new(|cx| TextareaState::new(window, cx));
         let keyword = cx.new(|cx| InputState::new(window, cx));
+        let target_chars = cx.new(|cx| InputState::new(window, cx));
+        let target_max = cx.new(|cx| InputState::new(window, cx));
         let snapshot_title = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
             widgets::placeholder(&synopsis, "inspector.synopsis_hint", window, cx),
@@ -111,13 +117,32 @@ impl Inspector {
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }),
+            cx.subscribe_in(&target_chars, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_target(window, cx);
+                }
+            }),
+            cx.subscribe_in(&target_max, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_target(window, cx);
+                }
+            }),
             cx.subscribe_in(&snapshot_title, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
                     this.take_snapshot(window, cx);
                 }
             }),
             cx.subscribe_in(&project, window, Self::on_project_event),
+            cx.observe_global_in::<EditorConfig>(window, |this: &mut Self, window, cx| {
+                if !this.target_focused(window, cx) {
+                    this.sync_target_inputs(window, cx);
+                }
+                cx.notify();
+            }),
             cx.observe_in(&project, window, |this: &mut Self, _, window, cx| {
+                if !this.target_focused(window, cx) {
+                    this.sync_target_inputs(window, cx);
+                }
                 if this.tab == InspectorTab::Snapshots
                     && this.listed_at.is_some()
                     && this.listed_at != Some(this.project.read(cx).project().revision())
@@ -142,6 +167,9 @@ impl Inspector {
             revealed: None,
             reading: None,
             keyword,
+            target_chars,
+            target_max,
+            synced_target: (String::new(), String::new()),
             snapshot_title,
             snapshots: Vec::new(),
             snapshots_of: None,
@@ -169,6 +197,111 @@ impl Inspector {
         &self.synopsis
     }
 
+    pub fn target_chars_input(&self) -> &Entity<InputState> {
+        &self.target_chars
+    }
+
+    pub fn target_max_input(&self) -> &Entity<InputState> {
+        &self.target_max
+    }
+
+    fn target_focused(&self, window: &Window, cx: &App) -> bool {
+        self.target_chars.read(cx).focus_handle(cx).is_focused(window)
+            || self.target_max.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    fn sync_target_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        let p = self.project.read(cx).project();
+        let items: Vec<_> = self.items.iter().filter_map(|id| p.item(id)).cloned().collect();
+        if items.is_empty() || !items.iter().all(|it| it.kind.has_text()) {
+            self.synced_target = (String::new(), String::new());
+            self.target_chars.update(cx, |s, cx| {
+                s.set_placeholder(lang.t("target.chars_placeholder"), window, cx);
+                s.set_value("", window, cx);
+            });
+            self.target_max.update(cx, |s, cx| {
+                s.set_placeholder(lang.t("target.max_placeholder"), window, cx);
+                s.set_value("", window, cx);
+            });
+            return;
+        }
+        let common_chars = widgets::common_value(&items, |it| it.target.map(DocumentTarget::chars));
+        let common_max = widgets::common_value(&items, |it| it.target.and_then(DocumentTarget::max_chars));
+        let (chars_val, chars_ph) = match common_chars {
+            Some(Some(n)) => (n.to_string(), lang.t("target.chars_placeholder")),
+            Some(None) => (String::new(), lang.t("target.chars_placeholder")),
+            None => (String::new(), lang.t("meta.mixed")),
+        };
+        let (max_val, max_ph) = match common_max {
+            Some(Some(n)) => (n.to_string(), lang.t("target.max_placeholder")),
+            Some(None) => (String::new(), lang.t("target.max_placeholder")),
+            None => (String::new(), lang.t("meta.mixed")),
+        };
+        self.synced_target = (chars_val.clone(), max_val.clone());
+        self.target_chars.update(cx, |s, cx| {
+            s.set_placeholder(chars_ph, window, cx);
+            if s.value().as_ref() != chars_val.as_str() {
+                s.set_value(chars_val, window, cx);
+            }
+        });
+        self.target_max.update(cx, |s, cx| {
+            s.set_placeholder(max_ph, window, cx);
+            if s.value().as_ref() != max_val.as_str() {
+                s.set_value(max_val, window, cx);
+            }
+        });
+    }
+
+    fn commit_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chars_raw = self.target_chars.read(cx).value().to_string();
+        let max_raw = self.target_max.read(cx).value().to_string();
+        if chars_raw == self.synced_target.0 && max_raw == self.synced_target.1 {
+            return;
+        }
+        let items: Vec<_> = {
+            let p = self.project.read(cx).project();
+            self.items.iter().filter_map(|id| p.item(id)).cloned().collect()
+        };
+        if items.is_empty() || !items.iter().all(|it| it.kind.has_text()) {
+            return;
+        }
+        let chars_trimmed = chars_raw.trim();
+        let max_trimmed = max_raw.trim();
+        let new_target = if chars_trimmed.is_empty() {
+            None
+        } else {
+            let Some(chars) = widgets::parse_count(chars_trimmed) else {
+                self.sync_target_inputs(window, cx);
+                return;
+            };
+            if chars == 0 {
+                None
+            } else {
+                let max = if max_trimmed.is_empty() {
+                    None
+                } else {
+                    let Some(m) = widgets::parse_count(max_trimmed) else {
+                        self.sync_target_inputs(window, cx);
+                        return;
+                    };
+                    Some(m)
+                };
+                DocumentTarget::new(chars, max)
+            }
+        };
+        let common = widgets::common_value(&items, |it| it.target);
+        if common != Some(new_target) {
+            self.set_meta(MetaChange::Target(new_target), cx);
+        }
+        self.sync_target_inputs(window, cx);
+    }
+
+    fn clear_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_meta(MetaChange::Target(None), cx);
+        self.sync_target_inputs(window, cx);
+    }
+
     fn one(&self) -> Option<&ItemId> {
         match self.items.as_slice() {
             [one] => Some(one),
@@ -190,6 +323,7 @@ impl Inspector {
         self.snapshots_of = None;
         self.listed_at = None;
         self.restored = None;
+        self.sync_target_inputs(window, cx);
         self.load_texts(window, cx);
         self.load_details(window, cx);
         cx.notify();
@@ -784,6 +918,94 @@ impl Inspector {
         };
         let text =
             |s: String| div().id("value").role(Role::Label).aria_value(s.clone()).text_sm().child(s).into_any_element();
+        let all_have_text = items.iter().all(|it| it.kind.has_text());
+        let any_target = items.iter().any(|it| it.target.is_some());
+        let single_target_progress = self.one().and_then(|_| {
+            let t = items[0].target?;
+            let cur = own?;
+            Some((cur, t, TargetStatus::progress(cur, t.chars(), t.max_chars())))
+        });
+        let target_section = all_have_text.then(|| {
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(row(
+                    "row-target",
+                    lang.t("inspector.target"),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.target_chars).xsmall().aria_label(lang.t("inspector.target"))),
+                        )
+                        .when(any_target, |d| {
+                            d.child(
+                                Button::new("insp-target-clear")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon_tip(IconName::Close, lang.t("target.clear"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.clear_target(window, cx))),
+                            )
+                        })
+                        .into_any_element(),
+                ))
+                .child(row(
+                    "row-target-max",
+                    lang.t("inspector.target_max"),
+                    Input::new(&self.target_max).xsmall().aria_label(lang.t("inspector.target_max")).into_any_element(),
+                ));
+            if let Some((cur, t, status)) = single_target_progress {
+                let percent = match status {
+                    TargetStatus::Progress { percent, .. }
+                    | TargetStatus::Met { percent }
+                    | TargetStatus::Over { percent, .. } => percent,
+                };
+                let tone = match status {
+                    TargetStatus::Over { .. } => c.warning,
+                    TargetStatus::Met { .. } => c.success,
+                    TargetStatus::Progress { .. } => c.muted,
+                };
+                let summary = format!(
+                    "{} / {} ({}%)",
+                    i18n::format_int(cur),
+                    lang.format_chars(t.chars()),
+                    percent,
+                );
+                let over_note = match status {
+                    TargetStatus::Over { max, .. } => {
+                        Some(lang.t_args("target.over_limit", &[("max", &lang.format_chars(max))]))
+                    }
+                    _ => None,
+                };
+                section = section.child(
+                    div()
+                        .id("row-target-progress")
+                        .pt_0p5()
+                        .pb_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(widgets::target_bar(status, None, 5.0, &c))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(tone)
+                                .child(summary)
+                                .when_some(over_note, |d, note| d.child(div().text_color(c.warning).child(note))),
+                        ),
+                );
+            }
+            section
+        });
         div()
             .id("inspector-metadata")
             .size_full()
@@ -821,6 +1043,7 @@ impl Inspector {
                     }))
                     .into_any_element(),
             ))
+            .children(target_section)
             .when_some(created, |d, t| {
                 d.child(row("row-created", lang.t("inspector.created"), text(lang.format_timestamp(t))))
             })

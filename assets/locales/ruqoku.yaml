@@ -537,6 +537,9 @@ cmd.toggle_typewriter: {en: "Toggle typewriter scrolling", ja: "タイプライ�
 cmd.toggle_invisibles: {en: "Show or hide invisible characters", ja: "不可視文字の表示を切り替え"}
 cmd.open_keyboard_shortcuts: {en: "Keyboard shortcuts", ja: "キーボードショートカット"}
 cmd.open_project_settings: {en: "Project settings", ja: "プロジェクト設定"}
+cmd.open_targets: {en: "Targets", ja: "目標"}
+cmd.open_statistics: {en: "Statistics", ja: "統計"}
+cmd.reset_session: {en: "Reset session", ja: "セッションをリセット"}
 cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
 cmd.about: {en: "About Ruqoku", ja: "Ruqokuについて"}
 
@@ -758,3 +761,59 @@ fonts.error.permission_denied: {en: "Permission denied", ja: "アクセス権が
 fonts.error.unreadable: {en: "Cannot read font file", ja: "フォントファイルを読み込めません"}
 fonts.error.not_a_font: {en: "Not a valid font file", ja: "有効なフォントファイルではありません"}
 fonts.error.no_outlines: {en: "Font has no glyph outlines", ja: "グリフのアウトラインがありません"}
+
+# Targets (§10)
+weekday.mon: {en: "Mon", ja: "月"}
+weekday.tue: {en: "Tue", ja: "火"}
+weekday.wed: {en: "Wed", ja: "水"}
+weekday.thu: {en: "Thu", ja: "木"}
+weekday.fri: {en: "Fri", ja: "金"}
+weekday.sat: {en: "Sat", ja: "土"}
+weekday.sun: {en: "Sun", ja: "日"}
+status.manuscript_target: {en: "Manuscript {n} / {target}", ja: "原稿 {n} / {target}"}
+status.session: {en: "Session {n}", ja: "セッション {n}"}
+status.session_target: {en: "Session {n} / {target}", ja: "セッション {n} / {target}"}
+inspector.target: {en: "Target", ja: "目標"}
+inspector.target_max: {en: "Upper limit", ja: "上限"}
+settings.targets: {en: "Targets", ja: "目標"}
+settings.tree_badge_target: {en: "Target progress", ja: "目標の達成度"}
+settings.notify_target: {en: "Show a notice when a target is reached", ja: "目標を達成したときに通知する"}
+settings.day_start_hour: {en: "Writing day starts at", ja: "執筆日の区切り時刻"}
+settings.restart_session_on_day_change: {en: "Restart session when the writing day changes", ja: "執筆日が変わったらセッションをリセット"}
+settings.reading_speed: {en: "Reading speed (chars/min)", ja: "読書速度（字/分）"}
+settings.project_targets: {en: "Project targets", ja: "プロジェクトの目標"}
+target.manuscript: {en: "Manuscript target", ja: "原稿目標"}
+target.session: {en: "Session", ja: "セッション"}
+target.session_target: {en: "Session target", ja: "セッション目標"}
+target.session_fixed: {en: "Fixed", ja: "固定"}
+target.session_daily: {en: "Daily", ja: "日割"}
+target.document: {en: "Document target", ja: "文書目標"}
+target.set_document: {en: "Set document target", ja: "文書の目標を設定"}
+target.chars_placeholder: {en: "Characters", ja: "文字数"}
+target.max_placeholder: {en: "Optional", ja: "任意"}
+target.clear: {en: "Clear target", ja: "目標を解除"}
+target.deadline: {en: "Deadline", ja: "締切"}
+target.deadline_invalid: {en: "Use YYYY-MM-DD", ja: "YYYY-MM-DD の形式で入力してください"}
+target.deadline_pace: {en: "Deadline {date} · {days} writing days left · {daily}/day", ja: "締切 {date}・残り執筆日 {days}日・1日 {daily}"}
+target.deadline_met: {en: "Deadline {date} · target met", ja: "締切 {date}・目標達成"}
+target.deadline_no_days: {en: "Deadline {date} · no writing days left", ja: "締切 {date}・残りの執筆日がありません"}
+target.deadline_passed: {en: "Deadline {date} has passed", ja: "締切 {date} を過ぎています"}
+target.writing_days: {en: "Writing days", ja: "執筆日"}
+target.daily_badge: {en: "(daily)", ja: "（日割）"}
+target.daily_live: {en: "Currently {n} per day", ja: "現在 1日 {n}"}
+target.daily_needs_deadline: {en: "Set a manuscript target and deadline to calculate", ja: "原稿目標と締切を設定すると自動計算されます"}
+target.over_limit: {en: "Over limit ({max})", ja: "上限超過（{max}）"}
+target.over_short: {en: "over", ja: "超過"}
+target.session_reset: {en: "Session count reset", ja: "セッションの文字数をリセットしました"}
+target.reached_manuscript: {en: "Manuscript target reached ({n})", ja: "原稿目標を達成しました（{n}）"}
+target.reached_session: {en: "Session target reached ({n})", ja: "セッション目標を達成しました（{n}）"}
+target.reached_document: {en: "Target reached for “{title}” ({n})", ja: "「{title}」の目標を達成しました（{n}）"}
+stats.current_doc: {en: "Document", ja: "現在の文書"}
+stats.selection: {en: "Selection", ja: "選択範囲"}
+stats.documents: {en: "Documents", ja: "文書数"}
+stats.avg_doc_length: {en: "Average length", ja: "平均文字数"}
+stats.active_time: {en: "Active {time}", ja: "執筆時間 {time}"}
+stats.hours_minutes: {en: "{h}h {m}m", ja: "{h}時間{m}分"}
+stats.added_deleted: {en: "+{added} / −{deleted}", ja: "+{added} / −{deleted}"}
+stats.outside_manuscript: {en: "Outside manuscript {n}", ja: "原稿外 {n}"}
+stats.configure_targets: {en: "Configure targets…", ja: "目標を設定…"}

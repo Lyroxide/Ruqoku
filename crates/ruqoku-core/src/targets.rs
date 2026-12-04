@@ -1,0 +1,1020 @@
+//! Targets, live session ledger and statistics (§10.1–§10.4, Appendix D).
+
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use crate::buffer::{Cause, Delta};
+use crate::count::{CountBasis, Counts};
+use crate::edit::Change;
+use crate::project::ItemId;
+use crate::text;
+use crate::timestamp::{self, Day, Timestamp};
+use crate::util;
+
+/// Active writing time counts gaps up to two minutes between edits (TG-11).
+pub const ACTIVE_IDLE_SECS: i64 = 120;
+
+/// Per-document character target and optional upper limit (TG-5, §19.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentTarget {
+    chars: NonZeroUsize,
+    max_chars: Option<NonZeroUsize>,
+}
+
+impl DocumentTarget {
+    /// Returns `None` when `chars` is zero; drops `max_chars` when it is below `chars`.
+    pub fn new(chars: usize, max_chars: Option<usize>) -> Option<Self> {
+        let chars = NonZeroUsize::new(chars)?;
+        let max_chars = max_chars.filter(|&m| m >= chars.get()).and_then(NonZeroUsize::new);
+        Some(DocumentTarget { chars, max_chars })
+    }
+
+    pub fn chars(self) -> usize {
+        self.chars.get()
+    }
+
+    pub fn max_chars(self) -> Option<usize> {
+        self.max_chars.map(NonZeroUsize::get)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Weekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+impl Weekday {
+    pub const ALL: [Weekday; 7] = [
+        Weekday::Mon,
+        Weekday::Tue,
+        Weekday::Wed,
+        Weekday::Thu,
+        Weekday::Fri,
+        Weekday::Sat,
+        Weekday::Sun,
+    ];
+
+    const fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+
+    pub fn toml_name(self) -> &'static str {
+        match self {
+            Weekday::Mon => "mon",
+            Weekday::Tue => "tue",
+            Weekday::Wed => "wed",
+            Weekday::Thu => "thu",
+            Weekday::Fri => "fri",
+            Weekday::Sat => "sat",
+            Weekday::Sun => "sun",
+        }
+    }
+
+    pub fn from_toml_name(s: &str) -> Option<Self> {
+        match s {
+            "mon" => Some(Weekday::Mon),
+            "tue" => Some(Weekday::Tue),
+            "wed" => Some(Weekday::Wed),
+            "thu" => Some(Weekday::Thu),
+            "fri" => Some(Weekday::Fri),
+            "sat" => Some(Weekday::Sat),
+            "sun" => Some(Weekday::Sun),
+            _ => None,
+        }
+    }
+
+    pub fn from_time(w: time::Weekday) -> Self {
+        match w {
+            time::Weekday::Monday => Weekday::Mon,
+            time::Weekday::Tuesday => Weekday::Tue,
+            time::Weekday::Wednesday => Weekday::Wed,
+            time::Weekday::Thursday => Weekday::Thu,
+            time::Weekday::Friday => Weekday::Fri,
+            time::Weekday::Saturday => Weekday::Sat,
+            time::Weekday::Sunday => Weekday::Sun,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Weekday::Mon => "weekday.mon",
+            Weekday::Tue => "weekday.tue",
+            Weekday::Wed => "weekday.wed",
+            Weekday::Thu => "weekday.thu",
+            Weekday::Fri => "weekday.fri",
+            Weekday::Sat => "weekday.sat",
+            Weekday::Sun => "weekday.sun",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WeekdaySet(u8);
+
+impl Default for WeekdaySet {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl WeekdaySet {
+    pub const EMPTY: Self = WeekdaySet(0);
+    pub const ALL: Self = WeekdaySet(0b0111_1111);
+
+    pub const fn contains(self, day: Weekday) -> bool {
+        (self.0 & day.bit()) != 0
+    }
+
+    pub const fn with(self, day: Weekday, on: bool) -> Self {
+        if on { WeekdaySet(self.0 | day.bit()) } else { WeekdaySet(self.0 & !day.bit()) }
+    }
+
+    pub fn toggle(&mut self, day: Weekday) {
+        self.0 ^= day.bit();
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Weekday> {
+        Weekday::ALL.into_iter().filter(move |&d| self.contains(d))
+    }
+
+    pub fn from_toml_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut set = Self::EMPTY;
+        for name in names {
+            if let Some(day) = Weekday::from_toml_name(name) {
+                set = set.with(day, true);
+            }
+        }
+        set
+    }
+
+    pub fn to_toml_names(self) -> Vec<&'static str> {
+        self.iter().map(Weekday::toml_name).collect()
+    }
+}
+
+/// Session target configuration (TG-7, §19.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionTarget {
+    Fixed(NonZeroUsize),
+    Daily,
+}
+
+impl SessionTarget {
+    pub fn fixed(chars: usize) -> Option<Self> {
+        NonZeroUsize::new(chars).map(SessionTarget::Fixed)
+    }
+}
+
+/// Project-wide manuscript and session targets (TG-6, TG-7, §19.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTargets {
+    pub manuscript: Option<NonZeroUsize>,
+    pub deadline: Option<Day>,
+    pub writing_days: WeekdaySet,
+    pub session: Option<SessionTarget>,
+}
+
+impl Default for ProjectTargets {
+    fn default() -> Self {
+        ProjectTargets { manuscript: None, deadline: None, writing_days: WeekdaySet::ALL, session: None }
+    }
+}
+
+impl ProjectTargets {
+    pub fn is_default(&self) -> bool {
+        self.manuscript.is_none()
+            && self.deadline.is_none()
+            && self.writing_days == WeekdaySet::ALL
+            && self.session.is_none()
+    }
+
+    /// Writing days in `today..=deadline`, or `None` when no deadline is set or it has passed.
+    pub fn remaining_writing_days(&self, today: Day) -> Option<usize> {
+        let deadline = self.deadline?;
+        if today > deadline {
+            return None;
+        }
+        let total_days = (deadline.to_julian_day() - today.to_julian_day() + 1) as usize;
+        let full_weeks = total_days / 7;
+        let rem = total_days % 7;
+        let mut count = full_weeks * (self.writing_days.0.count_ones() as usize);
+        let mut w = today.weekday();
+        for _ in 0..rem {
+            if self.writing_days.contains(Weekday::from_time(w)) {
+                count += 1;
+            }
+            w = w.next();
+        }
+        Some(count)
+    }
+
+    /// Daily characters needed to meet the manuscript target by the deadline (TG-6).
+    pub fn daily_needed(&self, manuscript_current: usize, today: Day) -> Option<usize> {
+        let goal = self.manuscript?.get();
+        let days = self.remaining_writing_days(today)?;
+        if manuscript_current >= goal {
+            Some(0)
+        } else if days > 0 {
+            Some((goal - manuscript_current).div_ceil(days))
+        } else {
+            None
+        }
+    }
+
+    /// Effective session target in characters, resolving `Daily` against the deadline (TG-7).
+    pub fn effective_session(&self, manuscript_current: usize, today: Day) -> Option<usize> {
+        match self.session? {
+            SessionTarget::Fixed(n) => Some(n.get()),
+            SessionTarget::Daily => self.daily_needed(manuscript_current, today),
+        }
+    }
+}
+
+/// Progress state of a target bar (TG-5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TargetStatus {
+    Progress { ratio: f32, percent: u32 },
+    Met { percent: u32 },
+    Over { percent: u32, max: usize },
+}
+
+impl TargetStatus {
+    pub fn progress(current: usize, target: usize, max: Option<usize>) -> TargetStatus {
+        if current < target {
+            let denom = target.max(1);
+            let percent = ((current as u128 * 100) / denom as u128).min(99) as u32;
+            let ratio = (current as f32 / denom as f32).clamp(0.0, 1.0);
+            return TargetStatus::Progress { ratio, percent };
+        }
+        let percent = if target == 0 {
+            100
+        } else {
+            ((current as u128 * 100) / target as u128).min(u32::MAX as u128) as u32
+        };
+        if let Some(max) = max
+            && current > max
+        {
+            TargetStatus::Over { percent, max }
+        } else {
+            TargetStatus::Met { percent }
+        }
+    }
+}
+
+/// Signed count in both count bases (TG-17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DualCount {
+    pub no_whitespace: i64,
+    pub all: i64,
+}
+
+impl DualCount {
+    pub const ZERO: Self = DualCount { no_whitespace: 0, all: 0 };
+
+    pub fn primary(self, basis: CountBasis) -> i64 {
+        match basis {
+            CountBasis::NoWhitespace => self.no_whitespace,
+            CountBasis::All => self.all,
+        }
+    }
+
+    pub fn add(&mut self, other: DualCount) {
+        self.no_whitespace += other.no_whitespace;
+        self.all += other.all;
+    }
+
+    pub fn add_diff(&mut self, inserted: DualUnsigned, removed: DualUnsigned) {
+        self.no_whitespace += inserted.no_whitespace as i64 - removed.no_whitespace as i64;
+        self.all += inserted.all as i64 - removed.all as i64;
+    }
+
+    pub fn sub_diff(&mut self, inserted: DualUnsigned, removed: DualUnsigned) {
+        self.no_whitespace -= inserted.no_whitespace as i64 - removed.no_whitespace as i64;
+        self.all -= inserted.all as i64 - removed.all as i64;
+    }
+}
+
+/// Unsigned count in both count bases (TG-17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DualUnsigned {
+    pub no_whitespace: usize,
+    pub all: usize,
+}
+
+impl DualUnsigned {
+    pub const ZERO: Self = DualUnsigned { no_whitespace: 0, all: 0 };
+
+    pub fn primary(self, basis: CountBasis) -> usize {
+        match basis {
+            CountBasis::NoWhitespace => self.no_whitespace,
+            CountBasis::All => self.all,
+        }
+    }
+
+    pub fn add(&mut self, other: DualUnsigned) {
+        self.no_whitespace += other.no_whitespace;
+        self.all += other.all;
+    }
+
+    pub fn saturating_sub(&mut self, other: DualUnsigned) {
+        self.no_whitespace = self.no_whitespace.saturating_sub(other.no_whitespace);
+        self.all = self.all.saturating_sub(other.all);
+    }
+
+    pub fn is_zero(self) -> bool {
+        self.no_whitespace == 0 && self.all == 0
+    }
+}
+
+fn count_clusters(clusters: &[&str]) -> DualUnsigned {
+    let all = clusters.len();
+    let no_whitespace = clusters.iter().filter(|g| !text::is_whitespace_cluster(g)).count();
+    DualUnsigned { no_whitespace, all }
+}
+
+/// Counts of characters inserted and removed by one or more changes in both count bases.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiffCounts {
+    pub inserted: DualUnsigned,
+    pub removed: DualUnsigned,
+}
+
+impl DiffCounts {
+    pub const ZERO: Self = DiffCounts { inserted: DualUnsigned::ZERO, removed: DualUnsigned::ZERO };
+
+    pub fn add(&mut self, other: DiffCounts) {
+        self.inserted.add(other.inserted);
+        self.removed.add(other.removed);
+    }
+}
+
+/// Counts characters inserted and removed for one [`Change`] in both count bases,
+/// ignoring line breaks and span-only changes (TG-10, Appendix D).
+pub fn change_diff_counts(change: &Change) -> DiffCounts {
+    let mut start = 0;
+    let min_len = change.old.len().min(change.new.len());
+    while start < min_len
+        && (Arc::ptr_eq(&change.old[start], &change.new[start]) || change.old[start].text == change.new[start].text)
+    {
+        start += 1;
+    }
+    let mut old_end = change.old.len();
+    let mut new_end = change.new.len();
+    while old_end > start
+        && new_end > start
+        && (Arc::ptr_eq(&change.old[old_end - 1], &change.new[new_end - 1])
+            || change.old[old_end - 1].text == change.new[new_end - 1].text)
+    {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    let old_slice = &change.old[start..old_end];
+    let new_slice = &change.new[start..new_end];
+    if old_slice.is_empty() && new_slice.is_empty() {
+        return DiffCounts::ZERO;
+    }
+    let old_g: Vec<&str> = old_slice.iter().flat_map(|p| text::graphemes(&p.text).map(|(_, g)| g)).collect();
+    let new_g: Vec<&str> = new_slice.iter().flat_map(|p| text::graphemes(&p.text).map(|(_, g)| g)).collect();
+    let prefix = old_g.iter().zip(&new_g).take_while(|(a, b)| a == b).count();
+    let old_rem = &old_g[prefix..];
+    let new_rem = &new_g[prefix..];
+    let suffix = old_rem.iter().rev().zip(new_rem.iter().rev()).take_while(|(a, b)| a == b).count();
+    let removed = count_clusters(&old_rem[..old_rem.len() - suffix]);
+    let inserted = count_clusters(&new_rem[..new_rem.len() - suffix]);
+    DiffCounts { inserted, removed }
+}
+
+fn sum_changes(changes: &[Change]) -> DiffCounts {
+    let mut total = DiffCounts::ZERO;
+    for c in changes {
+        total.add(change_diff_counts(c));
+    }
+    total
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StepEntry {
+    in_manuscript: bool,
+    added: DualUnsigned,
+    deleted: DualUnsigned,
+}
+
+impl StepEntry {
+    fn from_forward_changes(in_manuscript: bool, changes: &[Change]) -> Self {
+        let diff = sum_changes(changes);
+        StepEntry { in_manuscript, added: diff.inserted, deleted: diff.removed }
+    }
+
+    fn from_reverted_changes(in_manuscript: bool, changes: &[Change]) -> Self {
+        let diff = sum_changes(changes);
+        StepEntry { in_manuscript, added: diff.removed, deleted: diff.inserted }
+    }
+}
+
+/// Live writing session ledger built from buffer deltas (TG-9–TG-12, TG-15–TG-17).
+#[derive(Clone, Debug)]
+pub struct SessionLedger {
+    session_id: String,
+    day: Day,
+    manuscript_net: DualCount,
+    other_net: DualCount,
+    added: DualUnsigned,
+    deleted: DualUnsigned,
+    active_secs: u64,
+    last_edit_at: Option<i64>,
+    steps: HashMap<u64, StepEntry>,
+}
+
+impl SessionLedger {
+    pub fn new(day: Day) -> Self {
+        SessionLedger {
+            session_id: util::new_ulid(),
+            day,
+            manuscript_net: DualCount::ZERO,
+            other_net: DualCount::ZERO,
+            added: DualUnsigned::ZERO,
+            deleted: DualUnsigned::ZERO,
+            active_secs: 0,
+            last_edit_at: None,
+            steps: HashMap::new(),
+        }
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn day(&self) -> Day {
+        self.day
+    }
+
+    pub fn manuscript_net(&self) -> DualCount {
+        self.manuscript_net
+    }
+
+    pub fn other_net(&self) -> DualCount {
+        self.other_net
+    }
+
+    pub fn added(&self) -> DualUnsigned {
+        self.added
+    }
+
+    pub fn deleted(&self) -> DualUnsigned {
+        self.deleted
+    }
+
+    pub fn active_secs(&self) -> u64 {
+        self.active_secs
+    }
+
+    pub fn last_edit_at(&self) -> Option<i64> {
+        self.last_edit_at
+    }
+
+    fn bucket_mut(&mut self, in_manuscript: bool) -> &mut DualCount {
+        if in_manuscript { &mut self.manuscript_net } else { &mut self.other_net }
+    }
+
+    fn note_active(&mut self, now_unix: i64) {
+        if let Some(prev) = self.last_edit_at
+            && now_unix > prev
+            && now_unix - prev <= ACTIVE_IDLE_SECS
+        {
+            self.active_secs += (now_unix - prev) as u64;
+        }
+        self.last_edit_at = Some(now_unix);
+    }
+
+    pub fn record_delta(&mut self, delta: &Delta, in_manuscript: bool, now_unix: i64) {
+        for applied in &delta.applied {
+            match applied.cause {
+                Cause::Reset => continue,
+                Cause::Edit { kind, seq } => {
+                    if !kind.counts_as_writing() {
+                        continue;
+                    }
+                    let diff = sum_changes(&applied.changes);
+                    let entry = self.steps.entry(seq).or_insert(StepEntry {
+                        in_manuscript,
+                        added: DualUnsigned::ZERO,
+                        deleted: DualUnsigned::ZERO,
+                    });
+                    entry.added.add(diff.inserted);
+                    entry.deleted.add(diff.removed);
+                    let bucket = entry.in_manuscript;
+                    self.added.add(diff.inserted);
+                    self.deleted.add(diff.removed);
+                    self.bucket_mut(bucket).add_diff(diff.inserted, diff.removed);
+                    self.note_active(now_unix);
+                }
+                Cause::Undo { kind, seq } => {
+                    if !kind.counts_as_writing() {
+                        continue;
+                    }
+                    let entry = self
+                        .steps
+                        .get(&seq)
+                        .copied()
+                        .unwrap_or_else(|| StepEntry::from_reverted_changes(in_manuscript, &applied.changes));
+                    self.added.saturating_sub(entry.added);
+                    self.deleted.saturating_sub(entry.deleted);
+                    self.bucket_mut(entry.in_manuscript).sub_diff(entry.added, entry.deleted);
+                    self.note_active(now_unix);
+                }
+                Cause::Redo { kind, seq } => {
+                    if !kind.counts_as_writing() {
+                        continue;
+                    }
+                    let entry = self
+                        .steps
+                        .get(&seq)
+                        .copied()
+                        .unwrap_or_else(|| StepEntry::from_forward_changes(in_manuscript, &applied.changes));
+                    self.added.add(entry.added);
+                    self.deleted.add(entry.deleted);
+                    self.bucket_mut(entry.in_manuscript).add_diff(entry.added, entry.deleted);
+                    self.note_active(now_unix);
+                }
+            }
+        }
+    }
+
+    pub fn reset(&mut self, day: Day) {
+        self.session_id = util::new_ulid();
+        self.day = day;
+        self.manuscript_net = DualCount::ZERO;
+        self.other_net = DualCount::ZERO;
+        self.added = DualUnsigned::ZERO;
+        self.deleted = DualUnsigned::ZERO;
+        self.active_secs = 0;
+        self.last_edit_at = None;
+        self.steps.clear();
+    }
+
+    /// Handles a change in the current history day (TG-9, TG-12).
+    /// Returns `true` if the session was restarted.
+    pub fn maybe_rollover(&mut self, current_day: Day, restart_on_day_change: bool) -> bool {
+        if current_day == self.day {
+            return false;
+        }
+        if restart_on_day_change {
+            self.reset(current_day);
+            true
+        } else {
+            self.day = current_day;
+            false
+        }
+    }
+}
+
+/// Summary statistics for the manuscript, a document or a selection (§10.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub counts: Counts,
+    pub documents: usize,
+}
+
+impl Stats {
+    pub fn avg_doc_length(&self, basis: CountBasis) -> usize {
+        if self.documents == 0 { 0 } else { self.counts.primary(basis) / self.documents }
+    }
+
+    /// Estimated reading time in minutes, rounded up (Appendix D).
+    pub fn reading_minutes(&self, cpm: u32) -> usize {
+        if self.counts.no_whitespace == 0 {
+            0
+        } else {
+            self.counts.no_whitespace.div_ceil(cpm.max(1) as usize)
+        }
+    }
+}
+
+/// The writing day `now` belongs to in `offset`, given `day_start_hour` (TG-12).
+pub fn history_day_at(now: Timestamp, offset: time::UtcOffset, day_start_hour: u8) -> Day {
+    let local = now.at_offset(offset);
+    let cutoff = day_start_hour.min(23);
+    let date = local.date();
+    if local.hour() < cutoff { date.previous_day().unwrap_or(date) } else { date }
+}
+
+/// The writing day `now` belongs to in the writer's local offset (TG-12).
+pub fn history_day(now: Timestamp, day_start_hour: u8) -> Day {
+    history_day_at(now, timestamp::local_offset(), day_start_hour)
+}
+
+/// Tracks which targets have already fired their one-time reached notice (TG-8).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetNoticeTracker {
+    manuscript: Option<usize>,
+    session: Option<usize>,
+    docs: HashMap<ItemId, usize>,
+}
+
+impl TargetNoticeTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn seed_manuscript(&mut self, current: usize, target: Option<usize>) {
+        seed_slot(&mut self.manuscript, current, target);
+    }
+
+    pub fn check_manuscript(&mut self, current: usize, target: Option<usize>) -> bool {
+        check_slot(&mut self.manuscript, current, target)
+    }
+
+    pub fn seed_session(&mut self, current: i64, target: Option<usize>) {
+        seed_slot(&mut self.session, current.max(0) as usize, target);
+    }
+
+    pub fn check_session(&mut self, current: i64, target: Option<usize>) -> bool {
+        check_slot(&mut self.session, current.max(0) as usize, target)
+    }
+
+    pub fn reset_session(&mut self) {
+        self.session = None;
+    }
+
+    pub fn seed_doc(&mut self, id: &ItemId, current: usize, target: Option<usize>) {
+        match target {
+            Some(t) if t > 0 && current >= t => {
+                self.docs.insert(id.clone(), t);
+            }
+            _ => {
+                self.docs.remove(id);
+            }
+        }
+    }
+
+    pub fn check_doc(&mut self, id: &ItemId, current: usize, target: Option<usize>) -> bool {
+        let Some(t) = target.filter(|&t| t > 0) else {
+            self.docs.remove(id);
+            return false;
+        };
+        if self.docs.get(id) == Some(&t) {
+            return false;
+        }
+        if current >= t {
+            self.docs.insert(id.clone(), t);
+            true
+        } else {
+            self.docs.remove(id);
+            false
+        }
+    }
+}
+
+fn seed_slot(slot: &mut Option<usize>, current: usize, target: Option<usize>) {
+    match target {
+        Some(t) if t > 0 && current >= t => *slot = Some(t),
+        _ => *slot = None,
+    }
+}
+
+fn check_slot(slot: &mut Option<usize>, current: usize, target: Option<usize>) -> bool {
+    let Some(t) = target.filter(|&t| t > 0) else {
+        *slot = None;
+        return false;
+    };
+    if *slot == Some(t) {
+        return false;
+    }
+    if current >= t {
+        *slot = Some(t);
+        true
+    } else {
+        *slot = None;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffer::Buffer;
+    use crate::doc::{Document, Paragraph, Pos};
+    use crate::edit::{self, InsertMode};
+    use crate::history::{Selection, Sequence, StepKind};
+    use crate::notation;
+
+    fn day(y: i32, m: u8, d: u8) -> Day {
+        Day::from_calendar_date(y, time::Month::try_from(m).unwrap(), d).unwrap()
+    }
+
+    #[test]
+    fn document_target_invariants() {
+        assert_eq!(DocumentTarget::new(0, None), None);
+        assert_eq!(DocumentTarget::new(0, Some(100)), None);
+        let t = DocumentTarget::new(3000, None).unwrap();
+        assert_eq!((t.chars(), t.max_chars()), (3000, None));
+        let t = DocumentTarget::new(3000, Some(6000)).unwrap();
+        assert_eq!((t.chars(), t.max_chars()), (3000, Some(6000)));
+        let t = DocumentTarget::new(3000, Some(3000)).unwrap();
+        assert_eq!((t.chars(), t.max_chars()), (3000, Some(3000)));
+        let t = DocumentTarget::new(3000, Some(2999)).unwrap();
+        assert_eq!((t.chars(), t.max_chars()), (3000, None));
+        let t = DocumentTarget::new(3000, Some(0)).unwrap();
+        assert_eq!((t.chars(), t.max_chars()), (3000, None));
+    }
+
+    #[test]
+    fn weekday_set_round_trips_and_toggles() {
+        assert_eq!(WeekdaySet::default(), WeekdaySet::ALL);
+        assert!(!WeekdaySet::ALL.is_empty());
+        assert!(WeekdaySet::EMPTY.is_empty());
+        let mut set = WeekdaySet::from_toml_names(["mon", "wed", "fri", "bogus"]);
+        assert_eq!(set.to_toml_names(), vec!["mon", "wed", "fri"]);
+        set.toggle(Weekday::Wed);
+        set.toggle(Weekday::Sun);
+        assert_eq!(set.to_toml_names(), vec!["mon", "fri", "sun"]);
+        for d in Weekday::ALL {
+            assert_eq!(Weekday::from_toml_name(d.toml_name()), Some(d));
+            assert!(d.key().starts_with("weekday."));
+        }
+        assert_eq!(Weekday::from_toml_name("monday"), None);
+    }
+
+    #[test]
+    fn project_targets_daily_needed_and_effective_session() {
+        let mon = day(2026, 11, 2);
+        let sun = day(2026, 11, 8);
+        let next_mon = day(2026, 11, 9);
+        let no_sun = WeekdaySet::ALL.with(Weekday::Sun, false);
+
+        let mut pt = ProjectTargets {
+            manuscript: NonZeroUsize::new(10_000),
+            deadline: Some(sun),
+            writing_days: no_sun,
+            session: Some(SessionTarget::Daily),
+        };
+        assert!(!pt.is_default());
+        assert_eq!(pt.remaining_writing_days(mon), Some(6));
+        assert_eq!(pt.daily_needed(0, mon), Some(1667));
+        assert_eq!(pt.effective_session(0, mon), Some(1667));
+        assert_eq!(pt.daily_needed(10_000, mon), Some(0));
+        assert_eq!(pt.daily_needed(12_000, mon), Some(0));
+        assert_eq!(pt.remaining_writing_days(sun), Some(0));
+        assert_eq!(pt.daily_needed(5_000, sun), None);
+        assert_eq!(pt.daily_needed(10_000, sun), Some(0));
+        let sat = day(2026, 11, 7);
+        pt.deadline = Some(sat);
+        assert_eq!(pt.remaining_writing_days(sat), Some(1));
+        assert_eq!(pt.daily_needed(7_500, sat), Some(2_500));
+        assert_eq!(pt.remaining_writing_days(next_mon), None);
+        assert_eq!(pt.daily_needed(0, next_mon), None);
+        assert_eq!(pt.effective_session(0, next_mon), None);
+        pt.session = SessionTarget::fixed(2000);
+        assert_eq!(pt.effective_session(0, next_mon), Some(2000));
+        assert_eq!(SessionTarget::fixed(0), None);
+        pt.deadline = None;
+        pt.session = Some(SessionTarget::Daily);
+        assert_eq!(pt.daily_needed(0, mon), None);
+        assert_eq!(pt.effective_session(0, mon), None);
+    }
+
+    #[test]
+    fn target_status_progress_never_rounds_up_to_100_early() {
+        assert_eq!(TargetStatus::progress(0, 3000, None), TargetStatus::Progress { ratio: 0.0, percent: 0 });
+        match TargetStatus::progress(2999, 3000, None) {
+            TargetStatus::Progress { ratio, percent } => {
+                assert_eq!(percent, 99);
+                assert!(ratio > 0.99 && ratio < 1.0);
+            }
+            other => panic!("expected Progress, got {other:?}"),
+        }
+        match TargetStatus::progress(999_999, 1_000_000, None) {
+            TargetStatus::Progress { percent, .. } => assert_eq!(percent, 99),
+            other => panic!("expected Progress, got {other:?}"),
+        }
+        assert_eq!(TargetStatus::progress(3000, 3000, None), TargetStatus::Met { percent: 100 });
+        assert_eq!(TargetStatus::progress(6000, 3000, Some(6000)), TargetStatus::Met { percent: 200 });
+        assert_eq!(TargetStatus::progress(6001, 3000, Some(6000)), TargetStatus::Over { percent: 200, max: 6000 });
+    }
+
+    #[test]
+    fn session_ledger_typing_ime_delete_cut_paste_and_whitespace() {
+        let mut buf = Buffer::new(Document::new(), false, Sequence::new());
+        let mut ledger = SessionLedger::new(day(2026, 11, 11));
+        let mut t = 1_000i64;
+
+        let sel = Selection::caret(Pos::new(0, 0));
+        let e = buf.replace(StepKind::Typing, sel.range(), &[Paragraph::new("\u{3000}あいう")], InsertMode::Typed, sel).unwrap();
+        ledger.record_delta(&buf.take_delta().unwrap(), true, t);
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 3, all: 4 });
+        assert_eq!(ledger.added(), DualUnsigned { no_whitespace: 3, all: 4 });
+        assert_eq!(ledger.deleted(), DualUnsigned::ZERO);
+
+        t += 30;
+        let at = Selection::caret(e.inserted_end);
+        let e = buf.replace(StepKind::Ime, at.range(), &[Paragraph::new("👍🏽e\u{301}")], InsertMode::Typed, at).unwrap();
+        ledger.record_delta(&buf.take_delta().unwrap(), true, t);
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 5, all: 6 });
+        assert_eq!(ledger.active_secs(), 30);
+
+        t += 120;
+        let del_range = Pos::new(0, "\u{3000}あ".len())..Pos::new(0, "\u{3000}あいう".len());
+        buf.replace(StepKind::Delete, del_range, &[Paragraph::default()], InsertMode::Typed, Selection::caret(e.inserted_end));
+        ledger.record_delta(&buf.take_delta().unwrap(), true, t);
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 3, all: 4 });
+        assert_eq!(ledger.added(), DualUnsigned { no_whitespace: 5, all: 6 });
+        assert_eq!(ledger.deleted(), DualUnsigned { no_whitespace: 2, all: 2 });
+        assert_eq!(ledger.active_secs(), 150);
+
+        t += 121;
+        let cut_range = Pos::new(0, 0)..Pos::new(0, "\u{3000}あ".len());
+        buf.replace(StepKind::Cut, cut_range, &[Paragraph::default()], InsertMode::Typed, Selection::default());
+        ledger.record_delta(&buf.take_delta().unwrap(), true, t);
+        let end = Pos::new(0, buf.doc().para(0).len());
+        buf.replace(StepKind::Paste, end..end, &[Paragraph::new("\u{3000}あ")], InsertMode::Paste, Selection::caret(end));
+        ledger.record_delta(&buf.take_delta().unwrap(), true, t + 5);
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 3, all: 4 });
+        assert_eq!(ledger.added(), DualUnsigned { no_whitespace: 6, all: 8 });
+        assert_eq!(ledger.deleted(), DualUnsigned { no_whitespace: 3, all: 4 });
+        assert_eq!(ledger.active_secs(), 155);
+    }
+
+    #[test]
+    fn session_ledger_merged_typing_undo_redo_and_bucket_preservation() {
+        let mut buf = Buffer::new(Document::new(), false, Sequence::new());
+        let mut ledger = SessionLedger::new(day(2026, 11, 11));
+        let cfg = crate::assists::AssistConfig {
+            bracket_pairing: false,
+            wrap_selection: false,
+            pairs: vec![],
+            convert_notation: false,
+            indent: false,
+            indent_suppressing: vec![],
+        };
+        let mut caret = Pos::new(0, 0);
+        for ch in ["a", "b", "c"] {
+            let sel = Selection::caret(caret);
+            let plan = crate::assists::on_insert(buf.doc(), sel, ch, false, buf.assist_state(), &cfg);
+            let after = buf.run(plan, sel);
+            caret = after.head;
+            ledger.record_delta(&buf.take_delta().unwrap(), true, 100);
+        }
+        assert_eq!(buf.history().undo_len(), 1);
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 3, all: 3 });
+        assert_eq!(ledger.added(), DualUnsigned { no_whitespace: 3, all: 3 });
+
+        buf.undo();
+        ledger.record_delta(&buf.take_delta().unwrap(), false, 110);
+        assert_eq!(ledger.manuscript_net(), DualCount::ZERO);
+        assert_eq!(ledger.other_net(), DualCount::ZERO);
+        assert_eq!(ledger.added(), DualUnsigned::ZERO);
+        assert_eq!(ledger.deleted(), DualUnsigned::ZERO);
+
+        buf.redo();
+        ledger.record_delta(&buf.take_delta().unwrap(), false, 120);
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 3, all: 3 });
+        assert_eq!(ledger.other_net(), DualCount::ZERO);
+        assert_eq!(ledger.added(), DualUnsigned { no_whitespace: 3, all: 3 });
+    }
+
+    #[test]
+    fn session_ledger_replace_undo_redo_and_ignored_causes() {
+        let mut buf = Buffer::new(notation::read_document("あいう"), false, Sequence::new());
+        let mut ledger = SessionLedger::new(day(2026, 11, 11));
+
+        let r = Pos::new(0, "あ".len())..Pos::new(0, "あい".len());
+        buf.replace(StepKind::Paste, r, &[Paragraph::new("えお")], InsertMode::Paste, Selection::default());
+        ledger.record_delta(&buf.take_delta().unwrap(), false, 1000);
+        assert_eq!(ledger.other_net(), DualCount { no_whitespace: 1, all: 1 });
+        assert_eq!(ledger.added(), DualUnsigned { no_whitespace: 2, all: 2 });
+        assert_eq!(ledger.deleted(), DualUnsigned { no_whitespace: 1, all: 1 });
+
+        buf.undo();
+        ledger.record_delta(&buf.take_delta().unwrap(), false, 1010);
+        assert_eq!(ledger.other_net(), DualCount::ZERO);
+        assert_eq!(ledger.added(), DualUnsigned::ZERO);
+        assert_eq!(ledger.deleted(), DualUnsigned::ZERO);
+
+        buf.redo();
+        ledger.record_delta(&buf.take_delta().unwrap(), false, 1020);
+        assert_eq!(ledger.other_net(), DualCount { no_whitespace: 1, all: 1 });
+        assert_eq!(ledger.added(), DualUnsigned { no_whitespace: 2, all: 2 });
+        assert_eq!(ledger.deleted(), DualUnsigned { no_whitespace: 1, all: 1 });
+
+        buf.command(StepKind::Command, Selection::default(), |d| {
+            let (ch, sel) = edit::format_indentation(d, 0..1, &[], Selection::default());
+            (ch, sel, ())
+        });
+        ledger.record_delta(&buf.take_delta().unwrap(), true, 1030);
+        assert_eq!(ledger.manuscript_net(), DualCount::ZERO);
+        assert_eq!(ledger.active_secs(), 20);
+
+        buf.reset(notation::read_document("まったく別の本文"));
+        ledger.record_delta(&buf.take_delta().unwrap(), true, 1040);
+        assert_eq!(ledger.manuscript_net(), DualCount::ZERO);
+        assert_eq!(ledger.other_net(), DualCount { no_whitespace: 1, all: 1 });
+        assert_eq!(ledger.active_secs(), 20);
+    }
+
+    #[test]
+    fn session_ledger_reset_and_day_rollover() {
+        let d1 = day(2026, 11, 11);
+        let d2 = day(2026, 11, 12);
+        let mut ledger = SessionLedger::new(d1);
+        let id1 = ledger.session_id().to_string();
+
+        let mut buf = Buffer::new(Document::new(), false, Sequence::new());
+        buf.replace(StepKind::Paste, Pos::new(0, 0)..Pos::new(0, 0), &[Paragraph::new("物語")], InsertMode::Paste, Selection::default());
+        ledger.record_delta(&buf.take_delta().unwrap(), true, 500);
+        assert_eq!(ledger.manuscript_net().no_whitespace, 2);
+
+        assert!(!ledger.maybe_rollover(d1, true));
+        assert!(!ledger.maybe_rollover(d2, false));
+        assert_eq!(ledger.day(), d2);
+        assert_eq!(ledger.session_id(), id1);
+        assert_eq!(ledger.manuscript_net().no_whitespace, 2);
+
+        let d3 = day(2026, 11, 13);
+        assert!(ledger.maybe_rollover(d3, true));
+        assert_eq!(ledger.day(), d3);
+        assert_ne!(ledger.session_id(), id1);
+        assert_eq!(ledger.manuscript_net(), DualCount::ZERO);
+        assert_eq!(ledger.added(), DualUnsigned::ZERO);
+        assert_eq!(ledger.active_secs(), 0);
+        assert_eq!(ledger.last_edit_at(), None);
+
+        buf.undo();
+        ledger.record_delta(&buf.take_delta().unwrap(), true, 600);
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: -2, all: -2 });
+        assert_eq!(ledger.added(), DualUnsigned::ZERO);
+    }
+
+    #[test]
+    fn history_day_boundaries() {
+        let jst = time::UtcOffset::from_hms(9, 0, 0).unwrap();
+        let before = Timestamp::parse("2026-11-12T03:59:59+09:00").unwrap();
+        let at = Timestamp::parse("2026-11-12T04:00:00+09:00").unwrap();
+        let after = Timestamp::parse("2026-11-12T04:00:01+09:00").unwrap();
+        assert_eq!(history_day_at(before, jst, 4), day(2026, 11, 11));
+        assert_eq!(history_day_at(at, jst, 4), day(2026, 11, 12));
+        assert_eq!(history_day_at(after, jst, 4), day(2026, 11, 12));
+        let midnight = Timestamp::parse("2026-11-12T00:00:00+09:00").unwrap();
+        assert_eq!(history_day_at(midnight, jst, 0), day(2026, 11, 12));
+        let new_year_late = Timestamp::parse("2026-01-01T02:00:00+09:00").unwrap();
+        assert_eq!(history_day_at(new_year_late, jst, 4), day(2025, 12, 31));
+    }
+
+    #[test]
+    fn stats_averages_and_reading_time() {
+        let empty = Stats::default();
+        assert_eq!(empty.avg_doc_length(CountBasis::NoWhitespace), 0);
+        assert_eq!(empty.reading_minutes(500), 0);
+
+        let stats = Stats {
+            counts: Counts { no_whitespace: 1001, all: 1200, paragraphs: 10, paper_lines: 60 },
+            documents: 4,
+        };
+        assert_eq!(stats.avg_doc_length(CountBasis::NoWhitespace), 250);
+        assert_eq!(stats.avg_doc_length(CountBasis::All), 300);
+        assert_eq!(stats.reading_minutes(500), 3);
+        assert_eq!(stats.reading_minutes(1001), 1);
+        assert_eq!(stats.reading_minutes(0), 1001);
+    }
+
+    #[test]
+    fn target_notice_tracker_fires_once_and_resets_when_raised() {
+        let mut tracker = TargetNoticeTracker::new();
+        tracker.seed_manuscript(5000, Some(3000));
+        assert!(!tracker.check_manuscript(5000, Some(3000)));
+        assert!(!tracker.check_manuscript(5500, Some(3000)));
+        assert!(!tracker.check_manuscript(5500, Some(6000)));
+        assert!(tracker.check_manuscript(6000, Some(6000)));
+        assert!(!tracker.check_manuscript(6000, Some(6000)));
+        assert!(!tracker.check_manuscript(5900, Some(6000)));
+        assert!(!tracker.check_manuscript(6100, Some(6000)));
+
+        assert!(!tracker.check_session(-50, Some(500)));
+        assert!(!tracker.check_session(499, Some(500)));
+        assert!(tracker.check_session(500, Some(500)));
+        assert!(!tracker.check_session(600, Some(500)));
+        tracker.seed_session(400, Some(500));
+        assert!(tracker.check_session(500, Some(500)));
+        tracker.reset_session();
+        assert!(tracker.check_session(500, Some(500)));
+
+        let id = ItemId::generate();
+        tracker.seed_doc(&id, 3000, Some(3000));
+        assert!(!tracker.check_doc(&id, 3000, Some(3000)));
+        assert!(!tracker.check_doc(&id, 3000, Some(4000)));
+        assert!(tracker.check_doc(&id, 4000, Some(4000)));
+        assert!(!tracker.check_doc(&id, 4000, Some(4000)));
+        assert!(!tracker.check_doc(&id, 4000, None));
+        assert!(tracker.check_doc(&id, 4000, Some(4000)));
+    }
+}

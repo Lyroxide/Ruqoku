@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription};
 
+use ruqoku_core::buffer::Delta;
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, ParaKey, Paragraph};
 use ruqoku_core::project::{
@@ -11,10 +13,20 @@ use ruqoku_core::project::{
 };
 use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::settings::AssistSettings;
+use ruqoku_core::targets::{
+    self, DocumentTarget, ProjectTargets, SessionLedger, SessionTarget, Stats, TargetNoticeTracker,
+};
 use ruqoku_core::timestamp::{Day, Timestamp};
 use ruqoku_core::warnings;
 use ruqoku_core::watch::{Batch, FolderWatcher};
 use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, FirstEditWatch, Translate};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReachedTarget {
+    Manuscript(usize),
+    Session(usize),
+    Document { item: ItemId, target: usize },
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectEvent {
@@ -27,6 +39,7 @@ pub enum ProjectEvent {
     PlainChanged(ItemId, TextKind, String),
     PlainSaved(ItemId),
     SnapshotTaken(ItemId, SnapshotInfo),
+    TargetReached(ReachedTarget),
 }
 
 pub enum DocState {
@@ -46,6 +59,9 @@ pub struct ProjectModel {
     next_load: u64,
     hidden: Vec<ItemId>,
     daily: Daily,
+    session: SessionLedger,
+    notice_tracker: TargetNoticeTracker,
+    manuscript_seeded: bool,
     watcher: Option<FolderWatcher>,
     scanning: bool,
     again: Batch,
@@ -73,8 +89,12 @@ impl ProjectModel {
             this.sync_docs(cx);
             this.snapshot_settings(cx);
         })];
+        let (snapshot_limit, day_start_hour) = {
+            let s = cx.global::<EditorConfig>().settings();
+            (s.snapshot_limit as usize, s.day_start_hour)
+        };
         let mut project = project;
-        project.set_snapshot_limit(cx.global::<EditorConfig>().settings().snapshot_limit as usize);
+        project.set_snapshot_limit(snapshot_limit);
         let root = project.root().to_path_buf();
         let start = cx.background_spawn(async move { FolderWatcher::start(&root) });
         cx.spawn(async move |this, cx| {
@@ -83,6 +103,7 @@ impl ProjectModel {
             let _ = this.update(cx, |m, _| m.watcher = watcher.ok());
         })
         .detach();
+        let today = targets::history_day(Timestamp::now(), day_start_hour);
         let mut m = ProjectModel {
             project,
             docs: HashMap::new(),
@@ -92,12 +113,18 @@ impl ProjectModel {
             next_load: 0,
             hidden: Vec::new(),
             daily: Daily::today(),
+            session: SessionLedger::new(today),
+            notice_tracker: TargetNoticeTracker::new(),
+            manuscript_seeded: false,
             watcher: None,
             scanning: false,
             again: Batch::default(),
             _subs: subs,
         };
         m.count_on_disk(cx);
+        if m.counts.reading.is_empty() {
+            let _ = m.manuscript_stats(cx);
+        }
         m
     }
 
@@ -118,8 +145,10 @@ impl ProjectModel {
         let r = f(&mut self.project);
         if self.project.revision() != before {
             self.sync_docs(cx);
-            self.counts.manuscript = None;
+            self.counts.manuscript_stats = None;
             self.count_on_disk(cx);
+            self.reseed_doc_targets(cx);
+            self.reseed_manuscript_if_complete(cx);
             cx.notify();
         }
         r
@@ -189,9 +218,107 @@ impl ProjectModel {
 
     pub fn update_manifest(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Manifest)) {
         self.project.update_manifest(f);
-        self.counts.manuscript = None;
+        self.counts.manuscript_stats = None;
         self.sync_docs(cx);
+        self.reseed_doc_targets(cx);
+        self.reseed_project_targets(cx);
         cx.notify();
+    }
+
+    pub fn update_targets(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProjectTargets)) {
+        self.project.update_manifest(|m| f(&mut m.targets));
+        self.reseed_project_targets(cx);
+        cx.notify();
+    }
+
+    pub fn session(&self) -> &SessionLedger {
+        &self.session
+    }
+
+    pub fn session_count(&self, _cx: &App) -> i64 {
+        let basis = self.project.manifest().primary_count;
+        self.session.manuscript_net().primary(basis)
+    }
+
+    pub fn remaining_writing_days(&self, cx: &App) -> Option<usize> {
+        let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
+        let today = targets::history_day(Timestamp::now(), day_start);
+        self.project.manifest().targets.remaining_writing_days(today)
+    }
+
+    pub fn daily_needed(&mut self, cx: &App) -> Option<usize> {
+        let current = self.manuscript_count(cx)?;
+        let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
+        let today = targets::history_day(Timestamp::now(), day_start);
+        self.project.manifest().targets.daily_needed(current, today)
+    }
+
+    pub fn effective_session_target(&mut self, cx: &App) -> Option<usize> {
+        let targets = self.project.manifest().targets.clone();
+        match targets.session? {
+            SessionTarget::Fixed(n) => Some(n.get()),
+            SessionTarget::Daily => {
+                let current = self.manuscript_count(cx)?;
+                let session = self.session_count(cx);
+                let baseline = (current as i64 - session).max(0) as usize;
+                let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
+                let today = targets::history_day(Timestamp::now(), day_start);
+                targets.daily_needed(baseline, today)
+            }
+        }
+    }
+
+    pub fn reset_session(&mut self, cx: &mut Context<Self>) {
+        let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
+        let today = targets::history_day(Timestamp::now(), day_start);
+        self.session.reset(today);
+        self.notice_tracker.reset_session();
+        cx.notify();
+    }
+
+    pub fn check_day_rollover(&mut self, cx: &mut Context<Self>) -> bool {
+        let (day_start, restart) = {
+            let s = cx.global::<EditorConfig>().settings();
+            (s.day_start_hour, s.restart_session_on_day_change)
+        };
+        let today = targets::history_day(Timestamp::now(), day_start);
+        let restarted = self.session.maybe_rollover(today, restart);
+        if restarted {
+            self.notice_tracker.reset_session();
+            cx.notify();
+        }
+        restarted
+    }
+
+    fn reseed_doc_target(&mut self, id: &ItemId, cx: &App) {
+        let basis = self.project.manifest().primary_count;
+        let target = self.project.item(id).and_then(|it| it.target).map(DocumentTarget::chars);
+        if let Some(c) = self.counts(id, cx) {
+            self.notice_tracker.seed_doc(id, c.primary(basis), target);
+        }
+    }
+
+    fn reseed_doc_targets(&mut self, cx: &App) {
+        let ids: Vec<ItemId> = self.docs.keys().cloned().collect();
+        for id in ids {
+            self.reseed_doc_target(&id, cx);
+        }
+    }
+
+    fn reseed_manuscript_if_complete(&mut self, cx: &App) {
+        if self.manuscript_seeded
+            && let Some(ms_count) = self.manuscript_count(cx)
+        {
+            let target = self.project.manifest().targets.manuscript.map(NonZeroUsize::get);
+            self.notice_tracker.seed_manuscript(ms_count, target);
+        }
+    }
+
+    fn reseed_project_targets(&mut self, cx: &App) {
+        self.reseed_manuscript_if_complete(cx);
+        let sess_target = self.effective_session_target(cx).filter(|&t| t > 0);
+        let sess_count = self.session_count(cx);
+        self.notice_tracker.seed_session(sess_count, sess_target);
     }
 
     /// The document's buffer when it is open; otherwise it is read on the
@@ -241,21 +368,64 @@ impl ProjectModel {
         let item = id.clone();
         let sub = cx.subscribe(&model, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
             DocEvent::FirstEdit(before) => this.first_edit(&item, before.clone(), cx),
-            DocEvent::Edited(_) => {
-                this.queue_text(&item, cx);
-                this.counts.manuscript = None;
-                cx.emit(ProjectEvent::TextChanged(item.clone()));
-            }
+            DocEvent::Edited(delta) => this.on_doc_edited(&item, delta, cx),
             DocEvent::Reset(_) => {
-                this.counts.manuscript = None;
+                this.counts.manuscript_stats = None;
+                this.reseed_doc_target(&item, cx);
+                this.reseed_manuscript_if_complete(cx);
                 cx.emit(ProjectEvent::TextChanged(item.clone()));
             }
             DocEvent::Flush => this.project.queue().flush_soon(),
         });
         self.doc_subs.insert(id.clone(), sub);
         self.docs.insert(id.clone(), model.clone());
+        self.reseed_doc_target(id, cx);
         self.watch_daily(id, &model, cx);
         model
+    }
+
+    fn on_doc_edited(&mut self, item: &ItemId, delta: &Arc<Delta>, cx: &mut Context<Self>) {
+        self.queue_text(item, cx);
+        self.counts.manuscript_stats = None;
+        self.check_day_rollover(cx);
+        let in_manuscript = self.project.in_manuscript(item)
+            && self.project.item(item).is_some_and(|i| i.include_in_export);
+        let now_unix = Timestamp::now().datetime().unix_timestamp();
+        self.session.record_delta(delta, in_manuscript, now_unix);
+
+        let notify = cx.global::<EditorConfig>().settings().notify_target;
+        let basis = self.project.manifest().primary_count;
+
+        let doc_target = self.project.item(item).and_then(|it| it.target).map(DocumentTarget::chars);
+        if let Some(c) = self.counts(item, cx)
+            && self.notice_tracker.check_doc(item, c.primary(basis), doc_target)
+            && notify
+            && let Some(target) = doc_target
+        {
+            cx.emit(ProjectEvent::TargetReached(ReachedTarget::Document { item: item.clone(), target }));
+        }
+
+        let session_target = self.effective_session_target(cx).filter(|&t| t > 0);
+        let session_count = self.session_count(cx);
+        if self.notice_tracker.check_session(session_count, session_target)
+            && notify
+            && let Some(target) = session_target
+        {
+            cx.emit(ProjectEvent::TargetReached(ReachedTarget::Session(target)));
+        }
+
+        if self.manuscript_seeded {
+            let ms_target = self.project.manifest().targets.manuscript.map(NonZeroUsize::get);
+            if let Some(ms_count) = self.manuscript_count(cx)
+                && self.notice_tracker.check_manuscript(ms_count, ms_target)
+                && notify
+                && let Some(target) = ms_target
+            {
+                cx.emit(ProjectEvent::TargetReached(ReachedTarget::Manuscript(target)));
+            }
+        }
+
+        cx.emit(ProjectEvent::TextChanged(item.clone()));
     }
 
     /// The batch of outside changes gathered since the last (AS-11), with
@@ -312,12 +482,14 @@ impl ProjectModel {
                     cx.emit(ProjectEvent::PlainChanged(t.id.clone(), t.kind, text.clone()));
                 }
             }
-            self.counts.manuscript = None;
+            self.counts.manuscript_stats = None;
             cx.emit(ProjectEvent::TextChanged(t.id.clone()));
         }
         if r.tree {
             self.sync_docs(cx);
-            self.counts.manuscript = None;
+            self.counts.manuscript_stats = None;
+            self.reseed_doc_targets(cx);
+            self.reseed_project_targets(cx);
             cx.notify();
         }
         self.count_on_disk(cx);
@@ -586,7 +758,10 @@ impl ProjectModel {
             };
             self.counts.disk.insert(id, c);
         }
-        self.counts.manuscript = None;
+        self.counts.manuscript_stats = None;
+        if !self.manuscript_seeded {
+            let _ = self.manuscript_stats(cx);
+        }
         if self.project.repairs().len() != repairs {
             cx.emit(ProjectEvent::Repaired);
         }
@@ -628,31 +803,44 @@ impl ProjectModel {
         n
     }
 
-    /// The manuscript's count on the project's primary basis (TG-4). It is
-    /// summed again only after an edit, a change to the tree or the project
-    /// settings, or the arrival of background counts. While documents are
-    /// still being counted it is the last complete total, or None before
-    /// there is one.
-    pub fn manuscript_count(&mut self, cx: &App) -> Option<usize> {
-        if let Some(n) = self.counts.manuscript {
-            return Some(n);
+    /// Full manuscript statistics across all documents under Manuscript with
+    /// "Include in export" on (TG-4, §10.4). Cached until the next edit, tree
+    /// change, manifest update or background count completion.
+    pub fn manuscript_stats(&mut self, cx: &App) -> Option<Stats> {
+        if let Some(s) = self.counts.manuscript_stats {
+            return Some(s);
         }
-        let basis = self.project.manifest().primary_count;
-        let mut total = Some(0);
-        for id in self.project.manuscript_documents() {
-            match self.counts(&id, cx) {
-                Some(c) => total = total.map(|t| t + c.primary(basis)),
+        let mut counts = Counts::default();
+        let docs = self.project.manuscript_documents();
+        let mut complete = true;
+        for id in &docs {
+            match self.counts(id, cx) {
+                Some(c) => counts.add(&c),
                 None => {
-                    total = None;
+                    complete = false;
                     break;
                 }
             }
         }
-        if total.is_some() {
-            self.counts.manuscript = total;
-            self.counts.last_manuscript = total;
+        if complete {
+            let stats = Stats { counts, documents: docs.len() };
+            self.counts.manuscript_stats = Some(stats);
+            self.counts.last_manuscript_stats = Some(stats);
+            if !self.manuscript_seeded {
+                self.manuscript_seeded = true;
+                let basis = self.project.manifest().primary_count;
+                let target = self.project.manifest().targets.manuscript.map(NonZeroUsize::get);
+                self.notice_tracker.seed_manuscript(stats.counts.primary(basis), target);
+            }
+            return Some(stats);
         }
-        total.or(self.counts.last_manuscript)
+        self.counts.last_manuscript_stats
+    }
+
+    /// The manuscript's count on the project's primary basis (TG-4).
+    pub fn manuscript_count(&mut self, cx: &App) -> Option<usize> {
+        let basis = self.project.manifest().primary_count;
+        self.manuscript_stats(cx).map(|s| s.counts.primary(basis))
     }
 
     /// The texts of a subject to convert, in tree order (§3.4), keeping only
@@ -705,8 +893,8 @@ struct CountCache {
     disk: HashMap<ItemId, Counts>,
     reading: HashSet<ItemId>,
     open: HashMap<ItemId, OpenCounts>,
-    manuscript: Option<usize>,
-    last_manuscript: Option<usize>,
+    manuscript_stats: Option<Stats>,
+    last_manuscript_stats: Option<Stats>,
     warnings: HashMap<ItemId, ((u64, Vec<char>), usize)>,
 }
 

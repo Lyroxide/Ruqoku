@@ -71,6 +71,22 @@ pub enum StepKind {
     Command,
 }
 
+impl StepKind {
+    /// Whether this edit counts as writing in session and history figures (TG-10, TG-16).
+    pub fn counts_as_writing(self) -> bool {
+        matches!(
+            self,
+            StepKind::Typing
+                | StepKind::Ime
+                | StepKind::Delete
+                | StepKind::Break
+                | StepKind::Paste
+                | StepKind::Cut
+                | StepKind::Assist
+        )
+    }
+}
+
 /// Bookkeeping an assist step needs when undone (TA-14).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssistUndoInfo {

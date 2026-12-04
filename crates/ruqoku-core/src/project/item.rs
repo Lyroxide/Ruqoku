@@ -7,6 +7,7 @@ use toml_edit::{DocumentMut, Item as TItem, value};
 
 use crate::i18n::Lang;
 use crate::order;
+use crate::targets::DocumentTarget;
 use crate::timestamp::Timestamp;
 use crate::util;
 
@@ -124,6 +125,8 @@ pub struct Item {
     pub status: Option<String>,
     /// Keywords of the manifest, by ID (MD-4).
     pub keywords: Vec<String>,
+    /// Per-document character target (TG-5, §19.5).
+    pub target: Option<DocumentTarget>,
     pub trash: Option<TrashInfo>,
     pub(super) toml: DocumentMut,
     /// Exists in memory only: new, or recreated or recovered on load, and not
@@ -145,6 +148,7 @@ impl Item {
             label: None,
             status: None,
             keywords: Vec::new(),
+            target: None,
             trash: None,
             toml: DocumentMut::new(),
             memory_only: true,
@@ -171,6 +175,22 @@ impl Item {
         }
         if self.kind.has_text() {
             d["indent_assist"] = value(util::name_of(&self.indent_assist));
+        }
+        match self.target {
+            Some(t) => {
+                let mut tbl = d.get("target").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
+                tbl["chars"] = value(t.chars() as i64);
+                match t.max_chars() {
+                    Some(m) => tbl["max_chars"] = value(m as i64),
+                    None => {
+                        tbl.remove("max_chars");
+                    }
+                }
+                d["target"] = TItem::Table(tbl);
+            }
+            None => {
+                d.remove("target");
+            }
         }
         match &self.trash {
             Some(t) => {
@@ -210,6 +230,11 @@ impl Item {
             .and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
+        let target = d.get("target").and_then(|t| t.as_table_like()).and_then(|t| {
+            let chars = t.get("chars").and_then(|v| v.as_integer()).and_then(|n| usize::try_from(n).ok())?;
+            let max_chars = t.get("max_chars").and_then(|v| v.as_integer()).and_then(|n| usize::try_from(n).ok());
+            DocumentTarget::new(chars, max_chars)
+        });
         Ok(Item {
             id,
             kind,
@@ -222,6 +247,7 @@ impl Item {
             label: str_of("label"),
             status: str_of("status"),
             keywords,
+            target,
             trash,
             toml: d,
             memory_only: false,

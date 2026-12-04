@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::str::FromStr;
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item as TItem, Table, value};
@@ -8,7 +9,8 @@ use crate::count::CountBasis;
 use crate::export::{ExportOptions, Site};
 use crate::i18n::Lang;
 use crate::settings::AssistSettings;
-use crate::timestamp::Timestamp;
+use crate::targets::{ProjectTargets, SessionTarget, WeekdaySet};
+use crate::timestamp::{self, Timestamp};
 use crate::util;
 
 #[derive(Debug, thiserror::Error)]
@@ -75,6 +77,8 @@ pub struct Manifest {
     pub use_app_assists: bool,
     /// Project-level typing-assist overrides, applied when `use_app_assists` is false (§15).
     pub assists: Option<AssistSettings>,
+    /// Manuscript and session targets (§10.2, §19.4).
+    pub targets: ProjectTargets,
     /// The renamable titles of the label and status fields (MD-2).
     pub label_title: String,
     pub status_title: String,
@@ -113,6 +117,7 @@ impl Manifest {
             trash,
             use_app_assists: true,
             assists: None,
+            targets: ProjectTargets::default(),
             label_title: lang.t("field.label"),
             status_title: lang.t("field.status"),
             labels: LABELS
@@ -239,6 +244,7 @@ impl Manifest {
         if let Some(t) = d.get_mut("assists").and_then(|v| v.as_table_mut()) {
             write_assists(t, self.assists.as_ref());
         }
+        write_targets(&mut d, &self.targets);
         tbl(&mut d, "fields");
         d["fields"]["label_title"] = value(&self.label_title);
         d["fields"]["status_title"] = value(&self.status_title);
@@ -290,6 +296,7 @@ impl Manifest {
             separator_line: s_of(get("export", "separator_line")).unwrap_or_default(),
             use_app_assists: get("assists", "use_app_defaults").and_then(|v| v.as_bool()).unwrap_or(true),
             assists: d.get("assists").and_then(|v| v.as_table_like()).and_then(read_assists),
+            targets: d.get("targets").and_then(|v| v.as_table_like()).map(read_targets).unwrap_or_default(),
             manuscript: root("manuscript")?,
             research: root("research")?,
             trash: root("trash")?,
@@ -426,6 +433,59 @@ fn read_assists(t: &dyn toml_edit::TableLike) -> Option<AssistSettings> {
     })
 }
 
+fn write_targets(d: &mut DocumentMut, targets: &ProjectTargets) {
+    let mut tbl = d.get("targets").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
+    match targets.manuscript {
+        Some(n) => tbl["manuscript"] = value(n.get() as i64),
+        None => {
+            tbl.remove("manuscript");
+        }
+    }
+    match targets.deadline {
+        Some(day) => tbl["deadline"] = timestamp::day_to_toml(day),
+        None => {
+            tbl.remove("deadline");
+        }
+    }
+    if targets.writing_days == WeekdaySet::ALL {
+        tbl.remove("writing_days");
+    } else {
+        tbl["writing_days"] = value(targets.writing_days.to_toml_names().into_iter().collect::<toml_edit::Array>());
+    }
+    match targets.session {
+        Some(SessionTarget::Fixed(n)) => tbl["session"] = value(n.get() as i64),
+        Some(SessionTarget::Daily) => tbl["session"] = value("daily"),
+        None => {
+            tbl.remove("session");
+        }
+    }
+    if tbl.is_empty() {
+        d.remove("targets");
+    } else {
+        d["targets"] = TItem::Table(tbl);
+    }
+}
+
+fn read_targets(t: &dyn toml_edit::TableLike) -> ProjectTargets {
+    let manuscript =
+        t.get("manuscript").and_then(|v| v.as_integer()).and_then(|n| usize::try_from(n).ok()).and_then(NonZeroUsize::new);
+    let deadline = timestamp::day_from_toml(t.get("deadline"));
+    let writing_days = match t.get("writing_days").and_then(|v| v.as_array()) {
+        Some(arr) => WeekdaySet::from_toml_names(arr.iter().filter_map(|v| v.as_str())),
+        None => WeekdaySet::ALL,
+    };
+    let session = t.get("session").and_then(|v| {
+        if let Some(n) = v.as_integer() {
+            usize::try_from(n).ok().and_then(SessionTarget::fixed)
+        } else if v.as_str() == Some("daily") {
+            Some(SessionTarget::Daily)
+        } else {
+            None
+        }
+    });
+    ProjectTargets { manuscript, deadline, writing_days, session }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,5 +522,59 @@ mod tests {
         assert!(!back.use_app_assists);
         assert_eq!(back.assists, m.assists);
         assert_eq!(back.effective_assists(&app), m.assists.clone().unwrap());
+    }
+
+    #[test]
+    fn project_targets_toml_round_trip_and_unknown_keys() {
+        use crate::targets::Weekday;
+        use crate::timestamp::Day;
+
+        let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
+        let mut m = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja);
+        assert!(m.targets.is_default());
+        let initial = m.to_toml();
+        assert!(!initial.contains("[targets]"), "{initial}");
+
+        let deadline = Day::from_calendar_date(2027, time::Month::March, 31).unwrap();
+        m.targets = ProjectTargets {
+            manuscript: NonZeroUsize::new(120_000),
+            deadline: Some(deadline),
+            writing_days: WeekdaySet::ALL.with(Weekday::Sun, false),
+            session: SessionTarget::fixed(2000),
+        };
+        let toml = m.to_toml();
+        assert!(toml.contains("manuscript = 120000"), "{toml}");
+        assert!(toml.contains("deadline = 2027-03-31"), "{toml}");
+        assert!(!toml.contains("\"2027-03-31\""), "deadline should be a TOML local date: {toml}");
+        assert!(toml.contains("session = 2000"), "{toml}");
+        let back = Manifest::from_toml(&toml, Lang::Ja).unwrap();
+        assert_eq!(back.targets, m.targets);
+
+        let with_extra = toml
+            .replace("session = 2000", "session = \"daily\"\nfuture_target_key = \"keep\"")
+            .replace("deadline = 2027-03-31", "deadline = \"2027-03-31\"");
+        let mut back = Manifest::from_toml(&with_extra, Lang::Ja).unwrap();
+        assert_eq!(back.targets.session, Some(SessionTarget::Daily));
+        assert_eq!(back.targets.deadline, Some(deadline));
+        let rewritten = back.to_toml();
+        assert!(rewritten.contains("session = \"daily\""), "{rewritten}");
+        assert!(rewritten.contains("deadline = 2027-03-31"), "{rewritten}");
+        assert!(rewritten.contains("future_target_key = \"keep\""), "{rewritten}");
+
+        back.targets = ProjectTargets::default();
+        let kept_unknown = back.to_toml();
+        assert!(kept_unknown.contains("[targets]") && kept_unknown.contains("future_target_key = \"keep\""), "{kept_unknown}");
+        assert!(!kept_unknown.contains("manuscript = 120000"), "{kept_unknown}");
+        assert!(!kept_unknown.contains("deadline"), "{kept_unknown}");
+        assert!(!kept_unknown.contains("writing_days"), "{kept_unknown}");
+        assert!(!kept_unknown.contains("session"), "{kept_unknown}");
+
+        m.targets = ProjectTargets::default();
+        let cleared = m.to_toml();
+        assert!(!cleared.contains("[targets]"), "{cleared}");
+
+        m.targets.writing_days = WeekdaySet::EMPTY;
+        let empty_days = Manifest::from_toml(&m.to_toml(), Lang::Ja).unwrap();
+        assert_eq!(empty_days.targets.writing_days, WeekdaySet::EMPTY);
     }
 }

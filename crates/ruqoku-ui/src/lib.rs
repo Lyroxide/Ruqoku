@@ -18,6 +18,7 @@ pub mod settings_page;
 pub mod shortcuts;
 pub mod snapshot_prompt;
 pub mod start;
+pub mod stats_popover;
 pub mod theme;
 pub mod tree;
 pub mod value_settings;

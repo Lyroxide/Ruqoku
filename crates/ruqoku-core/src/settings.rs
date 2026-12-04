@@ -187,8 +187,7 @@ pub enum TreeLabel {
     Tint,
 }
 
-/// What the trailing badge of a tree row shows (§4.3, §15). Target
-/// progress joins these with targets (§10.2).
+/// What the trailing badge of a tree row shows (§4.3, §10.2, §15).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeBadge {
@@ -197,6 +196,8 @@ pub enum TreeBadge {
     /// The characters of the item and its descendants, on the project's primary count.
     Chars,
     Status,
+    /// Progress toward the item's document target (§10.2).
+    Target,
 }
 
 /// How the Continuous view draws a boundary between documents (CV-2).
@@ -333,6 +334,10 @@ impl AssistSettings {
 
 /// The range of automatic snapshots kept per document (SN-4).
 pub const SNAPSHOT_LIMIT: (u32, u32) = (1, 999);
+/// The range of the hour a writing day starts at (TG-12).
+pub const DAY_START_HOUR: (u8, u8) = (0, 23);
+/// The range of reading speed in characters per minute (§10.4, §15).
+pub const READING_SPEED: (u32, u32) = (100, 5000);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -374,6 +379,14 @@ pub struct AppSettings {
     pub snapshot_daily: bool,
     /// SN-4: the automatic snapshots each document keeps.
     pub snapshot_limit: u32,
+    /// TG-8: show a one-time notice when a target is reached.
+    pub notify_target: bool,
+    /// TG-12: local hour (0–23) when a writing day begins.
+    pub day_start_hour: u8,
+    /// TG-9: automatically restart the session when the writing day changes.
+    pub restart_session_on_day_change: bool,
+    /// §10.4: reading speed in characters per minute for reading-time estimates.
+    pub reading_speed: u32,
 }
 
 impl Default for AppSettings {
@@ -407,6 +420,10 @@ impl Default for AppSettings {
             tree_click_scrolls: true,
             snapshot_daily: false,
             snapshot_limit: 20,
+            notify_target: true,
+            day_start_hour: 4,
+            restart_session_on_day_change: false,
+            reading_speed: 500,
         }
     }
 }
@@ -456,6 +473,8 @@ impl AppSettings {
         self.horizontal = self.horizontal.clamped();
         self.caret_width = finite_or(self.caret_width, 2.0).clamp(1.0, 4.0);
         self.snapshot_limit = self.snapshot_limit.clamp(SNAPSHOT_LIMIT.0, SNAPSHOT_LIMIT.1);
+        self.day_start_hour = self.day_start_hour.clamp(DAY_START_HOUR.0, DAY_START_HOUR.1);
+        self.reading_speed = self.reading_speed.clamp(READING_SPEED.0, READING_SPEED.1);
         self
     }
 
@@ -513,6 +532,10 @@ mod tests {
         s2.tree_click_scrolls = false;
         s2.snapshot_daily = true;
         s2.snapshot_limit = 5;
+        s2.notify_target = false;
+        s2.day_start_hour = 6;
+        s2.restart_session_on_day_change = true;
+        s2.reading_speed = 600;
         s2.save_to(&p).unwrap();
         let (s3, err) = AppSettings::load_from(&p);
         assert!(err.is_none());
@@ -524,10 +547,26 @@ mod tests {
         assert!(text.contains("show_fullwidth_spaces = true"), "{text}");
         assert!(text.contains("tree_badge = \"chars\""), "{text}");
         assert!(text.contains("continuous_boundary = \"space\""), "{text}");
-        std::fs::write(&p, "snapshot_limit = 0\n[vertical]\nsize = 200.0\n").unwrap();
+        assert!(text.contains("notify_target = false"), "{text}");
+        assert!(text.contains("day_start_hour = 6"), "{text}");
+        assert!(text.contains("restart_session_on_day_change = true"), "{text}");
+        assert!(text.contains("reading_speed = 600"), "{text}");
+        std::fs::write(
+            &p,
+            "tree_badge = \"target\"\nsnapshot_limit = 0\nday_start_hour = 99\nreading_speed = 10\n[vertical]\nsize = 200.0\n",
+        )
+        .unwrap();
         let (s4, _) = AppSettings::load_from(&p);
         assert_eq!(s4.vertical.size, 48.0);
         assert_eq!((s4.snapshot_limit, s4.snapshot_daily), (1, false));
+        assert_eq!(s4.tree_badge, TreeBadge::Target);
+        assert!(s4.notify_target);
+        assert_eq!(s4.day_start_hour, DAY_START_HOUR.1);
+        assert!(!s4.restart_session_on_day_change);
+        assert_eq!(s4.reading_speed, READING_SPEED.0);
+        std::fs::write(&p, "reading_speed = 99999\n").unwrap();
+        let (s4_hi, _) = AppSettings::load_from(&p);
+        assert_eq!(s4_hi.reading_speed, READING_SPEED.1);
         assert_eq!(s4.vertical.font, FamilyId::Bundled("noto-serif-jp".into()));
         assert!(s4.reopen_last);
         assert!(s4.continuous_titles && s4.tree_click_scrolls);

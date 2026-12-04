@@ -29,6 +29,7 @@ pub use item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
 pub use manifest::{Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS};
 pub use rescan::{Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
+pub use crate::targets::{DocumentTarget, ProjectTargets};
 
 use crate::count;
 use crate::doc::Document;

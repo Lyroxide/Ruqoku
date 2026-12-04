@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const RESERVED: &[&str] =
-    &["count.paper", "count.paragraphs", "count.reading", "unit.minutes", "unit.pages", "mark.standard"];
+const RESERVED: &[&str] = &["mark.standard"];
 
 const FILE_EXTENSIONS: &[&str] = &["json", "ruqoku", "toml", "txt"];
 

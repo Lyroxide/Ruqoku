@@ -22,6 +22,7 @@ use ruqoku_core::project::{
     DropAt, ItemId, ItemKind, MetaChange, Nudge, Outcome, Place, Project, StoreError, display_title,
 };
 use ruqoku_core::settings::{TreeBadge, TreeLabel};
+use ruqoku_core::targets::TargetStatus;
 use ruqoku_editor::keymap::context::TREE;
 use ruqoku_editor::{EditorConfig, Translate};
 
@@ -101,6 +102,12 @@ struct Renaming {
     item: ItemId,
     input: Entity<InputState>,
     _subs: Vec<Subscription>,
+}
+
+#[derive(Clone)]
+enum RowBadge {
+    Text(String),
+    Target { status: TargetStatus, label: String },
 }
 
 pub struct TreeView {
@@ -218,8 +225,12 @@ impl TreeView {
         cx.global::<EditorConfig>().settings().tree_badge
     }
 
+    fn badge_needs_counts(cx: &App) -> bool {
+        matches!(Self::badge(cx), TreeBadge::Chars | TreeBadge::Target)
+    }
+
     fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
-        if Self::badge(cx) != TreeBadge::Chars {
+        if !Self::badge_needs_counts(cx) {
             return;
         }
         match ev {
@@ -903,13 +914,13 @@ impl TreeView {
         self.create(kind, None, window, cx);
     }
 
-    fn badges(&mut self, rows: &[(ItemId, usize)], cx: &mut Context<Self>) -> Vec<Option<String>> {
+    fn badges(&mut self, rows: &[(ItemId, usize)], cx: &mut Context<Self>) -> Vec<Option<RowBadge>> {
         match Self::badge(cx) {
             TreeBadge::None => vec![None; rows.len()],
             TreeBadge::Status => {
                 let p = self.project.read(cx).project();
                 let m = p.manifest();
-                let name = |id: &ItemId| Some(m.status(p.item(id)?.status.as_deref()?)?.name.clone());
+                let name = |id: &ItemId| Some(RowBadge::Text(m.status(p.item(id)?.status.as_deref()?)?.name.clone()));
                 rows.iter().map(|(id, _)| name(id)).collect()
             }
             TreeBadge::Chars => self.project.update(cx, |m, cx| {
@@ -928,7 +939,37 @@ impl TreeView {
                             }
                         }
                     }
-                    out.push((known && !docs.is_empty()).then(|| i18n::format_int(sum)));
+                    out.push((known && !docs.is_empty()).then(|| RowBadge::Text(i18n::format_int(sum))));
+                }
+                if !unknown.is_empty() {
+                    m.ensure_counted(&unknown, cx);
+                }
+                out
+            }),
+            TreeBadge::Target => self.project.update(cx, |m, cx| {
+                let basis = m.project().manifest().primary_count;
+                let (mut out, mut unknown) = (Vec::with_capacity(rows.len()), Vec::new());
+                for (id, _) in rows {
+                    let target = m.project().item(id).filter(|it| it.kind.has_text()).and_then(|it| it.target);
+                    let Some(t) = target else {
+                        out.push(None);
+                        continue;
+                    };
+                    match m.counts(id, cx) {
+                        Some(c) => {
+                            let status = TargetStatus::progress(c.primary(basis), t.chars(), t.max_chars());
+                            let percent = match status {
+                                TargetStatus::Progress { percent, .. }
+                                | TargetStatus::Met { percent }
+                                | TargetStatus::Over { percent, .. } => percent,
+                            };
+                            out.push(Some(RowBadge::Target { status, label: format!("{percent}%") }));
+                        }
+                        None => {
+                            unknown.push(id.clone());
+                            out.push(None);
+                        }
+                    }
                 }
                 if !unknown.is_empty() {
                     m.ensure_counted(&unknown, cx);
@@ -1044,7 +1085,27 @@ impl TreeView {
                 .child(Icon::new(icon).small().text_color(c.muted))
                 .when_some(dot, |d, col| d.child(div().size(px(7.0)).flex_none().rounded_full().bg(col)))
                 .child(title)
-                .when_some(badge, |d, b| d.child(div().flex_none().max_w(px(96.0)).truncate().text_xs().text_color(c.muted).child(b)))
+                .when_some(badge, |d, b| match b {
+                    RowBadge::Text(text) => {
+                        d.child(div().flex_none().max_w(px(96.0)).truncate().text_xs().text_color(c.muted).child(text))
+                    }
+                    RowBadge::Target { status, label } => {
+                        let tone = match status {
+                            TargetStatus::Over { .. } => c.warning,
+                            TargetStatus::Met { .. } => c.success,
+                            TargetStatus::Progress { .. } => c.muted,
+                        };
+                        d.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(widgets::target_bar(status, Some(34.0), 4.0, &c))
+                                .child(div().text_xs().text_color(tone).child(label)),
+                        )
+                    }
+                })
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.click(&id_click, ev, window, cx)))
                 .on_mouse_down(
                     MouseButton::Middle,

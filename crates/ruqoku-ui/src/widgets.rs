@@ -4,11 +4,14 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    PromptLevel, Role, SharedString, Stateful, Styled, Subscription, Window, div, prelude::*, px,
+    App, Context, Div, ElementId, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, PromptLevel, Rgba, Role, SharedString, Stateful, Styled, Subscription, Window, div, prelude::*, px,
+    relative,
 };
 
+use ruqoku_core::i18n;
 use ruqoku_core::project::MetaChange;
+use ruqoku_core::targets::TargetStatus;
 use ruqoku_editor::keymap::ActiveKeymap;
 use ruqoku_editor::{EditorConfig, Translate};
 
@@ -240,4 +243,72 @@ pub fn placeholder<V: 'static, I: Placeholder>(
             input.update(cx, |i, cx| i.show_placeholder(lang.t(key), window, cx));
         }
     })
+}
+
+fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    let a = Rgba::from(from);
+    let b = Rgba::from(to);
+    Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+    .into()
+}
+
+/// Reusable target progress bar (TG-5): moves from neutral to accent as it fills,
+/// turns success at 100%, and warning when over an optional upper limit.
+pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chrome) -> Div {
+    let (fill_ratio, fill_color) = match status {
+        TargetStatus::Progress { ratio, .. } => {
+            let r = ratio.clamp(0.0, 1.0);
+            (r, blend_hsla(c.muted, c.accent, r))
+        }
+        TargetStatus::Met { .. } => (1.0, c.success),
+        TargetStatus::Over { .. } => (1.0, c.warning),
+    };
+    let track = div().h(px(height)).rounded_full().bg(c.border.opacity(0.75)).overflow_hidden();
+    let track = match width {
+        Some(w) => track.w(px(w)).flex_none(),
+        None => track.w_full(),
+    };
+    let fill = div().h_full().rounded_full().bg(fill_color);
+    let fill = if fill_ratio >= 1.0 { fill.w_full() } else { fill.w(relative(fill_ratio)) };
+    track.child(fill)
+}
+
+/// Parses a non-negative integer from user input, accepting ASCII or full-width digits
+/// and ignoring commas and spaces.
+pub fn parse_count(s: &str) -> Option<usize> {
+    let mut digits = String::new();
+    for ch in s.trim().chars() {
+        match ch {
+            '0'..='9' => digits.push(ch),
+            '０'..='９' => digits.push(char::from(b'0' + (ch as u32 - '０' as u32) as u8)),
+            ',' | '、' | '_' | ' ' | '\u{3000}' => {}
+            _ => return None,
+        }
+    }
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+pub fn format_signed_int(n: i64) -> String {
+    if n < 0 {
+        format!("−{}", i18n::format_int(n.unsigned_abs() as usize))
+    } else {
+        i18n::format_int(n as usize)
+    }
+}
+
+pub fn format_signed_chars(lang: i18n::Lang, n: i64) -> String {
+    if n < 0 {
+        format!("−{}", lang.format_chars(n.unsigned_abs() as usize))
+    } else {
+        lang.format_chars(n as usize)
+    }
 }

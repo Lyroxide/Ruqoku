@@ -191,6 +191,7 @@ impl RuqokuApp {
                     window,
                     |this: &mut Self, _, ev: &WorkspaceEvent, window, cx| match ev {
                         WorkspaceEvent::OpenSettings => this.open_settings(&OpenSettings, window, cx),
+                        WorkspaceEvent::OpenTargets => this.open_settings_at(Some(Category::Targets), window, cx),
                         WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
                     },
                 ));
@@ -469,6 +470,10 @@ impl RuqokuApp {
         }
     }
 
+    fn open_targets(&mut self, _: &OpenTargets, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Some(Category::Targets), window, cx);
+    }
+
     fn open_recent(&mut self, a: &OpenRecentProject, window: &mut Window, cx: &mut Context<Self>) {
         self.open_path(&a.path, false, window, cx);
     }
@@ -522,6 +527,7 @@ impl Render for RuqokuApp {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_keyboard_shortcuts))
             .on_action(cx.listener(Self::open_project_settings))
+            .on_action(cx.listener(Self::open_targets))
             .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_settings))
             .size_full()

@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,10 +22,12 @@ use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
-    Accent, AppSettings, AssistSettings, BoundaryStyle, ModeAppearance, Palette, SNAPSHOT_LIMIT, TabInserts, Tcy,
-    ThemeChoice, TreeBadge, TreeLabel, paths,
+    Accent, AppSettings, AssistSettings, BoundaryStyle, DAY_START_HOUR, ModeAppearance, Palette, READING_SPEED,
+    SNAPSHOT_LIMIT, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel, paths,
 };
+use ruqoku_core::targets::{ProjectTargets, SessionTarget, Weekday, WeekdaySet};
 use ruqoku_core::text::Strictness;
+use ruqoku_core::timestamp;
 use ruqoku_core::util;
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::context::SETTINGS;
@@ -48,19 +51,21 @@ pub enum Category {
     Assists,
     Structure,
     Snapshots,
+    Targets,
     Fonts,
     Keyboard,
     Project,
 }
 
 impl Category {
-    const ALL: [Category; 9] = [
+    const ALL: [Category; 10] = [
         Category::General,
         Category::Editor,
         Category::Typesetting,
         Category::Assists,
         Category::Structure,
         Category::Snapshots,
+        Category::Targets,
         Category::Fonts,
         Category::Keyboard,
         Category::Project,
@@ -74,6 +79,7 @@ impl Category {
             Category::Assists => "settings.assists",
             Category::Structure => "settings.structure",
             Category::Snapshots => "inspector.snapshots",
+            Category::Targets => "settings.targets",
             Category::Fonts => "settings.fonts",
             Category::Keyboard => "settings.keyboard",
             Category::Project => "settings.project",
@@ -138,6 +144,13 @@ enum ProjectField {
     Separator,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionTargetMode {
+    None,
+    Fixed,
+    Daily,
+}
+
 struct PendingCollection {
     path: PathBuf,
     file_name: String,
@@ -169,6 +182,10 @@ pub struct SettingsPage {
     title: Option<Entity<InputState>>,
     author: Option<Entity<InputState>>,
     separator: Option<Entity<InputState>>,
+    ms_target: Option<Entity<InputState>>,
+    deadline: Option<Entity<InputState>>,
+    deadline_invalid: bool,
+    session_fixed: Option<Entity<InputState>>,
     values: Option<Entity<ValueSettings>>,
     shortcuts: Entity<ShortcutEditor>,
     _subs: Vec<Subscription>,
@@ -265,6 +282,7 @@ impl SettingsPage {
         }));
         let (mut title, mut author, mut separator, mut values) = (None, None, None, None);
         let (mut proj_pairs, mut proj_closing) = (None, None);
+        let (mut ms_target, mut deadline, mut session_fixed) = (None, None, None);
         if let Some(p) = project.as_ref().and_then(|p| p.upgrade()) {
             let m = p.read(cx).project().manifest().clone();
             let pa = p.read(cx).effective_assists(cx);
@@ -283,6 +301,36 @@ impl SettingsPage {
                     }
                 }));
             }
+            let ms_val = m.targets.manuscript.map(|n| n.get().to_string()).unwrap_or_default();
+            let ms_in = cx.new(|cx| InputState::new(window, cx).default_value(ms_val));
+            subs.push(widgets::placeholder(&ms_in, "target.chars_placeholder", window, cx));
+            subs.push(cx.subscribe(&ms_in, |this: &mut Self, i, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.commit_ms_target(&i, cx);
+                }
+            }));
+            let dl_val = m.targets.deadline.map(timestamp::format_day).unwrap_or_default();
+            let dl_in = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD").default_value(dl_val));
+            subs.push(cx.subscribe(&dl_in, |this: &mut Self, i, ev: &InputEvent, cx| match ev {
+                InputEvent::Change => {
+                    let raw = i.read(cx).value().trim().to_string();
+                    this.deadline_invalid = !raw.is_empty() && timestamp::parse_day(&raw).is_none();
+                    cx.notify();
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => this.commit_deadline(&i, cx),
+                _ => {}
+            }));
+            let sf_val = match m.targets.session {
+                Some(SessionTarget::Fixed(n)) => n.get().to_string(),
+                _ => String::new(),
+            };
+            let sf_in = cx.new(|cx| InputState::new(window, cx).default_value(sf_val));
+            subs.push(widgets::placeholder(&sf_in, "target.chars_placeholder", window, cx));
+            subs.push(cx.subscribe(&sf_in, |this: &mut Self, i, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.commit_session_fixed(&i, cx);
+                }
+            }));
             let pp = cx.new(|cx| InputState::new(window, cx).default_value(pa.pairs.clone()));
             let pc = cx.new(|cx| InputState::new(window, cx).default_value(pa.warn_closing.clone()));
             subs.push(cx.subscribe(&pp, |this: &mut Self, i, ev: &InputEvent, cx| {
@@ -310,6 +358,9 @@ impl SettingsPage {
             title = Some(t);
             author = Some(a);
             separator = Some(sep);
+            ms_target = Some(ms_in);
+            deadline = Some(dl_in);
+            session_fixed = Some(sf_in);
             values = Some(cx.new(|cx| ValueSettings::new(&p, window, cx)));
             proj_pairs = Some(pp);
             proj_closing = Some(pc);
@@ -333,6 +384,10 @@ impl SettingsPage {
             title,
             author,
             separator,
+            ms_target,
+            deadline,
+            deadline_invalid: false,
+            session_fixed,
             values,
             shortcuts: cx.new(|cx| ShortcutEditor::new(window, cx)),
             _subs: subs,
@@ -359,6 +414,72 @@ impl SettingsPage {
         });
     }
 
+    fn update_project_targets(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProjectTargets)) {
+        if let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) {
+            p.update(cx, |p, cx| p.update_targets(cx, f));
+            cx.notify();
+        }
+    }
+
+    fn commit_ms_target(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let raw = input.read(cx).value().trim().to_string();
+        let next = if raw.is_empty() {
+            Some(None)
+        } else {
+            widgets::parse_count(&raw).map(NonZeroUsize::new)
+        };
+        if let Some(val) = next
+            && p.read(cx).project().manifest().targets.manuscript != val
+        {
+            self.update_project_targets(cx, |t| t.manuscript = val);
+        }
+    }
+
+    fn commit_deadline(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let raw = input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.deadline_invalid = false;
+            if p.read(cx).project().manifest().targets.deadline.is_some() {
+                self.update_project_targets(cx, |t| t.deadline = None);
+            }
+            cx.notify();
+            return;
+        }
+        match timestamp::parse_day(&raw) {
+            Some(day) => {
+                self.deadline_invalid = false;
+                if p.read(cx).project().manifest().targets.deadline != Some(day) {
+                    self.update_project_targets(cx, |t| t.deadline = Some(day));
+                }
+                cx.notify();
+            }
+            None => {
+                self.deadline_invalid = true;
+                cx.notify();
+            }
+        }
+    }
+
+    fn commit_session_fixed(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        if !matches!(p.read(cx).project().manifest().targets.session, Some(SessionTarget::Fixed(_))) {
+            return;
+        }
+        let raw = input.read(cx).value().trim().to_string();
+        let next = if raw.is_empty() {
+            Some(None)
+        } else {
+            widgets::parse_count(&raw).map(SessionTarget::fixed)
+        };
+        if let Some(val) = next
+            && p.read(cx).project().manifest().targets.session != val
+        {
+            self.update_project_targets(cx, |t| t.session = val);
+        }
+    }
+
     pub fn commit_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fields = [
             (ProjectField::Title, self.title.clone()),
@@ -369,6 +490,15 @@ impl SettingsPage {
             if let Some(input) = input {
                 self.commit_field(field, &input, cx);
             }
+        }
+        if let Some(i) = self.ms_target.clone() {
+            self.commit_ms_target(&i, cx);
+        }
+        if let Some(i) = self.deadline.clone() {
+            self.commit_deadline(&i, cx);
+        }
+        if let Some(i) = self.session_fixed.clone() {
+            self.commit_session_fixed(&i, cx);
         }
         if let Some(v) = &self.values {
             v.update(cx, |v, cx| v.commit_all(window, cx));
@@ -402,6 +532,10 @@ impl SettingsPage {
 
     pub fn show_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Category::Fonts, window, cx);
+    }
+
+    pub fn show_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Category::Targets, window, cx);
     }
 
     pub fn font_search(&self) -> &Entity<InputState> {
@@ -1618,6 +1752,7 @@ impl SettingsPage {
             (TreeBadge::None, lang.t("meta.none")),
             (TreeBadge::Chars, lang.t("settings.tree_badge_chars")),
             (TreeBadge::Status, status),
+            (TreeBadge::Target, lang.t("settings.tree_badge_target")),
         ];
         let boundaries = vec![
             (BoundaryStyle::Line, lang.t("settings.boundary_line")),
@@ -1702,6 +1837,294 @@ impl SettingsPage {
                 move |s| s.snapshot_limit = def.snapshot_limit,
             ),
         ]
+    }
+
+    fn targets(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+        let lang = cx.lang();
+        let s = cx.global::<EditorConfig>().settings().clone();
+        let def = AppSettings::default();
+        let (day_min, day_max) = DAY_START_HOUR;
+        let (speed_min, speed_max) = READING_SPEED;
+        let mut out = vec![
+            Self::toggle_row(
+                c,
+                "settings.notify_target",
+                "tg-notify",
+                s.notify_target,
+                def.notify_target,
+                cx,
+                |s, v| s.notify_target = v,
+            ),
+            Self::stepper_row(
+                c,
+                "settings.day_start_hour",
+                "tg-day-start",
+                format!("{:02}:00", s.day_start_hour),
+                s.day_start_hour != def.day_start_hour,
+                cx,
+                move |s, d| {
+                    let next = (s.day_start_hour as i32 + d).clamp(day_min as i32, day_max as i32) as u8;
+                    s.day_start_hour = next;
+                },
+                move |s| s.day_start_hour = def.day_start_hour,
+            ),
+            Self::toggle_row(
+                c,
+                "settings.restart_session_on_day_change",
+                "tg-restart-day",
+                s.restart_session_on_day_change,
+                def.restart_session_on_day_change,
+                cx,
+                |s, v| s.restart_session_on_day_change = v,
+            ),
+            Self::stepper_row(
+                c,
+                "settings.reading_speed",
+                "tg-reading-speed",
+                i18n::format_int(s.reading_speed as usize),
+                s.reading_speed != def.reading_speed,
+                cx,
+                move |s, d| {
+                    let next = (s.reading_speed as i32 + d * 50).clamp(speed_min as i32, speed_max as i32) as u32;
+                    s.reading_speed = next;
+                },
+                move |s| s.reading_speed = def.reading_speed,
+            ),
+        ];
+
+        out.push(Self::heading_entry(c, "settings.project_targets", cx));
+        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
+            out.push(Entry {
+                terms: terms_of(&["settings.project_targets", "settings.no_project"]),
+                heading: false,
+                element: div()
+                    .py_3()
+                    .text_sm()
+                    .text_color(c.muted)
+                    .child(lang.t("settings.no_project"))
+                    .into_any_element(),
+            });
+            return out;
+        };
+
+        let targets = p.read(cx).project().manifest().targets.clone();
+        let ms_count = p.update(cx, |m, cx| m.manuscript_count(cx));
+        let remaining_days = p.read(cx).remaining_writing_days(cx);
+        let daily_needed = p.update(cx, |m, cx| m.daily_needed(cx));
+        let session_count = p.read(cx).session_count(cx);
+
+        if let Some(ms_in) = self.ms_target.clone() {
+            let ms_reset = ms_in.clone();
+            out.push(Entry {
+                terms: terms_of(&["target.manuscript", "settings.targets"]),
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "tg-manuscript",
+                    lang.t("target.manuscript"),
+                    div()
+                        .w(px(160.0))
+                        .child(Input::new(&ms_in).xsmall().aria_label(lang.t("target.manuscript"))),
+                    targets.manuscript.is_some(),
+                    cx,
+                    move |this, window, cx| {
+                        ms_reset.update(cx, |i, cx| i.set_value("", window, cx));
+                        this.update_project_targets(cx, |t| t.manuscript = None);
+                    },
+                ),
+            });
+        }
+
+        if let Some(dl_in) = self.deadline.clone() {
+            let dl_reset = dl_in.clone();
+            let hint: Option<(String, bool)> = if self.deadline_invalid {
+                Some((lang.t("target.deadline_invalid"), true))
+            } else if let Some(dl) = targets.deadline {
+                let date = timestamp::format_day(dl);
+                match (targets.manuscript, remaining_days, ms_count) {
+                    (_, None, _) => Some((lang.t_args("target.deadline_passed", &[("date", &date)]), true)),
+                    (Some(goal), Some(_), Some(cur)) if cur >= goal.get() => {
+                        Some((lang.t_args("target.deadline_met", &[("date", &date)]), false))
+                    }
+                    (Some(_), Some(0), _) => Some((lang.t_args("target.deadline_no_days", &[("date", &date)]), true)),
+                    (Some(_), Some(days), _) => {
+                        let daily = daily_needed.unwrap_or(0);
+                        Some((
+                            lang.t_args(
+                                "target.deadline_pace",
+                                &[
+                                    ("date", &date),
+                                    ("days", &i18n::format_int(days)),
+                                    ("daily", &lang.format_chars(daily)),
+                                ],
+                            ),
+                            false,
+                        ))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let control = div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_1()
+                .child(div().w(px(160.0)).child(Input::new(&dl_in).xsmall().aria_label(lang.t("target.deadline"))))
+                .when_some(hint, |d, (text, warn)| {
+                    d.child(div().text_xs().text_color(if warn { c.warning } else { c.muted }).child(text))
+                });
+            out.push(Entry {
+                terms: terms_of(&["target.deadline", "settings.targets"]),
+                heading: false,
+                element: Self::row_with_reset(
+                    c,
+                    "tg-deadline",
+                    lang.t("target.deadline"),
+                    control,
+                    targets.deadline.is_some(),
+                    cx,
+                    move |this, window, cx| {
+                        this.deadline_invalid = false;
+                        dl_reset.update(cx, |i, cx| i.set_value("", window, cx));
+                        this.update_project_targets(cx, |t| t.deadline = None);
+                    },
+                ),
+            });
+        }
+
+        let mut days_row = div().id("tg-writing-days").role(Role::Group).flex().flex_wrap().gap_1().justify_end();
+        for (i, day) in Weekday::ALL.into_iter().enumerate() {
+            let on = targets.writing_days.contains(day);
+            days_row = days_row.child(
+                Button::new(SharedString::from(format!("tg-day-{i}")))
+                    .xsmall()
+                    .label(lang.t(day.key()))
+                    .selected(on)
+                    .toggled(on)
+                    .when(!on, |b| b.ghost())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_project_targets(cx, |t| t.writing_days.toggle(day));
+                    })),
+            );
+        }
+        out.push(Entry {
+            terms: terms_of(&["target.writing_days", "settings.targets"]),
+            heading: false,
+            element: Self::row_with_reset(
+                c,
+                "tg-writing-days",
+                lang.t("target.writing_days"),
+                days_row,
+                targets.writing_days != WeekdaySet::ALL,
+                cx,
+                |this, _, cx| this.update_project_targets(cx, |t| t.writing_days = WeekdaySet::ALL),
+            ),
+        });
+
+        let session_mode = match targets.session {
+            None => SessionTargetMode::None,
+            Some(SessionTarget::Fixed(_)) => SessionTargetMode::Fixed,
+            Some(SessionTarget::Daily) => SessionTargetMode::Daily,
+        };
+        let mode_options = vec![
+            (SessionTargetMode::None, lang.t("meta.none"), true),
+            (SessionTargetMode::Fixed, lang.t("target.session_fixed"), true),
+            (SessionTargetMode::Daily, lang.t("target.session_daily"), true),
+        ];
+        let sf_for_mode = self.session_fixed.clone();
+        let mode_control = widgets::choices("tg-session-mode", mode_options, session_mode, cx, move |this, m, window, cx| {
+            match m {
+                SessionTargetMode::None => this.update_project_targets(cx, |t| t.session = None),
+                SessionTargetMode::Fixed => {
+                    let existing = sf_for_mode
+                        .as_ref()
+                        .and_then(|i| widgets::parse_count(i.read(cx).value().as_ref()))
+                        .filter(|&n| n > 0)
+                        .unwrap_or(1000);
+                    if let Some(i) = &sf_for_mode {
+                        i.update(cx, |s, cx| s.set_value(existing.to_string(), window, cx));
+                    }
+                    this.update_project_targets(cx, |t| t.session = SessionTarget::fixed(existing));
+                }
+                SessionTargetMode::Daily => {
+                    this.update_project_targets(cx, |t| t.session = Some(SessionTarget::Daily));
+                }
+            }
+        })
+        .justify_end();
+
+        let mut session_col = div().flex().flex_col().items_end().gap_1().child(mode_control);
+        match session_mode {
+            SessionTargetMode::Fixed => {
+                if let Some(sf_in) = &self.session_fixed {
+                    session_col = session_col.child(
+                        div()
+                            .w(px(160.0))
+                            .child(Input::new(sf_in).xsmall().aria_label(lang.t("target.session_fixed"))),
+                    );
+                }
+            }
+            SessionTargetMode::Daily => {
+                let note = match daily_needed {
+                    Some(n) => lang.t_args("target.daily_live", &[("n", &lang.format_chars(n))]),
+                    None => lang.t("target.daily_needs_deadline"),
+                };
+                session_col = session_col.child(div().text_xs().text_color(c.muted).child(note));
+            }
+            SessionTargetMode::None => {}
+        }
+        out.push(Entry {
+            terms: terms_of(&[
+                "target.session_target",
+                "target.session_fixed",
+                "target.session_daily",
+                "settings.targets",
+            ]),
+            heading: false,
+            element: Self::row_with_reset(
+                c,
+                "tg-session",
+                lang.t("target.session_target"),
+                session_col,
+                targets.session.is_some(),
+                cx,
+                |this, _, cx| this.update_project_targets(cx, |t| t.session = None),
+            ),
+        });
+
+        let session_label = widgets::format_signed_chars(lang, session_count);
+        let reset_msg = lang.t("target.session_reset");
+        out.push(Entry {
+            terms: terms_of(&["target.session", "cmd.reset_session"]),
+            heading: false,
+            element: Self::row(
+                c,
+                "tg-reset-session",
+                lang.t("target.session"),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().text_sm().text_color(c.muted).child(session_label))
+                    .child(
+                        Button::new("tg-reset-session-btn")
+                            .xsmall()
+                            .ghost()
+                            .label(lang.t("cmd.reset_session"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) {
+                                    p.update(cx, |p, cx| p.reset_session(cx));
+                                    cx.emit(SettingsEvent::Notice(reset_msg.clone(), false));
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            ),
+        });
+
+        out
     }
 
     fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
@@ -2201,6 +2624,7 @@ impl SettingsPage {
             Category::Assists => self.assists(c, cx),
             Category::Structure => self.structure(c, cx),
             Category::Snapshots => self.snapshots(c, cx),
+            Category::Targets => self.targets(c, cx),
             Category::Fonts => self.fonts(c, cx),
             Category::Keyboard => vec![Entry {
                 terms: terms_of(&["settings.keyboard", "cmd.open_keyboard_shortcuts", "shortcuts.reset_all"]),

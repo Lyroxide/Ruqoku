@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
@@ -14,6 +16,7 @@ use ruqoku_core::project::{ItemKind, WritingMode};
 use ruqoku_core::save_queue::SaveStatus;
 use ruqoku_core::layout::{self, Node};
 use ruqoku_core::keymap::Platform;
+use ruqoku_core::targets::TargetStatus;
 use ruqoku_core::workspace::WorkspaceState;
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::{self, context::WORKSPACE};
@@ -201,9 +204,37 @@ impl Workspace {
             SaveStatus::Conflict(p) => Some(p),
             _ => None,
         };
-        let manuscript = match self.manuscript_chars(cx) {
-            Some(n) => lang.t_args("status.manuscript", &[("n", &lang.format_chars(n))]),
-            None => lang.t("status.counting"),
+        let ms_count = self.manuscript_chars(cx);
+        let ms_target = self.project.read(cx).project().manifest().targets.manuscript.map(NonZeroUsize::get);
+        let (manuscript, ms_bar) = match ms_count {
+            Some(n) => match ms_target {
+                Some(goal) => (
+                    lang.t_args(
+                        "status.manuscript_target",
+                        &[("n", &i18n::format_int(n)), ("target", &lang.format_chars(goal))],
+                    ),
+                    Some(widgets::target_bar(TargetStatus::progress(n, goal, None), Some(42.0), 4.0, c)),
+                ),
+                None => (lang.t_args("status.manuscript", &[("n", &lang.format_chars(n))]), None),
+            },
+            None => (lang.t("status.counting"), None),
+        };
+        let session_count = self.project.read(cx).session_count(cx);
+        let session_target = self.project.update(cx, |p, cx| p.effective_session_target(cx)).filter(|&t| t > 0);
+        let (session_text, session_bar) = match session_target {
+            Some(goal) => (
+                lang.t_args(
+                    "status.session_target",
+                    &[("n", &widgets::format_signed_int(session_count)), ("target", &lang.format_chars(goal))],
+                ),
+                Some(widgets::target_bar(
+                    TargetStatus::progress(session_count.max(0) as usize, goal, None),
+                    Some(42.0),
+                    4.0,
+                    c,
+                )),
+            ),
+            None => (lang.t_args("status.session", &[("n", &widgets::format_signed_chars(lang, session_count))]), None),
         };
         let pane = self.active_pane().clone();
         let (item, mode) = {
@@ -246,7 +277,37 @@ impl Workspace {
                         .on_click(cx.listener(move |ws, _, window, cx| ws.open_compare(compare.clone(), window, cx))),
                 );
         }
-        left = left.child(div().id("manuscript").role(Role::Label).aria_value(manuscript.clone()).child(manuscript));
+        left = left
+            .child(
+                div()
+                    .id("status-session")
+                    .role(Role::Button)
+                    .aria_label(session_text.clone())
+                    .aria_description(lang.t("cmd.open_statistics"))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .hover(|d| d.text_color(c.fg))
+                    .child(session_text)
+                    .children(session_bar)
+                    .on_click(cx.listener(|ws, _, window, cx| ws.toggle_statistics(window, cx))),
+            )
+            .child(
+                div()
+                    .id("status-manuscript")
+                    .role(Role::Button)
+                    .aria_label(manuscript.clone())
+                    .aria_description(lang.t("cmd.open_statistics"))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .hover(|d| d.text_color(c.fg))
+                    .child(manuscript)
+                    .children(ms_bar)
+                    .on_click(cx.listener(|ws, _, window, cx| ws.toggle_statistics(window, cx))),
+            );
         if warnings > 0 {
             left = left.child(
                 widgets::text_button(
@@ -342,6 +403,7 @@ impl Render for Workspace {
         let import = self.import.as_ref().map(|p| p.dialog.clone());
         let export = self.export.as_ref().map(|(d, _)| d.clone());
         let status = self.render_status_bar(&c, cx);
+        let stats = self.stats.as_ref().map(|(s, _)| s.clone());
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
         let replace = self.replace.as_ref().map(|r| r.preview.clone());
         div()
@@ -380,6 +442,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &TakeSnapshotTitled, w, cx| ws.ask_snapshot_title(w, cx)))
             .on_action(cx.listener(Self::toggle_inspector))
             .on_action(cx.listener(Self::open_snapshots))
+            .on_action(cx.listener(|_, _: &OpenTargets, _, cx| cx.emit(WorkspaceEvent::OpenTargets)))
+            .on_action(cx.listener(|ws, _: &OpenStatistics, window, cx| ws.toggle_statistics(window, cx)))
+            .on_action(cx.listener(|ws, _: &ResetSession, _, cx| ws.reset_session(cx)))
             .on_action(cx.listener(Self::toggle_typewriter))
             .on_action(cx.listener(Self::toggle_invisibles))
             .on_action(cx.listener(|ws, _: &ruqoku_editor::actions::ToggleWritingMode, w, cx| {
@@ -446,6 +511,7 @@ impl Render for Workspace {
             )
             .child(status)
             .child(self.notices.clone())
+            .when_some(stats, |d, s| d.child(s))
             .when_some(chooser, |d, ch| d.child(ch))
             .when_some(replace, |d, r| d.child(r))
             .when_some(finder, |d, f| d.child(f))

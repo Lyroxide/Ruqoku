@@ -37,16 +37,18 @@ use crate::notices::{Jump, NoticeAction, NoticeEvent, Notices};
 use crate::pane::{Pane, PaneEvent};
 use crate::placement;
 use crate::posting::Chooser;
-use crate::project::{ProjectEvent, ProjectModel};
+use crate::project::{ProjectEvent, ProjectModel, ReachedTarget};
 use crate::replace_preview::ReplacePreview;
 use crate::search::{SearchPanel, SidebarTab};
 use crate::snapshot_prompt::SnapshotPrompt;
+use crate::stats_popover::{StatsEvent, StatsPopover};
 use crate::tree::{TreeCommand, TreeEvent, TreeView};
 use crate::widgets;
 
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
     OpenSettings,
+    OpenTargets,
     Close,
 }
 
@@ -132,6 +134,7 @@ pub struct Workspace {
     export: Option<(Entity<ExportDialog>, Subscription)>,
     notices: Entity<Notices>,
     chooser: Option<(Entity<Chooser>, Subscription)>,
+    stats: Option<(Entity<StatsPopover>, Subscription)>,
     save_seen: u64,
     reported: HashSet<&'static str>,
     rescued: HashMap<PathBuf, u64>,
@@ -207,6 +210,7 @@ impl Workspace {
                     cx.notify();
                 }
                 ProjectEvent::Counted | ProjectEvent::Loaded(..) => cx.notify(),
+                ProjectEvent::TargetReached(which) => ws.on_target_reached(which, cx),
                 ProjectEvent::PlainChanged(..) | ProjectEvent::PlainSaved(_) | ProjectEvent::SnapshotTaken(..) => {}
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
@@ -241,6 +245,7 @@ impl Workspace {
             export: None,
             notices,
             chooser: None,
+            stats: None,
             save_seen: u64::MAX,
             reported: HashSet::new(),
             rescued: HashMap::new(),
@@ -334,6 +339,9 @@ impl Workspace {
                         cx.notify();
                     }
                     ws.check_outside(cx);
+                    ws.project.update(cx, |p, cx| {
+                        p.check_day_rollover(cx);
+                    });
                 }) else {
                     break;
                 };
@@ -380,6 +388,10 @@ impl Workspace {
 
     pub fn snapshot_prompt(&self) -> Option<&Entity<SnapshotPrompt>> {
         self.snapshot_prompt.as_ref().map(|(p, _)| p)
+    }
+
+    pub fn stats_popover(&self) -> Option<&Entity<StatsPopover>> {
+        self.stats.as_ref().map(|(s, _)| s)
     }
 
     pub fn sidebar(&self) -> SidebarTab {
@@ -1008,6 +1020,56 @@ impl Workspace {
     fn close_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.finder.take().is_some();
         self.overlay_closed(open, window, cx);
+    }
+
+    fn toggle_statistics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stats.take().is_some() {
+            self.overlay_closed(true, window, cx);
+            return;
+        }
+        let project = self.project.clone();
+        let pane = self.active_pane().clone();
+        let popover = cx.new(|cx| StatsPopover::new(project, pane, window, cx));
+        let sub = cx.subscribe_in(&popover, window, |ws: &mut Self, _, ev: &StatsEvent, window, cx| match ev {
+            StatsEvent::Close => ws.close_statistics(window, cx),
+            StatsEvent::ResetSession => ws.reset_session(cx),
+            StatsEvent::ConfigureTargets => {
+                ws.close_statistics(window, cx);
+                cx.emit(WorkspaceEvent::OpenTargets);
+            }
+        });
+        self.stats = Some((popover, sub));
+        cx.notify();
+    }
+
+    fn close_statistics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.stats.take().is_some();
+        self.overlay_closed(open, window, cx);
+    }
+
+    fn reset_session(&mut self, cx: &mut Context<Self>) {
+        self.project.update(cx, |p, cx| p.reset_session(cx));
+        self.notices.update(cx, |n, cx| n.text(cx.t("target.session_reset"), cx));
+        cx.notify();
+    }
+
+    fn on_target_reached(&mut self, which: &ReachedTarget, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        let msg = match which {
+            ReachedTarget::Manuscript(t) => lang.t_args("target.reached_manuscript", &[("n", &lang.format_chars(*t))]),
+            ReachedTarget::Session(t) => lang.t_args("target.reached_session", &[("n", &lang.format_chars(*t))]),
+            ReachedTarget::Document { item, target } => {
+                let title = self
+                    .project
+                    .read(cx)
+                    .project()
+                    .item(item)
+                    .map(|it| display_title(it, lang))
+                    .unwrap_or_default();
+                lang.t_args("target.reached_document", &[("title", &title), ("n", &lang.format_chars(*target))])
+            }
+        };
+        self.notices.update(cx, |n, cx| n.text(msg, cx));
     }
 
     fn flush(&self, timeout: Duration, cx: &App) -> Task<Result<(), Vec<Failure>>> {
