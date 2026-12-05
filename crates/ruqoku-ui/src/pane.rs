@@ -375,7 +375,7 @@ impl Pane {
     }
 
     fn shown_editor(&self, cx: &App) -> Option<Entity<EditorView>> {
-        self.editor().or_else(|| self.compare()?.read(cx).keyboard_editor()).cloned()
+        self.editor().or_else(|| self.compare()?.read(cx).keyboard_editor(cx)).cloned()
     }
 
     /// Text on its way: documents being read for the view.
@@ -2426,7 +2426,7 @@ impl Render for Pane {
 
         if let PaneContent::Compare { view, .. } = &self.content {
             let view = view.clone();
-            let mode = view.read(cx).keyboard_editor().map(|e| e.read(cx).mode());
+            let mode = view.read(cx).keyboard_editor(cx).map(|e| e.read(cx).mode());
             let title = self.render_title(false, cx);
             let view_switch = self.view_switch(cx);
             let mode_button = mode.map(|m| self.mode_button(m, cx));

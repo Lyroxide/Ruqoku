@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use gpui_kit::component::input::InputState;
 use ruqoku_core::compare::MarkKind;
-use ruqoku_core::doc::Pos;
+use ruqoku_core::doc::{Pos, SpanKind};
 use ruqoku_core::export::{Profile, Site};
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Keys, Overrides, Scope, command};
@@ -31,7 +31,8 @@ use ruqoku_editor::view::{DocPos, ViewSelection};
 use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, EditorView, FindQuery, ScrollPos, Translate};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::app::toggle_language;
-use ruqoku_ui::compare_view::{CompareView, Side, Versions};
+use ruqoku_ui::compare_view::{CompareView, Versions};
+use ruqoku_ui::diff_view::{DiffView, Side};
 use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
@@ -2274,9 +2275,10 @@ fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
     let path = text_path(&f, &f.a);
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path.clone()]);
     win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
-    assert_eq!(win.ws.read_with(cx, |ws, _| ws.compare().map(|(p, n)| (p.clone(), n))), Some((path.clone(), 1)));
+    let shown = win.ws.read_with(cx, |ws, cx| ws.conflict_dialog().map(|(p, d)| (p.clone(), d.read(cx).changes())));
+    assert_eq!(shown, Some((path.clone(), 1)));
     win.ws(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), true, cx));
-    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_none()), "settling closes the comparison");
+    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_none()), "settling closes the comparison");
     flush(cx, &win);
     assert_eq!(fs::read_to_string(&path).unwrap(), "一二三四\n");
     win.close(cx);
@@ -2375,7 +2377,12 @@ fn recovery_shows_whole_texts(cx: &mut TestAppContext) {
     std::thread::sleep(Duration::from_millis(20));
     ruqoku_core::recovery::write_unsaved(&f.root, &[(text_path(&f, &f.a), format!("一二三\n{long}").into_bytes())]);
     let win = open(cx, &f.root);
-    assert_eq!(win.ws.read_with(cx, |ws, _| ws.recovery()), [(f.a.clone(), 40)]);
+    let shown = win.ws.read_with(cx, |ws, cx| {
+        ws.recovery().into_iter().map(|(id, d)| (id.clone(), d.read(cx).changes())).collect::<Vec<_>>()
+    });
+    assert_eq!(shown, [(f.a.clone(), 1)], "forty paragraphs added after the one on disk");
+    let [diff] = recovered(cx, &win).try_into().expect("one recovered text");
+    assert_eq!(side_text(cx, &diff, Side::Newer), format!("一二三\n{}", long.strip_suffix('\n').unwrap()));
     win.close(cx);
 }
 
@@ -2830,9 +2837,9 @@ fn conflict_compare_dismisses_on_escape_and_close_flush_does_not_loop(cx: &mut T
 
     // Compare dialog opens, takes focus, and dismisses cleanly on Escape without leaking to the editor.
     win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
-    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_some()));
+    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_some()));
     win.press(cx, "escape");
-    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_none()), "Escape closes Compare");
+    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_none()), "Escape closes Compare");
     win.ws(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), true, cx));
     flush(cx, &win);
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Saved);
@@ -3166,19 +3173,27 @@ fn press_compare(cx: &mut TestAppContext, win: &Win, snap: SnapshotInfo) -> Enti
     win.pane(cx, 0).read_with(cx, |p, _| p.compare().cloned()).expect("the pane shows the compare view")
 }
 
+fn changes(v: &CompareView, cx: &App) -> Option<usize> {
+    v.diff().map(|d| d.read(cx).changes())
+}
+
+fn current_change(v: &CompareView, cx: &App) -> Option<usize> {
+    v.diff().and_then(|d| d.read(cx).current_change())
+}
+
 fn compared_text(cx: &mut TestAppContext, view: &Entity<CompareView>) -> String {
-    view.read_with(cx, |v, cx| v.keyboard_editor().expect("compared").read(cx).source(0).read(cx).doc().plain_text())
+    view.read_with(cx, |v, cx| v.keyboard_editor(cx).expect("compared").read(cx).source(0).read(cx).doc().plain_text())
 }
 
 #[gpui::test]
 fn compare_view_steps_through_the_changes(cx: &mut TestAppContext) {
     let (f, win) = start_comparing(cx);
     let view = compare_with(cx, &win, &f.a, OLDER);
-    assert_eq!(view.read_with(cx, |v, _| (v.changes(), v.net_chars())), (Some(3), Some(2)), "SN-9");
+    assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars())), (Some(3), Some(2)), "SN-9");
     assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n辛壬癸丑寅", "both versions in one text (SN-8)");
     let at = |cx: &mut TestAppContext| {
-        let caret_para = |v: &CompareView, cx: &App| v.keyboard_editor().unwrap().read(cx).selection().head.pos.para;
-        view.read_with(cx, |v, cx| (v.current_change(), caret_para(v, cx)))
+        let caret_para = |v: &CompareView, cx: &App| v.keyboard_editor(cx).unwrap().read(cx).selection().head.pos.para;
+        view.read_with(cx, |v, cx| (current_change(v, cx), caret_para(v, cx)))
     };
     assert_eq!(at(cx), (Some(0), 0), "the view opens on the first change");
     win.press(cx, "f7");
@@ -3244,7 +3259,7 @@ fn an_unreadable_snapshot_says_why_it_cannot_be_compared(cx: &mut TestAppContext
     let file = f.root.join("items").join(f.a.to_string()).join("snapshots").join(format!("{}.txt", snap.id.as_str()));
     fs::remove_file(file).unwrap();
     let view = press_compare(cx, &win, snap);
-    assert!(view.read_with(cx, |v, _| v.failure().is_some() && v.keyboard_editor().is_none()));
+    assert!(view.read_with(cx, |v, cx| v.failure().is_some() && v.keyboard_editor(cx).is_none()));
     view.update(cx, |v, cx| v.close(cx));
     cx.run_until_parked();
     let doc = win.doc(cx, 0);
@@ -3291,7 +3306,7 @@ fn toggle_side_by_side(cx: &mut TestAppContext, win: &Win) {
 }
 
 fn version(cx: &mut TestAppContext, view: &Entity<CompareView>, side: Side) -> Entity<EditorView> {
-    view.read_with(cx, |v, _| v.side(side).expect("compared").clone())
+    view.read_with(cx, |v, cx| v.diff().expect("compared").read(cx).side(side).clone())
 }
 
 fn version_text(cx: &mut TestAppContext, view: &Entity<CompareView>, side: Side) -> String {
@@ -3311,7 +3326,7 @@ fn side_by_side_shows_each_version_at_the_current_change(cx: &mut TestAppContext
     assert_eq!(view.read_with(cx, |v, _| v.presentation()), ComparePresentation::Inline);
     win.press(cx, "f7");
     toggle_side_by_side(cx, &win);
-    let shown = |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.presentation(), v.current_change()));
+    let shown = |cx: &mut TestAppContext| view.read_with(cx, |v, cx| (v.presentation(), current_change(v, cx)));
     assert_eq!(shown(cx), (ComparePresentation::SideBySide, Some(1)), "switching keeps the current change");
     assert_eq!(version_text(cx, &view, Side::Older), OLDER);
     assert_eq!(version_text(cx, &view, Side::Newer), NEWER);
@@ -3323,7 +3338,7 @@ fn side_by_side_shows_each_version_at_the_current_change(cx: &mut TestAppContext
     assert_eq!(carets(cx, &view), [(0, "甲".len()); 2]);
     toggle_side_by_side(cx, &win);
     assert_eq!(shown(cx), (ComparePresentation::Inline, Some(0)));
-    let inline_caret = view.read_with(cx, |v, cx| v.keyboard_editor().unwrap().read(cx).selection().head.pos);
+    let inline_caret = view.read_with(cx, |v, cx| v.keyboard_editor(cx).unwrap().read(cx).selection().head.pos);
     assert_eq!(inline_caret, Pos::new(0, "甲".len()));
     win.close(cx);
 }
@@ -3483,7 +3498,7 @@ fn next_change_shows_it_in_both_versions(cx: &mut TestAppContext) {
     let changes = [(1, (120, 0), (120, 0)), (2, (201, 0), (171, 0)), (0, (20, old20.len()), (20, old20.len()))];
     for (k, older, newer) in changes {
         win.press(cx, "f7");
-        assert_eq!(view.read_with(cx, |v, _| v.current_change()), Some(k));
+        assert_eq!(view.read_with(cx, |v, cx| current_change(v, cx)), Some(k));
         assert_eq!(carets(cx, &view), [older, newer], "change {k}");
         assert!(shows(cx, Side::Older, older.0) && shows(cx, Side::Newer, newer.0), "change {k} is in view on both");
     }
@@ -3525,7 +3540,7 @@ fn writing_mode_and_zoom_apply_to_both_versions(cx: &mut TestAppContext) {
     };
     assert_eq!(looks(cx), [(WritingMode::Vertical, 1.1); 2]);
     toggle_side_by_side(cx, &win);
-    let inline = view.read_with(cx, |v, cx| v.keyboard_editor().map(|e| (e.read(cx).mode(), e.read(cx).zoom())));
+    let inline = view.read_with(cx, |v, cx| v.keyboard_editor(cx).map(|e| (e.read(cx).mode(), e.read(cx).zoom())));
     assert_eq!(inline, Some((WritingMode::Vertical, 1.1)), "and to the inline text");
     let pane = win.pane(cx, 0);
     assert_eq!(pane.read_with(cx, |p, cx| (p.state(cx).mode, p.state(cx).zoom)), (Some(WritingMode::Vertical), 1.1));
@@ -3688,7 +3703,7 @@ fn the_snapshot_taken_earlier_is_the_older_version(cx: &mut TestAppContext) {
         win.ctrl_click_on(cx, b);
         let view = compare_selected(cx, &win);
         assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [OLDER, NEWER], "{a} first");
-        assert_eq!(view.read_with(cx, |v, _| (v.changes(), v.net_chars())), (Some(3), Some(2)), "SN-9");
+        assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars())), (Some(3), Some(2)), "SN-9");
         close_compare(cx, &win, &view);
     }
     win.click_on(cx, "snap-row-0");
@@ -3734,7 +3749,7 @@ fn an_unreadable_newer_snapshot_says_why_the_two_cannot_be_compared(cx: &mut Tes
     win.click_on(cx, "snap-row-2");
     win.ctrl_click_on(cx, "snap-row-1");
     let view = compare_selected(cx, &win);
-    assert!(view.read_with(cx, |v, _| v.failure().is_some() && v.keyboard_editor().is_none()));
+    assert!(view.read_with(cx, |v, cx| v.failure().is_some() && v.keyboard_editor(cx).is_none()));
     close_compare(cx, &win, &view);
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), NOW);
@@ -3803,7 +3818,7 @@ fn marks_painted(cx: &mut TestAppContext, win: &Win) -> (usize, usize) {
 #[gpui::test]
 fn the_comparison_follows_typing_in_another_pane_once_it_stops(cx: &mut TestAppContext) {
     let (_f, win, view) = comparing_beside(cx, OLDER, NEWER);
-    let header = |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.changes(), v.net_chars()));
+    let header = |cx: &mut TestAppContext| view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars()));
     assert_eq!(header(cx), (Some(3), Some(2)));
     assert_eq!(marks_painted(cx, &win), (1, 2));
     win.focus_pane(cx, 1);
@@ -3856,7 +3871,7 @@ fn the_comparison_keeps_the_writers_place_as_the_text_changes(cx: &mut TestAppCo
     let half_width = |s: String| s.replace('あ', "a ");
     let (_f, win, view) = comparing_beside(cx, &half_width(older), &half_width(newer));
     let shown =
-        |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.presentation(), v.changes(), v.current_change()));
+        |cx: &mut TestAppContext| view.read_with(cx, |v, cx| (v.presentation(), changes(v, cx), current_change(v, cx)));
     toggle_side_by_side(cx, &win);
     win.press(cx, "f7 f6");
     assert_eq!(shown(cx), (ComparePresentation::SideBySide, Some(3), Some(1)));
@@ -3878,7 +3893,7 @@ fn the_comparison_keeps_the_writers_place_as_the_text_changes(cx: &mut TestAppCo
     assert!(win.with(cx, |w, cx| sides[0].read(cx).focus_handle(cx).is_focused(w)), "the keyboard is in the snapshot");
 
     toggle_side_by_side(cx, &win);
-    let inline = view.read_with(cx, |v, _| v.keyboard_editor().expect("compared").clone());
+    let inline = view.read_with(cx, |v, cx| v.keyboard_editor(cx).expect("compared").clone());
     inline.update(cx, |e, cx| e.scroll_to(ScrollPos { src: 0, para: 170, into: 0.5 }, cx));
     win.with(cx, frame);
     let place = reading(cx, &inline);
@@ -3916,7 +3931,7 @@ fn a_restore_and_its_undo_show_in_the_comparison(cx: &mut TestAppContext) {
     win.focus_tree(cx);
     win.press(cx, "ctrl-z");
     wait(cx, &win, still());
-    assert_eq!(view.read_with(cx, |v, _| (v.changes(), v.net_chars())), (Some(3), Some(2)), "nor of the restore");
+    assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars())), (Some(3), Some(2)), "nor of the restore");
     assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n辛壬癸丑寅");
     win.close(cx);
 }
@@ -3972,7 +3987,7 @@ fn the_comparison_follows_a_document_open_in_no_pane(cx: &mut TestAppContext) {
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
     wait(cx, &win, still());
-    assert!(view.read_with(cx, |v, _| v.failure().is_some() && v.keyboard_editor().is_none()), "says why it cannot");
+    assert!(view.read_with(cx, |v, cx| v.failure().is_some() && v.keyboard_editor(cx).is_none()), "says why it cannot");
 
     fs::remove_dir(&file).unwrap();
     fs::write(&file, "一二三四五六\n").unwrap();
@@ -4061,10 +4076,10 @@ fn comparing_a_conflict_leaves_other_windows_typing(cx: &mut TestAppContext) {
     outside(cx, &win, &[path.clone()]);
     flush(cx, &win);
     win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
-    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_some()));
+    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_some()));
     assert!(other.editor_focused(cx, 0), "the other project's editor keeps the keyboard");
     win.press(cx, "escape");
-    assert!(win.ws.read_with(cx, |ws, _| ws.compare().is_none()), "the comparison has the keyboard in its window");
+    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_none()), "the comparison has the keyboard in its window");
     other.close(cx);
     win.close(cx);
 }
@@ -4090,6 +4105,237 @@ fn a_recovery_dialog_leaves_other_windows_typing(cx: &mut TestAppContext) {
     );
     other.close(cx);
     first.close(cx);
+}
+
+fn recovered(cx: &mut TestAppContext, win: &Win) -> Vec<Entity<DiffView>> {
+    win.ws.read_with(cx, |ws, _| ws.recovery().into_iter().map(|(_, d)| d.clone()).collect())
+}
+
+fn conflict_diff(cx: &mut TestAppContext, win: &Win) -> Entity<DiffView> {
+    win.ws.read_with(cx, |ws, _| ws.conflict_dialog().map(|(_, d)| d.clone())).expect("the conflict dialog")
+}
+
+fn side_doc(cx: &mut TestAppContext, diff: &Entity<DiffView>, side: Side) -> ruqoku_core::doc::Document {
+    diff.read_with(cx, |d, cx| d.side(side).read(cx).source(0).read(cx).doc().clone())
+}
+
+fn side_text(cx: &mut TestAppContext, diff: &Entity<DiffView>, side: Side) -> String {
+    side_doc(cx, diff, side).plain_text()
+}
+
+fn in_conflict(cx: &mut TestAppContext, text: &str, typed: &str, theirs: &str) -> (Fixture, Win, PathBuf) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, text, "犬");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    win.type_text(cx, typed);
+    let path = text_path(&f, &f.a);
+    fs::write(&path, theirs).unwrap();
+    outside(cx, &win, &[path.clone()]);
+    flush(cx, &win);
+    win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
+    (f, win, path)
+}
+
+impl Win {
+    fn tab_from_button(&self, cx: &mut TestAppContext) {
+        self.with(cx, |w, cx| {
+            w.focus_next(cx);
+            frame(w, cx);
+        });
+    }
+
+    fn press_focused_button(&self, cx: &mut TestAppContext) {
+        self.with(cx, |w, cx| {
+            let keystroke = Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap();
+            let down =
+                gpui_kit::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            w.dispatch_event(gpui_kit::KeyUpEvent { keystroke }.to_platform_input(), cx);
+        });
+        cx.run_until_parked();
+        self.with(cx, frame);
+    }
+}
+
+#[gpui::test]
+fn the_recovery_dialog_marks_a_changed_character_on_both_sides(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    std::thread::sleep(Duration::from_millis(20));
+    ruqoku_core::recovery::write_unsaved(&f.root, &[(text_path(&f, &f.a), "一二四\n".into())]);
+    let win = open(cx, &f.root);
+    let [diff] = recovered(cx, &win).try_into().expect("one recovered text");
+    let sides = [Side::Older, Side::Newer].map(|s| side_text(cx, &diff, s));
+    assert_eq!(sides, ["一二三", "一二四"], "the text on disk, which Discard keeps, is the older side");
+    let status = diff.read_with(cx, |d, cx| (d.changes(), d.status(cx.lang())));
+    let one_of_one = cx.update(|cx| cx.t_args("compare.change_of", &[("n", "1"), ("total", "1")]));
+    assert_eq!(status, (1, one_of_one), "the dialog counts the changes");
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        let tints = change_tints(cx, &win);
+        let (removed, added): (Vec<&Tint>, Vec<&Tint>) = tints.iter().partition(|t| t.0 == MarkKind::Deleted);
+        assert_eq!((removed.len(), added.len()), (1, 1), "{mode:?}: 三 struck through, 四 underlined: {tints:?}");
+        let (r, a) = (removed[0].1, added[0].1);
+        let older_first = match mode {
+            WritingMode::Horizontal => r[2] <= a[0],
+            WritingMode::Vertical => r[3] <= a[1],
+        };
+        assert!(older_first, "{mode:?}: the older side comes first, stacked in vertical writing: {r:?} then {a:?}");
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
+        cx.run_until_parked();
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_recovered_synopsis_is_compared_as_plain_text(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let synopsis = f.root.join("items").join(&f.a).join(TextKind::Synopsis.file_name());
+    fs::write(&synopsis, "あらすじ\n").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    ruqoku_core::recovery::write_unsaved(&f.root, &[(synopsis, "｜漢字《かんじ》のあらすじ\n".into())]);
+    let win = open(cx, &f.root);
+    let [diff] = recovered(cx, &win).try_into().expect("one recovered text");
+    let newer = side_doc(cx, &diff, Side::Newer);
+    assert_eq!(newer.plain_text(), "｜漢字《かんじ》のあらすじ", "the notation is shown as written");
+    assert!(newer.para(0).spans.is_empty(), "nothing in it is read as ruby");
+    assert_eq!(side_text(cx, &diff, Side::Older), "あらすじ");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_conflict_dialog_marks_a_change_of_ruby(cx: &mut TestAppContext) {
+    let (_f, win, _) = in_conflict(cx, "一二三", "四", "｜一二《いちに》三四\n");
+    let diff = conflict_diff(cx, &win);
+    let sides = [Side::Older, Side::Newer].map(|s| side_text(cx, &diff, s));
+    assert_eq!(sides, ["一二三四"; 2], "mine, then theirs, both read as the body they are");
+    let ruby = side_doc(cx, &diff, Side::Newer).para(0).spans.clone();
+    assert!(matches!(ruby.as_slice(), [s] if s.kind == SpanKind::Ruby("いちに".into())), "{ruby:?}");
+    assert_eq!(diff.read_with(cx, |d, _| d.changes()), 1, "SN-11");
+    let tints = change_tints(cx, &win);
+    let kinds: Vec<MarkKind> = tints.iter().map(|t| t.0).collect();
+    assert!(kinds.contains(&MarkKind::Deleted) && kinds.contains(&MarkKind::Inserted), "{tints:?}");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_conflicting_metadata_file_is_compared_as_plain_lines(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let meta = f.root.join("items").join(&f.a).join("item.toml");
+    let theirs = fs::read_to_string(&meta).unwrap().replace("title = \"A\"", "title = \"｜外《そと》\"");
+    assert!(theirs.contains("《そと》"), "{theirs}");
+    fs::write(&meta, &theirs).unwrap();
+    win.open_item(cx, &f.a);
+    win.focus_tree(cx);
+    win.press(cx, "f2");
+    win.type_text(cx, "序章");
+    win.press(cx, "enter");
+    flush(cx, &win);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [meta.clone()]);
+    win.ws(cx, |ws, w, cx| ws.open_compare(meta.clone(), w, cx));
+    let diff = conflict_diff(cx, &win);
+    assert_eq!(side_text(cx, &diff, Side::Newer), theirs.strip_suffix('\n').unwrap(), "every line as it is");
+    assert!(side_doc(cx, &diff, Side::Newer).paragraphs().iter().all(|p| p.spans.is_empty()));
+    assert!(side_text(cx, &diff, Side::Older).lines().any(|l| l == "title = \"序章\""), "mine is the older side");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn f7_steps_through_the_changes_in_a_dialog(cx: &mut TestAppContext) {
+    let (_f, win, _) = in_conflict(cx, "甲乙丙丁\n戊己庚\n辛壬癸", "子", "甲乙丙丁\n戊己\n辛壬癸丑\n");
+    let diff = conflict_diff(cx, &win);
+    assert_eq!(diff.read_with(cx, |d, _| d.changes()), 3, "子 removed, 庚 removed, 丑 added");
+    let at = |cx: &mut TestAppContext| {
+        diff.read_with(cx, |d, cx| (d.current_change(), d.keyboard_editor().read(cx).selection().head.pos))
+    };
+    assert_eq!(at(cx), (Some(0), Pos::new(0, "甲乙丙丁".len())), "the keyboard starts in theirs, at the first change");
+    win.press(cx, "f7");
+    assert_eq!(at(cx), (Some(1), Pos::new(1, "戊己".len())));
+    win.press(cx, "f7");
+    assert_eq!(at(cx), (Some(2), Pos::new(2, "辛壬癸".len())));
+    win.press(cx, "f7");
+    assert_eq!(at(cx).0, Some(0), "past the last change, round to the first");
+    win.press(cx, "shift-f7");
+    assert_eq!(at(cx).0, Some(2), "before the first, round to the last");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_conflict_is_copied_from_either_side_and_kept_from_the_keyboard(cx: &mut TestAppContext) {
+    let (_f, win, path) = in_conflict(cx, "一二三", "四", "外の版\n");
+    let diff = conflict_diff(cx, &win);
+    let copied = |cx: &mut TestAppContext| {
+        win.press(cx, "ctrl-a ctrl-c");
+        cx.read_from_clipboard().and_then(|c| c.text())
+    };
+    assert_eq!(copied(cx).as_deref(), Some("外の版"), "the keyboard starts in theirs");
+    win.press(cx, "f6");
+    assert_eq!(copied(cx).as_deref(), Some("一二三四"), "F6 moves it to mine");
+    win.type_text(cx, "あ");
+    win.press(cx, "backspace");
+    assert_eq!(side_text(cx, &diff, Side::Older), "一二三四", "read-only");
+    win.press(cx, "tab");
+    win.press_focused_button(cx);
+    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_none()), "Tab reaches Keep mine, which settles it");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "一二三四\n");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn close_and_use_theirs_are_reached_with_tab(cx: &mut TestAppContext) {
+    let (f, win, path) = in_conflict(cx, "一二三", "四", "外の版\n");
+    win.press(cx, "tab");
+    win.tab_from_button(cx);
+    win.tab_from_button(cx);
+    win.press_focused_button(cx);
+    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_none()), "Close");
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path.clone()], "and nothing is settled");
+    win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
+    win.press(cx, "tab");
+    win.tab_from_button(cx);
+    win.press_focused_button(cx);
+    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_none()), "Use theirs");
+    flush(cx, &win);
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "外の版");
+    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Conflict), "一二三四".to_string())]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn recovered_texts_are_used_and_discarded_from_the_keyboard(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    std::thread::sleep(Duration::from_millis(20));
+    let unsaved = [(text_path(&f, &f.a), "一二三と続き\n".into()), (text_path(&f, &f.b), "四五と続き\n".into())];
+    ruqoku_core::recovery::write_unsaved(&f.root, &unsaved);
+    let win = open(cx, &f.root);
+    let offered: Vec<ItemId> =
+        win.ws.read_with(cx, |ws, _| ws.recovery().into_iter().map(|(id, _)| id.clone()).collect());
+    let [used, discarded] = offered.try_into().expect("two recovered texts");
+    let on_disk = |id: &ItemId| if *id == f.a { "一二三" } else { "四五" };
+    let recovered_text = |id: &ItemId| format!("{}と続き", on_disk(id));
+    win.press(cx, "tab");
+    win.press_focused_button(cx);
+    assert_eq!(recovered(cx, &win).len(), 1, "Tab reaches Use recovered text");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(text_path(&f, &used)).unwrap(), format!("{}\n", recovered_text(&used)));
+    assert_eq!(auto_snapshots(cx, &win, &used), [(Some(Reason::Recovery), on_disk(&used).to_string())]);
+    win.press(cx, "ctrl-a ctrl-c");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied, Some(recovered_text(&discarded)), "the keyboard goes on to the next text");
+    win.press(cx, "tab");
+    win.tab_from_button(cx);
+    win.press_focused_button(cx);
+    assert!(recovered(cx, &win).is_empty(), "Discard");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(text_path(&f, &discarded)).unwrap(), format!("{}\n", on_disk(&discarded)));
+    assert!(ruqoku_core::recovery::pending(&f.root).is_empty(), "nothing is offered again");
+    win.close(cx);
 }
 
 #[gpui::test]

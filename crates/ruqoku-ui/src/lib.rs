@@ -1,8 +1,8 @@
 pub mod actions;
 pub mod app;
 pub mod cards;
-pub mod compare;
 pub mod compare_view;
+pub mod diff_view;
 pub mod export_dialog;
 pub mod finder;
 pub mod focus;

@@ -7,12 +7,8 @@
 //! text with what was removed marked, the newer text with what was added
 //! marked, and one inline text that holds both. A diff takes time: it runs
 //! on the background executor (AR-21), and the view shows what it returns.
-//!
-//! [`align`] is the older comparison of two plain texts, for the dialogs
-//! that have not moved to the compare view.
 
 mod hunks;
-mod lines;
 mod paras;
 mod seq;
 #[cfg(test)]
@@ -20,8 +16,6 @@ mod tests;
 
 use std::ops::Range;
 use std::sync::Arc;
-
-pub use lines::{LineRow, align};
 
 use crate::doc::{Document, Paragraph, Pos, Span};
 

@@ -1,24 +1,40 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::Sizable;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use ruqoku_core::project::{ItemId, MANIFEST, Scan, TextKind, display_title};
+use ruqoku_core::compare::{self, Comparison};
+use ruqoku_core::doc::Document;
+use ruqoku_core::i18n::Lang;
+use ruqoku_core::notation;
+use ruqoku_core::project::{ItemId, MANIFEST, Scan, TextKind, WritingMode, display_title};
 use ruqoku_core::recovery;
+use ruqoku_core::workspace::ComparePresentation;
 use ruqoku_editor::Translate;
+use ruqoku_editor::actions::InsertTab;
 use ruqoku_editor::keymap::context::CHOOSER;
 
 use super::{ConflictCompare, Workspace};
 use crate::actions::ChooserCancel;
-use crate::compare::{Aligned, Comparison};
+use crate::diff_view::{DiffView, Labels};
 use crate::theme::Chrome;
 use crate::widgets;
+
+struct Heights {
+    in_horizontal_writing: f32,
+    in_vertical_writing: f32,
+}
+
+const RECOVERY_HEIGHTS: Heights = Heights { in_horizontal_writing: 280.0, in_vertical_writing: 460.0 };
+
+const CONFLICT_HEIGHTS: Heights = Heights { in_horizontal_writing: 400.0, in_vertical_writing: 520.0 };
 
 impl Workspace {
     pub(super) fn check_outside(&mut self, cx: &mut Context<Self>) {
@@ -74,7 +90,48 @@ impl Workspace {
         cx.notify();
     }
 
-    fn settle_recovery(&mut self, i: usize, use_it: bool, cx: &mut Context<Self>) {
+    pub(super) fn offer_recovered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.project.read(cx).project().root().to_path_buf();
+        let found = cx.background_spawn(async move {
+            let compared = |r: recovery::RecoveredText| {
+                let read = reader_for(r.kind);
+                let comparison = Arc::new(compare::diff(&read(&r.on_disk), &read(&r.text)));
+                (r, comparison)
+            };
+            recovery::pending(&root).into_iter().map(compared).collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |ws, cx| {
+            let found = found.await;
+            let _ = ws.update_in(cx, |ws, window, cx| {
+                let labels =
+                    |lang: Lang| Labels { older: lang.t("recovery.on_disk"), newer: lang.t("recovery.recovered") };
+                let shown: Vec<_> = found
+                    .into_iter()
+                    .map(|(r, comparison)| (r, ws.dialog_diff(comparison, labels, window, cx)))
+                    .collect();
+                if let Some((_, first)) = shown.first() {
+                    first.read(cx).focus_handle(cx).focus(window, cx);
+                }
+                ws.recovery = shown;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn dialog_diff(
+        &self,
+        comparison: Arc<Comparison>,
+        labels: impl Fn(Lang) -> Labels + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<DiffView> {
+        let mode = self.project.read(cx).project().manifest().default_mode;
+        let untitled = "";
+        cx.new(|cx| DiffView::new(comparison, untitled, labels, ComparePresentation::SideBySide, mode, 1.0, window, cx))
+    }
+
+    fn settle_recovery(&mut self, i: usize, use_it: bool, window: &mut Window, cx: &mut Context<Self>) {
         if i >= self.recovery.len() {
             return;
         }
@@ -87,6 +144,11 @@ impl Workspace {
         } else if let Err(e) = recovery::discard(&r) {
             tracing::warn!(error = %e, "could not remove a recovery file");
         }
+        let next = self.recovery.get(i).or(self.recovery.last()).map(|(_, d)| d.read(cx).focus_handle(cx));
+        match next {
+            Some(f) => f.focus(window, cx),
+            None => self.restore_focus(window, cx),
+        }
         cx.notify();
     }
 
@@ -97,7 +159,7 @@ impl Workspace {
         let focus = self.recovery_focus.clone();
         let lang = cx.lang();
         let mut list = div().flex().flex_col().gap_4();
-        for (i, (r, view)) in self.recovery.iter().enumerate() {
+        for (i, (r, diff)) in self.recovery.iter().enumerate() {
             let p = self.project.read(cx).project();
             let title = p.item(&r.id).map(|it| display_title(it, lang)).unwrap_or_default();
             let heading = match r.kind {
@@ -111,14 +173,21 @@ impl Workspace {
                     lang.t_args("recovery.item_kind", &[("title", &title), ("kind", &kind)])
                 }
             };
-            let labels = [lang.t("recovery.recovered"), lang.t("recovery.on_disk")];
+            let status = widgets::readout(("recovery-status", i), diff.read(cx).status(lang), false);
             list = list.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(heading))
-                    .child(view.render(labels, px(240.0), c))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(heading))
+                            .child(status.flex_none().text_xs().text_color(c.muted)),
+                    )
+                    .child(framed(diff, RECOVERY_HEIGHTS, c, cx))
                     .child(
                         div()
                             .flex()
@@ -129,10 +198,7 @@ impl Workspace {
                                     .small()
                                     .label(lang.t("recovery.use"))
                                     .on_click(cx.listener(move |ws, _, window, cx| {
-                                        ws.settle_recovery(i, true, cx);
-                                        if ws.recovery.is_empty() {
-                                            ws.restore_focus(window, cx);
-                                        }
+                                        ws.settle_recovery(i, true, window, cx)
                                     })),
                             )
                             .child(
@@ -141,10 +207,7 @@ impl Workspace {
                                     .small()
                                     .label(lang.t("recovery.discard"))
                                     .on_click(cx.listener(move |ws, _, window, cx| {
-                                        ws.settle_recovery(i, false, cx);
-                                        if ws.recovery.is_empty() {
-                                            ws.restore_focus(window, cx);
-                                        }
+                                        ws.settle_recovery(i, false, window, cx)
                                     })),
                             ),
                     ),
@@ -157,7 +220,7 @@ impl Workspace {
         let panel = dialog_panel("recovery", c, body, explain, list.into_any_element())
             .key_context(CHOOSER)
             .track_focus(&focus)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_panel.focus(window, cx))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| keep_keyboard_in(&focus_panel, window, cx))
             .on_action(|_: &ChooserCancel, _, _| {})
             .on_action(|_: &Escape, _, _| {});
         Some(
@@ -166,7 +229,7 @@ impl Workspace {
                 40.0,
                 true,
                 true,
-                move |_, window, cx| focus_backdrop.focus(window, cx),
+                move |_, window, cx| keep_keyboard_in(&focus_backdrop, window, cx),
                 panel,
             )
             .into_any_element(),
@@ -176,17 +239,25 @@ impl Workspace {
     pub fn open_compare(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
         let mine = self.queue(cx).pending_bytes(&path).unwrap_or_default();
         let title = self.conflict_title(&path, cx);
+        let read: fn(&str) -> Document = match self.project.read(cx).project().text_at(&path) {
+            Some((_, kind)) => reader_for(kind),
+            None => plain_lines,
+        };
         let p = path.clone();
-        let aligned = cx.background_spawn(async move {
+        let compared = cx.background_spawn(async move {
             let theirs = std::fs::read(&p).unwrap_or_default();
-            Aligned::new(&String::from_utf8_lossy(&mine), &String::from_utf8_lossy(&theirs))
+            let [mine, theirs] = [mine, theirs].map(|bytes| read(&String::from_utf8_lossy(&bytes)));
+            Arc::new(compare::diff(&mine, &theirs))
         });
         cx.spawn_in(window, async move |ws, cx| {
-            let aligned = aligned.await;
+            let comparison = compared.await;
             let _ = ws.update_in(cx, |ws, window, cx| {
                 if ws.queue(cx).conflicts().contains(&path) {
-                    ws.compare = Some(ConflictCompare { path, title, view: Comparison::new(aligned) });
-                    ws.compare_focus.focus(window, cx);
+                    let labels =
+                        |lang: Lang| Labels { older: lang.t("conflict.mine"), newer: lang.t("conflict.theirs") };
+                    let view = ws.dialog_diff(comparison, labels, window, cx);
+                    view.read(cx).focus_handle(cx).focus(window, cx);
+                    ws.compare = Some(ConflictCompare { path, title, view });
                     cx.notify();
                 }
             });
@@ -205,21 +276,21 @@ impl Workspace {
             .unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
-    pub fn compare(&self) -> Option<(&PathBuf, usize)> {
-        self.compare.as_ref().map(|c| (&c.path, c.view.differences()))
+    pub fn conflict_dialog(&self) -> Option<(&PathBuf, &Entity<DiffView>)> {
+        self.compare.as_ref().map(|c| (&c.path, &c.view))
     }
 
-    pub fn recovery(&self) -> Vec<(ItemId, usize)> {
-        self.recovery.iter().map(|(r, v)| (r.id.clone(), v.differences())).collect()
+    pub fn recovery(&self) -> Vec<(&ItemId, &Entity<DiffView>)> {
+        self.recovery.iter().map(|(r, d)| (&r.id, d)).collect()
     }
 
     pub(super) fn render_compare(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cmp = self.compare.as_ref()?;
         let lang = cx.lang();
-        let labels = [lang.t("conflict.mine"), lang.t("conflict.theirs")];
         let (mine, theirs) = (cmp.path.clone(), cmp.path.clone());
         let title = cmp.title.clone();
-        let diff_view = cmp.view.render(labels, px(400.0), c);
+        let status = widgets::readout("conflict-status", cmp.view.read(cx).status(lang), false);
+        let diff_view = framed(&cmp.view, CONFLICT_HEIGHTS, c, cx);
         let focus = self.compare_focus.clone();
         let buttons = div()
             .flex()
@@ -251,14 +322,20 @@ impl Workspace {
                     cx.notify();
                 },
             )));
-        let content = div().flex().flex_col().gap_3().child(diff_view).child(buttons);
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(status.text_xs().text_color(c.muted))
+            .child(diff_view)
+            .child(buttons);
         let head = div().text_lg().child(lang.t_args("conflict.title", &[("title", &title)]));
         let explain = div().text_sm().text_color(c.muted).child(lang.t("conflict.explain"));
         let focus_panel = focus.clone();
         let panel = dialog_panel("compare", c, head, explain, content.into_any_element())
             .key_context(CHOOSER)
             .track_focus(&focus)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_panel.focus(window, cx))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| keep_keyboard_in(&focus_panel, window, cx))
             .on_action(cx.listener(|ws, _: &ChooserCancel, window, cx| {
                 ws.compare = None;
                 ws.restore_focus(window, cx);
@@ -287,6 +364,37 @@ impl Workspace {
     }
 }
 
+fn reader_for(kind: TextKind) -> fn(&str) -> Document {
+    match kind {
+        TextKind::Body => notation::read_document,
+        TextKind::Synopsis | TextKind::Notes => plain_lines,
+    }
+}
+
+fn plain_lines(text: &str) -> Document {
+    let text = notation::normalize_line_endings(text);
+    Document::from_plain(text.strip_suffix('\n').unwrap_or(&text))
+}
+
+fn framed(diff: &Entity<DiffView>, heights: Heights, c: &Chrome, cx: &App) -> gpui_kit::Div {
+    let height = match diff.read(cx).keyboard_editor().read(cx).mode() {
+        WritingMode::Horizontal => heights.in_horizontal_writing,
+        WritingMode::Vertical => heights.in_vertical_writing,
+    };
+    div().flex_none().h(px(height)).rounded_md().border_1().border_color(c.border).overflow_hidden().child(diff.clone())
+}
+
+fn keep_keyboard_in(panel: &gpui_kit::FocusHandle, window: &mut Window, cx: &mut App) {
+    if !panel.contains_focused(window, cx) {
+        panel.focus(window, cx);
+    }
+}
+
+fn tab_leaves_the_text(_: &InsertTab, window: &mut Window, cx: &mut App) {
+    window.focus_next(cx);
+    cx.stop_propagation();
+}
+
 fn dialog_panel(
     id: &'static str,
     c: &Chrome,
@@ -311,6 +419,7 @@ fn dialog_panel(
         .flex()
         .flex_col()
         .gap_3()
+        .capture_action(tab_leaves_the_text)
         .child(head)
         .child(explain)
         .child(content)

@@ -23,15 +23,15 @@ use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, display_title};
 use ruqoku_core::search::{Field, ItemText, Matcher};
 use ruqoku_core::save_queue::{Failure, SaveQueue};
 use ruqoku_core::layout::{self, Layout, MAX_PANES};
-use ruqoku_core::recovery::{self, RecoveredText};
+use ruqoku_core::recovery::RecoveredText;
 use ruqoku_core::timestamp::Timestamp;
 use ruqoku_core::keymap::{Scope, command};
 use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, ViewKind, WindowState, WorkspaceState};
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
-use crate::compare::{Aligned, Comparison};
 use crate::compare_view::Versions;
+use crate::diff_view::DiffView;
 use crate::finder::{Finder, FinderEvent, FinderKind};
 use crate::export_dialog::ExportDialog;
 use crate::history_dialog::{HistoryDialog, HistoryEvent};
@@ -96,7 +96,7 @@ struct Slot {
 struct ConflictCompare {
     path: PathBuf,
     title: String,
-    view: Comparison,
+    view: Entity<DiffView>,
 }
 
 struct PendingReplace {
@@ -129,7 +129,7 @@ pub struct Workspace {
     inspect_result: Option<ItemId>,
     layout: Layout<Slot>,
     active: usize,
-    recovery: Vec<(RecoveredText, Comparison)>,
+    recovery: Vec<(RecoveredText, Entity<DiffView>)>,
     recovery_focus: FocusHandle,
     compare: Option<ConflictCompare>,
     compare_focus: FocusHandle,
@@ -295,27 +295,7 @@ impl Workspace {
         ws.activated(window, cx);
         ws.restore_focus(window, cx);
         ws.load_report(cx);
-        let root = ws.project.read(cx).project().root().to_path_buf();
-        let found = cx.background_spawn(async move {
-            recovery::pending(&root)
-                .into_iter()
-                .map(|r| {
-                    let aligned = Aligned::new(&r.text, &r.on_disk);
-                    (r, aligned)
-                })
-                .collect::<Vec<_>>()
-        });
-        cx.spawn_in(window, async move |ws, cx| {
-            let found = found.await;
-            let _ = ws.update_in(cx, |ws, window, cx| {
-                ws.recovery = found.into_iter().map(|(r, a)| (r, Comparison::new(a))).collect();
-                if !ws.recovery.is_empty() {
-                    ws.recovery_focus.focus(window, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        ws.offer_recovered(window, cx);
         ws
     }
 
