@@ -1,0 +1,63 @@
+//! The focus-mode appearance of an editor (§11, FM-4).
+
+use gpui_kit::{Hsla, rgb};
+
+use ruqoku_core::focus::{Dimming, FocusPreset};
+use ruqoku_core::font::FamilyId;
+
+/// How much of the ink is left on dimmed text (FM-4).
+const DIMMED: f32 = 0.3;
+
+/// A focus-mode preset as an editor paints it. An editor with a look paints
+/// no background of its own: only a column of paper, centred, over whatever
+/// lies behind it, with the text on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub ink: Hsla,
+    /// Its alpha is the paper's opacity.
+    pub paper: Hsla,
+    /// `None`: the editor's, as are the two below (§5.13).
+    pub family: Option<FamilyId>,
+    pub size: Option<f32>,
+    pub line_spacing: Option<f32>,
+    /// Characters per line, at most; fewer when the window is narrower.
+    pub line_length: u32,
+    /// Paper beside the text on either side, in characters.
+    pub margin: f32,
+    /// ED-21, in place of the setting.
+    pub typewriter: bool,
+    pub dimming: Dimming,
+}
+
+impl From<&FocusPreset> for Look {
+    fn from(p: &FocusPreset) -> Self {
+        let mut paper: Hsla = rgb(p.paper).into();
+        paper.a = f32::from(p.paper_opacity) / 100.0;
+        Look {
+            ink: rgb(p.text).into(),
+            paper,
+            family: p.font.clone(),
+            size: p.size,
+            line_spacing: p.line_spacing,
+            line_length: u32::from(p.paper_width),
+            margin: p.margin,
+            typewriter: p.typewriter,
+            dimming: p.dimming,
+        }
+    }
+}
+
+impl Look {
+    /// Light text, so dark ground: the tints of selections and highlights follow.
+    pub(crate) fn is_dark(&self) -> bool {
+        self.ink.l > 0.5
+    }
+
+    pub(crate) fn secondary(&self) -> Hsla {
+        Hsla { a: self.ink.a * 0.6, ..self.ink }
+    }
+
+    pub(crate) fn dimmed(&self) -> Hsla {
+        Hsla { a: self.ink.a * DIMMED, ..self.ink }
+    }
+}

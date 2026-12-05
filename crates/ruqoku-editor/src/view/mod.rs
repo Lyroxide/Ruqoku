@@ -19,8 +19,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyContext,
-    MouseButton, Render, Subscription, Window, div, prelude::*, rgb,
+    App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement,
+    KeyContext, MouseButton, Pixels, Point, Render, Subscription, Window, div, prelude::*, rgb,
 };
 
 use ruqoku_core::assists;
@@ -36,6 +36,7 @@ use crate::actions::*;
 use crate::config::{EditorConfig, Translate};
 use crate::ime::Composition;
 use crate::keymap::context;
+use crate::look::Look;
 use crate::model::{DocEvent, DocModel};
 use crate::ruby::RubyPopover;
 
@@ -104,7 +105,9 @@ pub struct EditorView {
     ruby: Option<Entity<RubyPopover>>,
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
     find: Option<find::Find>,
+    look: Option<Look>,
     last_invisibles: Vec<InvisibleMark>,
+    last_ink: Vec<(Point<Pixels>, Hsla)>,
     source_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -167,7 +170,9 @@ impl EditorView {
             ruby: None,
             group: None,
             find: None,
+            look: None,
             last_invisibles: Vec::new(),
+            last_ink: Vec::new(),
             source_subs: Vec::new(),
             _subs: subs,
         };
@@ -430,6 +435,33 @@ impl EditorView {
         &self.last_invisibles
     }
 
+    /// Where each glyph of the last painted frame went, and in what ink.
+    pub fn painted_ink(&self) -> &[(Point<Pixels>, Hsla)] {
+        &self.last_ink
+    }
+
+    pub fn look(&self) -> Option<&Look> {
+        self.look.as_ref()
+    }
+
+    /// Paints in focus mode's appearance, or with `None` as the editor
+    /// settings say (FM-4). The caret stays where it is and in view.
+    pub fn set_look(&mut self, look: Option<Look>, cx: &mut Context<Self>) {
+        if self.look != look {
+            self.look = look;
+            self.autoscroll = true;
+            cx.notify();
+        }
+    }
+
+    /// ED-21: the look's choice, or the setting's.
+    fn typewriter(&self, cx: &App) -> bool {
+        match &self.look {
+            Some(l) => l.typewriter,
+            None => cx.global::<EditorConfig>().settings().typewriter_scrolling,
+        }
+    }
+
     pub fn set_mode(&mut self, mode: WritingMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
@@ -532,7 +564,7 @@ impl Render for EditorView {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgb(bg))
+            .when(self.look.is_none(), |d| d.bg(rgb(bg)))
             .cursor(if vertical { CursorStyle::IBeamCursorForVerticalLayout } else { CursorStyle::IBeam })
             .on_action(cx.listener(Self::prev_char_a))
             .on_action(cx.listener(Self::next_char_a))

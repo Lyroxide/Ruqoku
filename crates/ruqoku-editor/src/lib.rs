@@ -2,10 +2,12 @@ pub mod actions;
 pub mod config;
 pub mod ime;
 pub mod keymap;
+pub mod look;
 pub mod model;
 pub mod ruby;
 pub mod view;
 
 pub use config::{EditorConfig, Translate};
+pub use look::Look;
 pub use model::{DocConfig, DocEvent, DocModel, FirstEditWatch};
 pub use view::{DocPos, EditorEvent, EditorView, FindMatch, FindQuery, InvisibleKind, InvisibleMark, ViewSelection};

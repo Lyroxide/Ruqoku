@@ -104,6 +104,9 @@ pub struct PGlyph {
     pub inline: f32,
     /// Paragraph-relative.
     pub block: f32,
+    /// The base cluster it belongs to, as an index into `clusters`: its own,
+    /// or for ruby and emphasis marks the one they annotate.
+    pub cluster: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -840,6 +843,7 @@ fn position(
                             size: g.size,
                             inline: r0 + (starts[k] - starts[first]) + g.d_inline * compress,
                             block: ruby_em + g.d_block,
+                            cluster: u.clusters.start as u32,
                         });
                     }
                     out.rubies.push(RubyBox {
@@ -875,6 +879,7 @@ fn position(
             size: g.size,
             inline: b.inline0 + g.d_inline,
             block: em_start + g.d_block,
+            cluster: g.cluster,
         });
     }
     for r in &base.tcy_groups {
@@ -928,6 +933,7 @@ fn position(
                 size: ruby_size,
                 inline,
                 block,
+                cluster: c as u32,
             });
         }
     }

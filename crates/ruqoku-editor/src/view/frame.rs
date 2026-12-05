@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 use gpui_kit::{App, Bounds, Context, FontId, Hsla, Pixels, Window, point, px, rgb};
 
 use ruqoku_core::doc::Pos;
+use ruqoku_core::focus::Dimming;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::BoundaryStyle;
 use ruqoku_core::warnings;
-use ruqoku_text::layout::ParagraphLayout;
+use ruqoku_text::layout::{PGlyph, ParagraphLayout};
 use ruqoku_text::{Engine, FaceId, Style};
 
 use super::element::{Frame, GlyphCtx, InvisibleDraw, InvisibleKind, InvisibleMark, emit_glyphs};
@@ -20,25 +21,45 @@ use super::rows::{Estimate, RowRef};
 use super::{DocPos, EditorView};
 use crate::config::{self, EditorConfig};
 
+/// What a look's dimming leaves at full ink in the caret's paragraph (FM-4).
+enum Lit {
+    Paragraph,
+    Line(u32),
+    /// Layout offsets.
+    Text(Range<usize>),
+}
+
 impl EditorView {
-    fn compute_style(&self, cfg: &EditorConfig, bounds: Bounds<Pixels>) -> (Style, f32) {
+    /// The text's style, the margin around it, and with a look the paper
+    /// beside it on either side.
+    fn compute_style(&self, cfg: &EditorConfig, bounds: Bounds<Pixels>) -> (Style, f32, f32) {
         let s = cfg.settings();
         let ap = s.appearance(self.mode);
-        let size = (ap.size * self.zoom).round().max(4.0);
-        let chain = cfg.font_chain(self.mode, 400);
-        let margin = (size * 2.0).max(24.0);
-        let avail = match self.mode {
-            WritingMode::Horizontal => bounds.size.width.as_f32() - 2.0 * margin,
-            WritingMode::Vertical => bounds.size.height.as_f32() - 2.0 * margin,
+        let look = self.look.as_ref();
+        let size = (look.and_then(|l| l.size).unwrap_or(ap.size) * self.zoom).round().max(4.0);
+        let chain = match look.and_then(|l| l.family.as_ref()) {
+            Some(f) => cfg.font_chain_for(f, self.mode, 400),
+            None => cfg.font_chain(self.mode, 400),
         };
+        let margin = (size * 2.0).max(24.0);
+        let pad = look.map_or(0.0, |l| l.margin * size);
+        let avail = match self.mode {
+            WritingMode::Horizontal => bounds.size.width.as_f32(),
+            WritingMode::Vertical => bounds.size.height.as_f32(),
+        } - 2.0 * (margin + pad);
         let cell = size * (1.0 + ap.letter_spacing);
-        let n = ap.line_length.clamp(10, 80) as f32;
-        let chars = if ap.fit { (avail / cell).floor().clamp(1.0, n) } else { n };
+        let (n, fit) = match look {
+            Some(l) => (l.line_length, true),
+            None => (ap.line_length, ap.fit),
+        };
+        let n = n.clamp(10, 80) as f32;
+        let chars = if fit { (avail / cell).floor().clamp(1.0, n) } else { n };
+        let line_spacing = look.and_then(|l| l.line_spacing).unwrap_or(ap.line_spacing);
         let style = Style {
             mode: self.mode,
             chain,
             size,
-            pitch: (size * ap.line_spacing).round(),
+            pitch: (size * line_spacing).round(),
             letter_spacing: ap.letter_spacing,
             line_length: chars * cell,
             strictness: s.strictness,
@@ -46,7 +67,7 @@ impl EditorView {
             tcy: s.tcy,
             standard_mark: s.standard_mark(self.mode),
         };
-        (style, margin)
+        (style, margin, pad)
     }
 
     fn title_style(style: &Style) -> Style {
@@ -200,7 +221,7 @@ impl EditorView {
     }
 
     pub(super) fn min_scroll(&self, cx: &App) -> f32 {
-        let typewriter = cx.global::<EditorConfig>().settings().typewriter_scrolling;
+        let typewriter = self.typewriter(cx);
         self.geom.as_ref().map_or(0.0, |g| self.scroll_limits(g, typewriter).0)
     }
 
@@ -232,15 +253,24 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Frame {
+        let typewriter = self.typewriter(cx);
         let cfg = cx.global::<EditorConfig>();
         let engine = cfg.engine().clone();
-        let (style, margin) = self.compute_style(cfg, bounds);
+        let (style, margin, pad) = self.compute_style(cfg, bounds);
         let settings = cfg.settings();
         let palette = if cfg.dark() { settings.palette_dark } else { settings.palette_light };
         let caret_width = settings.caret_width;
-        let (highlight_line, typewriter) = (settings.highlight_current_line, settings.typewriter_scrolling);
+        let highlight_line = settings.highlight_current_line;
         let (show_invisibles, show_fullwidth_spaces) = (settings.show_invisibles, settings.show_fullwidth_spaces);
-        let (bg, ink, secondary) = palette.colors();
+        let to_hsla = |c: u32| -> Hsla { rgb(c).into() };
+        let look = self.look.clone();
+        let (bg, ink_c, secondary_c, dim_c, dark) = match &look {
+            Some(l) => (None, l.ink, l.secondary(), l.dimmed(), l.is_dark()),
+            None => {
+                let (bg, ink, secondary) = palette.colors();
+                (Some(to_hsla(bg)), to_hsla(ink), to_hsla(secondary), to_hsla(ink), palette.is_dark())
+            }
+        };
         let accent = settings.accent.rgb();
         let multi = self.sources.len() > 1;
         let show_title = if multi { settings.continuous_titles } else { settings.show_title };
@@ -251,9 +281,15 @@ impl EditorView {
                 bounds.top().as_f32() + margin * 0.5,
                 bounds.size.height.as_f32(),
             ),
-            WritingMode::Vertical => {
-                (bounds.top().as_f32() + margin, bounds.right().as_f32() - margin * 0.5, bounds.size.width.as_f32())
-            }
+            WritingMode::Vertical => (
+                if look.is_some() {
+                    bounds.top().as_f32() + (bounds.size.height.as_f32() - style.line_length) / 2.0
+                } else {
+                    bounds.top().as_f32() + margin
+                },
+                bounds.right().as_f32() - margin * 0.5,
+                bounds.size.width.as_f32(),
+            ),
         };
         let g = Rc::new(Geom {
             mode: self.mode,
@@ -331,30 +367,57 @@ impl EditorView {
         self.autoscroll = false;
         self.refresh_find(cx);
         let current_match = self.current_match(cx);
+        let lit = match look.as_ref().map(|l| l.dimming) {
+            None | Some(Dimming::None) => None,
+            Some(Dimming::Paragraph) => Some(Lit::Paragraph),
+            Some(Dimming::Line) => Some(caret.as_ref().map_or(Lit::Paragraph, |c| Lit::Line(c.line as u32))),
+            Some(Dimming::Sentence) => {
+                let composed = self
+                    .composing
+                    .as_ref()
+                    .filter(|c| c.src == h.src && c.comp.para == h.pos.para)
+                    .map(|c| c.comp.composed_paragraph(self.doc(h.src, cx)).0.text);
+                let text = composed.as_deref().unwrap_or(&self.rows.row(caret_row).para.text);
+                Some(Lit::Text(ruqoku_core::text::sentence_at(text, caret_off)))
+            }
+        };
 
-        let to_hsla = |c: u32| -> Hsla { rgb(c).into() };
-        let (ink_c, secondary_c) = (to_hsla(ink), to_hsla(secondary));
+        let paper = look.as_ref().map(|l| {
+            let (i0, i1) = (g.origin_inline - pad, g.origin_inline + g.style.line_length + pad);
+            let r = match self.mode {
+                WritingMode::Horizontal => Bounds::from_corners(
+                    point(px(i0), bounds.top()),
+                    point(px(i1), bounds.bottom()),
+                ),
+                WritingMode::Vertical => Bounds::from_corners(
+                    point(bounds.left(), px(i0)),
+                    point(bounds.right(), px(i1)),
+                ),
+            };
+            (r, l.paper)
+        });
         let mut f = Frame {
-            bg: to_hsla(bg),
+            bg: bg.map(|c| (bounds, c)).or(paper),
             ink: ink_c,
             secondary: secondary_c,
             selection: {
                 let mut h: Hsla = rgb(accent).into();
-                h.a = if palette.is_dark() { 0.35 } else { 0.22 };
+                h.a = if dark { 0.35 } else { 0.22 };
                 h
             },
-            warning: if palette.is_dark() { rgb(0xE0A040).into() } else { rgb(0xC07020).into() },
+            warning: if dark { rgb(0xE0A040).into() } else { rgb(0xC07020).into() },
             found: {
-                let mut h: Hsla = rgb(if palette.is_dark() { 0xC9A227 } else { 0xF2C94C }).into();
-                h.a = if palette.is_dark() { 0.35 } else { 0.5 };
+                let mut h: Hsla = rgb(if dark { 0xC9A227 } else { 0xF2C94C }).into();
+                h.a = if dark { 0.35 } else { 0.5 };
                 h
             },
             found_current: {
-                let mut h: Hsla = rgb(if palette.is_dark() { 0xE0782F } else { 0xF2994A }).into();
-                h.a = if palette.is_dark() { 0.55 } else { 0.6 };
+                let mut h: Hsla = rgb(if dark { 0xE0782F } else { 0xF2994A }).into();
+                h.a = if dark { 0.55 } else { 0.6 };
                 h
             },
             draws: Vec::new(),
+            glyph_ink: Vec::new(),
             quads: Vec::new(),
             invisibles: Vec::new(),
             lines: Vec::new(),
@@ -386,7 +449,7 @@ impl EditorView {
             let mid = self.rows.start(caret_row) + (c.block0 + c.block1) / 2.0;
             let (pad, half) = (g.margin * 0.5, pitch / 2.0);
             let mut band = ink_c;
-            band.a = if palette.is_dark() { 0.08 } else { 0.05 };
+            band.a = if dark { 0.08 } else { 0.05 };
             f.quads.push((g.rect(-pad, g.style.line_length + pad, mid - half, mid + half, scroll), band));
         }
         for row in self.visible_rows(viewport) {
@@ -404,17 +467,34 @@ impl EditorView {
                         });
                     }
                     if let Some(l) = self.layout_row(row, &g, &engine, cx) {
-                        emit_glyphs(&mut f, &l, pb + g.band, if multi { secondary_c } else { ink_c }, &ctx, cx);
+                        let color = match (&lit, multi) {
+                            (Some(_), _) => dim_c,
+                            (None, true) => secondary_c,
+                            (None, false) => ink_c,
+                        };
+                        emit_glyphs(&mut f, &l, pb + g.band, |_| color, &ctx, cx);
                     }
                     continue;
                 }
                 RowRef::Para(src, i) => (src, i),
             };
             let Some(l) = self.layout_row(row, &g, &engine, cx) else { continue };
-            emit_glyphs(&mut f, &l, pb, ink_c, &ctx, cx);
+            let caret_para = (src, i) == (h.src, h.pos.para);
+            let ink_of = |glyph: &PGlyph| {
+                let cluster = l.clusters.get(glyph.cluster as usize);
+                let lit = match &lit {
+                    None => true,
+                    Some(_) if !caret_para => false,
+                    Some(Lit::Paragraph) => true,
+                    Some(Lit::Line(n)) => cluster.is_none_or(|c| c.line == *n),
+                    Some(Lit::Text(r)) => cluster.is_none_or(|c| r.contains(&(c.start as usize))),
+                };
+                if lit { ink_c } else { dim_c }
+            };
+            emit_glyphs(&mut f, &l, pb, ink_of, &ctx, cx);
             if show_invisibles || show_fullwidth_spaces {
                 let mut faint = secondary_c;
-                faint.a = if palette.is_dark() { 0.45 } else { 0.42 };
+                faint.a = if dark { 0.45 } else { 0.42 };
                 let composed = self
                     .composing
                     .as_ref()
@@ -533,6 +613,7 @@ impl EditorView {
         } else {
             self.last_invisibles = f.invisibles.iter().map(|d| d.mark).collect();
         }
+        self.last_ink = std::mem::take(&mut f.glyph_ink);
         f
     }
 }

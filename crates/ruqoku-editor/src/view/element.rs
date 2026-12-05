@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 
 use ruqoku_text::GlyphKind;
-use ruqoku_text::layout::ParagraphLayout;
+use ruqoku_text::layout::{PGlyph, ParagraphLayout};
 
 use super::EditorView;
 use super::geom::Geom;
@@ -50,7 +50,8 @@ pub(super) struct Stroke {
 }
 
 pub(super) struct Frame {
-    pub bg: Hsla,
+    /// The editor's background, or with a look the paper.
+    pub bg: Option<(Bounds<Pixels>, Hsla)>,
     pub ink: Hsla,
     pub secondary: Hsla,
     pub selection: Hsla,
@@ -58,6 +59,8 @@ pub(super) struct Frame {
     pub found: Hsla,
     pub found_current: Hsla,
     pub draws: Vec<Draw>,
+    /// Each glyph's origin and colour, painted or not.
+    pub glyph_ink: Vec<(Point<Pixels>, Hsla)>,
     pub quads: Vec<(Bounds<Pixels>, Hsla)>,
     pub invisibles: Vec<InvisibleDraw>,
     pub lines: Vec<Stroke>,
@@ -73,7 +76,14 @@ pub(super) struct GlyphCtx<'a> {
     pub scroll: f32,
 }
 
-pub(super) fn emit_glyphs(f: &mut Frame, l: &ParagraphLayout, pb: f32, color: Hsla, c: &GlyphCtx, cx: &mut App) {
+pub(super) fn emit_glyphs(
+    f: &mut Frame,
+    l: &ParagraphLayout,
+    pb: f32,
+    color: impl Fn(&PGlyph) -> Hsla,
+    c: &GlyphCtx,
+    cx: &mut App,
+) {
     let (geom, scroll) = (c.geom, c.scroll);
     for g in &l.glyphs {
         match &g.kind {
@@ -82,6 +92,8 @@ pub(super) fn emit_glyphs(f: &mut Frame, l: &ParagraphLayout, pb: f32, color: Hs
                 if !c.cull.contains(&o) {
                     continue;
                 }
+                let color = color(g);
+                f.glyph_ink.push((o, color));
                 if let Some(fid) = c.fonts.get(&g.face) {
                     f.draws.push(Draw::Glyph { origin: o, font: *fid, glyph: g.glyph, size: g.size, color });
                 }
@@ -91,6 +103,8 @@ pub(super) fn emit_glyphs(f: &mut Frame, l: &ParagraphLayout, pb: f32, color: Hs
                 if !c.cull.contains(&o) {
                     continue;
                 }
+                let color = color(g);
+                f.glyph_ink.push((o, color));
                 if let Some(rg) = config::rotated_glyph(cx, g.face, g.glyph) {
                     let face = cx.global::<EditorConfig>().engine().fonts.face(g.face);
                     let s = g.size / face.upem;
@@ -200,7 +214,11 @@ impl Element for EditorElement {
             if f.vertical { gpui_kit::CursorStyle::IBeamCursorForVerticalLayout } else { gpui_kit::CursorStyle::IBeam },
             hitbox,
         );
-        window.paint_quad(fill(bounds, f.bg));
+        if let Some((b, c)) = f.bg
+            && c.a > 0.0
+        {
+            window.paint_quad(fill(b, c));
+        }
         window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
             for (b, c) in &f.quads {
                 window.paint_quad(fill(*b, *c));

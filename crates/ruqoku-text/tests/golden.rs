@@ -107,7 +107,7 @@ fn paragraph(out: &mut String, text: &str, l: &ParagraphLayout, face_no: &dyn Fn
         out.push('\n');
     }
     for g in &l.glyphs {
-        let PGlyph { kind, layer, face, glyph, size, inline, block } = g;
+        let PGlyph { kind, layer, face, glyph, size, inline, block, cluster: _ } = g;
         let layer = match layer {
             Layer::Base => "base",
             Layer::Ruby => "ruby",

@@ -1157,3 +1157,117 @@ fn invisible_characters_in_both_modes(cx: &mut TestAppContext) {
         assert!(marks(cx).is_empty(), "{mode:?}: turning off clears marks");
     }
 }
+
+fn look(cx: &mut TestAppContext, ed: &Ed, f: impl FnOnce(&mut ruqoku_core::focus::FocusPreset)) {
+    let mut preset = ruqoku_core::focus::BUILT_IN[0].clone();
+    f(&mut preset);
+    let v = ed.view.clone();
+    ed.with(cx, move |w, cx| {
+        v.update(cx, |v, cx| v.set_look(Some(ruqoku_editor::Look::from(&preset)), cx));
+        frame(w, cx);
+    });
+}
+
+/// The painted glyphs: (at full ink, dimmed).
+fn ink(cx: &mut TestAppContext, ed: &Ed) -> (usize, usize) {
+    ed.with(cx, |w, cx| frame(w, cx));
+    let ink = ed.view.read_with(cx, |v, _| v.painted_ink().to_vec());
+    let full = ink.iter().filter(|(_, c)| c.a > 0.99).count();
+    (full, ink.len() - full)
+}
+
+#[gpui::test]
+fn a_looks_typewriter_flag_overrides_the_setting(cx: &mut TestAppContext) {
+    setup(cx);
+    let body: Vec<String> = (0..200).map(|i| format!("{i}行目")).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    for (setting, flag) in [(false, true), (true, false)] {
+        settings(cx, |s| s.typewriter_scrolling = setting);
+        let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+        look(cx, &ed, |p| p.typewriter = flag);
+        ed.press(cx, "ctrl-end ctrl-home");
+        let at = ed.caret_line_at(cx, WritingMode::Horizontal);
+        if flag {
+            assert!((at - SIZE.1 / 2.0).abs() < 1.0, "the look's typewriter keeps the line in the middle: {at}");
+        } else {
+            assert_eq!(ed.scroll(cx), 0.0, "the look turns typewriter scrolling off");
+        }
+    }
+    settings(cx, |s| s.typewriter_scrolling = false);
+}
+
+#[gpui::test]
+fn a_look_paints_only_a_centred_column_of_paper(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "一行目", plain_assists());
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        look(cx, &ed, |_| {});
+        let quads = ed.with(cx, |w, cx| {
+            frame(w, cx);
+            let k = w.scale_factor();
+            w.painted_quads()
+                .iter()
+                .map(|q| {
+                    let b = q.bounds;
+                    (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k)
+                })
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            !quads.iter().any(|&(_, _, w, h)| w >= SIZE.0 && h >= SIZE.1),
+            "{mode:?}: nothing covers the whole editor: {quads:?}"
+        );
+        let paper = quads.iter().find(|&&(_, _, w, h)| match mode {
+            WritingMode::Horizontal => h >= SIZE.1 && w > 100.0,
+            WritingMode::Vertical => w >= SIZE.0 && h > 100.0,
+        });
+        let Some(&(x, y, w, h)) = paper else { panic!("{mode:?}: no paper in {quads:?}") };
+        match mode {
+            WritingMode::Horizontal => assert!((x + w / 2.0 - SIZE.0 / 2.0).abs() < 1.0, "{paper:?}"),
+            WritingMode::Vertical => assert!((y + h / 2.0 - SIZE.1 / 2.0).abs() < 1.0, "{paper:?}"),
+        }
+        let c = ed.caret_rect(cx).center();
+        let (cx_, cy) = (c.x.as_f32(), c.y.as_f32());
+        assert!(x < cx_ && cx_ < x + w && y < cy && cy < y + h, "{mode:?}: the text is on the paper");
+    }
+}
+
+#[gpui::test]
+fn dimming_leaves_the_caret_at_full_ink(cx: &mut TestAppContext) {
+    use ruqoku_core::focus::Dimming;
+    setup(cx);
+    let m = model(cx, "一行目\n二行目\n三行目", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    assert_eq!(ink(cx, &ed), (9, 0), "without a look nothing is dimmed");
+    look(cx, &ed, |p| p.dimming = Dimming::None);
+    assert_eq!(ink(cx, &ed), (9, 0));
+    look(cx, &ed, |p| p.dimming = Dimming::Paragraph);
+    ed.press(cx, "ctrl-home down");
+    assert_eq!(ink(cx, &ed), (3, 6), "the caret's paragraph is lit, the others dimmed");
+    let lit = ed.view.read_with(cx, |v, _| {
+        v.painted_ink().iter().filter(|(_, c)| c.a > 0.99).map(|(p, _)| p.y.as_f32()).collect::<Vec<_>>()
+    });
+    let at = ed.caret_rect(cx);
+    assert!(lit.iter().all(|&y| y > at.top().as_f32() && y < at.bottom().as_f32()), "{lit:?} {at:?}");
+    ed.type_text(cx, "x");
+    assert_eq!(ink(cx, &ed), (4, 6), "typing stays lit");
+    ed.view.update(cx, |v, cx| v.set_look(None, cx));
+    assert_eq!(ink(cx, &ed), (10, 0), "leaving the look lights everything");
+
+    let m = model(cx, "一つ目の文。二つ目の文。\n次の段落", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    look(cx, &ed, |p| p.dimming = Dimming::Sentence);
+    ed.press(cx, "ctrl-home end");
+    assert_eq!(ink(cx, &ed), (6, 10), "only the caret's sentence is lit");
+
+    let long = "あ".repeat(25);
+    let m = model(cx, &format!("{long}\n次"), plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    look(cx, &ed, |p| {
+        p.dimming = Dimming::Line;
+        p.paper_width = 10;
+    });
+    ed.press(cx, "ctrl-home");
+    assert_eq!(ink(cx, &ed), (10, 16), "only the caret's line is lit");
+}
