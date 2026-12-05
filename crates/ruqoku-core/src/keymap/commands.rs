@@ -61,6 +61,7 @@ const E: Scope = Scope::Editor;
 const H: Scope = Scope::EditorHorizontal;
 const V: Scope = Scope::EditorVertical;
 const T: Scope = Scope::Tree;
+const O: Scope = Scope::Outline;
 const C: Scope = Scope::Chooser;
 
 /// Every command. `secondary-` is Cmd on macOS and Ctrl elsewhere.
@@ -234,6 +235,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::ToggleInspector", "cmd.toggle_inspector", W, &[(W, Any, "secondary-shift-i")]),
     shown("ruqoku::ToggleContinuous", "cmd.toggle_continuous", W, &[(W, Any, "secondary-1")]),
     shown("ruqoku::ViewCards", "cmd.view_cards", W, &[(W, Any, "secondary-2")]),
+    shown("ruqoku::ViewOutline", "cmd.view_outline", W, &[(W, Any, "secondary-3")]),
     shown("ruqoku::ToggleTypewriterScrolling", "cmd.toggle_typewriter", W, &[]),
     shown("ruqoku::ToggleInvisibleCharacters", "cmd.toggle_invisibles", W, &[]),
     shown("ruqoku::OpenProjectSettings", "cmd.open_project_settings", W, &[]),
@@ -319,6 +321,20 @@ pub static COMMANDS: &[Command] = &[
         &[(Scope::Cards, Any, "secondary-shift-z"), (Scope::Cards, Pc, "ctrl-y")],
     ),
     shown("ruqoku::CardsSelectAll", "cmd.cards_select_all", Scope::Cards, &[(Scope::Cards, Any, "secondary-a")]),
+    hidden("ruqoku::OutlineUp", "cmd.outline_up", O, &[(O, Any, "up")]),
+    hidden("ruqoku::OutlineDown", "cmd.outline_down", O, &[(O, Any, "down")]),
+    hidden("ruqoku::OutlineSelectUp", "cmd.outline_select_up", O, &[(O, Any, "shift-up")]),
+    hidden("ruqoku::OutlineSelectDown", "cmd.outline_select_down", O, &[(O, Any, "shift-down")]),
+    hidden("ruqoku::OutlineExpand", "cmd.outline_expand", O, &[(O, Any, "right")]),
+    hidden("ruqoku::OutlineCollapse", "cmd.outline_collapse", O, &[(O, Any, "left")]),
+    hidden("ruqoku::OutlineOpen", "cmd.outline_open", O, &[(O, Any, "enter")]),
+    shown("ruqoku::OutlineRename", "cmd.outline_rename", O, &[(O, Any, "f2")]),
+    shown("ruqoku::OutlineTrash", "cmd.outline_trash", O, &[(O, Mac, "cmd-backspace"), (O, Any, "delete")]),
+    shown("ruqoku::OutlineUndo", "cmd.outline_undo", O, &[(O, Any, "secondary-z")]),
+    shown("ruqoku::OutlineRedo", "cmd.outline_redo", O, &[(O, Any, "secondary-shift-z"), (O, Pc, "ctrl-y")]),
+    shown("ruqoku::OutlineSelectAll", "cmd.outline_select_all", O, &[(O, Any, "secondary-a")]),
+    shown("ruqoku::OutlineExpandAll", "cmd.outline_expand_all", O, &[]),
+    shown("ruqoku::OutlineCollapseAll", "cmd.outline_collapse_all", O, &[]),
     hidden("ruqoku::ChooserUp", "cmd.chooser_up", C, &[(C, Any, "up")]),
     hidden("ruqoku::ChooserDown", "cmd.chooser_down", C, &[(C, Any, "down")]),
     hidden("ruqoku::ChooserConfirm", "cmd.chooser_confirm", C, &[(C, Any, "enter")]),

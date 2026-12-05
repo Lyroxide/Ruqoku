@@ -217,7 +217,8 @@ impl Workspace {
         ];
         let saved = state.layout().unwrap_or_else(|| Layout::single(PaneState::default()));
         let cards_layout = state.cards;
-        let layout = saved.map_ref(|s| make_slot(&project, &notices, s, cards_layout, window, cx));
+        let outline_config = state.outline();
+        let layout = saved.map_ref(|s| make_slot(&project, &notices, s, cards_layout, outline_config.clone(), window, cx));
         if let Some(e) = cx.try_global::<crate::app::EmergencyWriter>() {
             e.0.register(project.read(cx).project().root(), project.read(cx).queue());
         }
@@ -510,6 +511,14 @@ impl Workspace {
                 }
                 self.save_state(cx);
             }
+            PaneEvent::OutlineConfigChanged(config) => {
+                let clean = config.sanitized();
+                self.state.outline = clean.clone();
+                for p in self.panes() {
+                    p.update(cx, |p, cx| p.set_outline_config(clean.clone(), cx));
+                }
+                self.save_state(cx);
+            }
             PaneEvent::FindBeyond { forward } => self.find_beyond(i, *forward, window, cx),
         }
     }
@@ -579,6 +588,11 @@ impl Workspace {
                 ViewKind::Cards => {
                     if view_kind != Some(ViewKind::Cards) || !same_subject {
                         pane.update(cx, |p, cx| p.open_cards(vec![id.clone()], window, cx));
+                    }
+                }
+                ViewKind::Outline => {
+                    if view_kind != Some(ViewKind::Outline) || !same_subject {
+                        pane.update(cx, |p, cx| p.open_outline(vec![id.clone()], window, cx));
                     }
                 }
             }
@@ -705,6 +719,24 @@ impl Workspace {
         });
     }
 
+    fn view_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane().clone();
+        if pane.read(cx).view_kind().is_some() {
+            pane.update(cx, |p, cx| p.view_outline(window, cx));
+            return;
+        }
+        let selected = self.tree.read(cx).selection(cx);
+        let subject = if selected.is_empty() {
+            vec![self.project.read(cx).project().manifest().manuscript.clone()]
+        } else {
+            selected
+        };
+        pane.update(cx, |p, cx| {
+            p.open_outline(subject, window, cx);
+            p.focus(window, cx);
+        });
+    }
+
     fn insert_pane(
         &mut self,
         i: usize,
@@ -717,7 +749,7 @@ impl Workspace {
         if self.layout.count() >= MAX_PANES {
             return None;
         }
-        let slot = make_slot(&self.project, &self.notices, state, self.state.cards, window, cx);
+        let slot = make_slot(&self.project, &self.notices, state, self.state.cards, self.state.outline(), window, cx);
         let pane = slot.pane.clone();
         let j = self.layout.split(i, axis, slot).ok()?;
         if restore {
@@ -801,7 +833,7 @@ impl Workspace {
 
     pub fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
-        if pane.read(cx).editor().is_some() || pane.read(cx).is_cards() {
+        if pane.read(cx).editor().is_some() || pane.read(cx).is_cards() || pane.read(cx).is_outline() {
             pane.update(cx, |p, cx| p.focus(window, cx));
         } else {
             self.tree.read(cx).focus_handle(cx).focus(window, cx);
@@ -863,6 +895,15 @@ impl Workspace {
                 let Some(pane) = self.pane_at(i) else { return };
                 pane.update(cx, |p, cx| {
                     p.open_cards(items.clone(), window, cx);
+                    p.focus(window, cx);
+                });
+                self.activate_pane(i, window, cx);
+            }
+            TreeEvent::OpenOutline(items) => {
+                let Some(i) = self.unlocked_pane(window, cx) else { return };
+                let Some(pane) = self.pane_at(i) else { return };
+                pane.update(cx, |p, cx| {
+                    p.open_outline(items.clone(), window, cx);
                     p.focus(window, cx);
                 });
                 self.activate_pane(i, window, cx);
@@ -1077,7 +1118,7 @@ impl Workspace {
                     let scope = command(id).map(|c| c.scope);
                     let pane_scope = matches!(
                         scope,
-                        Some(Scope::Editor | Scope::EditorHorizontal | Scope::EditorVertical | Scope::Cards)
+                        Some(Scope::Editor | Scope::EditorHorizontal | Scope::EditorVertical | Scope::Cards | Scope::Outline)
                     );
                     let revealed_tree =
                         scope == Some(Scope::Tree) && (!ws.state.tree_visible || ws.sidebar != SidebarTab::Tree);
@@ -1247,11 +1288,12 @@ fn make_slot(
     notices: &Entity<Notices>,
     state: &PaneState,
     cards_layout: ruqoku_core::cards::CardsLayout,
+    outline_config: ruqoku_core::outline::OutlineConfig,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Slot {
     let (project, notices) = (project.clone(), notices.clone());
-    let pane = cx.new(|cx| Pane::new(project, notices, state, cards_layout, window, cx));
+    let pane = cx.new(|cx| Pane::new(project, notices, state, cards_layout, outline_config, window, cx));
     let subs = vec![cx.subscribe_in(&pane, window, Workspace::on_pane_event)];
     Slot { pane, _subs: subs }
 }

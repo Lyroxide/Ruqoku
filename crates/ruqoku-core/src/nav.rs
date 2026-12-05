@@ -143,6 +143,16 @@ mod tests {
         }
     }
 
+    fn outline(ids: &[&ItemId]) -> NavEntry {
+        NavEntry {
+            view: ViewKind::Outline,
+            subject: ids.iter().map(|i| (*i).clone()).collect(),
+            item: None,
+            mode: None,
+            caret: None,
+        }
+    }
+
     #[test]
     fn back_and_forward() {
         let (a, b, c) = (ItemId::generate(), ItemId::generate(), ItemId::generate());
@@ -173,6 +183,11 @@ mod tests {
         assert!(cont(&[&a]).same_subject(&NavEntry { item: None, ..cont(&[&a]) }));
         assert!(cards(&[&a, &b]).same_subject(&cards(&[&a, &b])));
         assert!(!cards(&[&a]).same_subject(&cards(&[&a, &b])));
+        assert!(!doc(&a, 0).same_subject(&outline(&[&a])));
+        assert!(!cont(&[&a]).same_subject(&outline(&[&a])));
+        assert!(!cards(&[&a]).same_subject(&outline(&[&a])));
+        assert!(outline(&[&a, &b]).same_subject(&outline(&[&a, &b])));
+        assert!(!outline(&[&a]).same_subject(&outline(&[&a, &b])));
     }
 
     #[test]

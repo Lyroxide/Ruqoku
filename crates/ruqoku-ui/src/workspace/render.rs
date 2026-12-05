@@ -463,6 +463,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.toggle_continuous(w, cx)))
             .on_action(cx.listener(|ws, _: &ViewCards, w, cx| ws.view_cards(w, cx)))
+            .on_action(cx.listener(|ws, _: &ViewOutline, w, cx| ws.view_outline(w, cx)))
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
             .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))
             .on_action(cx.listener(|ws, _: &Find, w, cx| ws.find(false, w, cx)))

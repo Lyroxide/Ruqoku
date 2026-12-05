@@ -22,6 +22,7 @@ use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::nav::{NavEntry, NavHistory};
+use ruqoku_core::outline::OutlineConfig;
 use ruqoku_core::project::{ItemId, ItemKind, MetaChange, Project, WritingMode, display_title};
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, PaneState, ViewKind};
@@ -30,6 +31,7 @@ use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Translate, ViewSe
 use crate::actions::CloseFind;
 use crate::cards::{CardsEvent, CardsView};
 use crate::notices::Notices;
+use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::chrome;
 use crate::tree::DraggedItems;
@@ -53,6 +55,8 @@ pub enum PaneEvent {
     OpenInOther(ItemId),
     /// Per-project Cards grid settings changed (CD-1).
     CardsLayoutChanged(CardsLayout),
+    /// Per-project Outline column settings changed (OL-1).
+    OutlineConfigChanged(OutlineConfig),
     /// The find bar, opened from project search, went past the last match
     /// or before the first: the next or previous result goes on (SR-4).
     FindBeyond { forward: bool },
@@ -85,6 +89,10 @@ enum PaneContent {
         subject: Vec<ItemId>,
         view: Entity<CardsView>,
     },
+    Outline {
+        subject: Vec<ItemId>,
+        view: Entity<OutlineView>,
+    },
 }
 
 pub struct Pane {
@@ -100,6 +108,7 @@ pub struct Pane {
     zoom: f32,
     carets: HashMap<ItemId, CaretState>,
     cards_layout: CardsLayout,
+    outline_config: OutlineConfig,
     open_in_other: bool,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     marked: bool,
@@ -143,6 +152,7 @@ impl Pane {
         notices: Entity<Notices>,
         state: &PaneState,
         cards_layout: CardsLayout,
+        outline_config: OutlineConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -154,6 +164,9 @@ impl Pane {
                     e.read(cx).focus_handle(cx).focus(window, cx);
                 }
                 PaneContent::Cards { view, .. } => {
+                    view.read(cx).focus_handle(cx).focus(window, cx);
+                }
+                PaneContent::Outline { view, .. } => {
                     view.read(cx).focus_handle(cx).focus(window, cx);
                 }
                 _ => {}
@@ -181,6 +194,7 @@ impl Pane {
             zoom: if state.zoom > 0.0 { state.zoom.clamp(0.5, 3.0) } else { 1.0 },
             carets: state.carets.clone(),
             cards_layout: cards_layout.clamped(),
+            outline_config: outline_config.sanitized(),
             open_in_other: state.open_in_other,
             slider_bounds: Rc::new(Cell::new(Bounds::default())),
             marked: false,
@@ -202,7 +216,7 @@ impl Pane {
         match &self.content {
             PaneContent::Editor { item, .. } => Some(item),
             PaneContent::Continuous { item, .. } => item.as_ref(),
-            PaneContent::Empty | PaneContent::Cards { .. } => None,
+            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => None,
         }
     }
 
@@ -229,12 +243,24 @@ impl Pane {
         matches!(self.content, PaneContent::Cards { .. })
     }
 
+    pub fn outline(&self) -> Option<&Entity<OutlineView>> {
+        match &self.content {
+            PaneContent::Outline { view, .. } => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn is_outline(&self) -> bool {
+        matches!(self.content, PaneContent::Outline { .. })
+    }
+
     pub fn view_kind(&self) -> Option<ViewKind> {
         match &self.content {
             PaneContent::Empty => None,
             PaneContent::Editor { .. } => Some(ViewKind::Editor),
             PaneContent::Continuous { .. } => Some(ViewKind::Continuous),
             PaneContent::Cards { .. } => Some(ViewKind::Cards),
+            PaneContent::Outline { .. } => Some(ViewKind::Outline),
         }
     }
 
@@ -242,12 +268,14 @@ impl Pane {
         match &self.content {
             PaneContent::Empty => Vec::new(),
             PaneContent::Editor { item, .. } => vec![item.clone()],
-            PaneContent::Continuous { subject, .. } | PaneContent::Cards { subject, .. } => subject.clone(),
+            PaneContent::Continuous { subject, .. }
+            | PaneContent::Cards { subject, .. }
+            | PaneContent::Outline { subject, .. } => subject.clone(),
         }
     }
 
     /// The pane's subject when it is one item, and the view it is shown in
-    /// (§6): a document in Editor, or an item in Continuous or Cards.
+    /// (§6): a document in Editor, or an item in Continuous, Cards or Outline.
     pub fn subject_view(&self) -> Option<(ItemId, ViewKind)> {
         match &self.content {
             PaneContent::Empty => None,
@@ -260,13 +288,27 @@ impl Pane {
                 [one] => Some((one.clone(), ViewKind::Cards)),
                 _ => None,
             },
+            PaneContent::Outline { subject, .. } => match subject.as_slice() {
+                [one] => Some((one.clone(), ViewKind::Outline)),
+                _ => None,
+            },
         }
     }
 
-    /// Items the inspector should show when this pane is active (§4.6, CD-2).
+    /// Items the inspector should show when this pane is active (§4.6, CD-2, OL-5).
     pub fn inspected_items(&self, cx: &App) -> Vec<ItemId> {
         match &self.content {
             PaneContent::Cards { subject, view } => {
+                let sel = view.read(cx).selection();
+                if !sel.is_empty() {
+                    sel
+                } else if subject.len() == 1 {
+                    subject.clone()
+                } else {
+                    Vec::new()
+                }
+            }
+            PaneContent::Outline { subject, view } => {
                 let sel = view.read(cx).selection();
                 if !sel.is_empty() {
                     sel
@@ -286,7 +328,7 @@ impl Pane {
         match &self.content {
             PaneContent::Editor { item, .. } => vec![item.clone()],
             PaneContent::Continuous { members, .. } => members.clone(),
-            PaneContent::Empty | PaneContent::Cards { .. } => Vec::new(),
+            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => Vec::new(),
         }
     }
 
@@ -294,14 +336,14 @@ impl Pane {
         match &self.content {
             PaneContent::Editor { item, .. } => item == id,
             PaneContent::Continuous { members, .. } => members.contains(id),
-            PaneContent::Empty | PaneContent::Cards { .. } => false,
+            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => false,
         }
     }
 
     pub fn editor(&self) -> Option<&Entity<EditorView>> {
         match &self.content {
             PaneContent::Editor { editor, .. } | PaneContent::Continuous { editor, .. } => editor.as_ref(),
-            PaneContent::Empty | PaneContent::Cards { .. } => None,
+            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => None,
         }
     }
 
@@ -313,8 +355,14 @@ impl Pane {
         if self.open_in_other != on {
             self.open_in_other = on;
             cx.emit(PaneEvent::Changed);
-            // PN-8: the card already selected is shown at once.
-            let sel = if on { self.cards().map(|v| v.read(cx).selection()).unwrap_or_default() } else { Vec::new() };
+            let sel = if on {
+                self.cards()
+                    .map(|v| v.read(cx).selection())
+                    .or_else(|| self.outline().map(|v| v.read(cx).selection()))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             if let [one] = sel.as_slice() {
                 cx.emit(PaneEvent::OpenInOther(one.clone()));
             }
@@ -342,6 +390,29 @@ impl Pane {
         if next != self.cards_layout {
             self.set_cards_layout(next, cx);
             cx.emit(PaneEvent::CardsLayoutChanged(next));
+        }
+    }
+
+    pub fn outline_config(&self) -> &OutlineConfig {
+        &self.outline_config
+    }
+
+    pub fn set_outline_config(&mut self, config: OutlineConfig, cx: &mut Context<Self>) {
+        let clean = config.sanitized();
+        self.outline_config = clean.clone();
+        if let PaneContent::Outline { view, .. } = &self.content {
+            view.update(cx, |v, cx| v.set_config(clean, cx));
+        }
+        cx.notify();
+    }
+
+    fn update_outline_config(&mut self, f: impl FnOnce(&mut OutlineConfig), cx: &mut Context<Self>) {
+        let mut next = self.outline_config.clone();
+        f(&mut next);
+        next = next.sanitized();
+        if next != self.outline_config {
+            self.set_outline_config(next.clone(), cx);
+            cx.emit(PaneEvent::OutlineConfigChanged(next));
         }
     }
 
@@ -400,6 +471,18 @@ impl Pane {
                 locked: self.locked,
                 open_in_other: self.open_in_other,
             },
+            PaneContent::Outline { subject, .. } => PaneState {
+                item: None,
+                view: Some(ViewKind::Outline),
+                subject: subject.clone(),
+                continuous: Vec::new(),
+                continuous_caret: None,
+                mode: self.mode,
+                zoom: self.zoom,
+                carets,
+                locked: self.locked,
+                open_in_other: self.open_in_other,
+            },
         }
     }
 
@@ -419,6 +502,9 @@ impl Pane {
             }
             Some((ViewKind::Cards, subject)) => {
                 self.open_cards(subject, window, cx);
+            }
+            Some((ViewKind::Outline, subject)) => {
+                self.open_outline(subject, window, cx);
             }
         }
     }
@@ -568,16 +654,118 @@ impl Pane {
         cx.notify();
     }
 
-    /// `Mod+2` (§6.2): from Continuous opens Cards of the same subject; from
-    /// Editor opens Cards of `[id]` if container, else parent container with
-    /// `id` selected.
+    /// Shows a container or multi-selection in the Outline view (§6.3).
+    pub fn open_outline(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_outline_selecting(subject, None, window, cx);
+    }
+
+    pub fn open_outline_selecting(
+        &mut self,
+        subject: Vec<ItemId>,
+        select: Option<ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave(|e| e.view == ViewKind::Outline && e.subject == subject, cx);
+        self.reset(window, cx);
+        self.show_outline(subject, select, window, cx);
+    }
+
+    fn show_outline(
+        &mut self,
+        subject: Vec<ItemId>,
+        select: Option<ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find = None;
+        let project = self.project.clone();
+        let notices = self.notices.clone();
+        let config = self.outline_config.clone();
+        let view = cx.new(|cx| OutlineView::new(project, notices, subject.clone(), config, select, window, cx));
+        self.content_subs = vec![
+            cx.subscribe_in(&view, window, |this: &mut Self, view, ev: &OutlineEvent, window, cx| match ev {
+                OutlineEvent::SelectionChanged => {
+                    cx.emit(PaneEvent::SelectionChanged);
+                    if this.open_in_other {
+                        let sel = view.read(cx).selection();
+                        if let [one] = sel.as_slice() {
+                            cx.emit(PaneEvent::OpenInOther(one.clone()));
+                        }
+                    }
+                    cx.notify();
+                }
+                OutlineEvent::OpenItem(id) => {
+                    if this.open_in_other {
+                        cx.emit(PaneEvent::OpenInOther(id.clone()));
+                    } else {
+                        let container = is_container(this.project.read(cx).project(), id);
+                        if container {
+                            this.open_outline(vec![id.clone()], window, cx);
+                        } else {
+                            this.open(id, window, cx);
+                        }
+                        this.focus(window, cx);
+                    }
+                }
+                OutlineEvent::OpenInOther(id) => {
+                    cx.emit(PaneEvent::OpenInOther(id.clone()));
+                }
+                OutlineEvent::ConfigChanged(cfg) => {
+                    let clean = cfg.sanitized();
+                    this.outline_config = clean.clone();
+                    cx.emit(PaneEvent::OutlineConfigChanged(clean));
+                }
+            }),
+            cx.observe(&view, |_, _, cx| cx.notify()),
+        ];
+        self.content = PaneContent::Outline { subject, view };
+        cx.emit(PaneEvent::Changed);
+        cx.notify();
+    }
+
+    /// `Mod+3` (§6.3): from Continuous or Cards opens Outline of the same
+    /// subject; from Editor opens Outline of `[id]` if container, else parent
+    /// container with `id` selected.
+    pub fn view_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.content {
+            PaneContent::Empty => {}
+            PaneContent::Outline { .. } => {
+                self.focus(window, cx);
+            }
+            PaneContent::Continuous { subject, .. } | PaneContent::Cards { subject, .. } => {
+                let subject = subject.clone();
+                self.open_outline(subject, window, cx);
+                self.focus(window, cx);
+            }
+            PaneContent::Editor { item, .. } => {
+                let id = item.clone();
+                let (container, parent) = {
+                    let p = self.project.read(cx).project();
+                    (is_container(p, &id), p.item(&id).and_then(|it| it.parent.clone()))
+                };
+                if container {
+                    self.open_outline(vec![id], window, cx);
+                } else if let Some(parent) = parent {
+                    self.open_outline_selecting(vec![parent], Some(id), window, cx);
+                } else {
+                    self.open_outline(vec![id], window, cx);
+                }
+                self.focus(window, cx);
+            }
+        }
+    }
+
+    /// `Mod+2` (§6.2): from Continuous or Outline opens Cards of the same
+    /// subject; from Editor opens Cards of `[id]` if container, else parent
+    /// container with `id` selected.
     pub fn view_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.content {
             PaneContent::Empty => {}
             PaneContent::Cards { .. } => {
                 self.focus(window, cx);
             }
-            PaneContent::Continuous { subject, .. } => {
+            PaneContent::Continuous { subject, .. } | PaneContent::Outline { subject, .. } => {
                 let subject = subject.clone();
                 self.open_cards(subject, window, cx);
                 self.focus(window, cx);
@@ -600,8 +788,8 @@ impl Pane {
         }
     }
 
-    /// `Mod+1` (§6): Editor <-> Continuous keeping the caret; from Cards opens
-    /// Continuous of the same subject.
+    /// `Mod+1` (§6): Editor <-> Continuous keeping the caret; from Cards or
+    /// Outline opens Continuous of the same subject.
     pub fn toggle_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.content {
             PaneContent::Empty => {}
@@ -623,7 +811,7 @@ impl Pane {
                 }
                 self.focus(window, cx);
             }
-            PaneContent::Cards { subject, .. } => {
+            PaneContent::Cards { subject, .. } | PaneContent::Outline { subject, .. } => {
                 if subject.is_empty() {
                     return;
                 }
@@ -667,6 +855,16 @@ impl Pane {
                 let v = view.read(cx);
                 Some(NavEntry {
                     view: ViewKind::Cards,
+                    subject: subject.clone(),
+                    item: v.selection().into_iter().next(),
+                    mode: self.mode,
+                    caret: Some(CaretState { para: 0, off: 0, scroll: v.scroll_y() }),
+                })
+            }
+            PaneContent::Outline { subject, view } => {
+                let v = view.read(cx);
+                Some(NavEntry {
+                    view: ViewKind::Outline,
                     subject: subject.clone(),
                     item: v.selection().into_iter().next(),
                     mode: self.mode,
@@ -720,6 +918,12 @@ impl Pane {
             ViewKind::Cards => {
                 self.show_cards(to.subject, to.item, window, cx);
                 if let (Some(c), Some(v)) = (to.caret, self.cards()) {
+                    v.update(cx, |v, cx| v.restore_scroll(c.scroll, cx));
+                }
+            }
+            ViewKind::Outline => {
+                self.show_outline(to.subject, to.item, window, cx);
+                if let (Some(c), Some(v)) = (to.caret, self.outline()) {
                     v.update(cx, |v, cx| v.restore_scroll(c.scroll, cx));
                 }
             }
@@ -897,6 +1101,21 @@ impl Pane {
                 }
             }
             PaneContent::Cards { subject, view } => {
+                let p = self.project.read(cx).project();
+                let before = subject.len();
+                subject.retain(|id| p.item(id).is_some());
+                if subject.is_empty() {
+                    self.content = PaneContent::Empty;
+                    self.content_subs.clear();
+                    cx.emit(PaneEvent::Changed);
+                } else if subject.len() != before {
+                    let next = subject.clone();
+                    let view = view.clone();
+                    view.update(cx, |v, cx| v.set_subject(next, cx));
+                    cx.emit(PaneEvent::Changed);
+                }
+            }
+            PaneContent::Outline { subject, view } => {
                 let p = self.project.read(cx).project();
                 let before = subject.len();
                 subject.retain(|id| p.item(id).is_some());
@@ -1162,6 +1381,9 @@ impl Pane {
         if let Some(v) = self.cards().cloned() {
             v.update(cx, |v, cx| v.commit_edit(true, window, cx));
         }
+        if let Some(v) = self.outline().cloned() {
+            v.update(cx, |v, cx| v.commit_edit(true, window, cx));
+        }
         let Some(e) = self.editor().cloned() else { return };
         if !e.read(cx).is_composing() {
             return;
@@ -1177,6 +1399,7 @@ impl Pane {
                 e.read(cx).focus_handle(cx).focus(window, cx)
             }
             PaneContent::Cards { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
+            PaneContent::Outline { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
             _ => self.focus.focus(window, cx),
         }
     }
@@ -1188,6 +1411,7 @@ impl Pane {
     pub fn pane_focused(&self, window: &Window, cx: &App) -> bool {
         self.editor_focused(window, cx)
             || self.cards().is_some_and(|v| v.read(cx).focus_handle(cx).contains_focused(window, cx))
+            || self.outline().is_some_and(|v| v.read(cx).focus_handle(cx).contains_focused(window, cx))
     }
 
     pub fn arrange(&mut self, marked: bool, can_split: bool, can_close: bool, cx: &mut Context<Self>) {
@@ -1356,7 +1580,9 @@ impl Pane {
         let single = match &self.content {
             PaneContent::Empty => return (Vec::new(), String::new()),
             PaneContent::Editor { item, .. } => item,
-            PaneContent::Continuous { subject, .. } | PaneContent::Cards { subject, .. } => match subject.as_slice() {
+            PaneContent::Continuous { subject, .. }
+            | PaneContent::Cards { subject, .. }
+            | PaneContent::Outline { subject, .. } => match subject.as_slice() {
                 [one] => one,
                 many => {
                     return (
@@ -1385,6 +1611,9 @@ impl Pane {
         let current_single = self.subject_view().map(|(id, _)| id);
         if self.is_continuous() {
             self.open_continuous(vec![anc.clone()], window, cx);
+        } else if self.is_outline() {
+            let select = current_single.filter(|c| self.project.read(cx).project().children(anc).contains(c));
+            self.open_outline_selecting(vec![anc.clone()], select, window, cx);
         } else {
             let select = current_single.filter(|c| self.project.read(cx).project().children(anc).contains(c));
             self.open_cards_selecting(vec![anc.clone()], select, window, cx);
@@ -1456,7 +1685,9 @@ impl Pane {
         let icon = match &self.content {
             PaneContent::Empty => None,
             PaneContent::Editor { .. } => Some(IconName::FileText),
-            PaneContent::Continuous { subject, .. } | PaneContent::Cards { subject, .. } => match subject.as_slice() {
+            PaneContent::Continuous { subject, .. }
+            | PaneContent::Cards { subject, .. }
+            | PaneContent::Outline { subject, .. } => match subject.as_slice() {
                 [one] if text_kind(one) => Some(IconName::FileText),
                 _ => Some(IconName::Folder),
             },
@@ -1582,7 +1813,7 @@ impl Pane {
         let editor_target: Option<ItemId> = match &self.content {
             PaneContent::Editor { item, .. } => Some(item.clone()),
             PaneContent::Continuous { item, .. } => item.clone(),
-            PaneContent::Cards { subject, .. } => match subject.as_slice() {
+            PaneContent::Cards { subject, .. } | PaneContent::Outline { subject, .. } => match subject.as_slice() {
                 [one] if self.project.read(cx).project().item(one).is_some_and(|it| it.kind == ItemKind::Text) => {
                     Some(one.clone())
                 }
@@ -1604,7 +1835,7 @@ impl Pane {
                     .on_click(cx.listener(move |this, _, window, cx| match this.view_kind() {
                         Some(ViewKind::Editor) => this.focus(window, cx),
                         Some(ViewKind::Continuous) => this.toggle_view(window, cx),
-                        Some(ViewKind::Cards) => {
+                        Some(ViewKind::Cards) | Some(ViewKind::Outline) => {
                             this.open(&target, window, cx);
                             this.focus(window, cx);
                         }
@@ -1614,6 +1845,7 @@ impl Pane {
         }
         let cont_active = current == Some(ViewKind::Continuous);
         let cards_active = current == Some(ViewKind::Cards);
+        let outline_active = current == Some(ViewKind::Outline);
         group
             .child(
                 Button::new("pane-view-continuous")
@@ -1625,7 +1857,9 @@ impl Pane {
                     .toggled(cont_active)
                     .on_click(cx.listener(|this, _, window, cx| match this.view_kind() {
                         Some(ViewKind::Continuous) => this.focus(window, cx),
-                        Some(ViewKind::Editor) | Some(ViewKind::Cards) => this.toggle_view(window, cx),
+                        Some(ViewKind::Editor) | Some(ViewKind::Cards) | Some(ViewKind::Outline) => {
+                            this.toggle_view(window, cx)
+                        }
                         None => {}
                     })),
             )
@@ -1639,6 +1873,115 @@ impl Pane {
                     .toggled(cards_active)
                     .on_click(cx.listener(|this, _, window, cx| this.view_cards(window, cx))),
             )
+            .child(
+                Button::new("pane-view-outline")
+                    .ghost()
+                    .xsmall()
+                    .label(lang.t("pane.view_outline"))
+                    .role(Role::RadioButton)
+                    .selected(outline_active)
+                    .toggled(outline_active)
+                    .on_click(cx.listener(|this, _, window, cx| this.view_outline(window, cx))),
+            )
+    }
+
+    fn outline_controls(
+        &self,
+        view: Entity<OutlineView>,
+        c: &crate::theme::Chrome,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let lang = cx.lang();
+        let config = self.outline_config.sanitized();
+        let manifest = self.project.read(cx).project().manifest().clone();
+        let weak = cx.entity().downgrade();
+        let cols: Vec<(ruqoku_core::outline::OutlineColumn, String, bool)> = config
+            .columns
+            .iter()
+            .filter(|spec| !spec.column.is_required())
+            .map(|spec| (spec.column, outline::column_title(spec.column, &manifest, lang), spec.visible))
+            .collect();
+        let show_synopsis = config.show_synopsis;
+        let show_syn_label = lang.t("outline.show_synopsis");
+        let reset_label = lang.t("outline.reset_columns");
+
+        let columns_menu = Button::new("outline-columns")
+            .ghost()
+            .xsmall()
+            .label(lang.t("outline.columns"))
+            .dropdown_menu(move |mut menu, _, _| {
+                for (col, label, visible) in &cols {
+                    let col = *col;
+                    let w = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(*visible)
+                            .on_click(move |_, _, cx| {
+                                let _ = w.update(cx, |p, cx| p.update_outline_config(|cfg| cfg.toggle_column(col), cx));
+                            }),
+                    );
+                }
+                let w_syn = weak.clone();
+                let w_reset = weak.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new(show_syn_label.clone())
+                            .checked(show_synopsis)
+                            .on_click(move |_, _, cx| {
+                                let _ = w_syn.update(cx, |p, cx| {
+                                    p.update_outline_config(|cfg| cfg.set_show_synopsis(!show_synopsis), cx)
+                                });
+                            }),
+                    )
+                    .separator()
+                    .item(PopupMenuItem::new(reset_label.clone()).on_click(move |_, _, cx| {
+                        let _ = w_reset.update(cx, |p, cx| p.update_outline_config(|cfg| cfg.reset(), cx));
+                    }))
+            });
+
+        let open_other = Button::new("pane-open-other")
+            .ghost()
+            .xsmall()
+            .icon_tip(IconName::PanelRightOpen, lang.t("outline.open_in_other"))
+            .selected(self.open_in_other)
+            .toggled(self.open_in_other)
+            .on_click(cx.listener(|this, _, window, cx| {
+                let next = !this.open_in_other;
+                this.set_open_in_other(next, cx);
+                this.focus(window, cx);
+            }));
+
+        let view_exp = view.clone();
+        let view_col = view;
+        let expand_all = Button::new("outline-expand-all")
+            .ghost()
+            .xsmall()
+            .label(lang.t("outline.expand_all"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                view_exp.update(cx, |v, cx| v.expand_all(cx));
+                this.focus(window, cx);
+            }));
+        let collapse_all = Button::new("outline-collapse-all")
+            .ghost()
+            .xsmall()
+            .label(lang.t("outline.collapse_all"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                view_col.update(cx, |v, cx| v.collapse_all(cx));
+                this.focus(window, cx);
+            }));
+
+        div()
+            .h(px(28.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .border_b_1()
+            .border_color(c.border)
+            .bg(c.bg)
+            .child(div().flex().items_center().gap_1().child(expand_all).child(collapse_all))
+            .child(div().flex().items_center().gap_1().child(open_other).child(columns_menu))
     }
 
     fn cards_controls(&self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1901,6 +2244,26 @@ impl Render for Pane {
                 .child(footer);
         }
 
+        if let PaneContent::Outline { view, .. } = &self.content {
+            let view = view.clone();
+            let title = self.render_title(false, cx);
+            let view_switch = self.view_switch(cx);
+            let controls = self.outline_controls(view.clone(), &c, cx);
+            let header = header.child(title).child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(view_switch)
+                    .child(menu),
+            );
+            return root
+                .child(header)
+                .child(controls)
+                .child(div().flex_1().min_h_0().child(view));
+        }
+
         let Some(editor) = self.editor().cloned() else {
             let message = if !self.pending.is_empty() {
                 lang.t("pane.loading")
@@ -2029,7 +2392,7 @@ fn retain_existing(e: &mut NavEntry, p: &Project) -> bool {
             e.subject.retain(|id| p.item(id).is_some());
             e.item.as_ref().is_some_and(|id| p.item(id).is_some())
         }
-        ViewKind::Continuous | ViewKind::Cards => {
+        ViewKind::Continuous | ViewKind::Cards | ViewKind::Outline => {
             e.subject.retain(|id| p.item(id).is_some());
             if e.item.as_ref().is_some_and(|id| p.item(id).is_none()) {
                 e.item = None;

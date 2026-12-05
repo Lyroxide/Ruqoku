@@ -9,6 +9,7 @@ pub mod import_dialog;
 pub mod inspector;
 pub mod menus;
 pub mod notices;
+pub mod outline;
 pub mod pane;
 pub mod placement;
 pub mod posting;

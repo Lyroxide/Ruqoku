@@ -24,6 +24,7 @@ pub mod log_file;
 pub mod nav;
 pub mod notation;
 pub mod order;
+pub mod outline;
 pub mod project;
 pub mod recent;
 pub mod recovery;

@@ -103,6 +103,10 @@ fn is_default_cards(c: &crate::cards::CardsLayout) -> bool {
     *c == crate::cards::CardsLayout::default()
 }
 
+fn is_default_outline(o: &crate::outline::OutlineConfig) -> bool {
+    *o == crate::outline::OutlineConfig::default()
+}
+
 impl Default for PaneState {
     fn default() -> Self {
         PaneState {
@@ -151,6 +155,7 @@ pub enum ViewKind {
     Editor,
     Continuous,
     Cards,
+    Outline,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +193,9 @@ pub struct WorkspaceState {
     /// Per-project layout settings for the Cards view (CD-1).
     #[serde(default, skip_serializing_if = "is_default_cards")]
     pub cards: crate::cards::CardsLayout,
+    /// Per-project column configuration for the Outline view (OL-1).
+    #[serde(default, skip_serializing_if = "is_default_outline")]
+    pub outline: crate::outline::OutlineConfig,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -243,6 +251,7 @@ impl Default for WorkspaceState {
             synopsis_share: 0.4,
             views: HashMap::new(),
             cards: crate::cards::CardsLayout::default(),
+            outline: crate::outline::OutlineConfig::default(),
         }
     }
 }
@@ -253,7 +262,15 @@ impl WorkspaceState {
     }
 
     pub fn load(path: &Path) -> WorkspaceState {
-        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut state: WorkspaceState =
+            std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        state.outline = state.outline.sanitized();
+        state
+    }
+
+    /// The saved outline column configuration, sanitized (OL-1).
+    pub fn outline(&self) -> crate::outline::OutlineConfig {
+        self.outline.sanitized()
     }
 
     /// The saved layout, mended. None when there is none.
@@ -341,23 +358,25 @@ mod tests {
 
     #[test]
     fn views_of_containers() {
-        let (a, b, c) = (ItemId::generate(), ItemId::generate(), ItemId::generate());
+        let (a, b, c, d) = (ItemId::generate(), ItemId::generate(), ItemId::generate(), ItemId::generate());
         let mut s = WorkspaceState::default();
         assert!(!String::from_utf8(s.to_bytes()).unwrap().contains("views"));
         s.views.insert(a.clone(), ViewKind::Editor);
         s.views.insert(b.clone(), ViewKind::Continuous);
         s.views.insert(c.clone(), ViewKind::Cards);
+        s.views.insert(d.clone(), ViewKind::Outline);
         let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
         assert_eq!(back.views, s.views);
         let json = format!(
-            r#"{{"tree_width": 300.0, "views": {{"{a}": "cards", "{b}": "continuous", "{c}": "timeline", "../x": "editor"}}}}"#
+            r#"{{"tree_width": 300.0, "views": {{"{a}": "cards", "{b}": "continuous", "{d}": "outline", "{c}": "timeline", "../x": "editor"}}}}"#
         );
         let s: WorkspaceState = serde_json::from_str(&json).unwrap();
         assert_eq!(s.tree_width, 300.0);
         assert_eq!(s.views.get(&a), Some(&ViewKind::Cards));
         assert_eq!(s.views.get(&b), Some(&ViewKind::Continuous));
+        assert_eq!(s.views.get(&d), Some(&ViewKind::Outline));
         assert_eq!(s.views.get(&c), None, "unknown future view is dropped");
-        assert_eq!(s.views.len(), 2);
+        assert_eq!(s.views.len(), 3);
     }
 
     #[test]
@@ -397,6 +416,43 @@ mod tests {
         let ws = WorkspaceState { cards: custom_cards, ..WorkspaceState::default() };
         let ws_back: WorkspaceState = serde_json::from_slice(&ws.to_bytes()).unwrap();
         assert_eq!(ws_back.cards, custom_cards);
+    }
+
+    #[test]
+    fn outline_pane_and_config_round_trip() {
+        use crate::outline::{OutlineColumn, OutlineConfig};
+
+        let a = ItemId::generate();
+        let pane = PaneState { view: Some(ViewKind::Outline), subject: vec![a.clone()], ..PaneState::default() };
+        assert_eq!(pane.resolved_view(), Some((ViewKind::Outline, vec![a.clone()])));
+        let back: PaneState = serde_json::from_str(&serde_json::to_string(&pane).unwrap()).unwrap();
+        assert_eq!(back, pane);
+
+        let def_ws = WorkspaceState::default();
+        assert!(!String::from_utf8(def_ws.to_bytes()).unwrap().contains("\"outline\""));
+
+        let mut custom = OutlineConfig::default();
+        custom.toggle_column(OutlineColumn::Keywords);
+        custom.set_width(OutlineColumn::Title, 360.0);
+        custom.set_show_synopsis(false);
+        let ws = WorkspaceState { outline: custom.clone(), ..WorkspaceState::default() };
+        let ws_back: WorkspaceState = serde_json::from_slice(&ws.to_bytes()).unwrap();
+        assert_eq!(ws_back.outline(), custom);
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("workspace.json");
+        std::fs::write(
+            &path,
+            r#"{"tree_width": 310.0, "outline": {"columns": [{"column": "future_col", "visible": true, "width": 100.0}, {"column": "title", "visible": false, "width": 50.0}], "show_synopsis": false}}"#,
+        )
+        .unwrap();
+        let loaded = WorkspaceState::load(&path);
+        assert_eq!(loaded.tree_width, 310.0);
+        assert!(!loaded.outline.show_synopsis);
+        assert_eq!(loaded.outline.columns.len(), OutlineColumn::ALL.len());
+        assert_eq!(loaded.outline.columns[0].column, OutlineColumn::Title);
+        assert!(loaded.outline.columns[0].visible);
+        assert_eq!(loaded.outline.columns[0].width, OutlineColumn::Title.min_width());
     }
 
     #[test]

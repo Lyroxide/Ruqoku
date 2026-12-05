@@ -8,6 +8,7 @@ pub mod context {
     pub const WORKSPACE: &str = "RqWorkspace";
     pub const TREE: &str = "RqTree";
     pub const CARDS: &str = "RqCards";
+    pub const OUTLINE: &str = "RqOutline";
     pub const CHOOSER: &str = "RqChooser";
     pub const SETTINGS: &str = "RqSettings";
     pub const EDITOR: &str = "RqEditor";
@@ -30,6 +31,7 @@ pub fn predicate(scope: Scope) -> Option<String> {
         Scope::EditorVertical => format!("{EDITOR} && {VERTICAL} && !{COMPOSING}"),
         Scope::Tree => TREE.to_string(),
         Scope::Cards => CARDS.to_string(),
+        Scope::Outline => OUTLINE.to_string(),
         Scope::Chooser => CHOOSER.to_string(),
         Scope::Settings => SETTINGS.to_string(),
         Scope::RubyPopover => RUBY_POPOVER.to_string(),

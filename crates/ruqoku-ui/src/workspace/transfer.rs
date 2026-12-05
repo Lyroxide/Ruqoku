@@ -71,7 +71,7 @@ impl Workspace {
             }
         }
         let pane = self.active_pane().read(cx);
-        if pane.is_cards() {
+        if pane.is_cards() || pane.is_outline() {
             let sel = pane.inspected_items(cx);
             if !sel.is_empty() {
                 return sel;

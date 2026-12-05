@@ -120,6 +120,7 @@ const EDIT_ITEMS: &[Entry] = &[
 const VIEW_ITEMS: &[Entry] = &[
     cmd("cmd.toggle_continuous", "ruqoku::ToggleContinuous", || Box::new(ToggleContinuous)),
     cmd("cmd.view_cards", "ruqoku::ViewCards", || Box::new(ViewCards)),
+    cmd("cmd.view_outline", "ruqoku::ViewOutline", || Box::new(ViewOutline)),
     cmd("cmd.toggle_writing_mode", "rq_editor::ToggleWritingMode", || Box::new(ed::ToggleWritingMode)),
     Entry::Separator,
     cmd("cmd.toggle_tree", "ruqoku::ToggleTree", || Box::new(ToggleTree)),

@@ -4272,3 +4272,637 @@ fn keymap_has_all_cards_actions_and_zero_conflicts(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[gpui::test]
+fn outline_open_switch_remembered_view_and_history(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::actions::{GoBack, GoForward, OutlineOpen, ToggleContinuous, ViewCards, ViewOutline};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let folder = project.update(cx, |p, cx| {
+        p.command(cx, |pr| pr.create_item(ItemKind::Folder, "Act 1", Place::LastIn(ms.clone()))).unwrap()
+    });
+    let scenes: Vec<_> = (0..30)
+        .map(|i| {
+            let title = format!("Scene {i}");
+            project.update(cx, |p, cx| {
+                p.command(cx, |pr| pr.create_item(ItemKind::Text, &title, Place::LastIn(ms.clone()))).unwrap()
+            })
+        })
+        .collect();
+
+    let pane = win.pane(cx, 0);
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+
+    // From Editor on f.b, ViewOutline opens parent Manuscript in Outline with f.b selected.
+    win.open_item(cx, &f.b);
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ViewOutline), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Outline));
+    assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![ms.clone()]);
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
+
+    // Switch Outline -> Cards -> Continuous -> Outline preserving subject.
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ViewCards), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Cards), vec![ms.clone()]));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ToggleContinuous), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Continuous), vec![ms.clone()]));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ViewOutline), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Outline), vec![ms.clone()]));
+
+    // Scroll and select a row, open it with Enter, then GoBack restores selection and scroll (PN-6).
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    win.with(cx, |w, cx| {
+        outline.update(cx, |v, cx| {
+            v.restore_scroll(-240.0, cx);
+            v.select_only(&scenes[15], cx);
+        });
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.scroll_y()), -240.0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineOpen), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+    assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(scenes[15].clone()));
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(GoBack), cx);
+        frame(w, cx);
+    });
+    win.with(cx, frame);
+    let back = pane.read_with(cx, |p, _| p.outline().cloned()).expect("back in outline");
+    assert_eq!(back.read_with(cx, |v, _| v.selection()), vec![scenes[15].clone()]);
+    assert_eq!(back.read_with(cx, |v, _| v.scroll_y()), -240.0);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(GoForward), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+
+    // TreeEvent::OpenOutline opens folder in Outline and remembers Outline as that container's view.
+    win.with(cx, |w, cx| {
+        tree.update(cx, |_, cx| cx.emit(TreeEvent::OpenOutline(vec![folder.clone()])));
+        frame(w, cx);
+    });
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Outline), vec![folder.clone()]));
+    win.open_item(cx, &f.a);
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
+    win.open_item(cx, &folder);
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Outline), vec![folder]));
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
+    use ruqoku_core::outline::OutlineTotals;
+    use ruqoku_core::targets::DocumentTarget;
+    use ruqoku_ui::actions::{OutlineCollapse, OutlineCollapseAll, OutlineExpand, OutlineExpandAll};
+
+    let (_f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+
+    let (ch1, s1, sub, s2) = project.update(cx, |m, cx| {
+        let ch1 = m.command(cx, |p| p.create_item(ItemKind::Folder, "Ch1", Place::LastIn(ms.clone()))).unwrap();
+        let s1 = m.command(cx, |p| p.create_item(ItemKind::Text, "S1", Place::LastIn(ch1.clone()))).unwrap();
+        let sub = m.command(cx, |p| p.create_item(ItemKind::Folder, "Sub", Place::LastIn(ch1.clone()))).unwrap();
+        let s2 = m.command(cx, |p| p.create_item(ItemKind::Text, "S2", Place::LastIn(sub.clone()))).unwrap();
+        m.command(cx, |p| p.set_meta(&[ch1.clone()], MetaChange::Target(DocumentTarget::new(500, None)))).unwrap();
+        m.command(cx, |p| p.set_meta(&[s1.clone()], MetaChange::Target(DocumentTarget::new(1000, None)))).unwrap();
+        m.command(cx, |p| p.set_meta(&[s2.clone()], MetaChange::Target(DocumentTarget::new(2000, None)))).unwrap();
+        m.project().save_text(&s1, notation::read_document("あいうえ"), Vec::new());
+        m.project().save_text(&s2, notation::read_document("かきくけこさ"), Vec::new());
+        (ch1, s1, sub, s2)
+    });
+    project.read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
+    // Fixture already has A (3 chars) and B (2 chars) in ms; total chars = 3 + 2 + 4 + 6 = 15, items = 6.
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_outline(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    let expected_totals = OutlineTotals { item_count: 6, total_chars: 15, total_target: 3500 };
+    assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 6);
+    assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
+    let ch1_row = outline.read_with(cx, |v, _| v.rows().iter().find(|r| r.id == ch1).cloned()).unwrap();
+    assert_eq!((ch1_row.own_chars, ch1_row.total_chars), (0, 10));
+
+    // Collapse ch1 via Left arrow: descendants hidden, OL-6 totals identical.
+    outline.update(cx, |v, cx| v.select_only(&ch1, cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineCollapse), cx);
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 3);
+    assert!(!outline.read_with(cx, |v, _| v.is_expanded(&ch1)));
+    assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
+
+    // Right arrow expands ch1; a second Right arrow moves to its first child s1.
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineExpand), cx);
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 6);
+    assert!(outline.read_with(cx, |v, _| v.is_expanded(&ch1)));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineExpand), cx);
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![s1.clone()]);
+
+    // Left arrow on leaf moves selection to parent ch1.
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineCollapse), cx);
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![ch1.clone()]);
+
+    // Collapse all & Expand all actions (OL-2) keep OL-6 totals unchanged.
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineCollapseAll), cx);
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 3);
+    assert!(!outline.read_with(cx, |v, _| v.is_expanded(&sub)));
+    assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineExpandAll), cx);
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 6);
+    assert!(outline.read_with(cx, |v, _| v.rows().iter().any(|r| r.id == s2)));
+    assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn outline_column_config_persists_across_reopen(cx: &mut TestAppContext) {
+    use ruqoku_core::outline::{OutlineColumn, OutlineConfig};
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::actions::SplitRight;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+
+    let pane0 = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane0.update(cx, |p, cx| {
+            p.open_outline(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        w.dispatch_action(Box::new(SplitRight), cx);
+        frame(w, cx);
+    });
+    let pane1 = win.pane(cx, 1);
+    let outline0 = pane0.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+
+    // Mutate columns via OutlineView: toggle, resize, reorder, synopsis off (OL-1).
+    outline0.update(cx, |v, cx| {
+        v.toggle_column(OutlineColumn::Keywords, cx);
+        v.toggle_column(OutlineColumn::Label, cx);
+        v.set_column_width(OutlineColumn::Title, 360.0, cx);
+        v.move_column(OutlineColumn::Status, OutlineColumn::Title, cx);
+        v.set_show_synopsis(false, cx);
+    });
+    cx.run_until_parked();
+    let expected = outline0.read_with(cx, |v, _| v.config().clone());
+    assert!(!expected.show_synopsis);
+    assert_eq!(expected.columns[0].column, OutlineColumn::Status);
+    assert_eq!(expected.columns[1].column, OutlineColumn::Title);
+    assert_eq!(expected.columns[1].width, 360.0);
+    assert!(expected.visible_columns().iter().any(|c| c.column == OutlineColumn::Keywords));
+    assert!(!expected.visible_columns().iter().any(|c| c.column == OutlineColumn::Label));
+    // Synced to the other pane too.
+    assert_eq!(pane1.read_with(cx, |p, _| p.outline_config().clone()), expected);
+
+    win.close(cx);
+
+    // Reopen project: workspace.json restores Outline view and column configuration.
+    let win2 = open(cx, &f.root);
+    let pane2 = win2.pane(cx, 0);
+    assert_eq!(pane2.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Outline));
+    assert_eq!(pane2.read_with(cx, |p, _| p.outline_config().clone()), expected);
+    let outline2 = pane2.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    assert_eq!(outline2.read_with(cx, |v, _| v.config().clone()), expected);
+
+    // Reset restores defaults.
+    outline2.update(cx, |v, cx| v.reset_columns(cx));
+    cx.run_until_parked();
+    assert_eq!(outline2.read_with(cx, |v, _| v.config().clone()), OutlineConfig::default());
+
+    win2.close(cx);
+}
+
+#[gpui::test]
+fn outline_sort_cycles_disables_drag_and_keeps_manuscript_order(cx: &mut TestAppContext) {
+    use ruqoku_core::outline::{OutlineColumn, OutlineSort, SortDirection};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+
+    let c = project.update(cx, |m, cx| {
+        m.command(cx, |p| p.rename(&f.a, "Charlie")).unwrap();
+        m.command(cx, |p| p.rename(&f.b, "Alpha")).unwrap();
+        m.command(cx, |p| p.create_item(ItemKind::Text, "Bravo", Place::LastIn(ms.clone()))).unwrap()
+    });
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_outline(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+
+    let row_ids = |cx: &mut TestAppContext| {
+        outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>())
+    };
+    let manuscript_order = vec![f.a.clone(), f.b.clone(), c.clone()];
+    assert_eq!(row_ids(cx), manuscript_order);
+
+    // 1st click: Ascending (Alpha, Bravo, Charlie), manuscript order untouched.
+    outline.update(cx, |v, cx| v.cycle_sort(OutlineColumn::Title, cx));
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.sort()),
+        Some(OutlineSort { column: OutlineColumn::Title, direction: SortDirection::Ascending })
+    );
+    assert_eq!(row_ids(cx), vec![f.b.clone(), c.clone(), f.a.clone()]);
+    assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), manuscript_order);
+
+    // Drag reordering is rejected while sorted (OL-4).
+    outline.update(cx, |v, cx| v.drop_items(Some((&f.b, DropAt::Before)), std::slice::from_ref(&f.a), cx));
+    assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), manuscript_order);
+
+    // 2nd click: Descending (Charlie, Bravo, Alpha).
+    outline.update(cx, |v, cx| v.cycle_sort(OutlineColumn::Title, cx));
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.sort()),
+        Some(OutlineSort { column: OutlineColumn::Title, direction: SortDirection::Descending })
+    );
+    assert_eq!(row_ids(cx), vec![f.a.clone(), c.clone(), f.b.clone()]);
+
+    // 3rd click: restores manuscript order.
+    outline.update(cx, |v, cx| v.cycle_sort(OutlineColumn::Title, cx));
+    assert_eq!(outline.read_with(cx, |v, _| v.sort()), None);
+    assert_eq!(row_ids(cx), manuscript_order);
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
+    use ruqoku_core::targets::DocumentTarget;
+    use ruqoku_ui::actions::OutlineUndo;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let c = project.update(cx, |m, cx| {
+        m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
+    });
+    let (lbl, st) = project.read_with(cx, |m, _| {
+        let man = m.project().manifest();
+        (man.labels[0].id.clone(), man.statuses[1].id.clone())
+    });
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_outline(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+
+    // Select [a, b], leaving c unselected.
+    outline.update(cx, |v, cx| {
+        v.select_only(&f.a, cx);
+        v.toggle_selected(&f.b, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.a.clone(), f.b.clone()]);
+
+    // Batch Label + single-step Undo (OL-5).
+    outline.update(cx, |v, cx| v.apply_meta(&f.a, MetaChange::Label(Some(lbl.clone())), cx));
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert_eq!(p.item(&f.a).unwrap().label.as_deref(), Some(lbl.as_str()));
+        assert_eq!(p.item(&f.b).unwrap().label.as_deref(), Some(lbl.as_str()));
+        assert_eq!(p.item(&c).unwrap().label, None);
+    });
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineUndo), cx);
+        frame(w, cx);
+    });
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert_eq!(p.item(&f.a).unwrap().label, None);
+        assert_eq!(p.item(&f.b).unwrap().label, None);
+    });
+
+    // Re-select [a, b] for Status, IncludeInExport, Target, and Keywords.
+    outline.update(cx, |v, cx| {
+        v.select_only(&f.a, cx);
+        v.toggle_selected(&f.b, cx);
+    });
+    outline.update(cx, |v, cx| v.apply_meta(&f.b, MetaChange::Status(Some(st.clone())), cx));
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert_eq!(p.item(&f.a).unwrap().status.as_deref(), Some(st.as_str()));
+        assert_eq!(p.item(&f.b).unwrap().status.as_deref(), Some(st.as_str()));
+        assert_eq!(p.item(&c).unwrap().status, None);
+    });
+
+    outline.update(cx, |v, cx| v.toggle_include_in_export(&f.a, cx));
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert!(!p.item(&f.a).unwrap().include_in_export);
+        assert!(!p.item(&f.b).unwrap().include_in_export);
+        assert!(p.item(&c).unwrap().include_in_export);
+    });
+
+    // Batch Target inline editor.
+    win.with(cx, |w, cx| {
+        outline.update(cx, |v, cx| v.start_target_edit(&f.a, w, cx));
+        frame(w, cx);
+    });
+    let tgt_in = outline.read_with(cx, |v, _| v.target_input().cloned()).expect("target input active");
+    win.with(cx, |w, cx| tgt_in.update(cx, |s, cx| s.set_value("2500", w, cx)));
+    win.focus_input(cx, &tgt_in);
+    win.press(cx, "enter");
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert_eq!(p.item(&f.a).unwrap().target, DocumentTarget::new(2500, None));
+        assert_eq!(p.item(&f.b).unwrap().target, DocumentTarget::new(2500, None));
+        assert_eq!(p.item(&c).unwrap().target, None);
+    });
+
+    // Batch Keywords popover: add a new keyword to [a, b], then toggle it off and undo.
+    outline.update(cx, |v, cx| {
+        v.select_only(&f.a, cx);
+        v.toggle_selected(&f.b, cx);
+    });
+    win.with(cx, |w, cx| {
+        outline.update(cx, |v, cx| v.start_keywords_edit(&f.a, w, cx));
+        frame(w, cx);
+    });
+    let kw_in = outline.read_with(cx, |v, _| v.keywords_input().cloned()).expect("keywords input active");
+    win.with(cx, |w, cx| kw_in.update(cx, |s, cx| s.set_value("Hero", w, cx)));
+    win.focus_input(cx, &kw_in);
+    win.press(cx, "enter");
+    let kw_id = project
+        .read_with(cx, |m, _| m.project().manifest().value_named(ValueKind::Keyword, "Hero").map(str::to_string))
+        .expect("keyword created");
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert!(p.item(&f.a).unwrap().keywords.contains(&kw_id));
+        assert!(p.item(&f.b).unwrap().keywords.contains(&kw_id));
+        assert!(!p.item(&c).unwrap().keywords.contains(&kw_id));
+    });
+    outline.update(cx, |v, cx| v.toggle_keyword_in_editor(&kw_id, cx));
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert!(!p.item(&f.a).unwrap().keywords.contains(&kw_id));
+        assert!(!p.item(&f.b).unwrap().keywords.contains(&kw_id));
+    });
+    win.with(cx, |w, cx| {
+        outline.update(cx, |v, cx| v.cancel_edit(w, cx));
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineUndo), cx);
+        frame(w, cx);
+    });
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert!(p.item(&f.a).unwrap().keywords.contains(&kw_id));
+        assert!(p.item(&f.b).unwrap().keywords.contains(&kw_id));
+    });
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn outline_drag_reorder_reparent_trash_and_undo(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::{OutlineRedo, OutlineTrash, OutlineUndo};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let (c, ch) = project.update(cx, |m, cx| {
+        let c = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap();
+        let ch = m.command(cx, |p| p.create_item(ItemKind::Folder, "Ch", Place::LastIn(ms.clone()))).unwrap();
+        (c, ch)
+    });
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_outline(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+
+    // Reorder before a (OL-3).
+    outline.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&c), cx));
+    assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), vec![c.clone(), f.a.clone(), f.b.clone(), ch.clone()]);
+
+    // Reparent b into folder ch.
+    outline.update(cx, |v, cx| v.drop_items(Some((&ch, DropAt::Into)), std::slice::from_ref(&f.b), cx));
+    assert_eq!(project.read_with(cx, |p, _| p.project().children(&ch).to_vec()), vec![f.b.clone()]);
+    let b_row = outline.read_with(cx, |v, _| v.rows().iter().find(|r| r.id == f.b).cloned()).unwrap();
+    assert_eq!(b_row.depth, 1);
+
+    // Undo reparent.
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineUndo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), vec![c.clone(), f.a.clone(), f.b.clone(), ch.clone()]);
+
+    // Drop at list end moves c to last in ms.
+    outline.update(cx, |v, cx| v.drop_items(None, std::slice::from_ref(&c), cx));
+    assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), vec![f.a.clone(), f.b.clone(), ch.clone(), c.clone()]);
+
+    // Trash selected row + Undo + Redo.
+    outline.update(cx, |v, cx| v.select_only(&c, cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineTrash), cx);
+        frame(w, cx);
+    });
+    assert!(project.read_with(cx, |p, _| p.project().in_trash(&c)));
+    assert!(win.ws.read_with(cx, |ws, cx| {
+        ws.notices().read(cx).list().iter().any(|n| n.action == Some(NoticeAction::UndoTree))
+    }));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineUndo), cx);
+        frame(w, cx);
+    });
+    assert!(!project.read_with(cx, |p, _| p.project().in_trash(&c)));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineRedo), cx);
+        frame(w, cx);
+    });
+    assert!(project.read_with(cx, |p, _| p.project().in_trash(&c)));
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::actions::{OutlineDown, OutlineOpen, OutlineRename};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let (ch, inner) = project.update(cx, |m, cx| {
+        let ch = m.command(cx, |p| p.create_item(ItemKind::Folder, "Act 2", Place::LastIn(ms.clone()))).unwrap();
+        let inner = m.command(cx, |p| p.create_item(ItemKind::Text, "Inner", Place::LastIn(ch.clone()))).unwrap();
+        (ch, inner)
+    });
+
+    let pane0 = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane0.update(cx, |p, cx| {
+            p.open_outline(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let outline = pane0.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+
+    // F2 edits title inline (OL-7).
+    outline.update(cx, |v, cx| v.select_only(&f.a, cx));
+    win.with(cx, |w, cx| {
+        pane0.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineRename), cx);
+        frame(w, cx);
+    });
+    let title_in = outline.read_with(cx, |v, _| v.title_input().cloned()).expect("title input active");
+    win.with(cx, |w, cx| title_in.update(cx, |s, cx| s.set_value("Renamed A", w, cx)));
+    win.focus_input(cx, &title_in);
+    win.press(cx, "enter");
+    assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone()), "Renamed A");
+
+    // PN-8: turning on open_in_other shows selected row in another pane while keeping focus.
+    pane0.update(cx, |p, cx| p.set_open_in_other(true, cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.panes(cx).len(), 2);
+    let pane1 = win.pane(cx, 1);
+    assert_eq!(pane1.read_with(cx, |p, _| (p.view_kind(), p.item().cloned())), (Some(ViewKind::Editor), Some(f.a.clone())));
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.active_pane().entity_id()), pane0.entity_id());
+    assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
+
+    // Moving selection updates the other pane without taking focus.
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineDown), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
+    assert_eq!(pane1.read_with(cx, |p, _| p.item().cloned()), Some(f.b.clone()));
+    assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
+
+    // Enter with PN-8 on opens in the other pane and keeps pane0 in Outline (OL-7).
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineOpen), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane0.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Outline));
+    assert_eq!(pane1.read_with(cx, |p, _| p.item().cloned()), Some(f.b));
+    assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
+
+    // Turning off PN-8: Enter on folder drills into it in Outline; Enter on leaf opens in Editor (OL-7).
+    pane0.update(cx, |p, cx| p.set_open_in_other(false, cx));
+    outline.update(cx, |v, cx| v.select_only(&ch, cx));
+    win.with(cx, |w, cx| {
+        pane0.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineOpen), cx);
+        frame(w, cx);
+    });
+    assert_eq!(pane0.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Outline), vec![ch]));
+    let inner_ol = pane0.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    inner_ol.update(cx, |v, cx| v.select_only(&inner, cx));
+    win.with(cx, |w, cx| {
+        pane0.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineOpen), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pane0.read_with(cx, |p, _| (p.view_kind(), p.item().cloned())), (Some(ViewKind::Editor), Some(inner)));
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn keymap_has_all_outline_actions_and_zero_conflicts(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.read(|cx| {
+        let km = cx.global::<ActiveKeymap>().keymap();
+        assert!(km.problems().is_empty(), "keymap problems: {:?}", km.problems());
+        for id in [
+            "ruqoku::ViewOutline",
+            "ruqoku::OutlineUp",
+            "ruqoku::OutlineDown",
+            "ruqoku::OutlineSelectUp",
+            "ruqoku::OutlineSelectDown",
+            "ruqoku::OutlineExpand",
+            "ruqoku::OutlineCollapse",
+            "ruqoku::OutlineOpen",
+            "ruqoku::OutlineRename",
+            "ruqoku::OutlineTrash",
+            "ruqoku::OutlineUndo",
+            "ruqoku::OutlineRedo",
+            "ruqoku::OutlineSelectAll",
+            "ruqoku::OutlineExpandAll",
+            "ruqoku::OutlineCollapseAll",
+        ] {
+            assert!(command(id).is_some(), "missing command {id}");
+            assert!(cx.build_action(id, None).is_ok(), "action not registered for {id}");
+        }
+    });
+}

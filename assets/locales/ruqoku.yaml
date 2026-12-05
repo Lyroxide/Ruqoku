@@ -557,6 +557,7 @@ scope.editor_horizontal: {en: "Editor, horizontal", ja: "エディタ（横書�
 scope.editor_vertical: {en: "Editor, vertical", ja: "エディタ（縦書き）"}
 scope.tree: {en: "Tree", ja: "ツリー"}
 scope.cards: {en: "Cards", ja: "カード"}
+scope.outline: {en: "Outline", ja: "アウトライン"}
 scope.chooser: {en: "Lists", ja: "一覧"}
 scope.settings: {en: "Settings", ja: "設定"}
 scope.ruby_popover: {en: "Ruby box", ja: "ルビ入力欄"}
@@ -631,6 +632,7 @@ tree.import_txt_only: {en: "Only .txt files can be imported", ja: "読み込め�
 tree.import_failed: {en: "Could not read {file}: {error}", ja: "{file}を読めませんでした：{error}"}
 tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く"}
 tree.open_cards: {en: "Open in cards view", ja: "カード表示で開く"}
+tree.open_outline: {en: "Open in outline view", ja: "アウトライン表示で開く"}
 tree.reveal: {en: "Show in file manager", ja: "ファイルマネージャで表示"}
 trash.confirm: {en: "Delete {n} items ({chars}) permanently?", ja: "{n}項目（{chars}）を完全に削除しますか？"}
 trash.confirm_detail: {en: "This cannot be undone.", ja: "この操作は取り消せません。"}
@@ -646,6 +648,7 @@ pane.n_items: {en: "{n} items", ja: "{n}項目"}
 pane.view_editor: {en: "Editor", ja: "エディタ"}
 pane.view_continuous: {en: "Continuous", ja: "連続"}
 pane.view_cards: {en: "Cards", ja: "カード"}
+pane.view_outline: {en: "Outline", ja: "アウトライン"}
 pane.no_text: {en: "Nothing here has text yet", ja: "本文のある項目がまだありません"}
 pane.n_documents: {en: "{n} documents", ja: "{n}文書"}
 pane.in_document: {en: "in: {title}", ja: "現在：{title}"}
@@ -689,6 +692,52 @@ cards.aspect: {en: "Aspect ratio", ja: "縦横比"}
 cards.spacing: {en: "Spacing", ja: "間隔"}
 cards.edit_synopsis: {en: "Edit synopsis", ja: "あらすじを編集"}
 cards.open_other_pane: {en: "Open in other pane", ja: "別のペインで開く"}
+
+# Outline view (§6.3)
+cmd.view_outline: {en: "Outline view", ja: "アウトライン表示"}
+cmd.outline_up: {en: "Previous row", ja: "上の行へ"}
+cmd.outline_down: {en: "Next row", ja: "下の行へ"}
+cmd.outline_select_up: {en: "Extend selection up", ja: "選択を上に広げる"}
+cmd.outline_select_down: {en: "Extend selection down", ja: "選択を下に広げる"}
+cmd.outline_expand: {en: "Expand row", ja: "行を展開"}
+cmd.outline_collapse: {en: "Collapse row", ja: "行を折りたたむ"}
+cmd.outline_open: {en: "Open row", ja: "行を開く"}
+cmd.outline_rename: {en: "Rename row", ja: "行の名前を変更"}
+cmd.outline_trash: {en: "Move row to trash", ja: "行をごみ箱に移動"}
+cmd.outline_undo: {en: "Undo in outline", ja: "アウトラインの操作を元に戻す"}
+cmd.outline_redo: {en: "Redo in outline", ja: "アウトラインの操作をやり直す"}
+cmd.outline_select_all: {en: "Select all rows", ja: "すべての行を選択"}
+cmd.outline_expand_all: {en: "Expand all rows", ja: "すべての行を展開"}
+cmd.outline_collapse_all: {en: "Collapse all rows", ja: "すべての行を折りたたむ"}
+outline.col.title: {en: "Title", ja: "タイトル"}
+outline.col.label: {en: "Label", ja: "ラベル"}
+outline.col.status: {en: "Status", ja: "ステータス"}
+outline.col.keywords: {en: "Keywords", ja: "キーワード"}
+outline.col.chars: {en: "Chars", ja: "文字数"}
+outline.col.total_chars: {en: "Total chars", ja: "合計文字数"}
+outline.col.target: {en: "Target", ja: "目標"}
+outline.col.progress: {en: "Progress", ja: "進捗"}
+outline.col.include_in_export: {en: "Export", ja: "書き出し"}
+outline.col.created: {en: "Created", ja: "作成"}
+outline.col.modified: {en: "Modified", ja: "更新"}
+outline.columns: {en: "Columns", ja: "列"}
+outline.show_synopsis: {en: "Show synopsis", ja: "あらすじを表示"}
+outline.reset_columns: {en: "Reset columns", ja: "列を既定に戻す"}
+outline.expand_all: {en: "Expand all", ja: "すべて展開"}
+outline.collapse_all: {en: "Collapse all", ja: "すべて折りたたむ"}
+outline.sorted_banner: {en: "Sorted by {col} — drag reordering is disabled", ja: "{col}で並べ替え中 — ドラッグによる並べ替えは無効です"}
+outline.restore_order: {en: "Restore manuscript order", ja: "原稿順に戻す"}
+outline.empty: {en: "No items here yet", ja: "項目はまだありません"}
+outline.n_items: {en: "{n} items", ja: "{n}項目"}
+outline.n_selected: {en: "{n} selected", ja: "{n}件を選択中"}
+outline.open_in_other: {en: "Open selection in other pane", ja: "選択した項目を別のペインで開く"}
+outline.none: {en: "None", ja: "なし"}
+outline.clear_target: {en: "Clear target", ja: "目標を解除"}
+outline.edit_keywords: {en: "Edit keywords", ja: "キーワードを編集"}
+outline.add_keyword: {en: "Add keyword", ja: "キーワードを追加"}
+outline.expand: {en: "Expand", ja: "展開"}
+outline.collapse: {en: "Collapse", ja: "折りたたむ"}
+outline.open_other_pane: {en: "Open in other pane", ja: "別のペインで開く"}
 
 # Inspector (§4.6)
 inspector.toggle: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}

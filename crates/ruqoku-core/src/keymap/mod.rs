@@ -45,6 +45,7 @@ pub enum Scope {
     EditorVertical,
     Tree,
     Cards,
+    Outline,
     /// A list to choose from, such as the posting profiles.
     Chooser,
     Settings,
@@ -52,7 +53,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 10] = [
+    pub const ALL: [Scope; 11] = [
         Scope::Global,
         Scope::Workspace,
         Scope::Editor,
@@ -60,6 +61,7 @@ impl Scope {
         Scope::EditorVertical,
         Scope::Tree,
         Scope::Cards,
+        Scope::Outline,
         Scope::Chooser,
         Scope::Settings,
         Scope::RubyPopover,
@@ -75,6 +77,7 @@ impl Scope {
             Scope::EditorVertical => "editor-vertical",
             Scope::Tree => "tree",
             Scope::Cards => "cards",
+            Scope::Outline => "outline",
             Scope::Chooser => "chooser",
             Scope::Settings => "settings",
             Scope::RubyPopover => "ruby-popover",
@@ -95,6 +98,7 @@ impl Scope {
             Scope::EditorVertical => "scope.editor_vertical",
             Scope::Tree => "scope.tree",
             Scope::Cards => "scope.cards",
+            Scope::Outline => "scope.outline",
             Scope::Chooser => "scope.chooser",
             Scope::Settings => "scope.settings",
             Scope::RubyPopover => "scope.ruby_popover",

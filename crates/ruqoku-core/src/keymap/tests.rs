@@ -91,6 +91,16 @@ fn defaults_follow_the_platform() {
     assert_eq!(bound(&pc, "ruqoku::CardsTrash", Scope::Cards), ["delete"]);
     assert_eq!(bound(&pc, "ruqoku::CardsRedo", Scope::Cards), ["ctrl-shift-z", "ctrl-y"]);
     assert_eq!(bound(&mac, "ruqoku::CardsRedo", Scope::Cards), ["shift-cmd-z"]);
+    assert_eq!(bound(&pc, "ruqoku::ViewOutline", Scope::Workspace), ["ctrl-3"]);
+    assert_eq!(bound(&mac, "ruqoku::ViewOutline", Scope::Workspace), ["cmd-3"]);
+    assert_eq!(bound(&mac, "ruqoku::OutlineTrash", Scope::Outline), ["cmd-backspace", "delete"]);
+    assert_eq!(bound(&pc, "ruqoku::OutlineTrash", Scope::Outline), ["delete"]);
+    assert_eq!(bound(&pc, "ruqoku::OutlineRedo", Scope::Outline), ["ctrl-shift-z", "ctrl-y"]);
+    assert_eq!(bound(&mac, "ruqoku::OutlineRedo", Scope::Outline), ["shift-cmd-z"]);
+    assert!(command("ruqoku::OutlineExpandAll").is_some_and(|c| c.palette));
+    assert_eq!(pc.bindings_for("ruqoku::OutlineExpandAll").count(), 0);
+    assert!(command("ruqoku::OutlineCollapseAll").is_some_and(|c| c.palette));
+    assert_eq!(pc.bindings_for("ruqoku::OutlineCollapseAll").count(), 0);
     assert!(command("ruqoku::CopyKakuyomu").is_some_and(|c| c.palette));
     assert_eq!(pc.bindings_for("ruqoku::CopyKakuyomu").count(), 0);
 }
@@ -205,12 +215,17 @@ fn clashes_follow_scope_overlap() {
     assert_eq!(ids(Scope::Editor, "ctrl-r"), ["rq_editor::Ruby"]);
     assert_eq!(ids(Scope::Editor, "left"), ["rq_editor::PrevChar", "rq_editor::NextLine"]);
     assert_eq!(ids(Scope::EditorVertical, "left"), ["rq_editor::NextLine"]);
-    assert_eq!(ids(Scope::Global, "ctrl-z"), ["rq_editor::Undo", "ruqoku::TreeUndo", "ruqoku::CardsUndo"]);
+    assert_eq!(
+        ids(Scope::Global, "ctrl-z"),
+        ["rq_editor::Undo", "ruqoku::TreeUndo", "ruqoku::CardsUndo", "ruqoku::OutlineUndo"]
+    );
     assert_eq!(ids(Scope::Tree, "ctrl-o"), ["ruqoku::OpenProject"]);
     assert_eq!(ids(Scope::Cards, "ctrl-o"), ["ruqoku::OpenProject"]);
+    assert_eq!(ids(Scope::Outline, "ctrl-o"), ["ruqoku::OpenProject"]);
     assert!(ids(Scope::Workspace, "ctrl-z").is_empty());
     assert!(ids(Scope::Tree, "ctrl-r").is_empty());
     assert!(ids(Scope::Cards, "ctrl-r").is_empty());
+    assert!(ids(Scope::Outline, "ctrl-r").is_empty());
     assert_eq!(ids(Scope::Editor, "ctrl-r ctrl-r"), ["rq_editor::Ruby"]);
 
     let k = user("[global]\n\"ruqoku::ToggleTree\" = [\"ctrl-z\"]\n[editor]\n\"rq_editor::Ruby\" = [\"ctrl-y\"]\n", pc);
@@ -222,6 +237,7 @@ fn clashes_follow_scope_overlap() {
             ("rq_editor::Redo", "rq_editor::Ruby"),
             ("rq_editor::Undo", "ruqoku::ToggleTree"),
             ("ruqoku::CardsUndo", "ruqoku::ToggleTree"),
+            ("ruqoku::OutlineUndo", "ruqoku::ToggleTree"),
             ("ruqoku::TreeUndo", "ruqoku::ToggleTree")
         ]
     );
