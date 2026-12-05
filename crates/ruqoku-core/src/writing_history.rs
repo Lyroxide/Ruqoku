@@ -245,6 +245,25 @@ impl Period {
     }
 }
 
+/// How many weeks the calendar heat map shows: this one and a year before it.
+pub const CALENDAR_WEEKS: usize = 53;
+
+/// The calendar heat map's weeks, oldest first, each Monday to Sunday,
+/// ending with the week of `today`. Days after `today` are `None` (TG-13).
+pub fn calendar(today: Day) -> Vec<[Option<Day>; 7]> {
+    let back = time::Duration::weeks(CALENDAR_WEEKS as i64 - 1);
+    let mut day = Some(Period::Week.start_of(today).checked_sub(back).unwrap_or(today));
+    (0..CALENDAR_WEEKS)
+        .map(|_| {
+            std::array::from_fn(|_| {
+                let d = day.filter(|d| *d <= today);
+                day = day.and_then(|d| d.next_day());
+                d
+            })
+        })
+        .collect()
+}
+
 /// One bar of the chart: a period's days added up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bucket {
@@ -573,6 +592,17 @@ mod tests {
 
         let all = h.buckets(Period::Week, end, CountBasis::All);
         assert_eq!(all[25].manuscript_net, 134 + 4, "each day reads its figures in the basis asked for");
+    }
+
+    #[test]
+    fn the_calendar_ends_with_the_week_of_today() {
+        let weeks = calendar(day("2026-11-11"));
+        assert_eq!(weeks.len(), CALENDAR_WEEKS);
+        assert_eq!(weeks[0][0], Some(day("2025-11-10")), "the Monday 52 weeks before this week's");
+        assert_eq!(weeks[52][0], Some(day("2026-11-09")));
+        assert_eq!(weeks[52][2], Some(day("2026-11-11")));
+        assert_eq!(weeks[52][3], None, "tomorrow is not shown");
+        assert!(weeks.windows(2).all(|w| w[1][0] == w[0][6].and_then(|d| d.next_day())));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
-use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription};
+use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task};
 
 use ruqoku_core::buffer::Delta;
 use ruqoku_core::count::{self, Counts};
@@ -14,11 +15,12 @@ use ruqoku_core::project::{
 use ruqoku_core::save_queue::SaveQueue;
 use ruqoku_core::settings::AssistSettings;
 use ruqoku_core::targets::{
-    self, DocumentTarget, ProjectTargets, SessionLedger, SessionTarget, Stats, TargetNoticeTracker,
+    self, DocumentTarget, DualUnsigned, ProjectTargets, SessionLedger, SessionTarget, Stats, TargetNoticeTracker,
 };
 use ruqoku_core::timestamp::{Day, Timestamp};
 use ruqoku_core::warnings;
 use ruqoku_core::watch::{Batch, FolderWatcher};
+use ruqoku_core::writing_history::{self, Segment, WritingHistory};
 use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, FirstEditWatch, Translate};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +52,9 @@ pub enum DocState {
 
 const KEEP_HIDDEN: usize = 8;
 
+/// How often the open segment is appended to the history while it changes (§19.6).
+const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
+
 pub struct ProjectModel {
     project: Project,
     docs: HashMap<ItemId, Entity<DocModel>>,
@@ -60,6 +65,10 @@ pub struct ProjectModel {
     hidden: Vec<ItemId>,
     daily: Daily,
     session: SessionLedger,
+    /// The session revision last handed to the history writer.
+    history_revision: u64,
+    /// The latest history append; each awaits the one before, so lines land in order.
+    history_write: Task<()>,
     notice_tracker: TargetNoticeTracker,
     manuscript_seeded: bool,
     watcher: Option<FolderWatcher>,
@@ -103,6 +112,15 @@ impl ProjectModel {
             let _ = this.update(cx, |m, _| m.watcher = watcher.ok());
         })
         .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(HISTORY_EVERY).await;
+                if this.update(cx, |m, cx| m.record_history(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let now = Timestamp::now();
         let today = targets::history_day(now, day_start_hour);
         let mut m = ProjectModel {
@@ -115,6 +133,8 @@ impl ProjectModel {
             hidden: Vec::new(),
             daily: Daily::today(),
             session: SessionLedger::new(today, now.datetime().unix_timestamp()),
+            history_revision: 0,
+            history_write: Task::ready(()),
             notice_tracker: TargetNoticeTracker::new(),
             manuscript_seeded: false,
             watcher: None,
@@ -250,12 +270,17 @@ impl ProjectModel {
     /// The daily amount, figured from the manuscript as the writing day
     /// began, so it holds all day (TG-6).
     pub fn daily_needed(&mut self, cx: &App) -> Option<usize> {
+        let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
+        let today = targets::history_day(Timestamp::now(), day_start);
+        self.daily_needed_on(today, cx)
+    }
+
+    /// The daily amount for the session's current history day `day`.
+    fn daily_needed_on(&mut self, day: Day, cx: &App) -> Option<usize> {
         let current = self.manuscript_count(cx)?;
         let basis = self.project.manifest().primary_count;
         let day_begun = (current as i64 - self.session.day_net().primary(basis)).max(0) as usize;
-        let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
-        let today = targets::history_day(Timestamp::now(), day_start);
-        self.project.manifest().targets.daily_needed(day_begun, today)
+        self.project.manifest().targets.daily_needed(day_begun, day)
     }
 
     pub fn effective_session_target(&mut self, cx: &App) -> Option<usize> {
@@ -266,6 +291,7 @@ impl ProjectModel {
     }
 
     pub fn reset_session(&mut self, cx: &mut Context<Self>) {
+        self.record_history(cx);
         let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
         let now = Timestamp::now();
         let today = targets::history_day(now, day_start);
@@ -283,6 +309,7 @@ impl ProjectModel {
         if today == self.session.day() {
             return false;
         }
+        self.record_history(cx);
         let restarted = self.session.maybe_rollover(today, restart, targets::history_day_start(today, day_start));
         if restarted {
             self.notice_tracker.reset_session();
@@ -293,6 +320,54 @@ impl ProjectModel {
         }
         cx.notify();
         restarted
+    }
+
+    /// The open segment as a history line, with the target in force on its
+    /// day: the session target, else the daily amount (§19.6, TG-6).
+    fn history_segment(&mut self, cx: &App) -> Option<Segment> {
+        let day = self.session.day();
+        let target = match self.project.manifest().targets.session {
+            Some(SessionTarget::Fixed(n)) => Some(n.get()),
+            _ => self.daily_needed_on(day, cx),
+        };
+        let total = self
+            .manuscript_stats(cx)
+            .map(|s| DualUnsigned { no_whitespace: s.counts.no_whitespace, all: s.counts.all });
+        self.session.segment(total, target.filter(|&t| t > 0))
+    }
+
+    /// Appends the open segment to the history if it changed since the last
+    /// append (§19.6), on the background executor (AR-21).
+    pub fn record_history(&mut self, cx: &mut Context<Self>) {
+        let revision = self.session.revision();
+        if revision == self.history_revision {
+            return;
+        }
+        self.history_revision = revision;
+        let Some(segment) = self.history_segment(cx) else { return };
+        let root = self.project.root().to_path_buf();
+        let previous = std::mem::replace(&mut self.history_write, Task::ready(()));
+        self.history_write = cx.background_spawn(async move {
+            previous.await;
+            if let Err(e) = writing_history::append(&root, &segment) {
+                tracing::warn!(error = %e, "could not write the writing history");
+            }
+        });
+    }
+
+    /// Appends the open segment as it is now and hands over the appends
+    /// under way, for closing the project to wait for (§19.6).
+    pub fn finish_history(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.record_history(cx);
+        std::mem::replace(&mut self.history_write, Task::ready(()))
+    }
+
+    /// The writing history, read on the background executor (AR-21), with
+    /// the open segment as it is now in place of its last line (TG-13).
+    pub fn writing_history(&mut self, cx: &mut Context<Self>) -> Task<WritingHistory> {
+        let live = self.history_segment(cx);
+        let root = self.project.root().to_path_buf();
+        cx.background_spawn(async move { WritingHistory::new(writing_history::read(&root).into_iter().chain(live)) })
     }
 
     fn reseed_doc_target(&mut self, id: &ItemId, cx: &App) {

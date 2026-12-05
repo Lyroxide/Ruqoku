@@ -160,6 +160,7 @@ const PROJECT_ITEMS: &[Entry] = &[
     cmd("cmd.open_project_settings", "ruqoku::OpenProjectSettings", || Box::new(OpenProjectSettings)),
     cmd("cmd.open_targets", "ruqoku::OpenTargets", || Box::new(OpenTargets)),
     cmd("cmd.open_statistics", "ruqoku::OpenStatistics", || Box::new(OpenStatistics)),
+    cmd("cmd.open_writing_history", "ruqoku::OpenWritingHistory", || Box::new(OpenWritingHistory)),
     cmd("cmd.reset_session", "ruqoku::ResetSession", || Box::new(ResetSession)),
     cmd("cmd.open_snapshots", "ruqoku::OpenSnapshots", || Box::new(OpenSnapshots)),
     Entry::Separator,

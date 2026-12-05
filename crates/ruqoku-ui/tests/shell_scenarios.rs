@@ -3587,6 +3587,56 @@ fn project_targets_notices_fire_once_and_statistics_popover_reports_counts(cx: &
 }
 
 #[gpui::test]
+fn writing_history_shows_todays_writing_and_closing_records_it(cx: &mut TestAppContext) {
+    use ruqoku_core::targets::{self, DualCount, DualUnsigned};
+    use ruqoku_core::timestamp::Timestamp;
+    use ruqoku_core::writing_history::{self, Period};
+    use ruqoku_ui::actions::OpenWritingHistory;
+
+    let (f, win) = start(cx);
+    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
+    let today = targets::history_day(Timestamp::now(), day_start);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    win.type_text(cx, "xyz");
+    win.press(cx, "backspace");
+    let (two, three, one) = (2, DualUnsigned { no_whitespace: 3, all: 3 }, DualUnsigned { no_whitespace: 1, all: 1 });
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OpenWritingHistory), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let dialog = win.ws.read_with(cx, |ws, _| ws.writing_history().cloned()).expect("writing history open");
+    let day = dialog.read_with(cx, |d, _| d.history().and_then(|h| h.days().get(&today).copied()));
+    let day = day.expect("today is shown before anything was written to the history");
+    assert_eq!(day.manuscript_net, DualCount { no_whitespace: two, all: two });
+    assert_eq!((day.added, day.deleted), (three, one));
+    for period in [Period::Week, Period::Month, Period::Day] {
+        win.with(cx, |w, cx| {
+            dialog.update(cx, |d, cx| d.set_period(period, cx));
+            frame(w, cx);
+        });
+    }
+
+    win.press(cx, "escape");
+    assert!(win.ws.read_with(cx, |ws, _| ws.writing_history().is_none()));
+    assert!(win.editor_focused(cx, 0), "focus returns to the editor");
+
+    let root = f.root.clone();
+    win.close(cx);
+    let file = fs::read_to_string(root.join("history").join(writing_history::file_name(today))).unwrap();
+    assert_eq!(file.lines().count(), 1, "{file}");
+    let lines = writing_history::read(&root);
+    assert_eq!((lines.len(), lines[0].day), (1, today));
+    assert_eq!(lines[0].manuscript_net, DualCount { no_whitespace: two, all: two });
+    assert_eq!((lines[0].added, lines[0].deleted), (three, one));
+    let total = DualUnsigned { no_whitespace: 7, all: 7 };
+    assert_eq!(lines[0].manuscript_total, Some(total), "一二三xy and 四五");
+}
+
+#[gpui::test]
 fn targets_settings_category_renders_with_and_without_project(cx: &mut TestAppContext) {
     use ruqoku_core::targets::{SessionTarget, WeekdaySet};
     use ruqoku_ui::settings_page::Category;

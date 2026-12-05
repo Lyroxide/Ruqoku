@@ -305,6 +305,17 @@ pub fn format_signed_int(n: i64) -> String {
     }
 }
 
+pub fn format_active_time(secs: u64, lang: i18n::Lang) -> String {
+    let total_mins = (secs / 60) as usize;
+    if total_mins >= 60 {
+        let h = total_mins / 60;
+        let m = total_mins % 60;
+        lang.t_args("stats.hours_minutes", &[("h", &i18n::format_int(h)), ("m", &i18n::format_int(m))])
+    } else {
+        lang.t_args("unit.minutes", &[("n", &i18n::format_int(total_mins))])
+    }
+}
+
 pub fn format_signed_chars(lang: i18n::Lang, n: i64) -> String {
     if n < 0 {
         format!("−{}", lang.format_chars(n.unsigned_abs() as usize))

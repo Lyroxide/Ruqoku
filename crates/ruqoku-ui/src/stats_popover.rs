@@ -7,7 +7,7 @@ use gpui_kit::{
     MouseButton, ParentElement, Render, Role, Styled, Subscription, Window, div, prelude::*, px,
 };
 
-use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::i18n;
 use ruqoku_core::project::display_title;
 use ruqoku_core::targets::{SessionTarget, Stats, TargetStatus};
 use ruqoku_core::timestamp;
@@ -25,6 +25,7 @@ pub enum StatsEvent {
     Close,
     ResetSession,
     ConfigureTargets,
+    OpenHistory,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,17 +72,6 @@ impl StatsPopover {
         let pane = self.pane.clone();
         let (document, selection) = pane.update(cx, |p, cx| p.active_stats(cx));
         StatsSnapshot { manuscript, document, selection }
-    }
-}
-
-fn format_active_time(secs: u64, lang: Lang) -> String {
-    let total_mins = (secs / 60) as usize;
-    if total_mins >= 60 {
-        let h = total_mins / 60;
-        let m = total_mins % 60;
-        lang.t_args("stats.hours_minutes", &[("h", &i18n::format_int(h)), ("m", &i18n::format_int(m))])
-    } else {
-        lang.t_args("unit.minutes", &[("n", &i18n::format_int(total_mins))])
     }
 }
 
@@ -326,7 +316,8 @@ impl Render for StatsPopover {
             "stats.added_deleted",
             &[("added", &i18n::format_int(added)), ("deleted", &i18n::format_int(deleted))],
         );
-        let active_label = lang.t_args("stats.active_time", &[("time", &format_active_time(active_secs, lang))]);
+        let active_label =
+            lang.t_args("stats.active_time", &[("time", &widgets::format_active_time(active_secs, lang))]);
         let other_label = (other_net != 0).then(|| {
             lang.t_args("stats.outside_manuscript", &[("n", &widgets::format_signed_chars(lang, other_net))])
         });
@@ -476,6 +467,14 @@ impl Render for StatsPopover {
                     .border_color(c.border)
                     .flex()
                     .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("stats-writing-history")
+                            .ghost()
+                            .xsmall()
+                            .label(lang.t("cmd.open_writing_history"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::OpenHistory))),
+                    )
                     .child(
                         Button::new("stats-configure-targets")
                             .ghost()

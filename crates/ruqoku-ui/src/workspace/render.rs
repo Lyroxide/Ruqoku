@@ -402,6 +402,7 @@ impl Render for Workspace {
         let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
         let import = self.import.as_ref().map(|p| p.dialog.clone());
         let export = self.export.as_ref().map(|(d, _)| d.clone());
+        let history = self.history.as_ref().map(|(h, _)| h.clone());
         let status = self.render_status_bar(&c, cx);
         let stats = self.stats.as_ref().map(|(s, _)| s.clone());
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
@@ -444,6 +445,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_snapshots))
             .on_action(cx.listener(|_, _: &OpenTargets, _, cx| cx.emit(WorkspaceEvent::OpenTargets)))
             .on_action(cx.listener(|ws, _: &OpenStatistics, window, cx| ws.toggle_statistics(window, cx)))
+            .on_action(cx.listener(|ws, _: &OpenWritingHistory, window, cx| ws.open_writing_history(window, cx)))
             .on_action(cx.listener(|ws, _: &ResetSession, _, cx| ws.reset_session(cx)))
             .on_action(cx.listener(Self::toggle_typewriter))
             .on_action(cx.listener(Self::toggle_invisibles))
@@ -520,6 +522,7 @@ impl Render for Workspace {
             .when_some(snapshot_prompt, |d, p| d.child(p))
             .when_some(import, |d, p| d.child(p))
             .when_some(export, |d, p| d.child(p))
+            .when_some(history, |d, h| d.child(h))
             .when_some(compare, |d, r| d.child(r))
             .when_some(recovery, |d, r| d.child(r))
     }

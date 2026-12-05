@@ -241,6 +241,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::OpenProjectSettings", "cmd.open_project_settings", W, &[]),
     shown("ruqoku::OpenTargets", "cmd.open_targets", W, &[]),
     shown("ruqoku::OpenStatistics", "cmd.open_statistics", W, &[]),
+    shown("ruqoku::OpenWritingHistory", "cmd.open_writing_history", W, &[]),
     shown("ruqoku::ResetSession", "cmd.reset_session", W, &[]),
     shown("ruqoku::OpenSnapshots", "cmd.open_snapshots", W, &[]),
     shown("ruqoku::EmptyTrash", "cmd.empty_trash", W, &[]),

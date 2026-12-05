@@ -24,6 +24,7 @@ gpui_kit::actions!(
         OpenProjectSettings,
         OpenTargets,
         OpenStatistics,
+        OpenWritingHistory,
         ResetSession,
         OpenSnapshots,
         EmptyTrash,

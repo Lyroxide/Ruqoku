@@ -63,23 +63,23 @@ impl Lang {
     pub fn format_date(self, year: i32, month: u8, day: u8) -> String {
         match self {
             Lang::Ja => format!("{year}年{month}月{day}日"),
-            Lang::En => {
-                const M: [&str; 12] = [
-                    "January",
-                    "February",
-                    "March",
-                    "April",
-                    "May",
-                    "June",
-                    "July",
-                    "August",
-                    "September",
-                    "October",
-                    "November",
-                    "December",
-                ];
-                format!("{} {day}, {year}", M[(month as usize).saturating_sub(1).min(11)])
-            }
+            Lang::En => format!("{} {day}, {year}", month_name(month)),
+        }
+    }
+
+    /// "November 2026" / "2026年11月".
+    pub fn format_year_month(self, year: i32, month: u8) -> String {
+        match self {
+            Lang::Ja => format!("{year}年{month}月"),
+            Lang::En => format!("{} {year}", month_name(month)),
+        }
+    }
+
+    /// "Nov" / "11月", for a chart's axis.
+    pub fn format_month_short(self, month: u8) -> String {
+        match self {
+            Lang::Ja => format!("{month}月"),
+            Lang::En => month_name(month)[..3].to_string(),
         }
     }
 
@@ -89,6 +89,24 @@ impl Lang {
         let t = time::UtcOffset::current_local_offset().map(|o| t.to_offset(o)).unwrap_or(t);
         format!("{} {:02}:{:02}", self.format_date(t.year(), t.month() as u8, t.day()), t.hour(), t.minute())
     }
+}
+
+fn month_name(month: u8) -> &'static str {
+    const M: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    M[(month as usize).saturating_sub(1).min(11)]
 }
 
 type Catalogue = BTreeMap<String, BTreeMap<String, String>>;

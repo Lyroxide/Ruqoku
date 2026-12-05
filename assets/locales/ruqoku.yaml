@@ -545,6 +545,7 @@ cmd.open_keyboard_shortcuts: {en: "Keyboard shortcuts", ja: "キーボードシ�
 cmd.open_project_settings: {en: "Project settings", ja: "プロジェクト設定"}
 cmd.open_targets: {en: "Targets", ja: "目標"}
 cmd.open_statistics: {en: "Statistics", ja: "統計"}
+cmd.open_writing_history: {en: "Writing history", ja: "執筆履歴"}
 cmd.reset_session: {en: "Reset session", ja: "セッションをリセット"}
 cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
 cmd.about: {en: "About Ruqoku", ja: "Ruqokuについて"}
@@ -908,3 +909,38 @@ stats.hours_minutes: {en: "{h}h {m}m", ja: "{h}時間{m}分"}
 stats.added_deleted: {en: "+{added} / −{deleted}", ja: "+{added} / −{deleted}"}
 stats.outside_manuscript: {en: "Outside manuscript {n}", ja: "原稿外 {n}"}
 stats.configure_targets: {en: "Configure targets…", ja: "目標を設定…"}
+
+# Writing history (§10.3)
+history.current_streak: {en: "Current streak", ja: "現在の連続執筆"}
+history.longest_streak: {en: "Longest streak", ja: "最長の連続執筆"}
+history.days: {en: "{n} days", ja: "{n}日"}
+history.one_day: {en: "1 day", ja: "1日"}
+history.average_net: {en: "Average per writing day", ja: "執筆日あたりの平均"}
+history.average_active: {en: "Average active time", ja: "執筆日あたりの執筆時間"}
+history.chart: {en: "Manuscript net", ja: "原稿の増減"}
+history.period_day: {en: "Days", ja: "日別"}
+history.period_week: {en: "Weeks", ja: "週別"}
+history.period_month: {en: "Months", ja: "月別"}
+history.week_of: {en: "Week of {date}", ja: "{date}からの週"}
+history.calendar: {en: "Past year", ja: "過去1年"}
+history.less: {en: "Less", ja: "少"}
+history.more: {en: "More", ja: "多"}
+history.met: {en: "Target met", ja: "目標達成"}
+history.col_date: {en: "Date", ja: "日付"}
+history.col_outside: {en: "Outside", ja: "原稿外"}
+history.col_added: {en: "Added", ja: "追加"}
+history.col_deleted: {en: "Deleted", ja: "削除"}
+history.col_active: {en: "Active", ja: "執筆時間"}
+history.col_target: {en: "Target", ja: "目標"}
+history.target_met: {en: "{n} met", ja: "{n} 達成"}
+history.target_missed: {en: "{n} not met", ja: "{n} 未達成"}
+history.no_target: {en: "No target", ja: "目標なし"}
+history.entry: {en: "{label}: {net}", ja: "{label}：{net}"}
+history.entry_met: {en: "{label}: {net}, target met", ja: "{label}：{net}、目標達成"}
+history.empty: {en: "Nothing written yet. Each day you write in this project appears here.", ja: "まだ執筆の記録はありません。このプロジェクトで書いた日がここに表示されます。"}
+history.reading: {en: "Reading the history…", ja: "履歴を読み込んでいます…"}
+history.recorded: {en: "{n} days recorded", ja: "{n}日分の記録"}
+history.export_csv: {en: "Export CSV…", ja: "CSV に書き出す…"}
+history.csv_name: {en: "{title} writing history.csv", ja: "{title} 執筆履歴.csv"}
+history.exported: {en: "Saved {path}", ja: "{path} に保存しました"}
+history.export_failed: {en: "Could not save the CSV: {error}", ja: "CSV を保存できませんでした: {error}"}

@@ -31,6 +31,7 @@ use crate::actions::*;
 use crate::compare::{Aligned, Comparison};
 use crate::finder::{Finder, FinderEvent, FinderKind};
 use crate::export_dialog::ExportDialog;
+use crate::history_dialog::{HistoryDialog, HistoryEvent};
 use crate::import_dialog::ImportDialog;
 use crate::inspector::{Inspector, InspectorEvent};
 use crate::notices::{Jump, NoticeAction, NoticeEvent, Notices};
@@ -135,6 +136,7 @@ pub struct Workspace {
     notices: Entity<Notices>,
     chooser: Option<(Entity<Chooser>, Subscription)>,
     stats: Option<(Entity<StatsPopover>, Subscription)>,
+    history: Option<(Entity<HistoryDialog>, Subscription)>,
     save_seen: u64,
     reported: HashSet<&'static str>,
     rescued: HashMap<PathBuf, u64>,
@@ -248,6 +250,7 @@ impl Workspace {
             notices,
             chooser: None,
             stats: None,
+            history: None,
             save_seen: u64::MAX,
             reported: HashSet::new(),
             rescued: HashMap::new(),
@@ -394,6 +397,10 @@ impl Workspace {
 
     pub fn stats_popover(&self) -> Option<&Entity<StatsPopover>> {
         self.stats.as_ref().map(|(s, _)| s)
+    }
+
+    pub fn writing_history(&self) -> Option<&Entity<HistoryDialog>> {
+        self.history.as_ref().map(|(h, _)| h)
     }
 
     pub fn sidebar(&self) -> SidebarTab {
@@ -1174,6 +1181,10 @@ impl Workspace {
                 ws.close_statistics(window, cx);
                 cx.emit(WorkspaceEvent::OpenTargets);
             }
+            StatsEvent::OpenHistory => {
+                ws.close_statistics(window, cx);
+                ws.open_writing_history(window, cx);
+            }
         });
         self.stats = Some((popover, sub));
         cx.notify();
@@ -1182,6 +1193,23 @@ impl Workspace {
     fn close_statistics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.stats.take().is_some();
         self.overlay_closed(open, window, cx);
+    }
+
+    fn open_writing_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.is_some() {
+            return;
+        }
+        let project = self.project.clone();
+        let dialog = cx.new(|cx| HistoryDialog::new(&project, cx));
+        let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, _, ev: &HistoryEvent, window, cx| match ev {
+            HistoryEvent::Close => {
+                let open = ws.history.take().is_some();
+                ws.overlay_closed(open, window, cx);
+            }
+        });
+        dialog.read(cx).focus_handle(cx).focus(window, cx);
+        self.history = Some((dialog, sub));
+        cx.notify();
     }
 
     fn reset_session(&mut self, cx: &mut Context<Self>) {
@@ -1234,7 +1262,13 @@ impl Workspace {
         self.commit_compositions(window, cx);
         self.state.window = Some(placement::state_of(window));
         self.save_state(cx);
-        self.flush(Duration::from_secs(5), cx)
+        let flush = self.flush(Duration::from_secs(5), cx);
+        let project = self.project.clone();
+        // After this update, so that the session has counted the compositions committed above.
+        cx.spawn(async move |_, cx| {
+            project.update(cx, |p, cx| p.finish_history(cx)).await;
+            flush.await
+        })
     }
 
     pub fn save_copy_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
