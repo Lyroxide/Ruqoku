@@ -23,14 +23,14 @@ use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::nav::{NavEntry, NavHistory};
 use ruqoku_core::outline::OutlineConfig;
-use ruqoku_core::project::{ItemId, ItemKind, MetaChange, Project, SnapshotId, SnapshotInfo, WritingMode, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, MetaChange, Project, SnapshotId, WritingMode, display_title};
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, ComparePresentation, PaneState, ViewKind};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, Translate, ViewSelection};
 
 use crate::actions::CloseFind;
 use crate::cards::{CardsEvent, CardsView};
-use crate::compare_view::{CompareEvent, CompareView};
+use crate::compare_view::{CompareEvent, CompareView, Versions};
 use crate::notices::Notices;
 use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::project::{DocState, ProjectEvent, ProjectModel};
@@ -1363,12 +1363,12 @@ impl Pane {
         }
     }
 
-    /// Shows `snapshot` of `item` against its current text in place of the
-    /// pane's view (SN-6), in the pane's writing mode and zoom.
-    pub fn compare_snapshot(
+    /// Shows two versions of `item` compared in place of the pane's view
+    /// (SN-6), in the pane's writing mode and zoom.
+    pub fn compare_versions(
         &mut self,
         item: ItemId,
-        snapshot: SnapshotInfo,
+        versions: Versions,
         presentation: ComparePresentation,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1377,17 +1377,17 @@ impl Pane {
         self.reset(window, cx);
         self.find = None;
         let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
-        let (project, zoom, id) = (self.project.clone(), self.zoom, snapshot.id.clone());
+        let (project, zoom) = (self.project.clone(), self.zoom);
         let view = cx.new(|cx| {
-            CompareView::new(&project, item.clone(), snapshot, mode, zoom, window, cx).with_presentation(presentation)
+            CompareView::new(&project, item.clone(), versions, mode, zoom, window, cx).with_presentation(presentation)
         });
         let restored = item.clone();
         self.content_subs = vec![
             cx.subscribe_in(&view, window, move |this: &mut Self, _, ev: &CompareEvent, window, cx| match ev {
                 CompareEvent::Editor(ev) => this.editor_event(ev, cx),
                 CompareEvent::Presented(p) => cx.emit(PaneEvent::ComparePresented(*p)),
-                CompareEvent::Restore => {
-                    cx.emit(PaneEvent::RestoreSnapshot { item: restored.clone(), snapshot: id.clone() });
+                CompareEvent::Restore(snapshot) => {
+                    cx.emit(PaneEvent::RestoreSnapshot { item: restored.clone(), snapshot: snapshot.clone() });
                     this.close_compare(window, cx);
                 }
                 CompareEvent::Close => this.close_compare(window, cx),

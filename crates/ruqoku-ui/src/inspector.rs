@@ -5,10 +5,11 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
+use gpui_kit::accesskit;
+use gpui_kit::component::{Disableable, Icon, IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Render, Role, SharedString,
+    AnyElement, App, AppContext, ClickEvent, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
@@ -23,6 +24,7 @@ use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::TreeUndo;
+use crate::compare_view::Versions;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
@@ -33,8 +35,8 @@ pub enum InspectorEvent {
     /// The tab or the synopsis's share of its tab changed: saved with the
     /// layout (SH-2).
     Changed,
-    /// Compare was pressed on a snapshot of `item` (SN-6).
-    Compare { item: ItemId, snapshot: SnapshotInfo },
+    /// Compare was pressed for two versions of `item` (SN-6).
+    Compare { item: ItemId, versions: Versions },
 }
 
 #[derive(Clone)]
@@ -75,6 +77,7 @@ pub struct Inspector {
     snapshot_title: Entity<InputState>,
     snapshots: Vec<SnapshotInfo>,
     snapshots_of: Option<ItemId>,
+    selected: Vec<SnapshotId>,
     listing: Option<Task<()>>,
     listed_at: Option<u64>,
     restored: Option<(ItemId, u64)>,
@@ -175,6 +178,7 @@ impl Inspector {
             snapshot_title,
             snapshots: Vec::new(),
             snapshots_of: None,
+            selected: Vec::new(),
             listing: None,
             listed_at: None,
             restored: None,
@@ -300,6 +304,7 @@ impl Inspector {
         self.modified = None;
         self.snapshots.clear();
         self.snapshots_of = None;
+        self.selected.clear();
         self.listed_at = None;
         self.restored = None;
         self.sync_target_inputs(window, cx);
@@ -534,6 +539,7 @@ impl Inspector {
             let list = read.await;
             let _ = this.update(cx, |this: &mut Inspector, cx| {
                 if this.one() == Some(&id) {
+                    this.selected.retain(|s| list.iter().any(|i| i.id == *s));
                     this.snapshots = list;
                     this.snapshots_of = Some(id);
                     cx.notify();
@@ -596,11 +602,38 @@ impl Inspector {
         }
     }
 
-    /// Asks for the compare view of a snapshot of the document shown against
-    /// its current text (SN-6), as its Compare button does.
-    pub fn compare(&mut self, snapshot: SnapshotInfo, cx: &mut Context<Self>) {
+    /// Asks for the compare view of two versions of the document shown
+    /// (SN-6), as a snapshot's Compare button and Compare the two do.
+    pub fn compare(&mut self, versions: Versions, cx: &mut Context<Self>) {
         if let Some(item) = self.one().cloned() {
-            cx.emit(InspectorEvent::Compare { item, snapshot });
+            cx.emit(InspectorEvent::Compare { item, versions });
+        }
+    }
+
+    /// The snapshots selected in the list, in the order they were selected.
+    pub fn selected_snapshots(&self) -> &[SnapshotId] {
+        &self.selected
+    }
+
+    fn select_only(&mut self, id: &SnapshotId, cx: &mut Context<Self>) {
+        self.selected = vec![id.clone()];
+        cx.notify();
+    }
+
+    fn toggle_selected(&mut self, id: &SnapshotId, cx: &mut Context<Self>) {
+        if let Some(i) = self.selected.iter().position(|s| s == id) {
+            self.selected.remove(i);
+        } else {
+            self.selected.push(id.clone());
+        }
+        cx.notify();
+    }
+
+    fn selected_pair(&self) -> Option<Versions> {
+        let chosen: Vec<&SnapshotInfo> = self.snapshots.iter().filter(|s| self.selected.contains(&s.id)).collect();
+        match chosen[..] {
+            [a, b] => Some(Versions::between(a.clone(), b.clone())),
+            _ => None,
         }
     }
 
@@ -677,6 +710,7 @@ impl Inspector {
                 let _ = this.update(cx, |this: &mut Inspector, cx| {
                     this.project.read(cx).project().delete_snapshot(&id, &snap);
                     this.snapshots.retain(|s| s.id != snap);
+                    this.selected.retain(|s| *s != snap);
                     cx.notify();
                 });
             }
@@ -1050,11 +1084,13 @@ impl Inspector {
         };
         let basis = self.project.read(cx).project().manifest().primary_count;
         let now = self.project.update(cx, |m, cx| m.counts(&id, cx)).map(|c| c.primary(basis));
-        let mut list = div().flex().flex_col().gap_1();
+        let mut list =
+            div().id("snap-list").role(Role::List).aria_label(lang.t("inspector.snapshots")).flex().flex_col().gap_1();
         if self.snapshots_of.as_ref() == Some(&id) && self.snapshots.is_empty() {
             list = list.child(div().text_xs().text_color(c.muted).child(lang.t("inspector.no_snapshots")));
         }
-        for s in &self.snapshots {
+        for (i, s) in self.snapshots.iter().enumerate() {
+            let selected = self.selected.contains(&s.id);
             let title = snapshot_title(s, lang);
             let when = s.taken.map(|t| lang.format_timestamp(t)).unwrap_or_default();
             let diff = now.map(|n| {
@@ -1065,7 +1101,9 @@ impl Inspector {
                     d => format!("−{}", i18n::format_int(d.unsigned_abs() as usize)),
                 }
             });
-            let (r_id, d_id, compared) = (s.id.clone(), s.id.clone(), s.clone());
+            let (r_id, d_id, s_id, a_id) = (s.id.clone(), s.id.clone(), s.id.clone(), s.id.clone());
+            let compared = s.clone();
+            let inspector = cx.entity().downgrade();
             let chars = lang.format_chars(s.chars);
             let detail = match diff {
                 Some(d) => lang.t_args("inspector.snapshot_detail_diff", &[("when", &when), ("chars", &chars), ("diff", &d)]),
@@ -1074,18 +1112,40 @@ impl Inspector {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("snap-{}", s.id.as_str())))
-                    .role(Role::Group)
+                    .debug_selector(move || format!("snap-row-{i}"))
+                    .role(Role::ListItem)
                     .aria_label(title.clone())
                     .aria_description(detail.clone())
+                    .aria_selected(selected)
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .gap_1()
                     .p_1()
                     .rounded(px(6.0))
-                    .hover(|d| d.bg(c.hover))
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(c.selected))
+                    .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        if ev.modifiers().secondary(cx) {
+                            this.toggle_selected(&s_id, cx)
+                        } else {
+                            this.select_only(&s_id, cx)
+                        }
+                    }))
+                    // A screen reader's click carries no modifier, so toggling
+                    // is the only way it can select two.
+                    .on_a11y_action(accesskit::Action::Click, move |_, _, cx| {
+                        let _ = inspector.update(cx, |this, cx| this.toggle_selected(&a_id, cx));
+                    })
                     .child(
                         div()
+                            .flex_none()
+                            .w(px(14.0))
+                            .when(selected, |d| d.child(Icon::new(IconName::Check).small().text_color(c.accent))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
                             .flex()
                             .flex_col()
                             .min_w_0()
@@ -1096,12 +1156,16 @@ impl Inspector {
                         div()
                             .flex()
                             .flex_none()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 Button::new(SharedString::from(format!("snap-c-{}", s.id.as_str())))
+                                    .debug_selector(move || format!("snap-compare-{i}"))
                                     .ghost()
                                     .xsmall()
                                     .icon_tip(IconName::Eye, lang.t("inspector.compare"))
-                                    .on_click(cx.listener(move |this, _, _, cx| this.compare(compared.clone(), cx))),
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.compare(Versions::against_current(compared.clone()), cx)
+                                    })),
                             )
                             .child(
                                 Button::new(SharedString::from(format!("snap-r-{}", s.id.as_str())))
@@ -1116,6 +1180,7 @@ impl Inspector {
                             )
                             .child(
                                 Button::new(SharedString::from(format!("snap-d-{}", s.id.as_str())))
+                                    .debug_selector(move || format!("snap-delete-{i}"))
                                     .ghost()
                                     .xsmall()
                                     .icon_tip(IconName::Delete, lang.t("inspector.delete"))
@@ -1127,6 +1192,31 @@ impl Inspector {
             );
         }
         let can_undo = self.can_undo_restore(cx);
+        let key = if cx.platform_info().is_mac() { "⌘" } else { "Ctrl" };
+        let hint = match self.selected.len() {
+            0 | 1 => lang.t_args("inspector.compare_hint", &[("key", key)]),
+            2 => lang.t("inspector.compare_ready"),
+            n => lang.t_args("inspector.compare_too_many", &[("n", &i18n::format_int(n))]),
+        };
+        let compare_bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_1()
+            .child(widgets::readout("snap-selection", hint, false).flex_1().min_w_0().text_xs().text_color(c.muted))
+            .child(
+                Button::new("snap-compare")
+                    .debug_selector(|| "snap-compare".into())
+                    .small()
+                    .label(lang.t("inspector.compare_two"))
+                    .disabled(self.selected_pair().is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(versions) = this.selected_pair() {
+                            this.compare(versions, cx)
+                        }
+                    })),
+            );
         div()
             .id("inspector-snapshots")
             .size_full()
@@ -1167,6 +1257,7 @@ impl Inspector {
                         ),
                 )
             })
+            .when(self.snapshots.len() >= 2, |d| d.child(compare_bar))
             .child(list)
             .into_any_element()
     }

@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
-use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, SnapshotInfo, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, display_title};
 use ruqoku_core::search::{Field, ItemText, Matcher};
 use ruqoku_core::save_queue::{Failure, SaveQueue};
 use ruqoku_core::layout::{self, Layout, MAX_PANES};
@@ -31,6 +31,7 @@ use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
 use crate::compare::{Aligned, Comparison};
+use crate::compare_view::Versions;
 use crate::finder::{Finder, FinderEvent, FinderKind};
 use crate::export_dialog::ExportDialog;
 use crate::history_dialog::{HistoryDialog, HistoryEvent};
@@ -198,7 +199,7 @@ impl Workspace {
             }),
             cx.subscribe_in(&inspector, window, |ws: &mut Self, _, ev: &InspectorEvent, window, cx| match ev {
                 InspectorEvent::Changed => ws.save_state(cx),
-                InspectorEvent::Compare { item, snapshot } => ws.compare_snapshot(item, snapshot, window, cx),
+                InspectorEvent::Compare { item, versions } => ws.compare_versions(item, versions, window, cx),
             }),
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
@@ -563,19 +564,13 @@ impl Workspace {
         }
     }
 
-    fn compare_snapshot(
-        &mut self,
-        item: &ItemId,
-        snapshot: &SnapshotInfo,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn compare_versions(&mut self, item: &ItemId, versions: &Versions, window: &mut Window, cx: &mut Context<Self>) {
         let shown_here = self.active_pane().read(cx).item() == Some(item);
         let Some(i) = (if shown_here { Some(self.active) } else { self.unlocked_pane(window, cx) }) else { return };
         let Some(pane) = self.pane_at(i) else { return };
         let presentation = self.state.compare.unwrap_or_default();
         pane.update(cx, |p, cx| {
-            p.compare_snapshot(item.clone(), snapshot.clone(), presentation, window, cx);
+            p.compare_versions(item.clone(), versions.clone(), presentation, window, cx);
             p.focus(window, cx);
         });
         self.activate_pane(i, window, cx);

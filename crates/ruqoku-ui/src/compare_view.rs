@@ -8,7 +8,7 @@ use gpui_kit::{
 use ruqoku_core::compare::{self, Comparison, Marked, Row};
 use ruqoku_core::count;
 use ruqoku_core::history::Sequence;
-use ruqoku_core::project::{ItemId, ReadError, SnapshotInfo, WritingMode, display_title};
+use ruqoku_core::project::{ItemId, ReadError, SnapshotId, SnapshotInfo, WritingMode, display_title};
 use ruqoku_core::workspace::ComparePresentation;
 use ruqoku_editor::keymap::context::COMPARE;
 use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorEvent, EditorView, ScrollPos, Translate};
@@ -19,11 +19,48 @@ use crate::project::ProjectModel;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Versions {
+    older: SnapshotInfo,
+    newer: Newer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Newer {
+    CurrentText,
+    Snapshot(SnapshotInfo),
+}
+
+impl Versions {
+    pub fn against_current(snapshot: SnapshotInfo) -> Versions {
+        Versions { older: snapshot, newer: Newer::CurrentText }
+    }
+
+    /// Two snapshots, whichever order they come in: the one the snapshot
+    /// list shows lower, taken earlier, is the older.
+    pub fn between(a: SnapshotInfo, b: SnapshotInfo) -> Versions {
+        let (older, newer) = if a.id <= b.id { (a, b) } else { (b, a) };
+        Versions { older, newer: Newer::Snapshot(newer) }
+    }
+
+    /// The snapshot shown as `side`; None for the newer side when that is
+    /// the current text.
+    pub fn snapshot(&self, side: Side) -> Option<&SnapshotInfo> {
+        match side {
+            Side::Older => Some(&self.older),
+            Side::Newer => match &self.newer {
+                Newer::Snapshot(s) => Some(s),
+                Newer::CurrentText => None,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum CompareEvent {
     Editor(EditorEvent),
     Presented(ComparePresentation),
-    Restore,
+    Restore(SnapshotId),
     Close,
 }
 
@@ -50,10 +87,10 @@ impl Side {
     }
 }
 
-/// A snapshot of a document against its current text, as one read-only
-/// text with what changed marked, or as the two versions side by side (§9).
+/// Two versions of a document, as one read-only text with what changed
+/// marked, or side by side (§9).
 pub struct CompareView {
-    snapshot: SnapshotInfo,
+    versions: Versions,
     presentation: ComparePresentation,
     focus: FocusHandle,
     shown: Shown,
@@ -109,12 +146,12 @@ impl Focusable for CompareView {
 }
 
 impl CompareView {
-    /// Compares `snapshot` with the text of `item` as it is now (SN-6). The
-    /// files are read and compared in the background.
+    /// Compares two versions of `item` (SN-6). The files are read and
+    /// compared in the background.
     pub fn new(
         project: &Entity<ProjectModel>,
         item: ItemId,
-        snapshot: SnapshotInfo,
+        versions: Versions,
         mode: WritingMode,
         zoom: f32,
         window: &mut Window,
@@ -126,15 +163,22 @@ impl CompareView {
         let (file, snaps) = (p.body_file(&item), p.snapshots(&item));
         let basis = p.manifest().primary_count;
         let title = p.item(&item).map(|it| display_title(it, cx.lang())).unwrap_or_default();
-        let id = snapshot.id.clone();
+        let older = versions.older.id.clone();
+        let newer = versions.newer.clone();
         let work = cx.background_spawn(async move {
-            let current = match open {
-                Some(d) => d,
-                None => file.read()?.doc,
+            let older = snaps.read(&older)?;
+            let (newer, chars) = match newer {
+                Newer::Snapshot(s) => (snaps.read(&s.id)?, s.chars),
+                Newer::CurrentText => {
+                    let current = match open {
+                        Some(d) => d,
+                        None => file.read()?.doc,
+                    };
+                    let chars = count::count_document(&current).primary(basis);
+                    (current, chars)
+                }
             };
-            let older = snaps.read(&id)?;
-            let chars = count::count_document(&current).primary(basis);
-            Ok::<_, ReadError>((compare::diff(&older, &current), chars))
+            Ok::<_, ReadError>((compare::diff(&older, &newer), chars))
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             let r = work.await;
@@ -151,7 +195,7 @@ impl CompareView {
             });
         });
         CompareView {
-            snapshot,
+            versions,
             presentation: ComparePresentation::default(),
             focus: cx.focus_handle(),
             shown: Shown::Comparing,
@@ -191,7 +235,7 @@ impl CompareView {
             older,
             newer,
             side: Side::Newer,
-            net: chars as i64 - self.snapshot.chars as i64,
+            net: chars as i64 - self.versions.older.chars as i64,
             current: None,
             _subs: subs,
         });
@@ -261,8 +305,8 @@ impl CompareView {
         self.ready().and_then(|r| r.current)
     }
 
-    /// Characters the current text has more than the snapshot, counted as
-    /// the snapshot list counts them (SN-9).
+    /// Characters the newer version has more than the older, counted as the
+    /// snapshot list counts them (SN-9).
     pub fn net_chars(&self) -> Option<i64> {
         self.ready().map(|r| r.net)
     }
@@ -339,8 +383,12 @@ impl CompareView {
         cx.notify();
     }
 
-    pub fn restore(&mut self, cx: &mut Context<Self>) {
-        cx.emit(CompareEvent::Restore);
+    /// Restores the snapshot shown as `side` (SN-10); nothing when that is
+    /// the current text.
+    pub fn restore(&mut self, side: Side, cx: &mut Context<Self>) {
+        if let Some(s) = self.versions.snapshot(side) {
+            cx.emit(CompareEvent::Restore(s.id.clone()));
+        }
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -386,9 +434,17 @@ impl Render for CompareView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let when = self.snapshot.taken.map(|t| lang.format_timestamp(t)).unwrap_or_default();
-        let snapshot = snapshot_title(&self.snapshot, lang);
-        let what = lang.t_args("compare.against", &[("snapshot", &snapshot), ("when", &when)]);
+        let named = |side: Side| {
+            self.versions.snapshot(side).map(|s| {
+                let when = s.taken.map(|t| lang.format_timestamp(t)).unwrap_or_default();
+                lang.t_args("compare.snapshot", &[("snapshot", &snapshot_title(s, lang)), ("when", &when)])
+            })
+        };
+        let (older, newer) = (named(Side::Older).unwrap_or_default(), named(Side::Newer));
+        let what = match &newer {
+            None => lang.t_args("compare.against", &[("older", &older)]),
+            Some(newer) => lang.t_args("compare.between", &[("older", &older), ("newer", newer)]),
+        };
         let close = Button::new("compare-close")
             .ghost()
             .xsmall()
@@ -475,6 +531,29 @@ impl Render for CompareView {
         let switch = widgets::choices("compare-presentation", presentations, self.presentation, cx, |this, p, w, cx| {
             this.present(p, w, cx)
         });
+        let restores = match &newer {
+            None => vec![("compare-restore", lang.t("compare.restore"), lang.t("compare.restore_detail"), Side::Older)],
+            Some(newer) => {
+                let tip = |version: &str| lang.t_args("compare.restore_named", &[("version", version)]);
+                vec![
+                    ("compare-restore-older", lang.t("compare.restore_older"), tip(&older), Side::Older),
+                    ("compare-restore-newer", lang.t("compare.restore_newer"), tip(newer), Side::Newer),
+                ]
+            }
+        };
+        let restores: Vec<Button> = restores
+            .into_iter()
+            .map(|(id, label, tip, side)| {
+                Button::new(id)
+                    .debug_selector(move || id.into())
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Undo2)
+                    .label(label)
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, _, cx| this.restore(side, cx)))
+            })
+            .collect();
         let header = header
             .child(switch.flex_none().aria_label(lang.t("compare.presentation")))
             .child(div().flex_none().text_color(c.muted).child(widgets::readout("compare-status", status, false)))
@@ -486,15 +565,7 @@ impl Render for CompareView {
             )
             .child(nav("compare-prev", IconName::ArrowUp, "cmd.previous_change", "ruqoku::PreviousChange", false, cx))
             .child(nav("compare-next", IconName::ArrowDown, "cmd.next_change", "ruqoku::NextChange", true, cx))
-            .child(
-                Button::new("compare-restore")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Undo2)
-                    .label(lang.t("compare.restore"))
-                    .tooltip(lang.t("compare.restore_detail"))
-                    .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
-            )
+            .children(restores)
             .child(close);
         let body = match self.presentation {
             ComparePresentation::Inline => div().flex_1().min_h_0().child(r.inline.clone()),
@@ -526,7 +597,7 @@ impl Render for CompareView {
                         )
                         .child(div().flex_1().min_h_0().child(editor.clone()))
                 };
-                let older = lang.t_args("compare.older", &[("snapshot", &snapshot), ("when", &when)]);
+                let newer = newer.unwrap_or_else(|| lang.t("compare.current"));
                 div()
                     .flex_1()
                     .min_h_0()
@@ -535,7 +606,7 @@ impl Render for CompareView {
                     .gap_px()
                     .bg(c.border)
                     .child(version("compare-older", &r.older, older, lang.t("compare.older_detail")))
-                    .child(version("compare-newer", &r.newer, lang.t("compare.newer"), lang.t("compare.newer_detail")))
+                    .child(version("compare-newer", &r.newer, newer, lang.t("compare.newer_detail")))
             }
         };
         root.child(header).child(body)

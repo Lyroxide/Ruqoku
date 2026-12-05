@@ -780,9 +780,14 @@ inspector.undo_restore: {en: "Undo restore", ja: "復元を取り消す"}
 inspector.delete: {en: "Delete", ja: "削除"}
 inspector.delete_snapshot: {en: "Delete this snapshot permanently?", ja: "このスナップショットを完全に削除しますか？"}
 inspector.compare: {en: "Compare with the current text", ja: "現在の本文と比べる"}
+inspector.compare_hint: {en: "{key}-click two snapshots to compare them", ja: "{key}+クリックで2つ選ぶと比べられます"}
+inspector.compare_ready: {en: "Two snapshots selected", ja: "スナップショットを2つ選んでいます"}
+inspector.compare_too_many: {en: "{n} selected. Compare takes two", ja: "{n}件を選んでいます。比べられるのは2つです"}
+inspector.compare_two: {en: "Compare the two", ja: "2つを比べる"}
 snapshot.restored: {en: "Snapshot restored", ja: "スナップショットに戻しました"}
 snapshot.taken_n: {en: "Took {n} snapshots", ja: "{n}件のスナップショットを撮りました"}
-compare.against: {en: "{snapshot} ({when}) against the current text", ja: "{snapshot}（{when}）と現在の本文"}
+compare.against: {en: "{older} against the current text", ja: "{older}と現在の本文"}
+compare.between: {en: "{older} against {newer}", ja: "{older}と{newer}"}
 compare.comparing: {en: "Comparing…", ja: "比較しています…"}
 compare.failed: {en: "Could not compare: {error}", ja: "比較できませんでした：{error}"}
 compare.no_changes: {en: "No changes", ja: "変更はありません"}
@@ -791,14 +796,17 @@ compare.same_length: {en: "Same length", ja: "文字数は同じ"}
 compare.net: {en: "Characters added, less those removed", ja: "増えた文字数から減った文字数を引いた数"}
 compare.restore: {en: "Restore this version", ja: "この版に戻す"}
 compare.restore_detail: {en: "The current text is kept as a snapshot first", ja: "現在の本文はスナップショットとして残ります"}
+compare.restore_older: {en: "Restore older", ja: "古い版に戻す"}
+compare.restore_newer: {en: "Restore newer", ja: "新しい版に戻す"}
+compare.restore_named: {en: "Restores {version}. The current text is kept as a snapshot first", ja: "{version}に戻します。現在の本文はスナップショットとして残ります"}
 compare.close: {en: "Close", ja: "閉じる"}
 compare.presentation: {en: "Presentation", ja: "表示のしかた"}
 compare.inline: {en: "Inline", ja: "まとめて表示"}
 compare.side_by_side: {en: "Side by side", ja: "並べて表示"}
-compare.older: {en: "{snapshot} ({when})", ja: "{snapshot}（{when}）"}
-compare.newer: {en: "Current text", ja: "現在の本文"}
-compare.older_detail: {en: "The older version. What the current text no longer has is struck through.", ja: "古い版です。現在の本文にない箇所には取り消し線が引いてあります。"}
-compare.newer_detail: {en: "The newer version. What the snapshot did not have is underlined.", ja: "新しい版です。スナップショットになかった箇所には下線が引いてあります。"}
+compare.snapshot: {en: "{snapshot} ({when})", ja: "{snapshot}（{when}）"}
+compare.current: {en: "Current text", ja: "現在の本文"}
+compare.older_detail: {en: "The older version. What the newer version no longer has is struck through.", ja: "古い版です。新しい版にない箇所には取り消し線が引いてあります。"}
+compare.newer_detail: {en: "The newer version. What the older version did not have is underlined.", ja: "新しい版です。古い版になかった箇所には下線が引いてあります。"}
 split.one_document: {en: "Select text within one document to use it as the title", ja: "題にする文字列は一つの文書の中で選んでください"}
 
 # Find and replace, project search (§5.12, §8.2)

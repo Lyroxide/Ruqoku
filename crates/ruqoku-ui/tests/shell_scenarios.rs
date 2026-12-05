@@ -20,8 +20,8 @@ use ruqoku_core::keymap::{Keymap, Keys, Overrides, Scope, command};
 use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::notation;
 use ruqoku_core::project::{
-    DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotInfo, SnapshotKind, Template, TextKind,
-    ValueKind, WritingMode,
+    DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotId, SnapshotInfo, SnapshotKind, Template,
+    TextKind, ValueKind, WritingMode,
 };
 use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
@@ -31,7 +31,7 @@ use ruqoku_editor::view::{DocPos, ViewSelection};
 use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, EditorView, FindQuery, ScrollPos, Translate};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::app::toggle_language;
-use ruqoku_ui::compare_view::{CompareView, Side};
+use ruqoku_ui::compare_view::{CompareView, Side, Versions};
 use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
@@ -3160,7 +3160,7 @@ fn compare_with(cx: &mut TestAppContext, win: &Win, id: &ItemId, older: &str) ->
 
 fn press_compare(cx: &mut TestAppContext, win: &Win, snap: SnapshotInfo) -> Entity<CompareView> {
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
-    inspector.update(cx, |i, cx| i.compare(snap, cx));
+    inspector.update(cx, |i, cx| i.compare(Versions::against_current(snap), cx));
     cx.run_until_parked();
     win.with(cx, frame);
     win.pane(cx, 0).read_with(cx, |p, _| p.compare().cloned()).expect("the pane shows the compare view")
@@ -3224,7 +3224,7 @@ fn compare_view_copies_but_takes_no_typing(cx: &mut TestAppContext) {
 fn restoring_from_the_compare_view_keeps_the_current_text_first(cx: &mut TestAppContext) {
     let (f, win) = start_comparing(cx);
     let view = compare_with(cx, &win, &f.a, OLDER);
-    view.update(cx, |v, cx| v.restore(cx));
+    view.update(cx, |v, cx| v.restore(Side::Older, cx));
     cx.run_until_parked();
     win.with(cx, frame);
     assert!(win.pane(cx, 0).read_with(cx, |p, _| p.compare().is_none()), "the pane shows the document again");
@@ -3593,6 +3593,182 @@ fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(title_of_b(cx), "乙", "tree undo in the inspector leaves the rename alone");
+    win.close(cx);
+}
+
+const LATEST: &str = "甲乙";
+const NOW: &str = "甲";
+
+fn three_snapshots(cx: &mut TestAppContext) -> (Fixture, Win, [SnapshotInfo; 3]) {
+    use ruqoku_core::workspace::InspectorTab;
+
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, NOW, "犬");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let project = win.project(cx);
+    let snaps = [(OLDER, "first"), (NEWER, "second"), (LATEST, "third")].map(|(text, title)| {
+        project.read_with(cx, |m, _| {
+            m.project().take_snapshot(&f.a, &notation::read_document(text), SnapshotKind::Manual, title, None)
+        })
+    });
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Snapshots, w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    (f, win, snaps)
+}
+
+fn snapshot_selection(cx: &mut TestAppContext, win: &Win) -> Vec<SnapshotId> {
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    inspector.read_with(cx, |i, _| i.selected_snapshots().to_vec())
+}
+
+fn ids(snaps: &[&SnapshotInfo]) -> Vec<SnapshotId> {
+    snaps.iter().map(|s| s.id.clone()).collect()
+}
+
+fn shown_compare(cx: &mut TestAppContext, win: &Win) -> Option<Entity<CompareView>> {
+    win.pane(cx, 0).read_with(cx, |p, _| p.compare().cloned())
+}
+
+fn compare_selected(cx: &mut TestAppContext, win: &Win) -> Entity<CompareView> {
+    win.click_on(cx, "snap-compare");
+    shown_compare(cx, win).expect("the pane shows the compare view")
+}
+
+fn close_compare(cx: &mut TestAppContext, win: &Win, view: &Entity<CompareView>) {
+    view.update(cx, |v, cx| v.close(cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+}
+
+#[gpui::test]
+fn a_click_selects_a_snapshot_and_the_modifier_adds_or_takes_one_out(cx: &mut TestAppContext) {
+    let (_f, win, [first, second, third]) = three_snapshots(cx);
+    win.click_on(cx, "snap-row-0");
+    assert_eq!(snapshot_selection(cx, &win), ids(&[&third]));
+    win.click_on(cx, "snap-row-1");
+    assert_eq!(snapshot_selection(cx, &win), ids(&[&second]), "a click selects the row alone");
+    win.ctrl_click_on(cx, "snap-row-2");
+    assert_eq!(snapshot_selection(cx, &win), ids(&[&second, &first]), "the modifier adds one");
+    win.ctrl_click_on(cx, "snap-row-0");
+    assert_eq!(snapshot_selection(cx, &win), ids(&[&second, &first, &third]));
+    win.ctrl_click_on(cx, "snap-row-1");
+    assert_eq!(snapshot_selection(cx, &win), ids(&[&first, &third]), "and takes one out");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn comparing_snapshots_takes_exactly_two(cx: &mut TestAppContext) {
+    let (f, win, _) = three_snapshots(cx);
+    win.click_on(cx, "snap-compare");
+    assert!(shown_compare(cx, &win).is_none(), "none selected");
+    win.click_on(cx, "snap-row-0");
+    win.click_on(cx, "snap-compare");
+    assert!(shown_compare(cx, &win).is_none(), "one selected");
+    win.ctrl_click_on(cx, "snap-row-1");
+    win.ctrl_click_on(cx, "snap-row-2");
+    win.click_on(cx, "snap-compare");
+    assert!(shown_compare(cx, &win).is_none(), "three selected");
+    win.ctrl_click_on(cx, "snap-row-2");
+    compare_selected(cx, &win);
+
+    win.open_item(cx, &f.b);
+    assert!(!win.shown(cx, "snap-compare"), "a document without two snapshots has nothing to compare");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_snapshot_taken_earlier_is_the_older_version(cx: &mut TestAppContext) {
+    let (f, win, _) = three_snapshots(cx);
+    for (a, b) in [("snap-row-2", "snap-row-1"), ("snap-row-1", "snap-row-2")] {
+        win.click_on(cx, a);
+        win.ctrl_click_on(cx, b);
+        let view = compare_selected(cx, &win);
+        assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [OLDER, NEWER], "{a} first");
+        assert_eq!(view.read_with(cx, |v, _| (v.changes(), v.net_chars())), (Some(3), Some(2)), "SN-9");
+        close_compare(cx, &win, &view);
+    }
+    win.click_on(cx, "snap-row-0");
+    win.ctrl_click_on(cx, "snap-row-1");
+    let view = compare_selected(cx, &win);
+    assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [NEWER, LATEST]);
+    assert_eq!(view.read_with(cx, |v, _| v.net_chars()), Some(-10), "the newer snapshot's count less the older's");
+
+    win.close(cx);
+    let win = open(cx, &f.root);
+    assert!(shown_compare(cx, &win).is_none(), "a restart shows the document");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn either_snapshot_compared_is_restored_from_the_header(cx: &mut TestAppContext) {
+    let (f, win, _) = three_snapshots(cx);
+    win.click_on(cx, "snap-row-2");
+    win.ctrl_click_on(cx, "snap-row-1");
+    compare_selected(cx, &win);
+    win.click_on(cx, "compare-restore-older");
+    assert!(shown_compare(cx, &win).is_none(), "the pane shows the document again");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), OLDER);
+    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Restore), NOW.to_string())], "SN-5");
+
+    compare_selected(cx, &win);
+    win.click_on(cx, "compare-restore-newer");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), NEWER);
+    let kept = [(Some(Reason::Restore), OLDER.to_string()), (Some(Reason::Restore), NOW.to_string())];
+    assert_eq!(auto_snapshots(cx, &win, &f.a), kept);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn an_unreadable_newer_snapshot_says_why_the_two_cannot_be_compared(cx: &mut TestAppContext) {
+    let (f, win, [_, second, _]) = three_snapshots(cx);
+    flush(cx, &win);
+    let snaps = f.root.join("items").join(f.a.to_string()).join("snapshots");
+    fs::remove_file(snaps.join(format!("{}.txt", second.id.as_str()))).unwrap();
+    win.click_on(cx, "snap-row-2");
+    win.ctrl_click_on(cx, "snap-row-1");
+    let view = compare_selected(cx, &win);
+    assert!(view.read_with(cx, |v, _| v.failure().is_some() && v.keyboard_editor().is_none()));
+    close_compare(cx, &win, &view);
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), NOW);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_snapshot_selection_belongs_to_the_document_shown(cx: &mut TestAppContext) {
+    let (f, win, [first, second, _]) = three_snapshots(cx);
+    win.click_on(cx, "snap-row-1");
+    win.ctrl_click_on(cx, "snap-row-2");
+    assert_eq!(snapshot_selection(cx, &win), ids(&[&second, &first]));
+    win.click_on(cx, "snap-delete-1");
+    let delete = cx.update(|cx| cx.t("inspector.delete"));
+    cx.simulate_prompt_answer(&delete);
+    cx.run_until_parked();
+    assert_eq!(snapshot_selection(cx, &win), ids(&[&first]), "the deleted snapshot leaves it");
+
+    win.open_item(cx, &f.b);
+    assert!(snapshot_selection(cx, &win).is_empty(), "another document drops it");
+    win.open_item(cx, &f.a);
+    assert!(snapshot_selection(cx, &win).is_empty(), "and it does not come back");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_snapshots_own_compare_is_against_the_current_text(cx: &mut TestAppContext) {
+    let (_f, win, [first, second, _]) = three_snapshots(cx);
+    win.click_on(cx, "snap-row-1");
+    win.ctrl_click_on(cx, "snap-row-2");
+    win.click_on(cx, "snap-compare-0");
+    let view = shown_compare(cx, &win).expect("compared");
+    assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [LATEST, NOW]);
+    assert_eq!(snapshot_selection(cx, &win), ids(&[&second, &first]), "the button leaves the selection");
     win.close(cx);
 }
 
@@ -5734,7 +5910,11 @@ impl Win {
     }
 
     fn click_at(&self, cx: &mut TestAppContext, x: f32, y: f32) {
-        let (position, modifiers, button) = (point(px(x), px(y)), Modifiers::default(), MouseButton::Left);
+        self.click_at_with(cx, x, y, Modifiers::default());
+    }
+
+    fn click_at_with(&self, cx: &mut TestAppContext, x: f32, y: f32, modifiers: Modifiers) {
+        let (position, button) = (point(px(x), px(y)), MouseButton::Left);
         self.with(cx, |w, cx| {
             let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
             w.dispatch_event(down.to_platform_input(), cx);
@@ -6079,6 +6259,12 @@ impl Win {
     fn click_on(&self, cx: &mut TestAppContext, selector: &'static str) {
         let at = self.bounds_of(cx, selector).center();
         self.click_at(cx, at.x.as_f32(), at.y.as_f32());
+    }
+
+    fn ctrl_click_on(&self, cx: &mut TestAppContext, selector: &'static str) {
+        let at = self.bounds_of(cx, selector).center();
+        let secondary = self.with(cx, |_, cx| Modifiers::secondary_key(cx));
+        self.click_at_with(cx, at.x.as_f32(), at.y.as_f32(), secondary);
     }
 
     fn line_length(&self, cx: &mut TestAppContext, i: usize) -> Option<u32> {
