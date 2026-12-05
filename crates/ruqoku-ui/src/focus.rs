@@ -5,17 +5,45 @@ use std::sync::LazyLock;
 
 use gpui_kit::{App, Global, RenderImage};
 
-use ruqoku_core::focus::{FocusPreset, FocusPresets, focus_dir};
+use ruqoku_core::focus::{FocusPreset, FocusPresets, image_path, remove_images};
+use ruqoku_core::save_queue::Folder;
 use ruqoku_editor::EditorConfig;
 
-/// The user's presets, read when Ruqoku starts.
-pub struct Presets(pub FocusPresets);
+use crate::settings_page::AppFiles;
+
+/// The presets, and the folder they are kept in with their images (FM-7).
+pub struct Presets {
+    presets: FocusPresets,
+    dir: PathBuf,
+    /// Why `presets.toml` could not be read. While it could not, nothing
+    /// writes it, so the presets it holds are not lost.
+    unreadable: Option<String>,
+}
 
 impl Global for Presets {}
 
+impl Presets {
+    /// Reads `presets.toml` in `dir`, the configuration folder's `focus`.
+    pub fn load(dir: PathBuf) -> Presets {
+        let (presets, problem) = FocusPresets::load_from(&dir.join("presets.toml"));
+        if let Some(e) = &problem {
+            tracing::warn!(error = %e, "focus-mode presets could not all be read");
+        }
+        Presets { presets, dir, unreadable: problem.map(|e| e.to_string().trim_end().to_string()) }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.dir.join("presets.toml")
+    }
+
+    pub fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+}
+
 pub fn presets(cx: &App) -> &FocusPresets {
     static BUILT_IN: LazyLock<FocusPresets> = LazyLock::new(FocusPresets::default);
-    cx.try_global::<Presets>().map_or(&BUILT_IN, |p| &p.0)
+    cx.try_global::<Presets>().map_or(&BUILT_IN, |p| &p.presets)
 }
 
 /// The default preset (§15), or Paper when it is gone (FM-5).
@@ -23,17 +51,45 @@ pub fn preset(cx: &App) -> &FocusPreset {
     presets(cx).resolve(&cx.global::<EditorConfig>().settings().focus_preset)
 }
 
-/// A backdrop image: one copied into the configuration folder (FM-7), or
-/// one that comes with Ruqoku.
-pub fn backdrop_file(file: &str) -> Option<PathBuf> {
-    if file.is_empty() || Path::new(file).components().count() != 1 {
-        return None;
+/// Changes the user's presets. A change applies at once, is written to
+/// `presets.toml` through the application files' queue, and takes with it
+/// the images no preset shows any more (FM-7); while the file could not be
+/// read, it applies until Ruqoku quits and nothing is written or removed.
+pub fn update_presets<R>(cx: &mut App, f: impl FnOnce(&mut FocusPresets) -> R) -> R {
+    let state = cx.global_mut::<Presets>();
+    let before = state.presets.clone();
+    let r = f(&mut state.presets);
+    if state.presets == before {
+        return r;
     }
-    let own = focus_dir().join(file);
-    if own.is_file() {
-        return Some(own);
+    if state.unreadable.is_none() {
+        let unused = state.presets.unused_images(&before);
+        let (path, dir) = (state.path(), state.dir.clone());
+        match state.presets.to_toml() {
+            Ok(s) => cx.global::<AppFiles>().queue.write_now(&path, Folder::Create, s.into_bytes()),
+            Err(e) => tracing::error!(error = %e, "could not save the focus-mode presets"),
+        }
+        if !unused.is_empty() {
+            cx.background_executor().spawn(async move { remove_images(&dir, &unused) }).detach();
+        }
     }
-    ruqoku_text::fonts::assets_dir().map(|d| d.join("focus").join(file)).filter(|p| p.is_file())
+    cx.refresh_windows();
+    r
+}
+
+/// The folder backdrop images are copied into (FM-7).
+pub fn images_dir(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Presets>().map(|p| p.dir.clone())
+}
+
+/// A backdrop image: one copied into `dir`, the [`images_dir`], or one that
+/// comes with Ruqoku.
+pub fn backdrop_file(dir: Option<&Path>, file: &str) -> Option<PathBuf> {
+    let own = dir.and_then(|d| image_path(d, file)).filter(|p| p.is_file());
+    own.or_else(|| {
+        let shipped = ruqoku_text::fonts::assets_dir()?.join("focus");
+        image_path(&shipped, file).filter(|p| p.is_file())
+    })
 }
 
 /// The image ready to paint, blurred by about `blur` pixels on a screen

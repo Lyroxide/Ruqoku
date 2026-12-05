@@ -20,12 +20,14 @@
 //!
 //! A field left out takes Paper's value.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
 use crate::font::FamilyId;
+use crate::fsx;
 use crate::i18n::Lang;
 use crate::settings::paths;
 
@@ -217,10 +219,6 @@ pub struct FocusPresets {
 }
 
 impl FocusPresets {
-    pub fn path() -> PathBuf {
-        focus_dir().join("presets.toml")
-    }
-
     /// The user's presets, sanitized; one whose id is empty or already
     /// taken is left out.
     pub fn new(user: Vec<FocusPreset>) -> Self {
@@ -276,10 +274,6 @@ impl FocusPresets {
         (out, problem)
     }
 
-    pub fn load() -> (FocusPresets, Option<PresetsError>) {
-        FocusPresets::load_from(&FocusPresets::path())
-    }
-
     /// The text of `presets.toml`, for writing through the save queue (AR-21).
     pub fn to_toml(&self) -> Result<String, PresetsError> {
         Ok(toml::to_string_pretty(&File { preset: &self.user })?)
@@ -300,6 +294,105 @@ impl FocusPresets {
     /// The preset `id`, or Paper when there is none (§15).
     pub fn resolve(&self, id: &str) -> &FocusPreset {
         self.get(id).unwrap_or(&BUILT_IN[0])
+    }
+
+    /// Copies the preset `id` as one of the user's, named "<name> copy" in
+    /// `lang` (FM-5). Returns the copy's id.
+    pub fn duplicate(&mut self, id: &str, lang: Lang) -> Option<String> {
+        let source = self.get(id)?;
+        let name = lang.t_args("focus.copy_of", &[("name", &source.display_name(lang))]);
+        let copy = FocusPreset { id: self.fresh_id(&source.id), name, ..source.clone() };
+        let id = copy.id.clone();
+        self.user.push(copy);
+        Some(id)
+    }
+
+    /// An id no preset has: `base` without a number of its own, then one.
+    fn fresh_id(&self, base: &str) -> String {
+        let stem = base.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-');
+        let stem = if stem.is_empty() { "preset" } else { stem };
+        let mut n = 2;
+        while self.get(&format!("{stem}-{n}")).is_some() {
+            n += 1;
+        }
+        format!("{stem}-{n}")
+    }
+
+    /// Changes the user's preset `id`, kept within range and under its id.
+    /// A built-in preset cannot be changed (FM-5): false then, or when
+    /// there is no such preset.
+    pub fn update(&mut self, id: &str, f: impl FnOnce(&mut FocusPreset)) -> bool {
+        let Some(p) = self.user.iter_mut().find(|p| p.id == id) else { return false };
+        f(p);
+        *p = FocusPreset { id: id.to_string(), ..p.clone().sanitized() };
+        true
+    }
+
+    /// Removes the user's preset `id`; a built-in one stays.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.user.len();
+        self.user.retain(|p| p.id != id);
+        self.user.len() != before
+    }
+
+    fn images(&self) -> HashSet<&str> {
+        self.all()
+            .filter_map(|p| match &p.backdrop {
+                Backdrop::Image { file, .. } => Some(file.as_str()),
+                Backdrop::Color(_) => None,
+            })
+            .collect()
+    }
+
+    /// The images `before` showed that these presets do not: with no preset
+    /// left to show them, they can go from the focus folder (FM-7).
+    pub fn unused_images(&self, before: &FocusPresets) -> Vec<String> {
+        let now = self.images();
+        let mut gone: Vec<String> = before.images().into_iter().filter(|f| !now.contains(f)).map(String::from).collect();
+        gone.sort();
+        gone
+    }
+}
+
+/// The extensions of the backdrop images focus mode reads (FM-4).
+pub const IMAGE_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
+
+/// The file in `dir` that a backdrop names: only a bare file name names one.
+pub fn image_path(dir: &Path, file: &str) -> Option<PathBuf> {
+    let mut parts = Path::new(file).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) => Some(dir.join(file)),
+        _ => None,
+    }
+}
+
+/// The name a backdrop image is kept under in the focus folder: made from
+/// its content, so that the same image is kept once, with its extension.
+pub fn image_name(bytes: &[u8], ext: &str) -> String {
+    let hash = blake3::hash(bytes).to_hex();
+    format!("{}.{}", &hash[..16], ext.to_ascii_lowercase())
+}
+
+/// Keeps an image in `dir` under [`image_name`] (FM-7), unless it is
+/// there already. Returns the name.
+pub fn keep_image(dir: &Path, bytes: &[u8], ext: &str) -> std::io::Result<String> {
+    let name = image_name(bytes, ext);
+    let path = dir.join(&name);
+    if std::fs::read(&path).is_ok_and(|kept| kept == bytes) {
+        return Ok(name);
+    }
+    fsx::create_dir_durable(dir)?;
+    fsx::write_atomic(&path, bytes)?;
+    Ok(name)
+}
+
+/// Removes the images `files` from `dir`; a name that is not a bare file
+/// name is left alone.
+pub fn remove_images(dir: &Path, files: &[String]) {
+    for path in files.iter().filter_map(|f| image_path(dir, f)) {
+        if let Err(e) = fsx::remove_durable(&path) {
+            tracing::warn!(path = %path.display(), error = %e, "an unused backdrop image could not be removed");
+        }
     }
 }
 
@@ -428,6 +521,92 @@ mod tests {
         let (ps, err) = read("preset = 3\n");
         assert!(matches!(err, Some(PresetsError::Entries(_))));
         assert_eq!(ps, FocusPresets::default());
+    }
+
+    #[test]
+    fn a_copy_has_a_new_id_and_name() {
+        let mut ps = FocusPresets::default();
+        let id = ps.duplicate("night", Lang::Ja).unwrap();
+        let copy = ps.resolve(&id).clone();
+        assert_eq!((id.as_str(), copy.name.as_str()), ("night-2", "夜 のコピー"));
+        assert_eq!(FocusPreset { id: "night".into(), name: String::new(), ..copy }, BUILT_IN[1], "the same look");
+        assert_eq!(ps.duplicate("night", Lang::En).unwrap(), "night-3");
+        let again = ps.duplicate("night-2", Lang::En).unwrap();
+        assert_eq!(again, "night-4");
+        assert_eq!(ps.resolve(&again).name, "夜 のコピー copy");
+        assert_eq!(ps.duplicate("gone", Lang::En), None);
+        assert_eq!(ps.user().len(), 3);
+    }
+
+    #[test]
+    fn only_the_users_presets_change() {
+        let mut ps = FocusPresets::default();
+        assert!(!ps.update("paper", |p| p.paper_width = 30), "a built-in preset stays as it is");
+        assert!(!ps.remove("paper"));
+        assert_eq!(ps.resolve("paper"), &BUILT_IN[0]);
+
+        let id = ps.duplicate("paper", Lang::En).unwrap();
+        assert!(ps.update(&id, |p| {
+            p.paper_width = 30;
+            p.margin = 50.0;
+            p.id = "other".into();
+        }));
+        let p = ps.resolve(&id);
+        assert_eq!((p.paper_width, p.margin), (30, MARGIN.1), "kept within range, under its id");
+        let text = ps.to_toml().unwrap();
+        let d = tempfile::TempDir::new().unwrap();
+        let path = d.path().join("presets.toml");
+        fsx::write_atomic(&path, text.as_bytes()).unwrap();
+        let (back, err) = FocusPresets::load_from(&path);
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(back, ps, "the change is what is written");
+
+        assert!(ps.remove(&id));
+        assert_eq!(ps.resolve(&id).id, PAPER, "the default gone, Paper is used (§15)");
+    }
+
+    #[test]
+    fn an_image_is_kept_once_under_a_name_from_its_content() {
+        let d = tempfile::TempDir::new().unwrap();
+        let dir = d.path().join("focus");
+        let a = keep_image(&dir, b"one image", "JPG").unwrap();
+        assert!(a.ends_with(".jpg") && a.len() == 20, "{a}");
+        assert_eq!(std::fs::read(dir.join(&a)).unwrap(), b"one image");
+        assert_eq!(keep_image(&dir, b"one image", "jpg").unwrap(), a, "the same image is the same file");
+        let b = keep_image(&dir, b"another", "png").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(image_path(&dir, &a), Some(dir.join(&a)));
+        for not_bare in ["", "../settings.toml", "sub/x.jpg", "/etc/passwd"] {
+            assert_eq!(image_path(&dir, not_bare), None, "{not_bare:?}");
+        }
+    }
+
+    #[test]
+    fn only_images_no_preset_shows_are_removed() {
+        let d = tempfile::TempDir::new().unwrap();
+        let dir = d.path();
+        let image = |file: &str| Backdrop::Image { file: file.into(), fit: Fit::Cover, dim: 0.0, blur: 0.0 };
+        let preset = |id: &str, file: &str| FocusPreset { id: id.into(), backdrop: image(file), ..FocusPreset::default() };
+        for f in ["a.jpg", "b.jpg", "loose.png", "mist.jpg"] {
+            fsx::write_atomic(&dir.join(f), b"x").unwrap();
+        }
+        let before = FocusPresets::new(vec![preset("one", "a.jpg"), preset("two", "b.jpg"), preset("three", "b.jpg")]);
+        let mut after = before.clone();
+        after.remove("one");
+        after.update("two", |p| p.backdrop = Backdrop::Color(0));
+        after.update("three", |p| p.backdrop = image("mist.jpg"));
+        assert_eq!(after.unused_images(&before), ["a.jpg", "b.jpg"]);
+        let mut gone = after.clone();
+        gone.remove("three");
+        assert_eq!(gone.unused_images(&after), Vec::<String>::new(), "Mist still shows mist.jpg");
+
+        remove_images(dir, &after.unused_images(&before));
+        remove_images(dir, &["../outside.jpg".to_string()]);
+        let mut left: Vec<String> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["loose.png", "mist.jpg"], "an image no preset ever showed stays");
     }
 
     #[test]

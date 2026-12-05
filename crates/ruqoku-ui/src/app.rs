@@ -192,6 +192,7 @@ impl RuqokuApp {
                     |this: &mut Self, _, ev: &WorkspaceEvent, window, cx| match ev {
                         WorkspaceEvent::OpenSettings => this.open_settings(&OpenSettings, window, cx),
                         WorkspaceEvent::OpenTargets => this.open_settings_at(Some(Category::Targets), window, cx),
+                        WorkspaceEvent::OpenFocusPresets => this.open_settings_at(Some(Category::Focus), window, cx),
                         WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
                     },
                 ));
@@ -577,11 +578,7 @@ pub fn run() {
         cx.set_global(EditorConfig::new(settings, registry));
         cx.set_global(files);
         cx.set_global(fonts_ui::SystemCatalogue::default());
-        let (presets, problem) = ruqoku_core::focus::FocusPresets::load();
-        if let Some(e) = problem {
-            tracing::warn!(error = %e, "focus-mode presets could not all be read");
-        }
-        cx.set_global(crate::focus::Presets(presets));
+        cx.set_global(crate::focus::Presets::load(ruqoku_core::focus::focus_dir()));
         fonts_ui::init_imported_fonts(cx);
         fonts_ui::refresh_system_catalogue(cx);
         let emergency = ruqoku_core::recovery::Emergency::new();

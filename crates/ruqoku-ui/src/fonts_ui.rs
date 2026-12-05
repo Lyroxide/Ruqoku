@@ -10,7 +10,6 @@ use gpui_kit::{
 
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
-use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::paths;
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_text::{
@@ -18,7 +17,6 @@ use ruqoku_text::{
     scan_imported_fonts, validate_file_face,
 };
 
-use crate::settings_page::update_settings;
 use crate::theme::Chrome;
 
 /// Application-wide state for the background OS system-font catalogue and
@@ -97,15 +95,18 @@ pub fn apply_system_catalogue(catalogue: SystemFontCatalogue, generation: Option
     cx.refresh_windows();
 }
 
-/// Resolves `vertical.font` and `horizontal.font` against the loaded
-/// `SystemFontCatalogue` (FN-13, FN-16).
+/// Resolves the system fonts the settings and the focus-mode presets name
+/// against the loaded `SystemFontCatalogue` (FN-13, FN-16, FM-4).
 pub fn resolve_configured_system_fonts(cx: &mut App) {
-    let (v_font, h_font, registry, lang) = {
+    let (mut fonts, registry, lang) = {
         let cfg = cx.global::<EditorConfig>();
         let s = cfg.settings();
-        (s.vertical.font.clone(), s.horizontal.font.clone(), cfg.engine().fonts.clone(), cfg.lang())
+        (vec![s.vertical.font.clone(), s.horizontal.font.clone()], cfg.engine().fonts.clone(), cfg.lang())
     };
-    if !matches!(v_font, FamilyId::System { .. }) && !matches!(h_font, FamilyId::System { .. }) {
+    fonts.extend(crate::focus::presets(cx).user().iter().filter_map(|p| p.font.clone()));
+    let mut seen = HashSet::new();
+    fonts.retain(|id| matches!(id, FamilyId::System { .. }) && seen.insert(id.clone()));
+    if fonts.is_empty() {
         return;
     }
     if cx.try_global::<SystemCatalogue>().is_none_or(|s| !s.loaded) {
@@ -115,10 +116,7 @@ pub fn resolve_configured_system_fonts(cx: &mut App) {
     let mut missing_notices = Vec::new();
     {
         let state = cx.global_mut::<SystemCatalogue>();
-        for id in [v_font, h_font] {
-            if !matches!(id, FamilyId::System { .. }) {
-                continue;
-            }
+        for id in fonts {
             if let Some(fam) = state.catalogue.family_for_id(&id) {
                 if registry.add_family(fam).is_ok() {
                     registered_any = true;
@@ -146,14 +144,10 @@ pub fn drain_font_notices(cx: &mut App) -> Vec<(String, bool)> {
     std::mem::take(&mut cx.global_mut::<SystemCatalogue>().pending_notices)
 }
 
-/// Selects an installed system font for `mode`, validating it on selection
-/// (FN-6) and registering it directly from its installed path without copying
-/// (FN-13).
-pub fn select_system_font(
-    entry: &SystemFontEntry,
-    mode: WritingMode,
-    cx: &mut App,
-) -> Result<FontValidation, FontError> {
+/// Registers an installed system font chosen in a picker, validating it on
+/// selection (FN-6), directly from its installed path without copying
+/// (FN-13). Returns its id, for the caller to set.
+pub fn register_system_font(entry: &SystemFontEntry, cx: &mut App) -> Result<(FamilyId, FontValidation), FontError> {
     if let Err(e) = &entry.readable {
         return Err(match e {
             ruqoku_text::SystemFontError::PermissionDenied => FontError::Unreadable(std::io::ErrorKind::PermissionDenied),
@@ -177,8 +171,7 @@ pub fn select_system_font(
         }],
     };
     cx.global::<EditorConfig>().engine().fonts.add_family(family)?;
-    update_settings(cx, |s| s.appearance_mut(mode).font = id);
-    Ok(validation)
+    Ok((id, validation))
 }
 
 /// Formats FN-6 validation warnings/notes in localized text.

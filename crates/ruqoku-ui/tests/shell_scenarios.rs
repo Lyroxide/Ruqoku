@@ -5618,3 +5618,155 @@ fn the_focus_bar_counts_the_document_at_the_caret(cx: &mut TestAppContext) {
     assert_eq!(pane.update(cx, |p, cx| p.item_count(cx)), (2, DocumentTarget::new(10, None)));
     win.close(cx);
 }
+
+/// Settings ▸ Focus mode beside `win`, with the application's files and the
+/// focus folder in `config`.
+fn focus_page(cx: &mut TestAppContext, win: &Win, config: &Path) -> (gpui_kit::WindowHandle<SettingsPage>, Win) {
+    use ruqoku_ui::settings_page::Category;
+    let (files, _) = AppFiles::load(config.join("settings.toml"), config.join("keymap.toml"));
+    cx.update(|cx| {
+        cx.set_global(files);
+        cx.set_global(ruqoku_ui::focus::Presets::load(config.join("focus")));
+    });
+    let page = cx.open_window(size(px(900.0), px(2400.0)), |w, cx| SettingsPage::new(None, w, cx));
+    page.update(cx, |p, w, cx| p.set_category(Category::Focus, w, cx)).unwrap();
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    cx.run_until_parked();
+    sw.with(cx, frame);
+    (page, sw)
+}
+
+fn flush_app_files(cx: &mut TestAppContext) {
+    cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
+}
+
+impl Win {
+    fn click_on(&self, cx: &mut TestAppContext, selector: &'static str) {
+        let at = self.bounds_of(cx, selector).center();
+        self.click_at(cx, at.x.as_f32(), at.y.as_f32());
+    }
+
+    fn line_length(&self, cx: &mut TestAppContext, i: usize) -> Option<u32> {
+        let pane = self.pane(cx, i);
+        pane.read_with(cx, |p, cx| p.editor().and_then(|e| e.read(cx).look().map(|l| l.line_length)))
+    }
+}
+
+#[gpui::test]
+fn a_copy_of_a_built_in_preset_is_saved_and_worn_by_focus_mode(cx: &mut TestAppContext) {
+    use ruqoku_core::focus::FocusPresets;
+    let (f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (page, sw) = focus_page(cx, &win, config.path());
+    let copy = page.update(cx, |p, _, cx| p.duplicate_preset("night", cx)).unwrap().expect("a copy");
+    sw.with(cx, frame);
+    assert_eq!(page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap(), copy, "shown to edit (FM-5)");
+    sw.click_on(cx, "pwidth-plus");
+    sw.click_on(cx, "pwidth-plus");
+    page.update(cx, |p, _, cx| p.make_default_preset(copy.clone(), cx)).unwrap();
+    flush_app_files(cx);
+    let (saved, problem) = FocusPresets::load_from(&config.path().join("focus").join("presets.toml"));
+    assert!(problem.is_none(), "{problem:?}");
+    let p = saved.get(&copy).expect("presets.toml holds the copy");
+    let night = saved.get("night").unwrap();
+    assert_eq!((p.name.as_str(), p.paper_width, p.paper), ("Night copy", night.paper_width + 2, night.paper));
+    assert_eq!(AppSettings::load_from(&config.path().join("settings.toml")).0.focus_preset, copy);
+
+    win.with(cx, |w, _| w.activate_window());
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-enter");
+    assert_eq!(win.line_length(cx, 0), Some(u32::from(night.paper_width) + 2), "focus mode wears it");
+    sw.click_on(cx, "pwidth-minus");
+    win.with(cx, frame);
+    assert_eq!(win.line_length(cx, 0), Some(u32::from(night.paper_width) + 1), "and shows a change at once");
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_built_in_preset_cannot_be_changed(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (page, sw) = focus_page(cx, &win, config.path());
+    page.update(cx, |p, _, cx| p.select_preset("mist", cx)).unwrap();
+    sw.with(cx, frame);
+    assert!(page.read_with(cx, |p, _| p.preset_name_field().is_none()).unwrap());
+    assert!(!sw.shown(cx, "pwidth-plus"), "nothing to change it with (FM-5)");
+    let changed = cx.update(|cx| ruqoku_ui::focus::update_presets(cx, |p| p.update("mist", |p| p.paper_width = 60)));
+    assert!(!changed);
+    flush_app_files(cx);
+    assert!(!config.path().join("focus").join("presets.toml").exists());
+
+    page.update(cx, |p, _, cx| p.duplicate_preset("mist", cx)).unwrap();
+    sw.with(cx, frame);
+    assert!(page.read_with(cx, |p, _| p.preset_name_field().is_some()).unwrap());
+    assert!(sw.shown(cx, "pwidth-plus"), "a copy can be changed");
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn deleting_the_default_preset_falls_back_to_paper(cx: &mut TestAppContext) {
+    use ruqoku_core::focus::{Backdrop, image_name};
+    let (_f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (page, sw) = focus_page(cx, &win, config.path());
+    let copy = page.update(cx, |p, _, cx| p.duplicate_preset("terminal", cx)).unwrap().unwrap();
+    page.update(cx, |p, _, cx| p.make_default_preset(copy.clone(), cx)).unwrap();
+
+    let photo = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/focus/mist.jpg"));
+    let kept = image_name(&fs::read(&photo).unwrap(), "jpg");
+    page.update(cx, |p, _, cx| p.set_backdrop_image(copy.clone(), photo.clone(), cx)).unwrap();
+    cx.run_until_parked();
+    let backdrop = cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).unwrap().backdrop.clone());
+    assert!(matches!(&backdrop, Backdrop::Image { file, .. } if *file == kept), "{backdrop:?}");
+    let image = config.path().join("focus").join(&kept);
+    assert!(image.is_file(), "copied into the focus folder (FM-7)");
+    let notes = config.path().join("notes.png");
+    fs::write(&notes, "not a picture").unwrap();
+    page.update(cx, |p, _, cx| p.set_backdrop_image(copy.clone(), notes, cx)).unwrap();
+    cx.run_until_parked();
+    let error = page.read_with(cx, |p, _| p.preset_error().map(String::from)).unwrap();
+    assert_eq!(error.as_deref(), Some("notes.png is not a JPEG or PNG image."));
+    let after = cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).unwrap().backdrop.clone());
+    assert_eq!(after, backdrop, "the backdrop stays as it was");
+
+    let (delete, cancel) = cx.update(|cx| (cx.t("focus.delete"), cx.t("common.cancel")));
+    page.update(cx, |p, w, cx| p.delete_preset(copy.clone(), w, cx)).unwrap();
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&cancel);
+    cx.run_until_parked();
+    assert!(cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).is_some()), "Cancel keeps it");
+    page.update(cx, |p, w, cx| p.delete_preset(copy.clone(), w, cx)).unwrap();
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&delete);
+    cx.run_until_parked();
+    assert!(cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).is_none()));
+    assert_eq!(cx.read_global::<EditorConfig, _>(|c, _| c.settings().focus_preset.clone()), "paper");
+    assert_eq!(cx.update(|cx| ruqoku_ui::focus::preset(cx).id.clone()), "paper");
+    assert_eq!(page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap(), "paper");
+    flush_app_files(cx);
+    assert!(!image.exists(), "the image goes with the last preset to show it");
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn an_unreadable_presets_file_is_kept(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let file = config.path().join("focus").join("presets.toml");
+    let broken = "[[preset]]\nid = \"evening\"\npaper_width = \"wide\"\n";
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, broken).unwrap();
+    let (page, sw) = focus_page(cx, &win, config.path());
+    assert!(sw.shown(cx, "focus-unreadable"), "the page says why");
+    let copy = page.update(cx, |p, _, cx| p.duplicate_preset("paper", cx)).unwrap().unwrap();
+    sw.with(cx, frame);
+    sw.click_on(cx, "pwidth-plus");
+    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).unwrap().paper_width), 41, "it applies");
+    flush_app_files(cx);
+    assert_eq!(fs::read_to_string(&file).unwrap(), broken, "and is not written over");
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}

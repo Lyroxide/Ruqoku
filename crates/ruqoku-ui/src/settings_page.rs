@@ -43,6 +43,8 @@ use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
 use crate::widgets::{self, IconButton};
 
+mod presets;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
     General,
@@ -52,13 +54,14 @@ pub enum Category {
     Structure,
     Snapshots,
     Targets,
+    Focus,
     Fonts,
     Keyboard,
     Project,
 }
 
 impl Category {
-    const ALL: [Category; 10] = [
+    const ALL: [Category; 11] = [
         Category::General,
         Category::Editor,
         Category::Typesetting,
@@ -66,6 +69,7 @@ impl Category {
         Category::Structure,
         Category::Snapshots,
         Category::Targets,
+        Category::Focus,
         Category::Fonts,
         Category::Keyboard,
         Category::Project,
@@ -80,6 +84,7 @@ impl Category {
             Category::Structure => "settings.structure",
             Category::Snapshots => "inspector.snapshots",
             Category::Targets => "settings.targets",
+            Category::Focus => "settings.focus",
             Category::Fonts => "settings.fonts",
             Category::Keyboard => "settings.keyboard",
             Category::Project => "settings.project",
@@ -89,6 +94,14 @@ impl Category {
     fn is_app_setting(self) -> bool {
         !matches!(self, Category::Fonts | Category::Keyboard | Category::Project)
     }
+}
+
+/// Whose font a font picker chooses.
+#[derive(Clone)]
+enum FontTarget {
+    Mode(WritingMode),
+    /// A focus-mode preset's, which can be the editor's (FM-4).
+    Preset(String),
 }
 
 struct Entry {
@@ -170,6 +183,11 @@ pub struct SettingsPage {
     project: Option<WeakEntity<ProjectModel>>,
     search: Entity<InputState>,
     font_search: Entity<InputState>,
+    preset_font_search: Entity<InputState>,
+    /// The focus-mode preset shown; `None`: the default one.
+    preset: Option<String>,
+    preset_editor: Option<presets::PresetEditor>,
+    preset_error: Option<String>,
     show_all_system_fonts: bool,
     font_validation: Option<(String, Vec<(IssueSeverity, String)>)>,
     font_notice: Option<(String, bool)>,
@@ -247,6 +265,7 @@ impl SettingsPage {
         let s = cx.global::<EditorConfig>().settings().clone();
         let search = cx.new(|cx| InputState::new(window, cx));
         let font_search = cx.new(|cx| InputState::new(window, cx));
+        let preset_font_search = cx.new(|cx| InputState::new(window, cx));
         let pairs = cx.new(|cx| InputState::new(window, cx).default_value(s.assists.pairs.clone()));
         let closing = cx.new(|cx| InputState::new(window, cx).default_value(s.assists.warn_closing.clone()));
         let mut subs = vec![
@@ -258,6 +277,12 @@ impl SettingsPage {
             }),
             widgets::placeholder(&font_search, "fonts.search_placeholder", window, cx),
             cx.subscribe(&font_search, |_, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            widgets::placeholder(&preset_font_search, "fonts.search_placeholder", window, cx),
+            cx.subscribe(&preset_font_search, |_, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify();
                 }
@@ -372,6 +397,10 @@ impl SettingsPage {
             project,
             search,
             font_search,
+            preset_font_search,
+            preset: None,
+            preset_editor: None,
+            preset_error: None,
             show_all_system_fonts: false,
             font_validation: None,
             font_notice: None,
@@ -685,15 +714,14 @@ impl SettingsPage {
         }
     }
 
-    pub fn select_system_font_entry(&mut self, entry: SystemFontEntry, cx: &mut Context<Self>) {
+    fn select_system_font_entry(&mut self, target: &FontTarget, entry: SystemFontEntry, cx: &mut Context<Self>) {
         let lang = cx.lang();
-        let mode = self.mode;
-        match fonts_ui::select_system_font(&entry, mode, cx) {
-            Ok(validation) => {
+        match fonts_ui::register_system_font(&entry, cx) {
+            Ok((id, validation)) => {
+                self.set_font(target, Some(id), cx);
                 let msgs = fonts_ui::validation_messages(&validation, lang);
                 let label = format!("{} ({})", entry.family, entry.style);
                 self.font_validation = (!msgs.is_empty()).then_some((label, msgs));
-                self.changed(cx);
             }
             Err(e) => {
                 let reason = fonts_ui::font_error_reason(&e, lang);
@@ -900,12 +928,14 @@ impl SettingsPage {
     ) -> AnyElement {
         let on2 = on.clone();
         let lang = cx.lang();
+        let (minus, plus) = (format!("{id}-minus"), format!("{id}-plus"));
         div()
             .flex()
             .items_center()
             .gap_1()
             .child(
-                Button::new(SharedString::from(format!("{id}-minus")))
+                Button::new(SharedString::from(minus.clone()))
+                    .debug_selector(|| minus)
                     .xsmall()
                     .ghost()
                     .icon_tip(IconName::Minus, lang.t_args("settings.decrease", &[("name", name)]))
@@ -916,13 +946,16 @@ impl SettingsPage {
                     .id(SharedString::from(format!("{id}-value")))
                     .role(Role::Label)
                     .aria_value(value.clone())
-                    .w(px(56.0))
+                    .min_w(px(56.0))
+                    .px_1()
+                    .whitespace_nowrap()
                     .text_center()
                     .text_sm()
                     .child(value),
             )
             .child(
-                Button::new(SharedString::from(format!("{id}-plus")))
+                Button::new(SharedString::from(plus.clone()))
+                    .debug_selector(|| plus)
                     .xsmall()
                     .ghost()
                     .icon_tip(IconName::Plus, lang.t_args("settings.increase", &[("name", name)]))
@@ -1132,13 +1165,40 @@ impl SettingsPage {
         box_el.into_any_element()
     }
 
-    fn font_picker_entry(&mut self, c: &Chrome, mode: WritingMode, ap: &ModeAppearance, def_ap: &ModeAppearance, cx: &mut Context<Self>) -> Entry {
+    /// Sets the font the picker for `target` chose: `None` is the editor's,
+    /// which only a preset can take (FM-4).
+    fn set_font(&mut self, target: &FontTarget, id: Option<FamilyId>, cx: &mut Context<Self>) {
+        self.font_validation = None;
+        match (target, id) {
+            (FontTarget::Mode(mode), Some(id)) => self.set(cx, |s| s.appearance_mut(*mode).font = id),
+            (FontTarget::Mode(_), None) => {}
+            (FontTarget::Preset(preset), id) => self.edit_preset(preset, cx, |p| p.font = id),
+        }
+    }
+
+    fn font_picker_entry(
+        &mut self,
+        c: &Chrome,
+        target: FontTarget,
+        current: Option<FamilyId>,
+        default: Option<FamilyId>,
+        cx: &mut Context<Self>,
+    ) -> Entry {
         let lang = cx.lang();
         let registry = cx.global::<EditorConfig>().engine().fonts.clone();
         let families = registry.families();
-        let fq = self.font_search.read(cx).value().trim().to_string();
-        let current_label = fonts_ui::display_family_id(&ap.font, &registry);
-        let preview_family = fonts_ui::ensure_gpui_family(&ap.font, cx);
+        let (search, pre) = match &target {
+            FontTarget::Mode(_) => (self.font_search.clone(), "font"),
+            FontTarget::Preset(_) => (self.preset_font_search.clone(), "pfont"),
+        };
+        let fq = search.read(cx).value().trim().to_string();
+        let editors = cx.global::<EditorConfig>().settings().appearance(self.mode).font.clone();
+        let current_label = match &current {
+            Some(id) => fonts_ui::display_family_id(id, &registry),
+            None => lang.t("focus.same_as_editor"),
+        };
+        let preview_family = fonts_ui::ensure_gpui_family(current.as_ref().unwrap_or(&editors), cx);
+        let is = |id: &FamilyId| current.as_ref() == Some(id);
 
         let bundled: Vec<_> = families
             .iter()
@@ -1176,19 +1236,15 @@ impl SettingsPage {
         ]);
         font_terms.extend(families.iter().map(|f| f.name.clone()));
 
-        let def_font = def_ap.font.clone();
-        let changed = ap.font != def_ap.font;
+        let changed = current != default;
+        let reset_target = target.clone();
         let reset = div().w(px(24.0)).flex_none().flex().justify_end().when(changed, |d| {
             d.child(
-                Button::new("font-reset")
+                Button::new(SharedString::from(format!("{pre}-reset")))
                     .ghost()
                     .xsmall()
                     .icon_tip(IconName::Undo, lang.t("settings.reset"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.font_validation = None;
-                        let def_font = def_font.clone();
-                        this.set(cx, |s| s.appearance_mut(mode).font = def_font);
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_font(&reset_target, default.clone(), cx))),
             )
         });
 
@@ -1208,7 +1264,8 @@ impl SettingsPage {
             );
 
         let show_all_label = lang.t("fonts.show_all_system");
-        let show_all_switch = Self::toggle("fonts-show-all", &show_all_label, self.show_all_system_fonts, cx, |this, v, cx| {
+        let show_all_id = format!("{pre}-show-all");
+        let show_all_switch = Self::toggle(&show_all_id, &show_all_label, self.show_all_system_fonts, cx, |this, v, cx| {
             this.set_show_all_system_fonts(v, cx);
         });
         let controls = div()
@@ -1218,7 +1275,7 @@ impl SettingsPage {
             .gap_2()
             .child(
                 div().flex_1().min_w_0().child(
-                    Input::new(&self.font_search)
+                    Input::new(&search)
                         .xsmall()
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
@@ -1234,24 +1291,39 @@ impl SettingsPage {
                     .child(show_all_switch),
             );
 
-        let mut sections = div().id("font-picker-list").flex().flex_col().gap_2().max_h(px(260.0)).overflow_y_scroll();
+        let mut sections = div()
+            .id(SharedString::from(format!("{pre}-picker-list")))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .max_h(px(260.0))
+            .overflow_y_scroll();
+
+        if let FontTarget::Preset(_) = &target {
+            let t = target.clone();
+            sections = sections.child(
+                div().flex().child(
+                    Button::new(SharedString::from(format!("{pre}-editor")))
+                        .xsmall()
+                        .ghost()
+                        .selected(current.is_none())
+                        .label(lang.t("focus.same_as_editor"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_font(&t, None, cx))),
+                ),
+            );
+        }
 
         if !bundled.is_empty() || fq.is_empty() {
             let mut row = div().flex().flex_wrap().gap_1();
             for (i, fam) in bundled.iter().enumerate() {
-                let id = fam.id.clone();
-                let sel = ap.font == id;
+                let (id, t) = (fam.id.clone(), target.clone());
                 row = row.child(
-                    Button::new(SharedString::from(format!("font-bundled-{i}")))
+                    Button::new(SharedString::from(format!("{pre}-bundled-{i}")))
                         .xsmall()
                         .ghost()
-                        .selected(sel)
+                        .selected(is(&id))
                         .label(fam.name.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.font_validation = None;
-                            let id = id.clone();
-                            this.set(cx, |s| s.appearance_mut(mode).font = id);
-                        })),
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_font(&t, Some(id.clone()), cx))),
                 );
             }
             sections = sections.child(
@@ -1271,24 +1343,19 @@ impl SettingsPage {
             } else {
                 let badge = lang.t("fonts.badge.imported");
                 for (i, fam) in imported.iter().enumerate() {
-                    let id = fam.id.clone();
-                    let sel = ap.font == id;
+                    let (id, t) = (fam.id.clone(), target.clone());
                     body = body.child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
                             .child(
-                                Button::new(SharedString::from(format!("font-imported-{i}")))
+                                Button::new(SharedString::from(format!("{pre}-imported-{i}")))
                                     .xsmall()
                                     .ghost()
-                                    .selected(sel)
+                                    .selected(is(&id))
                                     .label(fam.name.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.font_validation = None;
-                                        let id = id.clone();
-                                        this.set(cx, |s| s.appearance_mut(mode).font = id);
-                                    })),
+                                    .on_click(cx.listener(move |this, _, _, cx| this.set_font(&t, Some(id.clone()), cx))),
                             )
                             .child(
                                 div()
@@ -1329,19 +1396,19 @@ impl SettingsPage {
                                 let style_label =
                                     if entry.style.is_empty() { entry.weight.to_string() } else { entry.style.clone() };
                                 let sel = matches!(
-                                    &ap.font,
-                                    FamilyId::System { family, style }
+                                    &current,
+                                    Some(FamilyId::System { family, style })
                                     if family.eq_ignore_ascii_case(&entry.family)
                                         && style.as_deref().is_none_or(|s| s.eq_ignore_ascii_case(&entry.style))
                                 );
-                                let entry_click = entry.clone();
-                                Button::new(SharedString::from(format!("font-sys-{fi}-{si}")))
+                                let (entry_click, t) = (entry.clone(), target.clone());
+                                Button::new(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
                                     .xsmall()
                                     .ghost()
                                     .selected(sel)
                                     .label(style_label)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_system_font_entry(entry_click.clone(), cx);
+                                        this.select_system_font_entry(&t, entry_click.clone(), cx);
                                     }))
                             }
                             Err(err) => {
@@ -1351,7 +1418,7 @@ impl SettingsPage {
                                 } else {
                                     format!("{} ({reason})", entry.style)
                                 };
-                                Button::new(SharedString::from(format!("font-sys-{fi}-{si}")))
+                                Button::new(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
                                     .xsmall()
                                     .ghost()
                                     .disabled(true)
@@ -1389,7 +1456,7 @@ impl SettingsPage {
             self.font_validation.as_ref().map(|(name, issues)| Self::render_validation_banner(c, name, issues));
 
         let element = div()
-            .id("row-font")
+            .id(SharedString::from(format!("row-{pre}")))
             .role(Role::Group)
             .aria_label(lang.t("settings.font"))
             .py_2()
@@ -1427,7 +1494,8 @@ impl SettingsPage {
             "settings.line_length",
             "settings.fit",
         ]);
-        let font_entry = self.font_picker_entry(c, mode, &ap, &def_ap, cx);
+        let font_entry =
+            self.font_picker_entry(c, FontTarget::Mode(mode), Some(ap.font.clone()), Some(def_ap.font.clone()), cx);
         vec![
             Entry {
                 terms: mode_terms,
@@ -2654,6 +2722,7 @@ impl SettingsPage {
             Category::Structure => self.structure(c, cx),
             Category::Snapshots => self.snapshots(c, cx),
             Category::Targets => self.targets(c, cx),
+            Category::Focus => self.focus_presets(c, cx),
             Category::Fonts => self.fonts(c, cx),
             Category::Keyboard => vec![Entry {
                 terms: terms_of(&["settings.keyboard", "cmd.open_keyboard_shortcuts", "shortcuts.reset_all"]),
@@ -2672,7 +2741,8 @@ impl SettingsPage {
 }
 
 impl Render for SettingsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_preset_editor(window, cx);
         let lang = cx.lang();
         let c = chrome(cx);
         let query = self.search.read(cx).value().to_string();

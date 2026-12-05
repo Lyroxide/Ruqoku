@@ -234,10 +234,10 @@ impl Workspace {
             if let Some(old) = fm.backdrop.take().and_then(|b| b.image) {
                 cx.drop_image(old, Some(window));
             }
-            let name = file.to_string();
+            let (name, dir) = (file.to_string(), focus::images_dir(cx));
             let load = cx.spawn(async move |ws, cx| {
                 let read = cx.background_executor().spawn(async move {
-                    focus::backdrop_file(&name).and_then(|path| focus::backdrop_image(&path, blur))
+                    focus::backdrop_file(dir.as_deref(), &name).and_then(|path| focus::backdrop_image(&path, blur))
                 });
                 let image = read.await.map(Arc::new);
                 let _ = ws.update(cx, |ws, cx| {
@@ -393,16 +393,21 @@ impl Workspace {
         let presets: Vec<(String, String)> =
             focus::presets(cx).all().map(|p| (p.id.clone(), p.display_name(lang))).collect();
         let ws = cx.entity().downgrade();
+        let edit = lang.t("focus.edit_presets");
         let appearance = button("focus-appearance")
             .debug_selector(|| "focus-appearance".into())
             .label(lang.t("focus.appearance"))
             .dropdown_menu(move |menu, _, _| {
-                presets.iter().fold(menu, |menu, (id, name)| {
+                let menu = presets.iter().fold(menu, |menu, (id, name)| {
                     let (ws, id) = (ws.clone(), id.clone());
                     menu.item(PopupMenuItem::new(name.clone()).checked(id == current).on_click(move |_, window, cx| {
                         let _ = ws.update(cx, |ws, cx| ws.choose_preset(id.clone(), window, cx));
                     }))
-                })
+                });
+                let ws = ws.clone();
+                menu.separator().item(PopupMenuItem::new(edit.clone()).on_click(move |_, _, cx| {
+                    let _ = ws.update(cx, |_, cx| cx.emit(super::WorkspaceEvent::OpenFocusPresets));
+                }))
             });
         let toggle_pane = pane.clone();
         let controls = div()

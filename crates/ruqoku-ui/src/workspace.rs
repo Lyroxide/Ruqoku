@@ -52,6 +52,7 @@ use crate::widgets;
 pub enum WorkspaceEvent {
     OpenSettings,
     OpenTargets,
+    OpenFocusPresets,
     Close,
 }
 
@@ -225,6 +226,11 @@ impl Workspace {
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
             cx.observe_global_in::<EditorConfig>(window, |ws: &mut Self, window, cx| {
+                if ws.focus_mode.is_some() {
+                    ws.sync_focus_look(window, cx);
+                }
+            }),
+            cx.observe_global_in::<crate::focus::Presets>(window, |ws: &mut Self, window, cx| {
                 if ws.focus_mode.is_some() {
                     ws.sync_focus_look(window, cx);
                 }

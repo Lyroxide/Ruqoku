@@ -870,6 +870,7 @@ status.session_target: {en: "Session {n} / {target}", ja: "セッション {n} /
 inspector.target: {en: "Target", ja: "目標"}
 inspector.target_max: {en: "Upper limit", ja: "上限"}
 settings.targets: {en: "Targets", ja: "目標"}
+settings.focus: {en: "Focus mode", ja: "集中モード"}
 settings.tree_badge_target: {en: "Target progress", ja: "目標の達成度"}
 settings.notify_target: {en: "Show a notice when a target is reached", ja: "目標を達成したときに通知する"}
 settings.day_start_hour: {en: "Writing day starts at", ja: "執筆日の区切り時刻"}
@@ -955,3 +956,41 @@ focus.terminal: {en: "Terminal", ja: "端末"}
 focus.mist: {en: "Mist", ja: "霞"}
 focus.appearance: {en: "Appearance", ja: "外観"}
 focus.exit: {en: "Leave focus mode", ja: "集中モードを終える"}
+focus.copy_of: {en: "{name} copy", ja: "{name} のコピー"}
+focus.edit_presets: {en: "Edit presets…", ja: "プリセットを編集…"}
+focus.presets: {en: "Presets", ja: "プリセット"}
+focus.default: {en: "Default", ja: "既定"}
+focus.make_default: {en: "Make default", ja: "既定にする"}
+focus.duplicate: {en: "Duplicate", ja: "複製"}
+focus.delete: {en: "Delete", ja: "削除"}
+focus.delete_confirm: {en: "Delete the preset “{name}”?", ja: "プリセット「{name}」を削除しますか？"}
+focus.built_in: {en: "Built in", ja: "組み込み"}
+focus.built_in_hint: {en: "Built-in presets can't be changed. Duplicate one to make your own.", ja: "組み込みのプリセットは変更できません。複製して自分のプリセットを作ってください。"}
+focus.name: {en: "Name", ja: "名前"}
+focus.text_colour: {en: "Text colour", ja: "文字の色"}
+focus.paper_colour: {en: "Paper colour", ja: "用紙の色"}
+focus.backdrop: {en: "Backdrop", ja: "背景"}
+focus.backdrop_colour: {en: "Colour", ja: "色"}
+focus.backdrop_image: {en: "Image", ja: "画像"}
+focus.choose_image: {en: "Choose image…", ja: "画像を選ぶ…"}
+focus.fit: {en: "Fit", ja: "配置"}
+focus.fit_cover: {en: "Cover", ja: "全体を覆う"}
+focus.fit_contain: {en: "Contain", ja: "全体を収める"}
+focus.fit_tile: {en: "Tile", ja: "並べる"}
+focus.image_dim: {en: "Darken", ja: "暗さ"}
+focus.blur: {en: "Blur", ja: "ぼかし"}
+focus.sheet: {en: "Paper", ja: "用紙"}
+focus.paper_width: {en: "Width", ja: "幅"}
+focus.paper_opacity: {en: "Opacity", ja: "不透明度"}
+focus.margin: {en: "Margins", ja: "余白"}
+focus.text: {en: "Text", ja: "本文"}
+focus.same_as_editor: {en: "Same as editor", ja: "エディタと同じ"}
+focus.dimming: {en: "Dim all but the current", ja: "現在の箇所以外を薄くする"}
+focus.dim_none: {en: "Nothing", ja: "なし"}
+focus.dim_paragraph: {en: "Paragraph", ja: "段落"}
+focus.dim_sentence: {en: "Sentence", ja: "文"}
+focus.dim_line: {en: "Line", ja: "行"}
+focus.not_an_image: {en: "{name} is not a JPEG or PNG image.", ja: "{name} は JPEG または PNG の画像ではありません。"}
+focus.image_unreadable: {en: "{name} could not be copied: {error}", ja: "{name} をコピーできませんでした: {error}"}
+focus.unreadable: {en: "{path} could not be read, so only the presets it could read are shown.", ja: "{path} を読み込めなかったため、読み込めたプリセットだけを表示しています。"}
+focus.unsaved: {en: "Changes to presets apply until you quit but are not saved, so the file is not overwritten. To save them again, fix or remove the file and restart Ruqoku.", ja: "プリセットの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。保存できるようにするには、ファイルを直すか削除してから Ruqoku を再起動してください。"}
