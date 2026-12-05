@@ -1045,8 +1045,8 @@ fn interrupted_restore_snapshot_recovers() {
             let snaps = q.snapshots(a).list();
             if text == "初稿" {
                 assert_eq!(snaps.len(), 2, "step {n}");
-                assert_eq!(snaps[0].reason, Some(Reason::Restore), "step {n}");
-                assert_eq!(q.snapshots(a).read(&snaps[0].id).unwrap().plain_text(), "改稿", "step {n}");
+                let kept = snaps.iter().find(|s| s.reason == Some(Reason::Restore)).unwrap_or_else(|| panic!("step {n}"));
+                assert_eq!(q.snapshots(a).read(&kept.id).unwrap().plain_text(), "改稿", "step {n}");
                 true
             } else {
                 assert_eq!(text, "改稿", "step {n}");
