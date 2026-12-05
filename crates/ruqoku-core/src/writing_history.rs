@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -64,7 +65,10 @@ pub fn file_name(day: Day) -> String {
 /// Appends `segment` to its month's file with one write call, flushed
 /// (§19.6). A final line a crash left incomplete or not valid JSON is cut off
 /// first. A history folder or file that is a link is not written through (SP-6).
+/// Appends run one at a time, so two never write at the same end of a file.
 pub fn append(root: &Path, segment: &Segment) -> Result<(), WriteError> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let dir = root.join(DIR);
     let path = dir.join(file_name(segment.day));
     if fsx::is_redirection(&dir) || fsx::is_redirection(&path) {
@@ -96,7 +100,8 @@ fn complete_len(file: &mut File) -> io::Result<u64> {
     file.read_to_end(&mut bytes)?;
     let (body, ended) = bytes.strip_suffix(b"\n").map_or((&bytes[..], false), |b| (b, true));
     let start = body.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    let whole = ended && serde_json::from_slice::<IgnoredAny>(&body[start..]).is_ok();
+    let whole = ended
+        && std::str::from_utf8(&body[start..]).is_ok_and(|l| serde_json::from_str::<IgnoredAny>(l).is_ok());
     Ok(if whole { bytes.len() } else { start } as u64)
 }
 
@@ -520,6 +525,29 @@ mod tests {
         append(root, &b).unwrap();
         let lines = |s: &Segment| serde_json::to_string(s).unwrap() + "\n";
         assert_eq!(file(root, "2026-11-11"), lines(&a) + &lines(&b));
+
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{\"session\":\"\xff\"}\n").unwrap();
+        drop(f);
+        let c = seg("s4", "2026-11-11", 3, 3, None);
+        append(root, &c).unwrap();
+        assert_eq!(file(root, "2026-11-11"), lines(&a) + &lines(&b) + &lines(&c), "JSON is UTF-8");
+    }
+
+    #[test]
+    fn appends_at_the_same_time_keep_every_line() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                s.spawn(move || {
+                    for i in 0..25 {
+                        append(root, &seg(&format!("s{t}-{i}"), "2026-11-11", 1, 1, None)).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(read(root).len(), 200);
     }
 
     #[cfg(unix)]
