@@ -236,6 +236,13 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::ToggleContinuous", "cmd.toggle_continuous", W, &[(W, Any, "secondary-1")]),
     shown("ruqoku::ViewCards", "cmd.view_cards", W, &[(W, Any, "secondary-2")]),
     shown("ruqoku::ViewOutline", "cmd.view_outline", W, &[(W, Any, "secondary-3")]),
+    shown(
+        "ruqoku::ToggleFocusMode",
+        "cmd.toggle_focus_mode",
+        G,
+        &[(G, Any, "secondary-shift-enter"), (G, Pc, "f11")],
+    ),
+    shown("ruqoku::ShowFocusBar", "cmd.show_focus_bar", W, &[]),
     shown("ruqoku::ToggleTypewriterScrolling", "cmd.toggle_typewriter", W, &[]),
     shown("ruqoku::ToggleInvisibleCharacters", "cmd.toggle_invisibles", W, &[]),
     shown("ruqoku::OpenProjectSettings", "cmd.open_project_settings", W, &[]),

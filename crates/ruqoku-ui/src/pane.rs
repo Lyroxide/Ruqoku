@@ -26,7 +26,7 @@ use ruqoku_core::outline::OutlineConfig;
 use ruqoku_core::project::{ItemId, ItemKind, MetaChange, Project, WritingMode, display_title};
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, PaneState, ViewKind};
-use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Translate, ViewSelection};
+use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, Translate, ViewSelection};
 
 use crate::actions::CloseFind;
 use crate::cards::{CardsEvent, CardsView};
@@ -115,6 +115,8 @@ pub struct Pane {
     can_split: bool,
     can_close: bool,
     find: Option<find::FindBar>,
+    /// In focus mode, its appearance; the pane then shows only the text (§11).
+    look: Option<Look>,
     history: NavHistory,
     locked: bool,
     title_edit: Option<TitleEdit>,
@@ -201,6 +203,7 @@ impl Pane {
             can_split: true,
             can_close: false,
             find: None,
+            look: None,
             history: NavHistory::default(),
             locked: state.locked,
             title_edit: None,
@@ -1287,9 +1290,10 @@ impl Pane {
     ) -> Entity<EditorView> {
         self.pending.clear();
         let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
-        let zoom = self.zoom;
+        let (zoom, look) = (self.zoom, self.look.clone());
         let editor = cx.new(|cx| {
             let mut e = EditorView::with_sources(models, mode, window, cx).with_zoom(zoom);
+            e.set_look(look, cx);
             if let Some(c) = caret {
                 e.set_selection(ViewSelection::caret(DocPos::new(0, Pos::new(c.para, c.off))), cx);
                 e.set_scroll(c.scroll);
@@ -1421,6 +1425,18 @@ impl Pane {
         }
     }
 
+    /// Shows the pane in focus mode with `look`, or with none as usual (§11).
+    pub fn set_look(&mut self, look: Option<Look>, cx: &mut Context<Self>) {
+        if self.look == look {
+            return;
+        }
+        self.look = look.clone();
+        if let Some(e) = self.editor().cloned() {
+            e.update(cx, |e, cx| e.set_look(look, cx));
+        }
+        cx.notify();
+    }
+
     pub fn toggle_mode(&mut self, cx: &mut Context<Self>) {
         if let Some(e) = self.editor() {
             e.update(cx, |e, cx| {
@@ -1498,6 +1514,22 @@ impl Pane {
         (doc_stats, sel_stats)
     }
 
+    /// The characters of the text the pane shows, and the document's target
+    /// (§10.1); a Continuous view has none.
+    pub fn count(&self, cx: &mut App) -> (usize, Option<DocumentTarget>) {
+        let basis = self.project.read(cx).project().manifest().primary_count;
+        let mut total = 0;
+        for id in self.source_items(cx) {
+            total += self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().primary(basis);
+        }
+        let target = if self.is_continuous() {
+            None
+        } else {
+            self.item().and_then(|id| self.project.read(cx).project().item(id)).and_then(|it| it.target)
+        };
+        (total, target)
+    }
+
     fn render_footer_count(&self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> AnyElement {
         let Some(editor) = self.editor().cloned() else { return div().into_any_element() };
         let lang = cx.lang();
@@ -1509,8 +1541,8 @@ impl Pane {
                 .child(Input::new(&t.input).xsmall().aria_label(lang.t("target.document")))
                 .into_any_element();
         }
-        let basis = self.project.read(cx).project().manifest().primary_count;
         if !editor.read(cx).selection().is_empty() {
+            let basis = self.project.read(cx).project().manifest().primary_count;
             let e = editor.read(cx);
             let mut counts = Counts::default();
             for (src, r) in e.selected_ranges(cx) {
@@ -1519,17 +1551,10 @@ impl Pane {
             let text = lang.t_args("count.selection_of", &[("n", &lang.format_chars(counts.primary(basis)))]);
             return div().child(text).into_any_element();
         }
-        let mut total = 0;
-        for id in self.source_items(cx) {
-            total += self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().primary(basis);
-        }
+        let (total, doc_target) = self.count(cx);
         if self.is_continuous() {
             return div().child(lang.format_chars(total)).into_any_element();
         }
-        let doc_target = self
-            .item()
-            .and_then(|id| self.project.read(cx).project().item(id))
-            .and_then(|it| it.target);
         match doc_target {
             Some(target) => {
                 let status = TargetStatus::progress(total, target.chars(), target.max_chars());
@@ -2165,6 +2190,24 @@ impl Render for Pane {
                     cx.propagate();
                 }
             }));
+        if self.look.is_some() {
+            // §11: the text alone, with the find bar floating over it.
+            let Some(editor) = self.editor().cloned() else { return root };
+            let find = self.render_find(cx).map(|bar| {
+                div().absolute().top(px(16.0)).left_0().right_0().flex().justify_center().child(
+                    div()
+                        .w(px(640.0))
+                        .max_w(relative(0.9))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(c.border)
+                        .shadow_lg()
+                        .overflow_hidden()
+                        .child(bar),
+                )
+            });
+            return root.child(div().flex_1().min_h_0().child(editor)).children(find);
+        }
         let menu = self.pane_menu(cx);
         let header = div()
             .h(px(34.0))

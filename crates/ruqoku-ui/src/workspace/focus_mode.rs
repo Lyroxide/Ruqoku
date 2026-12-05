@@ -1,0 +1,489 @@
+//! Focus mode (§11): the active pane's text alone on a backdrop, full screen,
+//! with a bar that comes out of the bottom edge (FM-3).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{IconName, Sizable};
+use gpui_kit::{
+    Animation, AnimationExt, AnyElement, App, Context, DispatchPhase, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseMoveEvent, ObjectFit, ParentElement, RenderImage, Role, StatefulInteractiveElement, Styled,
+    StyledImage, Task, Window, canvas, div, ease_in_out, hsla, img, prelude::*, px, rgb,
+};
+
+use ruqoku_core::focus::{Backdrop, Fit, FocusPreset};
+use ruqoku_core::i18n;
+use ruqoku_core::project::{WritingMode, display_title};
+use ruqoku_core::targets::TargetStatus;
+use ruqoku_core::workspace::ViewKind;
+use ruqoku_editor::{Look, Translate};
+
+use super::Workspace;
+use crate::focus;
+use crate::pane::Pane;
+use crate::theme::{Chrome, chrome};
+use crate::widgets::{self, IconButton};
+
+/// How long the bar stays once the pointer stops (FM-3).
+const LINGER: Duration = Duration::from_secs(2);
+/// §4.11.
+const FADE: Duration = Duration::from_millis(150);
+/// How near the bottom edge the pointer brings the bar out.
+const EDGE: f32 = 8.0;
+/// The height of the strip along the bottom edge that the bar sits in.
+const BAR_ZONE: f32 = 72.0;
+
+pub(super) struct FocusMode {
+    was_fullscreen: bool,
+    bar: Bar,
+    bar_hovered: bool,
+    bar_focus: FocusHandle,
+    bar_task: Option<Task<()>>,
+    backdrop: Option<BackdropImage>,
+}
+
+/// The bar along the bottom edge (FM-3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bar {
+    Hidden,
+    /// Until the pointer has rested this long, or while it is over the bar
+    /// or the keyboard is in it.
+    Shown {
+        until: Instant,
+    },
+    /// Fading out.
+    Leaving,
+}
+
+/// A backdrop image, read and blurred away from the UI thread (FM-4).
+struct BackdropImage {
+    file: String,
+    blur: u32,
+    image: Option<Arc<RenderImage>>,
+    _load: Task<()>,
+}
+
+fn shows_text(pane: &gpui_kit::Entity<Pane>, cx: &App) -> bool {
+    matches!(pane.read(cx).view_kind(), Some(ViewKind::Editor | ViewKind::Continuous))
+}
+
+impl Workspace {
+    pub fn in_focus_mode(&self) -> bool {
+        self.focus_mode.is_some()
+    }
+
+    pub(super) fn toggle_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_mode.is_some() {
+            self.leave_focus_mode(window, cx);
+        } else {
+            self.enter_focus_mode(window, cx);
+        }
+    }
+
+    /// FM-1: for the active pane's document or continuous subject. In Cards
+    /// or Outline, the one document selected is opened first.
+    fn enter_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane().clone();
+        let selected = {
+            let p = pane.read(cx);
+            p.cards().map(|v| v.read(cx).selection()).or_else(|| p.outline().map(|v| v.read(cx).selection()))
+        };
+        if let Some(selected) = selected {
+            let [id] = selected.as_slice() else { return };
+            if !self.project.read(cx).project().is_document(id) {
+                return;
+            }
+            let id = id.clone();
+            pane.update(cx, |p, cx| p.open(&id, window, cx));
+        }
+        if !shows_text(&pane, cx) {
+            return;
+        }
+        let was_fullscreen = window.is_fullscreen();
+        if !was_fullscreen {
+            window.toggle_fullscreen();
+        }
+        self.focus_mode = Some(FocusMode {
+            was_fullscreen,
+            bar: Bar::Hidden,
+            bar_hovered: false,
+            bar_focus: cx.focus_handle().tab_stop(true),
+            bar_task: None,
+            backdrop: None,
+        });
+        self.activated(window, cx);
+        pane.update(cx, |p, cx| p.focus(window, cx));
+    }
+
+    /// Back to the window and layout as they were, with the caret where it
+    /// is (FM-1).
+    pub(super) fn leave_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave_for_chrome(window, cx) {
+            self.restore_focus(window, cx);
+        }
+    }
+
+    /// Leaves focus mode for a command that brings out the sidebar or the
+    /// inspector, which then decides where the keyboard goes. False when
+    /// not in focus mode.
+    pub(super) fn leave_for_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(fm) = self.focus_mode.take() else { return false };
+        if !fm.was_fullscreen && window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        if let Some(image) = fm.backdrop.and_then(|b| b.image) {
+            cx.drop_image(image, Some(window));
+        }
+        self.activated(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Gives the active pane the default preset's look and the others none,
+    /// and leaves focus mode once the active pane shows no text.
+    pub(super) fn sync_focus_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_mode.is_some() && !shows_text(self.active_pane(), cx) {
+            self.leave_focus_mode(window, cx);
+            return;
+        }
+        let look = self.focus_mode.as_ref().map(|_| Look::from(focus::preset(cx)));
+        let active = self.active;
+        for (k, pane) in self.panes().into_iter().enumerate() {
+            let look = if k == active { look.clone() } else { None };
+            pane.update(cx, |p, cx| p.set_look(look, cx));
+        }
+    }
+
+    /// Makes `id` the default preset (FM-3).
+    fn choose_preset(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        crate::settings_page::update_settings(cx, |s| s.focus_preset = id);
+        self.sync_focus_look(window, cx);
+        cx.notify();
+    }
+
+    /// Brings out the bar with the keyboard in it, for Tab to move through
+    /// its controls.
+    pub(super) fn show_focus_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fm) = &self.focus_mode else { return };
+        fm.bar_focus.clone().focus(window, cx);
+        self.show_bar(window, cx);
+    }
+
+    fn pointer_moved(&mut self, y: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fm) = &self.focus_mode else { return };
+        let height = window.viewport_size().height.as_f32();
+        let reveal = match fm.bar {
+            Bar::Shown { .. } => true,
+            Bar::Leaving => y >= height - BAR_ZONE,
+            Bar::Hidden => y >= height - EDGE,
+        };
+        if reveal {
+            self.show_bar(window, cx);
+        }
+    }
+
+    fn show_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fm) = &mut self.focus_mode else { return };
+        if !matches!(fm.bar, Bar::Shown { .. }) {
+            cx.notify();
+        }
+        fm.bar = Bar::Shown { until: cx.background_executor().now() + LINGER };
+        if fm.bar_task.is_some() {
+            return;
+        }
+        fm.bar_task = Some(cx.spawn_in(window, async move |ws, cx| {
+            while let Ok(Some(wait)) = ws.update_in(cx, |ws, window, cx| ws.bar_tick(window, cx)) {
+                cx.background_executor().timer(wait).await;
+            }
+        }));
+    }
+
+    /// Moves the bar on: how long until it next changes, or `None` once it
+    /// is gone.
+    fn bar_tick(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Duration> {
+        let now = cx.background_executor().now();
+        let fm = self.focus_mode.as_mut()?;
+        let next = match fm.bar {
+            Bar::Shown { .. } if fm.bar_hovered || fm.bar_focus.contains_focused(window, cx) => return Some(LINGER),
+            Bar::Shown { until } if until > now => return Some(until - now),
+            Bar::Shown { .. } if !cx.reduce_motion() => Bar::Leaving,
+            _ => Bar::Hidden,
+        };
+        fm.bar = next;
+        cx.notify();
+        if next == Bar::Leaving {
+            return Some(FADE);
+        }
+        fm.bar_task = None;
+        None
+    }
+
+    /// The image of the backdrop, once read (FM-4).
+    fn backdrop_image(
+        &mut self,
+        file: &str,
+        blur: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        let fm = self.focus_mode.as_mut()?;
+        let bits = blur.to_bits();
+        if fm.backdrop.as_ref().is_none_or(|b| b.file != file || b.blur != bits) {
+            if let Some(old) = fm.backdrop.take().and_then(|b| b.image) {
+                cx.drop_image(old, Some(window));
+            }
+            let name = file.to_string();
+            let load = cx.spawn(async move |ws, cx| {
+                let read = cx.background_executor().spawn(async move {
+                    focus::backdrop_file(&name).and_then(|path| focus::backdrop_image(&path, blur))
+                });
+                let image = read.await.map(Arc::new);
+                let _ = ws.update(cx, |ws, cx| {
+                    if let Some(b) = ws.focus_mode.as_mut().and_then(|f| f.backdrop.as_mut())
+                        && b.blur == bits
+                    {
+                        b.image = image;
+                        cx.notify();
+                    }
+                });
+            });
+            fm.backdrop = Some(BackdropImage { file: file.to_string(), blur: bits, image: None, _load: load });
+        }
+        fm.backdrop.as_ref()?.image.clone()
+    }
+
+    /// The backdrop, the pane on it, and the bar (§11).
+    pub(super) fn render_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let preset = focus::preset(cx).clone();
+        let backdrop = self.render_backdrop(&preset, window, cx);
+        let bar = self.render_bar(&preset, window, cx);
+        let ws = cx.entity().downgrade();
+        let pointer = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let ws = ws.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = ws.update(cx, |ws, cx| ws.pointer_moved(ev.position.y.as_f32(), window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        div()
+            .absolute()
+            .inset_0()
+            .debug_selector(|| "focus-mode".into())
+            .child(backdrop)
+            .child(div().absolute().inset_0().flex().child(self.active_pane().clone()))
+            .child(pointer)
+            .children(bar)
+            .into_any_element()
+    }
+
+    fn render_backdrop(&mut self, preset: &FocusPreset, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let layer = div().absolute().inset_0().overflow_hidden();
+        let (file, fit, dim, blur) = match &preset.backdrop {
+            Backdrop::Color(c) => return layer.bg(rgb(*c)).into_any_element(),
+            Backdrop::Image { file, fit, dim, blur } => (file, *fit, *dim, *blur),
+        };
+        let image = self.backdrop_image(file, blur, window, cx);
+        let layer = layer.bg(rgb(preset.paper));
+        let layer = match (image, fit) {
+            (None, _) => layer,
+            (Some(image), Fit::Cover | Fit::Contain) => {
+                layer.child(img(image).absolute().inset_0().size_full().object_fit(if fit == Fit::Cover {
+                    ObjectFit::Cover
+                } else {
+                    ObjectFit::Contain
+                }))
+            }
+            (Some(image), Fit::Tile) => {
+                let s = image.size(0);
+                let k = window.scale_factor();
+                let (mut w, mut h) = ((s.width.0 as f32 / k).max(1.0), (s.height.0 as f32 / k).max(1.0));
+                let view = window.viewport_size();
+                let (vw, vh) = (view.width.as_f32(), view.height.as_f32());
+                while (vw / w).ceil() * (vh / h).ceil() > 400.0 {
+                    (w, h) = (w * 2.0, h * 2.0);
+                }
+                let (cols, rows) = ((vw / w).ceil() as usize, (vh / h).ceil() as usize);
+                layer.children((0..rows * cols).map(|i| {
+                    let (x, y) = ((i % cols) as f32 * w, (i / cols) as f32 * h);
+                    img(image.clone()).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
+                }))
+            }
+        };
+        layer.when(dim > 0.0, |d| d.child(div().absolute().inset_0().bg(hsla(0.0, 0.0, 0.0, dim)))).into_any_element()
+    }
+
+    /// FM-3: title, count and targets, writing mode, zoom, appearance, exit.
+    fn render_bar(&mut self, preset: &FocusPreset, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let fm = self.focus_mode.as_ref()?;
+        let state = fm.bar;
+        if state == Bar::Hidden {
+            return None;
+        }
+        let bar_focus = fm.bar_focus.clone();
+        let lang = cx.lang();
+        let (ink, paper): (gpui_kit::Hsla, gpui_kit::Hsla) = (rgb(preset.text).into(), rgb(preset.paper).into());
+        let c = Chrome { fg: ink, muted: ink.opacity(0.62), border: ink.opacity(0.18), ..chrome(cx) };
+        let pane = self.active_pane().clone();
+        let editor = pane.read(cx).editor().cloned();
+        let title = {
+            let p = self.project.read(cx).project();
+            pane.read(cx).item().and_then(|id| p.item(id)).map(|it| display_title(it, lang)).unwrap_or_default()
+        };
+        let (count, target) = pane.update(cx, |p, cx| p.count(cx));
+        let count = match target {
+            Some(t) => {
+                let status = TargetStatus::progress(count, t.chars(), t.max_chars());
+                let text = format!("{} / {}", i18n::format_int(count), lang.format_chars(t.chars()));
+                div()
+                    .id("focus-count")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(text)
+                    .child(widgets::target_bar(status, Some(48.0), 4.0, &c))
+            }
+            None => {
+                let text = lang.format_chars(count);
+                div().id("focus-count").role(Role::Status).aria_label(text.clone()).child(text)
+            }
+        };
+        let (session, session_bar) = self.session_readout(&c, cx);
+        let session = div()
+            .id("focus-session")
+            .role(Role::Status)
+            .aria_label(session.clone())
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(session)
+            .children(session_bar);
+        let style = ButtonCustomVariant::new(cx).foreground(ink).hover(ink.opacity(0.1)).active(ink.opacity(0.18));
+        let button = |id: &'static str| Button::new(id).custom(style).small();
+        let (mode, zoom) = editor.as_ref().map_or((WritingMode::Vertical, 1.0), |e| {
+            let e = e.read(cx);
+            (e.mode(), e.zoom())
+        });
+        let (mode_label, mode_name) = match mode {
+            WritingMode::Vertical => (lang.t("mode.toggle_v"), lang.t("mode.vertical")),
+            WritingMode::Horizontal => (lang.t("mode.toggle_h"), lang.t("mode.horizontal")),
+        };
+        let zoom_by = |step: f32| {
+            let editor = editor.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                if let Some(e) = &editor {
+                    e.update(cx, |e, cx| {
+                        let z = if step == 0.0 { 1.0 } else { e.zoom() + step };
+                        e.set_zoom(z, cx);
+                    });
+                }
+            }
+        };
+        let current = preset.id.clone();
+        let presets: Vec<(String, String)> =
+            focus::presets(cx).all().map(|p| (p.id.clone(), p.display_name(lang))).collect();
+        let ws = cx.entity().downgrade();
+        let appearance =
+            button("focus-appearance").label(lang.t("focus.appearance")).dropdown_menu(move |menu, _, _| {
+                presets.iter().fold(menu, |menu, (id, name)| {
+                    let (ws, id) = (ws.clone(), id.clone());
+                    menu.item(PopupMenuItem::new(name.clone()).checked(id == current).on_click(move |_, window, cx| {
+                        let _ = ws.update(cx, |ws, cx| ws.choose_preset(id.clone(), window, cx));
+                    }))
+                })
+            });
+        let toggle_pane = pane.clone();
+        let controls = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(
+                button("focus-mode-toggle")
+                    .label(mode_label)
+                    .accessibility_label(mode_name)
+                    .tooltip(widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode"))
+                    .on_click(move |_, _, cx| toggle_pane.update(cx, |p, cx| p.toggle_mode(cx))),
+            )
+            .child(
+                button("focus-zoom-out")
+                    .icon(IconName::Minus)
+                    .accessibility_label(lang.t("cmd.zoom_out"))
+                    .on_click(zoom_by(-0.1)),
+            )
+            .child(
+                button("focus-zoom")
+                    .label(format!("{}%", (zoom * 100.0).round() as i32))
+                    .accessibility_label(lang.t("cmd.zoom_reset"))
+                    .on_click(zoom_by(0.0)),
+            )
+            .child(
+                button("focus-zoom-in")
+                    .icon(IconName::Plus)
+                    .accessibility_label(lang.t("cmd.zoom_in"))
+                    .on_click(zoom_by(0.1)),
+            )
+            .child(appearance)
+            .child(
+                button("focus-exit")
+                    .icon_tip(IconName::Close, widgets::tip_with_key(cx, "focus.exit", "ruqoku::ToggleFocusMode"))
+                    .on_click(cx.listener(|ws, _, window, cx| ws.leave_focus_mode(window, cx))),
+            );
+        let bar = div()
+            .id("focus-bar")
+            .debug_selector(|| "focus-bar".into())
+            .track_focus(&bar_focus)
+            .role(Role::Toolbar)
+            .aria_label(lang.t("cmd.toggle_focus_mode"))
+            .occlude()
+            .on_hover(cx.listener(|ws, hovered: &bool, _, _| {
+                if let Some(fm) = &mut ws.focus_mode {
+                    fm.bar_hovered = *hovered;
+                }
+            }))
+            .on_key_down(cx.listener(|ws, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    ws.restore_focus(window, cx);
+                }
+            }))
+            .max_w(gpui_kit::relative(0.96))
+            .h(px(40.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(c.border)
+            .bg(paper.opacity(0.94))
+            .shadow_lg()
+            .text_sm()
+            .text_color(c.muted)
+            .child(div().min_w_0().max_w(px(280.0)).truncate().text_color(ink).child(title))
+            .child(count)
+            .child(session)
+            .child(controls);
+        let bar = match state {
+            _ if cx.reduce_motion() => bar.into_any_element(),
+            Bar::Leaving => bar
+                .with_animation("focus-bar-out", Animation::new(FADE).with_easing(ease_in_out), |b, t| {
+                    b.opacity(1.0 - t)
+                })
+                .into_any_element(),
+            _ => bar
+                .with_animation("focus-bar-in", Animation::new(FADE).with_easing(ease_in_out), |b, t| b.opacity(t))
+                .into_any_element(),
+        };
+        Some(div().absolute().left_0().right_0().bottom(px(16.0)).flex().justify_center().child(bar).into_any_element())
+    }
+}

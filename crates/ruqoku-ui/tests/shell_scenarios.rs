@@ -5129,3 +5129,218 @@ fn keymap_has_all_outline_actions_and_zero_conflicts(cx: &mut TestAppContext) {
         }
     });
 }
+
+impl Win {
+    fn shown(&self, cx: &mut TestAppContext, selector: &'static str) -> bool {
+        gpui_kit::VisualTestContext::from_window(self.window, cx).debug_bounds(selector).is_some()
+    }
+
+    fn in_focus_mode(&self, cx: &mut TestAppContext) -> bool {
+        self.ws.read_with(cx, |ws, _| ws.in_focus_mode())
+    }
+
+    fn fullscreen(&self, cx: &mut TestAppContext) -> bool {
+        self.with(cx, |w, _| w.is_fullscreen())
+    }
+
+    fn selection(&self, cx: &mut TestAppContext, i: usize) -> ViewSelection {
+        let pane = self.pane(cx, i);
+        pane.read_with(cx, |p, cx| p.selection(cx).expect("a document"))
+    }
+
+    fn has_look(&self, cx: &mut TestAppContext, i: usize) -> bool {
+        let pane = self.pane(cx, i);
+        pane.read_with(cx, |p, cx| p.editor().is_some_and(|e| e.read(cx).look().is_some()))
+    }
+}
+
+#[gpui::test]
+fn focus_mode_shows_the_text_alone_and_leaves_it_as_it_was(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end shift-left");
+    let selected = win.selection(cx, 0);
+    let chrome = ["status-bar", "tree"].map(|s| win.shown(cx, s));
+    assert_eq!(chrome, [true, true], "the status bar and the tree to begin with");
+    assert!(!win.fullscreen(cx));
+
+    for (enter, leave) in [("ctrl-shift-enter", "escape"), ("f11", "ctrl-shift-enter"), ("ctrl-shift-enter", "f11")] {
+        win.press(cx, enter);
+        assert!(win.in_focus_mode(cx), "{enter} enters");
+        assert!(win.fullscreen(cx), "{enter}: full screen (FM-1)");
+        assert!(win.shown(cx, "focus-mode"));
+        for s in ["status-bar", "tree", "inspector"] {
+            assert!(!win.shown(cx, s), "{enter}: {s} is hidden");
+        }
+        assert!(win.has_look(cx, 0), "the text is on the preset's paper");
+        assert_eq!(win.selection(cx, 0), selected, "{enter} keeps the selection");
+        assert!(win.editor_focused(cx, 0));
+
+        win.press(cx, leave);
+        assert!(!win.in_focus_mode(cx), "{leave} leaves");
+        assert!(!win.fullscreen(cx), "{leave}: the window as it was");
+        assert_eq!(["status-bar", "tree"].map(|s| win.shown(cx, s)), chrome, "{leave}: the layout as it was");
+        assert!(!win.has_look(cx, 0));
+        assert_eq!(win.selection(cx, 0), selected, "{leave} keeps the selection");
+        assert!(win.editor_focused(cx, 0), "{leave}: back in the editor");
+    }
+
+    win.with(cx, |w, _| w.toggle_fullscreen());
+    win.press(cx, "ctrl-shift-enter escape");
+    assert!(win.fullscreen(cx), "a window already full screen stays so");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn typing_in_focus_mode_edits_and_counts(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end ctrl-shift-enter");
+    win.type_text(cx, "abc");
+    win.press(cx, "backspace");
+    assert!(win.in_focus_mode(cx));
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "一二三ab");
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 2, "the session counts it");
+
+    win.press(cx, "ctrl-f");
+    assert!(win.in_focus_mode(cx), "find opens in focus mode (FM-6)");
+    win.press(cx, "escape");
+    assert!(win.in_focus_mode(cx), "Esc closes the find bar first");
+    assert!(win.editor_focused(cx, 0));
+    win.press(cx, "escape");
+    assert!(!win.in_focus_mode(cx));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn splitting_stays_in_focus_mode_and_the_sidebar_leaves_it(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end left ctrl-shift-enter ctrl-k");
+    let new = project.read_with(cx, |p, _| p.project().children(&ms)[1].clone());
+    assert_eq!(win.items(cx), [Some(new)], "the new document is open");
+    assert!(win.in_focus_mode(cx) && win.has_look(cx, 0), "splitting works in focus mode (FM-6)");
+    assert!(win.editor_focused(cx, 0), "the keyboard stays in the text, not in the hidden tree");
+    win.type_text(cx, "x");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "x三");
+
+    for (id, chrome) in [
+        ("ruqoku::ToggleTree", "tree"),
+        ("ruqoku::ToggleInspector", "inspector"),
+        ("ruqoku::OpenSnapshots", "inspector"),
+        ("ruqoku::FindInProject", "tree"),
+    ] {
+        assert!(win.in_focus_mode(cx));
+        win.with(cx, |w, cx| w.dispatch_action(cx.build_action(id, None).unwrap(), cx));
+        cx.run_until_parked();
+        assert!(!win.in_focus_mode(cx) && !win.fullscreen(cx), "{id} leaves focus mode");
+        assert!(win.shown(cx, chrome), "{id} shows the {chrome}");
+        win.press(cx, "ctrl-shift-enter");
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_palette_opens_over_focus_mode(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-enter ctrl-shift-p");
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_some()), "the palette is open");
+    assert!(win.in_focus_mode(cx) && win.shown(cx, "focus-mode"));
+    win.press(cx, "escape");
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()), "Esc closes the palette");
+    assert!(win.in_focus_mode(cx), "and only the palette");
+    assert!(win.editor_focused(cx, 0));
+
+    win.press(cx, "ctrl-p");
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_some()), "quick open too");
+    assert!(win.in_focus_mode(cx));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn focus_mode_from_cards_opens_the_one_selected(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::ViewKind;
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    cards.update(cx, |v, cx| {
+        v.select_only(&f.a, cx);
+        v.toggle_selected(&f.b, cx);
+    });
+    win.press(cx, "ctrl-shift-enter");
+    assert!(!win.in_focus_mode(cx), "not with two cards selected");
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+
+    cards.update(cx, |v, cx| v.select_only(&f.b, cx));
+    win.press(cx, "ctrl-shift-enter");
+    assert!(win.in_focus_mode(cx));
+    assert_eq!(win.items(cx), [Some(f.b.clone())], "the card is open");
+    assert!(win.has_look(cx, 0));
+    assert!(win.editor_focused(cx, 0));
+
+    win.press(cx, "ctrl-2");
+    assert!(!win.in_focus_mode(cx), "Cards in the pane leave focus mode");
+    assert!(!win.fullscreen(cx));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_focus_bar_comes_out_of_the_bottom_edge(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-enter");
+    let point_at = |cx: &mut TestAppContext, y: f32| {
+        win.with(cx, |w, cx| {
+            let to = point(px(10.0), px(y));
+            let moved = MouseMoveEvent { position: to, pressed_button: None, modifiers: Modifiers::default() };
+            w.dispatch_event(moved.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+        win.with(cx, frame);
+    };
+    point_at(cx, 400.0);
+    assert!(!win.shown(cx, "focus-bar"), "not for the pointer in the middle");
+    point_at(cx, 819.0);
+    assert!(win.shown(cx, "focus-bar"), "the bottom edge brings it out (FM-3)");
+    cx.executor().advance_clock(Duration::from_millis(1500));
+    point_at(cx, 400.0);
+    cx.executor().advance_clock(Duration::from_millis(1500));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(win.shown(cx, "focus-bar"), "moving the pointer keeps it");
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+    }
+    win.with(cx, frame);
+    assert!(!win.shown(cx, "focus-bar"), "two seconds still and it fades away");
+
+    win.press(cx, "ctrl-shift-p");
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("palette open").clone());
+    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Focus mode: show the bar", w, cx)));
+    win.press(cx, "enter");
+    assert!(win.shown(cx, "focus-bar"), "the palette brings it out");
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(win.shown(cx, "focus-bar"), "it stays while the keyboard is in it");
+    win.press(cx, "escape");
+    assert!(win.in_focus_mode(cx), "Esc in the bar goes back to the text");
+    assert!(win.editor_focused(cx, 0));
+    win.close(cx);
+}

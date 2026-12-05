@@ -131,6 +131,8 @@ const VIEW_ITEMS: &[Entry] = &[
     cmd("cmd.close_pane", "ruqoku::ClosePane", || Box::new(ClosePane)),
     cmd("cmd.toggle_lock_pane", "ruqoku::ToggleLockPane", || Box::new(ToggleLockPane)),
     Entry::Separator,
+    cmd("cmd.toggle_focus_mode", "ruqoku::ToggleFocusMode", || Box::new(ToggleFocusMode)),
+    Entry::Separator,
     cmd("cmd.zoom_in", "rq_editor::ZoomIn", || Box::new(ed::ZoomIn)),
     cmd("cmd.zoom_out", "rq_editor::ZoomOut", || Box::new(ed::ZoomOut)),
     cmd("cmd.zoom_reset", "rq_editor::ZoomReset", || Box::new(ed::ZoomReset)),

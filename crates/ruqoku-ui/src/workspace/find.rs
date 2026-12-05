@@ -35,6 +35,7 @@ impl Workspace {
     }
 
     pub(super) fn show_sidebar(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_for_chrome(window, cx);
         if !self.state.tree_visible {
             self.state.tree_visible = true;
             self.save_state(cx);

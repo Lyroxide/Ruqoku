@@ -539,6 +539,8 @@ cmd.chooser_cancel: {en: "Close the list", ja: "一覧を閉じる"}
 cmd.empty_trash: {en: "Empty trash", ja: "ごみ箱を空にする"}
 cmd.duplicate: {en: "Duplicate", ja: "複製"}
 cmd.convert_item: {en: "Convert between folder and document", ja: "フォルダと文書を変換"}
+cmd.toggle_focus_mode: {en: "Focus mode", ja: "集中モード"}
+cmd.show_focus_bar: {en: "Focus mode: show the bar", ja: "集中モード：バーを表示"}
 cmd.toggle_typewriter: {en: "Toggle typewriter scrolling", ja: "タイプライタースクロールを切り替え"}
 cmd.toggle_invisibles: {en: "Show or hide invisible characters", ja: "不可視文字の表示を切り替え"}
 cmd.open_keyboard_shortcuts: {en: "Keyboard shortcuts", ja: "キーボードショートカット"}
@@ -950,3 +952,5 @@ focus.paper: {en: "Paper", ja: "紙"}
 focus.night: {en: "Night", ja: "夜"}
 focus.terminal: {en: "Terminal", ja: "端末"}
 focus.mist: {en: "Mist", ja: "霞"}
+focus.appearance: {en: "Appearance", ja: "外観"}
+focus.exit: {en: "Leave focus mode", ja: "集中モードを終える"}

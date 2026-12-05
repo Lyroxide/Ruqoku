@@ -19,6 +19,8 @@ gpui_kit::actions!(
         ToggleContinuous,
         ViewCards,
         ViewOutline,
+        ToggleFocusMode,
+        ShowFocusBar,
         ToggleTypewriterScrolling,
         ToggleInvisibleCharacters,
         OpenProjectSettings,

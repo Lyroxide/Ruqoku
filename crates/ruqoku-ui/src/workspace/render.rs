@@ -192,6 +192,86 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The title bar, the tree, the panes, the inspector and the status bar.
+    fn render_body(&mut self, c: &Chrome, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let title_bar = self.render_title_bar(c, cx);
+        let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
+        let inspector = self.state.inspector_visible.then(|| {
+            div()
+                .debug_selector(|| "inspector".into())
+                .w(px(self.inspector_width()))
+                .flex_none()
+                .h_full()
+                .when(overlay, |d| d.absolute().top_0().right_0().shadow_lg().occlude())
+                .when(!overlay, |d| d.relative())
+                .child(panel(&self.inspector, window))
+                .child(
+                    resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
+                        .inside(HandleEdge::Leading)
+                        .on_drag(ResizeInspector, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_double_click(cx.listener(|ws, _, _, cx| {
+                            ws.state.inspector_width = WorkspaceState::default().inspector_width;
+                            ws.save_state(cx);
+                            cx.notify();
+                        })),
+                )
+        });
+        let tree = self.state.tree_visible.then(|| {
+            div()
+                .debug_selector(|| "tree".into())
+                .relative()
+                .w(px(self.tree_width()))
+                .flex_none()
+                .h_full()
+                .on_drag_move(cx.listener(Self::drag_tree_edge))
+                .child(match self.sidebar {
+                    SidebarTab::Tree => panel(&self.tree, window),
+                    SidebarTab::Search => panel(&self.search, window),
+                })
+                .child(
+                    resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
+                        .inside(HandleEdge::Trailing)
+                        .on_drag(ResizeTree, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_double_click(cx.listener(|ws, _, _, cx| ws.reset_tree_width(cx))),
+                )
+        });
+        let covered = if overlay && self.state.inspector_visible { self.inspector_width() } else { 0.0 };
+        let panes = self.render_panes(covered, c, cx);
+        let status = self.render_status_bar(c, cx);
+        let main = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .relative()
+            .on_drag_move(cx.listener(Self::drag_inspector_edge))
+            .when_some(tree, |d, t| d.child(t))
+            .child(panes)
+            .when_some(inspector, |d, i| d.child(i));
+        vec![title_bar, main.into_any_element(), status]
+    }
+
+    /// The session's characters, and its progress to the session target (§10.2).
+    pub(super) fn session_readout(&mut self, c: &Chrome, cx: &mut Context<Self>) -> (String, Option<gpui_kit::Div>) {
+        let lang = cx.lang();
+        let session_count = self.project.read(cx).session_count(cx);
+        let session_target = self.project.update(cx, |p, cx| p.effective_session_target(cx)).filter(|&t| t > 0);
+        match session_target {
+            Some(goal) => (
+                lang.t_args(
+                    "status.session_target",
+                    &[("n", &widgets::format_signed_int(session_count)), ("target", &lang.format_chars(goal))],
+                ),
+                Some(widgets::target_bar(
+                    TargetStatus::progress(session_count.max(0) as usize, goal, None),
+                    Some(42.0),
+                    4.0,
+                    c,
+                )),
+            ),
+            None => (lang.t_args("status.session", &[("n", &widgets::format_signed_chars(lang, session_count))]), None),
+        }
+    }
+
     fn render_status_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let (save_text, save_color, failing) = match self.project.read(cx).queue().status() {
@@ -219,23 +299,7 @@ impl Workspace {
             },
             None => (lang.t("status.counting"), None),
         };
-        let session_count = self.project.read(cx).session_count(cx);
-        let session_target = self.project.update(cx, |p, cx| p.effective_session_target(cx)).filter(|&t| t > 0);
-        let (session_text, session_bar) = match session_target {
-            Some(goal) => (
-                lang.t_args(
-                    "status.session_target",
-                    &[("n", &widgets::format_signed_int(session_count)), ("target", &lang.format_chars(goal))],
-                ),
-                Some(widgets::target_bar(
-                    TargetStatus::progress(session_count.max(0) as usize, goal, None),
-                    Some(42.0),
-                    4.0,
-                    c,
-                )),
-            ),
-            None => (lang.t_args("status.session", &[("n", &widgets::format_signed_chars(lang, session_count))]), None),
-        };
+        let (session_text, session_bar) = self.session_readout(c, cx);
         let pane = self.active_pane().clone();
         let (item, mode) = {
             let p = pane.read(cx);
@@ -336,6 +400,7 @@ impl Workspace {
             );
         }
         div()
+            .debug_selector(|| "status-bar".into())
             .h(px(26.0))
             .px_3()
             .flex()
@@ -355,47 +420,11 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
-        let title_bar = self.render_title_bar(&c, cx);
-        let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
-        let inspector = self.state.inspector_visible.then(|| {
-            div()
-                .w(px(self.inspector_width()))
-                .flex_none()
-                .h_full()
-                .when(overlay, |d| d.absolute().top_0().right_0().shadow_lg().occlude())
-                .when(!overlay, |d| d.relative())
-                .child(panel(&self.inspector, window))
-                .child(
-                    resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
-                        .inside(HandleEdge::Leading)
-                        .on_drag(ResizeInspector, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                        .on_double_click(cx.listener(|ws, _, _, cx| {
-                            ws.state.inspector_width = WorkspaceState::default().inspector_width;
-                            ws.save_state(cx);
-                            cx.notify();
-                        })),
-                )
-        });
-        let tree = self.state.tree_visible.then(|| {
-            div()
-                .relative()
-                .w(px(self.tree_width()))
-                .flex_none()
-                .h_full()
-                .on_drag_move(cx.listener(Self::drag_tree_edge))
-                .child(match self.sidebar {
-                    SidebarTab::Tree => panel(&self.tree, window),
-                    SidebarTab::Search => panel(&self.search, window),
-                })
-                .child(
-                    resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
-                        .inside(HandleEdge::Trailing)
-                        .on_drag(ResizeTree, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                        .on_double_click(cx.listener(|ws, _, _, cx| ws.reset_tree_width(cx))),
-                )
-        });
-        let covered = if overlay && self.state.inspector_visible { self.inspector_width() } else { 0.0 };
-        let panes = self.render_panes(covered, &c, cx);
+        let body = if self.focus_mode.is_some() {
+            vec![self.render_focus_mode(window, cx)]
+        } else {
+            self.render_body(&c, window, cx)
+        };
         let recovery = self.render_recovery(&c, cx);
         let compare = self.render_compare(&c, cx);
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
@@ -403,13 +432,22 @@ impl Render for Workspace {
         let import = self.import.as_ref().map(|p| p.dialog.clone());
         let export = self.export.as_ref().map(|(d, _)| d.clone());
         let history = self.history.as_ref().map(|(h, _)| h.clone());
-        let status = self.render_status_bar(&c, cx);
         let stats = self.stats.as_ref().map(|(s, _)| s.clone());
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
         let replace = self.replace.as_ref().map(|r| r.preview.clone());
         div()
             .key_context(WORKSPACE)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|ws, _: &ToggleFocusMode, w, cx| ws.toggle_focus_mode(w, cx)))
+            .on_action(cx.listener(|ws, _: &ShowFocusBar, w, cx| ws.show_focus_bar(w, cx)))
+            // Esc leaves focus mode when nothing inside used it (FM-1).
+            .on_action(cx.listener(|ws, _: &CloseFind, w, cx| {
+                if ws.in_focus_mode() {
+                    ws.leave_focus_mode(w, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(Self::save_now))
             .on_action(cx.listener(Self::toggle_tree))
             .on_action(cx.listener(|ws, _: &SplitRight, window, cx| ws.split(ws.active, layout::Axis::Row, window, cx)))
@@ -501,19 +539,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(c.bg)
             .text_color(c.fg)
-            .child(title_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .relative()
-                    .on_drag_move(cx.listener(Self::drag_inspector_edge))
-                    .when_some(tree, |d, t| d.child(t))
-                    .child(panes)
-                    .when_some(inspector, |d, i| d.child(i)),
-            )
-            .child(status)
+            .children(body)
             .child(self.notices.clone())
             .when_some(stats, |d, s| d.child(s))
             .when_some(chooser, |d, ch| d.child(ch))

@@ -1,6 +1,7 @@
 mod conflicts;
 mod documents;
 mod find;
+mod focus_mode;
 mod render;
 mod transfer;
 
@@ -143,6 +144,7 @@ pub struct Workspace {
     resizing: bool,
     window_save: Option<Task<()>>,
     copying: Option<Task<()>>,
+    focus_mode: Option<focus_mode::FocusMode>,
     _subs: Vec<Subscription>,
 }
 
@@ -216,6 +218,11 @@ impl Workspace {
                 ProjectEvent::PlainChanged(..) | ProjectEvent::PlainSaved(_) | ProjectEvent::SnapshotTaken(..) => {}
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
+            cx.observe_global_in::<EditorConfig>(window, |ws: &mut Self, window, cx| {
+                if ws.focus_mode.is_some() {
+                    ws.sync_focus_look(window, cx);
+                }
+            }),
         ];
         let saved = state.layout().unwrap_or_else(|| Layout::single(PaneState::default()));
         let cards_layout = state.cards;
@@ -257,6 +264,7 @@ impl Workspace {
             resizing: false,
             window_save: None,
             copying: None,
+            focus_mode: None,
             _subs: subs,
         };
         ws.poll_background_state(cx);
@@ -535,6 +543,7 @@ impl Workspace {
         for (k, pane) in self.panes().into_iter().enumerate() {
             pane.update(cx, |p, cx| p.arrange(n > 1 && k == active, n < MAX_PANES, n > 1, cx));
         }
+        self.sync_focus_look(window, cx);
         let item = self.active_pane().read(cx).item().cloned();
         self.tree.update(cx, |t, cx| t.set_current(item, cx));
         self.update_inspector(window, cx);
@@ -989,6 +998,10 @@ impl Workspace {
     }
 
     fn window_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Focus mode's full screen is not where the window belongs (FM-1).
+        if self.focus_mode.is_some() {
+            return;
+        }
         let now = placement::state_of(window);
         if self.state.window == Some(now) {
             return;
@@ -1026,7 +1039,7 @@ impl Workspace {
     }
 
     fn toggle_tree(&mut self, _: &ToggleTree, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.tree_visible = !self.state.tree_visible;
+        self.state.tree_visible = self.leave_for_chrome(window, cx) || !self.state.tree_visible;
         if !self.state.tree_visible {
             let pane = self.active_pane().clone();
             pane.update(cx, |p, cx| p.focus(window, cx));
@@ -1042,6 +1055,7 @@ impl Workspace {
 
     fn create(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
         let editing = self.editing(window, cx);
+        self.leave_for_chrome(window, cx);
         self.state.tree_visible = true;
         self.tree.update(cx, |t, cx| t.create(kind, editing, window, cx));
         self.save_state(cx);
@@ -1059,7 +1073,7 @@ impl Workspace {
     }
 
     fn toggle_inspector(&mut self, _: &ToggleInspector, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.inspector_visible = !self.state.inspector_visible;
+        self.state.inspector_visible = self.leave_for_chrome(window, cx) || !self.state.inspector_visible;
         if !self.state.inspector_visible && self.inspector_focused(window, cx) {
             self.restore_focus(window, cx);
         }
@@ -1068,6 +1082,7 @@ impl Workspace {
     }
 
     fn open_snapshots(&mut self, _: &OpenSnapshots, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_for_chrome(window, cx);
         self.state.inspector_visible = true;
         self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Snapshots, window, cx));
         self.save_state(cx);
@@ -1127,8 +1142,10 @@ impl Workspace {
                         scope,
                         Some(Scope::Editor | Scope::EditorHorizontal | Scope::EditorVertical | Scope::Cards | Scope::Outline)
                     );
+                    let tree_scope = scope == Some(Scope::Tree);
+                    let left_focus_mode = tree_scope && ws.leave_for_chrome(window, cx);
                     let revealed_tree =
-                        scope == Some(Scope::Tree) && (!ws.state.tree_visible || ws.sidebar != SidebarTab::Tree);
+                        tree_scope && (left_focus_mode || !ws.state.tree_visible || ws.sidebar != SidebarTab::Tree);
                     if revealed_tree {
                         ws.state.tree_visible = true;
                         ws.sidebar = SidebarTab::Tree;

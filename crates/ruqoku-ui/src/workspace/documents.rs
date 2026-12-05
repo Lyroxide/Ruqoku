@@ -50,8 +50,14 @@ impl Workspace {
                     let active = self.active;
                     pane.update(cx, |p, cx| p.sync_members(window, cx));
                     self.open_in(active, &new, false, window, cx);
-                    self.state.tree_visible = true;
-                    self.tree.update(cx, |t, cx| t.rename_new(&new, window, cx));
+                    if self.in_focus_mode() {
+                        // FM-6: the tree is hidden, so the new document keeps its title.
+                        let pane = self.active_pane().clone();
+                        pane.update(cx, |p, cx| p.focus(window, cx));
+                    } else {
+                        self.state.tree_visible = true;
+                        self.tree.update(cx, |t, cx| t.rename_new(&new, window, cx));
+                    }
                 }
             }
             Err(e) => self.refused(e, cx),
