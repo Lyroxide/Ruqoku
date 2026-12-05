@@ -534,6 +534,7 @@ impl Render for HistoryDialog {
         };
         let (summary, error) = match (&self.status, &self.history) {
             (Some((s, e)), _) => (s.clone(), *e),
+            (None, Some(h)) if h.days().len() == 1 => (lang.t("history.recorded_one"), false),
             (None, Some(h)) if !h.is_empty() => {
                 (lang.t_args("history.recorded", &[("n", &i18n::format_int(h.days().len()))]), false)
             }

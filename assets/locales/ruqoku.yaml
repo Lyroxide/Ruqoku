@@ -943,6 +943,7 @@ history.entry_met: {en: "{label}: {net}, target met", ja: "{label}：{net}、目
 history.empty: {en: "Nothing written yet. Each day you write in this project appears here.", ja: "まだ執筆の記録はありません。このプロジェクトで書いた日がここに表示されます。"}
 history.reading: {en: "Reading the history…", ja: "履歴を読み込んでいます…"}
 history.recorded: {en: "{n} days recorded", ja: "{n}日分の記録"}
+history.recorded_one: {en: "1 day recorded", ja: "1日分の記録"}
 history.export_csv: {en: "Export CSV…", ja: "CSV に書き出す…"}
 history.csv_name: {en: "{title} writing history.csv", ja: "{title} 執筆履歴.csv"}
 history.exported: {en: "Saved {path}", ja: "{path} に保存しました"}
