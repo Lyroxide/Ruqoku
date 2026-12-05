@@ -5,17 +5,21 @@ use gpui_kit::{
     ParentElement, Render, Role, Styled, Subscription, Task, Window, div, prelude::*,
 };
 
+use std::sync::Arc;
+
 use ruqoku_core::compare::{self, Comparison, Marked, Row};
 use ruqoku_core::count;
+use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::history::Sequence;
 use ruqoku_core::project::{ItemId, ReadError, SnapshotId, SnapshotInfo, WritingMode, display_title};
+use ruqoku_core::save_queue::Timing;
 use ruqoku_core::workspace::ComparePresentation;
 use ruqoku_editor::keymap::context::COMPARE;
 use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorEvent, EditorView, ScrollPos, Translate};
 
 use crate::actions::{NextChange, OtherVersion, PreviousChange, ToggleSideBySide};
 use crate::inspector::snapshot_title;
-use crate::project::ProjectModel;
+use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
@@ -90,11 +94,16 @@ impl Side {
 /// Two versions of a document, as one read-only text with what changed
 /// marked, or side by side (§9).
 pub struct CompareView {
+    project: Entity<ProjectModel>,
+    item: ItemId,
     versions: Versions,
     presentation: ComparePresentation,
+    mode: WritingMode,
+    zoom: f32,
     focus: FocusHandle,
     shown: Shown,
     _compare: Task<()>,
+    _subs: Vec<Subscription>,
 }
 
 enum Shown {
@@ -103,8 +112,13 @@ enum Shown {
     Ready(Ready),
 }
 
+struct Compared {
+    comparison: Arc<Comparison>,
+    newer_chars: usize,
+}
+
 struct Ready {
-    comparison: Comparison,
+    comparison: Arc<Comparison>,
     inline: Entity<EditorView>,
     older: Entity<EditorView>,
     newer: Entity<EditorView>,
@@ -147,7 +161,9 @@ impl Focusable for CompareView {
 
 impl CompareView {
     /// Compares two versions of `item` (SN-6). The files are read and
-    /// compared in the background.
+    /// compared in the background. Against the current text, the
+    /// comparison is made again each time that text changes and then stays
+    /// still for as long as saving waits for (AS-2).
     pub fn new(
         project: &Entity<ProjectModel>,
         item: ItemId,
@@ -157,16 +173,72 @@ impl CompareView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let m = project.read(cx);
+        let mut subs = Vec::new();
+        if versions.newer == Newer::CurrentText {
+            subs.push(cx.subscribe_in(project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| {
+                if matches!(ev, ProjectEvent::TextChanged(id) if *id == this.item) {
+                    let as_long_as_saving_waits = Timing::default().idle;
+                    this.compare_after(cx.background_executor().timer(as_long_as_saving_waits), window, cx);
+                }
+            }));
+        }
+        let mut view = CompareView {
+            project: project.clone(),
+            item,
+            versions,
+            presentation: ComparePresentation::default(),
+            mode,
+            zoom,
+            focus: cx.focus_handle(),
+            shown: Shown::Comparing,
+            _compare: Task::ready(()),
+            _subs: subs,
+        };
+        view.compare_after(Task::ready(()), window, cx);
+        view
+    }
+
+    pub fn with_presentation(mut self, presentation: ComparePresentation) -> Self {
+        self.presentation = presentation;
+        self
+    }
+
+    fn compare_after(&mut self, wait: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
+        self._compare = cx.spawn_in(window, async move |this, cx| {
+            wait.await;
+            let Ok(work) = this.update(cx, |this: &mut Self, cx| this.compare_in_background(cx)) else { return };
+            let r = work.await;
+            let _ = this.update_in(cx, |this: &mut Self, window, cx| match r {
+                Ok(compared) => match this.shown {
+                    Shown::Ready(_) => this.replace_keeping_place(compared, cx),
+                    Shown::Comparing | Shown::Failed(_) => this.show(compared, window, cx),
+                },
+                Err(e) => {
+                    let focused = this.contains_focused(window, cx);
+                    this.shown = Shown::Failed(e.message(cx.lang()));
+                    if focused {
+                        this.focus.focus(window, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    fn compare_in_background(&self, cx: &App) -> Task<Result<Compared, ReadError>> {
+        let m = self.project.read(cx);
         let p = m.project();
-        let open = m.open_doc(&item).map(|d| d.read(cx).doc().clone());
-        let (file, snaps) = (p.body_file(&item), p.snapshots(&item));
+        let open = m.open_doc(&self.item).map(|d| d.read(cx).doc().clone());
+        let (file, snaps) = (p.body_file(&self.item), p.snapshots(&self.item));
         let basis = p.manifest().primary_count;
-        let title = p.item(&item).map(|it| display_title(it, cx.lang())).unwrap_or_default();
-        let older = versions.older.id.clone();
-        let newer = versions.newer.clone();
-        let work = cx.background_spawn(async move {
-            let older = snaps.read(&older)?;
+        let last = self.ready().map(|r| r.comparison.clone());
+        let older = self.versions.older.id.clone();
+        let newer = self.versions.newer.clone();
+        cx.background_spawn(async move {
+            let older = match last {
+                Some(last) => last.old().doc.clone(),
+                None => snaps.read(&older)?,
+            };
             let (newer, chars) = match newer {
                 Newer::Snapshot(s) => (snaps.read(&s.id)?, s.chars),
                 Newer::CurrentText => {
@@ -178,44 +250,16 @@ impl CompareView {
                     (current, chars)
                 }
             };
-            Ok::<_, ReadError>((compare::diff(&older, &newer), chars))
-        });
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let r = work.await;
-            let _ = this.update_in(cx, |this: &mut Self, window, cx| match r {
-                Ok((comparison, chars)) => {
-                    let texts = [comparison.inline(), comparison.old(), comparison.new()]
-                        .map(|text| text_view(&item, &title, text, mode, zoom, window, cx));
-                    this.show(comparison, texts, chars, window, cx);
-                }
-                Err(e) => {
-                    this.shown = Shown::Failed(e.message(cx.lang()));
-                    cx.notify();
-                }
-            });
-        });
-        CompareView {
-            versions,
-            presentation: ComparePresentation::default(),
-            focus: cx.focus_handle(),
-            shown: Shown::Comparing,
-            _compare: task,
-        }
+            Ok(Compared { comparison: Arc::new(compare::diff(&older, &newer)), newer_chars: chars })
+        })
     }
 
-    pub fn with_presentation(mut self, presentation: ComparePresentation) -> Self {
-        self.presentation = presentation;
-        self
-    }
-
-    fn show(
-        &mut self,
-        comparison: Comparison,
-        [inline, older, newer]: [Entity<EditorView>; 3],
-        chars: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn show(&mut self, compared: Compared, window: &mut Window, cx: &mut Context<Self>) {
+        let Compared { comparison, newer_chars } = compared;
+        let title = self.project.read(cx).project().item(&self.item).map(|it| display_title(it, cx.lang()));
+        let title = title.unwrap_or_default();
+        let [inline, older, newer] = [comparison.inline(), comparison.old(), comparison.new()]
+            .map(|text| text_view(&self.item, &title, text, self.mode, self.zoom, window, cx));
         let mut subs: Vec<Subscription> = [(None, &inline), (Some(Side::Older), &older), (Some(Side::Newer), &newer)]
             .into_iter()
             .map(|(from, e)| cx.subscribe(e, move |this, _, ev: &EditorEvent, cx| this.editor_event(from, ev, cx)))
@@ -235,13 +279,33 @@ impl CompareView {
             older,
             newer,
             side: Side::Newer,
-            net: chars as i64 - self.versions.older.chars as i64,
+            net: self.net_against_older(newer_chars),
             current: None,
             _subs: subs,
         });
         self.go_to(0, cx);
         if focused {
             self.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn net_against_older(&self, newer_chars: usize) -> i64 {
+        newer_chars as i64 - self.versions.older.chars as i64
+    }
+
+    fn replace_keeping_place(&mut self, compared: Compared, cx: &mut Context<Self>) {
+        let Compared { comparison, newer_chars } = compared;
+        let net = self.net_against_older(newer_chars);
+        let Shown::Ready(r) = &mut self.shown else { return };
+        let current = match r.current {
+            Some(k) => nearest_change(&comparison.old().anchors, r.comparison.old().anchors[k]),
+            None => (comparison.changes() > 0).then_some(0),
+        };
+        (r.comparison, r.net, r.current) = (comparison, net, current);
+        for (editor, text) in r.texts() {
+            replace_text_keeping_scroll(editor, text, cx);
+            editor.update(cx, |e, cx| e.set_current_change(current, cx));
         }
         cx.notify();
     }
@@ -260,6 +324,7 @@ impl CompareView {
                 for (e, _) in r.texts() {
                     e.update(cx, |e, cx| e.set_mode(*m, cx));
                 }
+                self.mode = *m;
                 cx.notify();
             }
             EditorEvent::ZoomChanged(z) => {
@@ -268,6 +333,7 @@ impl CompareView {
                         e.update(cx, |e, cx| e.set_zoom(*z, cx));
                     }
                 }
+                self.zoom = *z;
             }
             _ => {}
         }
@@ -413,6 +479,43 @@ fn text_view(
         e.set_change_marks(text.marks.clone(), cx);
         e
     })
+}
+
+fn replace_text_keeping_scroll(editor: &Entity<EditorView>, text: &Marked, cx: &mut App) {
+    let model = editor.read(cx).source(0).clone();
+    let shown = model.read(cx).doc();
+    let next = reusing_unchanged_paragraphs(shown, &text.doc);
+    let at = editor.read(cx).scroll_pos();
+    let now_at = |reading: &Arc<_>| next.paragraphs().iter().position(|p| Arc::ptr_eq(reading, p));
+    let moved_to = shown.paragraphs().get(at.para).and_then(now_at).filter(|para| *para != at.para);
+    model.update(cx, |m, cx| m.reset(next, cx));
+    editor.update(cx, |e, cx| {
+        if let Some(para) = moved_to {
+            e.scroll_to(ScrollPos { para, ..at }, cx);
+        }
+        e.set_change_marks(text.marks.clone(), cx);
+    });
+}
+
+fn nearest_change(anchors: &[Pos], at: Pos) -> Option<usize> {
+    let after = anchors.partition_point(|a| *a < at);
+    let paragraphs_then_bytes_apart = |k: &usize| {
+        let a = anchors[*k];
+        (a.para.abs_diff(at.para), if a.para == at.para { a.off.abs_diff(at.off) } else { 0 })
+    };
+    let either_side = [(after < anchors.len()).then_some(after), after.checked_sub(1)];
+    either_side.into_iter().flatten().min_by_key(paragraphs_then_bytes_apart)
+}
+
+fn reusing_unchanged_paragraphs(shown: &Document, next: &Document) -> Document {
+    let (was, now) = (shown.paragraphs(), next.paragraphs());
+    let same = |(a, b): &(&Arc<_>, &Arc<_>)| Arc::ptr_eq(a, b) || a == b;
+    let head = was.iter().zip(now).take_while(same).count();
+    let tail = was[head..].iter().rev().zip(now[head..].iter().rev()).take_while(same).count();
+    let mut paras = was[..head].to_vec();
+    paras.extend_from_slice(&now[head..now.len() - tail]);
+    paras.extend_from_slice(&was[was.len() - tail..]);
+    Document::from_arcs(paras)
 }
 
 fn across(rows: &[Row], from: Side, at: ScrollPos) -> ScrollPos {

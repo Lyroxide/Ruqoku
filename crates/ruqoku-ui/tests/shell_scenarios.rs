@@ -3772,6 +3772,216 @@ fn a_snapshots_own_compare_is_against_the_current_text(cx: &mut TestAppContext) 
     win.close(cx);
 }
 
+fn still() -> Duration {
+    ruqoku_core::save_queue::Timing::default().idle
+}
+
+fn wait(cx: &mut TestAppContext, win: &Win, time: Duration) {
+    cx.executor().advance_clock(time);
+    cx.run_until_parked();
+    win.with(cx, frame);
+}
+
+fn comparing_beside(cx: &mut TestAppContext, older: &str, newer: &str) -> (Fixture, Win, Entity<CompareView>) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, newer, "犬");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-\\");
+    win.focus_pane(cx, 0);
+    let view = compare_with(cx, &win, &f.a, older);
+    (f, win, view)
+}
+
+fn marks_painted(cx: &mut TestAppContext, win: &Win) -> (usize, usize) {
+    let tints = change_tints(cx, win);
+    let deleted = tints.iter().filter(|t| t.0 == MarkKind::Deleted).count();
+    (deleted, tints.len() - deleted)
+}
+
+#[gpui::test]
+fn the_comparison_follows_typing_in_another_pane_once_it_stops(cx: &mut TestAppContext) {
+    let (_f, win, view) = comparing_beside(cx, OLDER, NEWER);
+    let header = |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.changes(), v.net_chars()));
+    assert_eq!(header(cx), (Some(3), Some(2)));
+    assert_eq!(marks_painted(cx, &win), (1, 2));
+    win.focus_pane(cx, 1);
+    win.press(cx, "ctrl-end home");
+    win.type_text(cx, "終");
+    wait(cx, &win, still() / 2);
+    win.type_text(cx, "章");
+    wait(cx, &win, still() * 3 / 4);
+    assert_eq!(header(cx), (Some(3), Some(2)), "nothing while the writer types, and each key starts the wait again");
+    assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n辛壬癸丑寅");
+    wait(cx, &win, still() / 2);
+    assert_eq!(header(cx), (Some(4), Some(4)), "once the text is still (SN-9)");
+    assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n終章辛壬癸丑寅");
+    assert_eq!(marks_painted(cx, &win), (1, 3));
+    win.focus_pane(cx, 0);
+    toggle_side_by_side(cx, &win);
+    assert_eq!(version_text(cx, &view, Side::Newer), "甲丙丁\n戊己庚子\n終章辛壬癸丑寅");
+    assert_eq!(marks_painted(cx, &win), (1, 3), "side by side too");
+    win.close(cx);
+}
+
+fn reading(cx: &mut TestAppContext, editor: &Entity<EditorView>) -> (String, f32) {
+    editor.read_with(cx, |e, cx| {
+        let at = e.scroll_pos();
+        (e.source(0).read(cx).doc().para(at.para).text.clone(), at.into)
+    })
+}
+
+fn same_place(a: &(String, f32), b: &(String, f32)) -> bool {
+    a.0 == b.0 && (a.1 - b.1).abs() < 0.02
+}
+
+fn caret_in_the_other_pane(cx: &mut TestAppContext, win: &Win, para: usize) {
+    win.focus_pane(cx, 1);
+    let editor = win.pane(cx, 1).read_with(cx, |p, _| p.editor().expect("a document").clone());
+    let at = DocPos::new(0, Pos::new(para, 0));
+    editor.update(cx, |e, cx| e.set_selection(ViewSelection::caret(at), cx));
+}
+
+fn add_a_paragraph_and_type_at_the_end(cx: &mut TestAppContext, win: &Win, before: usize) {
+    caret_in_the_other_pane(cx, win, before);
+    cx.write_to_clipboard(ClipboardItem::new_string("新しい段落\n".into()));
+    win.press(cx, "ctrl-v ctrl-end");
+    win.type_text(cx, "末");
+}
+
+#[gpui::test]
+fn the_comparison_keeps_the_writers_place_as_the_text_changes(cx: &mut TestAppContext) {
+    let (older, newer) = long_versions();
+    let half_width = |s: String| s.replace('あ', "a ");
+    let (_f, win, view) = comparing_beside(cx, &half_width(older), &half_width(newer));
+    let shown =
+        |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.presentation(), v.changes(), v.current_change()));
+    toggle_side_by_side(cx, &win);
+    win.press(cx, "f7 f6");
+    assert_eq!(shown(cx), (ComparePresentation::SideBySide, Some(3), Some(1)));
+    let sides = [Side::Older, Side::Newer].map(|s| version(cx, &view, s));
+    for (e, para) in sides.iter().zip([160, 140]) {
+        e.update(cx, |e, cx| e.scroll_to(ScrollPos { src: 0, para, into: 0.25 }, cx));
+    }
+    win.with(cx, frame);
+    let places = sides.clone().map(|e| reading(cx, &e));
+
+    add_a_paragraph_and_type_at_the_end(cx, &win, 3);
+    wait(cx, &win, still());
+    assert_eq!(shown(cx), (ComparePresentation::SideBySide, Some(5), Some(2)), "the same change is current");
+    for (e, place) in sides.iter().zip(&places) {
+        let now = reading(cx, e);
+        assert!(same_place(&now, place), "each version is where the writer was reading: {now:?} {place:?}");
+    }
+    win.focus_pane(cx, 0);
+    assert!(win.with(cx, |w, cx| sides[0].read(cx).focus_handle(cx).is_focused(w)), "the keyboard is in the snapshot");
+
+    toggle_side_by_side(cx, &win);
+    let inline = view.read_with(cx, |v, _| v.keyboard_editor().expect("compared").clone());
+    inline.update(cx, |e, cx| e.scroll_to(ScrollPos { src: 0, para: 170, into: 0.5 }, cx));
+    win.with(cx, frame);
+    let place = reading(cx, &inline);
+    add_a_paragraph_and_type_at_the_end(cx, &win, 10);
+    wait(cx, &win, still());
+    assert_eq!(shown(cx), (ComparePresentation::Inline, Some(6), Some(3)));
+    let now = reading(cx, &inline);
+    assert!(same_place(&now, &place), "the inline text is where the writer was reading: {now:?} {place:?}");
+
+    let doc = win.doc(cx, 1);
+    let read = doc.read_with(cx, |m, _| m.doc().paragraphs().iter().position(|p| p.text == place.0));
+    caret_in_the_other_pane(cx, &win, read.expect("the current text has it") + 1);
+    win.type_text(cx, "続");
+    wait(cx, &win, still());
+    assert_eq!(shown(cx), (ComparePresentation::Inline, Some(7), Some(3)));
+    let now = reading(cx, &inline);
+    assert!(same_place(&now, &place), "an edit just past the place moves nothing: {now:?} {place:?}");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_restore_and_its_undo_show_in_the_comparison(cx: &mut TestAppContext) {
+    let (f, win) = start_comparing(cx);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    let latest = win.project(cx).read_with(cx, |m, _| {
+        m.project().take_snapshot(&f.a, &notation::read_document(LATEST), SnapshotKind::Manual, "", None).id
+    });
+    flush(cx, &win);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.restore_snapshot(f.a.clone(), latest, w, cx)));
+    wait(cx, &win, still());
+    assert_eq!(view.read_with(cx, |v, _| v.net_chars()), Some(-8), "甲乙 against the snapshot's ten characters");
+    assert!(!compared_text(cx, &view).contains('子'), "nothing of the text before the restore");
+
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    wait(cx, &win, still());
+    assert_eq!(view.read_with(cx, |v, _| (v.changes(), v.net_chars())), (Some(3), Some(2)), "nor of the restore");
+    assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n辛壬癸丑寅");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_comparison_of_two_snapshots_does_not_follow_the_text(cx: &mut TestAppContext) {
+    let (f, win, [_, second, _]) = three_snapshots(cx);
+    win.press(cx, "ctrl-\\");
+    win.focus_pane(cx, 0);
+    win.click_on(cx, "snap-row-2");
+    win.ctrl_click_on(cx, "snap-row-1");
+    let view = compare_selected(cx, &win);
+    flush(cx, &win);
+    let snaps = f.root.join("items").join(f.a.to_string()).join("snapshots");
+    fs::remove_file(snaps.join(format!("{}.txt", second.id.as_str()))).unwrap();
+    win.focus_pane(cx, 1);
+    win.press(cx, "end");
+    win.type_text(cx, "乙");
+    wait(cx, &win, still() * 2);
+    let doc = win.doc(cx, 1);
+    assert_eq!(text(cx, &doc), "甲乙");
+    assert!(view.read_with(cx, |v, _| v.failure().is_none()), "neither snapshot is read again");
+    assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [OLDER, NEWER]);
+    assert_eq!(view.read_with(cx, |v, _| v.net_chars()), Some(2));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_comparison_follows_a_document_open_in_no_pane(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let snap = win.project(cx).read_with(cx, |m, _| {
+        m.project().take_snapshot(&f.a, &notation::read_document("一二"), SnapshotKind::Manual, "", None)
+    });
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_only(&f.a, cx));
+    cx.run_until_parked();
+    let view = press_compare(cx, &win, snap);
+    let project = win.project(cx);
+    assert!(project.read_with(cx, |m, _| m.open_doc(&f.a).is_none()), "the current text is the file's");
+    let net = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.net_chars());
+    assert_eq!(net(cx), Some(1));
+
+    let file = text_path(&f, &f.a);
+    fs::write(&file, "一二三四\n").unwrap();
+    outside(cx, &win, std::slice::from_ref(&file));
+    assert_eq!(net(cx), Some(1));
+    wait(cx, &win, still());
+    assert_eq!(net(cx), Some(2), "a change made outside Ruqoku shows once the text is still");
+    assert_eq!(compared_text(cx, &view), "一二三四");
+
+    fs::write(&file, "一二三四五\n").unwrap();
+    outside(cx, &win, std::slice::from_ref(&file));
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    wait(cx, &win, still());
+    assert!(view.read_with(cx, |v, _| v.failure().is_some() && v.keyboard_editor().is_none()), "says why it cannot");
+
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, "一二三四五六\n").unwrap();
+    outside(cx, &win, std::slice::from_ref(&file));
+    wait(cx, &win, still());
+    assert_eq!(net(cx), Some(4), "and compares again once it can");
+    win.close(cx);
+}
+
 #[gpui::test]
 fn imported_fonts_preview_in_their_own_typeface(cx: &mut TestAppContext) {
     use ruqoku_core::font::FamilyId;
