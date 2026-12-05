@@ -23,13 +23,14 @@ use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::nav::{NavEntry, NavHistory};
 use ruqoku_core::outline::OutlineConfig;
-use ruqoku_core::project::{ItemId, ItemKind, MetaChange, Project, WritingMode, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, MetaChange, Project, SnapshotId, SnapshotInfo, WritingMode, display_title};
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, PaneState, ViewKind};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, Translate, ViewSelection};
 
 use crate::actions::CloseFind;
 use crate::cards::{CardsEvent, CardsView};
+use crate::compare_view::{CompareEvent, CompareView};
 use crate::notices::Notices;
 use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::project::{DocState, ProjectEvent, ProjectModel};
@@ -60,6 +61,8 @@ pub enum PaneEvent {
     /// The find bar, opened from project search, went past the last match
     /// or before the first: the next or previous result goes on (SR-4).
     FindBeyond { forward: bool },
+    /// "Restore this version" was pressed in the compare view (SN-5).
+    RestoreSnapshot { item: ItemId, snapshot: SnapshotId },
 }
 
 /// The pane whose width slider is dragged; every pane's slider sees the drag.
@@ -92,6 +95,10 @@ enum PaneContent {
     Outline {
         subject: Vec<ItemId>,
         view: Entity<OutlineView>,
+    },
+    Compare {
+        item: ItemId,
+        view: Entity<CompareView>,
     },
 }
 
@@ -171,6 +178,9 @@ impl Pane {
                 PaneContent::Outline { view, .. } => {
                     view.read(cx).focus_handle(cx).focus(window, cx);
                 }
+                PaneContent::Compare { view, .. } => {
+                    view.read(cx).focus_handle(cx).focus(window, cx);
+                }
                 _ => {}
             }),
             cx.observe_in(&project, window, |this: &mut Self, _, window, cx| {
@@ -217,7 +227,7 @@ impl Pane {
     /// caret (CV-8).
     pub fn item(&self) -> Option<&ItemId> {
         match &self.content {
-            PaneContent::Editor { item, .. } => Some(item),
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => Some(item),
             PaneContent::Continuous { item, .. } => item.as_ref(),
             PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => None,
         }
@@ -257,10 +267,17 @@ impl Pane {
         matches!(self.content, PaneContent::Outline { .. })
     }
 
+    pub fn compare(&self) -> Option<&Entity<CompareView>> {
+        match &self.content {
+            PaneContent::Compare { view, .. } => Some(view),
+            _ => None,
+        }
+    }
+
     pub fn view_kind(&self) -> Option<ViewKind> {
         match &self.content {
             PaneContent::Empty => None,
-            PaneContent::Editor { .. } => Some(ViewKind::Editor),
+            PaneContent::Editor { .. } | PaneContent::Compare { .. } => Some(ViewKind::Editor),
             PaneContent::Continuous { .. } => Some(ViewKind::Continuous),
             PaneContent::Cards { .. } => Some(ViewKind::Cards),
             PaneContent::Outline { .. } => Some(ViewKind::Outline),
@@ -270,7 +287,7 @@ impl Pane {
     pub fn subject(&self) -> Vec<ItemId> {
         match &self.content {
             PaneContent::Empty => Vec::new(),
-            PaneContent::Editor { item, .. } => vec![item.clone()],
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => vec![item.clone()],
             PaneContent::Continuous { subject, .. }
             | PaneContent::Cards { subject, .. }
             | PaneContent::Outline { subject, .. } => subject.clone(),
@@ -282,7 +299,9 @@ impl Pane {
     pub fn subject_view(&self) -> Option<(ItemId, ViewKind)> {
         match &self.content {
             PaneContent::Empty => None,
-            PaneContent::Editor { item, .. } => Some((item.clone(), ViewKind::Editor)),
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
+                Some((item.clone(), ViewKind::Editor))
+            }
             PaneContent::Continuous { subject, .. } => match subject.as_slice() {
                 [one] => Some((one.clone(), ViewKind::Continuous)),
                 _ => None,
@@ -329,7 +348,7 @@ impl Pane {
     /// keeps open (§20.6).
     pub fn shown_items(&self) -> Vec<ItemId> {
         match &self.content {
-            PaneContent::Editor { item, .. } => vec![item.clone()],
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => vec![item.clone()],
             PaneContent::Continuous { members, .. } => members.clone(),
             PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => Vec::new(),
         }
@@ -339,15 +358,23 @@ impl Pane {
         match &self.content {
             PaneContent::Editor { item, .. } => item == id,
             PaneContent::Continuous { members, .. } => members.contains(id),
-            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => false,
+            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } | PaneContent::Compare { .. } => {
+                false
+            }
         }
     }
 
     pub fn editor(&self) -> Option<&Entity<EditorView>> {
         match &self.content {
             PaneContent::Editor { editor, .. } | PaneContent::Continuous { editor, .. } => editor.as_ref(),
-            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => None,
+            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } | PaneContent::Compare { .. } => {
+                None
+            }
         }
+    }
+
+    fn shown_editor(&self, cx: &App) -> Option<Entity<EditorView>> {
+        self.editor().or_else(|| self.compare()?.read(cx).editor()).cloned()
     }
 
     /// Text on its way: documents being read for the view.
@@ -440,7 +467,7 @@ impl Pane {
                 locked: self.locked,
                 open_in_other: self.open_in_other,
             },
-            PaneContent::Editor { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
                 carets.extend(self.caret(cx));
                 PaneState {
                     item: Some(item.clone()),
@@ -525,7 +552,7 @@ impl Pane {
     }
 
     pub fn mode(&self, cx: &App) -> Option<WritingMode> {
-        self.editor().map(|e| e.read(cx).mode())
+        self.shown_editor(cx).map(|e| e.read(cx).mode())
     }
 
     pub fn caret(&self, cx: &App) -> Option<(ItemId, CaretState)> {
@@ -746,7 +773,7 @@ impl Pane {
                 self.open_outline(subject, window, cx);
                 self.focus(window, cx);
             }
-            PaneContent::Editor { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
                 let id = item.clone();
                 let (container, parent) = {
                     let p = self.project.read(cx).project();
@@ -778,7 +805,7 @@ impl Pane {
                 self.open_cards(subject, window, cx);
                 self.focus(window, cx);
             }
-            PaneContent::Editor { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
                 let id = item.clone();
                 let (container, parent) = {
                     let p = self.project.read(cx).project();
@@ -801,7 +828,7 @@ impl Pane {
     pub fn toggle_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.content {
             PaneContent::Empty => {}
-            PaneContent::Editor { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
                 let id = item.clone();
                 let at = self.selection(cx).map(|s| s.head.pos);
                 self.open_continuous(vec![id.clone()], window, cx);
@@ -833,7 +860,7 @@ impl Pane {
     fn here(&self, cx: &App) -> Option<NavEntry> {
         match &self.content {
             PaneContent::Empty => None,
-            PaneContent::Editor { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
                 let caret = self.caret(cx).map(|(_, c)| c).or_else(|| self.carets.get(item).copied());
                 Some(NavEntry {
                     view: ViewKind::Editor,
@@ -1101,7 +1128,7 @@ impl Pane {
                     self.refresh_members(window, cx);
                 }
             }
-            PaneContent::Editor { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
                 if self.project.read(cx).project().item(item).is_none() {
                     self.content = PaneContent::Empty;
                     self.content_subs.clear();
@@ -1308,26 +1335,74 @@ impl Pane {
             e
         });
         self.content_subs = vec![
-            cx.subscribe(&editor, |this: &mut Self, _, ev: &EditorEvent, cx| match ev {
-                EditorEvent::Hint(s) => this.notices.update(cx, |n, cx| n.text(s.clone(), cx)),
-                EditorEvent::ModeChanged(m) => {
-                    this.mode = Some(*m);
-                    cx.emit(PaneEvent::Changed);
-                }
-                EditorEvent::ZoomChanged(z) => {
-                    this.zoom = *z;
-                    cx.emit(PaneEvent::Changed);
-                }
-                EditorEvent::SelectionChanged => this.caret_moved(cx),
-                EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
-                EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
-                EditorEvent::Snapshot { item, before, reason } => {
-                    this.project.update(cx, |p, cx| p.auto_snapshot(item, before, *reason, cx));
-                }
-            }),
+            cx.subscribe(&editor, |this: &mut Self, _, ev: &EditorEvent, cx| this.editor_event(ev, cx)),
             cx.observe(&editor, |_, _, cx| cx.notify()),
         ];
         editor
+    }
+
+    fn editor_event(&mut self, ev: &EditorEvent, cx: &mut Context<Self>) {
+        match ev {
+            EditorEvent::Hint(s) => self.notices.update(cx, |n, cx| n.text(s.clone(), cx)),
+            EditorEvent::ModeChanged(m) => {
+                self.mode = Some(*m);
+                cx.emit(PaneEvent::Changed);
+            }
+            EditorEvent::ZoomChanged(z) => {
+                self.zoom = *z;
+                cx.emit(PaneEvent::Changed);
+            }
+            EditorEvent::SelectionChanged => self.caret_moved(cx),
+            EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
+            EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
+            EditorEvent::Snapshot { item, before, reason } => {
+                self.project.update(cx, |p, cx| p.auto_snapshot(item, before, *reason, cx));
+            }
+        }
+    }
+
+    /// Shows `snapshot` of `item` against its current text in place of the
+    /// pane's view (SN-6), in the pane's writing mode and zoom.
+    pub fn compare_snapshot(
+        &mut self,
+        item: ItemId,
+        snapshot: SnapshotInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave(|e| e.view == ViewKind::Editor && e.item.as_ref() == Some(&item), cx);
+        self.reset(window, cx);
+        self.find = None;
+        let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
+        let (project, zoom, id) = (self.project.clone(), self.zoom, snapshot.id.clone());
+        let view = cx.new(|cx| CompareView::new(&project, item.clone(), snapshot, mode, zoom, window, cx));
+        let restored = item.clone();
+        self.content_subs = vec![
+            cx.subscribe_in(&view, window, move |this: &mut Self, _, ev: &CompareEvent, window, cx| match ev {
+                CompareEvent::Editor(ev) => this.editor_event(ev, cx),
+                CompareEvent::Restore => {
+                    cx.emit(PaneEvent::RestoreSnapshot { item: restored.clone(), snapshot: id.clone() });
+                    this.close_compare(window, cx);
+                }
+                CompareEvent::Close => this.close_compare(window, cx),
+            }),
+            cx.observe(&view, |_, _, cx| cx.notify()),
+        ];
+        self.content = PaneContent::Compare { item, view };
+        cx.emit(PaneEvent::Changed);
+        cx.notify();
+    }
+
+    /// Back from the compare view to the document it compared.
+    pub fn close_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneContent::Compare { item, .. } = &self.content else { return };
+        let item = item.clone();
+        let focused = self.focus.contains_focused(window, cx);
+        self.reset(window, cx);
+        self.load(&item, window, cx);
+        if focused {
+            self.focus(window, cx);
+        }
     }
 
     fn after_editor_shown(&mut self, cx: &mut Context<Self>) {
@@ -1410,6 +1485,7 @@ impl Pane {
             }
             PaneContent::Cards { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
             PaneContent::Outline { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
+            PaneContent::Compare { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
             _ => self.focus.focus(window, cx),
         }
     }
@@ -1422,6 +1498,7 @@ impl Pane {
         self.editor_focused(window, cx)
             || self.cards().is_some_and(|v| v.read(cx).focus_handle(cx).contains_focused(window, cx))
             || self.outline().is_some_and(|v| v.read(cx).focus_handle(cx).contains_focused(window, cx))
+            || self.compare().is_some_and(|v| v.read(cx).contains_focused(window, cx))
     }
 
     pub fn arrange(&mut self, marked: bool, can_split: bool, can_close: bool, cx: &mut Context<Self>) {
@@ -1444,7 +1521,7 @@ impl Pane {
     }
 
     pub fn toggle_mode(&mut self, cx: &mut Context<Self>) {
-        if let Some(e) = self.editor() {
+        if let Some(e) = self.shown_editor(cx) {
             e.update(cx, |e, cx| {
                 let m = e.mode().toggled();
                 e.set_mode(m, cx);
@@ -1616,7 +1693,7 @@ impl Pane {
         let p = self.project.read(cx).project();
         let single = match &self.content {
             PaneContent::Empty => return (Vec::new(), String::new()),
-            PaneContent::Editor { item, .. } => item,
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => item,
             PaneContent::Continuous { subject, .. }
             | PaneContent::Cards { subject, .. }
             | PaneContent::Outline { subject, .. } => match subject.as_slice() {
@@ -1721,7 +1798,7 @@ impl Pane {
         let text_kind = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
         let icon = match &self.content {
             PaneContent::Empty => None,
-            PaneContent::Editor { .. } => Some(IconName::FileText),
+            PaneContent::Editor { .. } | PaneContent::Compare { .. } => Some(IconName::FileText),
             PaneContent::Continuous { subject, .. }
             | PaneContent::Cards { subject, .. }
             | PaneContent::Outline { subject, .. } => match subject.as_slice() {
@@ -1844,11 +1921,30 @@ impl Pane {
         )
     }
 
+    fn mode_button(&self, mode: WritingMode, cx: &mut Context<Self>) -> Button {
+        let lang = cx.lang();
+        let (mode_label, mode_name) = match mode {
+            WritingMode::Vertical => (lang.t("mode.toggle_v"), lang.t("mode.vertical")),
+            WritingMode::Horizontal => (lang.t("mode.toggle_h"), lang.t("mode.horizontal")),
+        };
+        Button::new("pane-mode")
+            .ghost()
+            .small()
+            .label(mode_label)
+            .accessibility_label(mode_name)
+            .tooltip(widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                // Buttons don't take focus, so the pane takes it (PN-4).
+                this.focus(window, cx);
+                this.toggle_mode(cx);
+            }))
+    }
+
     fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let current = self.view_kind();
         let editor_target: Option<ItemId> = match &self.content {
-            PaneContent::Editor { item, .. } => Some(item.clone()),
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => Some(item.clone()),
             PaneContent::Continuous { item, .. } => item.clone(),
             PaneContent::Cards { subject, .. } | PaneContent::Outline { subject, .. } => match subject.as_slice() {
                 [one] if self.project.read(cx).project().item(one).is_some_and(|it| it.kind == ItemKind::Text) => {
@@ -1870,6 +1966,7 @@ impl Pane {
                     .selected(active)
                     .toggled(active)
                     .on_click(cx.listener(move |this, _, window, cx| match this.view_kind() {
+                        Some(ViewKind::Editor) if this.compare().is_some() => this.close_compare(window, cx),
                         Some(ViewKind::Editor) => this.focus(window, cx),
                         Some(ViewKind::Continuous) => this.toggle_view(window, cx),
                         Some(ViewKind::Cards) | Some(ViewKind::Outline) => {
@@ -2321,6 +2418,18 @@ impl Render for Pane {
                 .child(div().flex_1().min_h_0().child(view));
         }
 
+        if let PaneContent::Compare { view, .. } = &self.content {
+            let view = view.clone();
+            let mode = view.read(cx).editor().map(|e| e.read(cx).mode());
+            let title = self.render_title(false, cx);
+            let view_switch = self.view_switch(cx);
+            let mode_button = mode.map(|m| self.mode_button(m, cx));
+            let header = header.child(title).child(
+                div().flex_none().flex().items_center().gap_1().child(view_switch).children(mode_button).child(menu),
+            );
+            return root.child(header).child(div().flex_1().min_h_0().child(view));
+        }
+
         let Some(editor) = self.editor().cloned() else {
             let message = if !self.pending.is_empty() {
                 lang.t("pane.loading")
@@ -2359,10 +2468,6 @@ impl Render for Pane {
             (e.mode(), e.zoom(), e.caret_source().read(cx).buffer().is_read_only())
         };
         let find = self.render_find(cx);
-        let (mode_label, mode_name) = match mode {
-            WritingMode::Vertical => (lang.t("mode.toggle_v"), lang.t("mode.vertical")),
-            WritingMode::Horizontal => (lang.t("mode.toggle_h"), lang.t("mode.horizontal")),
-        };
         let view_switch = self.view_switch(cx);
         let title = self.render_title(read_only, cx);
         let header = header.child(title).child(
@@ -2372,19 +2477,7 @@ impl Render for Pane {
                 .items_center()
                 .gap_1()
                 .child(view_switch)
-                .child(
-                    Button::new("pane-mode")
-                        .ghost()
-                        .small()
-                        .label(mode_label)
-                        .accessibility_label(mode_name)
-                        .tooltip(widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            // Buttons don't take focus, so the pane takes it (PN-4).
-                            this.focus(window, cx);
-                            this.toggle_mode(cx);
-                        })),
-                )
+                .child(self.mode_button(mode, cx))
                 .child(menu),
         );
         let where_ = self.is_continuous().then(|| {

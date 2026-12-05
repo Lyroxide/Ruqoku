@@ -36,7 +36,7 @@ impl Changes {
         let (g, scroll, pitch) = (c.geom, c.scroll, c.geom.style.pitch);
         let first = self.marks.partition_point(|m| m.para < para);
         for m in self.marks[first..].iter().take_while(|m| m.para == para) {
-            let Some((lines, readings)) = covered(&m.extent, p, l, g.style.line_length) else { continue };
+            let Some(covered) = covered(&m.extent, p, l, g.style.line_length) else { continue };
             let current = self.current == Some(m.change);
             let ink = match m.kind {
                 MarkKind::Inserted => f.inserted,
@@ -51,9 +51,11 @@ impl Changes {
                 color: ink,
                 wavy: false,
             };
-            for (line, i0, i1) in lines {
+            for &(line, i0, i1) in &covered.tinted {
                 let b0 = pb + line as f32 * pitch;
                 f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), tint));
+            }
+            for &(line, i0, i1) in &covered.lined {
                 let (e0, e1) = l.line_em(line);
                 let b = match m.kind {
                     MarkKind::Inserted => pb + e1 + 1.5,
@@ -63,23 +65,26 @@ impl Changes {
             }
             if m.kind == MarkKind::Deleted {
                 let through = |rb: &&RubyBox| stroke(rb.inline0, rb.inline1, pb + (rb.block0 + rb.block1) / 2.0);
-                f.lines.extend(readings.iter().map(through));
+                f.lines.extend(covered.readings.iter().map(through));
             }
         }
     }
 }
 
-fn covered<'l>(
-    extent: &Extent,
-    p: &Paragraph,
-    l: &'l ParagraphLayout,
-    measure: f32,
-) -> Option<(Vec<(usize, f32, f32)>, Vec<&'l RubyBox>)> {
+struct Covered<'l> {
+    tinted: Vec<(usize, f32, f32)>,
+    lined: Vec<(usize, f32, f32)>,
+    readings: Vec<&'l RubyBox>,
+}
+
+fn covered<'l>(extent: &Extent, p: &Paragraph, l: &'l ParagraphLayout, measure: f32) -> Option<Covered<'l>> {
     match extent {
         Extent::Paragraph => {
-            let full = |line: usize| l.lines.get(line).map_or(0.0, |x| x.extent).max(measure);
-            let lines = (0..l.line_count()).map(|line| (line, 0.0, full(line))).collect();
-            Some((lines, l.rubies.iter().collect()))
+            let whole_line = |line: usize| l.lines.get(line).map_or(0.0, |x| x.extent).max(measure);
+            let tinted: Vec<_> = (0..l.line_count()).map(|line| (line, 0.0, whole_line(line))).collect();
+            let text = l.range_rects(0..p.text.len());
+            let lined = if text.is_empty() { tinted.clone() } else { text };
+            Some(Covered { tinted, lined, readings: l.rubies.iter().collect() })
         }
         Extent::Range(r) => {
             p.text.get(r.clone())?;
@@ -91,7 +96,7 @@ fn covered<'l>(
                     (at.1, at.2) = (at.1.min(rb.inline0), at.2.max(rb.inline1));
                 }
             }
-            Some((lines, readings))
+            Some(Covered { tinted: lines.clone(), lined: lines, readings })
         }
     }
 }

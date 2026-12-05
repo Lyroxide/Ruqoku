@@ -280,6 +280,8 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::Merge", "cmd.merge", W, &[(W, Any, "secondary-shift-m")]),
     shown("ruqoku::TakeSnapshot", "cmd.take_snapshot", W, &[(W, Any, "secondary-shift-s")]),
     shown("ruqoku::TakeSnapshotTitled", "cmd.take_snapshot_titled", W, &[]),
+    shown("ruqoku::NextChange", "cmd.next_change", Scope::Compare, &[(Scope::Compare, Any, "f7")]),
+    shown("ruqoku::PreviousChange", "cmd.previous_change", Scope::Compare, &[(Scope::Compare, Any, "shift-f7")]),
     shown("ruqoku::QuickOpen", "cmd.quick_open", W, &[(W, Any, "secondary-p")]),
     shown("ruqoku::CommandPalette", "cmd.command_palette", W, &[(W, Any, "secondary-shift-p")]),
     shown("ruqoku::Find", "cmd.find", W, &[(W, Any, "secondary-f")]),

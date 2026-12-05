@@ -57,6 +57,8 @@ gpui_kit::actions!(
         Merge,
         TakeSnapshot,
         TakeSnapshotTitled,
+        NextChange,
+        PreviousChange,
         QuickOpen,
         CommandPalette,
         Find,

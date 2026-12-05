@@ -50,10 +50,12 @@ pub enum Scope {
     Chooser,
     Settings,
     RubyPopover,
+    /// The compare view of a snapshot (§9).
+    Compare,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 11] = [
+    pub const ALL: [Scope; 12] = [
         Scope::Global,
         Scope::Workspace,
         Scope::Editor,
@@ -65,6 +67,7 @@ impl Scope {
         Scope::Chooser,
         Scope::Settings,
         Scope::RubyPopover,
+        Scope::Compare,
     ];
 
     /// The table name in `keymap.toml`.
@@ -81,6 +84,7 @@ impl Scope {
             Scope::Chooser => "chooser",
             Scope::Settings => "settings",
             Scope::RubyPopover => "ruby-popover",
+            Scope::Compare => "compare",
         }
     }
 
@@ -102,6 +106,7 @@ impl Scope {
             Scope::Chooser => "scope.chooser",
             Scope::Settings => "scope.settings",
             Scope::RubyPopover => "scope.ruby_popover",
+            Scope::Compare => "scope.compare",
         }
     }
 

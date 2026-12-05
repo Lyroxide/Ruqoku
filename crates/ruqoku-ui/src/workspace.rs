@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
-use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, SnapshotInfo, display_title};
 use ruqoku_core::search::{Field, ItemText, Matcher};
 use ruqoku_core::save_queue::{Failure, SaveQueue};
 use ruqoku_core::layout::{self, Layout, MAX_PANES};
@@ -196,8 +196,9 @@ impl Workspace {
                     ws.update_inspector(window, cx);
                 }
             }),
-            cx.subscribe(&inspector, |ws: &mut Self, _, ev: &InspectorEvent, cx| match ev {
+            cx.subscribe_in(&inspector, window, |ws: &mut Self, _, ev: &InspectorEvent, window, cx| match ev {
                 InspectorEvent::Changed => ws.save_state(cx),
+                InspectorEvent::Compare { item, snapshot } => ws.compare_snapshot(item, snapshot, window, cx),
             }),
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
@@ -551,7 +552,28 @@ impl Workspace {
                 self.save_state(cx);
             }
             PaneEvent::FindBeyond { forward } => self.find_beyond(i, *forward, window, cx),
+            PaneEvent::RestoreSnapshot { item, snapshot } => {
+                let (item, snapshot) = (item.clone(), snapshot.clone());
+                self.inspector.update(cx, |i, cx| i.restore_snapshot(item, snapshot, window, cx));
+            }
         }
+    }
+
+    fn compare_snapshot(
+        &mut self,
+        item: &ItemId,
+        snapshot: &SnapshotInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown_here = self.active_pane().read(cx).item() == Some(item);
+        let Some(i) = (if shown_here { Some(self.active) } else { self.unlocked_pane(window, cx) }) else { return };
+        let Some(pane) = self.pane_at(i) else { return };
+        pane.update(cx, |p, cx| {
+            p.compare_snapshot(item.clone(), snapshot.clone(), window, cx);
+            p.focus(window, cx);
+        });
+        self.activate_pane(i, window, cx);
     }
 
     fn activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -610,7 +632,7 @@ impl Workspace {
         } else {
             match view {
                 ViewKind::Editor => {
-                    if view_kind != Some(ViewKind::Editor) || pane.read(cx).item() != Some(id) {
+                    if view_kind != Some(ViewKind::Editor) || !shows {
                         pane.update(cx, |p, cx| p.open(id, window, cx));
                     }
                 }
@@ -865,7 +887,8 @@ impl Workspace {
 
     pub fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
-        if pane.read(cx).editor().is_some() || pane.read(cx).is_cards() || pane.read(cx).is_outline() {
+        let p = pane.read(cx);
+        if p.editor().is_some() || p.is_cards() || p.is_outline() || p.compare().is_some() {
             pane.update(cx, |p, cx| p.focus(window, cx));
         } else {
             self.tree.read(cx).focus_handle(cx).focus(window, cx);
@@ -1156,7 +1179,14 @@ impl Workspace {
                     let scope = command(id).map(|c| c.scope);
                     let pane_scope = matches!(
                         scope,
-                        Some(Scope::Editor | Scope::EditorHorizontal | Scope::EditorVertical | Scope::Cards | Scope::Outline)
+                        Some(
+                            Scope::Editor
+                                | Scope::EditorHorizontal
+                                | Scope::EditorVertical
+                                | Scope::Cards
+                                | Scope::Outline
+                                | Scope::Compare
+                        )
                     );
                     let tree_scope = scope == Some(Scope::Tree);
                     let left_focus_mode = tree_scope && ws.leave_for_chrome(window, cx);

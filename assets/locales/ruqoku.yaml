@@ -509,6 +509,8 @@ cmd.split_with_title: {en: "Split with selection as title", ja: "選択範囲を
 cmd.merge: {en: "Merge documents", ja: "文書を結合"}
 cmd.take_snapshot: {en: "Take snapshot", ja: "スナップショットを撮る"}
 cmd.take_snapshot_titled: {en: "Take snapshot with title", ja: "題を付けてスナップショットを撮る"}
+cmd.next_change: {en: "Next change", ja: "次の変更箇所"}
+cmd.previous_change: {en: "Previous change", ja: "前の変更箇所"}
 cmd.quick_open: {en: "Quick open", ja: "クイックオープン"}
 cmd.command_palette: {en: "Command palette", ja: "コマンドパレット"}
 cmd.find: {en: "Find", ja: "検索"}
@@ -564,6 +566,7 @@ scope.outline: {en: "Outline", ja: "アウトライン"}
 scope.chooser: {en: "Lists", ja: "一覧"}
 scope.settings: {en: "Settings", ja: "設定"}
 scope.ruby_popover: {en: "Ruby box", ja: "ルビ入力欄"}
+scope.compare: {en: "Compare view", ja: "比較表示"}
 
 # Panes, documents and finding (§4.4, §4.8, §6.6, §9)
 pane.split_down: {en: "Split down", ja: "下に分割"}
@@ -774,8 +777,19 @@ inspector.restore: {en: "Restore this snapshot", ja: "このスナップショ�
 inspector.undo_restore: {en: "Undo restore", ja: "復元を取り消す"}
 inspector.delete: {en: "Delete", ja: "削除"}
 inspector.delete_snapshot: {en: "Delete this snapshot permanently?", ja: "このスナップショットを完全に削除しますか？"}
+inspector.compare: {en: "Compare with the current text", ja: "現在の本文と比べる"}
 snapshot.restored: {en: "Snapshot restored", ja: "スナップショットに戻しました"}
 snapshot.taken_n: {en: "Took {n} snapshots", ja: "{n}件のスナップショットを撮りました"}
+compare.against: {en: "{snapshot} ({when}) against the current text", ja: "{snapshot}（{when}）と現在の本文"}
+compare.comparing: {en: "Comparing…", ja: "比較しています…"}
+compare.failed: {en: "Could not compare: {error}", ja: "比較できませんでした：{error}"}
+compare.no_changes: {en: "No changes", ja: "変更はありません"}
+compare.change_of: {en: "Change {n} of {total}", ja: "全{total}か所中{n}か所目"}
+compare.same_length: {en: "Same length", ja: "文字数は同じ"}
+compare.net: {en: "Characters added, less those removed", ja: "増えた文字数から減った文字数を引いた数"}
+compare.restore: {en: "Restore this version", ja: "この版に戻す"}
+compare.restore_detail: {en: "The current text is kept as a snapshot first", ja: "現在の本文はスナップショットとして残ります"}
+compare.close: {en: "Close", ja: "閉じる"}
 split.one_document: {en: "Select text within one document to use it as the title", ja: "題にする文字列は一つの文書の中で選んでください"}
 
 # Find and replace, project search (§5.12, §8.2)

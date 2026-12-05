@@ -1442,7 +1442,7 @@ fn a_deletion_is_tinted_red_and_struck_through(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_added_paragraph_is_marked_to_the_end_of_every_line(cx: &mut TestAppContext) {
+fn an_added_paragraph_is_tinted_across_every_line_and_underlined_along_its_text(cx: &mut TestAppContext) {
     setup(cx);
     ten_per_line(cx);
     let m = model(cx, &format!("前\n{}\n後", "あ".repeat(15)), plain_assists());
@@ -1461,8 +1461,9 @@ fn an_added_paragraph_is_marked_to_the_end_of_every_line(cx: &mut TestAppContext
         let [(Hue::Green, la, _), (Hue::Green, lb, _)] = p.lines[..] else {
             panic!("{mode:?}: a green line under each line, not {:?}", p.lines)
         };
+        let five_characters = LineBox { i1: first.i0 + 5.0 * (first.i1 - first.i0), ..b };
         assert_under(mode, la, a, first);
-        assert_under(mode, lb, b, second);
+        assert_under(mode, lb, five_characters, second);
     }
 }
 

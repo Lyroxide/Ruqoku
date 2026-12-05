@@ -13,6 +13,7 @@ pub mod context {
     pub const SETTINGS: &str = "RqSettings";
     pub const EDITOR: &str = "RqEditor";
     pub const RUBY_POPOVER: &str = "RqRubyPopover";
+    pub const COMPARE: &str = "RqCompare";
     /// Set beside [`EDITOR`] in vertical writing, where the arrow keys turn.
     pub const VERTICAL: &str = "vertical";
     /// Set beside [`EDITOR`] while a composition is active; no editor
@@ -35,6 +36,7 @@ pub fn predicate(scope: Scope) -> Option<String> {
         Scope::Chooser => CHOOSER.to_string(),
         Scope::Settings => SETTINGS.to_string(),
         Scope::RubyPopover => RUBY_POPOVER.to_string(),
+        Scope::Compare => COMPARE.to_string(),
     })
 }
 

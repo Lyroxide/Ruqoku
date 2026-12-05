@@ -28,11 +28,13 @@ use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
 use crate::widgets::{self, IconButton};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum InspectorEvent {
     /// The tab or the synopsis's share of its tab changed: saved with the
     /// layout (SH-2).
     Changed,
+    /// Compare was pressed on a snapshot of `item` (SN-6).
+    Compare { item: ItemId, snapshot: SnapshotInfo },
 }
 
 #[derive(Clone)]
@@ -594,10 +596,17 @@ impl Inspector {
         }
     }
 
-    /// Restores a snapshot of the document shown (SN-5), as its Restore
-    /// button does.
-    pub fn restore_snapshot(&mut self, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.one().cloned() else { return };
+    /// Asks for the compare view of a snapshot of the document shown against
+    /// its current text (SN-6), as its Compare button does.
+    pub fn compare(&mut self, snapshot: SnapshotInfo, cx: &mut Context<Self>) {
+        if let Some(item) = self.one().cloned() {
+            cx.emit(InspectorEvent::Compare { item, snapshot });
+        }
+    }
+
+    /// Restores a snapshot of a document (SN-5), as the Restore buttons of
+    /// the snapshot list and of the compare view do.
+    pub fn restore_snapshot(&mut self, id: ItemId, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         let snaps = p.snapshots(&id);
         let open = self.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone());
@@ -1046,13 +1055,7 @@ impl Inspector {
             list = list.child(div().text_xs().text_color(c.muted).child(lang.t("inspector.no_snapshots")));
         }
         for s in &self.snapshots {
-            let title = if let Some(r) = s.reason {
-                if s.title.is_empty() { lang.t(r.key()) } else { format!("{} · {}", lang.t(r.key()), s.title) }
-            } else if !s.title.is_empty() {
-                s.title.clone()
-            } else {
-                lang.t("inspector.manual_snapshot")
-            };
+            let title = snapshot_title(s, lang);
             let when = s.taken.map(|t| lang.format_timestamp(t)).unwrap_or_default();
             let diff = now.map(|n| {
                 let d = n as i64 - s.chars as i64;
@@ -1062,7 +1065,7 @@ impl Inspector {
                     d => format!("−{}", i18n::format_int(d.unsigned_abs() as usize)),
                 }
             });
-            let (r_id, d_id) = (s.id.clone(), s.id.clone());
+            let (r_id, d_id, compared) = (s.id.clone(), s.id.clone(), s.clone());
             let chars = lang.format_chars(s.chars);
             let detail = match diff {
                 Some(d) => lang.t_args("inspector.snapshot_detail_diff", &[("when", &when), ("chars", &chars), ("diff", &d)]),
@@ -1094,12 +1097,21 @@ impl Inspector {
                             .flex()
                             .flex_none()
                             .child(
+                                Button::new(SharedString::from(format!("snap-c-{}", s.id.as_str())))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon_tip(IconName::Eye, lang.t("inspector.compare"))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.compare(compared.clone(), cx))),
+                            )
+                            .child(
                                 Button::new(SharedString::from(format!("snap-r-{}", s.id.as_str())))
                                     .ghost()
                                     .xsmall()
                                     .icon_tip(IconName::Undo2, lang.t("inspector.restore"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.restore_snapshot(r_id.clone(), window, cx)
+                                        if let Some(id) = this.one().cloned() {
+                                            this.restore_snapshot(id, r_id.clone(), window, cx)
+                                        }
                                     })),
                             )
                             .child(
@@ -1157,6 +1169,16 @@ impl Inspector {
             })
             .child(list)
             .into_any_element()
+    }
+}
+
+pub(crate) fn snapshot_title(s: &SnapshotInfo, lang: i18n::Lang) -> String {
+    if let Some(r) = s.reason {
+        if s.title.is_empty() { lang.t(r.key()) } else { format!("{} · {}", lang.t(r.key()), s.title) }
+    } else if !s.title.is_empty() {
+        s.title.clone()
+    } else {
+        lang.t("inspector.manual_snapshot")
     }
 }
 

@@ -148,6 +148,8 @@ const DOCUMENT_ITEMS: &[Entry] = &[
     cmd("cmd.take_snapshot", "ruqoku::TakeSnapshot", || Box::new(TakeSnapshot)),
     cmd("cmd.take_snapshot_titled", "ruqoku::TakeSnapshotTitled", || Box::new(TakeSnapshotTitled)),
     cmd("cmd.open_snapshots", "ruqoku::OpenSnapshots", || Box::new(OpenSnapshots)),
+    cmd("cmd.next_change", "ruqoku::NextChange", || Box::new(NextChange)),
+    cmd("cmd.previous_change", "ruqoku::PreviousChange", || Box::new(PreviousChange)),
     Entry::Separator,
     cmd("cmd.split_at_caret", "ruqoku::SplitAtCaret", || Box::new(SplitAtCaret)),
     cmd("cmd.split_with_title", "ruqoku::SplitWithTitle", || Box::new(SplitWithTitle)),

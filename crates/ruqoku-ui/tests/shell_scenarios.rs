@@ -19,8 +19,8 @@ use ruqoku_core::keymap::{Keymap, Keys, Overrides, Scope, command};
 use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::notation;
 use ruqoku_core::project::{
-    DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotKind, Template, TextKind, ValueKind,
-    WritingMode,
+    DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotInfo, SnapshotKind, Template, TextKind,
+    ValueKind, WritingMode,
 };
 use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
@@ -30,6 +30,7 @@ use ruqoku_editor::view::{DocPos, ViewSelection};
 use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, FindQuery, Translate};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::app::toggle_language;
+use ruqoku_ui::compare_view::CompareView;
 use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
@@ -3137,6 +3138,150 @@ fn palette_dispatches_tree_commands_while_editing(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+const OLDER: &str = "甲乙丙丁\n戊己庚\n辛壬癸";
+const NEWER: &str = "甲丙丁\n戊己庚子\n辛壬癸丑寅";
+
+fn start_comparing(cx: &mut TestAppContext) -> (Fixture, Win) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, NEWER, "犬");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    (f, win)
+}
+
+fn compare_with(cx: &mut TestAppContext, win: &Win, id: &ItemId, older: &str) -> Entity<CompareView> {
+    let snap = win.project(cx).read_with(cx, |m, _| {
+        m.project().take_snapshot(id, &notation::read_document(older), SnapshotKind::Manual, "older", None)
+    });
+    press_compare(cx, win, snap)
+}
+
+fn press_compare(cx: &mut TestAppContext, win: &Win, snap: SnapshotInfo) -> Entity<CompareView> {
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    inspector.update(cx, |i, cx| i.compare(snap, cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    win.pane(cx, 0).read_with(cx, |p, _| p.compare().cloned()).expect("the pane shows the compare view")
+}
+
+fn compared_text(cx: &mut TestAppContext, view: &Entity<CompareView>) -> String {
+    view.read_with(cx, |v, cx| v.editor().expect("compared").read(cx).source(0).read(cx).doc().plain_text())
+}
+
+#[gpui::test]
+fn compare_view_steps_through_the_changes(cx: &mut TestAppContext) {
+    let (f, win) = start_comparing(cx);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    assert_eq!(view.read_with(cx, |v, _| (v.changes(), v.net_chars())), (Some(3), Some(2)), "SN-9");
+    assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n辛壬癸丑寅", "both versions in one text (SN-8)");
+    let at = |cx: &mut TestAppContext| {
+        view.read_with(cx, |v, cx| (v.current_change(), v.editor().unwrap().read(cx).selection().head.pos.para))
+    };
+    assert_eq!(at(cx), (Some(0), 0), "the view opens on the first change");
+    win.press(cx, "f7");
+    assert_eq!(at(cx), (Some(1), 1));
+    win.press(cx, "f7");
+    assert_eq!(at(cx), (Some(2), 2));
+    win.press(cx, "f7");
+    assert_eq!(at(cx), (Some(0), 0), "past the last change, round to the first");
+    win.press(cx, "shift-f7");
+    assert_eq!(at(cx), (Some(2), 2), "before the first, round to the last");
+    win.press(cx, "shift-f7");
+    assert_eq!(at(cx), (Some(1), 1));
+
+    let mode = |cx: &mut TestAppContext| {
+        let pane = win.pane(cx, 0);
+        pane.read_with(cx, |p, cx| (p.mode(cx), p.state(cx).mode))
+    };
+    assert_eq!(mode(cx), (Some(WritingMode::Horizontal), None), "the pane's writing mode");
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
+    cx.run_until_parked();
+    assert_eq!(mode(cx), (Some(WritingMode::Vertical), Some(WritingMode::Vertical)), "and the pane keeps it");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn compare_view_copies_but_takes_no_typing(cx: &mut TestAppContext) {
+    let (f, win) = start_comparing(cx);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    let shown = compared_text(cx, &view);
+    win.type_text(cx, "あ");
+    win.press(cx, "backspace enter ctrl-v");
+    assert_eq!(compared_text(cx, &view), shown, "SN-10");
+    win.press(cx, "ctrl-a ctrl-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some(shown));
+    flush(cx, &win);
+    let project = win.project(cx);
+    assert_eq!(project.read_with(cx, |m, cx| m.current_body(&f.a, cx).unwrap().plain_text()), NEWER);
+    assert!(auto_snapshots(cx, &win, &f.a).is_empty());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn restoring_from_the_compare_view_keeps_the_current_text_first(cx: &mut TestAppContext) {
+    let (f, win) = start_comparing(cx);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    view.update(cx, |v, cx| v.restore(cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.compare().is_none()), "the pane shows the document again");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), OLDER);
+    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Restore), NEWER.to_string())], "SN-5");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn an_unreadable_snapshot_says_why_it_cannot_be_compared(cx: &mut TestAppContext) {
+    let (f, win) = start_comparing(cx);
+    let snap = win.project(cx).read_with(cx, |m, _| {
+        m.project().take_snapshot(&f.a, &notation::read_document(OLDER), SnapshotKind::Manual, "", None)
+    });
+    flush(cx, &win);
+    let file = f.root.join("items").join(f.a.to_string()).join("snapshots").join(format!("{}.txt", snap.id.as_str()));
+    fs::remove_file(file).unwrap();
+    let view = press_compare(cx, &win, snap);
+    assert!(view.read_with(cx, |v, _| v.failure().is_some() && v.editor().is_none()));
+    view.update(cx, |v, cx| v.close(cx));
+    cx.run_until_parked();
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), NEWER);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn closing_the_compare_view_returns_to_the_document(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::ViewKind;
+
+    let (f, win) = start_comparing(cx);
+    win.press(cx, "down end");
+    let caret = win.caret(cx, 0);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    let pane = win.pane(cx, 0);
+    let state = pane.read_with(cx, |p, cx| p.state(cx));
+    assert_eq!((state.item.as_ref(), state.view), (Some(&f.a), Some(ViewKind::Editor)), "saved as the document");
+    assert_eq!(state.carets.get(&f.a).map(|c| (c.para, c.off)), Some(caret));
+    assert_eq!(win.inspected(cx), [f.a.clone()]);
+
+    view.update(cx, |v, cx| v.close(cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(pane.read_with(cx, |p, _| p.compare().is_none()));
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), NEWER);
+    assert_eq!(win.caret(cx, 0), caret, "the caret is where it was");
+    assert!(win.editor_focused(cx, 0));
+
+    compare_with(cx, &win, &f.a, OLDER);
+    win.close(cx);
+    let win = open(cx, &f.root);
+    let pane = win.pane(cx, 0);
+    assert!(pane.read_with(cx, |p, _| p.compare().is_none()), "a restart shows the document");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
 #[gpui::test]
 fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
     use ruqoku_core::workspace::InspectorTab;
@@ -3162,7 +3307,7 @@ fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
     let title_of_b = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&f.b).unwrap().title.clone());
 
     project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "乙")).unwrap());
-    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.restore_snapshot(snap, w, cx)));
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.restore_snapshot(f.a.clone(), snap, w, cx)));
     cx.run_until_parked();
     assert_eq!(body(cx), "初稿");
     assert!(offered(cx), "a restore offers Undo restore");
