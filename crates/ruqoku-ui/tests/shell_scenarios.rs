@@ -3741,6 +3741,30 @@ fn a_history_line_that_could_not_be_written_is_shown_and_written_later(cx: &mut 
     assert_eq!(nets, [1, 2], "closing writes both lines");
 }
 
+/// A close that is called off has taken the appends under way, yet a later
+/// append still follows them, so the newest line is the one kept (§19.6).
+#[gpui::test(iterations = 20)]
+fn an_append_after_a_close_request_follows_its_appends(cx: &mut TestAppContext) {
+    use ruqoku_core::writing_history;
+
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    win.type_text(cx, "xy");
+    cx.run_until_parked();
+    let project = win.project(cx);
+    let closing = project.update(cx, |p, cx| p.finish_history(cx));
+    cx.executor().tick();
+    win.type_text(cx, "z");
+    project.update(cx, |p, cx| p.record_history(cx));
+    cx.run_until_parked();
+    drop(closing);
+
+    let nets: Vec<i64> = writing_history::read(&f.root).iter().map(|s| s.manuscript_net.no_whitespace).collect();
+    assert_eq!(nets, [3], "xy, then z");
+    win.close(cx);
+}
+
 #[gpui::test]
 fn the_writing_history_fits_the_smallest_window(cx: &mut TestAppContext) {
     use ruqoku_core::workspace::MIN_WINDOW;

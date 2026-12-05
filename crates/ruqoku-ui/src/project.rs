@@ -101,6 +101,34 @@ impl Daily {
     }
 }
 
+/// Whether the appends a closing project waits for are done, and who waits.
+#[derive(Default)]
+struct Done(std::sync::Mutex<(bool, Option<std::task::Waker>)>);
+
+impl Done {
+    fn poll(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if s.0 {
+            return std::task::Poll::Ready(());
+        }
+        s.1 = Some(cx.waker().clone());
+        std::task::Poll::Pending
+    }
+}
+
+/// Marks the appends done when they end, or are dropped with the project.
+struct SetOnDrop(Arc<Done>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        let mut s = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.0 = true;
+        if let Some(w) = s.1.take() {
+            w.wake();
+        }
+    }
+}
+
 impl EventEmitter<ProjectEvent> for ProjectModel {}
 
 impl ProjectModel {
@@ -442,11 +470,19 @@ impl ProjectModel {
         }
     }
 
-    /// Appends the open segment as it is now and hands over the appends
-    /// under way, for closing the project to wait for (§19.6).
+    /// Appends the open segment as it is now, and resolves once the appends
+    /// under way are done, for closing the project to wait for (§19.6).
+    /// Appends after it still follow them, should the close be called off.
     pub fn finish_history(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.record_history(cx);
-        std::mem::replace(&mut self.history_write, Task::ready(()))
+        let done = Arc::new(Done::default());
+        let set = SetOnDrop(done.clone());
+        let previous = std::mem::replace(&mut self.history_write, Task::ready(()));
+        self.history_write = cx.spawn(async move |_, _| {
+            previous.await;
+            drop(set);
+        });
+        cx.background_spawn(std::future::poll_fn(move |cx| done.poll(cx)))
     }
 
     /// The writing history, read on the background executor (AR-21), with
