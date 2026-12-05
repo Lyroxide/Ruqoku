@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::buffer::{Cause, Delta};
 use crate::count::{CountBasis, Counts};
 use crate::edit::Change;
@@ -11,6 +13,7 @@ use crate::project::ItemId;
 use crate::text;
 use crate::timestamp::{self, Day, Timestamp};
 use crate::util;
+use crate::writing_history::Segment;
 
 /// Active writing time counts gaps up to two minutes between edits (TG-11).
 pub const ACTIVE_IDLE_SECS: i64 = 120;
@@ -272,8 +275,10 @@ impl TargetStatus {
     }
 }
 
-/// Signed count in both count bases (TG-17).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Signed count in both count bases (TG-17), stored as
+/// `[excluding whitespace, including whitespace]` (§19.6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "[i64; 2]", into = "[i64; 2]")]
 pub struct DualCount {
     pub no_whitespace: i64,
     pub all: i64,
@@ -305,8 +310,10 @@ impl DualCount {
     }
 }
 
-/// Unsigned count in both count bases (TG-17).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Unsigned count in both count bases (TG-17), stored as
+/// `[excluding whitespace, including whitespace]` (§19.6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "[usize; 2]", into = "[usize; 2]")]
 pub struct DualUnsigned {
     pub no_whitespace: usize,
     pub all: usize,
@@ -334,6 +341,30 @@ impl DualUnsigned {
 
     pub fn is_zero(self) -> bool {
         self.no_whitespace == 0 && self.all == 0
+    }
+}
+
+impl From<[i64; 2]> for DualCount {
+    fn from([no_whitespace, all]: [i64; 2]) -> Self {
+        DualCount { no_whitespace, all }
+    }
+}
+
+impl From<DualCount> for [i64; 2] {
+    fn from(c: DualCount) -> Self {
+        [c.no_whitespace, c.all]
+    }
+}
+
+impl From<[usize; 2]> for DualUnsigned {
+    fn from([no_whitespace, all]: [usize; 2]) -> Self {
+        DualUnsigned { no_whitespace, all }
+    }
+}
+
+impl From<DualUnsigned> for [usize; 2] {
+    fn from(c: DualUnsigned) -> Self {
+        [c.no_whitespace, c.all]
     }
 }
 
@@ -409,38 +440,94 @@ struct StepEntry {
     /// First seen as an undo: a step made before this session, whose undo
     /// counts as a new edit here and whose redo takes that back.
     inverted: bool,
-    added: DualUnsigned,
-    deleted: DualUnsigned,
+    /// The step's figures in the direction it first took here.
+    counts: DiffCounts,
+    /// Whether that direction is in effect.
+    applied: bool,
+    /// What the step contributed when the open segment began. Taking it back
+    /// is an edit of the segment's own day: undoing on day 2 a step typed on
+    /// day 1 deletes on day 2 (TG-12).
+    carried: DiffCounts,
 }
 
-/// Live writing session ledger built from buffer deltas (TG-9–TG-12, TG-15–TG-17).
-#[derive(Clone, Debug)]
-pub struct SessionLedger {
-    session_id: String,
-    day: Day,
+impl StepEntry {
+    fn in_session(&self) -> DiffCounts {
+        if self.applied { self.counts } else { DiffCounts::ZERO }
+    }
+
+    fn in_segment(&self) -> DiffCounts {
+        if self.applied {
+            let mut own = self.counts;
+            own.inserted.saturating_sub(self.carried.inserted);
+            own.removed.saturating_sub(self.carried.removed);
+            own
+        } else {
+            DiffCounts { inserted: self.carried.removed, removed: self.carried.inserted }
+        }
+    }
+}
+
+/// The figures of a session or of one of its segments (TG-10, TG-11, TG-15).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Tally {
     manuscript_net: DualCount,
-    /// The manuscript net since the current writing day began (TG-6, TG-12).
-    day_net: DualCount,
     other_net: DualCount,
     added: DualUnsigned,
     deleted: DualUnsigned,
     active_secs: u64,
     last_edit_at: Option<i64>,
+}
+
+impl Tally {
+    /// Replaces one step's contribution `before` with `after`.
+    fn shift(&mut self, in_manuscript: bool, before: DiffCounts, after: DiffCounts) {
+        self.added.saturating_sub(before.inserted);
+        self.added.add(after.inserted);
+        self.deleted.saturating_sub(before.removed);
+        self.deleted.add(after.removed);
+        let net = if in_manuscript { &mut self.manuscript_net } else { &mut self.other_net };
+        net.sub_diff(before.inserted, before.removed);
+        net.add_diff(after.inserted, after.removed);
+    }
+
+    fn note_active(&mut self, now_unix: i64) {
+        if let Some(prev) = self.last_edit_at
+            && now_unix > prev
+            && now_unix - prev <= ACTIVE_IDLE_SECS
+        {
+            self.active_secs += (now_unix - prev) as u64;
+        }
+        self.last_edit_at = Some(now_unix);
+    }
+}
+
+/// Live writing session ledger built from buffer deltas (TG-9–TG-12, TG-15–TG-17).
+/// It keeps the open **segment** too: the part of the session within the
+/// current history day, which the writing history records (§19.6).
+#[derive(Clone, Debug)]
+pub struct SessionLedger {
+    session_id: String,
+    day: Day,
+    session: Tally,
+    /// The manuscript net since the current writing day began (TG-6, TG-12).
+    day_net: DualCount,
+    segment: Tally,
+    segment_start: i64,
+    revision: u64,
     steps: HashMap<u64, StepEntry>,
 }
 
 impl SessionLedger {
-    pub fn new(day: Day) -> Self {
+    /// A session opened at `now_unix` on history day `day`.
+    pub fn new(day: Day, now_unix: i64) -> Self {
         SessionLedger {
             session_id: util::new_ulid(),
             day,
-            manuscript_net: DualCount::ZERO,
+            session: Tally::default(),
             day_net: DualCount::ZERO,
-            other_net: DualCount::ZERO,
-            added: DualUnsigned::ZERO,
-            deleted: DualUnsigned::ZERO,
-            active_secs: 0,
-            last_edit_at: None,
+            segment: Tally::default(),
+            segment_start: now_unix,
+            revision: 0,
             steps: HashMap::new(),
         }
     }
@@ -454,7 +541,7 @@ impl SessionLedger {
     }
 
     pub fn manuscript_net(&self) -> DualCount {
-        self.manuscript_net
+        self.session.manuscript_net
     }
 
     pub fn day_net(&self) -> DualCount {
@@ -462,120 +549,132 @@ impl SessionLedger {
     }
 
     pub fn other_net(&self) -> DualCount {
-        self.other_net
+        self.session.other_net
     }
 
     pub fn added(&self) -> DualUnsigned {
-        self.added
+        self.session.added
     }
 
     pub fn deleted(&self) -> DualUnsigned {
-        self.deleted
+        self.session.deleted
     }
 
     pub fn active_secs(&self) -> u64 {
-        self.active_secs
+        self.session.active_secs
     }
 
     pub fn last_edit_at(&self) -> Option<i64> {
-        self.last_edit_at
+        self.session.last_edit_at
     }
 
-    fn apply(&mut self, e: StepEntry, forward: bool) {
-        let mut net = DualCount::ZERO;
-        if forward {
-            self.added.add(e.added);
-            self.deleted.add(e.deleted);
-            net.add_diff(e.added, e.deleted);
-        } else {
-            self.added.saturating_sub(e.added);
-            self.deleted.saturating_sub(e.deleted);
-            net.sub_diff(e.added, e.deleted);
-        }
-        if e.in_manuscript {
-            self.manuscript_net.add(net);
-            self.day_net.add(net);
-        } else {
-            self.other_net.add(net);
-        }
-    }
-
-    fn note_active(&mut self, now_unix: i64) {
-        if let Some(prev) = self.last_edit_at
-            && now_unix > prev
-            && now_unix - prev <= ACTIVE_IDLE_SECS
-        {
-            self.active_secs += (now_unix - prev) as u64;
-        }
-        self.last_edit_at = Some(now_unix);
+    /// Moves on with every counted edit, undo and redo.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn record_delta(&mut self, delta: &Delta, in_manuscript: bool, now_unix: i64) {
         for applied in &delta.applied {
             match applied.cause {
-                Cause::Reset => continue,
-                Cause::Edit { kind, seq } => {
-                    if !kind.counts_as_writing() {
-                        continue;
-                    }
+                Cause::Edit { kind, seq } if kind.counts_as_writing() => {
                     let diff = sum_changes(&applied.changes);
-                    let entry = self.steps.entry(seq).or_insert(StepEntry {
+                    let new = || StepEntry {
                         in_manuscript,
                         inverted: false,
-                        added: DualUnsigned::ZERO,
-                        deleted: DualUnsigned::ZERO,
-                    });
-                    entry.added.add(diff.inserted);
-                    entry.deleted.add(diff.removed);
-                    let part = StepEntry { added: diff.inserted, deleted: diff.removed, ..*entry };
-                    self.apply(part, true);
-                    self.note_active(now_unix);
+                        counts: DiffCounts::ZERO,
+                        applied: true,
+                        carried: DiffCounts::ZERO,
+                    };
+                    self.step(seq, now_unix, new, |e| e.counts.add(diff));
                 }
-                Cause::Undo { kind, seq } | Cause::Redo { kind, seq } => {
-                    if !kind.counts_as_writing() {
-                        continue;
-                    }
+                Cause::Undo { kind, seq } | Cause::Redo { kind, seq } if kind.counts_as_writing() => {
                     let undo = matches!(applied.cause, Cause::Undo { .. });
-                    let entry = *self.steps.entry(seq).or_insert_with(|| {
-                        let diff = sum_changes(&applied.changes);
-                        StepEntry { in_manuscript, inverted: undo, added: diff.inserted, deleted: diff.removed }
-                    });
-                    self.apply(entry, undo == entry.inverted);
-                    self.note_active(now_unix);
+                    let new = || StepEntry {
+                        in_manuscript,
+                        inverted: undo,
+                        counts: sum_changes(&applied.changes),
+                        applied: false,
+                        carried: DiffCounts::ZERO,
+                    };
+                    self.step(seq, now_unix, new, |e| e.applied = undo == e.inverted);
                 }
+                _ => {}
             }
         }
     }
 
-    pub fn reset(&mut self, day: Day) {
+    fn step(&mut self, seq: u64, now_unix: i64, new: impl FnOnce() -> StepEntry, change: impl FnOnce(&mut StepEntry)) {
+        let entry = self.steps.entry(seq).or_insert_with(new);
+        let (session, segment) = (entry.in_session(), entry.in_segment());
+        change(entry);
+        let e = *entry;
+        self.session.shift(e.in_manuscript, session, e.in_session());
+        self.segment.shift(e.in_manuscript, segment, e.in_segment());
+        if e.in_manuscript {
+            self.day_net.sub_diff(session.inserted, session.removed);
+            self.day_net.add_diff(e.in_session().inserted, e.in_session().removed);
+        }
+        self.session.note_active(now_unix);
+        self.segment.note_active(now_unix);
+        self.revision += 1;
+    }
+
+    /// Restarts the session at `now_unix` on history day `day` (TG-9).
+    pub fn reset(&mut self, day: Day, now_unix: i64) {
         self.session_id = util::new_ulid();
         if day != self.day {
             self.day_net = DualCount::ZERO;
         }
         self.day = day;
-        self.manuscript_net = DualCount::ZERO;
-        self.other_net = DualCount::ZERO;
-        self.added = DualUnsigned::ZERO;
-        self.deleted = DualUnsigned::ZERO;
-        self.active_secs = 0;
-        self.last_edit_at = None;
+        self.session = Tally::default();
         self.steps.clear();
+        self.open_segment(now_unix);
     }
 
-    /// Handles a change in the current history day (TG-9, TG-12).
-    /// Returns `true` if the session was restarted.
-    pub fn maybe_rollover(&mut self, current_day: Day, restart_on_day_change: bool) -> bool {
+    fn open_segment(&mut self, start_unix: i64) {
+        self.segment = Tally::default();
+        self.segment_start = start_unix;
+        for e in self.steps.values_mut() {
+            e.carried = e.in_session();
+        }
+    }
+
+    /// Handles a change in the current history day, which began at
+    /// `day_start_unix` (TG-9, TG-12): the open segment ends there and the
+    /// next one starts. Returns `true` if the session was restarted.
+    pub fn maybe_rollover(&mut self, current_day: Day, restart_on_day_change: bool, day_start_unix: i64) -> bool {
         if current_day == self.day {
             return false;
         }
         if restart_on_day_change {
-            self.reset(current_day);
+            self.reset(current_day, day_start_unix);
             true
         } else {
             self.day = current_day;
             self.day_net = DualCount::ZERO;
+            self.open_segment(day_start_unix);
             false
         }
+    }
+
+    /// The open segment as a history line (§19.6), or `None` while it has no
+    /// counted edit. It ends at its last edit, so the same state always gives
+    /// the same line.
+    pub fn segment(&self, manuscript_total: Option<DualUnsigned>, day_target: Option<usize>) -> Option<Segment> {
+        let end = self.segment.last_edit_at?;
+        Some(Segment {
+            session: self.session_id.clone(),
+            day: self.day,
+            start: Timestamp::from_unix(self.segment_start)?,
+            end: Timestamp::from_unix(end)?,
+            active_s: self.segment.active_secs,
+            manuscript_net: self.segment.manuscript_net,
+            other_net: self.segment.other_net,
+            added: self.segment.added,
+            deleted: self.segment.deleted,
+            manuscript_total,
+            day_target,
+        })
     }
 }
 
@@ -612,6 +711,17 @@ pub fn history_day_at(now: Timestamp, offset: time::UtcOffset, day_start_hour: u
 /// The writing day `now` belongs to in the writer's local offset (TG-12).
 pub fn history_day(now: Timestamp, day_start_hour: u8) -> Day {
     history_day_at(now, timestamp::local_offset(), day_start_hour)
+}
+
+/// The Unix second writing day `day` begins at in `offset` (TG-12).
+pub fn history_day_start_at(day: Day, offset: time::UtcOffset, day_start_hour: u8) -> i64 {
+    let local = day.midnight() + time::Duration::hours(i64::from(day_start_hour.min(23)));
+    local.assume_offset(offset).unix_timestamp()
+}
+
+/// The Unix second writing day `day` begins at in the writer's local offset (TG-12).
+pub fn history_day_start(day: Day, day_start_hour: u8) -> i64 {
+    history_day_start_at(day, timestamp::local_offset(), day_start_hour)
 }
 
 /// Tracks which targets have already fired their one-time reached notice (TG-8).
@@ -808,7 +918,7 @@ mod tests {
     #[test]
     fn session_ledger_typing_ime_delete_cut_paste_and_whitespace() {
         let mut buf = Buffer::new(Document::new(), false, Sequence::new());
-        let mut ledger = SessionLedger::new(day(2026, 11, 11));
+        let mut ledger = SessionLedger::new(day(2026, 11, 11), 0);
         let mut t = 1_000i64;
 
         let sel = Selection::caret(Pos::new(0, 0));
@@ -850,7 +960,7 @@ mod tests {
     #[test]
     fn session_ledger_merged_typing_undo_redo_and_bucket_preservation() {
         let mut buf = Buffer::new(Document::new(), false, Sequence::new());
-        let mut ledger = SessionLedger::new(day(2026, 11, 11));
+        let mut ledger = SessionLedger::new(day(2026, 11, 11), 0);
         let cfg = crate::assists::AssistConfig {
             bracket_pairing: false,
             wrap_selection: false,
@@ -888,7 +998,7 @@ mod tests {
     #[test]
     fn session_ledger_replace_undo_redo_and_ignored_causes() {
         let mut buf = Buffer::new(notation::read_document("あいう"), false, Sequence::new());
-        let mut ledger = SessionLedger::new(day(2026, 11, 11));
+        let mut ledger = SessionLedger::new(day(2026, 11, 11), 0);
 
         let r = Pos::new(0, "あ".len())..Pos::new(0, "あい".len());
         buf.replace(StepKind::Paste, r, &[Paragraph::new("えお")], InsertMode::Paste, Selection::default());
@@ -928,7 +1038,7 @@ mod tests {
     fn session_ledger_reset_and_day_rollover() {
         let d1 = day(2026, 11, 11);
         let d2 = day(2026, 11, 12);
-        let mut ledger = SessionLedger::new(d1);
+        let mut ledger = SessionLedger::new(d1, 0);
         let id1 = ledger.session_id().to_string();
 
         let sequence = Sequence::new();
@@ -938,15 +1048,15 @@ mod tests {
         assert_eq!(ledger.manuscript_net().no_whitespace, 2);
         assert_eq!(ledger.day_net().no_whitespace, 2);
 
-        assert!(!ledger.maybe_rollover(d1, true));
-        assert!(!ledger.maybe_rollover(d2, false));
+        assert!(!ledger.maybe_rollover(d1, true, 520));
+        assert!(!ledger.maybe_rollover(d2, false, 520));
         assert_eq!(ledger.day(), d2);
         assert_eq!(ledger.session_id(), id1);
         assert_eq!(ledger.manuscript_net().no_whitespace, 2);
         assert_eq!(ledger.day_net(), DualCount::ZERO);
 
         let d3 = day(2026, 11, 13);
-        assert!(ledger.maybe_rollover(d3, true));
+        assert!(ledger.maybe_rollover(d3, true, 530));
         assert_eq!(ledger.day(), d3);
         assert_ne!(ledger.session_id(), id1);
         assert_eq!(ledger.manuscript_net(), DualCount::ZERO);
@@ -972,11 +1082,114 @@ mod tests {
         assert_eq!(ledger.added(), three);
         assert_eq!(ledger.deleted(), DualUnsigned::ZERO);
 
-        ledger.reset(d3);
+        ledger.reset(d3, 700);
         assert_eq!(ledger.manuscript_net(), DualCount::ZERO);
         assert_eq!(ledger.day_net().no_whitespace, 3, "a same-day reset keeps the day's tally");
-        assert!(ledger.maybe_rollover(day(2026, 11, 14), true));
+        assert!(ledger.maybe_rollover(day(2026, 11, 14), true, 800));
         assert_eq!(ledger.day_net(), DualCount::ZERO);
+    }
+
+    #[test]
+    fn a_session_across_the_day_boundary_records_one_segment_per_day() {
+        let (d1, d2) = (day(2026, 11, 11), day(2026, 11, 12));
+        let boundary = history_day_start_at(d2, time::UtcOffset::UTC, 4);
+        assert_eq!(Timestamp::from_unix(boundary).unwrap(), Timestamp::parse("2026-11-12T04:00:00Z").unwrap());
+        let mut buf = Buffer::new(Document::new(), false, Sequence::new());
+        let mut ledger = SessionLedger::new(d1, boundary - 3600);
+        assert_eq!(ledger.segment(None, None), None, "nothing written yet");
+        let paste = |buf: &mut Buffer, text: &str| {
+            let end = Pos::new(0, buf.doc().para(0).len());
+            buf.replace(StepKind::Paste, end..end, &[Paragraph::new(text)], InsertMode::Paste, Selection::caret(end));
+            buf.take_delta().unwrap()
+        };
+        let both = |n: i64| DualCount { no_whitespace: n, all: n };
+        let both_u = |n: usize| DualUnsigned { no_whitespace: n, all: n };
+        let unix = |t: Timestamp| t.datetime().unix_timestamp();
+
+        ledger.record_delta(&paste(&mut buf, "あいう"), true, boundary - 100);
+        ledger.record_delta(&paste(&mut buf, "えお"), true, boundary - 50);
+        let total = Some(both_u(5));
+        let first = ledger.segment(total, Some(2000)).unwrap();
+        assert_eq!((first.day, unix(first.start), unix(first.end)), (d1, boundary - 3600, boundary - 50));
+        assert_eq!((first.manuscript_net, first.added, first.deleted), (both(5), both_u(5), DualUnsigned::ZERO));
+        assert_eq!((first.active_s, first.manuscript_total, first.day_target), (50, total, Some(2000)));
+        assert_eq!(ledger.segment(total, Some(2000)), Some(first.clone()), "the same state gives the same line");
+        assert_eq!(ledger.revision(), 2);
+
+        assert!(!ledger.maybe_rollover(d2, false, boundary));
+        assert_eq!(ledger.segment(None, None), None, "the new day has no edit yet");
+        assert_eq!(ledger.revision(), 2);
+
+        buf.undo();
+        ledger.record_delta(&buf.take_delta().unwrap(), true, boundary + 100);
+        let undone = ledger.segment(None, None).unwrap();
+        assert_eq!(
+            (undone.manuscript_net, undone.added, undone.deleted),
+            (both(-2), DualUnsigned::ZERO, both_u(2)),
+            "undoing a step of day 1 deletes on day 2"
+        );
+        buf.redo();
+        ledger.record_delta(&buf.take_delta().unwrap(), true, boundary + 110);
+        let redone = ledger.segment(None, None).unwrap();
+        assert_eq!(
+            (redone.manuscript_net, redone.added, redone.deleted),
+            (both(0), DualUnsigned::ZERO, DualUnsigned::ZERO)
+        );
+        buf.undo();
+        ledger.record_delta(&buf.take_delta().unwrap(), true, boundary + 120);
+        ledger.record_delta(&paste(&mut buf, "か"), false, boundary + 130);
+
+        let second = ledger.segment(None, None).unwrap();
+        assert_eq!((second.session.as_str(), second.day), (first.session.as_str(), d2));
+        assert_eq!((unix(second.start), unix(second.end), second.active_s), (boundary, boundary + 130, 30));
+        assert_eq!((second.manuscript_net, second.other_net), (both(-2), both(1)));
+        assert_eq!((second.added, second.deleted), (both_u(1), both_u(2)));
+        assert_eq!(ledger.revision(), 6);
+
+        assert_eq!((ledger.manuscript_net(), ledger.other_net()), (both(3), both(1)), "the session spans both days");
+        assert_eq!((ledger.added(), ledger.deleted()), (both_u(4), DualUnsigned::ZERO));
+        assert_eq!(ledger.day_net(), both(-2));
+    }
+
+    #[test]
+    fn typing_merged_across_the_day_boundary_counts_on_each_day() {
+        let (d1, d2) = (day(2026, 11, 11), day(2026, 11, 12));
+        let mut buf = Buffer::new(Document::new(), false, Sequence::new());
+        let mut ledger = SessionLedger::new(d1, 0);
+        let cfg = crate::assists::AssistConfig {
+            bracket_pairing: false,
+            wrap_selection: false,
+            pairs: vec![],
+            convert_notation: false,
+            indent: false,
+            indent_suppressing: vec![],
+        };
+        let mut caret = Pos::new(0, 0);
+        let mut type_at = |buf: &mut Buffer, ledger: &mut SessionLedger, ch: &str, t: i64| {
+            let sel = Selection::caret(caret);
+            let plan = crate::assists::on_insert(buf.doc(), sel, ch, false, buf.assist_state(), &cfg);
+            caret = buf.run(plan, sel).head;
+            ledger.record_delta(&buf.take_delta().unwrap(), true, t);
+        };
+        type_at(&mut buf, &mut ledger, "a", 100);
+        type_at(&mut buf, &mut ledger, "b", 110);
+        assert!(!ledger.maybe_rollover(d2, false, 115));
+        type_at(&mut buf, &mut ledger, "c", 120);
+        assert_eq!(buf.history().undo_len(), 1, "one undo step across the boundary");
+        let one = DualUnsigned { no_whitespace: 1, all: 1 };
+        let s = ledger.segment(None, None).unwrap();
+        assert_eq!((s.manuscript_net.all, s.added, s.deleted), (1, one, DualUnsigned::ZERO));
+
+        buf.undo();
+        ledger.record_delta(&buf.take_delta().unwrap(), true, 130);
+        let s = ledger.segment(None, None).unwrap();
+        let two = DualUnsigned { no_whitespace: 2, all: 2 };
+        assert_eq!(
+            (s.manuscript_net.all, s.added, s.deleted),
+            (-2, DualUnsigned::ZERO, two),
+            "day 2 takes back its own c and deletes the ab of day 1"
+        );
+        assert_eq!((ledger.manuscript_net(), ledger.added()), (DualCount::ZERO, DualUnsigned::ZERO));
     }
 
     #[test]

@@ -38,3 +38,4 @@ pub mod util;
 pub mod warnings;
 pub mod watch;
 pub mod workspace;
+pub mod writing_history;

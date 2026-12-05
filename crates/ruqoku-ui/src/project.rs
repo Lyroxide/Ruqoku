@@ -103,7 +103,8 @@ impl ProjectModel {
             let _ = this.update(cx, |m, _| m.watcher = watcher.ok());
         })
         .detach();
-        let today = targets::history_day(Timestamp::now(), day_start_hour);
+        let now = Timestamp::now();
+        let today = targets::history_day(now, day_start_hour);
         let mut m = ProjectModel {
             project,
             docs: HashMap::new(),
@@ -113,7 +114,7 @@ impl ProjectModel {
             next_load: 0,
             hidden: Vec::new(),
             daily: Daily::today(),
-            session: SessionLedger::new(today),
+            session: SessionLedger::new(today, now.datetime().unix_timestamp()),
             notice_tracker: TargetNoticeTracker::new(),
             manuscript_seeded: false,
             watcher: None,
@@ -266,8 +267,9 @@ impl ProjectModel {
 
     pub fn reset_session(&mut self, cx: &mut Context<Self>) {
         let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
-        let today = targets::history_day(Timestamp::now(), day_start);
-        self.session.reset(today);
+        let now = Timestamp::now();
+        let today = targets::history_day(now, day_start);
+        self.session.reset(today, now.datetime().unix_timestamp());
         self.notice_tracker.reset_session();
         cx.notify();
     }
@@ -281,7 +283,7 @@ impl ProjectModel {
         if today == self.session.day() {
             return false;
         }
-        let restarted = self.session.maybe_rollover(today, restart);
+        let restarted = self.session.maybe_rollover(today, restart, targets::history_day_start(today, day_start));
         if restarted {
             self.notice_tracker.reset_session();
         } else {
