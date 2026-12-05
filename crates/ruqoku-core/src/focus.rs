@@ -301,13 +301,6 @@ impl FocusPresets {
     pub fn resolve(&self, id: &str) -> &FocusPreset {
         self.get(id).unwrap_or(&BUILT_IN[0])
     }
-
-    /// The preset after `id` in [`Self::all`], round to the first.
-    pub fn next_after(&self, id: &str) -> &FocusPreset {
-        let all: Vec<&FocusPreset> = self.all().collect();
-        let at = all.iter().position(|p| p.id == id);
-        all[at.map_or(0, |i| (i + 1) % all.len())]
-    }
 }
 
 /// Colours as `#RRGGBB`, as people write them.
@@ -369,9 +362,6 @@ mod tests {
         let ps = FocusPresets::default();
         assert_eq!(ps.resolve("gone").id, "paper");
         assert_eq!(ps.resolve("").id, "paper");
-        assert_eq!(ps.next_after("night").id, "terminal");
-        assert_eq!(ps.next_after("mist").id, "paper");
-        assert_eq!(ps.next_after("gone").id, "paper");
     }
 
     #[test]
@@ -403,7 +393,6 @@ mod tests {
         assert_eq!(back.user(), [mine, plain]);
         assert_eq!(back.resolve("evening").name, "夕方");
         assert_eq!(back.resolve("evening").display_name(Lang::En), "夕方");
-        assert_eq!(back.next_after("mist").id, "evening");
     }
 
     #[test]

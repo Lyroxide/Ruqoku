@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, Bounds, Context, FontId, Hsla, Pixels, Window, point, px, rgb};
+use gpui_kit::{App, Bounds, Context, FontId, Hsla, Pixels, Point, Window, point, px, rgb};
 
 use ruqoku_core::doc::Pos;
 use ruqoku_core::focus::Dimming;
@@ -15,7 +15,7 @@ use ruqoku_core::warnings;
 use ruqoku_text::layout::{PGlyph, ParagraphLayout};
 use ruqoku_text::{Engine, FaceId, Style};
 
-use super::element::{Frame, GlyphCtx, InvisibleDraw, InvisibleKind, InvisibleMark, emit_glyphs};
+use super::element::{Draw, Frame, GlyphCtx, InvisibleDraw, InvisibleKind, InvisibleMark, emit_glyphs};
 use super::geom::Geom;
 use super::rows::{Estimate, RowRef};
 use super::{DocPos, EditorView};
@@ -30,6 +30,25 @@ enum Lit {
 }
 
 impl EditorView {
+    /// Where a frame painted at `bounds` draws each glyph, and in what ink.
+    /// Tests read dimming from it; painting never calls it.
+    pub fn glyph_ink(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(Point<Pixels>, Hsla)> {
+        let f = self.prepare_frame(bounds, window, cx);
+        f.draws
+            .into_iter()
+            .filter_map(|d| match d {
+                Draw::Glyph { origin, color, .. } => Some((origin, color)),
+                Draw::Svg { bounds, color, .. } => Some((bounds.origin, color)),
+                Draw::EmojiText { .. } | Draw::Tofu { .. } => None,
+            })
+            .collect()
+    }
+
     /// The text's style, the margin around it, and with a look the paper
     /// beside it on either side.
     fn compute_style(&self, cfg: &EditorConfig, bounds: Bounds<Pixels>) -> (Style, f32, f32) {
@@ -417,7 +436,6 @@ impl EditorView {
                 h
             },
             draws: Vec::new(),
-            glyph_ink: Vec::new(),
             quads: Vec::new(),
             invisibles: Vec::new(),
             lines: Vec::new(),
@@ -613,7 +631,6 @@ impl EditorView {
         } else {
             self.last_invisibles = f.invisibles.iter().map(|d| d.mark).collect();
         }
-        self.last_ink = std::mem::take(&mut f.glyph_ink);
         f
     }
 }

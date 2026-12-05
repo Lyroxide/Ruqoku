@@ -19,8 +19,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement,
-    KeyContext, MouseButton, Pixels, Point, Render, Subscription, Window, div, prelude::*, rgb,
+    App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyContext, MouseButton, Render, Subscription, Window, div, prelude::*, rgb,
 };
 
 use ruqoku_core::assists;
@@ -107,7 +107,6 @@ pub struct EditorView {
     find: Option<find::Find>,
     look: Option<Look>,
     last_invisibles: Vec<InvisibleMark>,
-    last_ink: Vec<(Point<Pixels>, Hsla)>,
     source_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -172,7 +171,6 @@ impl EditorView {
             find: None,
             look: None,
             last_invisibles: Vec::new(),
-            last_ink: Vec::new(),
             source_subs: Vec::new(),
             _subs: subs,
         };
@@ -412,6 +410,15 @@ impl EditorView {
         self.autoscroll = false;
     }
 
+    /// Puts the caret back where the writer left it, scrolled to `scroll`,
+    /// or with typewriter scrolling on, with its line in the middle (ED-21).
+    pub fn restore_caret(&mut self, sel: ViewSelection, scroll: f32, cx: &mut Context<Self>) {
+        self.set_selection(sel, cx);
+        if !self.typewriter(cx) {
+            self.set_scroll(scroll);
+        }
+    }
+
     /// The zoom a new view starts at, before anyone listens for changes.
     pub fn with_zoom(mut self, z: f32) -> Self {
         self.zoom = Self::clamp_zoom(z);
@@ -433,11 +440,6 @@ impl EditorView {
     /// The invisible-character marks emitted in the last painted frame (ED-40).
     pub fn invisible_marks(&self) -> &[InvisibleMark] {
         &self.last_invisibles
-    }
-
-    /// Where each glyph of the last painted frame went, and in what ink.
-    pub fn painted_ink(&self) -> &[(Point<Pixels>, Hsla)] {
-        &self.last_ink
     }
 
     pub fn look(&self) -> Option<&Look> {

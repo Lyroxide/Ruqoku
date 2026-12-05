@@ -350,6 +350,11 @@ impl Pane {
         }
     }
 
+    /// Text on its way: documents being read for the view.
+    pub fn is_loading(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub fn open_in_other(&self) -> bool {
         self.open_in_other
     }
@@ -1295,8 +1300,7 @@ impl Pane {
             let mut e = EditorView::with_sources(models, mode, window, cx).with_zoom(zoom);
             e.set_look(look, cx);
             if let Some(c) = caret {
-                e.set_selection(ViewSelection::caret(DocPos::new(0, Pos::new(c.para, c.off))), cx);
-                e.set_scroll(c.scroll);
+                e.restore_caret(ViewSelection::caret(DocPos::new(0, Pos::new(c.para, c.off))), c.scroll, cx);
             }
             e
         });
@@ -1368,8 +1372,7 @@ impl Pane {
     fn place_caret(&mut self, id: &ItemId, c: CaretState, cx: &mut Context<Self>) {
         let (Some(src), Some(e)) = (self.source_of(id, cx), self.editor().cloned()) else { return };
         e.update(cx, |e, cx| {
-            e.set_selection(ViewSelection::caret(DocPos::new(src, Pos::new(c.para, c.off))), cx);
-            e.set_scroll(c.scroll);
+            e.restore_caret(ViewSelection::caret(DocPos::new(src, Pos::new(c.para, c.off))), c.scroll, cx);
         });
         self.caret_moved(cx);
     }
@@ -1517,17 +1520,23 @@ impl Pane {
     /// The characters of the text the pane shows, and the document's target
     /// (§10.1); a Continuous view has none.
     pub fn count(&self, cx: &mut App) -> (usize, Option<DocumentTarget>) {
+        if !self.is_continuous() {
+            return self.item_count(cx);
+        }
         let basis = self.project.read(cx).project().manifest().primary_count;
         let mut total = 0;
         for id in self.source_items(cx) {
             total += self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().primary(basis);
         }
-        let target = if self.is_continuous() {
-            None
-        } else {
-            self.item().and_then(|id| self.project.read(cx).project().item(id)).and_then(|it| it.target)
-        };
-        (total, target)
+        (total, None)
+    }
+
+    /// The count and target of the document at the caret, in either view.
+    pub fn item_count(&self, cx: &mut App) -> (usize, Option<DocumentTarget>) {
+        let Some(id) = self.item().cloned() else { return (0, None) };
+        let basis = self.project.read(cx).project().manifest().primary_count;
+        let count = self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().primary(basis);
+        (count, self.project.read(cx).project().item(&id).and_then(|it| it.target))
     }
 
     fn render_footer_count(&self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> AnyElement {
@@ -2196,6 +2205,8 @@ impl Render for Pane {
             let find = self.render_find(cx).map(|bar| {
                 div().absolute().top(px(16.0)).left_0().right_0().flex().justify_center().child(
                     div()
+                        .debug_selector(|| "focus-find".into())
+                        .occlude()
                         .w(px(640.0))
                         .max_w(relative(0.9))
                         .rounded_md()

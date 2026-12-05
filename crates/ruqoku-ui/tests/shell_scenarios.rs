@@ -5281,6 +5281,43 @@ impl Win {
         let pane = self.pane(cx, i);
         pane.read_with(cx, |p, cx| p.editor().is_some_and(|e| e.read(cx).look().is_some()))
     }
+
+    fn bounds_of(&self, cx: &mut TestAppContext, selector: &'static str) -> Bounds<gpui_kit::Pixels> {
+        let found = gpui_kit::VisualTestContext::from_window(self.window, cx).debug_bounds(selector);
+        found.unwrap_or_else(|| panic!("{selector} is not shown"))
+    }
+
+    fn point_at(&self, cx: &mut TestAppContext, x: f32, y: f32) {
+        self.with(cx, |w, cx| {
+            let moved =
+                MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() };
+            w.dispatch_event(moved.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+        self.with(cx, frame);
+    }
+
+    fn click_at(&self, cx: &mut TestAppContext, x: f32, y: f32) {
+        let (position, modifiers, button) = (point(px(x), px(y)), Modifiers::default(), MouseButton::Left);
+        self.with(cx, |w, cx| {
+            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            frame(w, cx);
+            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+        self.with(cx, frame);
+    }
+
+    fn wait(&self, cx: &mut TestAppContext, ms: u64) {
+        for _ in 0..ms.div_ceil(200) {
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+        }
+        self.with(cx, frame);
+    }
 }
 
 #[gpui::test]
@@ -5471,5 +5508,113 @@ fn the_focus_bar_comes_out_of_the_bottom_edge(cx: &mut TestAppContext) {
     win.press(cx, "escape");
     assert!(win.in_focus_mode(cx), "Esc in the bar goes back to the text");
     assert!(win.editor_focused(cx, 0));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_find_bar_over_focus_mode_keeps_its_clicks(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end shift-left ctrl-shift-enter ctrl-f");
+    let selected = win.selection(cx, 0);
+    let bar = win.bounds_of(cx, "focus-find");
+    win.click_at(cx, bar.left().as_f32() + 4.0, bar.center().y.as_f32());
+    assert_eq!(win.selection(cx, 0), selected, "the click stays in the find bar, off the text under it");
+    assert!(win.in_focus_mode(cx));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn focus_mode_needs_text_to_show(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    let research = project.read_with(cx, |p, _| p.project().manifest().research.clone());
+    win.open_item(cx, &research);
+    assert_eq!(win.continuous(cx, 0), [research.clone()]);
+    assert_eq!(win.sources(cx, 0), 0);
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-shift-enter");
+    assert!(!win.in_focus_mode(cx), "an empty subject has no text to show, nor anything to take Esc (FM-1)");
+
+    let doc = project.update(cx, |p, cx| {
+        p.command(cx, |s| s.create_item(ItemKind::Text, "D", Place::LastIn(research.clone()))).unwrap()
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-shift-enter");
+    assert!(win.in_focus_mode(cx));
+    project.update(cx, |p, cx| p.command(cx, |s| s.move_items(&[doc], Place::LastIn(ms))).unwrap());
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(!win.in_focus_mode(cx) && !win.fullscreen(cx), "the text going leaves focus mode");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_pointer_resting_on_the_focus_bar_lets_it_fade(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-enter");
+    win.point_at(cx, 10.0, 819.0);
+    let bar = win.bounds_of(cx, "focus-bar").center();
+    win.point_at(cx, bar.x.as_f32(), bar.y.as_f32());
+    win.wait(cx, 2600);
+    assert!(!win.shown(cx, "focus-bar"), "two seconds without moving, even over the bar (FM-3)");
+
+    win.point_at(cx, 10.0, 819.0);
+    let button = win.bounds_of(cx, "focus-appearance").center();
+    win.click_at(cx, button.x.as_f32(), button.y.as_f32());
+    win.wait(cx, 5000);
+    assert!(win.shown(cx, "focus-bar"), "it stays while its menu is open");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_document_opened_in_focus_mode_starts_with_its_line_in_the_middle(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let long: Vec<String> = (0..300).map(|i| format!("{i}行目")).collect();
+    set_texts(&f, &long.join("\n"), "四五");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-end");
+    win.open_item(cx, &f.b);
+    win.press(cx, "ctrl-shift-enter");
+    win.open_item(cx, &f.a);
+    assert_eq!(win.caret(cx, 0), (299, 9), "the caret is where it was left");
+    let pane = win.pane(cx, 0);
+    let at = win.with(cx, |w, cx| {
+        frame(w, cx);
+        let editor = pane.read(cx).editor().unwrap().clone();
+        editor.update(cx, |e, cx| e.caret_anchor(cx)).unwrap()
+    });
+    let middle = 820.0 / 2.0;
+    assert!((at.y.as_f32() - middle).abs() < 40.0, "typewriter scrolling centres it (ED-21): {at:?}");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_focus_bar_counts_the_document_at_the_caret(cx: &mut TestAppContext) {
+    use ruqoku_core::targets::DocumentTarget;
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    project.update(cx, |p, cx| {
+        p.command(cx, |s| s.set_meta(std::slice::from_ref(&f.b), MetaChange::Target(DocumentTarget::new(10, None))))
+            .unwrap()
+    });
+    let ms = win.manuscript(cx);
+    win.open_item(cx, &ms);
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-shift-enter");
+    win.point_at(cx, 10.0, 819.0);
+    assert!(!win.shown(cx, "focus-target"), "A has no target");
+    win.press(cx, "ctrl-end");
+    win.point_at(cx, 10.0, 819.0);
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert!(win.shown(cx, "focus-target"), "B's target, as its title (FM-3)");
+    let pane = win.pane(cx, 0);
+    assert_eq!(pane.update(cx, |p, cx| p.item_count(cx)), (2, DocumentTarget::new(10, None)));
     win.close(cx);
 }

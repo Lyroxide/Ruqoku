@@ -35,7 +35,8 @@ pub(super) struct InvisibleDraw {
 }
 
 pub(super) enum Draw {
-    Glyph { origin: Point<Pixels>, font: FontId, glyph: u32, size: f32, color: Hsla },
+    /// `font: None`: the face is not loaded for painting yet, so it is placed but not painted.
+    Glyph { origin: Point<Pixels>, font: Option<FontId>, glyph: u32, size: f32, color: Hsla },
     Svg { bounds: Bounds<Pixels>, key: SharedString, data: Arc<[u8]>, color: Hsla },
     EmojiText { bounds: Bounds<Pixels>, size: f32, text: SharedString },
     Tofu { bounds: Bounds<Pixels>, ch: char },
@@ -59,8 +60,6 @@ pub(super) struct Frame {
     pub found: Hsla,
     pub found_current: Hsla,
     pub draws: Vec<Draw>,
-    /// Each glyph's origin and colour, painted or not.
-    pub glyph_ink: Vec<(Point<Pixels>, Hsla)>,
     pub quads: Vec<(Bounds<Pixels>, Hsla)>,
     pub invisibles: Vec<InvisibleDraw>,
     pub lines: Vec<Stroke>,
@@ -92,11 +91,8 @@ pub(super) fn emit_glyphs(
                 if !c.cull.contains(&o) {
                     continue;
                 }
-                let color = color(g);
-                f.glyph_ink.push((o, color));
-                if let Some(fid) = c.fonts.get(&g.face) {
-                    f.draws.push(Draw::Glyph { origin: o, font: *fid, glyph: g.glyph, size: g.size, color });
-                }
+                let font = c.fonts.get(&g.face).copied();
+                f.draws.push(Draw::Glyph { origin: o, font, glyph: g.glyph, size: g.size, color: color(g) });
             }
             GlyphKind::Sideways => {
                 let o = geom.point(g.inline, pb + g.block, scroll);
@@ -104,7 +100,6 @@ pub(super) fn emit_glyphs(
                     continue;
                 }
                 let color = color(g);
-                f.glyph_ink.push((o, color));
                 if let Some(rg) = config::rotated_glyph(cx, g.face, g.glyph) {
                     let face = cx.global::<EditorConfig>().engine().fonts.face(g.face);
                     let s = g.size / face.upem;
@@ -228,9 +223,10 @@ impl Element for EditorElement {
             }
             for d in &f.draws {
                 match d {
-                    Draw::Glyph { origin, font, glyph, size, color } => {
+                    Draw::Glyph { origin, font: Some(font), glyph, size, color } => {
                         let _ = window.paint_glyph(*origin, *font, gpui_kit::GlyphId(*glyph), px(*size), *color);
                     }
+                    Draw::Glyph { font: None, .. } => {}
                     Draw::Svg { bounds, key, data, color } => {
                         let _ = window.paint_svg(
                             *bounds,

@@ -1168,10 +1168,19 @@ fn look(cx: &mut TestAppContext, ed: &Ed, f: impl FnOnce(&mut ruqoku_core::focus
     });
 }
 
-/// The painted glyphs: (at full ink, dimmed).
+/// Where the next frame draws each glyph, and in what ink.
+fn glyph_ink(cx: &mut TestAppContext, ed: &Ed) -> Vec<(Point<Pixels>, gpui_kit::Hsla)> {
+    let v = ed.view.clone();
+    ed.with(cx, |w, cx| {
+        frame(w, cx);
+        let bounds = Bounds::new(Point::default(), size(px(SIZE.0), px(SIZE.1)));
+        v.update(cx, |v, cx| v.glyph_ink(bounds, w, cx))
+    })
+}
+
+/// The glyphs drawn: (at full ink, dimmed).
 fn ink(cx: &mut TestAppContext, ed: &Ed) -> (usize, usize) {
-    ed.with(cx, |w, cx| frame(w, cx));
-    let ink = ed.view.read_with(cx, |v, _| v.painted_ink().to_vec());
+    let ink = glyph_ink(cx, ed);
     let full = ink.iter().filter(|(_, c)| c.a > 0.99).count();
     (full, ink.len() - full)
 }
@@ -1245,9 +1254,8 @@ fn dimming_leaves_the_caret_at_full_ink(cx: &mut TestAppContext) {
     look(cx, &ed, |p| p.dimming = Dimming::Paragraph);
     ed.press(cx, "ctrl-home down");
     assert_eq!(ink(cx, &ed), (3, 6), "the caret's paragraph is lit, the others dimmed");
-    let lit = ed.view.read_with(cx, |v, _| {
-        v.painted_ink().iter().filter(|(_, c)| c.a > 0.99).map(|(p, _)| p.y.as_f32()).collect::<Vec<_>>()
-    });
+    let lit: Vec<f32> =
+        glyph_ink(cx, &ed).iter().filter(|(_, c)| c.a > 0.99).map(|(p, _)| p.y.as_f32()).collect();
     let at = ed.caret_rect(cx);
     assert!(lit.iter().all(|&y| y > at.top().as_f32() && y < at.bottom().as_f32()), "{lit:?} {at:?}");
     ed.type_text(cx, "x");

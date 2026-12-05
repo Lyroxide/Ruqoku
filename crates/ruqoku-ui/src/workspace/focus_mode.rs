@@ -17,7 +17,6 @@ use ruqoku_core::focus::{Backdrop, Fit, FocusPreset};
 use ruqoku_core::i18n;
 use ruqoku_core::project::{WritingMode, display_title};
 use ruqoku_core::targets::TargetStatus;
-use ruqoku_core::workspace::ViewKind;
 use ruqoku_editor::{Look, Translate};
 
 use super::Workspace;
@@ -38,7 +37,6 @@ const BAR_ZONE: f32 = 72.0;
 pub(super) struct FocusMode {
     was_fullscreen: bool,
     bar: Bar,
-    bar_hovered: bool,
     bar_focus: FocusHandle,
     bar_task: Option<Task<()>>,
     backdrop: Option<BackdropImage>,
@@ -48,8 +46,8 @@ pub(super) struct FocusMode {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Bar {
     Hidden,
-    /// Until the pointer has rested this long, or while it is over the bar
-    /// or the keyboard is in it.
+    /// Until the pointer has rested this long, or while the keyboard is in
+    /// the bar or its menu.
     Shown {
         until: Instant,
     },
@@ -65,8 +63,11 @@ struct BackdropImage {
     _load: Task<()>,
 }
 
+/// An editor, or the text for one on its way: without it there is nothing
+/// to show and nothing to take Esc (FM-1).
 fn shows_text(pane: &gpui_kit::Entity<Pane>, cx: &App) -> bool {
-    matches!(pane.read(cx).view_kind(), Some(ViewKind::Editor | ViewKind::Continuous))
+    let p = pane.read(cx);
+    p.editor().is_some() || p.is_loading()
 }
 
 impl Workspace {
@@ -108,7 +109,6 @@ impl Workspace {
         self.focus_mode = Some(FocusMode {
             was_fullscreen,
             bar: Bar::Hidden,
-            bar_hovered: false,
             bar_focus: cx.focus_handle().tab_stop(true),
             bar_task: None,
             backdrop: None,
@@ -206,7 +206,7 @@ impl Workspace {
         let now = cx.background_executor().now();
         let fm = self.focus_mode.as_mut()?;
         let next = match fm.bar {
-            Bar::Shown { .. } if fm.bar_hovered || fm.bar_focus.contains_focused(window, cx) => return Some(LINGER),
+            Bar::Shown { .. } if fm.bar_focus.contains_focused(window, cx) => return Some(LINGER),
             Bar::Shown { until } if until > now => return Some(until - now),
             Bar::Shown { .. } if !cx.reduce_motion() => Bar::Leaving,
             _ => Bar::Hidden,
@@ -337,13 +337,14 @@ impl Workspace {
             let p = self.project.read(cx).project();
             pane.read(cx).item().and_then(|id| p.item(id)).map(|it| display_title(it, lang)).unwrap_or_default()
         };
-        let (count, target) = pane.update(cx, |p, cx| p.count(cx));
+        let (count, target) = pane.update(cx, |p, cx| p.item_count(cx));
         let count = match target {
             Some(t) => {
                 let status = TargetStatus::progress(count, t.chars(), t.max_chars());
                 let text = format!("{} / {}", i18n::format_int(count), lang.format_chars(t.chars()));
                 div()
                     .id("focus-count")
+                    .debug_selector(|| "focus-target".into())
                     .role(Role::Status)
                     .aria_label(text.clone())
                     .flex()
@@ -392,8 +393,10 @@ impl Workspace {
         let presets: Vec<(String, String)> =
             focus::presets(cx).all().map(|p| (p.id.clone(), p.display_name(lang))).collect();
         let ws = cx.entity().downgrade();
-        let appearance =
-            button("focus-appearance").label(lang.t("focus.appearance")).dropdown_menu(move |menu, _, _| {
+        let appearance = button("focus-appearance")
+            .debug_selector(|| "focus-appearance".into())
+            .label(lang.t("focus.appearance"))
+            .dropdown_menu(move |menu, _, _| {
                 presets.iter().fold(menu, |menu, (id, name)| {
                     let (ws, id) = (ws.clone(), id.clone());
                     menu.item(PopupMenuItem::new(name.clone()).checked(id == current).on_click(move |_, window, cx| {
@@ -445,11 +448,6 @@ impl Workspace {
             .role(Role::Toolbar)
             .aria_label(lang.t("cmd.toggle_focus_mode"))
             .occlude()
-            .on_hover(cx.listener(|ws, hovered: &bool, _, _| {
-                if let Some(fm) = &mut ws.focus_mode {
-                    fm.bar_hovered = *hovered;
-                }
-            }))
             .on_key_down(cx.listener(|ws, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     cx.stop_propagation();
