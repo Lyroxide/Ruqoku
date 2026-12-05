@@ -511,6 +511,8 @@ cmd.take_snapshot: {en: "Take snapshot", ja: "スナップショットを撮る"
 cmd.take_snapshot_titled: {en: "Take snapshot with title", ja: "題を付けてスナップショットを撮る"}
 cmd.next_change: {en: "Next change", ja: "次の変更箇所"}
 cmd.previous_change: {en: "Previous change", ja: "前の変更箇所"}
+cmd.other_version: {en: "Go to the other version", ja: "もう一方の版へ移る"}
+cmd.toggle_side_by_side: {en: "Toggle inline / side by side", ja: "まとめて表示／並べて表示を切り替え"}
 cmd.quick_open: {en: "Quick open", ja: "クイックオープン"}
 cmd.command_palette: {en: "Command palette", ja: "コマンドパレット"}
 cmd.find: {en: "Find", ja: "検索"}
@@ -790,6 +792,13 @@ compare.net: {en: "Characters added, less those removed", ja: "増えた文字�
 compare.restore: {en: "Restore this version", ja: "この版に戻す"}
 compare.restore_detail: {en: "The current text is kept as a snapshot first", ja: "現在の本文はスナップショットとして残ります"}
 compare.close: {en: "Close", ja: "閉じる"}
+compare.presentation: {en: "Presentation", ja: "表示のしかた"}
+compare.inline: {en: "Inline", ja: "まとめて表示"}
+compare.side_by_side: {en: "Side by side", ja: "並べて表示"}
+compare.older: {en: "{snapshot} ({when})", ja: "{snapshot}（{when}）"}
+compare.newer: {en: "Current text", ja: "現在の本文"}
+compare.older_detail: {en: "The older version. What the current text no longer has is struck through.", ja: "古い版です。現在の本文にない箇所には取り消し線が引いてあります。"}
+compare.newer_detail: {en: "The newer version. What the snapshot did not have is underlined.", ja: "新しい版です。スナップショットになかった箇所には下線が引いてあります。"}
 split.one_document: {en: "Select text within one document to use it as the title", ja: "題にする文字列は一つの文書の中で選んでください"}
 
 # Find and replace, project search (§5.12, §8.2)

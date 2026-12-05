@@ -18,7 +18,7 @@ use ruqoku_text::{Engine, FaceId, Style};
 use super::element::{Draw, Frame, GlyphCtx, InvisibleDraw, InvisibleKind, InvisibleMark, emit_glyphs};
 use super::geom::Geom;
 use super::rows::{Estimate, RowRef};
-use super::{DocPos, EditorView};
+use super::{By, DocPos, EditorEvent, EditorView};
 use crate::config::{self, EditorConfig};
 
 /// What a look's dimming leaves at full ink in the caret's paragraph (FM-4).
@@ -239,9 +239,14 @@ impl EditorView {
         (Self::centred(g, g.style.pitch).min(0.0), end.max(Self::centred(g, total)))
     }
 
-    pub(super) fn min_scroll(&self, cx: &App) -> f32 {
+    pub(super) fn scroll_by(&mut self, delta: f32, cx: &mut Context<Self>) {
         let typewriter = self.typewriter(cx);
-        self.geom.as_ref().map_or(0.0, |g| self.scroll_limits(g, typewriter).0)
+        let (min, max) = self.geom.as_ref().map_or((0.0, f32::INFINITY), |g| self.scroll_limits(g, typewriter));
+        let before = self.scroll;
+        self.scroll = (self.scroll + delta).clamp(min, max);
+        if self.scroll != before {
+            cx.emit(EditorEvent::Scrolled);
+        }
     }
 
     fn scroll_to_caret(&mut self, caret_row: usize, line: usize, g: &Geom, typewriter: bool) {
@@ -367,12 +372,13 @@ impl EditorView {
             _ => self.layout_offset(h.src, h.pos),
         };
         let caret = caret_layout.as_ref().map(|l| l.caret(caret_off, self.aff));
+        let (for_writer, shown) = (self.autoscroll == Some(By::Writer), self.scroll);
         for _ in 0..3 {
             let before = (self.scroll, self.rows.total());
             for row in self.visible_rows(viewport) {
                 self.layout_row(row, &g, &engine, cx);
             }
-            if self.autoscroll
+            if self.autoscroll.is_some()
                 && let Some(c) = &caret
             {
                 self.scroll_to_caret(caret_row, c.line, &g, typewriter);
@@ -383,7 +389,10 @@ impl EditorView {
                 break;
             }
         }
-        self.autoscroll = false;
+        self.autoscroll = None;
+        if for_writer && self.scroll != shown {
+            cx.emit(EditorEvent::Scrolled);
+        }
         self.refresh_find(cx);
         let current_match = self.current_match(cx);
         let lit = match look.as_ref().map(|l| l.dimming) {

@@ -556,6 +556,10 @@ impl Workspace {
                 let (item, snapshot) = (item.clone(), snapshot.clone());
                 self.inspector.update(cx, |i, cx| i.restore_snapshot(item, snapshot, window, cx));
             }
+            PaneEvent::ComparePresented(p) => {
+                self.state.compare = Some(*p);
+                self.save_state(cx);
+            }
         }
     }
 
@@ -569,8 +573,9 @@ impl Workspace {
         let shown_here = self.active_pane().read(cx).item() == Some(item);
         let Some(i) = (if shown_here { Some(self.active) } else { self.unlocked_pane(window, cx) }) else { return };
         let Some(pane) = self.pane_at(i) else { return };
+        let presentation = self.state.compare.unwrap_or_default();
         pane.update(cx, |p, cx| {
-            p.compare_snapshot(item.clone(), snapshot.clone(), window, cx);
+            p.compare_snapshot(item.clone(), snapshot.clone(), presentation, window, cx);
             p.focus(window, cx);
         });
         self.activate_pane(i, window, cx);

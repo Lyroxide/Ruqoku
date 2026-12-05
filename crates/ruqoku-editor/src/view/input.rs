@@ -9,7 +9,7 @@ use ruqoku_core::project::WritingMode;
 use ruqoku_core::text;
 use ruqoku_text::Affinity;
 
-use super::{Composing, DocPos, EditorView, ViewSelection};
+use super::{By, Composing, DocPos, EditorView, ViewSelection};
 use crate::ime::{self, Composition, Target, Utf16Map};
 
 impl EditorView {
@@ -190,7 +190,7 @@ impl EntityInputHandler for EditorView {
         self.composing = Some(Composing { src, comp, replaces });
         self.last_input = Instant::now();
         self.blink_on = true;
-        self.autoscroll = true;
+        self.autoscroll = Some(By::Writer);
         cx.notify();
         window.notify_text_input_changed(&self.focus);
     }

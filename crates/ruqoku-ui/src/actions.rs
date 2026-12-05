@@ -59,6 +59,8 @@ gpui_kit::actions!(
         TakeSnapshotTitled,
         NextChange,
         PreviousChange,
+        OtherVersion,
+        ToggleSideBySide,
         QuickOpen,
         CommandPalette,
         Find,

@@ -17,7 +17,8 @@ use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::settings::{AppSettings, BoundaryStyle};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{
-    DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, ViewSelection,
+    DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, ScrollPos,
+    ViewSelection,
 };
 use ruqoku_text::fonts::FontClass;
 use ruqoku_text::{FaceSource, Family, FontRegistry};
@@ -667,6 +668,89 @@ fn wheel_scrolls_without_moving_the_caret(cx: &mut TestAppContext) {
     });
     assert!(ed.scroll(cx) > 400.0, "scrolled: {}", ed.scroll(cx));
     assert_eq!(ed.caret(cx), (0, 0));
+}
+
+impl Ed {
+    fn wheel(&self, cx: &mut TestAppContext, forward: f32) {
+        self.with(cx, |w, cx| {
+            let ev = gpui_kit::ScrollEvent {
+                position: gpui_kit::point(px(SIZE.0 / 4.0), px(SIZE.1 / 4.0)),
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-forward))),
+                ..Default::default()
+            };
+            w.dispatch_event(ev.to_platform_input(), cx);
+            frame(w, cx);
+        });
+    }
+
+    fn scroll_pos(&self, cx: &mut TestAppContext) -> ScrollPos {
+        self.view.read_with(cx, |v, _| v.scroll_pos())
+    }
+}
+
+#[gpui::test]
+fn a_scroll_position_survives_rewrapping(cx: &mut TestAppContext) {
+    setup(cx);
+    let body: Vec<String> = (0..200).map(|i| format!("{i:03}{}", "あ".repeat(60))).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    let at = ScrollPos { src: 0, para: 120, into: 0.5 };
+    for mode in MODES {
+        let (wide, narrow) = (open(cx, std::slice::from_ref(&m), mode), open(cx, std::slice::from_ref(&m), mode));
+        cx.simulate_window_resize(narrow.window, size(px(SIZE.0 / 2.0), px(SIZE.1 / 2.0)));
+        let mut offsets = Vec::new();
+        for (ed, (width, height)) in [(&wide, SIZE), (&narrow, (SIZE.0 / 2.0, SIZE.1 / 2.0))] {
+            ed.view.update(cx, |v, cx| v.scroll_to(at, cx));
+            ed.with(cx, frame);
+            ed.with(cx, frame);
+            let now = ed.scroll_pos(cx);
+            assert!(now.para == at.para && (now.into - at.into).abs() < 0.01, "{mode:?} at {width}: {now:?}");
+            offsets.push(ed.scroll(cx));
+            let leading_edge = match mode {
+                WritingMode::Horizontal => gpui_kit::point(px(width / 2.0), px(22.0)),
+                WritingMode::Vertical => gpui_kit::point(px(width - 22.0), px(height / 2.0)),
+            };
+            ed.click(cx, leading_edge);
+            assert_eq!(ed.caret(cx).0, at.para, "{mode:?} at {width}: the paragraph at the leading edge");
+        }
+        assert!(offsets[1] > offsets[0] * 1.2, "{mode:?}: the narrow view wraps into more lines: {offsets:?}");
+    }
+}
+
+#[gpui::test]
+fn only_the_writers_scrolling_is_announced(cx: &mut TestAppContext) {
+    setup(cx);
+    let body: Vec<String> = (0..300).map(|i| format!("{i}行目の段落。")).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        let scrolled = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = scrolled.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&ed.view, move |_, ev: &EditorEvent, _| {
+                if matches!(ev, EditorEvent::Scrolled) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+        });
+        let heard = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            scrolled.replace(0)
+        };
+        ed.wheel(cx, -200.0);
+        assert_eq!(heard(cx), 0, "{mode:?}: at the start the wheel back moves nothing");
+        ed.wheel(cx, 500.0);
+        assert_eq!(heard(cx), 1, "{mode:?}: the wheel");
+        ed.view.update(cx, |v, cx| v.scroll_to(ScrollPos { src: 0, para: 200, into: 0.0 }, cx));
+        ed.with(cx, frame);
+        ed.view.update(cx, |v, cx| v.jump_to(DocPos::new(0, ruqoku_core::doc::Pos::new(50, 0)), cx));
+        ed.with(cx, frame);
+        assert!(ed.scroll_pos(cx).para.abs_diff(50) < 30, "{mode:?}: the jump brought the caret into view");
+        assert_eq!(heard(cx), 0, "{mode:?}: moves made from outside");
+        ed.press(cx, "ctrl-end");
+        assert!(heard(cx) > 0, "{mode:?}: the caret taken out of view");
+        ed.press(cx, "pageup");
+        assert!(heard(cx) > 0, "{mode:?}: the page keys");
+    }
 }
 
 #[gpui::test]

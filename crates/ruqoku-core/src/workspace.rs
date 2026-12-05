@@ -186,6 +186,10 @@ pub struct WorkspaceState {
     pub inspector_tab: Option<InspectorTab>,
     /// The synopsis's share of the Synopsis tab's height, above the notes.
     pub synopsis_share: f32,
+    /// How the compare view was last shown (SN-8); one this version does
+    /// not know reads as none.
+    #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub compare: Option<ComparePresentation>,
     /// The view last used for each container (§6). An entry naming a view
     /// this version does not know is dropped; the others are kept.
     #[serde(deserialize_with = "known_entries", skip_serializing_if = "HashMap::is_empty")]
@@ -219,6 +223,14 @@ impl InspectorTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComparePresentation {
+    #[default]
+    Inline,
+    SideBySide,
+}
+
 /// The widths the inspector can be dragged to (SH-2).
 pub const INSPECTOR_WIDTHS: (f32, f32) = (220.0, 520.0);
 
@@ -249,6 +261,7 @@ impl Default for WorkspaceState {
             inspector_width: 280.0,
             inspector_tab: None,
             synopsis_share: 0.4,
+            compare: None,
             views: HashMap::new(),
             cards: crate::cards::CardsLayout::default(),
             outline: crate::outline::OutlineConfig::default(),
@@ -354,6 +367,16 @@ mod tests {
         assert!(back.locked, "PN-5: a locked pane stays locked");
         let s: WorkspaceState = serde_json::from_str(r#"{"inspector_tab": "cards", "inspector_width": 300.0}"#).unwrap();
         assert_eq!((s.inspector_tab, s.inspector_width, s.inspector_visible), (None, 300.0, true));
+    }
+
+    #[test]
+    fn the_compare_presentation_is_kept() {
+        let s = WorkspaceState { compare: Some(ComparePresentation::SideBySide), ..WorkspaceState::default() };
+        let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
+        assert_eq!(back.compare, Some(ComparePresentation::SideBySide));
+        assert!(!String::from_utf8(WorkspaceState::default().to_bytes()).unwrap().contains("compare"));
+        let s: WorkspaceState = serde_json::from_str(r#"{"tree_width": 300.0, "compare": "overlay"}"#).unwrap();
+        assert_eq!((s.tree_width, s.compare), (300.0, None));
     }
 
     #[test]

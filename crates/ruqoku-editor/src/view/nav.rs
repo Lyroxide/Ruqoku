@@ -152,7 +152,7 @@ impl EditorView {
         }
     }
 
-    fn para_at_block(&self, block: f32) -> (usize, usize) {
+    pub(super) fn para_at_block(&self, block: f32) -> (usize, usize) {
         match self.rows.locate(self.rows.at(block)) {
             RowRef::Heading(src) => (src, 0),
             RowRef::Para(src, i) => (src, i),
@@ -167,7 +167,7 @@ impl EditorView {
         let start = self.rows.start(self.rows.para_row(p.src, p.pos.para));
         let block =
             (start + c.line as f32 * g.style.pitch + g.style.pitch / 2.0 + page).clamp(0.0, self.rows.total() - 1.0);
-        self.scroll = (self.scroll + page).max(self.min_scroll(cx));
+        self.scroll_by(page, cx);
         let goal = *self.goal.get_or_insert(c.inline);
         let (s, i) = self.para_at_block(block);
         let Some(pl) = self.layout_of(s, i, cx) else { return (p, self.aff) };

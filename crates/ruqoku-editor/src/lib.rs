@@ -10,4 +10,6 @@ pub mod view;
 pub use config::{EditorConfig, Translate};
 pub use look::Look;
 pub use model::{DocConfig, DocEvent, DocModel, FirstEditWatch};
-pub use view::{DocPos, EditorEvent, EditorView, FindMatch, FindQuery, InvisibleKind, InvisibleMark, ViewSelection};
+pub use view::{
+    DocPos, EditorEvent, EditorView, FindMatch, FindQuery, InvisibleKind, InvisibleMark, ScrollPos, ViewSelection,
+};

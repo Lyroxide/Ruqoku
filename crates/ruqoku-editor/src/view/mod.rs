@@ -51,6 +51,11 @@ pub enum EditorEvent {
     SelectionChanged,
     ModeChanged(WritingMode),
     ZoomChanged(f32),
+    /// The writer moved the view: with the wheel, the page keys, or by
+    /// taking the caret out of it. The view never announces a move made by
+    /// [`EditorView::scroll_to`], [`EditorView::jump_to`] or
+    /// [`EditorView::set_selection`].
+    Scrolled,
     HeadingClicked(ruqoku_core::project::ItemId),
     OpenAlone(ruqoku_core::project::ItemId),
     /// A command changed all of a document: `before` is to be kept as an
@@ -60,6 +65,22 @@ pub enum EditorEvent {
         before: Document,
         reason: ruqoku_core::project::Reason,
     },
+}
+
+/// A place along the text that survives rewrapping: a paragraph of one of
+/// the documents shown, and how far into it from 0 at its start to 1 at its
+/// end. A document's title, when shown, belongs to its first paragraph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollPos {
+    pub src: usize,
+    pub para: usize,
+    pub into: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Writer,
+    Host,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +113,7 @@ pub struct EditorView {
     mode: WritingMode,
     zoom: f32,
     scroll: f32,
-    autoscroll: bool,
+    autoscroll: Option<By>,
     composing: Option<Composing>,
     comp_layout: Option<(Composition, usize, Arc<ParagraphLayout>)>,
     comp_rows: Vec<usize>,
@@ -139,7 +160,7 @@ impl EditorView {
         let focus = cx.focus_handle();
         let mut subs = Vec::new();
         subs.push(cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
-            this.autoscroll = true;
+            this.autoscroll = Some(By::Host);
             cx.notify();
         }));
         subs.push(cx.on_blur(&focus, window, |this: &mut Self, window, cx| this.on_blur(window, cx)));
@@ -157,7 +178,7 @@ impl EditorView {
             mode,
             zoom: 1.0,
             scroll: 0.0,
-            autoscroll: true,
+            autoscroll: Some(By::Host),
             composing: None,
             comp_layout: None,
             comp_rows: Vec::new(),
@@ -205,7 +226,7 @@ impl EditorView {
             f.query.within = within;
             f.invalidate();
         }
-        self.autoscroll = true;
+        self.autoscroll = Some(By::Host);
         cx.notify();
     }
 
@@ -354,7 +375,7 @@ impl EditorView {
     }
 
     fn anchor_row(&self) -> Option<usize> {
-        (self.scroll > 0.0 && !self.autoscroll).then(|| self.rows.at(self.scroll))
+        (self.scroll > 0.0 && self.autoscroll.is_none()).then(|| self.rows.at(self.scroll))
     }
 
     fn anchor_change(&mut self, row: usize, count: usize, f: impl FnOnce(&mut Rows)) {
@@ -400,6 +421,7 @@ impl EditorView {
     pub fn set_selection(&mut self, sel: ViewSelection, cx: &mut Context<Self>) {
         let sel = ViewSelection::new(self.clamp(sel.anchor, cx), self.clamp(sel.head, cx));
         self.change_selection(sel, Affinity::Downstream, cx);
+        self.autoscroll = Some(By::Host);
     }
 
     pub fn scroll(&self) -> f32 {
@@ -410,7 +432,36 @@ impl EditorView {
     /// be before the start, where typewriter scrolling left it (ED-21).
     pub fn set_scroll(&mut self, s: f32) {
         self.scroll = if s.is_finite() { s } else { 0.0 };
-        self.autoscroll = false;
+        self.autoscroll = None;
+    }
+
+    /// The place at the view's leading edge: its top in horizontal writing,
+    /// its right in vertical writing.
+    pub fn scroll_pos(&self) -> ScrollPos {
+        let (src, para) = self.para_at_block(self.scroll);
+        let (start, extent) = self.para_span(src, para);
+        let into = if extent > 0.0 { ((self.scroll - start) / extent).clamp(0.0, 1.0) } else { 0.0 };
+        ScrollPos { src, para, into }
+    }
+
+    /// Scrolls `pos` to the view's leading edge, as far as the text lets it.
+    /// A paragraph past the end of its document is that document's end.
+    pub fn scroll_to(&mut self, pos: ScrollPos, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let src = pos.src.min(self.sources.len() - 1);
+        let last = self.rows.paras(src) - 1;
+        let (para, into) = if pos.para > last { (last, 1.0) } else { (pos.para, pos.into.clamp(0.0, 1.0)) };
+        self.layout_of(src, para, cx);
+        let (start, extent) = self.para_span(src, para);
+        self.scroll = start + into * extent;
+        self.autoscroll = None;
+        cx.notify();
+    }
+
+    fn para_span(&self, src: usize, para: usize) -> (f32, f32) {
+        let row = self.rows.para_row(src, para);
+        let start = self.rows.start(if para == 0 { self.rows.heading_row(src) } else { row });
+        (start, self.rows.start(row) + self.rows.extent(row) - start)
     }
 
     /// Puts the caret back where the writer left it, scrolled to `scroll`,
@@ -454,7 +505,7 @@ impl EditorView {
     pub fn set_look(&mut self, look: Option<Look>, cx: &mut Context<Self>) {
         if self.look != look {
             self.look = look;
-            self.autoscroll = true;
+            self.autoscroll = Some(By::Host);
             cx.notify();
         }
     }
@@ -471,7 +522,7 @@ impl EditorView {
         if self.mode != mode {
             self.mode = mode;
             self.goal = None;
-            self.autoscroll = true;
+            self.autoscroll = Some(By::Host);
             cx.emit(EditorEvent::ModeChanged(mode));
             cx.notify();
         }
@@ -479,7 +530,7 @@ impl EditorView {
 
     pub fn set_zoom(&mut self, z: f32, cx: &mut Context<Self>) {
         self.zoom = Self::clamp_zoom(z);
-        self.autoscroll = true;
+        self.autoscroll = Some(By::Host);
         cx.emit(EditorEvent::ZoomChanged(self.zoom));
         cx.notify();
     }
@@ -487,6 +538,7 @@ impl EditorView {
     pub fn jump_to(&mut self, p: DocPos, cx: &mut Context<Self>) {
         let p = self.clamp(p, cx);
         self.change_selection(ViewSelection::caret(p), Affinity::Downstream, cx);
+        self.autoscroll = Some(By::Host);
     }
 
     pub fn caret_anchor(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::Point<gpui_kit::Pixels>> {
@@ -509,7 +561,7 @@ impl EditorView {
     fn touch(&mut self, cx: &mut Context<Self>) {
         self.last_input = Instant::now();
         self.blink_on = true;
-        self.autoscroll = true;
+        self.autoscroll = Some(By::Writer);
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();
     }

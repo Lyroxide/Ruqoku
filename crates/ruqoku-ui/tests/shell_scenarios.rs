@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use gpui_kit::component::input::InputState;
+use ruqoku_core::compare::MarkKind;
 use ruqoku_core::doc::Pos;
 use ruqoku_core::export::{Profile, Site};
 use ruqoku_core::i18n::Lang;
@@ -24,13 +25,13 @@ use ruqoku_core::project::{
 };
 use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
-use ruqoku_core::workspace::{WindowState, WorkspaceState};
+use ruqoku_core::workspace::{ComparePresentation, WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::view::{DocPos, ViewSelection};
-use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, FindQuery, Translate};
+use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, EditorView, FindQuery, ScrollPos, Translate};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::app::toggle_language;
-use ruqoku_ui::compare_view::CompareView;
+use ruqoku_ui::compare_view::{CompareView, Side};
 use ruqoku_ui::finder::FinderKind;
 use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
@@ -3166,7 +3167,7 @@ fn press_compare(cx: &mut TestAppContext, win: &Win, snap: SnapshotInfo) -> Enti
 }
 
 fn compared_text(cx: &mut TestAppContext, view: &Entity<CompareView>) -> String {
-    view.read_with(cx, |v, cx| v.editor().expect("compared").read(cx).source(0).read(cx).doc().plain_text())
+    view.read_with(cx, |v, cx| v.keyboard_editor().expect("compared").read(cx).source(0).read(cx).doc().plain_text())
 }
 
 #[gpui::test]
@@ -3176,7 +3177,8 @@ fn compare_view_steps_through_the_changes(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| (v.changes(), v.net_chars())), (Some(3), Some(2)), "SN-9");
     assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n辛壬癸丑寅", "both versions in one text (SN-8)");
     let at = |cx: &mut TestAppContext| {
-        view.read_with(cx, |v, cx| (v.current_change(), v.editor().unwrap().read(cx).selection().head.pos.para))
+        let caret_para = |v: &CompareView, cx: &App| v.keyboard_editor().unwrap().read(cx).selection().head.pos.para;
+        view.read_with(cx, |v, cx| (v.current_change(), caret_para(v, cx)))
     };
     assert_eq!(at(cx), (Some(0), 0), "the view opens on the first change");
     win.press(cx, "f7");
@@ -3242,7 +3244,7 @@ fn an_unreadable_snapshot_says_why_it_cannot_be_compared(cx: &mut TestAppContext
     let file = f.root.join("items").join(f.a.to_string()).join("snapshots").join(format!("{}.txt", snap.id.as_str()));
     fs::remove_file(file).unwrap();
     let view = press_compare(cx, &win, snap);
-    assert!(view.read_with(cx, |v, _| v.failure().is_some() && v.editor().is_none()));
+    assert!(view.read_with(cx, |v, _| v.failure().is_some() && v.keyboard_editor().is_none()));
     view.update(cx, |v, cx| v.close(cx));
     cx.run_until_parked();
     let doc = win.doc(cx, 0);
@@ -3279,6 +3281,270 @@ fn closing_the_compare_view_returns_to_the_document(cx: &mut TestAppContext) {
     let pane = win.pane(cx, 0);
     assert!(pane.read_with(cx, |p, _| p.compare().is_none()), "a restart shows the document");
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+fn toggle_side_by_side(cx: &mut TestAppContext, win: &Win) {
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleSideBySide), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+}
+
+fn version(cx: &mut TestAppContext, view: &Entity<CompareView>, side: Side) -> Entity<EditorView> {
+    view.read_with(cx, |v, _| v.side(side).expect("compared").clone())
+}
+
+fn version_text(cx: &mut TestAppContext, view: &Entity<CompareView>, side: Side) -> String {
+    version(cx, view, side).read_with(cx, |e, cx| e.source(0).read(cx).doc().plain_text())
+}
+
+fn carets(cx: &mut TestAppContext, view: &Entity<CompareView>) -> [(usize, usize); 2] {
+    [Side::Older, Side::Newer].map(|side| {
+        version(cx, view, side).read_with(cx, |e, _| (e.selection().head.pos.para, e.selection().head.pos.off))
+    })
+}
+
+#[gpui::test]
+fn side_by_side_shows_each_version_at_the_current_change(cx: &mut TestAppContext) {
+    let (f, win) = start_comparing(cx);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    assert_eq!(view.read_with(cx, |v, _| v.presentation()), ComparePresentation::Inline);
+    win.press(cx, "f7");
+    toggle_side_by_side(cx, &win);
+    let shown = |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.presentation(), v.current_change()));
+    assert_eq!(shown(cx), (ComparePresentation::SideBySide, Some(1)), "switching keeps the current change");
+    assert_eq!(version_text(cx, &view, Side::Older), OLDER);
+    assert_eq!(version_text(cx, &view, Side::Newer), NEWER);
+    assert_eq!(carets(cx, &view), [(1, "戊己庚".len()); 2], "both versions are at the change");
+    win.press(cx, "f7");
+    assert_eq!(shown(cx), (ComparePresentation::SideBySide, Some(2)));
+    assert_eq!(carets(cx, &view), [(2, "辛壬癸".len()); 2]);
+    win.press(cx, "shift-f7 shift-f7");
+    assert_eq!(carets(cx, &view), [(0, "甲".len()); 2]);
+    toggle_side_by_side(cx, &win);
+    assert_eq!(shown(cx), (ComparePresentation::Inline, Some(0)));
+    let inline_caret = view.read_with(cx, |v, cx| v.keyboard_editor().unwrap().read(cx).selection().head.pos);
+    assert_eq!(inline_caret, Pos::new(0, "甲".len()));
+    win.close(cx);
+}
+
+type Tint = (MarkKind, [f32; 4], f32);
+
+fn change_tints(cx: &mut TestAppContext, win: &Win) -> Vec<Tint> {
+    win.with(cx, |w, cx| {
+        frame(w, cx);
+        let k = w.scale_factor();
+        w.painted_quads()
+            .iter()
+            .filter_map(|q| {
+                let c = q.background.as_solid()?;
+                let kind = match c.h {
+                    _ if c.s < 0.3 || !(0.1..0.5).contains(&c.a) => return None,
+                    h if (0.25..0.45).contains(&h) => MarkKind::Inserted,
+                    h if !(0.05..0.95).contains(&h) => MarkKind::Deleted,
+                    _ => return None,
+                };
+                let (left, top) = (q.bounds.origin.x.0 / k, q.bounds.origin.y.0 / k);
+                let edges = [left, top, left + q.bounds.size.width.0 / k, top + q.bounds.size.height.0 / k];
+                Some((kind, edges, c.a))
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn side_by_side_marks_removals_in_the_older_version_and_additions_in_the_newer(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "甲乙丁\n同じ\n丁戊己庚", "犬");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    compare_with(cx, &win, &f.a, "甲乙丙\n同じ\n丁戊己");
+    toggle_side_by_side(cx, &win);
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        let tints = change_tints(cx, &win);
+        let (removed, added): (Vec<&Tint>, Vec<&Tint>) = tints.iter().partition(|t| t.0 == MarkKind::Deleted);
+        assert_eq!((removed.len(), added.len()), (1, 2), "{mode:?}: 丙 removed, 丁 and 庚 added: {tints:?}");
+        let (r, a) = (removed[0].1, added[0].1);
+        let apart = match mode {
+            WritingMode::Horizontal => added.iter().all(|a| r[2] <= a.1[0]),
+            WritingMode::Vertical => added.iter().all(|a| r[3] <= a.1[1]),
+        };
+        assert!(apart, "{mode:?}: the older version comes first: {r:?} then {a:?}");
+        let strong = |v: &[&Tint]| v.iter().filter(|t| t.2 > 0.3).count();
+        assert_eq!((strong(&removed), strong(&added)), (1, 1), "{mode:?}: the current change is stronger on both");
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
+        cx.run_until_parked();
+    }
+    win.close(cx);
+}
+
+fn long_versions() -> (String, String) {
+    let old: Vec<String> = (0..300).map(|i| format!("{i:03}{}", "あ".repeat(30))).collect();
+    let mut new: Vec<String> = old[..20].to_vec();
+    new.push(format!("{}追加", old[20]));
+    new.extend_from_slice(&old[21..120]);
+    new.extend_from_slice(&old[150..201]);
+    new.extend((0..30).map(|k| format!("新{k:02}{}", "い".repeat(30))));
+    new.extend_from_slice(&old[201..]);
+    (old.join("\n"), new.join("\n"))
+}
+
+fn comparing_long_versions(cx: &mut TestAppContext) -> (Fixture, Win, Entity<CompareView>) {
+    setup(cx);
+    let f = fixture();
+    let (older, newer) = long_versions();
+    set_texts(&f, &newer, "犬");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let view = compare_with(cx, &win, &f.a, &older);
+    toggle_side_by_side(cx, &win);
+    (f, win, view)
+}
+
+fn wheel(cx: &mut TestAppContext, win: &Win, (x, y): (f32, f32), forward: f32) {
+    win.with(cx, |w, cx| {
+        let ev = gpui_kit::ScrollEvent {
+            position: point(px(x), px(y)),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(-forward))),
+            ..Default::default()
+        };
+        w.dispatch_event(ev.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+}
+
+#[gpui::test]
+fn side_by_side_versions_scroll_together(cx: &mut TestAppContext) {
+    let (_f, win, view) = comparing_long_versions(cx);
+    let edge = |cx: &mut TestAppContext, side| version(cx, &view, side).read_with(cx, |e, _| e.scroll_pos());
+    let put = |cx: &mut TestAppContext, side, para, into| {
+        version(cx, &view, side).update(cx, |e, cx| e.scroll_to(ScrollPos { src: 0, para, into }, cx));
+        win.with(cx, frame);
+    };
+    let level = |o: ScrollPos, n: ScrollPos| (o.into - n.into).abs() < 0.02;
+    let halves = [
+        (WritingMode::Horizontal, (430.0, 450.0), (810.0, 450.0)),
+        (WritingMode::Vertical, (620.0, 250.0), (620.0, 650.0)),
+    ];
+    for (mode, older, newer) in halves {
+        assert_eq!(version(cx, &view, Side::Older).read_with(cx, |e, _| e.mode()), mode);
+        put(cx, Side::Older, 50, 0.0);
+        wheel(cx, &win, older, 100.0);
+        let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
+        assert!((51..60).contains(&o.para), "{mode:?}: the wheel scrolled the older version: {o:?}");
+        assert!(n.para == o.para && level(o, n), "{mode:?}: a paragraph both have lines up: {o:?} {n:?}");
+
+        put(cx, Side::Older, 119, 0.5);
+        wheel(cx, &win, older, 100.0);
+        let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
+        assert!((120..150).contains(&o.para), "{mode:?}: into the paragraphs only the older has: {o:?}");
+        assert!(n.para == 120 && n.into < 0.01, "{mode:?}: the newer waits where they were: {n:?}");
+
+        put(cx, Side::Older, 170, 0.0);
+        wheel(cx, &win, older, 100.0);
+        let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
+        assert!(n.para + 30 == o.para && level(o, n), "{mode:?}: past them the rows line up again: {o:?} {n:?}");
+
+        put(cx, Side::Newer, 170, 0.5);
+        wheel(cx, &win, newer, 100.0);
+        let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
+        assert!((171..201).contains(&n.para), "{mode:?}: into the paragraphs only the newer has: {n:?}");
+        assert!(o.para == 201 && o.into < 0.01, "{mode:?}: the older waits where they will be: {o:?}");
+
+        put(cx, Side::Newer, 250, 0.0);
+        wheel(cx, &win, newer, 100.0);
+        let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
+        assert!((251..260).contains(&n.para) && o.para == n.para && level(o, n), "{mode:?}: {o:?} {n:?}");
+
+        put(cx, Side::Older, 30, 0.0);
+        cx.run_until_parked();
+        win.with(cx, frame);
+        assert_eq!(edge(cx, Side::Newer), n, "{mode:?}: a scroll made from outside does not echo");
+        assert_eq!(edge(cx, Side::Older).para, 30, "{mode:?}: nor comes back");
+
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
+        cx.run_until_parked();
+        win.with(cx, frame);
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn next_change_shows_it_in_both_versions(cx: &mut TestAppContext) {
+    let (_f, win, view) = comparing_long_versions(cx);
+    let old20 = format!("020{}", "あ".repeat(30));
+    let shows = |cx: &mut TestAppContext, side, para: usize| {
+        let at = version(cx, &view, side).read_with(cx, |e, _| e.scroll_pos().para);
+        at <= para && para < at + 20
+    };
+    let changes = [(1, (120, 0), (120, 0)), (2, (201, 0), (171, 0)), (0, (20, old20.len()), (20, old20.len()))];
+    for (k, older, newer) in changes {
+        win.press(cx, "f7");
+        assert_eq!(view.read_with(cx, |v, _| v.current_change()), Some(k));
+        assert_eq!(carets(cx, &view), [older, newer], "change {k}");
+        assert!(shows(cx, Side::Older, older.0) && shows(cx, Side::Newer, newer.0), "change {k} is in view on both");
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn either_version_is_copied_from_the_keyboard(cx: &mut TestAppContext) {
+    let (f, win) = start_comparing(cx);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    toggle_side_by_side(cx, &win);
+    let copied = |cx: &mut TestAppContext| {
+        win.press(cx, "ctrl-a ctrl-c");
+        cx.read_from_clipboard().and_then(|c| c.text())
+    };
+    assert_eq!(copied(cx).as_deref(), Some(NEWER), "the keyboard starts in the current text");
+    win.press(cx, "f6");
+    assert_eq!(copied(cx).as_deref(), Some(OLDER), "F6 moves it to the snapshot");
+    win.type_text(cx, "あ");
+    win.press(cx, "backspace enter ctrl-v");
+    win.press(cx, "f6");
+    assert_eq!(copied(cx).as_deref(), Some(NEWER), "and back");
+    win.type_text(cx, "あ");
+    win.press(cx, "backspace enter ctrl-v");
+    assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [OLDER, NEWER], "SN-10");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn writing_mode_and_zoom_apply_to_both_versions(cx: &mut TestAppContext) {
+    let (f, win) = start_comparing(cx);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    toggle_side_by_side(cx, &win);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
+    cx.run_until_parked();
+    win.press(cx, "ctrl-=");
+    let looks = |cx: &mut TestAppContext| {
+        [Side::Older, Side::Newer].map(|s| version(cx, &view, s).read_with(cx, |e, _| (e.mode(), e.zoom())))
+    };
+    assert_eq!(looks(cx), [(WritingMode::Vertical, 1.1); 2]);
+    toggle_side_by_side(cx, &win);
+    let inline = view.read_with(cx, |v, cx| v.keyboard_editor().map(|e| (e.read(cx).mode(), e.read(cx).zoom())));
+    assert_eq!(inline, Some((WritingMode::Vertical, 1.1)), "and to the inline text");
+    let pane = win.pane(cx, 0);
+    assert_eq!(pane.read_with(cx, |p, cx| (p.state(cx).mode, p.state(cx).zoom)), (Some(WritingMode::Vertical), 1.1));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_compare_presentation_is_remembered(cx: &mut TestAppContext) {
+    let (f, win) = start_comparing(cx);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    toggle_side_by_side(cx, &win);
+    view.update(cx, |v, cx| v.close(cx));
+    cx.run_until_parked();
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    assert_eq!(view.read_with(cx, |v, _| v.presentation()), ComparePresentation::SideBySide);
+    win.close(cx);
+    let win = open(cx, &f.root);
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    assert_eq!(view.read_with(cx, |v, _| v.presentation()), ComparePresentation::SideBySide, "after a restart");
     win.close(cx);
 }
 

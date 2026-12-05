@@ -25,7 +25,7 @@ use ruqoku_core::nav::{NavEntry, NavHistory};
 use ruqoku_core::outline::OutlineConfig;
 use ruqoku_core::project::{ItemId, ItemKind, MetaChange, Project, SnapshotId, SnapshotInfo, WritingMode, display_title};
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
-use ruqoku_core::workspace::{CaretState, PaneState, ViewKind};
+use ruqoku_core::workspace::{CaretState, ComparePresentation, PaneState, ViewKind};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, Translate, ViewSelection};
 
 use crate::actions::CloseFind;
@@ -63,6 +63,7 @@ pub enum PaneEvent {
     FindBeyond { forward: bool },
     /// "Restore this version" was pressed in the compare view (SN-5).
     RestoreSnapshot { item: ItemId, snapshot: SnapshotId },
+    ComparePresented(ComparePresentation),
 }
 
 /// The pane whose width slider is dragged; every pane's slider sees the drag.
@@ -374,7 +375,7 @@ impl Pane {
     }
 
     fn shown_editor(&self, cx: &App) -> Option<Entity<EditorView>> {
-        self.editor().or_else(|| self.compare()?.read(cx).editor()).cloned()
+        self.editor().or_else(|| self.compare()?.read(cx).keyboard_editor()).cloned()
     }
 
     /// Text on its way: documents being read for the view.
@@ -1353,6 +1354,7 @@ impl Pane {
                 cx.emit(PaneEvent::Changed);
             }
             EditorEvent::SelectionChanged => self.caret_moved(cx),
+            EditorEvent::Scrolled => {}
             EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
             EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
             EditorEvent::Snapshot { item, before, reason } => {
@@ -1367,6 +1369,7 @@ impl Pane {
         &mut self,
         item: ItemId,
         snapshot: SnapshotInfo,
+        presentation: ComparePresentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1375,11 +1378,14 @@ impl Pane {
         self.find = None;
         let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
         let (project, zoom, id) = (self.project.clone(), self.zoom, snapshot.id.clone());
-        let view = cx.new(|cx| CompareView::new(&project, item.clone(), snapshot, mode, zoom, window, cx));
+        let view = cx.new(|cx| {
+            CompareView::new(&project, item.clone(), snapshot, mode, zoom, window, cx).with_presentation(presentation)
+        });
         let restored = item.clone();
         self.content_subs = vec![
             cx.subscribe_in(&view, window, move |this: &mut Self, _, ev: &CompareEvent, window, cx| match ev {
                 CompareEvent::Editor(ev) => this.editor_event(ev, cx),
+                CompareEvent::Presented(p) => cx.emit(PaneEvent::ComparePresented(*p)),
                 CompareEvent::Restore => {
                     cx.emit(PaneEvent::RestoreSnapshot { item: restored.clone(), snapshot: id.clone() });
                     this.close_compare(window, cx);
@@ -2420,7 +2426,7 @@ impl Render for Pane {
 
         if let PaneContent::Compare { view, .. } = &self.content {
             let view = view.clone();
-            let mode = view.read(cx).editor().map(|e| e.read(cx).mode());
+            let mode = view.read(cx).keyboard_editor().map(|e| e.read(cx).mode());
             let title = self.render_title(false, cx);
             let view_switch = self.view_switch(cx);
             let mode_button = mode.map(|m| self.mode_button(m, cx));

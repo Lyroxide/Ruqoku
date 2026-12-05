@@ -120,8 +120,8 @@ impl EditorView {
             }
         };
         if matches!(ev.delta, ScrollDelta::Lines(_)) || delta != 0.0 {
-            self.scroll = (self.scroll + delta).max(self.min_scroll(cx));
-            self.autoscroll = false;
+            self.scroll_by(delta, cx);
+            self.autoscroll = None;
             cx.notify();
         }
     }
