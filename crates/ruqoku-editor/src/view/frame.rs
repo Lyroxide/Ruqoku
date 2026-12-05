@@ -435,6 +435,8 @@ impl EditorView {
                 h.a = if dark { 0.55 } else { 0.6 };
                 h
             },
+            inserted: rgb(if dark { 0x3FB950 } else { 0x1A7F37 }).into(),
+            deleted: rgb(if dark { 0xF85149 } else { 0xCF222E }).into(),
             draws: Vec::new(),
             quads: Vec::new(),
             invisibles: Vec::new(),
@@ -521,8 +523,9 @@ impl EditorView {
                 let text = composed.as_deref().unwrap_or(&self.rows.row(row).para.text);
                 emit_invisibles(&mut f, &l, text, pb, faint, show_invisibles, &g, cull, scroll);
             }
+            let composed_here = self.composing.as_ref().is_some_and(|c| c.src == src && c.comp.para == i);
             if let Some(fd) = &self.find
-                && !self.composing.as_ref().is_some_and(|c| c.src == src && c.comp.para == i)
+                && !composed_here
             {
                 let ms = &fd.matches;
                 let mut k = ms.partition_point(|m| m.start < DocPos::new(src, Pos::new(i, 0)));
@@ -547,6 +550,9 @@ impl EditorView {
                     }
                     k += 1;
                 }
+            }
+            if src == 0 && !composed_here {
+                self.changes.paint(&mut f, i, &self.rows.row(row).para, &l, pb, &ctx);
             }
             if self.composing.is_none() && !self.sel.is_empty() && self.sel.touches(src) {
                 let r = self.range_in(src, cx);

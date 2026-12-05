@@ -59,6 +59,8 @@ pub(super) struct Frame {
     pub warning: Hsla,
     pub found: Hsla,
     pub found_current: Hsla,
+    pub inserted: Hsla,
+    pub deleted: Hsla,
     pub draws: Vec<Draw>,
     pub quads: Vec<(Bounds<Pixels>, Hsla)>,
     pub invisibles: Vec<InvisibleDraw>,

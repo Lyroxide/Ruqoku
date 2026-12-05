@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::assists::AssistConfig;
+use ruqoku_core::compare::{Extent, Mark, MarkKind};
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::keymap::{Keymap, Overrides, Problem, command};
 use ruqoku_core::notation;
@@ -1278,4 +1279,384 @@ fn dimming_leaves_the_caret_at_full_ink(cx: &mut TestAppContext) {
     });
     ed.press(cx, "ctrl-home");
     assert_eq!(ink(cx, &ed), (10, 16), "only the caret's line is lit");
+}
+
+const MODES: [WritingMode; 2] = [WritingMode::Horizontal, WritingMode::Vertical];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hue {
+    Green,
+    Red,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LineBox {
+    i0: f32,
+    i1: f32,
+    b0: f32,
+    b1: f32,
+}
+
+impl LineBox {
+    fn new(mode: WritingMode, (left, top, right, bottom): (f32, f32, f32, f32)) -> Self {
+        match mode {
+            WritingMode::Horizontal => LineBox { i0: left, i1: right, b0: top, b1: bottom },
+            WritingMode::Vertical => LineBox { i0: top, i1: bottom, b0: -right, b1: -left },
+        }
+    }
+
+    fn mid(&self) -> f32 {
+        (self.b0 + self.b1) / 2.0
+    }
+}
+
+struct ChangePaint {
+    tints: Vec<(Hue, LineBox, gpui_kit::Hsla)>,
+    lines: Vec<(Hue, LineBox, gpui_kit::Hsla)>,
+}
+
+fn part(para: usize, range: std::ops::Range<usize>, kind: MarkKind, change: usize) -> Mark {
+    Mark { para, extent: Extent::Range(range), kind, change }
+}
+
+fn whole(para: usize, kind: MarkKind, change: usize) -> Mark {
+    Mark { para, extent: Extent::Paragraph, kind, change }
+}
+
+impl Ed {
+    fn mark_changes(&self, cx: &mut TestAppContext, marks: Vec<Mark>, current: Option<usize>) {
+        self.view.update(cx, |v, cx| {
+            v.set_change_marks(marks, cx);
+            v.set_current_change(current, cx);
+        });
+    }
+
+    fn change_paint(&self, cx: &mut TestAppContext, mode: WritingMode) -> ChangePaint {
+        let quads: Vec<(gpui_kit::Hsla, (f32, f32, f32, f32))> = self.with(cx, |w, cx| {
+            frame(w, cx);
+            let k = w.scale_factor();
+            w.painted_quads()
+                .iter()
+                .filter_map(|q| {
+                    let (b, color) = (q.bounds, q.background.as_solid()?);
+                    let (left, top) = (b.origin.x.0 / k, b.origin.y.0 / k);
+                    Some((color, (left, top, left + b.size.width.0 / k, top + b.size.height.0 / k)))
+                })
+                .collect()
+        });
+        let mut paint = ChangePaint { tints: Vec::new(), lines: Vec::new() };
+        for (color, edges) in quads {
+            let hue = match color.h {
+                _ if color.s < 0.3 => continue,
+                h if (0.25..0.45).contains(&h) => Hue::Green,
+                h if !(0.05..0.95).contains(&h) => Hue::Red,
+                _ => continue,
+            };
+            let at = LineBox::new(mode, edges);
+            let to = if at.b1 - at.b0 <= 3.0 { &mut paint.lines } else { &mut paint.tints };
+            to.push((hue, at, color));
+        }
+        for v in [&mut paint.tints, &mut paint.lines] {
+            v.sort_by(|x, y| (x.1.b0, x.1.i0).partial_cmp(&(y.1.b0, y.1.i0)).unwrap());
+        }
+        paint
+    }
+
+    fn caret_box(&self, cx: &mut TestAppContext, mode: WritingMode, para: usize, off: usize) -> LineBox {
+        self.select(cx, (0, para, off), (0, para, off));
+        let c = self.caret_rect(cx);
+        LineBox::new(mode, (c.left().as_f32(), c.top().as_f32(), c.right().as_f32(), c.bottom().as_f32()))
+    }
+
+    fn paper(&self, cx: &mut TestAppContext) -> gpui_kit::Hsla {
+        self.with(cx, |w, cx| {
+            frame(w, cx);
+            let k = w.scale_factor();
+            let quads = w.painted_quads();
+            let full = |width: f32, height: f32| width / k >= SIZE.0 && height / k >= SIZE.1;
+            let paper = quads.iter().find(|q| full(q.bounds.size.width.0, q.bounds.size.height.0));
+            paper.and_then(|q| q.background.as_solid()).expect("the editor's paper")
+        })
+    }
+}
+
+fn ten_per_line(cx: &mut TestAppContext) {
+    settings(cx, |s| {
+        for mode in MODES {
+            let a = s.appearance_mut(mode);
+            a.fit = false;
+            a.line_length = 10;
+        }
+    });
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.5
+}
+
+fn assert_band(mode: WritingMode, band: LineBox, i0: f32, i1: f32, text: LineBox) {
+    let ok = near(band.i0, i0) && near(band.i1, i1) && near(band.b1, text.b1) && band.b0 < text.b0 - 1.0;
+    assert!(ok, "{mode:?}: {band:?} should run from {i0} to {i1} across the whole line of {text:?}");
+}
+
+fn assert_under(mode: WritingMode, line: LineBox, band: LineBox, text: LineBox) {
+    let ok = near(line.i0, band.i0) && near(line.i1, band.i1) && line.mid() > text.b1 && line.mid() < text.b1 + 3.0;
+    assert!(ok, "{mode:?}: {line:?} should run along {band:?} just past the text {text:?}");
+}
+
+fn assert_through(mode: WritingMode, line: LineBox, band: LineBox, text: LineBox) {
+    let ok = near(line.i0, band.i0) && near(line.i1, band.i1) && near(line.mid(), text.mid());
+    assert!(ok, "{mode:?}: {line:?} should run along {band:?} through the middle of the text {text:?}");
+}
+
+#[gpui::test]
+fn an_insertion_is_tinted_green_and_underlined(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "あいうえお", plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.mark_changes(cx, vec![part(0, 3..9, MarkKind::Inserted, 0)], None);
+        let (start, end) = (ed.caret_box(cx, mode, 0, 3), ed.caret_box(cx, mode, 0, 9));
+        let p = ed.change_paint(cx, mode);
+        let [(Hue::Green, tint, _)] = p.tints[..] else { panic!("{mode:?}: one green tint, not {:?}", p.tints) };
+        assert_band(mode, tint, start.i0, end.i0, start);
+        let [(Hue::Green, line, _)] = p.lines[..] else { panic!("{mode:?}: one green line, not {:?}", p.lines) };
+        assert_under(mode, line, tint, start);
+    }
+}
+
+#[gpui::test]
+fn a_deletion_is_tinted_red_and_struck_through(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "あいうえお", plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.mark_changes(cx, vec![part(0, 3..9, MarkKind::Deleted, 0)], None);
+        let (start, end) = (ed.caret_box(cx, mode, 0, 3), ed.caret_box(cx, mode, 0, 9));
+        let p = ed.change_paint(cx, mode);
+        let [(Hue::Red, tint, _)] = p.tints[..] else { panic!("{mode:?}: one red tint, not {:?}", p.tints) };
+        assert_band(mode, tint, start.i0, end.i0, start);
+        let [(Hue::Red, line, _)] = p.lines[..] else { panic!("{mode:?}: one red line, not {:?}", p.lines) };
+        assert_through(mode, line, tint, start);
+    }
+}
+
+#[gpui::test]
+fn an_added_paragraph_is_marked_to_the_end_of_every_line(cx: &mut TestAppContext) {
+    setup(cx);
+    ten_per_line(cx);
+    let m = model(cx, &format!("前\n{}\n後", "あ".repeat(15)), plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.mark_changes(cx, vec![whole(1, MarkKind::Inserted, 0)], None);
+        let (first, second) = (ed.caret_box(cx, mode, 1, 0), ed.caret_box(cx, mode, 1, 30));
+        let end = first.i0 + 10.0 * (first.i1 - first.i0);
+        let p = ed.change_paint(cx, mode);
+        let [(Hue::Green, a, _), (Hue::Green, b, _)] = p.tints[..] else {
+            panic!("{mode:?}: a green band for each of the two lines, not {:?}", p.tints)
+        };
+        assert_band(mode, a, first.i0, end, first);
+        assert_band(mode, b, first.i0, end, second);
+        assert!(near(b.b0, a.b1), "{mode:?}: the bands of the two lines meet: {a:?} {b:?}");
+        let [(Hue::Green, la, _), (Hue::Green, lb, _)] = p.lines[..] else {
+            panic!("{mode:?}: a green line under each line, not {:?}", p.lines)
+        };
+        assert_under(mode, la, a, first);
+        assert_under(mode, lb, b, second);
+    }
+}
+
+#[gpui::test]
+fn a_removed_blank_paragraph_shows_a_marked_band(cx: &mut TestAppContext) {
+    setup(cx);
+    ten_per_line(cx);
+    let m = model(cx, "前\n\n後", plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.mark_changes(cx, vec![whole(1, MarkKind::Deleted, 0)], None);
+        let (before, blank, after) =
+            (ed.caret_box(cx, mode, 0, 0), ed.caret_box(cx, mode, 1, 0), ed.caret_box(cx, mode, 2, 0));
+        let end = before.i0 + 10.0 * (before.i1 - before.i0);
+        let p = ed.change_paint(cx, mode);
+        let [(Hue::Red, band, _)] = p.tints[..] else { panic!("{mode:?}: one red band, not {:?}", p.tints) };
+        assert_band(mode, band, before.i0, end, blank);
+        assert!(band.b0 >= before.b1 - 0.5 && band.b1 <= after.b0 + 0.5, "{mode:?}: {band:?} between the paragraphs");
+        let [(Hue::Red, line, _)] = p.lines[..] else { panic!("{mode:?}: one red line, not {:?}", p.lines) };
+        assert_through(mode, line, band, blank);
+    }
+}
+
+#[gpui::test]
+fn a_changed_ruby_is_marked_with_its_reading(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "前｜字《もじもじ》｜字《じもじも》後", plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.mark_changes(cx, vec![part(0, 3..6, MarkKind::Deleted, 0), part(0, 6..9, MarkKind::Inserted, 0)], None);
+        let (front, old, new, back) = (
+            ed.caret_box(cx, mode, 0, 0),
+            ed.caret_box(cx, mode, 0, 3),
+            ed.caret_box(cx, mode, 0, 6),
+            ed.caret_box(cx, mode, 0, 9),
+        );
+        let em = front.i1 - front.i0;
+        let p = ed.change_paint(cx, mode);
+        let [(Hue::Red, red, _), (Hue::Green, green, _)] = p.tints[..] else {
+            panic!("{mode:?}: a red tint then a green one, not {:?}", p.tints)
+        };
+        let between = (front.i0 + em + back.i0) / 2.0;
+        assert_band(mode, red, front.i0 + em, between, old);
+        assert_band(mode, green, between, back.i0, new);
+        assert!(red.i1 - red.i0 > 1.5 * em, "{mode:?}: {red:?} is as wide as the reading, not the base");
+        let along = |pt: Point<Pixels>| match mode {
+            WritingMode::Horizontal => pt.x.as_f32(),
+            WritingMode::Vertical => pt.y.as_f32(),
+        };
+        let glyphs: Vec<f32> = glyph_ink(cx, &ed).into_iter().map(|(pt, _)| along(pt)).collect();
+        for tint in [red, green] {
+            let inside = glyphs.iter().filter(|&&i| i >= tint.i0 - 0.1 && i < tint.i1 - 0.1).count();
+            assert_eq!(inside, 5, "{mode:?}: {tint:?} holds the base and the four kana of its reading");
+        }
+        let [(Hue::Red, reading, _), (Hue::Red, base, _), (Hue::Green, under, _)] = p.lines[..] else {
+            panic!("{mode:?}: two red lines and a green one, not {:?}", p.lines)
+        };
+        assert_through(mode, base, red, old);
+        let along_reading = near(reading.i0, red.i0) && near(reading.i1, red.i1);
+        let above_base = reading.mid() > red.b0 && reading.mid() < old.b0;
+        assert!(along_reading && above_base, "{mode:?}: {reading:?} strikes the reading through");
+        assert_under(mode, under, green, new);
+    }
+}
+
+#[gpui::test]
+fn a_change_across_a_line_break_is_marked_on_both_lines(cx: &mut TestAppContext) {
+    setup(cx);
+    ten_per_line(cx);
+    let m = model(cx, &"あ".repeat(15), plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.mark_changes(cx, vec![part(0, 24..36, MarkKind::Inserted, 0)], None);
+        let (start, wrap, end) =
+            (ed.caret_box(cx, mode, 0, 24), ed.caret_box(cx, mode, 0, 30), ed.caret_box(cx, mode, 0, 36));
+        let line_end = wrap.i0 + 10.0 * (start.i1 - start.i0);
+        let p = ed.change_paint(cx, mode);
+        let [(Hue::Green, a, _), (Hue::Green, b, _)] = p.tints[..] else {
+            panic!("{mode:?}: a green tint on each line, not {:?}", p.tints)
+        };
+        assert_band(mode, a, start.i0, line_end, start);
+        assert_band(mode, b, wrap.i0, end.i0, end);
+        assert!(near(b.b0, a.b1), "{mode:?}: the second line's tint follows the first's: {a:?} {b:?}");
+        let [(Hue::Green, la, _), (Hue::Green, lb, _)] = p.lines[..] else {
+            panic!("{mode:?}: a green line on each line, not {:?}", p.lines)
+        };
+        assert_under(mode, la, a, start);
+        assert_under(mode, lb, b, end);
+    }
+}
+
+fn tint_alpha_and_line_width_of_each_mark(p: &ChangePaint) -> Vec<(f32, f32)> {
+    let by_start = |v: &[(Hue, LineBox, gpui_kit::Hsla)]| {
+        let mut v = v.to_vec();
+        v.sort_by(|x, y| x.1.i0.partial_cmp(&y.1.i0).unwrap());
+        v
+    };
+    let tints = by_start(&p.tints);
+    let lines = by_start(&p.lines);
+    assert_eq!((tints.len(), lines.len()), (4, 4), "{:?} {:?}", p.tints, p.lines);
+    tints.iter().zip(&lines).map(|(t, l)| (t.2.a, l.1.b1 - l.1.b0)).collect()
+}
+
+#[gpui::test]
+fn the_current_change_is_drawn_stronger(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "あいうえおかきく", plain_assists());
+    let marks = vec![
+        part(0, 0..3, MarkKind::Deleted, 0),
+        part(0, 3..6, MarkKind::Inserted, 0),
+        part(0, 12..15, MarkKind::Deleted, 1),
+        part(0, 15..18, MarkKind::Inserted, 1),
+    ];
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        let strength = |cx: &mut TestAppContext| tint_alpha_and_line_width_of_each_mark(&ed.change_paint(cx, mode));
+        ed.mark_changes(cx, marks.clone(), None);
+        let w = strength(cx);
+        assert!(w[0] == w[2] && w[1] == w[3], "{mode:?}: with no current change all are alike: {w:?}");
+        for (current, strong, weak) in [(1, [2, 3], [0, 1]), (0, [0, 1], [2, 3])] {
+            ed.view.update(cx, |v, cx| v.set_current_change(Some(current), cx));
+            let w = strength(cx);
+            for (s, k) in strong.into_iter().zip(weak) {
+                assert!(w[s].0 > w[k].0 && w[s].1 > w[k].1, "{mode:?}: change {current} stands out: {w:?}");
+            }
+        }
+        ed.view.update(cx, |v, cx| v.set_change_marks(marks.clone(), cx));
+        let w = strength(cx);
+        assert!(w[0] == w[2] && w[1] == w[3], "{mode:?}: new marks have no current change: {w:?}");
+    }
+}
+
+#[gpui::test]
+fn marks_outside_the_text_paint_nothing(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "あいう", plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        let marks = vec![
+            part(0, 0..99, MarkKind::Inserted, 0),
+            part(0, 1..2, MarkKind::Inserted, 1),
+            part(0, 3..6, MarkKind::Inserted, 2),
+            whole(7, MarkKind::Deleted, 3),
+            part(9, 0..3, MarkKind::Deleted, 4),
+        ];
+        ed.mark_changes(cx, marks, None);
+        let at = ed.caret_box(cx, mode, 0, 3);
+        let p = ed.change_paint(cx, mode);
+        let [(Hue::Green, tint, _)] = p.tints[..] else { panic!("{mode:?}: only the mark on い, not {:?}", p.tints) };
+        assert!(near(tint.i0, at.i0), "{mode:?}: {tint:?} is on い at {at:?}");
+        assert_eq!(p.lines.len(), 1, "{mode:?}: {:?}", p.lines);
+    }
+}
+
+fn srgb(c: gpui_kit::Hsla) -> [f32; 3] {
+    let c = c.to_rgb();
+    [c.r, c.g, c.b]
+}
+
+fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let luminance = |[r, g, b]: [f32; 3]| 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[gpui::test]
+fn marks_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "あいうえおかきく", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    let marks = vec![
+        part(0, 0..3, MarkKind::Deleted, 0),
+        part(0, 3..6, MarkKind::Inserted, 0),
+        part(0, 12..15, MarkKind::Deleted, 1),
+        part(0, 15..18, MarkKind::Inserted, 1),
+    ];
+    ed.mark_changes(cx, marks, Some(1));
+    for dark in [false, true] {
+        cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
+        let paper = srgb(ed.paper(cx));
+        let ink = srgb(glyph_ink(cx, &ed)[0].1);
+        let p = ed.change_paint(cx, WritingMode::Horizontal);
+        let hues: Vec<Hue> = p.tints.iter().map(|t| t.0).collect();
+        assert_eq!(hues, [Hue::Red, Hue::Green, Hue::Red, Hue::Green], "dark {dark}");
+        for (_, _, tint) in &p.tints {
+            let t = srgb(*tint);
+            let behind: [f32; 3] = std::array::from_fn(|k| paper[k] * (1.0 - tint.a) + t[k] * tint.a);
+            let c = contrast(ink, behind);
+            assert!(c >= 4.5, "dark {dark}: text on {tint:?} has a contrast of only {c}");
+        }
+        for (_, _, line) in &p.lines {
+            let c = contrast(srgb(*line), paper);
+            assert!(c >= 3.0, "dark {dark}: {line:?} has a contrast of only {c} with the paper");
+        }
+    }
 }

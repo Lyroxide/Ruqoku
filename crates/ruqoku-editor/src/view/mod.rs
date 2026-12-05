@@ -1,3 +1,4 @@
+mod changes;
 mod editing;
 mod element;
 mod find;
@@ -105,6 +106,7 @@ pub struct EditorView {
     ruby: Option<Entity<RubyPopover>>,
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
     find: Option<find::Find>,
+    changes: changes::Changes,
     look: Option<Look>,
     last_invisibles: Vec<InvisibleMark>,
     source_subs: Vec<Subscription>,
@@ -169,6 +171,7 @@ impl EditorView {
             ruby: None,
             group: None,
             find: None,
+            changes: changes::Changes::default(),
             look: None,
             last_invisibles: Vec::new(),
             source_subs: Vec::new(),
