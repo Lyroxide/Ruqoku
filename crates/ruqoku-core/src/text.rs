@@ -159,6 +159,53 @@ pub fn is_opening_bracket(c: char) -> bool {
     OPENING_BRACKETS.contains(&c)
 }
 
+fn ends_sentence(c: char) -> bool {
+    matches!(c, '。' | '．' | '！' | '？' | '!' | '?' | '‼' | '⁇' | '⁈' | '⁉')
+}
+
+/// The sentence of a paragraph holding byte offset `off`, for focus-mode
+/// dimming (FM-4). A sentence ends after `。`, `！`, `？` and the like outside
+/// brackets, with the closing brackets and further ends that follow. A quote
+/// that ends in one, such as `「はい。」`, ends a sentence only where an
+/// opening bracket, a space or the paragraph's end follows, so that
+/// `「はい。」と言った。` is one.
+pub fn sentence_at(s: &str, off: usize) -> std::ops::Range<usize> {
+    let mut start = 0;
+    let mut depth = 0usize;
+    // Some once a sentence's end is read: the next character that is not
+    // part of the end begins another. Some(true) for a quote's end, after
+    // which only an opening bracket or a space does.
+    let mut end: Option<bool> = None;
+    let mut after_end_mark = false;
+    for (i, c) in s.char_indices() {
+        let (closes, ends) = (is_closing_bracket(c), ends_sentence(c));
+        if let Some(quote) = end {
+            let begins = if quote { is_opening_bracket(c) || is_space(c) } else { !closes && !ends };
+            if begins {
+                if off < i {
+                    return start..i;
+                }
+                start = i;
+            }
+            if !closes && !ends {
+                end = None;
+            }
+        }
+        if is_opening_bracket(c) {
+            depth += 1;
+        } else if closes {
+            depth = depth.saturating_sub(1);
+            if depth == 0 && after_end_mark && end.is_none() {
+                end = Some(true);
+            }
+        } else if ends && depth == 0 {
+            end = Some(false);
+        }
+        after_end_mark = ends || (closes && after_end_mark);
+    }
+    start..s.len()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Strictness {
@@ -274,6 +321,26 @@ pub fn byte_to_utf16(s: &str, byte_off: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sentences_for_dimming() {
+        let s = "　朝だ。窓を開けた！「寒い。」と言った。「本当？」「うん。」";
+        let parts = ["　朝だ。", "窓を開けた！", "「寒い。」と言った。", "「本当？」", "「うん。」"];
+        let mut at = 0;
+        for p in parts {
+            for off in [at, at + p.len() - 1] {
+                let r = sentence_at(s, off);
+                assert_eq!(&s[r], p, "at {off}");
+            }
+            at += p.len();
+        }
+        assert_eq!(&s[sentence_at(s, s.len())], "「うん。」");
+        assert_eq!(sentence_at("", 0), 0..0);
+        let open = "彼は「待って。行かないで。";
+        assert_eq!(sentence_at(open, open.len()), 0..open.len(), "a bracket left open runs to the end");
+        let tail = "えっ！？」本当に。";
+        assert_eq!(&tail[sentence_at(tail, 0)], "えっ！？」");
+    }
 
     #[test]
     fn graphemes_combine() {

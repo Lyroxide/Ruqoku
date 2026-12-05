@@ -411,6 +411,8 @@ pub struct AppSettings {
     pub restart_session_on_day_change: bool,
     /// §10.4: reading speed in characters per minute for reading-time estimates.
     pub reading_speed: u32,
+    /// §15: the focus-mode preset, by id; one that is gone means Paper (FM-5).
+    pub focus_preset: String,
 }
 
 impl Default for AppSettings {
@@ -450,6 +452,7 @@ impl Default for AppSettings {
             day_start_hour: 4,
             restart_session_on_day_change: false,
             reading_speed: 500,
+            focus_preset: crate::focus::PAPER.into(),
         }
     }
 }
@@ -564,6 +567,7 @@ mod tests {
         s2.day_start_hour = 6;
         s2.restart_session_on_day_change = true;
         s2.reading_speed = 600;
+        s2.focus_preset = "night".into();
         s2.save_to(&p).unwrap();
         let (s3, err) = AppSettings::load_from(&p);
         assert!(err.is_none());
@@ -581,6 +585,7 @@ mod tests {
         assert!(text.contains("day_start_hour = 6"), "{text}");
         assert!(text.contains("restart_session_on_day_change = true"), "{text}");
         assert!(text.contains("reading_speed = 600"), "{text}");
+        assert!(text.contains("focus_preset = \"night\""), "{text}");
         std::fs::write(
             &p,
             "tree_badge = \"target\"\nsnapshot_limit = 0\nday_start_hour = 99\nreading_speed = 10\n[vertical]\nsize = 200.0\n",
@@ -594,6 +599,7 @@ mod tests {
         assert_eq!(s4.day_start_hour, DAY_START_HOUR.1);
         assert!(!s4.restart_session_on_day_change);
         assert_eq!(s4.reading_speed, READING_SPEED.0);
+        assert_eq!(s4.focus_preset, "paper");
         std::fs::write(&p, "reading_speed = 99999\n").unwrap();
         let (s4_hi, _) = AppSettings::load_from(&p);
         assert_eq!(s4_hi.reading_speed, READING_SPEED.1);

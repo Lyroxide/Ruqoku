@@ -10,6 +10,7 @@ pub mod count;
 pub mod doc;
 pub mod edit;
 pub mod export;
+pub mod focus;
 pub mod font;
 pub mod fsx;
 pub mod fuzzy;
