@@ -24,6 +24,7 @@ use ruqoku_core::search::{Field, ItemText, Matcher};
 use ruqoku_core::save_queue::{Failure, SaveQueue};
 use ruqoku_core::layout::{self, Layout, MAX_PANES};
 use ruqoku_core::recovery::{self, RecoveredText};
+use ruqoku_core::timestamp::Timestamp;
 use ruqoku_core::keymap::{Scope, command};
 use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, ViewKind, WindowState, WorkspaceState};
 use ruqoku_editor::{EditorConfig, Translate};
@@ -215,6 +216,11 @@ impl Workspace {
                 }
                 ProjectEvent::Counted | ProjectEvent::Loaded(..) => cx.notify(),
                 ProjectEvent::TargetReached(which) => ws.on_target_reached(which, cx),
+                ProjectEvent::HistoryFailed(e) => {
+                    let lang = cx.lang();
+                    let msg = lang.t_args("history.write_failed", &[("error", &e.message(lang))]);
+                    ws.notices.update(cx, |n, cx| n.error(msg, cx));
+                }
                 ProjectEvent::PlainChanged(..) | ProjectEvent::PlainSaved(_) | ProjectEvent::SnapshotTaken(..) => {}
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
@@ -353,7 +359,7 @@ impl Workspace {
                     }
                     ws.check_outside(cx);
                     ws.project.update(cx, |p, cx| {
-                        p.check_day_rollover(cx);
+                        p.check_day_rollover(Timestamp::now(), cx);
                     });
                 }) else {
                     break;

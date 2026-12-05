@@ -3636,6 +3636,135 @@ fn writing_history_shows_todays_writing_and_closing_records_it(cx: &mut TestAppC
     assert_eq!(lines[0].manuscript_total, Some(total), "一二三xy and 四五");
 }
 
+/// A manuscript target of 100 due on `day`, so the daily amount is what is
+/// left of it as `day` began.
+fn due_on(day: ruqoku_core::timestamp::Day, win: &Win, cx: &mut TestAppContext) {
+    use ruqoku_core::targets::WeekdaySet;
+    use std::num::NonZeroUsize;
+
+    win.project(cx).update(cx, |p, cx| {
+        p.update_targets(cx, |t| {
+            t.manuscript = NonZeroUsize::new(100);
+            t.deadline = Some(day);
+            t.writing_days = WeekdaySet::ALL;
+        })
+    });
+}
+
+#[gpui::test]
+fn a_second_session_the_same_day_keeps_the_daily_target(cx: &mut TestAppContext) {
+    use ruqoku_core::targets;
+    use ruqoku_core::timestamp::Timestamp;
+
+    let (f, win) = start(cx);
+    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
+    due_on(targets::history_day(Timestamp::now(), day_start), &win, cx);
+    let daily = |win: &Win, cx: &mut TestAppContext| win.project(cx).update(cx, |p, cx| p.daily_needed(cx));
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    win.type_text(cx, "xyz");
+    assert_eq!(daily(&win, cx), Some(95), "100 less the 5 characters the day began with");
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    assert_eq!(daily(&win, cx), Some(95), "the first session's xyz was written today too");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_day_that_ends_keeps_its_own_total_and_target(cx: &mut TestAppContext) {
+    use ruqoku_core::targets::{self, DualUnsigned};
+    use ruqoku_core::timestamp::Timestamp;
+    use ruqoku_core::writing_history;
+
+    let (f, win) = start(cx);
+    let now = Timestamp::now();
+    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
+    let first = targets::history_day(now, day_start);
+    // The test clock does not move the date, so the hour the day starts at
+    // moves the day instead. From 23:00 every hour gives the same day.
+    let Some(next_start) = (0..24).rev().find(|&h| targets::history_day(now, h) != first) else { return };
+    due_on(first, &win, cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    win.type_text(cx, "xy");
+    cx.update_global::<EditorConfig, _>(|c, _| c.update_settings(|s| s.day_start_hour = next_start));
+    win.type_text(cx, "z");
+
+    let root = f.root.clone();
+    win.close(cx);
+    let lines = writing_history::read(&root);
+    let ended = lines.iter().find(|s| s.day == first).expect("the first day's line");
+    let total = DualUnsigned { no_whitespace: 7, all: 7 };
+    assert_eq!(ended.manuscript_total, Some(total), "一二三xy and 四五, without the next day's z");
+    assert_eq!(ended.day_target, Some(95), "100 less the 5 characters the day began with");
+}
+
+#[gpui::test]
+fn a_history_line_that_could_not_be_written_is_shown_and_written_later(cx: &mut TestAppContext) {
+    use ruqoku_core::targets;
+    use ruqoku_core::timestamp::Timestamp;
+    use ruqoku_core::writing_history;
+    use ruqoku_ui::actions::OpenWritingHistory;
+
+    let (f, win) = start(cx);
+    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
+    let today = targets::history_day(Timestamp::now(), day_start);
+    let blocker = f.root.join("history");
+    fs::write(&blocker, "").unwrap();
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    win.type_text(cx, "xy");
+    win.project(cx).update(cx, |p, cx| p.reset_session(cx));
+    cx.run_until_parked();
+    win.type_text(cx, "z");
+    cx.executor().advance_clock(Duration::from_secs(5 * 60));
+    cx.run_until_parked();
+    let errors = win.ws.read_with(cx, |ws, cx| ws.notices().read(cx).list().iter().filter(|n| n.error).count());
+    assert_eq!(errors, 1, "the writer is told once, though both appends failed");
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OpenWritingHistory), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    let dialog = win.ws.read_with(cx, |ws, _| ws.writing_history().cloned()).expect("writing history open");
+    let day = dialog.read_with(cx, |d, _| d.history().and_then(|h| h.days().get(&today).copied()));
+    assert_eq!(day.map(|d| d.manuscript_net.no_whitespace), Some(3), "the reset session's xy and this one's z");
+    win.press(cx, "escape");
+
+    fs::remove_file(&blocker).unwrap();
+    let root = f.root.clone();
+    win.close(cx);
+    let mut nets: Vec<i64> = writing_history::read(&root).iter().map(|s| s.manuscript_net.no_whitespace).collect();
+    nets.sort();
+    assert_eq!(nets, [1, 2], "closing writes both lines");
+}
+
+#[gpui::test]
+fn the_writing_history_fits_the_smallest_window(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::MIN_WINDOW;
+    use ruqoku_ui::actions::OpenWritingHistory;
+
+    setup(cx);
+    let f = fixture();
+    let height = px(MIN_WINDOW.1);
+    let win = open_sized(cx, &f.root, size(px(MIN_WINDOW.0), height));
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    win.type_text(cx, "xy");
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OpenWritingHistory), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let footer = gpui_kit::VisualTestContext::from_window(win.window, cx).debug_bounds("history-footer");
+    let footer = footer.expect("the footer");
+    assert!(footer.bottom() <= height, "the footer runs to {:?}, past the window's {height:?}", footer.bottom());
+    win.close(cx);
+}
+
 #[gpui::test]
 fn targets_settings_category_renders_with_and_without_project(cx: &mut TestAppContext) {
     use ruqoku_core::targets::{SessionTarget, WeekdaySet};

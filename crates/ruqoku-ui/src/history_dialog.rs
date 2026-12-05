@@ -550,6 +550,7 @@ impl Render for HistoryDialog {
             .occlude()
             .w(px(780.0))
             .max_w(gpui_kit::relative(0.95))
+            .max_h(gpui_kit::relative(0.9))
             .flex()
             .flex_col()
             .bg(c.bg)
@@ -558,23 +559,27 @@ impl Render for HistoryDialog {
             .border_color(c.border)
             .rounded(px(8.0))
             .shadow_lg()
-            .child(widgets::header(&c, lang.t("cmd.open_writing_history")))
-            .child(body)
-            .child(widgets::footer(
-                &c,
-                summary,
-                error,
-                Button::new("history-export")
-                    .small()
-                    .disabled(!ready)
-                    .label(lang.t("history.export_csv"))
-                    .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
-                Button::new("history-close")
-                    .primary()
-                    .small()
-                    .label(lang.t("find.close"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close))),
-            ));
+            .child(widgets::header(&c, lang.t("cmd.open_writing_history")).flex_none())
+            .child(div().id("history-body").min_h_0().overflow_y_scroll().child(body))
+            .child(
+                widgets::footer(
+                    &c,
+                    summary,
+                    error,
+                    Button::new("history-export")
+                        .small()
+                        .disabled(!ready)
+                        .label(lang.t("history.export_csv"))
+                        .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
+                    Button::new("history-close")
+                        .primary()
+                        .small()
+                        .label(lang.t("find.close"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close))),
+                )
+                .flex_none()
+                .debug_selector(|| "history-footer".into()),
+            );
         widgets::modal(
             "history-backdrop",
             40.0,

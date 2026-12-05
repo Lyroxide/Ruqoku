@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,10 +12,11 @@ use ruqoku_core::project::{
     BodyFile, ItemId, Manifest, Outcome, Project, ReadError, Reason, Repair, Scan, Scanner, SnapshotInfo, SnapshotKind,
     StoreError, Text, TextKind, ValueKind, display_title,
 };
-use ruqoku_core::save_queue::SaveQueue;
+use ruqoku_core::save_queue::{SaveQueue, WriteError};
 use ruqoku_core::settings::AssistSettings;
 use ruqoku_core::targets::{
-    self, DocumentTarget, DualUnsigned, ProjectTargets, SessionLedger, SessionTarget, Stats, TargetNoticeTracker,
+    self, DocumentTarget, DualCount, DualUnsigned, ProjectTargets, SessionLedger, SessionTarget, Stats,
+    TargetNoticeTracker,
 };
 use ruqoku_core::timestamp::{Day, Timestamp};
 use ruqoku_core::warnings;
@@ -42,6 +43,9 @@ pub enum ProjectEvent {
     PlainSaved(ItemId),
     SnapshotTaken(ItemId, SnapshotInfo),
     TargetReached(ReachedTarget),
+    /// A history line could not be written; it is tried again later. Sent
+    /// once until an append succeeds (§19.6).
+    HistoryFailed(WriteError),
 }
 
 pub enum DocState {
@@ -65,8 +69,15 @@ pub struct ProjectModel {
     hidden: Vec<ItemId>,
     daily: Daily,
     session: SessionLedger,
+    /// The manuscript total and the target as the open segment's last counted
+    /// edit left them, for its history line (§19.6).
+    segment_figures: (Option<DualUnsigned>, Option<usize>),
     /// The session revision last handed to the history writer.
     history_revision: u64,
+    /// History lines not yet known to be on disk, the newest of each session and day.
+    history_unsaved: BTreeMap<(String, Day), Segment>,
+    /// Whether the writer was told an append failed, since the last that succeeded.
+    history_failed: bool,
     /// The latest history append; each awaits the one before, so lines land in order.
     history_write: Task<()>,
     notice_tracker: TargetNoticeTracker,
@@ -133,7 +144,10 @@ impl ProjectModel {
             hidden: Vec::new(),
             daily: Daily::today(),
             session: SessionLedger::new(today, now.datetime().unix_timestamp()),
+            segment_figures: (None, None),
             history_revision: 0,
+            history_unsaved: BTreeMap::new(),
+            history_failed: false,
             history_write: Task::ready(()),
             notice_tracker: TargetNoticeTracker::new(),
             manuscript_seeded: false,
@@ -146,7 +160,32 @@ impl ProjectModel {
         if m.counts.reading.is_empty() {
             let _ = m.manuscript_stats(cx);
         }
+        m.count_earlier_sessions(today, cx);
         m
+    }
+
+    /// Adds what the day's earlier sessions wrote in the manuscript, read
+    /// from the history in the background (AR-21), to the day's figure, so
+    /// the daily amount holds across sessions (TG-6).
+    fn count_earlier_sessions(&mut self, today: Day, cx: &mut Context<Self>) {
+        let root = self.project.root().to_path_buf();
+        let session = self.session.session_id().to_string();
+        let read = cx.background_spawn(async move {
+            let mut net = DualCount::ZERO;
+            for s in writing_history::read(&root).into_iter().filter(|s| s.day == today && s.session != session) {
+                net.add(s.manuscript_net);
+            }
+            net
+        });
+        cx.spawn(async move |this, cx| {
+            let net = read.await;
+            let _ = this.update(cx, |m, cx| {
+                m.session.add_day_net(today, net);
+                m.reseed_project_targets(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn project(&self) -> &Project {
@@ -300,12 +339,12 @@ impl ProjectModel {
         cx.notify();
     }
 
-    pub fn check_day_rollover(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn check_day_rollover(&mut self, now: Timestamp, cx: &mut Context<Self>) -> bool {
         let (day_start, restart) = {
             let s = cx.global::<EditorConfig>().settings();
             (s.day_start_hour, s.restart_session_on_day_change)
         };
-        let today = targets::history_day(Timestamp::now(), day_start);
+        let today = targets::history_day(now, day_start);
         if today == self.session.day() {
             return false;
         }
@@ -322,9 +361,9 @@ impl ProjectModel {
         restarted
     }
 
-    /// The open segment as a history line, with the target in force on its
+    /// The manuscript total now, and the target in force on the session's
     /// day: the session target, else the daily amount (§19.6, TG-6).
-    fn history_segment(&mut self, cx: &App) -> Option<Segment> {
+    fn figures_now(&mut self, cx: &App) -> (Option<DualUnsigned>, Option<usize>) {
         let day = self.session.day();
         let target = match self.project.manifest().targets.session {
             Some(SessionTarget::Fixed(n)) => Some(n.get()),
@@ -333,26 +372,74 @@ impl ProjectModel {
         let total = self
             .manuscript_stats(cx)
             .map(|s| DualUnsigned { no_whitespace: s.counts.no_whitespace, all: s.counts.all });
-        self.session.segment(total, target.filter(|&t| t > 0))
+        (total, target.filter(|&t| t > 0))
+    }
+
+    /// The open segment as a history line. Like its end, its figures are
+    /// those of its last counted edit.
+    fn history_segment(&self) -> Option<Segment> {
+        let (total, target) = self.segment_figures;
+        self.session.segment(total, target)
     }
 
     /// Appends the open segment to the history if it changed since the last
-    /// append (§19.6), on the background executor (AR-21).
+    /// append, with the lines earlier appends could not write (§19.6), on
+    /// the background executor (AR-21).
     pub fn record_history(&mut self, cx: &mut Context<Self>) {
         let revision = self.session.revision();
-        if revision == self.history_revision {
+        if revision != self.history_revision {
+            self.history_revision = revision;
+            if let Some(s) = self.history_segment() {
+                self.history_unsaved.insert((s.session.clone(), s.day), s);
+            }
+        }
+        if self.history_unsaved.is_empty() {
             return;
         }
-        self.history_revision = revision;
-        let Some(segment) = self.history_segment(cx) else { return };
         let root = self.project.root().to_path_buf();
         let previous = std::mem::replace(&mut self.history_write, Task::ready(()));
-        self.history_write = cx.background_spawn(async move {
+        self.history_write = cx.spawn(async move |this, cx| {
             previous.await;
-            if let Err(e) = writing_history::append(&root, &segment) {
-                tracing::warn!(error = %e, "could not write the writing history");
+            let Ok(lines) = this.read_with(cx, |m, _| m.history_unsaved.values().cloned().collect::<Vec<_>>()) else {
+                return;
+            };
+            if lines.is_empty() {
+                return;
             }
+            let written = cx
+                .background_spawn(async move {
+                    lines.into_iter().map(|s| (writing_history::append(&root, &s), s)).collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |m, cx| m.history_written(written, cx));
         });
+    }
+
+    /// Forgets the lines now on disk unless a newer one replaced them, and
+    /// tells the writer when lines could not be written, once until an
+    /// append succeeds.
+    fn history_written(&mut self, written: Vec<(Result<(), WriteError>, Segment)>, cx: &mut Context<Self>) {
+        let mut failed = None;
+        for (r, s) in written {
+            match r {
+                Ok(()) => {
+                    let key = (s.session.clone(), s.day);
+                    if self.history_unsaved.get(&key) == Some(&s) {
+                        self.history_unsaved.remove(&key);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not write the writing history");
+                    failed = Some(e);
+                }
+            }
+        }
+        let told = std::mem::replace(&mut self.history_failed, failed.is_some());
+        if let Some(e) = failed
+            && !told
+        {
+            cx.emit(ProjectEvent::HistoryFailed(e));
+        }
     }
 
     /// Appends the open segment as it is now and hands over the appends
@@ -363,11 +450,12 @@ impl ProjectModel {
     }
 
     /// The writing history, read on the background executor (AR-21), with
-    /// the open segment as it is now in place of its last line (TG-13).
+    /// the lines not yet on disk and the open segment as it is now in place
+    /// of their last lines (TG-13).
     pub fn writing_history(&mut self, cx: &mut Context<Self>) -> Task<WritingHistory> {
-        let live = self.history_segment(cx);
+        let newer: Vec<Segment> = self.history_unsaved.values().cloned().chain(self.history_segment()).collect();
         let root = self.project.root().to_path_buf();
-        cx.background_spawn(async move { WritingHistory::new(writing_history::read(&root).into_iter().chain(live)) })
+        cx.background_spawn(async move { WritingHistory::new(writing_history::read(&root).into_iter().chain(newer)) })
     }
 
     fn reseed_doc_target(&mut self, id: &ItemId, cx: &App) {
@@ -467,11 +555,15 @@ impl ProjectModel {
     fn on_doc_edited(&mut self, item: &ItemId, delta: &Arc<Delta>, cx: &mut Context<Self>) {
         self.queue_text(item, cx);
         self.counts.manuscript_stats = None;
-        self.check_day_rollover(cx);
+        let now = Timestamp::now();
+        self.check_day_rollover(now, cx);
         let in_manuscript = self.project.in_manuscript(item)
             && self.project.item(item).is_some_and(|i| i.include_in_export);
-        let now_unix = Timestamp::now().datetime().unix_timestamp();
-        self.session.record_delta(delta, in_manuscript, now_unix);
+        let revision = self.session.revision();
+        self.session.record_delta(delta, in_manuscript, now.datetime().unix_timestamp());
+        if self.session.revision() != revision {
+            self.segment_figures = self.figures_now(cx);
+        }
 
         let notify = cx.global::<EditorConfig>().settings().notify_target;
         let basis = self.project.manifest().primary_count;

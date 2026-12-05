@@ -9,10 +9,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::count::CountBasis;
 use crate::fsx;
+use crate::save_queue::WriteError;
 use crate::targets::{DualCount, DualUnsigned, Weekday, WeekdaySet};
 use crate::timestamp::{self, Day, Timestamp};
 
@@ -60,53 +62,59 @@ pub fn file_name(day: Day) -> String {
 }
 
 /// Appends `segment` to its month's file with one write call, flushed
-/// (§19.6). A final line a crash left without its line break is cut off first.
-pub fn append(root: &Path, segment: &Segment) -> io::Result<()> {
+/// (§19.6). A final line a crash left incomplete or not valid JSON is cut off
+/// first. A history folder or file that is a link is not written through (SP-6).
+pub fn append(root: &Path, segment: &Segment) -> Result<(), WriteError> {
     let dir = root.join(DIR);
+    let path = dir.join(file_name(segment.day));
+    if fsx::is_redirection(&dir) || fsx::is_redirection(&path) {
+        return Err(WriteError::Redirected);
+    }
     fsx::create_dir_durable(&dir)?;
-    let mut line = serde_json::to_vec(segment)?;
+    let mut line = serde_json::to_vec(segment).map_err(io::Error::from)?;
     line.push(b'\n');
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(dir.join(file_name(segment.day)))?;
+        .open(&path)?;
     let len = file.metadata()?.len();
-    let complete = complete_len(&mut file, len)?;
+    let complete = complete_len(&mut file)?;
     if complete < len {
         file.set_len(complete)?;
     }
     file.seek(SeekFrom::Start(complete))?;
     file.write_all(&line)?;
-    file.sync_data()
+    Ok(file.sync_data()?)
 }
 
-/// The length of the file up to and including its last line break.
-fn complete_len(file: &mut File, len: u64) -> io::Result<u64> {
-    if len == 0 {
-        return Ok(0);
-    }
-    let mut last = [0u8];
-    file.seek(SeekFrom::Start(len - 1))?;
-    file.read_exact(&mut last)?;
-    if last[0] == b'\n' {
-        return Ok(len);
-    }
+/// The length of the file without a final line that is incomplete or not
+/// valid JSON.
+fn complete_len(file: &mut File) -> io::Result<u64> {
     let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(0))?;
     file.read_to_end(&mut bytes)?;
-    Ok(bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i as u64 + 1))
+    let (body, ended) = bytes.strip_suffix(b"\n").map_or((&bytes[..], false), |b| (b, true));
+    let start = body.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let whole = ended && serde_json::from_slice::<IgnoredAny>(&body[start..]).is_ok();
+    Ok(if whole { bytes.len() } else { start } as u64)
 }
 
 /// Every segment in the project's history files, keeping the latest line of
 /// each session and day (§19.6). A final line without its line break is a
 /// crashed append and is ignored; other lines that cannot be read are skipped
-/// and logged.
+/// and logged. A history folder or file that is a link is not read (SP-6).
 pub fn read(root: &Path) -> Vec<Segment> {
     let dir = root.join(DIR);
+    if fsx::is_redirection(&dir) {
+        return Vec::new();
+    }
     let mut files: Vec<_> = match fs::read_dir(&dir) {
-        Ok(rd) => rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect(),
+        Ok(rd) => rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "jsonl") && !fsx::is_redirection(p))
+            .collect(),
         Err(e) => {
             if e.kind() != io::ErrorKind::NotFound {
                 tracing::warn!(error = %e, "could not read the writing history");
@@ -402,6 +410,7 @@ impl WritingHistory {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests {
     use super::*;
 
@@ -488,11 +497,53 @@ mod tests {
         assert_eq!(file(root, "2026-11-11"), lines(&a) + &lines(&b), "the torn line is gone");
 
         let mut f = OpenOptions::new().append(true).open(&path).unwrap();
-        f.write_all(format!("{bad_day}\nnot json\n").as_bytes()).unwrap();
+        f.write_all(format!("not json\n{bad_day}\n").as_bytes()).unwrap();
         drop(f);
         let c = seg("s4", "2026-11-12", 7, 7, None);
         append(root, &c).unwrap();
         assert_eq!(read(root), vec![a, b, c], "unreadable complete lines are skipped, not cut");
+    }
+
+    #[test]
+    fn a_final_line_that_is_not_json_is_cut_off_even_with_its_line_break() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        let a = seg("s1", "2026-11-11", 100, 80, None);
+        append(root, &a).unwrap();
+        let path = root.join(DIR).join("2026-11.jsonl");
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{\"session\":\"s2\",\"day\":\n").unwrap();
+        drop(f);
+        assert_eq!(read(root), vec![a.clone()]);
+
+        let b = seg("s3", "2026-11-11", 5, 5, None);
+        append(root, &b).unwrap();
+        let lines = |s: &Segment| serde_json::to_string(s).unwrap() + "\n";
+        assert_eq!(file(root, "2026-11-11"), lines(&a) + &lines(&b));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_never_follows_a_link_out_of_the_project() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempfile::TempDir::new().unwrap();
+        let theirs = seg("x", "2026-11-11", 9, 9, None);
+        let mut held = serde_json::to_vec(&theirs).unwrap();
+        held.extend_from_slice(b"\n{\"session\":");
+        fs::write(outside.path().join("2026-11.jsonl"), &held).unwrap();
+        let s = seg("s1", "2026-11-11", 5, 5, None);
+
+        let linked_folder = tempfile::TempDir::new().unwrap();
+        symlink(outside.path(), linked_folder.path().join(DIR)).unwrap();
+        let linked_file = tempfile::TempDir::new().unwrap();
+        fs::create_dir(linked_file.path().join(DIR)).unwrap();
+        symlink(outside.path().join("2026-11.jsonl"), linked_file.path().join(DIR).join("2026-11.jsonl")).unwrap();
+        for root in [linked_folder.path(), linked_file.path()] {
+            assert_eq!(append(root, &s), Err(WriteError::Redirected));
+            assert_eq!(read(root), Vec::new());
+        }
+        assert_eq!(fs::read(outside.path().join("2026-11.jsonl")).unwrap(), held, "the file outside is untouched");
     }
 
     #[test]

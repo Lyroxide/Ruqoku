@@ -946,6 +946,7 @@ history.export_csv: {en: "Export CSV…", ja: "CSV に書き出す…"}
 history.csv_name: {en: "{title} writing history.csv", ja: "{title} 執筆履歴.csv"}
 history.exported: {en: "Saved {path}", ja: "{path} に保存しました"}
 history.export_failed: {en: "Could not save the CSV: {error}", ja: "CSV を保存できませんでした: {error}"}
+history.write_failed: {en: "Could not record the writing history: {error}", ja: "執筆履歴を記録できませんでした: {error}"}
 
 # Focus mode (§11)
 focus.paper: {en: "Paper", ja: "紙"}

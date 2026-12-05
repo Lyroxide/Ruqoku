@@ -548,6 +548,15 @@ impl SessionLedger {
         self.day_net
     }
 
+    /// Counts `net`, what earlier sessions wrote in the manuscript on history
+    /// day `day`, toward the day's figure, unless this session has moved on
+    /// from that day (TG-6).
+    pub fn add_day_net(&mut self, day: Day, net: DualCount) {
+        if day == self.day {
+            self.day_net.add(net);
+        }
+    }
+
     pub fn other_net(&self) -> DualCount {
         self.session.other_net
     }
@@ -1086,6 +1095,26 @@ mod tests {
         assert_eq!(ledger.manuscript_net(), DualCount::ZERO);
         assert_eq!(ledger.day_net().no_whitespace, 3, "a same-day reset keeps the day's tally");
         assert!(ledger.maybe_rollover(day(2026, 11, 14), true, 800));
+        assert_eq!(ledger.day_net(), DualCount::ZERO);
+    }
+
+    #[test]
+    fn earlier_sessions_of_the_day_count_toward_its_net() {
+        let (d1, d2) = (day(2026, 11, 11), day(2026, 11, 12));
+        let mut ledger = SessionLedger::new(d1, 0);
+        let mut buf = Buffer::new(Document::new(), false, Sequence::new());
+        buf.replace(StepKind::Paste, Pos::new(0, 0)..Pos::new(0, 0), &[Paragraph::new("物語")], InsertMode::Paste, Selection::default());
+        ledger.record_delta(&buf.take_delta().unwrap(), true, 500);
+        let earlier = DualCount { no_whitespace: 40, all: 42 };
+
+        ledger.add_day_net(d2, earlier);
+        assert_eq!(ledger.day_net().no_whitespace, 2, "another day's sessions are not this day's");
+        ledger.add_day_net(d1, earlier);
+        assert_eq!(ledger.day_net(), DualCount { no_whitespace: 42, all: 44 });
+        assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 2, all: 2 }, "the session counts only its own");
+        ledger.reset(d1, 600);
+        assert_eq!(ledger.day_net().no_whitespace, 42, "a same-day reset keeps them");
+        assert!(!ledger.maybe_rollover(d2, false, 700));
         assert_eq!(ledger.day_net(), DualCount::ZERO);
     }
 
