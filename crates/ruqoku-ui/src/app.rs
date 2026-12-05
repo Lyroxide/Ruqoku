@@ -422,7 +422,9 @@ impl RuqokuApp {
             notices.update(cx, |n, cx| n.hover(false, cx));
         }
         fonts_ui::refresh_system_catalogue(cx);
+        let mode = self.workspace().and_then(|w| w.read(cx).active_pane().read(cx).mode(cx));
         let page = cx.new(|cx| SettingsPage::new(project, window, cx));
+        page.update(cx, |p, _| p.set_pane_mode(mode));
         if let Some(cat) = category {
             page.update(cx, |p, cx| p.set_category(cat, window, cx));
         }

@@ -5770,3 +5770,114 @@ fn an_unreadable_presets_file_is_kept(cx: &mut TestAppContext) {
     sw.with(cx, |w, _| w.remove_window());
     win.close(cx);
 }
+
+#[gpui::test]
+fn focus_mode_asked_for_while_the_text_is_read_waits_for_it(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let pane = win.pane(cx, 0);
+    let ws = win.ws.clone();
+    win.with(cx, |w, cx| {
+        ws.update(cx, |ws, cx| ws.open_in(0, &f.a, true, w, cx));
+        assert!(pane.read(cx).editor().is_none(), "A is still being read");
+        w.dispatch_action(cx.build_action("ruqoku::ToggleFocusMode", None).unwrap(), cx);
+    });
+    assert!(pane.read_with(cx, |p, _| p.editor().is_none()));
+    assert!(!win.in_focus_mode(cx), "not without the text to show and to take Esc (FM-1)");
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(win.in_focus_mode(cx) && win.has_look(cx, 0), "entered once the text shows");
+    assert!(win.editor_focused(cx, 0));
+    win.press(cx, "escape");
+    assert!(!win.in_focus_mode(cx) && !win.fullscreen(cx), "and Esc leaves it");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn focus_mode_leaves_when_the_text_on_its_way_cannot_be_read(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-enter");
+    fs::remove_file(text_path(&f, &f.b)).unwrap();
+    fs::create_dir(text_path(&f, &f.b)).unwrap();
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_continuous(vec![f.b.clone()], w, cx)));
+    assert!(win.in_focus_mode(cx), "text on its way keeps focus mode (FM-6)");
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(pane.read_with(cx, |p, _| p.editor().is_none()), "B cannot be read");
+    assert!(!win.in_focus_mode(cx) && !win.fullscreen(cx), "with no text to show, focus mode is left");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn same_as_editor_steps_from_the_size_the_pane_shows(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (page, sw) = focus_page(cx, &win, config.path());
+    let (h, v) = cx.read_global::<EditorConfig, _>(|c, _| {
+        let s = c.settings();
+        (s.appearance(WritingMode::Horizontal).size, s.appearance(WritingMode::Vertical).size)
+    });
+    assert!(h < v, "the modes' sizes differ: {h} {v}");
+    let copy = page
+        .update(cx, |p, _, cx| {
+            p.set_pane_mode(Some(WritingMode::Horizontal));
+            p.duplicate_preset("paper", cx)
+        })
+        .unwrap()
+        .unwrap();
+    sw.with(cx, frame);
+    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).unwrap().size), None, "Same as editor");
+    sw.click_on(cx, "psize-minus");
+    let size = cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).unwrap().size);
+    assert_eq!(size, Some(h - 1.0), "a step down from the horizontal pane's size");
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_typed_preset_name_is_kept_when_settings_closes(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (page, sw) = focus_page(cx, &win, config.path());
+    let copy = page.update(cx, |p, _, cx| p.duplicate_preset("night", cx)).unwrap().unwrap();
+    sw.with(cx, frame);
+    let name = page.read_with(cx, |p, _| p.preset_name_field().cloned()).unwrap().unwrap();
+    sw.focus_input(cx, &name);
+    sw.with(cx, |w, cx| name.update(cx, |s, cx| s.set_value("夕方", w, cx)));
+    sw.press(cx, "escape");
+    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).unwrap().name.clone()), "夕方");
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (page, sw) = focus_page(cx, &win, config.path());
+    let selected = |cx: &mut TestAppContext| page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap();
+    let default = |cx: &mut TestAppContext| cx.update(|cx| ruqoku_ui::focus::preset(cx).id.clone());
+    assert!(!sw.shown(cx, "focus-default-reset"), "Paper is the default to begin with");
+    sw.click_on(cx, "focus-preset-0");
+    for (keys, want) in [("down", "night"), ("end", "mist"), ("down", "mist"), ("home", "paper"), ("down down", "terminal")]
+    {
+        sw.press(cx, keys);
+        assert_eq!(selected(cx), want, "{keys}");
+    }
+    sw.with(cx, |w, cx| {
+        w.focus_next(cx);
+        let enter = Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap();
+        let down = gpui_kit::KeyDownEvent { keystroke: enter.clone(), is_held: false, prefer_character_input: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(gpui_kit::KeyUpEvent { keystroke: enter }.to_platform_input(), cx);
+    });
+    cx.run_until_parked();
+    sw.with(cx, frame);
+    assert_eq!(default(cx), "terminal", "Make default, from the keyboard (AC-1)");
+    assert!(sw.shown(cx, "focus-default-reset"));
+    sw.click_on(cx, "focus-default-reset");
+    assert_eq!(default(cx), "paper", "reset to Paper (§15)");
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}

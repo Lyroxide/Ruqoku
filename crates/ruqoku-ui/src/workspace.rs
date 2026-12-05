@@ -147,6 +147,9 @@ pub struct Workspace {
     window_save: Option<Task<()>>,
     copying: Option<Task<()>>,
     focus_mode: Option<focus_mode::FocusMode>,
+    /// The document focus mode was asked for while it was being read: it
+    /// is entered once the active pane shows it (FM-1).
+    focus_on_open: Option<ItemId>,
     _subs: Vec<Subscription>,
 }
 
@@ -277,6 +280,7 @@ impl Workspace {
             window_save: None,
             copying: None,
             focus_mode: None,
+            focus_on_open: None,
             _subs: subs,
         };
         ws.poll_background_state(cx);

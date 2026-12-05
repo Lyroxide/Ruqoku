@@ -188,6 +188,10 @@ pub struct SettingsPage {
     preset: Option<String>,
     preset_editor: Option<presets::PresetEditor>,
     preset_error: Option<String>,
+    preset_list: FocusHandle,
+    /// The writing mode of the active pane, which a preset's "Same as
+    /// editor" follows.
+    pane_mode: Option<WritingMode>,
     show_all_system_fonts: bool,
     font_validation: Option<(String, Vec<(IssueSeverity, String)>)>,
     font_notice: Option<(String, bool)>,
@@ -401,6 +405,8 @@ impl SettingsPage {
             preset: None,
             preset_editor: None,
             preset_error: None,
+            preset_list: cx.focus_handle().tab_stop(true),
+            pane_mode: None,
             show_all_system_fonts: false,
             font_validation: None,
             font_notice: None,
@@ -532,6 +538,7 @@ impl SettingsPage {
         if let Some(v) = &self.values {
             v.update(cx, |v, cx| v.commit_all(window, cx));
         }
+        self.commit_preset_name(window, cx);
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {

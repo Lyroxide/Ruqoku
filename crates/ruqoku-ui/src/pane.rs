@@ -1256,6 +1256,9 @@ impl Pane {
         if continuous {
             if self.pending.is_empty() {
                 self.refresh_members(window, cx);
+                if self.editor().is_none() {
+                    cx.emit(PaneEvent::Changed);
+                }
             }
         } else if let DocState::Ready(model) = self.project.update(cx, |p, cx| p.load_doc(id, cx)) {
             self.show_editor(id.clone(), model, window, cx);

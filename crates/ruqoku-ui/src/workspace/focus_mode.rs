@@ -63,11 +63,10 @@ struct BackdropImage {
     _load: Task<()>,
 }
 
-/// An editor, or the text for one on its way: without it there is nothing
-/// to show and nothing to take Esc (FM-1).
+/// An editor: without one there is nothing to show and nothing to take Esc
+/// (FM-1).
 fn shows_text(pane: &gpui_kit::Entity<Pane>, cx: &App) -> bool {
-    let p = pane.read(cx);
-    p.editor().is_some() || p.is_loading()
+    pane.read(cx).editor().is_some()
 }
 
 impl Workspace {
@@ -100,6 +99,7 @@ impl Workspace {
             pane.update(cx, |p, cx| p.open(&id, window, cx));
         }
         if !shows_text(&pane, cx) {
+            self.focus_on_open = pane.read(cx).item().cloned();
             return;
         }
         let was_fullscreen = window.is_fullscreen();
@@ -142,9 +142,21 @@ impl Workspace {
     }
 
     /// Gives the active pane the default preset's look and the others none,
-    /// and leaves focus mode once the active pane shows no text.
+    /// and leaves focus mode once the active pane shows no text and none is
+    /// on its way.
     pub(super) fn sync_focus_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus_mode.is_some() && !shows_text(self.active_pane(), cx) {
+        if let Some(id) = self.focus_on_open.take()
+            && self.active_pane().read(cx).item() == Some(&id)
+        {
+            if !shows_text(self.active_pane(), cx) {
+                self.focus_on_open = Some(id);
+            } else if self.focus_mode.is_none() {
+                self.enter_focus_mode(window, cx);
+                return;
+            }
+        }
+        let loading = self.active_pane().read(cx).is_loading();
+        if self.focus_mode.is_some() && !shows_text(self.active_pane(), cx) && !loading {
             self.leave_focus_mode(window, cx);
             return;
         }

@@ -22,13 +22,15 @@
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::font::FamilyId;
 use crate::fsx;
 use crate::i18n::Lang;
+use crate::journal::Operation;
+use crate::save_queue::{Content, Folder};
 use crate::settings::paths;
 
 /// The id of the preset used when the chosen one is unknown (§15).
@@ -344,13 +346,36 @@ impl FocusPresets {
             .collect()
     }
 
-    /// The images `before` showed that these presets do not: with no preset
-    /// left to show them, they can go from the focus folder (FM-7).
+    /// The images Ruqoku kept that `before` showed and these presets do
+    /// not: with no preset left to show them, they can go from the focus
+    /// folder (FM-7). A name [`keep_image`] did not give is never one.
     pub fn unused_images(&self, before: &FocusPresets) -> Vec<String> {
         let now = self.images();
-        let mut gone: Vec<String> = before.images().into_iter().filter(|f| !now.contains(f)).map(String::from).collect();
+        let mut gone: Vec<String> = before
+            .images()
+            .into_iter()
+            .filter(|f| !now.contains(f) && is_kept_name(f))
+            .map(String::from)
+            .collect();
         gone.sort();
         gone
+    }
+
+    /// Writes these presets to `path`, then removes from `dir` the images
+    /// that `before` showed and they do not: only once `path` no longer
+    /// names them (FM-7).
+    pub fn save(&self, before: &FocusPresets, path: &Path, dir: &Path) -> Result<Operation, PresetsError> {
+        let mut op = Operation::ordered("focus_presets");
+        op.write(path.to_path_buf(), Folder::Create, Content::Bytes(Arc::new(self.to_toml()?.into_bytes())));
+        let unused = self.unused_images(before);
+        if !unused.is_empty() {
+            let dir = dir.to_path_buf();
+            op.tidy(Arc::new(move || {
+                remove_images(&dir, &unused);
+                Ok(())
+            }));
+        }
+        Ok(op)
     }
 }
 
@@ -371,6 +396,13 @@ pub fn image_path(dir: &Path, file: &str) -> Option<PathBuf> {
 pub fn image_name(bytes: &[u8], ext: &str) -> String {
     let hash = blake3::hash(bytes).to_hex();
     format!("{}.{}", &hash[..16], ext.to_ascii_lowercase())
+}
+
+/// Whether `file` is a name [`image_name`] gives.
+fn is_kept_name(file: &str) -> bool {
+    file.split_once('.').is_some_and(|(hash, ext)| {
+        hash.len() == 16 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && IMAGE_EXTENSIONS.contains(&ext)
+    })
 }
 
 /// Keeps an image in `dir` under [`image_name`] (FM-7), unless it is
@@ -582,31 +614,66 @@ mod tests {
         }
     }
 
+    fn with_image(id: &str, file: &str) -> FocusPreset {
+        let backdrop = Backdrop::Image { file: file.into(), fit: Fit::Cover, dim: 0.0, blur: 0.0 };
+        FocusPreset { id: id.into(), backdrop, ..FocusPreset::default() }
+    }
+
     #[test]
-    fn only_images_no_preset_shows_are_removed() {
+    fn only_images_ruqoku_kept_that_no_preset_shows_are_removed() {
         let d = tempfile::TempDir::new().unwrap();
         let dir = d.path();
-        let image = |file: &str| Backdrop::Image { file: file.into(), fit: Fit::Cover, dim: 0.0, blur: 0.0 };
-        let preset = |id: &str, file: &str| FocusPreset { id: id.into(), backdrop: image(file), ..FocusPreset::default() };
-        for f in ["a.jpg", "b.jpg", "loose.png", "mist.jpg"] {
+        let [a, b, c, loose] = [b"a".as_slice(), b"b", b"c", b"loose"].map(|bytes| keep_image(dir, bytes, "jpg").unwrap());
+        for f in ["lamp.jpg", "presets.toml"] {
             fsx::write_atomic(&dir.join(f), b"x").unwrap();
         }
-        let before = FocusPresets::new(vec![preset("one", "a.jpg"), preset("two", "b.jpg"), preset("three", "b.jpg")]);
+        let before = FocusPresets::new(vec![
+            with_image("one", &a),
+            with_image("two", &b),
+            with_image("three", &b),
+            with_image("four", &c),
+            with_image("five", &c),
+            with_image("lamp", "lamp.jpg"),
+            with_image("odd", "presets.toml"),
+        ]);
         let mut after = before.clone();
         after.remove("one");
         after.update("two", |p| p.backdrop = Backdrop::Color(0));
-        after.update("three", |p| p.backdrop = image("mist.jpg"));
-        assert_eq!(after.unused_images(&before), ["a.jpg", "b.jpg"]);
-        let mut gone = after.clone();
-        gone.remove("three");
-        assert_eq!(gone.unused_images(&after), Vec::<String>::new(), "Mist still shows mist.jpg");
+        after.remove("three");
+        after.remove("four");
+        after.remove("lamp");
+        after.remove("odd");
+        let mut gone = vec![a, b];
+        gone.sort();
+        assert_eq!(after.unused_images(&before), gone, "five still shows c; the others are not names Ruqoku gave");
 
         remove_images(dir, &after.unused_images(&before));
         remove_images(dir, &["../outside.jpg".to_string()]);
         let mut left: Vec<String> =
             std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        assert_eq!(left, ["loose.png", "mist.jpg"], "an image no preset ever showed stays");
+        let mut want = vec![c, loose, "lamp.jpg".to_string(), "presets.toml".to_string()];
+        want.sort();
+        assert_eq!(left, want, "an image no preset ever showed stays");
+    }
+
+    #[test]
+    fn an_image_goes_only_once_the_presets_that_named_it_are_written() {
+        let d = tempfile::TempDir::new().unwrap();
+        let (dir, path) = (d.path(), d.path().join("presets.toml"));
+        let kept = keep_image(dir, b"photo", "png").unwrap();
+        let before = FocusPresets::new(vec![with_image("one", &kept)]);
+        fsx::write_atomic(&path, before.to_toml().unwrap().as_bytes()).unwrap();
+        let mut after = before.clone();
+        after.remove("one");
+        let mut op = after.save(&before, &path, dir).unwrap();
+        let failed = crate::journal::run(&mut op, &fsx::FailAt(fsx::Step::Rename), &mut Vec::new());
+        assert!(failed.is_err());
+        assert!(dir.join(&kept).is_file(), "presets.toml still names it");
+        assert_eq!(FocusPresets::load_from(&path).0, before);
+        crate::journal::run(&mut op, &fsx::Real, &mut Vec::new()).unwrap();
+        assert_eq!(FocusPresets::load_from(&path).0, after);
+        assert!(!dir.join(&kept).exists(), "written, the image goes (FM-7)");
     }
 
     #[test]

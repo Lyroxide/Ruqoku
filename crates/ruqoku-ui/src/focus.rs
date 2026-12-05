@@ -5,8 +5,7 @@ use std::sync::LazyLock;
 
 use gpui_kit::{App, Global, RenderImage};
 
-use ruqoku_core::focus::{FocusPreset, FocusPresets, image_path, remove_images};
-use ruqoku_core::save_queue::Folder;
+use ruqoku_core::focus::{FocusPreset, FocusPresets, image_path};
 use ruqoku_editor::EditorConfig;
 
 use crate::settings_page::AppFiles;
@@ -52,9 +51,10 @@ pub fn preset(cx: &App) -> &FocusPreset {
 }
 
 /// Changes the user's presets. A change applies at once, is written to
-/// `presets.toml` through the application files' queue, and takes with it
-/// the images no preset shows any more (FM-7); while the file could not be
-/// read, it applies until Ruqoku quits and nothing is written or removed.
+/// `presets.toml` through the application files' queue, and once written
+/// takes with it the images no preset shows any more (FM-7); while the file
+/// could not be read, it applies until Ruqoku quits and nothing is written
+/// or removed.
 pub fn update_presets<R>(cx: &mut App, f: impl FnOnce(&mut FocusPresets) -> R) -> R {
     let state = cx.global_mut::<Presets>();
     let before = state.presets.clone();
@@ -63,14 +63,9 @@ pub fn update_presets<R>(cx: &mut App, f: impl FnOnce(&mut FocusPresets) -> R) -
         return r;
     }
     if state.unreadable.is_none() {
-        let unused = state.presets.unused_images(&before);
-        let (path, dir) = (state.path(), state.dir.clone());
-        match state.presets.to_toml() {
-            Ok(s) => cx.global::<AppFiles>().queue.write_now(&path, Folder::Create, s.into_bytes()),
+        match state.presets.save(&before, &state.path(), &state.dir) {
+            Ok(op) => cx.global::<AppFiles>().queue.run_op(op),
             Err(e) => tracing::error!(error = %e, "could not save the focus-mode presets"),
-        }
-        if !unused.is_empty() {
-            cx.background_executor().spawn(async move { remove_images(&dir, &unused) }).detach();
         }
     }
     cx.refresh_windows();

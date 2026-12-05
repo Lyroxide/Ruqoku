@@ -2,7 +2,7 @@
 //! opens with (§11 FM-4, FM-5, FM-7; §15).
 
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_kit::{Hsla, ObjectFit, StyledImage, hsla, img};
+use gpui_kit::{Hsla, KeyDownEvent, ObjectFit, StyledImage, hsla, img};
 
 use ruqoku_core::focus::{BUILT_IN, Backdrop, Dimming, Fit, FocusPreset, IMAGE_EXTENSIONS, PAPER, keep_image};
 
@@ -210,6 +210,17 @@ impl SettingsPage {
         self.preset_error.as_deref()
     }
 
+    /// The writing mode the writer is using, which a preset's "Same as
+    /// editor" follows: the active pane's, else the project's default.
+    fn writing_mode(&self, cx: &App) -> WritingMode {
+        let project = || Some(self.project.as_ref()?.upgrade()?.read(cx).project().manifest().default_mode);
+        self.pane_mode.or_else(project).unwrap_or(WritingMode::Vertical)
+    }
+
+    pub fn set_pane_mode(&mut self, mode: Option<WritingMode>) {
+        self.pane_mode = mode;
+    }
+
     pub fn select_preset(&mut self, id: &str, cx: &mut Context<Self>) {
         self.preset = Some(id.to_string());
         self.preset_error = None;
@@ -273,6 +284,14 @@ impl SettingsPage {
             input.update(cx, |s, cx| s.set_value(now, window, cx));
         } else if typed != now {
             self.edit_preset(id, cx, |p| p.name = typed);
+        }
+    }
+
+    /// Renames the preset being edited to what its name field holds.
+    pub(super) fn commit_preset_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = &self.preset_editor {
+            let (id, name) = (e.id.clone(), e.name.clone());
+            self.rename_preset(&id, &name, window, cx);
         }
     }
 
@@ -417,9 +436,35 @@ impl SettingsPage {
         let all: Vec<FocusPreset> = presets::presets(cx).all().cloned().collect();
         let default = presets::preset(cx).id.clone();
         let dir = presets::images_dir(cx);
-        let editors = cx.global::<EditorConfig>().settings().appearance(self.mode).font.clone();
+        let editors = cx.global::<EditorConfig>().settings().appearance(self.writing_mode(cx)).font.clone();
         let mut terms = terms_of(&["focus.presets", "focus.default", "focus.make_default", "focus.duplicate"]);
-        let mut list = div().id("focus-presets").role(Role::ListBox).aria_label(lang.t("focus.presets")).flex().flex_col().gap_1();
+        let ids: Vec<String> = all.iter().map(|p| p.id.clone()).collect();
+        let mut list = div()
+            .id("focus-presets")
+            .role(Role::ListBox)
+            .aria_label(lang.t("focus.presets"))
+            .track_focus(&self.preset_list)
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                let (at, last) = (ids.iter().position(|id| *id == this.selected_preset_id(cx)), ids.len() - 1);
+                let to = match (ev.keystroke.key.as_str(), at) {
+                    _ if ev.keystroke.modifiers.modified() => return,
+                    ("up", Some(i)) => i.saturating_sub(1),
+                    ("down", Some(i)) => (i + 1).min(last),
+                    ("home", _) => 0,
+                    ("end", _) => last,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.select_preset(&ids[to], cx);
+            }))
+            .p_1()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(c.bg)
+            .focus_visible(|s| s.border_color(c.accent))
+            .flex()
+            .flex_col()
+            .gap_1();
         for (i, p) in all.iter().enumerate() {
             let name = p.display_name(lang);
             terms.push(name.clone());
@@ -430,9 +475,11 @@ impl SettingsPage {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("focus-preset-{i}")))
+                    .debug_selector(|| format!("focus-preset-{i}"))
                     .role(Role::ListBoxOption)
                     .aria_label(name.clone())
                     .aria_selected(sel)
+                    .when(sel, |d| d.aria_active_descendant())
                     .px_2()
                     .py_1()
                     .rounded(px(6.0))
@@ -465,7 +512,10 @@ impl SettingsPage {
                                 .child(lang.t("focus.default")),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_preset(&id, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.preset_list.focus(window, cx);
+                        this.select_preset(&id, cx);
+                    })),
             );
         }
         let (a, b, d) = (selected.id.clone(), selected.id.clone(), selected.id.clone());
@@ -482,6 +532,16 @@ impl SettingsPage {
                     .label(lang.t("focus.make_default"))
                     .on_click(cx.listener(move |this, _, _, cx| this.make_default_preset(a.clone(), cx))),
             )
+            .when(default != PAPER, |r| {
+                r.child(
+                    Button::new("focus-default-reset")
+                        .debug_selector(|| "focus-default-reset".into())
+                        .xsmall()
+                        .ghost()
+                        .icon_tip(IconName::Undo, lang.t("settings.reset"))
+                        .on_click(cx.listener(|this, _, _, cx| this.make_default_preset(PAPER.to_string(), cx))),
+                )
+            })
             .child(
                 Button::new("focus-duplicate")
                     .xsmall()
@@ -623,7 +683,7 @@ impl SettingsPage {
         out.push(Self::heading_entry(c, "focus.text", cx));
         out.push(self.font_picker_entry(c, FontTarget::Preset(pid.clone()), p.font.clone(), def.font.clone(), cx));
         let same = lang.t("focus.same_as_editor");
-        let ed = cx.global::<EditorConfig>().settings().appearance(self.mode).clone();
+        let ed = cx.global::<EditorConfig>().settings().appearance(self.writing_mode(cx)).clone();
         out.push(Self::preset_stepper(
             c,
             "settings.size",
