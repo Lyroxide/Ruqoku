@@ -4,6 +4,7 @@ pub mod cards;
 pub mod compare;
 pub mod export_dialog;
 pub mod finder;
+pub mod focus;
 pub mod fonts_ui;
 pub mod history_dialog;
 pub mod import_dialog;

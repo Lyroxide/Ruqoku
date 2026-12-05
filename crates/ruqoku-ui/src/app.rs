@@ -577,6 +577,11 @@ pub fn run() {
         cx.set_global(EditorConfig::new(settings, registry));
         cx.set_global(files);
         cx.set_global(fonts_ui::SystemCatalogue::default());
+        let (presets, problem) = ruqoku_core::focus::FocusPresets::load();
+        if let Some(e) = problem {
+            tracing::warn!(error = %e, "focus-mode presets could not all be read");
+        }
+        cx.set_global(crate::focus::Presets(presets));
         fonts_ui::init_imported_fonts(cx);
         fonts_ui::refresh_system_catalogue(cx);
         let emergency = ruqoku_core::recovery::Emergency::new();

@@ -16,6 +16,7 @@ ruqoku-text.workspace = true
 ruqoku-editor.workspace = true
 gpui-kit.workspace = true
 tracing.workspace = true
+image.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd.workspace = true
