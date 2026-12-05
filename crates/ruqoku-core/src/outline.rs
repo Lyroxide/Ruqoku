@@ -333,11 +333,15 @@ pub fn build_projection(
     metrics: &impl Fn(&ItemId) -> RowMetrics,
 ) -> OutlineProjection {
     let (top_ids, reorder_parent) = resolve_subject(project, subject);
+    let mut totals = OutlineTotals::default();
+    if let Some(subject_item) = &reorder_parent {
+        totals.total_chars = metrics(subject_item).chars;
+        totals.total_target = project.item(subject_item).and_then(|i| i.target).map_or(0, |t| t.chars());
+    }
     if top_ids.is_empty() {
-        return OutlineProjection { reorder_parent, ..OutlineProjection::default() };
+        return OutlineProjection { totals, reorder_parent, ..OutlineProjection::default() };
     }
 
-    let mut totals = OutlineTotals::default();
     let mut all_items = Vec::new();
     let mut containers = Vec::new();
     let mut roots: Vec<Node> = top_ids
@@ -763,7 +767,10 @@ mod tests {
             folder_proj.rows.iter().map(|r| (&r.id, r.depth)).collect::<Vec<_>>(),
             vec![(&s1, 0), (&sub, 0), (&s2, 1)]
         );
-        assert_eq!(folder_proj.totals, OutlineTotals { item_count: 3, total_chars: 1050, total_target: 3000 });
+        assert_eq!(folder_proj.totals, OutlineTotals { item_count: 3, total_chars: 1150, total_target: 3500 });
+        let leaf_proj = build_projection(&p, std::slice::from_ref(&ch2), &HashSet::new(), None, &metrics);
+        assert!(leaf_proj.rows.is_empty());
+        assert_eq!(leaf_proj.totals, OutlineTotals { item_count: 0, total_chars: 200, total_target: 0 });
 
         let multi = build_projection(
             &p,

@@ -55,12 +55,14 @@ enum CellEdit {
         targets: Vec<ItemId>,
         anchor: ItemId,
         input: Entity<InputState>,
+        initial: String,
         _subs: Vec<Subscription>,
     },
     Target {
         targets: Vec<ItemId>,
         anchor: ItemId,
         input: Entity<InputState>,
+        initial: String,
         _subs: Vec<Subscription>,
     },
     Keywords {
@@ -114,6 +116,7 @@ struct RowRenderCtx<'a> {
     row_h: f32,
     dragging: bool,
     sorted: bool,
+    multi: Option<&'a [ItemId]>,
     manifest: &'a Manifest,
     weak: &'a WeakEntity<OutlineView>,
     c: &'a Chrome,
@@ -352,7 +355,8 @@ impl OutlineView {
     }
 
     pub fn selection(&self) -> Vec<ItemId> {
-        self.projection.rows.iter().filter(|r| self.selection.contains(&r.id)).map(|r| r.id.clone()).collect()
+        let selected: HashSet<&ItemId> = self.selection.iter().collect();
+        self.projection.rows.iter().filter(|r| selected.contains(&r.id)).map(|r| r.id.clone()).collect()
     }
 
     pub fn is_expanded(&self, id: &ItemId) -> bool {
@@ -435,17 +439,7 @@ impl OutlineView {
             let basis = m.project().manifest().primary_count;
             let mut counts = HashMap::new();
             let mut missing = Vec::new();
-            let mut stack: Vec<ItemId> = Vec::new();
-            match self.subject.as_slice() {
-                [one] => {
-                    if m.project().item(one).is_some() && !m.project().in_trash(one) {
-                        stack.extend(m.project().children(one).iter().cloned());
-                    }
-                }
-                many => {
-                    stack.extend(many.iter().cloned());
-                }
-            }
+            let mut stack = self.subject.clone();
             let mut seen = HashSet::new();
             let trash = m.project().manifest().trash.clone();
             while let Some(id) = stack.pop() {
@@ -619,7 +613,7 @@ impl OutlineView {
                 cx.notify();
             }
             ProjectEvent::TextChanged(id) => {
-                if self.projection.all_items.contains(id) {
+                if self.projection.all_items.contains(id) || self.projection.reorder_parent.as_ref() == Some(id) {
                     self.modified.insert(id.clone(), Some(Timestamp::now()));
                     self.projection_dirty = true;
                     cx.notify();
@@ -853,8 +847,9 @@ impl OutlineView {
         if editable.is_empty() {
             return;
         }
+        self.scroll_to_row(id);
         let placeholder = cx.t("item.untitled");
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title.clone()));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_edit(true, window, cx),
             InputEvent::Blur => this.commit_edit(false, window, cx),
@@ -864,7 +859,8 @@ impl OutlineView {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        self.editing = Some(CellEdit::Title { targets: editable, anchor: id.clone(), input, _subs: subs });
+        self.editing =
+            Some(CellEdit::Title { targets: editable, anchor: id.clone(), input, initial: title, _subs: subs });
         cx.notify();
     }
 
@@ -882,7 +878,7 @@ impl OutlineView {
             return;
         }
         let placeholder = cx.t("target.chars_placeholder");
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(current));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(current.clone()));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_edit(true, window, cx),
             InputEvent::Blur => this.commit_edit(false, window, cx),
@@ -892,7 +888,8 @@ impl OutlineView {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        self.editing = Some(CellEdit::Target { targets: editable, anchor: id.clone(), input, _subs: subs });
+        self.editing =
+            Some(CellEdit::Target { targets: editable, anchor: id.clone(), input, initial: current, _subs: subs });
         cx.notify();
     }
 
@@ -959,12 +956,12 @@ impl OutlineView {
         cx.notify();
     }
 
-    pub fn commit_edit(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn commit_edit(&mut self, enter: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.editing.take() else { return };
         match edit {
-            CellEdit::Title { targets, input, .. } => {
+            CellEdit::Title { targets, input, initial, .. } => {
                 let new = input.read(cx).value().trim().to_string();
-                let differs = {
+                let differs = (enter || new != initial.trim()) && {
                     let p = self.project.read(cx).project();
                     targets.iter().any(|id| p.item(id).is_some_and(|it| it.title != new))
                 };
@@ -972,38 +969,26 @@ impl OutlineView {
                     self.apply_meta_to(&targets, MetaChange::Title(new), cx);
                 }
             }
-            CellEdit::Target { targets, anchor, input, .. } => {
+            CellEdit::Target { targets, input, initial, .. } => {
                 let raw = input.read(cx).value().trim().to_string();
-                let existing_max = if targets.len() == 1 {
-                    self.project
-                        .read(cx)
-                        .project()
-                        .item(&anchor)
-                        .and_then(|it| it.target)
-                        .and_then(DocumentTarget::max_chars)
-                } else {
-                    None
-                };
-                let parsed = if raw.is_empty() {
-                    Some(None)
-                } else {
-                    widgets::parse_count(&raw).map(|n| {
-                        if n == 0 { None } else { DocumentTarget::new(n, existing_max) }
-                    })
-                };
-                if let Some(next_target) = parsed {
+                let parsed = if raw.is_empty() { Some(0) } else { widgets::parse_count(&raw) };
+                if let Some(n) = parsed.filter(|_| enter || raw != initial) {
                     let differs = {
                         let p = self.project.read(cx).project();
-                        targets.iter().any(|id| p.item(id).is_some_and(|it| it.target != next_target))
+                        targets.iter().any(|id| {
+                            p.item(id).is_some_and(|it| {
+                                it.target != DocumentTarget::new(n, it.target.and_then(DocumentTarget::max_chars))
+                            })
+                        })
                     };
                     if differs {
-                        self.apply_meta_to(&targets, MetaChange::Target(next_target), cx);
+                        self.apply_meta_to(&targets, MetaChange::TargetChars(n), cx);
                     }
                 }
             }
             CellEdit::Keywords { .. } => {}
         }
-        if refocus {
+        if enter {
             self.focus.focus(window, cx);
         }
         cx.notify();
@@ -1338,12 +1323,14 @@ impl OutlineView {
         let sorted = self.sort.is_some();
         let weak = cx.entity().downgrade();
         let manifest = self.project.read(cx).project().manifest().clone();
+        let multi = (self.selection.len() > 1).then(|| self.selection());
         let ctx = RowRenderCtx {
             visible: &visible,
             show_synopsis,
             row_h,
             dragging,
             sorted,
+            multi: multi.as_deref(),
             manifest: &manifest,
             weak: &weak,
             c: &c,
@@ -1361,10 +1348,14 @@ impl OutlineView {
 
     fn render_row(&self, row: &OutlineRow, ctx: &RowRenderCtx<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = &row.id;
+        let selected = self.selection.contains(id);
+        let dragged = match ctx.multi {
+            Some(all) if selected => all.to_vec(),
+            _ => vec![id.clone()],
+        };
         let snap = {
             let p = self.project.read(cx).project();
             let it = p.item(id)?;
-            let dragged = self.targets_for(id);
             let drag_label = match dragged.as_slice() {
                 [one] => p.item(one).map(|i| display_title(i, ctx.lang)).unwrap_or_default(),
                 many => ctx.lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
@@ -1383,7 +1374,6 @@ impl OutlineView {
             }
         };
 
-        let selected = self.selection.contains(id);
         let drop_at = match &self.drop {
             Some(OutlineDrop::OnRow(t, at)) if ctx.dragging && !ctx.sorted && t == id => Some(*at),
             _ => None,
@@ -1437,7 +1427,6 @@ impl OutlineView {
             );
 
         if !ctx.sorted && !is_editing_this {
-            let dragged = self.targets_for(id);
             row_div = row_div
                 .on_drag(DraggedItems::new(dragged, snap.drag_label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()))
                 .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
@@ -2150,13 +2139,14 @@ impl Render for OutlineView {
         let header = self.render_header(&visible, &c, cx);
         let footer = self.render_footer(&visible, &c, cx);
 
-        let list = uniform_list(
+        let mut list = uniform_list(
             "outline-rows",
             row_count,
             cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
         )
         .track_scroll(&self.scroll)
         .size_full();
+        list.style().restrict_scroll_to_axis = Some(true);
 
         let empty_hint = (row_count == 0).then(|| {
             div()
@@ -2278,6 +2268,7 @@ impl Render for OutlineView {
                     .min_h_0()
                     .w_full()
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .track_scroll(&self.h_scroll)
                     .child(table),
             )

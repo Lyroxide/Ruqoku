@@ -4379,7 +4379,7 @@ fn outline_open_switch_remembered_view_and_history(cx: &mut TestAppContext) {
 fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     use ruqoku_core::outline::OutlineTotals;
     use ruqoku_core::targets::DocumentTarget;
-    use ruqoku_ui::actions::{OutlineCollapse, OutlineCollapseAll, OutlineExpand, OutlineExpandAll};
+    use ruqoku_ui::actions::{OutlineCollapse, OutlineCollapseAll, OutlineExpand, OutlineExpandAll, SplitRight};
 
     let (_f, win) = start(cx);
     let project = win.project(cx);
@@ -4395,10 +4395,11 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
         m.command(cx, |p| p.set_meta(&[s2.clone()], MetaChange::Target(DocumentTarget::new(2000, None)))).unwrap();
         m.project().save_text(&s1, notation::read_document("あいうえ"), Vec::new());
         m.project().save_text(&s2, notation::read_document("かきくけこさ"), Vec::new());
+        m.project().save_text(&ch1, notation::read_document("たち"), Vec::new());
         (ch1, s1, sub, s2)
     });
     project.read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
-    // Fixture already has A (3 chars) and B (2 chars) in ms; total chars = 3 + 2 + 4 + 6 = 15, items = 6.
+    // Fixture already has A (3 chars) and B (2 chars) in ms; total chars = 3 + 2 + 2 + 4 + 6 = 17, items = 6.
     let pane = win.pane(cx, 0);
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| {
@@ -4411,11 +4412,11 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     win.with(cx, frame);
 
     let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
-    let expected_totals = OutlineTotals { item_count: 6, total_chars: 15, total_target: 3500 };
+    let expected_totals = OutlineTotals { item_count: 6, total_chars: 17, total_target: 3500 };
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 6);
     assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
     let ch1_row = outline.read_with(cx, |v, _| v.rows().iter().find(|r| r.id == ch1).cloned()).unwrap();
-    assert_eq!((ch1_row.own_chars, ch1_row.total_chars), (0, 10));
+    assert_eq!((ch1_row.own_chars, ch1_row.total_chars), (2, 12));
 
     // Collapse ch1 via Left arrow: descendants hidden, OL-6 totals identical.
     outline.update(cx, |v, cx| v.select_only(&ch1, cx));
@@ -4464,6 +4465,42 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 6);
     assert!(outline.read_with(cx, |v, _| v.rows().iter().any(|r| r.id == s2)));
     assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
+
+    // Opened on ch1, the footer counts ch1's own text and target as well as
+    // its descendants', as Continuous does for the same subject (§3.4).
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.open_outline(vec![ch1.clone()], w, cx));
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 3);
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.totals()),
+        OutlineTotals { item_count: 3, total_chars: 12, total_target: 3500 }
+    );
+
+    // Typing into ch1's own text in another pane updates that footer.
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(SplitRight), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    let other = win.pane(cx, 1);
+    win.with(cx, |w, cx| {
+        other.update(cx, |p, cx| {
+            p.open(&ch1, w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.type_text(cx, "ら");
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(outline.read_with(cx, |v, _| v.totals().total_chars), 13);
 
     win.close(cx);
 }
@@ -4714,6 +4751,142 @@ fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
         assert!(p.item(&f.a).unwrap().keywords.contains(&kw_id));
         assert!(p.item(&f.b).unwrap().keywords.contains(&kw_id));
     });
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn outline_batch_edit_applies_only_when_changed_or_entered(cx: &mut TestAppContext) {
+    use ruqoku_core::targets::DocumentTarget;
+    use ruqoku_ui::actions::OutlineUndo;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let (ta, tb) = (DocumentTarget::new(1000, Some(5000)), DocumentTarget::new(2000, Some(3000)));
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::Target(ta))).unwrap();
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.b), MetaChange::Target(tb))).unwrap();
+    });
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.open_outline(vec![ms.clone()], w, cx));
+        frame(w, cx);
+    });
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    outline.update(cx, |v, cx| {
+        v.select_only(&f.a, cx);
+        v.toggle_selected(&f.b, cx);
+    });
+    let item = |cx: &mut TestAppContext, id: &ItemId| {
+        project.read_with(cx, |m, _| m.project().item(id).map(|it| (it.title.clone(), it.target)).unwrap())
+    };
+
+    // Opening the title and target editors on rows that differ, then
+    // clicking away, keeps each row's own value (OL-5).
+    win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_title_edit(&f.a, w, cx)));
+    win.with(cx, frame);
+    win.focus_pane(cx, 0);
+    cx.run_until_parked();
+    assert!(outline.read_with(cx, |v, _| v.title_input().is_none()), "leaving the input closes the editor");
+    win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_target_edit(&f.a, w, cx)));
+    win.with(cx, frame);
+    win.focus_pane(cx, 0);
+    cx.run_until_parked();
+    assert!(outline.read_with(cx, |v, _| v.target_input().is_none()), "leaving the input closes the editor");
+    assert_eq!(item(cx, &f.a), ("A".to_string(), ta));
+    assert_eq!(item(cx, &f.b), ("B".to_string(), tb));
+
+    // Enter applies the anchor's value as it stands to every selected row.
+    win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_title_edit(&f.a, w, cx)));
+    win.with(cx, frame);
+    let input = outline.read_with(cx, |v, _| v.title_input().cloned()).expect("title input");
+    win.focus_input(cx, &input);
+    win.press(cx, "enter");
+    assert_eq!(item(cx, &f.b).0, "A");
+
+    // A typed target goes to both rows, and each keeps its upper limit.
+    win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_target_edit(&f.b, w, cx)));
+    win.with(cx, frame);
+    let input = outline.read_with(cx, |v, _| v.target_input().cloned()).expect("target input");
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value("2500", w, cx)));
+    win.focus_input(cx, &input);
+    win.press(cx, "enter");
+    assert_eq!(item(cx, &f.a).1, DocumentTarget::new(2500, Some(5000)));
+    assert_eq!(item(cx, &f.b).1, DocumentTarget::new(2500, Some(3000)));
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineUndo), cx);
+        frame(w, cx);
+    });
+    assert_eq!((item(cx, &f.a).1, item(cx, &f.b).1), (ta, tb), "one undo restores both");
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn outline_scrolls_rows_only_up_and_down_and_reveals_a_renamed_row(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, ScrollEvent, TouchPhase};
+    use ruqoku_ui::actions::OutlineRename;
+
+    let (_f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let last = project.update(cx, |m, cx| {
+        let mut last = None;
+        for i in 0..40 {
+            let title = format!("Scene {i}");
+            last = Some(m.command(cx, |p| p.create_item(ItemKind::Text, &title, Place::LastIn(ms.clone()))).unwrap());
+        }
+        last.unwrap()
+    });
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_outline(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    let wheel = |cx: &mut TestAppContext, x: f32, y: f32| {
+        win.with(cx, |w, cx| {
+            let ev = ScrollEvent {
+                position: point(px(700.0), px(400.0)),
+                delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                ..ScrollEvent::default()
+            };
+            w.dispatch_event(ev.to_platform_input(), cx);
+            frame(w, cx);
+        });
+    };
+
+    // A sideways swipe leaves the rows where they are; an upward one scrolls them.
+    wheel(cx, -120.0, 0.0);
+    assert_eq!(outline.read_with(cx, |v, _| v.scroll_y()), 0.0);
+    wheel(cx, 0.0, -120.0);
+    assert!(outline.read_with(cx, |v, _| v.scroll_y()) < 0.0);
+
+    // F2 on a selected row scrolled out of view brings it back with its title input (OL-7).
+    win.with(cx, |w, cx| {
+        outline.update(cx, |v, cx| {
+            v.restore_scroll(0.0, cx);
+            v.select_only(&last, cx);
+        });
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.scroll_y()), 0.0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineRename), cx);
+        frame(w, cx);
+    });
+    win.with(cx, frame);
+    assert!(outline.read_with(cx, |v, _| v.title_input().is_some()));
+    assert!(outline.read_with(cx, |v, _| v.scroll_y()) < 0.0, "the renamed row is scrolled into view");
 
     win.close(cx);
 }

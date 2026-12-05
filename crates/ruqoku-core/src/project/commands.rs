@@ -113,6 +113,9 @@ pub enum MetaChange {
     IncludeInExport(bool),
     IndentAssist(IndentAssist),
     Target(Option<DocumentTarget>),
+    /// Gives each item a target of this many characters, keeping its upper
+    /// limit where that is at or above the target. 0 clears the target (OL-5).
+    TargetChars(usize),
     /// Converts a folder to a document or back (§3.2). Only those two kinds
     /// convert, and nothing else about the item changes.
     Kind(ItemKind),
@@ -652,6 +655,9 @@ impl Project {
                 MetaChange::IncludeInExport(v) => it.include_in_export = v,
                 MetaChange::IndentAssist(v) => it.indent_assist = v,
                 MetaChange::Target(t) => it.target = t,
+                MetaChange::TargetChars(n) => {
+                    it.target = DocumentTarget::new(n, it.target.and_then(DocumentTarget::max_chars))
+                }
                 MetaChange::Kind(k) => it.kind = k,
             }
         }

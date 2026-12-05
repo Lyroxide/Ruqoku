@@ -1911,3 +1911,28 @@ fn document_target_round_trip_unknown_keys_and_undo() {
     p.undo().unwrap().unwrap();
     assert_eq!(p.item(&a).unwrap().target, Some(t2));
 }
+
+#[test]
+fn target_chars_keeps_each_upper_limit_that_still_fits() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "a", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "b", Place::LastIn(ms.clone()));
+    let c = text(&mut p, ItemKind::Text, "c", Place::LastIn(ms));
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Target(DocumentTarget::new(1000, Some(5000)))).unwrap();
+    p.set_meta(std::slice::from_ref(&b), MetaChange::Target(DocumentTarget::new(2000, Some(3000)))).unwrap();
+    let all = [a.clone(), b.clone(), c.clone()];
+
+    p.set_meta(&all, MetaChange::TargetChars(4000)).unwrap();
+    assert_eq!(p.item(&a).unwrap().target, DocumentTarget::new(4000, Some(5000)));
+    assert_eq!(p.item(&b).unwrap().target, DocumentTarget::new(4000, None));
+    assert_eq!(p.item(&c).unwrap().target, DocumentTarget::new(4000, None));
+
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().target, DocumentTarget::new(1000, Some(5000)));
+    assert_eq!(p.item(&b).unwrap().target, DocumentTarget::new(2000, Some(3000)));
+    assert_eq!(p.item(&c).unwrap().target, None);
+
+    p.set_meta(&all, MetaChange::TargetChars(0)).unwrap();
+    assert!(all.iter().all(|id| p.item(id).unwrap().target.is_none()));
+}
