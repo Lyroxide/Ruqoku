@@ -5,7 +5,7 @@ use gpui_kit::{
     prelude::*, px,
 };
 
-use ruqoku_core::compare::{self, Row};
+use ruqoku_core::compare::{self, LineRow};
 use ruqoku_core::notation;
 
 use crate::theme::Chrome;
@@ -13,7 +13,7 @@ use crate::theme::Chrome;
 pub struct Aligned {
     left: Vec<SharedString>,
     right: Vec<SharedString>,
-    rows: Vec<Row>,
+    rows: Vec<LineRow>,
 }
 
 impl Aligned {

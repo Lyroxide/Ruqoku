@@ -40,3 +40,7 @@ tempfile.workspace = true
 [[bench]]
 name = "search"
 harness = false
+
+[[bench]]
+name = "compare"
+harness = false

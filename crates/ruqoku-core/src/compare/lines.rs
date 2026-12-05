@@ -1,29 +1,28 @@
-//! Two versions of a text side by side, paragraph against paragraph: the
-//! recovered and the on-disk text (AS-10), or mine and theirs after a change
-//! made outside Ruqoku (AS-12). From M4 the compare view of §9 builds on it.
+//! Two plain texts side by side, line against line: the recovered and the
+//! on-disk text (AS-10), or mine and theirs after a change made outside
+//! Ruqoku (AS-12).
 //!
-//! The paragraphs both versions share are matched (a longest common
-//! subsequence, after the common start and end are set aside); what lies
-//! between two matches is paired off row by row, so an edited paragraph
-//! sits beside the paragraph it was. Aligning is a diff: it runs on the
-//! background executor (AR-21).
+//! The lines both versions share are matched (a longest common subsequence,
+//! after the common start and end are set aside); what lies between two
+//! matches is paired off row by row, so an edited line sits beside the line
+//! it was. Aligning is a diff: it runs on the background executor (AR-21).
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-/// One row of the comparison: a paragraph of either side, by index, or of
-/// one side only.
+/// One row of the comparison: a line of either side, by index, or of one
+/// side only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Row {
+pub struct LineRow {
     pub left: Option<usize>,
     pub right: Option<usize>,
-    /// Both sides hold the same paragraph.
+    /// Both sides hold the same line.
     pub same: bool,
 }
 
 const MAX_LCS_CELLS: usize = 4_000_000;
 
-pub fn align<S: AsRef<str>>(left: &[S], right: &[S]) -> Vec<Row> {
+pub fn align<S: AsRef<str>>(left: &[S], right: &[S]) -> Vec<LineRow> {
     let key = |s: &S| {
         let mut h = DefaultHasher::new();
         s.as_ref().hash(&mut h);
@@ -40,7 +39,7 @@ pub fn align<S: AsRef<str>>(left: &[S], right: &[S]) -> Vec<Row> {
         end += 1;
     }
     let (am, bm) = (start..a.len() - end, start..b.len() - end);
-    let mut rows: Vec<Row> = (0..start).map(|i| Row { left: Some(i), right: Some(i), same: true }).collect();
+    let mut rows: Vec<LineRow> = (0..start).map(|i| LineRow { left: Some(i), right: Some(i), same: true }).collect();
     let pairs = if am.len().saturating_mul(bm.len()) <= MAX_LCS_CELLS {
         lcs_pairs(am.clone(), bm.clone(), &eq)
     } else {
@@ -52,15 +51,15 @@ pub fn align<S: AsRef<str>>(left: &[S], right: &[S]) -> Vec<Row> {
         for k in 0..n {
             let l = (i + k < mi).then_some(i + k);
             let r = (j + k < mj).then_some(j + k);
-            rows.push(Row { left: l, right: r, same: false });
+            rows.push(LineRow { left: l, right: r, same: false });
         }
         if mi < am.end {
-            rows.push(Row { left: Some(mi), right: Some(mj), same: true });
+            rows.push(LineRow { left: Some(mi), right: Some(mj), same: true });
         }
         (i, j) = (mi + 1, mj + 1);
     }
     let (la, lb) = (a.len(), b.len());
-    rows.extend((0..end).map(|k| Row { left: Some(la - end + k), right: Some(lb - end + k), same: true }));
+    rows.extend((0..end).map(|k| LineRow { left: Some(la - end + k), right: Some(lb - end + k), same: true }));
     rows
 }
 
