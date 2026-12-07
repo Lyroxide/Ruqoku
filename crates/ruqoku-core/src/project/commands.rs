@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomScalar, CustomValue};
 use super::item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
 use super::{Manifest, Project, TextKind};
@@ -119,6 +120,8 @@ pub enum MetaChange {
     /// Converts a folder to a document or back (§3.2). Only those two kinds
     /// convert, and nothing else about the item changes.
     Kind(ItemKind),
+    /// Sets or clears a project-defined custom field (§7.4, MD-6).
+    Custom { field: String, value: Option<CustomValue> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -617,6 +620,22 @@ impl Project {
             MetaChange::Status(Some(s)) => m.status(s).is_some(),
             MetaChange::Keywords(ks) => ks.iter().all(|k| m.keyword(k).is_some()),
             MetaChange::AddKeyword(k) => m.keyword(k).is_some(),
+            MetaChange::Custom { field, value } => match m.custom_field(field) {
+                None => false,
+                Some(cf) => match value {
+                    None => true,
+                    Some(v) => match (&cf.kind, v) {
+                        (CustomFieldKind::Text, CustomValue::Text(_))
+                        | (CustomFieldKind::Number, CustomValue::Number(_))
+                        | (CustomFieldKind::Date, CustomValue::Date(_))
+                        | (CustomFieldKind::Checkbox, CustomValue::Checkbox(_)) => true,
+                        (CustomFieldKind::Choice(opts), CustomValue::Choice(opt_id)) => {
+                            opts.iter().any(|o| o.id == *opt_id)
+                        }
+                        _ => false,
+                    },
+                },
+            },
             _ => true,
         };
         if !known {
@@ -659,6 +678,34 @@ impl Project {
                     it.target = DocumentTarget::new(n, it.target.and_then(DocumentTarget::max_chars))
                 }
                 MetaChange::Kind(k) => it.kind = k,
+                MetaChange::Custom { field, value } => match value {
+                    None => {
+                        it.custom.remove(&field);
+                    }
+                    Some(CustomValue::Text(s)) => {
+                        let single_line = s.replace("\r\n", " ").replace(['\r', '\n'], " ");
+                        if single_line.trim().is_empty() {
+                            it.custom.remove(&field);
+                        } else {
+                            it.custom.insert(field, CustomScalar::Str(single_line));
+                        }
+                    }
+                    Some(CustomValue::Number(n)) => {
+                        it.custom.insert(field, CustomScalar::Number(n));
+                    }
+                    Some(CustomValue::Date(d)) => {
+                        it.custom.insert(field, CustomScalar::Date(d));
+                    }
+                    Some(CustomValue::Checkbox(false)) => {
+                        it.custom.remove(&field);
+                    }
+                    Some(CustomValue::Checkbox(true)) => {
+                        it.custom.insert(field, CustomScalar::Bool(true));
+                    }
+                    Some(CustomValue::Choice(opt_id)) => {
+                        it.custom.insert(field, CustomScalar::Str(opt_id));
+                    }
+                },
             }
         }
         Ok(())
@@ -1078,6 +1125,16 @@ impl Project {
             })
             .map(|it| it.id.clone())
             .collect();
+        self.rewrite_items_and_manifest(users, name, item, manifest)
+    }
+
+    fn rewrite_items_and_manifest(
+        &mut self,
+        users: Vec<ItemId>,
+        name: &'static str,
+        item: impl Fn(&mut Item),
+        manifest: impl FnOnce(&mut Manifest),
+    ) -> Result<(), StoreError> {
         let ((), changed) = self.transact(|p| {
             for u in &users {
                 item(p.item_mut(u).ok_or(StoreError::NoSuchItem)?);
@@ -1095,6 +1152,257 @@ impl Project {
         self.history.undo.clear();
         self.history.redo.clear();
         Ok(())
+    }
+
+    /// Adds a custom field with a fresh ID and returns its ID (MD-6).
+    pub fn add_custom_field(&mut self, name: &str, kind: CustomFieldType) -> Result<String, StoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        if self.manifest.custom_field_named(name).is_some() {
+            return Err(StoreError::NameTaken);
+        }
+        let id = crate::util::new_ulid().to_lowercase();
+        let (id2, name) = (id.clone(), name.to_string());
+        self.update_manifest(move |m| {
+            m.custom_fields.push(CustomField { id: id2, name, kind: CustomFieldKind::from_type(kind) });
+        });
+        Ok(id)
+    }
+
+    /// Renames a custom field (MD-8). Items reference it by ID, so only the
+    /// manifest is written and item values stay intact.
+    pub fn rename_custom_field(&mut self, id: &str, name: &str) -> Result<(), StoreError> {
+        let name = name.trim();
+        if self.manifest.custom_field(id).is_none() {
+            return Err(StoreError::UnknownValue);
+        }
+        if name.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        match self.manifest.custom_field_named(name) {
+            Some(other) if other == id => return Ok(()),
+            Some(_) => return Err(StoreError::NameTaken),
+            None => {}
+        }
+        self.update_manifest(|m| {
+            if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == id) {
+                f.name = name.to_string();
+            }
+        });
+        Ok(())
+    }
+
+    /// Moves a custom field to place `to` in the manifest; past the end is the end.
+    pub fn move_custom_field(&mut self, id: &str, to: usize) -> Result<(), StoreError> {
+        let from = self.manifest.custom_fields.iter().position(|f| f.id == id).ok_or(StoreError::UnknownValue)?;
+        let to = to.min(self.manifest.custom_fields.len() - 1);
+        if from == to {
+            return Ok(());
+        }
+        self.update_manifest(|m| {
+            let f = m.custom_fields.remove(from);
+            m.custom_fields.insert(to, f);
+        });
+        Ok(())
+    }
+
+    /// How many items (including trashed items) have an entry for each custom field ID.
+    pub fn custom_field_usage(&self) -> HashMap<String, usize> {
+        let mut usage = HashMap::new();
+        for it in self.items.values() {
+            for k in it.custom.keys() {
+                *usage.entry(k.clone()).or_insert(0) += 1;
+            }
+        }
+        usage
+    }
+
+    /// Deletes a custom field and removes its values from all items in one
+    /// journaled operation (MD-8, AS-15, AS-16). Clears tree undo/redo history.
+    pub fn remove_custom_field(&mut self, id: &str) -> Result<(), StoreError> {
+        if self.manifest.custom_field(id).is_none() {
+            return Err(StoreError::UnknownValue);
+        }
+        let users: Vec<ItemId> = self
+            .items
+            .values()
+            .filter(|it| {
+                it.custom.contains_key(id)
+                    || it.toml.get("custom").and_then(|v| v.as_table_like()).is_some_and(|t| t.contains_key(id))
+            })
+            .map(|it| it.id.clone())
+            .collect();
+        self.rewrite_items_and_manifest(
+            users,
+            "remove_custom_field",
+            |it| {
+                it.custom.remove(id);
+                if let Some(tbl) = it.toml.get_mut("custom").and_then(|v| v.as_table_like_mut()) {
+                    tbl.remove(id);
+                }
+            },
+            |m| m.custom_fields.retain(|f| f.id != id),
+        )
+    }
+
+    /// Adds an option to a `Choice` custom field and returns its ID (MD-6).
+    pub fn add_choice_option(
+        &mut self,
+        field_id: &str,
+        name: &str,
+        color: Option<&str>,
+    ) -> Result<String, StoreError> {
+        let opts = match self.manifest.custom_field(field_id) {
+            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. }) => opts,
+            _ => return Err(StoreError::UnknownValue),
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        if opts.iter().any(|o| o.name == name) {
+            return Err(StoreError::NameTaken);
+        }
+        let id = crate::util::new_ulid().to_lowercase();
+        let opt = ChoiceOption {
+            id: id.clone(),
+            name: name.to_string(),
+            color: normalize_option_color(color),
+        };
+        self.update_manifest(move |m| {
+            if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
+                && let CustomFieldKind::Choice(opts) = &mut f.kind
+            {
+                opts.push(opt);
+            }
+        });
+        Ok(id)
+    }
+
+    /// Renames an option of a `Choice` custom field. Only the manifest is written.
+    pub fn rename_choice_option(&mut self, field_id: &str, opt_id: &str, name: &str) -> Result<(), StoreError> {
+        let opts = match self.manifest.custom_field(field_id) {
+            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. }) => opts,
+            _ => return Err(StoreError::UnknownValue),
+        };
+        if !opts.iter().any(|o| o.id == opt_id) {
+            return Err(StoreError::UnknownValue);
+        }
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        match opts.iter().find(|o| o.name == name) {
+            Some(o) if o.id == opt_id => return Ok(()),
+            Some(_) => return Err(StoreError::NameTaken),
+            None => {}
+        }
+        self.update_manifest(|m| {
+            if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
+                && let CustomFieldKind::Choice(opts) = &mut f.kind
+                && let Some(opt) = opts.iter_mut().find(|o| o.id == opt_id)
+            {
+                opt.name = name.to_string();
+            }
+        });
+        Ok(())
+    }
+
+    /// Recolours (or clears the colour of) an option of a `Choice` custom field.
+    pub fn recolor_choice_option(
+        &mut self,
+        field_id: &str,
+        opt_id: &str,
+        color: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let opt = match self.manifest.custom_field(field_id) {
+            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. }) => {
+                opts.iter().find(|o| o.id == opt_id).ok_or(StoreError::UnknownValue)?
+            }
+            _ => return Err(StoreError::UnknownValue),
+        };
+        let color = normalize_option_color(color);
+        if opt.color == color {
+            return Ok(());
+        }
+        self.update_manifest(move |m| {
+            if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
+                && let CustomFieldKind::Choice(opts) = &mut f.kind
+                && let Some(opt) = opts.iter_mut().find(|o| o.id == opt_id)
+            {
+                opt.color = color;
+            }
+        });
+        Ok(())
+    }
+
+    /// Moves an option of a `Choice` custom field to place `to`; past the end is the end.
+    pub fn move_choice_option(&mut self, field_id: &str, opt_id: &str, to: usize) -> Result<(), StoreError> {
+        let opts = match self.manifest.custom_field(field_id) {
+            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. }) => opts,
+            _ => return Err(StoreError::UnknownValue),
+        };
+        let from = opts.iter().position(|o| o.id == opt_id).ok_or(StoreError::UnknownValue)?;
+        let to = to.min(opts.len() - 1);
+        if from == to {
+            return Ok(());
+        }
+        self.update_manifest(|m| {
+            if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
+                && let CustomFieldKind::Choice(opts) = &mut f.kind
+            {
+                let opt = opts.remove(from);
+                opts.insert(to, opt);
+            }
+        });
+        Ok(())
+    }
+
+    /// How many items (including trashed items) currently choose each option ID
+    /// of `field_id`.
+    pub fn choice_option_usage(&self, field_id: &str) -> HashMap<String, usize> {
+        let mut usage = HashMap::new();
+        if !matches!(self.manifest.custom_field(field_id), Some(CustomField { kind: CustomFieldKind::Choice(_), .. })) {
+            return usage;
+        }
+        for it in self.items.values() {
+            if let Some(CustomScalar::Str(opt_id)) = it.custom.get(field_id) {
+                *usage.entry(opt_id.clone()).or_insert(0) += 1;
+            }
+        }
+        usage
+    }
+
+    /// Deletes an option from a `Choice` custom field and clears it from every
+    /// item that holds it in one journaled operation (AS-15, AS-16).
+    pub fn remove_choice_option(&mut self, field_id: &str, opt_id: &str) -> Result<(), StoreError> {
+        match self.manifest.custom_field(field_id) {
+            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. })
+                if opts.iter().any(|o| o.id == opt_id) => {}
+            _ => return Err(StoreError::UnknownValue),
+        }
+        let users: Vec<ItemId> = self
+            .items
+            .values()
+            .filter(|it| matches!(it.custom.get(field_id), Some(CustomScalar::Str(s)) if s == opt_id))
+            .map(|it| it.id.clone())
+            .collect();
+        self.rewrite_items_and_manifest(
+            users,
+            "remove_choice_option",
+            |it| {
+                it.custom.remove(field_id);
+            },
+            |m| {
+                if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
+                    && let CustomFieldKind::Choice(opts) = &mut f.kind
+                {
+                    opts.retain(|o| o.id != opt_id);
+                }
+            },
+        )
     }
 
     /// Deletes everything in the trash for good (§3.3), after the writer
@@ -1261,6 +1569,7 @@ impl Project {
         it.label = src.label;
         it.status = src.status;
         it.keywords = src.keywords;
+        it.custom = src.custom;
         it.toml = src.toml;
         Ok(id)
     }
@@ -1311,6 +1620,10 @@ impl Project {
             .collect();
         Ok(self.finish(op, changed, undo, Outcome { subject: None, items: ids, texts }))
     }
+}
+
+fn normalize_option_color(color: Option<&str>) -> Option<String> {
+    color.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 fn split_at(d: &Document, at: Pos) -> (Document, Document) {

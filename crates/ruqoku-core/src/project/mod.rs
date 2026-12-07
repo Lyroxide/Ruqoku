@@ -7,6 +7,7 @@
 //! read through a [`BodyFile`], which any thread can read (AR-22).
 
 mod commands;
+mod custom;
 mod item;
 mod manifest;
 mod rescan;
@@ -25,6 +26,7 @@ pub use commands::{
     DropAt, MergeInput, MetaChange, Nudge, Outcome, Place, Replacement, StoreError, Text, ValueKind,
     title_from_selection,
 };
+pub use custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomScalar, CustomValue};
 pub use item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
 pub use manifest::{Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS};
 pub use rescan::{Reload, Rescan, Scan, Scanner};

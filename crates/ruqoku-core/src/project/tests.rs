@@ -1936,3 +1936,271 @@ fn target_chars_keeps_each_upper_limit_that_still_fits() {
     p.set_meta(&all, MetaChange::TargetChars(0)).unwrap();
     assert!(all.iter().all(|id| p.item(id).unwrap().target.is_none()));
 }
+
+#[test]
+fn item_custom_toml_round_trip_unknown_non_scalars_and_empty_table_removal() {
+    let day = crate::timestamp::Day::from_calendar_date(1998, time::Month::July, 21).unwrap();
+    let f_text = CustomField { id: "cf-text".into(), name: "メモ".into(), kind: CustomFieldKind::Text };
+    let f_num = CustomField { id: "cf-num".into(), name: "話数".into(), kind: CustomFieldKind::Number };
+    let f_date = CustomField { id: "cf-date".into(), name: "日付".into(), kind: CustomFieldKind::Date };
+    let f_check = CustomField { id: "cf-check".into(), name: "済".into(), kind: CustomFieldKind::Checkbox };
+    let f_choice = CustomField {
+        id: "cf-choice".into(),
+        name: "場所".into(),
+        kind: CustomFieldKind::Choice(vec![ChoiceOption { id: "opt-01".into(), name: "京都".into(), color: None }]),
+    };
+
+    let raw = "\
+kind = \"text\"
+title = \"第一話\"
+order = \"V\"
+
+[custom]
+cf-text = \"雨の夜\"
+cf-num = 42.5
+cf-date = 1998-07-21
+cf-check = true
+cf-choice = \"opt-01\"
+future_array = [1, 2, 3]
+future_table = { nested = \"keep\" }
+";
+    let mut it = Item::from_toml(ItemId::parse("a").unwrap(), raw).unwrap();
+    assert_eq!(it.custom_value(&f_text), Some(CustomValue::Text("雨の夜".into())));
+    assert_eq!(it.custom_value(&f_num), Some(CustomValue::Number(CustomNumber::new(42.5).unwrap())));
+    assert_eq!(it.custom_value(&f_date), Some(CustomValue::Date(day)));
+    assert_eq!(it.custom_value(&f_check), Some(CustomValue::Checkbox(true)));
+    assert_eq!(it.custom_value(&f_choice), Some(CustomValue::Choice("opt-01".into())));
+
+    // Type mismatch or unknown option projects as None.
+    let wrong = CustomField { id: "cf-num".into(), name: "wrong".into(), kind: CustomFieldKind::Text };
+    assert_eq!(it.custom_value(&wrong), None);
+    let bad_opt = CustomField {
+        id: "cf-choice".into(),
+        name: "場所".into(),
+        kind: CustomFieldKind::Choice(vec![ChoiceOption { id: "opt-99".into(), name: "大阪".into(), color: None }]),
+    };
+    assert_eq!(it.custom_value(&bad_opt), None);
+
+    // Removing a parsed scalar deletes it from [custom] while preserving non-scalar keys (PF-8).
+    it.custom.remove("cf-text");
+    let out = it.to_toml();
+    assert!(!out.contains("cf-text"), "{out}");
+    assert!(out.contains("cf-date = 1998-07-21"), "{out}");
+    assert!(out.contains("future_array = [1, 2, 3]"), "{out}");
+    assert!(out.contains("nested = \"keep\""), "{out}");
+
+    // Removing all scalars when no unknown keys exist drops [custom] completely.
+    let plain_raw = "kind = \"text\"\ntitle = \"A\"\norder = \"V\"\n[custom]\ncf-num = 10\n";
+    let mut it2 = Item::from_toml(ItemId::parse("b").unwrap(), plain_raw).unwrap();
+    assert_eq!(it2.custom_value(&f_num), Some(CustomValue::Number(CustomNumber::new(10.0).unwrap())));
+    it2.custom.clear();
+    let out2 = it2.to_toml();
+    assert!(!out2.contains("[custom]"), "{out2}");
+}
+
+#[test]
+fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = written(&mut p, "A", "本文A");
+    let b = written(&mut p, "B", "本文B");
+    let c = written(&mut p, "C", "本文C");
+
+    assert_eq!(p.add_custom_field("   ", CustomFieldType::Text), Err(StoreError::EmptyName));
+    let f_text = p.add_custom_field("  メモ ", CustomFieldType::Text).unwrap();
+    assert_eq!(p.add_custom_field("メモ", CustomFieldType::Number), Err(StoreError::NameTaken));
+    let f_num = p.add_custom_field("話数", CustomFieldType::Number).unwrap();
+    let f_date = p.add_custom_field("作中日付", CustomFieldType::Date).unwrap();
+    let f_check = p.add_custom_field("校正済", CustomFieldType::Checkbox).unwrap();
+    let f_choice = p.add_custom_field("場所", CustomFieldType::Choice).unwrap();
+
+    // Choice option CRUD.
+    assert_eq!(p.add_choice_option(&f_text, "x", None), Err(StoreError::UnknownValue));
+    assert_eq!(p.add_choice_option(&f_choice, "  ", None), Err(StoreError::EmptyName));
+    let opt1 = p.add_choice_option(&f_choice, "京都", Some("#8E6FD8")).unwrap();
+    assert_eq!(p.add_choice_option(&f_choice, "京都", None), Err(StoreError::NameTaken));
+    let opt2 = p.add_choice_option(&f_choice, "東京", Some("  ")).unwrap();
+    assert_eq!(p.manifest().custom_field(&f_choice).unwrap().option(&opt2).unwrap().color, None);
+
+    // Validation on MetaChange::Custom.
+    assert_eq!(
+        p.set_meta(
+            std::slice::from_ref(&a),
+            MetaChange::Custom { field: "nope".into(), value: Some(CustomValue::Text("x".into())) }
+        ),
+        Err(StoreError::UnknownValue)
+    );
+    assert_eq!(
+        p.set_meta(
+            std::slice::from_ref(&a),
+            MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Text("42".into())) }
+        ),
+        Err(StoreError::UnknownValue)
+    );
+    assert_eq!(
+        p.set_meta(
+            std::slice::from_ref(&a),
+            MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice("missing".into())) }
+        ),
+        Err(StoreError::UnknownValue)
+    );
+
+    // Normalization: Text collapses newlines; empty/whitespace removes; Checkbox(false) removes.
+    let day = crate::timestamp::Day::from_calendar_date(2001, time::Month::April, 5).unwrap();
+    p.set_meta(
+        std::slice::from_ref(&a),
+        MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("一行目\r\n二行目\n三行目".into())) },
+    )
+    .unwrap();
+    assert_eq!(p.item(&a).unwrap().custom.get(&f_text), Some(&CustomScalar::Str("一行目 二行目 三行目".into())));
+
+    p.set_meta(
+        std::slice::from_ref(&a),
+        MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Number(CustomNumber::new(12.5).unwrap())) },
+    )
+    .unwrap();
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Custom { field: f_date.clone(), value: Some(CustomValue::Date(day)) })
+        .unwrap();
+    p.set_meta(
+        std::slice::from_ref(&a),
+        MetaChange::Custom { field: f_check.clone(), value: Some(CustomValue::Checkbox(true)) },
+    )
+    .unwrap();
+    p.set_meta(
+        std::slice::from_ref(&a),
+        MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt1.clone())) },
+    )
+    .unwrap();
+    p.set_meta(
+        std::slice::from_ref(&b),
+        MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt2.clone())) },
+    )
+    .unwrap();
+    p.set_meta(
+        std::slice::from_ref(&c),
+        MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt1.clone())) },
+    )
+    .unwrap();
+
+    // Undo / redo custom value edit.
+    p.set_meta(
+        std::slice::from_ref(&a),
+        MetaChange::Custom { field: f_check.clone(), value: Some(CustomValue::Checkbox(false)) },
+    )
+    .unwrap();
+    assert!(!p.item(&a).unwrap().custom.contains_key(&f_check));
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().custom.get(&f_check), Some(&CustomScalar::Bool(true)));
+    p.redo().unwrap().unwrap();
+    assert!(!p.item(&a).unwrap().custom.contains_key(&f_check));
+    p.undo().unwrap().unwrap();
+
+    p.set_meta(
+        std::slice::from_ref(&b),
+        MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("  \n  ".into())) },
+    )
+    .unwrap();
+    assert!(!p.item(&b).unwrap().custom.contains_key(&f_text));
+
+    // Duplicate preserves custom values.
+    let dup_out = p.duplicate(std::slice::from_ref(&a), &[], |it| format!("{} copy", it.title)).unwrap();
+    let dup_id = dup_out.subject.unwrap();
+    assert_eq!(p.item(&dup_id).unwrap().custom, p.item(&a).unwrap().custom);
+
+    // Merge keeps survivor's custom values (ED-45).
+    let plan = p.merge_plan(&[a.clone(), dup_id.clone()]).unwrap();
+    p.set_meta(
+        std::slice::from_ref(&dup_id),
+        MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Number(CustomNumber::new(999.0).unwrap())) },
+    )
+    .unwrap();
+    let input = MergeInput {
+        bodies: vec![doc("本文A"), doc("本文A2")],
+        synopses: vec![String::new(), String::new()],
+        notes: vec![String::new(), String::new()],
+    };
+    p.merge(&plan, input).unwrap();
+    assert_eq!(p.item(&a).unwrap().custom.get(&f_num), Some(&CustomScalar::Number(CustomNumber::new(12.5).unwrap())));
+
+    // Trashed items count toward usage (dup_id is in trash after merge).
+    let usage = p.custom_field_usage();
+    assert_eq!(usage.get(&f_choice).copied(), Some(4)); // a, b, c, dup_id (trashed)
+    let opt_usage = p.choice_option_usage(&f_choice);
+    assert_eq!(opt_usage.get(&opt1).copied(), Some(3)); // a, c, dup_id
+    assert_eq!(opt_usage.get(&opt2).copied(), Some(1)); // b
+    assert!(p.choice_option_usage(&f_text).is_empty());
+
+    // Rename keeps item values intact without rewriting item files (MD-8).
+    flush(&p);
+    let a_bytes_before = fs::read(p.item_dir(&a).join("item.toml")).unwrap();
+    p.rename_custom_field(&f_text, "あらすじメモ").unwrap();
+    assert_eq!(p.rename_custom_field(&f_text, "話数"), Err(StoreError::NameTaken));
+    assert_eq!(p.rename_custom_field(&f_text, " "), Err(StoreError::EmptyName));
+    assert_eq!(p.rename_custom_field("nope", "x"), Err(StoreError::UnknownValue));
+    p.move_custom_field(&f_choice, 0).unwrap();
+    p.rename_choice_option(&f_choice, &opt1, "平安京").unwrap();
+    p.recolor_choice_option(&f_choice, &opt1, None).unwrap();
+    p.recolor_choice_option(&f_choice, &opt2, Some("#4FA36B")).unwrap();
+    p.move_choice_option(&f_choice, &opt2, 0).unwrap();
+    flush(&p);
+    assert_eq!(fs::read(p.item_dir(&a).join("item.toml")).unwrap(), a_bytes_before);
+
+    // Journaled delete of a choice option clears only items using that option.
+    p.remove_choice_option(&f_choice, &opt1).unwrap();
+    assert!(p.undo().is_none(), "journaled choice option removal clears undo");
+    let q = reopen(&p);
+    assert_eq!(q.manifest().custom_fields[0].id, f_choice);
+    assert_eq!(q.manifest().custom_field(&f_choice).unwrap().kind.options().len(), 1);
+    assert_eq!(q.manifest().custom_field(&f_choice).unwrap().kind.options()[0].id, opt2);
+    assert!(!q.item(&a).unwrap().custom.contains_key(&f_choice));
+    assert!(!q.item(&c).unwrap().custom.contains_key(&f_choice));
+    assert!(!q.item(&dup_id).unwrap().custom.contains_key(&f_choice));
+    assert_eq!(q.item(&b).unwrap().custom.get(&f_choice), Some(&CustomScalar::Str(opt2.clone())));
+
+    // Journaled delete of a custom field removes it from manifest and all items (including trashed).
+    let mut p = q;
+    p.remove_custom_field(&f_num).unwrap();
+    assert_eq!(p.remove_custom_field(&f_num), Err(StoreError::UnknownValue));
+    let q = reopen(&p);
+    assert!(q.manifest().custom_field(&f_num).is_none());
+    assert!(!q.item(&a).unwrap().custom.contains_key(&f_num));
+    assert!(!q.item(&dup_id).unwrap().custom.contains_key(&f_num));
+    assert_eq!(q.item(&a).unwrap().custom.get(&f_text), Some(&CustomScalar::Str("一行目 二行目 三行目".into())));
+    assert!(q.repairs().is_empty());
+    let _ = ms;
+}
+
+#[test]
+fn interrupted_remove_custom_field_recovers() {
+    crash_at_every_step(
+        || {
+            let (dir, mut p) = new_project(Template::Blank);
+            let a = written(&mut p, "A", "一");
+            let b = written(&mut p, "B", "二");
+            let field = p.add_custom_field("話数", CustomFieldType::Number).unwrap();
+            p.set_meta(
+                &[a.clone(), b.clone()],
+                MetaChange::Custom { field: field.clone(), value: Some(CustomValue::Number(CustomNumber::new(7.0).unwrap())) },
+            )
+            .unwrap();
+            flush(&p);
+            drop(p);
+            (dir, (a, b, field))
+        },
+        |p, (_, _, field)| {
+            p.remove_custom_field(field).unwrap();
+        },
+        |n, q, (a, b, field), _, _| {
+            assert_eq!((body(q, a), body(q, b)), ("一".into(), "二".into()), "step {n}");
+            if q.manifest().custom_field(field).is_none() {
+                assert!(!q.item(a).unwrap().custom.contains_key(field), "step {n}");
+                assert!(!q.item(b).unwrap().custom.contains_key(field), "step {n}");
+                true
+            } else {
+                assert!(q.item(a).unwrap().custom.contains_key(field), "step {n}");
+                assert!(q.item(b).unwrap().custom.contains_key(field), "step {n}");
+                false
+            }
+        },
+    );
+}

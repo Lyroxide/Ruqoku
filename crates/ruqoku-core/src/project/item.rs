@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use toml_edit::{DocumentMut, Item as TItem, value};
+use toml_edit::{DocumentMut, Item as TItem, Table, value};
+
+use super::custom::{CustomField, CustomFieldKind, CustomScalar, CustomValue};
 
 use crate::i18n::Lang;
 use crate::order;
@@ -127,6 +130,8 @@ pub struct Item {
     pub keywords: Vec<String>,
     /// Per-document character target (TG-5, §19.5).
     pub target: Option<DocumentTarget>,
+    /// Custom field values keyed by field ID (§7.4, §19.5).
+    pub custom: BTreeMap<String, CustomScalar>,
     pub trash: Option<TrashInfo>,
     pub(super) toml: DocumentMut,
     /// Exists in memory only: new, or recreated or recovered on load, and not
@@ -149,9 +154,25 @@ impl Item {
             status: None,
             keywords: Vec::new(),
             target: None,
+            custom: BTreeMap::new(),
             trash: None,
             toml: DocumentMut::new(),
             memory_only: true,
+        }
+    }
+
+    /// Projects the stored scalar for `field` into a typed [`CustomValue`].
+    pub fn custom_value(&self, field: &CustomField) -> Option<CustomValue> {
+        let scalar = self.custom.get(&field.id)?;
+        match (&field.kind, scalar) {
+            (CustomFieldKind::Text, CustomScalar::Str(s)) if !s.is_empty() => Some(CustomValue::Text(s.clone())),
+            (CustomFieldKind::Number, CustomScalar::Number(n)) => Some(CustomValue::Number(*n)),
+            (CustomFieldKind::Date, CustomScalar::Date(d)) => Some(CustomValue::Date(*d)),
+            (CustomFieldKind::Checkbox, CustomScalar::Bool(b)) => Some(CustomValue::Checkbox(*b)),
+            (CustomFieldKind::Choice(opts), CustomScalar::Str(opt_id)) if opts.iter().any(|o| o.id == *opt_id) => {
+                Some(CustomValue::Choice(opt_id.clone()))
+            }
+            _ => None,
         }
     }
 
@@ -191,6 +212,35 @@ impl Item {
             None => {
                 d.remove("target");
             }
+        }
+        if let Some(existing) = d.get("custom").cloned() {
+            let mut tbl = match existing {
+                TItem::Table(t) => t,
+                TItem::Value(toml_edit::Value::InlineTable(it)) => it.into_table(),
+                _ => Table::new(),
+            };
+            let removed: Vec<String> = tbl
+                .iter()
+                .filter(|(k, v)| CustomScalar::from_toml(v).is_some() && !self.custom.contains_key(*k))
+                .map(|(k, _)| k.to_string())
+                .collect();
+            for k in removed {
+                tbl.remove(&k);
+            }
+            for (k, v) in &self.custom {
+                tbl[k.as_str()] = v.to_toml();
+            }
+            if tbl.is_empty() {
+                d.remove("custom");
+            } else {
+                d["custom"] = TItem::Table(tbl);
+            }
+        } else if !self.custom.is_empty() {
+            let mut tbl = Table::new();
+            for (k, v) in &self.custom {
+                tbl[k.as_str()] = v.to_toml();
+            }
+            d["custom"] = TItem::Table(tbl);
         }
         match &self.trash {
             Some(t) => {
@@ -235,6 +285,14 @@ impl Item {
             let max_chars = t.get("max_chars").and_then(|v| v.as_integer()).and_then(|n| usize::try_from(n).ok());
             DocumentTarget::new(chars, max_chars)
         });
+        let mut custom = BTreeMap::new();
+        if let Some(tbl) = d.get("custom").and_then(|t| t.as_table_like()) {
+            for (k, v) in tbl.iter() {
+                if let Some(scalar) = CustomScalar::from_toml(v) {
+                    custom.insert(k.to_string(), scalar);
+                }
+            }
+        }
         Ok(Item {
             id,
             kind,
@@ -248,6 +306,7 @@ impl Item {
             status: str_of("status"),
             keywords,
             target,
+            custom,
             trash,
             toml: d,
             memory_only: false,

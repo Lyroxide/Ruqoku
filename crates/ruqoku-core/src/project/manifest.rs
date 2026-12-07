@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item as TItem, Table, value};
 
+use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType};
 use super::item::ItemId;
 use super::{APP_VERSION, FORMAT, ValueKind, WritingMode};
 use crate::count::CountBasis;
@@ -85,6 +86,7 @@ pub struct Manifest {
     pub labels: Vec<Label>,
     pub statuses: Vec<Status>,
     pub keywords: Vec<Keyword>,
+    pub custom_fields: Vec<CustomField>,
 }
 
 impl Manifest {
@@ -135,6 +137,7 @@ impl Manifest {
                 .map(|(i, k)| Status { id: format!("st-{:02}", i + 1), name: lang.t(k) })
                 .collect(),
             keywords: Vec::new(),
+            custom_fields: Vec::new(),
         }
     }
 
@@ -170,6 +173,35 @@ impl Manifest {
 
     pub fn keyword(&self, id: &str) -> Option<&Keyword> {
         self.keywords.iter().find(|k| k.id == id)
+    }
+
+    pub fn custom_field(&self, id: &str) -> Option<&CustomField> {
+        self.custom_fields.iter().find(|f| f.id == id)
+    }
+
+    pub fn custom_field_named(&self, name: &str) -> Option<&str> {
+        self.custom_fields.iter().find(|f| f.name == name).map(|f| f.id.as_str())
+    }
+
+    pub fn fresh_custom_field_name(&self, base: &str) -> String {
+        (1..)
+            .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
+            .find(|name| self.custom_field_named(name).is_none())
+            .expect("a free name")
+    }
+
+    pub fn fresh_choice_option_name(&self, field_id: &str, base: &str) -> String {
+        let opts = self.custom_field(field_id).map(|f| f.kind.options()).unwrap_or(&[]);
+        (1..)
+            .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
+            .find(|name| !opts.iter().any(|o| o.name == *name))
+            .expect("a free name")
+    }
+
+    pub fn fresh_choice_option_color(&self, field_id: &str) -> &'static str {
+        let opts = self.custom_field(field_id).map(|f| f.kind.options()).unwrap_or(&[]);
+        let taken = |c: &str| opts.iter().any(|o| o.color.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(c)));
+        VALUE_COLORS.iter().find(|c| !taken(c)).copied().unwrap_or(VALUE_COLORS[opts.len() % VALUE_COLORS.len()])
     }
 
     /// The values of `kind` as (ID, name, colour), in order. Statuses have
@@ -255,6 +287,7 @@ impl Manifest {
             "keywords",
             self.keywords.iter().map(|k| (&k.id, vec![("name", &k.name), ("color", &k.color)])),
         );
+        write_custom_fields(&mut d, &self.custom_fields);
         tbl(&mut d, "roots");
         d["roots"]["manuscript"] = value(self.manuscript.as_str());
         d["roots"]["research"] = value(self.research.as_str());
@@ -309,6 +342,7 @@ impl Manifest {
             keywords: rows(&d, "keywords")
                 .map(|(id, t)| Keyword { id, name: row(t, "name"), color: row(t, "color") })
                 .collect(),
+            custom_fields: read_custom_fields(&d),
             toml: d,
         })
     }
@@ -367,6 +401,131 @@ fn write_rows<'a>(
         d.remove(key);
     } else {
         d[key] = TItem::ArrayOfTables(out);
+    }
+}
+
+fn read_custom_fields(d: &DocumentMut) -> Vec<CustomField> {
+    rows(d, "custom_fields")
+        .filter_map(|(id, t)| {
+            let field_type = CustomFieldType::from_toml_name(t.get("type")?.as_str()?)?;
+            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let kind = match field_type {
+                CustomFieldType::Text => CustomFieldKind::Text,
+                CustomFieldType::Number => CustomFieldKind::Number,
+                CustomFieldType::Date => CustomFieldKind::Date,
+                CustomFieldType::Checkbox => CustomFieldKind::Checkbox,
+                CustomFieldType::Choice => CustomFieldKind::Choice(read_choice_options(t)),
+            };
+            Some(CustomField { id, name, kind })
+        })
+        .collect()
+}
+
+fn read_choice_options(t: &Table) -> Vec<ChoiceOption> {
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut push = |tbl: &dyn toml_edit::TableLike| {
+        let Some(id) = tbl.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if seen.iter().any(|s| s == id) {
+            return;
+        }
+        seen.push(id.to_string());
+        let name = tbl.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let color = tbl.get("color").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+        out.push(ChoiceOption { id: id.to_string(), name, color });
+    };
+    if let Some(arr) = t.get("options").and_then(|v| v.as_array()) {
+        for elem in arr.iter() {
+            if let Some(inline) = elem.as_inline_table() {
+                push(inline);
+            }
+        }
+    } else if let Some(arr) = t.get("options").and_then(|v| v.as_array_of_tables()) {
+        for tbl in arr.iter() {
+            push(tbl);
+        }
+    }
+    out
+}
+
+fn existing_option_tables(t: &Table) -> Vec<(String, toml_edit::InlineTable)> {
+    let mut out = Vec::new();
+    if let Some(arr) = t.get("options").and_then(|v| v.as_array()) {
+        for elem in arr.iter() {
+            if let Some(inline) = elem.as_inline_table()
+                && let Some(id) = inline.get("id").and_then(|v| v.as_str())
+            {
+                out.push((id.to_string(), inline.clone()));
+            }
+        }
+    } else if let Some(arr) = t.get("options").and_then(|v| v.as_array_of_tables()) {
+        for tbl in arr.iter() {
+            if let Some(id) = tbl.get("id").and_then(|v| v.as_str()) {
+                let mut inline = toml_edit::InlineTable::new();
+                for (k, v) in tbl.iter() {
+                    if let Some(val) = v.as_value() {
+                        inline.insert(k, val.clone());
+                    }
+                }
+                out.push((id.to_string(), inline));
+            }
+        }
+    }
+    out
+}
+
+fn write_custom_fields(d: &mut DocumentMut, fields: &[CustomField]) {
+    let old: Vec<(String, Table)> = rows(d, "custom_fields").map(|(id, t)| (id, t.clone())).collect();
+    let at = old.iter().filter_map(|(_, t)| t.position()).min();
+    let mut out = ArrayOfTables::new();
+    for field in fields {
+        let mut t = old.iter().find(|(o, _)| o == &field.id).map(|(_, t)| t.clone()).unwrap_or_default();
+        place(&mut t, at);
+        t["id"] = value(&field.id);
+        t["name"] = value(&field.name);
+        t["type"] = value(field.kind.field_type().toml_name());
+        if let CustomFieldKind::Choice(opts) = &field.kind {
+            let old_opts = existing_option_tables(&t);
+            let mut arr = toml_edit::Array::new();
+            for opt in opts {
+                let mut inline = old_opts
+                    .iter()
+                    .find(|(oid, _)| oid == &opt.id)
+                    .map(|(_, tbl)| tbl.clone())
+                    .unwrap_or_default();
+                inline.insert("id", toml_edit::Value::from(opt.id.as_str()));
+                inline.insert("name", toml_edit::Value::from(opt.name.as_str()));
+                match opt.color.as_deref().filter(|c| !c.is_empty()) {
+                    Some(c) => {
+                        inline.insert("color", toml_edit::Value::from(c));
+                    }
+                    None => {
+                        inline.remove("color");
+                    }
+                }
+                inline.fmt();
+                arr.push(inline);
+            }
+            t["options"] = value(arr);
+        }
+        out.push(t);
+    }
+    for (id, mut t) in old {
+        let is_unknown_type = t
+            .get("type")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| CustomFieldType::from_toml_name(s).is_none());
+        if is_unknown_type && !fields.iter().any(|f| f.id == id) {
+            place(&mut t, at);
+            out.push(t);
+        }
+    }
+    if out.is_empty() {
+        d.remove("custom_fields");
+    } else {
+        d["custom_fields"] = TItem::ArrayOfTables(out);
     }
 }
 
@@ -576,5 +735,91 @@ mod tests {
         m.targets.writing_days = WeekdaySet::EMPTY;
         let empty_days = Manifest::from_toml(&m.to_toml(), Lang::Ja).unwrap();
         assert_eq!(empty_days.targets.writing_days, WeekdaySet::EMPTY);
+    }
+
+    #[test]
+    fn custom_fields_toml_round_trip_unknown_keys_dedup_and_reordering() {
+        let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
+        let mut m = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja);
+        assert!(m.custom_fields.is_empty());
+        assert!(!m.to_toml().contains("[[custom_fields]]"));
+
+        m.custom_fields = vec![
+            CustomField { id: "cf-text".into(), name: "メモ".into(), kind: CustomFieldKind::Text },
+            CustomField { id: "cf-num".into(), name: "話数".into(), kind: CustomFieldKind::Number },
+            CustomField { id: "cf-date".into(), name: "作中日付".into(), kind: CustomFieldKind::Date },
+            CustomField { id: "cf-check".into(), name: "校正済".into(), kind: CustomFieldKind::Checkbox },
+            CustomField {
+                id: "cf-choice".into(),
+                name: "場所".into(),
+                kind: CustomFieldKind::Choice(vec![
+                    ChoiceOption { id: "opt-01".into(), name: "京都".into(), color: Some("#8E6FD8".into()) },
+                    ChoiceOption { id: "opt-02".into(), name: "東京".into(), color: None },
+                ]),
+            },
+        ];
+
+        let toml = m.to_toml();
+        assert!(toml.contains("[[custom_fields]]"), "{toml}");
+        assert!(toml.contains("color = \"#8E6FD8\""), "{toml}");
+        assert!(!toml.contains("opt-02\", name = \"東京\", color"), "{toml}");
+
+        let back = Manifest::from_toml(&toml, Lang::Ja).unwrap();
+        assert_eq!(back.custom_fields, m.custom_fields);
+        assert_eq!(back.custom_field("cf-choice").unwrap().option("opt-01").unwrap().name, "京都");
+        assert_eq!(back.fresh_custom_field_name("場所"), "場所 2");
+        assert_eq!(back.fresh_custom_field_name("新規"), "新規");
+        assert_eq!(back.fresh_choice_option_name("cf-choice", "京都"), "京都 2");
+        assert_eq!(back.fresh_choice_option_color("cf-choice"), VALUE_COLORS[0]);
+
+        let mut doc: DocumentMut = toml.parse().unwrap();
+        let arr = doc["custom_fields"].as_array_of_tables_mut().unwrap();
+        arr.get_mut(0).unwrap()["future_attr"] = value("keep-me");
+        let mut dup = Table::new();
+        dup["id"] = value("cf-text");
+        dup["name"] = value("重複");
+        dup["type"] = value("text");
+        arr.push(dup);
+        let mut unknown_ty = Table::new();
+        unknown_ty["id"] = value("cf-future");
+        unknown_ty["name"] = value("URL");
+        unknown_ty["type"] = value("url");
+        arr.push(unknown_ty);
+        let mut missing_ty = Table::new();
+        missing_ty["id"] = value("cf-broken");
+        missing_ty["name"] = value("壊れ");
+        arr.push(missing_ty);
+
+        let mut loaded = Manifest::from_toml(&doc.to_string(), Lang::Ja).unwrap();
+        assert_eq!(loaded.custom_fields.len(), 5);
+        assert_eq!(loaded.custom_fields[0].name, "メモ");
+
+        let first = loaded.custom_fields.remove(0);
+        loaded.custom_fields.push(first);
+        let rewritten = loaded.to_toml();
+        assert!(rewritten.contains("future_attr = \"keep-me\""), "{rewritten}");
+        assert!(rewritten.contains("type = \"url\""), "{rewritten}");
+        assert!(!rewritten.contains("cf-broken"), "{rewritten}");
+        let reloaded = Manifest::from_toml(&rewritten, Lang::Ja).unwrap();
+        assert_eq!(
+            reloaded.custom_fields.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            vec!["cf-num", "cf-date", "cf-check", "cf-choice", "cf-text"]
+        );
+
+        let aot_toml = format!(
+            "{}\n[[custom_fields]]\nid = \"cf-aot\"\nname = \"季節\"\ntype = \"choice\"\n\
+             [[custom_fields.options]]\nid = \"s1\"\nname = \"春\"\ncolor = \"#4FA36B\"\n\
+             [[custom_fields.options]]\nid = \"s1\"\nname = \"重複\"\n\
+             [[custom_fields.options]]\nid = \"s2\"\nname = \"冬\"\ncolor = \"\"\n",
+            Manifest::new("x", WritingMode::Vertical, [ItemId::generate(), ItemId::generate(), ItemId::generate()], Lang::Ja).to_toml()
+        );
+        let aot = Manifest::from_toml(&aot_toml, Lang::Ja).unwrap();
+        assert_eq!(
+            aot.custom_field("cf-aot").unwrap().kind.options(),
+            &[
+                ChoiceOption { id: "s1".into(), name: "春".into(), color: Some("#4FA36B".into()) },
+                ChoiceOption { id: "s2".into(), name: "冬".into(), color: None },
+            ]
+        );
     }
 }

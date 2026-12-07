@@ -9,6 +9,43 @@ use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
 
 pub type Day = time::Date;
+pub use time::Month;
+
+/// Shifts `(year, month)` by `delta` months, clamping to `0001-01..=9999-12`.
+pub fn shift_month(year: i32, month: Month, delta: i32) -> (i32, Month) {
+    let total = year as i64 * 12 + (u8::from(month) as i64 - 1) + delta as i64;
+    let clamped = total.clamp(12, 9999 * 12 + 11);
+    let next_year = (clamped / 12) as i32;
+    let next_month = Month::try_from((clamped % 12) as u8 + 1).expect("month in 1..=12");
+    (next_year, next_month)
+}
+
+/// Monday-first 7-column calendar rows covering every day of `(year, month)`.
+pub fn month_grid(year: i32, month: Month) -> Vec<[Option<Day>; 7]> {
+    let Ok(first) = Day::from_calendar_date(year, month, 1) else {
+        return Vec::new();
+    };
+    let start_col = first.weekday().number_days_from_monday() as usize;
+    let days = month.length(year);
+    let mut weeks = Vec::new();
+    let mut row = [None; 7];
+    let mut col = start_col;
+    for d in 1..=days {
+        if let Ok(day) = Day::from_calendar_date(year, month, d) {
+            row[col] = Some(day);
+        }
+        col += 1;
+        if col == 7 {
+            weeks.push(row);
+            row = [None; 7];
+            col = 0;
+        }
+    }
+    if col > 0 {
+        weeks.push(row);
+    }
+    weeks
+}
 
 const DAY_FMT: &[time::format_description::FormatItem<'static>] = format_description!("[year]-[month]-[day]");
 
@@ -181,5 +218,31 @@ mod tests {
         let full: toml_edit::Datetime = "2027-03-31T09:00:00Z".parse().unwrap();
         assert_eq!(day_from_toml(Some(&toml_edit::value(full))), None);
         assert_eq!(day_from_toml(None), None);
+    }
+
+    #[test]
+    fn shift_month_handles_year_boundaries_and_clamping() {
+        assert_eq!(shift_month(2026, Month::January, -1), (2025, Month::December));
+        assert_eq!(shift_month(2026, Month::December, 1), (2027, Month::January));
+        assert_eq!(shift_month(2026, Month::March, 14), (2027, Month::May));
+        assert_eq!(shift_month(2026, Month::March, -15), (2024, Month::December));
+        assert_eq!(shift_month(1, Month::January, -1), (1, Month::January));
+        assert_eq!(shift_month(9999, Month::December, 1), (9999, Month::December));
+    }
+
+    #[test]
+    fn month_grid_covers_every_day_monday_first() {
+        let grid = month_grid(2024, Month::February);
+        assert_eq!(grid.len(), 5);
+        assert_eq!(grid[0][0], None);
+        assert_eq!(grid[0][2], None);
+        assert_eq!(grid[0][3], Day::from_calendar_date(2024, Month::February, 1).ok());
+        let days: Vec<Day> = grid.iter().flatten().copied().flatten().collect();
+        assert_eq!(days.len(), 29);
+        assert_eq!(days.last().copied(), Day::from_calendar_date(2024, Month::February, 29).ok());
+
+        let june = month_grid(2026, Month::June);
+        assert_eq!(june[0][0], Day::from_calendar_date(2026, Month::June, 1).ok());
+        assert_eq!(june.iter().flatten().flatten().count(), 30);
     }
 }
