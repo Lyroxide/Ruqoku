@@ -1,10 +1,10 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomScalar, CustomValue};
 use super::item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
-use super::{Manifest, Project, TextKind};
+use super::{COLLECTIONS, Manifest, Project, TextKind};
 use crate::doc::{Document, Paragraph, Pos};
 use crate::journal::Operation;
 use crate::order;
@@ -317,6 +317,7 @@ impl Project {
             self.item_steps(&mut op, id);
         }
         for (id, kind, text) in texts {
+            self.touched_items.insert(id.clone());
             op.involve(id.as_str());
             let path = self.item_dir(id).join(kind.file_name());
             match text.content() {
@@ -1439,6 +1440,15 @@ impl Project {
         }
         for id in &gone {
             self.items.remove(id);
+            self.touched_items.remove(id);
+        }
+        let gone_set: HashSet<&ItemId> = gone.iter().collect();
+        if self.collections.remove_items(&gone_set) {
+            op.write(
+                self.root.join(COLLECTIONS),
+                Folder::Existing,
+                Content::Bytes(Arc::new(self.collections.to_toml().into_bytes())),
+            );
         }
         self.revision += 1;
         self.rebuild_children();

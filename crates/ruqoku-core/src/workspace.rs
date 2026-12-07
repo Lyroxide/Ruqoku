@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::collections::{CollectionRef, Subject};
 use crate::export::Profile;
 use crate::import;
 use crate::layout::Layout;
@@ -76,6 +77,9 @@ pub struct PaneState {
     /// The subject shown in [`Self::view`]: one item or a multi-selection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subject: Vec<ItemId>,
+    /// The collection shown in [`Self::view`], if any (§8.1).
+    #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub collection: Option<CollectionRef>,
     /// The items the Continuous view stitches together (§6.1): one container
     /// or a multi-selection. Empty for the Editor view.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -113,6 +117,7 @@ impl Default for PaneState {
             item: None,
             view: None,
             subject: Vec::new(),
+            collection: None,
             continuous: Vec::new(),
             continuous_caret: None,
             mode: None,
@@ -145,6 +150,16 @@ impl PaneState {
                     self.item.as_ref().map(|id| (ViewKind::Editor, vec![id.clone()]))
                 }
             }
+        }
+    }
+
+    /// Resolves the pane's view and native [`Subject`] (§3.4, §8.1), preferring
+    /// [`Self::collection`] when set and otherwise delegating to [`Self::resolved_view`].
+    pub fn resolved_subject(&self) -> Option<(ViewKind, Subject)> {
+        if let Some(col) = &self.collection {
+            Some((self.view.unwrap_or(ViewKind::Continuous), Subject::Collection(col.clone())))
+        } else {
+            self.resolved_view().map(|(kind, items)| (kind, Subject::Items(items)))
         }
     }
 }
@@ -359,6 +374,7 @@ mod tests {
                 && !plain.contains("locked")
                 && !plain.contains("view")
                 && !plain.contains("subject")
+                && !plain.contains("collection")
                 && !plain.contains("open_in_other"),
             "{plain}"
         );
@@ -497,5 +513,53 @@ mod tests {
         assert_eq!((s.tree_width, s.last_profile), (300.0, None));
         let s: WorkspaceState = serde_json::from_str(r#"{"last_profile": "kakuyomu"}"#).unwrap();
         assert_eq!(s.last_profile, Some(Profile::Kakuyomu));
+    }
+
+    #[test]
+    fn collection_pane_state_round_trip_and_legacy() {
+        let col_pane = PaneState {
+            view: Some(ViewKind::Cards),
+            collection: Some(CollectionRef::User("col-01".into())),
+            ..PaneState::default()
+        };
+        assert_eq!(
+            col_pane.resolved_subject(),
+            Some((ViewKind::Cards, Subject::Collection(CollectionRef::User("col-01".into()))))
+        );
+        let json = serde_json::to_string(&col_pane).unwrap();
+        let back: PaneState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, col_pane);
+
+        let recent_pane = PaneState {
+            collection: Some(CollectionRef::RecentlyEdited),
+            ..PaneState::default()
+        };
+        assert_eq!(
+            recent_pane.resolved_subject(),
+            Some((ViewKind::Continuous, Subject::Collection(CollectionRef::RecentlyEdited)))
+        );
+        let back_recent: PaneState = serde_json::from_str(&serde_json::to_string(&recent_pane).unwrap()).unwrap();
+        assert_eq!(back_recent, recent_pane);
+
+        let search_pane = PaneState {
+            view: Some(ViewKind::Outline),
+            collection: Some(CollectionRef::SearchResults),
+            ..PaneState::default()
+        };
+        assert_eq!(
+            search_pane.resolved_subject(),
+            Some((ViewKind::Outline, Subject::Collection(CollectionRef::SearchResults)))
+        );
+        let back_search: PaneState = serde_json::from_str(&serde_json::to_string(&search_pane).unwrap()).unwrap();
+        assert_eq!(back_search, search_pane);
+
+        let a = ItemId::generate();
+        let legacy: PaneState = serde_json::from_str(&format!(r#"{{"item": "{a}"}}"#)).unwrap();
+        assert_eq!(legacy.collection, None);
+        assert_eq!(legacy.resolved_subject(), Some((ViewKind::Editor, Subject::Items(vec![a]))));
+
+        let future: PaneState = serde_json::from_str(r#"{"view": "cards", "collection": "smart_magic"}"#).unwrap();
+        assert_eq!(future.collection, None);
+        assert_eq!(future.resolved_subject(), None);
     }
 }

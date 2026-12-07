@@ -63,6 +63,7 @@ template.episode1: {en: "Episode 1", ja: "第一話"}
 template.characters: {en: "Characters", ja: "登場人物"}
 template.world: {en: "World", ja: "世界観"}
 template.plot: {en: "Plot", ja: "プロット"}
+collection.unfinished: {en: "Unfinished", ja: "未完成"}
 item.untitled: {en: "Untitled", ja: "無題"}
 item.new_document: {en: "New document", ja: "新規文書"}
 item.new_folder: {en: "New folder", ja: "新規フォルダ"}

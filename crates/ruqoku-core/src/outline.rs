@@ -546,6 +546,66 @@ pub fn build_projection(
     }
 }
 
+/// Projects a flat list of collection members into Outline rows and totals (§3.4, CL-5, OL-6).
+/// Every row has `depth = 0`, `has_children = false`, `expanded = false`, and
+/// `total_chars == own_chars` because collection subjects do not pull in descendants.
+pub fn build_flat_projection(
+    project: &Project,
+    items: &[ItemId],
+    metrics: &HashMap<ItemId, RowMetrics>,
+    sort: Option<&OutlineSort>,
+) -> OutlineProjection {
+    let mut acc = ProjectionAcc::new(project);
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut nodes = Vec::with_capacity(items.len());
+
+    for id in items {
+        if project.item(id).is_none() || project.in_trash(id) || !seen.insert(id) {
+            continue;
+        }
+        let m = metrics.get(id).copied().unwrap_or_default();
+        let target = project.item(id).and_then(|i| i.target).map_or(0, |t| t.chars());
+        acc.totals.item_count += 1;
+        acc.totals.total_chars += m.chars;
+        acc.totals.total_target += target;
+        acc.accumulate_custom_numbers(project, id);
+        acc.all_items.push(id.clone());
+        nodes.push(Node {
+            id: id.clone(),
+            own_chars: m.chars,
+            total_chars: m.chars,
+            modified: m.modified,
+            children: Vec::new(),
+        });
+    }
+    acc.finalize_custom_sums();
+
+    if let Some(s) = sort {
+        let ctx = SortContext::new(project, s.clone());
+        sort_nodes(&mut nodes, &ctx);
+    }
+
+    let rows = nodes
+        .into_iter()
+        .map(|n| OutlineRow {
+            id: n.id,
+            depth: 0,
+            has_children: false,
+            expanded: false,
+            own_chars: n.own_chars,
+            total_chars: n.total_chars,
+        })
+        .collect();
+
+    OutlineProjection {
+        rows,
+        totals: acc.totals,
+        all_items: acc.all_items,
+        containers: Vec::new(),
+        reorder_parent: None,
+    }
+}
+
 fn resolve_subject(project: &Project, subject: &[ItemId]) -> (Vec<ItemId>, Option<ItemId>) {
     match subject {
         [] => (Vec::new(), None),
@@ -1378,5 +1438,134 @@ mod tests {
 
         assert_eq!(top_ids("deleted-id", SortDirection::Ascending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
         assert_eq!(top_ids("deleted-id", SortDirection::Descending), vec![a, b, c, d]);
+    }
+
+    #[test]
+    fn flat_projection_keeps_members_flat_totals_once_and_sorts_all_columns() {
+        let (_dir, mut p) = test_project();
+        let ms = p.manifest().manuscript.clone();
+        let rs = p.manifest().research.clone();
+
+        let folder = p.create_item(ItemKind::Folder, "Beta Chapter", Place::LastIn(ms.clone())).unwrap();
+        let child = p.create_item(ItemKind::Text, "Hidden Child", Place::LastIn(folder.clone())).unwrap();
+        let doc = p.create_item(ItemKind::Text, "Alpha Scene", Place::LastIn(ms.clone())).unwrap();
+        let note = p.create_item(ItemKind::Text, "Gamma Note", Place::LastIn(rs.clone())).unwrap();
+        let trashed = p.create_item(ItemKind::Text, "Trashed", Place::LastIn(ms.clone())).unwrap();
+        p.move_to_trash(std::slice::from_ref(&trashed)).unwrap();
+
+        let f_num = p.add_custom_field("Score", CustomFieldType::Number).unwrap();
+        p.set_meta(std::slice::from_ref(&folder), MetaChange::TargetChars(1000)).unwrap();
+        p.set_meta(std::slice::from_ref(&doc), MetaChange::TargetChars(2000)).unwrap();
+        p.set_meta(
+            std::slice::from_ref(&folder),
+            MetaChange::Custom {
+                field: f_num.clone(),
+                value: Some(CustomValue::Number(CustomNumber::new(12.5).unwrap())),
+            },
+        )
+        .unwrap();
+        p.set_meta(
+            std::slice::from_ref(&child),
+            MetaChange::Custom {
+                field: f_num.clone(),
+                value: Some(CustomValue::Number(CustomNumber::new(99.0).unwrap())),
+            },
+        )
+        .unwrap();
+        p.set_meta(
+            std::slice::from_ref(&note),
+            MetaChange::Custom {
+                field: f_num.clone(),
+                value: Some(CustomValue::Number(CustomNumber::new(3.5).unwrap())),
+            },
+        )
+        .unwrap();
+
+        let metrics: HashMap<ItemId, RowMetrics> = [
+            (folder.clone(), RowMetrics { chars: 100, modified: None }),
+            (child.clone(), RowMetrics { chars: 5000, modified: None }),
+            (doc.clone(), RowMetrics { chars: 350, modified: None }),
+            (note.clone(), RowMetrics { chars: 50, modified: None }),
+            (trashed.clone(), RowMetrics { chars: 999, modified: None }),
+        ]
+        .into_iter()
+        .collect();
+
+        let missing = ItemId::parse("missing-item").unwrap();
+        let members = vec![folder.clone(), note.clone(), doc.clone(), folder.clone(), trashed, missing];
+        let proj = build_flat_projection(&p, &members, &metrics, None);
+
+        assert_eq!(proj.reorder_parent, None);
+        assert!(proj.containers.is_empty());
+        assert_eq!(proj.all_items, vec![folder.clone(), note.clone(), doc.clone()]);
+        assert_eq!(
+            proj.rows,
+            vec![
+                OutlineRow {
+                    id: folder.clone(),
+                    depth: 0,
+                    has_children: false,
+                    expanded: false,
+                    own_chars: 100,
+                    total_chars: 100,
+                },
+                OutlineRow {
+                    id: note.clone(),
+                    depth: 0,
+                    has_children: false,
+                    expanded: false,
+                    own_chars: 50,
+                    total_chars: 50,
+                },
+                OutlineRow {
+                    id: doc.clone(),
+                    depth: 0,
+                    has_children: false,
+                    expanded: false,
+                    own_chars: 350,
+                    total_chars: 350,
+                },
+            ]
+        );
+        assert_eq!(proj.totals.item_count, 3);
+        assert_eq!(proj.totals.total_chars, 500);
+        assert_eq!(proj.totals.total_target, 3000);
+        assert_eq!(proj.totals.custom_sums.get(&f_num), Some(&CustomNumber::new(16.0).unwrap()));
+
+        let by_title = build_flat_projection(
+            &p,
+            &members,
+            &metrics,
+            Some(&OutlineSort { column: OutlineColumn::Title, direction: SortDirection::Ascending }),
+        );
+        assert_eq!(
+            by_title.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            vec![doc.clone(), folder.clone(), note.clone()]
+        );
+
+        let by_chars_desc = build_flat_projection(
+            &p,
+            &members,
+            &metrics,
+            Some(&OutlineSort { column: OutlineColumn::Chars, direction: SortDirection::Descending }),
+        );
+        assert_eq!(
+            by_chars_desc.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            vec![doc.clone(), folder.clone(), note.clone()]
+        );
+
+        let by_custom = build_flat_projection(
+            &p,
+            &members,
+            &metrics,
+            Some(&OutlineSort {
+                column: OutlineColumn::Custom(Arc::from(f_num.as_str())),
+                direction: SortDirection::Ascending,
+            }),
+        );
+        assert_eq!(
+            by_custom.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            vec![note, folder, doc]
+        );
     }
 }

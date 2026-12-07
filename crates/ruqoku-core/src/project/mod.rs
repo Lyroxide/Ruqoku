@@ -16,7 +16,7 @@ mod snapshots;
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,6 +33,9 @@ pub use rescan::{Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
 pub use crate::targets::{DocumentTarget, ProjectTargets};
 
+use crate::collections::{
+    Collection, CollectionKind, CollectionsFile, LocationRuleOp, MatchMode, RefRuleOp, Rule,
+};
 use crate::count;
 use crate::doc::Document;
 use crate::fsx;
@@ -48,6 +51,7 @@ use crate::workspace::WorkspaceState;
 
 pub const FORMAT: i64 = 1;
 pub const MANIFEST: &str = "project.ruqoku";
+pub const COLLECTIONS: &str = "collections.toml";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -287,12 +291,14 @@ fn read_noted(dir: &Path, path: &Path, queue: &Weak<SaveQueue>, seen: &Fingerpri
 pub struct Project {
     root: PathBuf,
     manifest: Manifest,
+    collections: CollectionsFile,
     items: HashMap<ItemId, Item>,
     children: HashMap<ItemId, Vec<ItemId>>,
     repairs: Vec<Repair>,
     recovered: Option<ItemId>,
     history: commands::History,
     tx: Option<commands::Touched>,
+    touched_items: HashSet<ItemId>,
     revision: u64,
     sequence: Sequence,
     snapshot_limit: usize,
@@ -353,6 +359,22 @@ impl Project {
         }
         let manifest = Manifest::new(title, mode, [manuscript, research, trash], lang);
         fsx::write_atomic(&dir.join(MANIFEST), manifest.to_toml().as_bytes())?;
+        if template == Template::WebNovel {
+            let unfinished = Collection {
+                id: "col-01".to_string(),
+                name: lang.t("collection.unfinished"),
+                color: None,
+                kind: CollectionKind::Rules {
+                    match_mode: MatchMode::All,
+                    rules: vec![
+                        Rule::Status(RefRuleOp::IsNot("st-04".to_string())),
+                        Rule::Location { op: LocationRuleOp::Inside, container: manifest.manuscript.clone() },
+                    ],
+                },
+            };
+            let cf = CollectionsFile::new(vec![unfinished]);
+            fsx::write_atomic(&dir.join(COLLECTIONS), cf.to_toml().as_bytes())?;
+        }
         fsx::write_atomic(&dir.join(".gitignore"), b".ruqoku/\n")?;
         for it in &items {
             let d = dir.join("items").join(&it.id);
@@ -415,6 +437,40 @@ impl Project {
         let (mbytes, mmeta) = fsx::read_with_meta(&mpath)?;
         let manifest = Manifest::from_toml(&String::from_utf8_lossy(&mbytes), lang)?;
         seen.note_read(&mpath, Some((&mbytes, &mmeta)));
+        let cpath = root.join(COLLECTIONS);
+        let collections = if fsx::is_redirection(&cpath) {
+            repairs.push(Repair { item: COLLECTIONS.to_string(), kind: RepairKind::Redirection });
+            CollectionsFile::default()
+        } else {
+            match fsx::read_with_meta(&cpath) {
+                Ok((bytes, meta)) => {
+                    seen.note_read(&cpath, Some((&bytes, &meta)));
+                    match CollectionsFile::from_toml(&String::from_utf8_lossy(&bytes)) {
+                        Ok(cf) => cf,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "collections.toml could not be read; starting empty");
+                            repairs.push(Repair {
+                                item: COLLECTIONS.to_string(),
+                                kind: RepairKind::UnreadableMetadata,
+                            });
+                            CollectionsFile::default()
+                        }
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    seen.note_read(&cpath, None);
+                    CollectionsFile::default()
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "collections.toml could not be read; starting empty");
+                    repairs.push(Repair {
+                        item: COLLECTIONS.to_string(),
+                        kind: RepairKind::UnreadableMetadata,
+                    });
+                    CollectionsFile::default()
+                }
+            }
+        };
         let mut unreadable: Vec<ItemId> = Vec::new();
         let items_dir = root.join("items");
         fsx::remove_stale_temps(&root);
@@ -465,12 +521,14 @@ impl Project {
         let mut p = Project {
             root,
             manifest,
+            collections,
             items,
             children: HashMap::new(),
             repairs,
             recovered: None,
             history: commands::History::default(),
             tx: None,
+            touched_items: HashSet::new(),
             revision: 0,
             sequence: Sequence::new(),
             snapshot_limit: 20,
@@ -627,6 +685,255 @@ impl Project {
         &self.manifest
     }
 
+    pub fn collections(&self) -> &[Collection] {
+        &self.collections.collections
+    }
+
+    pub fn collection(&self, id: &str) -> Option<&Collection> {
+        self.collections.collections.iter().find(|c| c.id == id)
+    }
+
+    /// Visible (existing, non-root, non-trash) members of a manual collection
+    /// in the collection's own order (CL-1, CL-6).
+    pub fn manual_collection_members(&self, id: &str) -> Vec<ItemId> {
+        let Some(col) = self.collection(id) else {
+            return Vec::new();
+        };
+        let CollectionKind::Manual { items } = &col.kind else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter(|item_id| self.is_collectible(item_id))
+            .cloned()
+            .collect()
+    }
+
+    fn is_collectible(&self, id: &ItemId) -> bool {
+        self.items.get(id).is_some_and(|it| it.kind != ItemKind::Root) && !self.in_trash(id)
+    }
+
+    fn save_collections(&mut self) {
+        self.revision += 1;
+        self.queue.write_now(
+            &self.root.join(COLLECTIONS),
+            Folder::Existing,
+            self.collections.to_toml().into_bytes(),
+        );
+    }
+
+    /// Creates a new manual or rule-based collection and queues `collections.toml`.
+    pub fn create_collection(
+        &mut self,
+        name: &str,
+        color: Option<String>,
+        kind: CollectionKind,
+    ) -> Result<String, StoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        let color = normalize_collection_color(color);
+        let kind = match kind {
+            CollectionKind::Manual { items } => {
+                let mut seen = HashSet::new();
+                let items = items
+                    .into_iter()
+                    .filter(|id| self.is_collectible(id) && seen.insert(id.clone()))
+                    .collect();
+                CollectionKind::Manual { items }
+            }
+            rules => rules,
+        };
+        let id = self.collections.next_id();
+        self.collections.collections.push(Collection {
+            id: id.clone(),
+            name: name.to_string(),
+            color,
+            kind,
+        });
+        self.save_collections();
+        Ok(id)
+    }
+
+    /// Updates an existing collection's name, colour and definition.
+    pub fn update_collection(
+        &mut self,
+        id: &str,
+        name: &str,
+        color: Option<String>,
+        kind: CollectionKind,
+    ) -> Result<(), StoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        let idx = self
+            .collections
+            .collections
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(StoreError::UnknownValue)?;
+        let color = normalize_collection_color(color);
+        let kind = match kind {
+            CollectionKind::Manual { items } => {
+                let mut seen = HashSet::new();
+                let items = items.into_iter().filter(|id| seen.insert(id.clone())).collect();
+                CollectionKind::Manual { items }
+            }
+            rules => rules,
+        };
+        let col = &mut self.collections.collections[idx];
+        col.name = name.to_string();
+        col.color = color;
+        col.kind = kind;
+        self.save_collections();
+        Ok(())
+    }
+
+    /// Deletes a user collection without affecting any of its member items (CL-1).
+    pub fn delete_collection(&mut self, id: &str) -> Result<(), StoreError> {
+        let idx = self
+            .collections
+            .collections
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(StoreError::UnknownValue)?;
+        self.collections.collections.remove(idx);
+        self.save_collections();
+        Ok(())
+    }
+
+    /// Reorders user collections according to `ids`. Any existing collection
+    /// omitted from `ids` stays at the end in its prior relative order.
+    pub fn reorder_collections(&mut self, ids: &[String]) -> Result<(), StoreError> {
+        for id in ids {
+            if !self.collections.collections.iter().any(|c| c.id == *id) {
+                return Err(StoreError::UnknownValue);
+            }
+        }
+        let mut by_id: HashMap<String, Collection> = self
+            .collections
+            .collections
+            .iter()
+            .cloned()
+            .map(|c| (c.id.clone(), c))
+            .collect();
+        let mut next = Vec::with_capacity(self.collections.collections.len());
+        for id in ids {
+            if let Some(col) = by_id.remove(id) {
+                next.push(col);
+            }
+        }
+        for col in &self.collections.collections {
+            if let Some(rest) = by_id.remove(&col.id) {
+                next.push(rest);
+            }
+        }
+        if next != self.collections.collections {
+            self.collections.collections = next;
+            self.save_collections();
+        }
+        Ok(())
+    }
+
+    /// Appends collectible, non-duplicate items to a manual collection (CL-1).
+    /// Returns how many items were added.
+    pub fn add_to_collection(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
+        let idx = self
+            .collections
+            .collections
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(StoreError::UnknownValue)?;
+        let mut existing: HashSet<ItemId> = match &self.collections.collections[idx].kind {
+            CollectionKind::Manual { items } => items.iter().cloned().collect(),
+            CollectionKind::Rules { .. } => return Err(StoreError::CannotHold),
+        };
+        let mut to_add = Vec::new();
+        for item_id in items {
+            if self.is_collectible(item_id) && existing.insert(item_id.clone()) {
+                to_add.push(item_id.clone());
+            }
+        }
+        let added = to_add.len();
+        if added > 0 {
+            if let CollectionKind::Manual { items } = &mut self.collections.collections[idx].kind {
+                items.extend(to_add);
+            }
+            self.save_collections();
+        }
+        Ok(added)
+    }
+
+    /// Removes `items` from a manual collection (CL-1). Returns how many were removed.
+    pub fn remove_from_collection(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
+        let idx = self
+            .collections
+            .collections
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(StoreError::UnknownValue)?;
+        let remove_set: HashSet<&ItemId> = items.iter().collect();
+        let removed = match &mut self.collections.collections[idx].kind {
+            CollectionKind::Manual { items } => {
+                let before = items.len();
+                items.retain(|i| !remove_set.contains(i));
+                before - items.len()
+            }
+            CollectionKind::Rules { .. } => return Err(StoreError::CannotHold),
+        };
+        if removed > 0 {
+            self.save_collections();
+        }
+        Ok(removed)
+    }
+
+    /// Reorders the visible items of a manual collection while keeping any
+    /// temporarily trashed items in place so restoring them brings them back (CL-6).
+    pub fn reorder_collection_items(&mut self, id: &str, visible_order: &[ItemId]) -> Result<(), StoreError> {
+        let idx = self
+            .collections
+            .collections
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(StoreError::UnknownValue)?;
+        let current_items = match &self.collections.collections[idx].kind {
+            CollectionKind::Manual { items } => items.clone(),
+            CollectionKind::Rules { .. } => return Err(StoreError::CannotHold),
+        };
+        let visible_set: HashSet<&ItemId> =
+            current_items.iter().filter(|item_id| self.is_collectible(item_id)).collect();
+        let mut new_visible = Vec::with_capacity(visible_set.len());
+        let mut placed = HashSet::with_capacity(visible_set.len());
+        for item_id in visible_order {
+            if visible_set.contains(item_id) && placed.insert(item_id.clone()) {
+                new_visible.push(item_id.clone());
+            }
+        }
+        for item_id in &current_items {
+            if visible_set.contains(item_id) && placed.insert(item_id.clone()) {
+                new_visible.push(item_id.clone());
+            }
+        }
+        let mut vis_iter = new_visible.into_iter();
+        let updated: Vec<ItemId> = current_items
+            .iter()
+            .map(|item_id| {
+                if self.is_collectible(item_id) {
+                    vis_iter.next().unwrap_or_else(|| item_id.clone())
+                } else {
+                    item_id.clone()
+                }
+            })
+            .collect();
+        if updated != current_items {
+            self.collections.collections[idx].kind = CollectionKind::Manual { items: updated };
+            self.save_collections();
+        }
+        Ok(())
+    }
+
     /// What loading and reading repaired, for the load report (PF-15).
     pub fn repairs(&self) -> &[Repair] {
         &self.repairs
@@ -637,6 +944,12 @@ impl Project {
     /// whether what they show of the tree is still current.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Drains and returns the IDs of items whose files were written since the
+    /// last call.
+    pub fn take_touched_items(&mut self) -> Vec<ItemId> {
+        self.touched_items.drain().collect()
     }
 
     pub fn item(&self, id: &ItemId) -> Option<&Item> {
@@ -1082,7 +1395,12 @@ impl Project {
             let Some(it) = self.items.get_mut(&c) else { continue };
             out.push((path, Folder::Item { create: it.memory_only }, it.to_toml().into_bytes()));
             it.memory_only = false;
+            self.touched_items.insert(c);
         }
         out
     }
+}
+
+fn normalize_collection_color(color: Option<String>) -> Option<String> {
+    color.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }

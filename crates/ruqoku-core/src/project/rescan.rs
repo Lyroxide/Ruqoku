@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::item::Item;
-use super::{ItemId, MANIFEST, Manifest, Project, Repair, RepairKind, Text, TextKind};
+use super::{COLLECTIONS, ItemId, MANIFEST, Manifest, Project, Repair, RepairKind, Text, TextKind};
+use crate::collections::CollectionsFile;
 use crate::fsx;
 use crate::i18n::Lang;
 use crate::notation;
@@ -21,6 +22,7 @@ pub struct Scanner {
 pub struct Scan {
     epoch: u64,
     manifest: Option<Found>,
+    collections: Option<Found>,
     items: Vec<(ItemId, ItemScan)>,
     skipped: Vec<Repair>,
 }
@@ -105,6 +107,27 @@ impl Project {
                     out.tree = true;
                 }
                 _ => tracing::warn!("the project file changed outside Ruqoku and cannot be read; it is not reloaded"),
+            }
+        }
+        if let Some(f) = scan.collections
+            && !busy(self, &self.root.join(COLLECTIONS))
+        {
+            match f.bytes.as_deref() {
+                None => {
+                    seen.take(&f);
+                    self.collections = CollectionsFile::default();
+                    out.tree = true;
+                }
+                Some(bytes) => match CollectionsFile::from_toml(&String::from_utf8_lossy(bytes)) {
+                    Ok(cf) => {
+                        seen.take(&f);
+                        self.collections = cf;
+                        out.tree = true;
+                    }
+                    Err(_) => {
+                        tracing::warn!("collections.toml changed outside Ruqoku and cannot be read; it is not reloaded");
+                    }
+                },
             }
         }
         for (id, s) in scan.items {
@@ -253,6 +276,7 @@ impl Scanner {
         let mut wanted: BTreeMap<ItemId, Want> = BTreeMap::new();
         let mut skipped = Vec::new();
         let mut manifest = everything;
+        let mut collections = everything;
         if everything {
             for id in &self.known {
                 wanted.insert(id.clone(), Want::all());
@@ -269,6 +293,10 @@ impl Scanner {
         for p in &batch.paths {
             if *p == self.root.join(MANIFEST) {
                 manifest = true;
+                continue;
+            }
+            if *p == self.root.join(COLLECTIONS) {
+                collections = true;
                 continue;
             }
             let Ok(rel) = p.strip_prefix(&items_dir) else { continue };
@@ -333,7 +361,8 @@ impl Scanner {
             })
             .collect();
         let manifest = manifest.then(|| peek(&self.root.join(MANIFEST))).flatten();
-        Scan { epoch: self.epoch, manifest, items, skipped }
+        let collections = collections.then(|| peek(&self.root.join(COLLECTIONS))).flatten();
+        Scan { epoch: self.epoch, manifest, collections, items, skipped }
     }
 }
 
