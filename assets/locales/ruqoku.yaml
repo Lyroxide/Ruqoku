@@ -249,6 +249,7 @@ export.scope: {en: "Scope", ja: "範囲"}
 export.scope.manuscript: {en: "Whole manuscript", ja: "原稿全体"}
 export.scope.selection: {en: "Tree selection", ja: "ツリーで選択した項目"}
 export.scope.document: {en: "Current document", ja: "現在の文書"}
+export.scope.collection: {en: "Collection", ja: "コレクション"}
 export.profile: {en: "Profile", ja: "書式"}
 export.split: {en: "Files", ja: "ファイルの分け方"}
 export.split.one: {en: "One file", ja: "1つのファイル"}
@@ -484,6 +485,7 @@ cmd.save_now: {en: "Save now", ja: "今すぐ保存"}
 cmd.new_document: {en: "New document", ja: "新規文書"}
 cmd.new_folder: {en: "New folder", ja: "新規フォルダ"}
 cmd.toggle_tree: {en: "Show or hide the tree", ja: "ツリーの表示を切り替え"}
+cmd.show_collections: {en: "Show collections", ja: "コレクションを表示"}
 cmd.next_warning: {en: "Next warning", ja: "次の警告へ"}
 cmd.dismiss_notices: {en: "Dismiss notices", ja: "通知を閉じる"}
 cmd.copy_for_posting: {en: "Copy for posting…", ja: "投稿用にコピー…"}
@@ -847,6 +849,9 @@ search.field.text: {en: "Text", ja: "本文"}
 search.field.synopsis: {en: "Synopsis", ja: "あらすじ"}
 search.field.notes: {en: "Notes", ja: "メモ"}
 search.field.keywords: {en: "Keywords", ja: "キーワード"}
+search.save_as_collection: {en: "Save as collection", ja: "コレクションに保存"}
+search.save_manual: {en: "Save results as manual collection", ja: "結果を静的コレクションとして保存"}
+search.save_rules: {en: "Save query as rule-based collection", ja: "条件をルールコレクションとして保存"}
 replace.title: {en: "Replace in project", ja: "プロジェクト内で置換"}
 replace.summary: {en: "{n} changes in {items} items", ja: "{items}項目で{n}件を置換"}
 replace.cancel: {en: "Cancel", ja: "キャンセル"}
@@ -1052,3 +1057,62 @@ date.today: {en: "Today", ja: "今日"}
 date.clear: {en: "Clear", ja: "消去"}
 date.prev_month: {en: "Previous month", ja: "前の月"}
 date.next_month: {en: "Next month", ja: "次の月"}
+
+# Collections (§8.1)
+collection.title: {en: "Collections", ja: "コレクション"}
+collection.recently_edited: {en: "Recently edited", ja: "最近の編集"}
+collection.search_results: {en: "Search results", ja: "検索結果"}
+collection.new: {en: "New collection", ja: "新しいコレクション"}
+collection.new_manual: {en: "New manual collection", ja: "新しい手動コレクション"}
+collection.new_manual_ellipsis: {en: "New manual collection…", ja: "新しい手動コレクション…"}
+collection.new_rules: {en: "New rule-based collection", ja: "新しい条件コレクション"}
+collection.new_name: {en: "New collection", ja: "新しいコレクション"}
+collection.edit: {en: "Edit collection", ja: "コレクションを編集"}
+collection.delete: {en: "Delete collection", ja: "コレクションを削除"}
+collection.name_placeholder: {en: "Collection name", ja: "コレクション名"}
+collection.save: {en: "Save", ja: "保存"}
+collection.match_all: {en: "Match all", ja: "すべてに一致"}
+collection.match_any: {en: "Match any", ja: "いずれかに一致"}
+collection.add_rule: {en: "Add rule", ja: "条件を追加"}
+collection.remove_rule: {en: "Remove rule", ja: "条件を削除"}
+collection.remove_member: {en: "Remove from collection", ja: "コレクションから外す"}
+collection.empty: {en: "No items", ja: "項目がありません"}
+collection.empty_pane: {en: "No documents in this collection yet", ja: "このコレクションには文書がまだありません"}
+collection.added: {en: "Added {n} to “{name}”", ja: "「{name}」に{n}件追加しました"}
+collection.already_in: {en: "Already in “{name}”", ja: "すでに「{name}」に入っています"}
+collection.deleted: {en: "Deleted “{name}”", ja: "「{name}」を削除しました"}
+collection.search_roots_omitted: {en: "Saved without folder scope because multiple search fields were selected", ja: "複数の検索対象が選択されていたため、フォルダ範囲を除いて保存しました"}
+collection.add_to: {en: "Add to collection", ja: "コレクションに追加"}
+collection.choose_value: {en: "Choose…", ja: "選択…"}
+collection.days_unit: {en: "days", ja: "日"}
+collection.error.invalid_number: {en: "Enter a valid number", ja: "有効な数値を入力してください"}
+collection.error.incomplete_rule: {en: "Complete every rule before saving", ja: "すべての条件を設定してください"}
+collection.field.kind: {en: "Kind", ja: "種類"}
+collection.field.location: {en: "Location", ja: "場所"}
+collection.kind.text: {en: "Document", ja: "文書"}
+collection.kind.folder: {en: "Folder", ja: "フォルダ"}
+collection.kind.image: {en: "Image", ja: "画像"}
+collection.kind.webpage: {en: "Web page", ja: "ウェブページ"}
+collection.op.contains: {en: "contains", ja: "含む"}
+collection.op.not_contains: {en: "does not contain", ja: "含まない"}
+collection.op.matches: {en: "matches regex", ja: "正規表現に一致"}
+collection.op.equals: {en: "equals", ja: "等しい"}
+collection.op.is: {en: "is", ja: "一致する"}
+collection.op.is_not: {en: "is not", ja: "一致しない"}
+collection.op.is_empty: {en: "is empty", ja: "空である"}
+collection.op.includes: {en: "includes", ja: "含む"}
+collection.op.not_includes: {en: "does not include", ja: "含まない"}
+collection.op.gt: {en: "greater than", ja: "より大きい"}
+collection.op.lt: {en: "less than", ja: "より小さい"}
+collection.op.is_set: {en: "is set", ja: "設定されている"}
+collection.op.is_met: {en: "is met", ja: "達成している"}
+collection.op.is_not_met: {en: "is not met", ja: "未達成"}
+collection.op.before: {en: "before", ja: "より前"}
+collection.op.after: {en: "after", ja: "より後"}
+collection.op.within_days: {en: "within last", ja: "過去以内"}
+collection.op.inside: {en: "is inside", ja: "の中にある"}
+collection.op.not_inside: {en: "is not inside", ja: "の中にない"}
+collection.op.is_on: {en: "is on", ja: "オン"}
+collection.op.is_off: {en: "is off", ja: "オフ"}
+collection.op.is_checked: {en: "is checked", ja: "チェックあり"}
+collection.op.is_not_checked: {en: "is not checked", ja: "チェックなし"}

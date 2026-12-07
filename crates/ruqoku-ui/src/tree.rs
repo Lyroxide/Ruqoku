@@ -15,6 +15,7 @@ use gpui_kit::{
     UniformListScrollHandle, WeakEntity, Window, div, point, prelude::*, px, uniform_list,
 };
 
+use ruqoku_core::collections::CollectionKind;
 use ruqoku_core::i18n;
 use ruqoku_core::import;
 use ruqoku_core::layout::MAX_PANES;
@@ -61,7 +62,8 @@ pub enum TreeEvent {
     SelectionChanged,
     Run(TreeCommand, Vec<ItemId>),
     ExpansionChanged,
-    ShowSearch,
+    ShowSidebar(SidebarTab),
+    CreatedCollection(String),
 }
 
 pub type PaneList = Rc<dyn Fn(&App) -> Vec<String>>;
@@ -911,6 +913,73 @@ impl TreeView {
         self.set_meta(&all, MetaChange::IncludeInExport(include), cx);
     }
 
+    pub fn add_to_collection(&mut self, col_id: &str, ids: &[ItemId], cx: &mut Context<Self>) {
+        let (name, collectible): (String, Vec<ItemId>) = {
+            let p = self.project.read(cx).project();
+            let name = p.collection(col_id).map(|c| c.name.clone()).unwrap_or_default();
+            let items = ids
+                .iter()
+                .filter(|id| p.item(id).is_some_and(|i| i.kind != ItemKind::Root) && !p.in_trash(id))
+                .cloned()
+                .collect();
+            (name, items)
+        };
+        if collectible.is_empty() {
+            return;
+        }
+        match self.project.update(cx, |p, cx| p.add_to_collection(col_id, &collectible, cx)) {
+            Ok(0) => {
+                let msg = cx.t_args("collection.already_in", &[("name", &name)]);
+                self.notices.update(cx, |n, cx| n.text(msg, cx));
+            }
+            Ok(n) => {
+                let msg = cx.t_args("collection.added", &[("n", &i18n::format_int(n)), ("name", &name)]);
+                self.notices.update(cx, |n, cx| n.text(msg, cx));
+            }
+            Err(e) => self.refused(e, cx),
+        }
+        cx.notify();
+    }
+
+    pub fn new_collection_with(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Option<String> {
+        let base = cx.t("collection.new_name");
+        let (name, collectible): (String, Vec<ItemId>) = {
+            let p = self.project.read(cx).project();
+            let items: Vec<ItemId> = ids
+                .iter()
+                .filter(|id| p.item(id).is_some_and(|i| i.kind != ItemKind::Root) && !p.in_trash(id))
+                .cloned()
+                .collect();
+            let existing: HashSet<&str> = p.collections().iter().map(|c| c.name.as_str()).collect();
+            let name = if !existing.contains(base.as_str()) {
+                base
+            } else {
+                (2usize..)
+                    .map(|n| format!("{base} {n}"))
+                    .find(|cand| !existing.contains(cand.as_str()))
+                    .expect("a free collection name")
+            };
+            (name, items)
+        };
+        if collectible.is_empty() {
+            return None;
+        }
+        match self
+            .project
+            .update(cx, |p, cx| p.create_collection(&name, None, CollectionKind::Manual { items: collectible }, cx))
+        {
+            Ok(id) => {
+                cx.emit(TreeEvent::CreatedCollection(id.clone()));
+                cx.notify();
+                Some(id)
+            }
+            Err(e) => {
+                self.refused(e, cx);
+                None
+            }
+        }
+    }
+
     fn create_at(&mut self, id: &ItemId, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
         self.select_only(id, cx);
         self.create(kind, None, window, cx);
@@ -1244,6 +1313,17 @@ fn context_menu(
     let status_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
     let panes: Vec<String> = t.read(cx).panes.as_ref().map(|f| f(cx)).unwrap_or_default();
     let dir = p.item_dir(id);
+    let collectible: Vec<ItemId> = targets
+        .iter()
+        .filter(|t| p.item(t).is_some_and(|i| i.kind != ItemKind::Root) && !p.in_trash(t))
+        .cloned()
+        .collect();
+    let manuals: Vec<(String, String, Option<gpui_kit::Hsla>)> = p
+        .collections()
+        .iter()
+        .filter(|c| matches!(c.kind, CollectionKind::Manual { .. }))
+        .map(|c| (c.id.clone(), c.name.clone(), c.color.as_deref().and_then(parse_hex)))
+        .collect();
     let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
     let mut menu = menu
         .item(widgets::menu_item(lang.t("item.new_document"), "ruqoku::NewDocument", cx).on_click(act(
@@ -1305,6 +1385,38 @@ fn context_menu(
                 MetaChange::Status,
                 pick.clone(),
             )
+        });
+    }
+    if !collectible.is_empty() {
+        let new_label = lang.t("collection.new_manual_ellipsis");
+        let (tree_col, ids_col) = (tree.clone(), collectible);
+        menu = menu.submenu(lang.t("collection.add_to"), window, cx, move |mut m, _, _| {
+            for (col_id, name, color) in &manuals {
+                let (col_id, ids) = (col_id.clone(), ids_col.clone());
+                let item = match *color {
+                    Some(dot) => {
+                        let label = name.clone();
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
+                                .child(gpui_kit::Text::new("label".into(), label.clone().into()))
+                        })
+                    }
+                    None => PopupMenuItem::new(name.clone()),
+                };
+                m = m.item(item.on_click(act(&tree_col, move |t, _, cx| t.add_to_collection(&col_id, &ids, cx))));
+            }
+            if !manuals.is_empty() {
+                m = m.separator();
+            }
+            let ids_new = ids_col.clone();
+            m.item(PopupMenuItem::new(new_label.clone()).on_click(act(&tree_col, move |t, _, cx| {
+                t.new_collection_with(&ids_new, cx);
+            })))
         });
     }
     if any_included {
@@ -1441,7 +1553,11 @@ impl Render for TreeView {
             .justify_between()
             .border_b_1()
             .border_color(c.border)
-            .child(sidebar_tabs(SidebarTab::Tree, |_, _, cx: &mut Context<Self>| cx.emit(TreeEvent::ShowSearch), cx))
+            .child(sidebar_tabs(
+                SidebarTab::Tree,
+                |_, tab, _, cx: &mut Context<Self>| cx.emit(TreeEvent::ShowSidebar(tab)),
+                cx,
+            ))
             .child(
                 div()
                     .flex()

@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::cards::{CARD_WIDTH, CardAspect, CardSpacing, CardsLayout};
+use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
@@ -34,7 +35,7 @@ use crate::compare_view::{CompareEvent, CompareView, Versions};
 use crate::notices::Notices;
 use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::project::{DocState, ProjectEvent, ProjectModel};
-use crate::theme::chrome;
+use crate::theme::{chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
 
@@ -83,18 +84,18 @@ enum PaneContent {
         editor: Option<Entity<EditorView>>,
     },
     Continuous {
-        subject: Vec<ItemId>,
+        subject: Subject,
         item: Option<ItemId>,
         members: Vec<ItemId>,
         members_at: Option<u64>,
         editor: Option<Entity<EditorView>>,
     },
     Cards {
-        subject: Vec<ItemId>,
+        subject: Subject,
         view: Entity<CardsView>,
     },
     Outline {
-        subject: Vec<ItemId>,
+        subject: Subject,
         view: Entity<OutlineView>,
     },
     Compare {
@@ -188,10 +189,14 @@ impl Pane {
                 this.project_changed(window, cx);
                 cx.notify();
             }),
-            cx.subscribe_in(&project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| {
-                if let ProjectEvent::Loaded(id, error) = ev {
-                    this.loaded(id, error.as_deref(), window, cx);
+            cx.subscribe_in(&project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| match ev {
+                ProjectEvent::Loaded(id, error) => this.loaded(id, error.as_deref(), window, cx),
+                ProjectEvent::TextChanged(_) | ProjectEvent::Counted | ProjectEvent::PlainSaved(_) => {
+                    if this.is_continuous() && this.collection().is_some() {
+                        this.refresh_members(window, cx);
+                    }
                 }
+                _ => {}
             }),
         ];
         let outline_config = outline_config.sanitized_for(&project.read(cx).project().manifest().custom_fields);
@@ -235,16 +240,26 @@ impl Pane {
         }
     }
 
-    /// The items a Continuous view stitches; empty in other views.
+    /// The items a Continuous view stitches; empty in other views or when showing a collection.
     pub fn continuous(&self) -> &[ItemId] {
         match &self.content {
-            PaneContent::Continuous { subject, .. } => subject,
+            PaneContent::Continuous { subject: Subject::Items(items), .. } => items,
             _ => &[],
         }
     }
 
     pub fn is_continuous(&self) -> bool {
         matches!(self.content, PaneContent::Continuous { .. })
+    }
+
+    /// The collection shown in this pane, if any (§8.1).
+    pub fn collection(&self) -> Option<&CollectionRef> {
+        match &self.content {
+            PaneContent::Continuous { subject: Subject::Collection(c), .. }
+            | PaneContent::Cards { subject: Subject::Collection(c), .. }
+            | PaneContent::Outline { subject: Subject::Collection(c), .. } => Some(c),
+            _ => None,
+        }
     }
 
     pub fn cards(&self) -> Option<&Entity<CardsView>> {
@@ -286,13 +301,29 @@ impl Pane {
         }
     }
 
+    /// The native subject shown in this pane (§3.4): tree items or a collection.
+    pub fn pane_subject(&self) -> Option<Subject> {
+        match &self.content {
+            PaneContent::Empty => None,
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
+                Some(Subject::Items(vec![item.clone()]))
+            }
+            PaneContent::Continuous { subject, .. }
+            | PaneContent::Cards { subject, .. }
+            | PaneContent::Outline { subject, .. } => Some(subject.clone()),
+        }
+    }
+
     pub fn subject(&self) -> Vec<ItemId> {
         match &self.content {
             PaneContent::Empty => Vec::new(),
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => vec![item.clone()],
-            PaneContent::Continuous { subject, .. }
-            | PaneContent::Cards { subject, .. }
-            | PaneContent::Outline { subject, .. } => subject.clone(),
+            PaneContent::Continuous { subject: Subject::Items(items), .. }
+            | PaneContent::Cards { subject: Subject::Items(items), .. }
+            | PaneContent::Outline { subject: Subject::Items(items), .. } => items.clone(),
+            PaneContent::Continuous { subject: Subject::Collection(_), .. }
+            | PaneContent::Cards { subject: Subject::Collection(_), .. }
+            | PaneContent::Outline { subject: Subject::Collection(_), .. } => Vec::new(),
         }
     }
 
@@ -304,18 +335,21 @@ impl Pane {
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
                 Some((item.clone(), ViewKind::Editor))
             }
-            PaneContent::Continuous { subject, .. } => match subject.as_slice() {
+            PaneContent::Continuous { subject: Subject::Items(items), .. } => match items.as_slice() {
                 [one] => Some((one.clone(), ViewKind::Continuous)),
                 _ => None,
             },
-            PaneContent::Cards { subject, .. } => match subject.as_slice() {
+            PaneContent::Cards { subject: Subject::Items(items), .. } => match items.as_slice() {
                 [one] => Some((one.clone(), ViewKind::Cards)),
                 _ => None,
             },
-            PaneContent::Outline { subject, .. } => match subject.as_slice() {
+            PaneContent::Outline { subject: Subject::Items(items), .. } => match items.as_slice() {
                 [one] => Some((one.clone(), ViewKind::Outline)),
                 _ => None,
             },
+            PaneContent::Continuous { subject: Subject::Collection(_), .. }
+            | PaneContent::Cards { subject: Subject::Collection(_), .. }
+            | PaneContent::Outline { subject: Subject::Collection(_), .. } => None,
         }
     }
 
@@ -326,8 +360,10 @@ impl Pane {
                 let sel = view.read(cx).selection();
                 if !sel.is_empty() {
                     sel
-                } else if subject.len() == 1 {
-                    subject.clone()
+                } else if let Subject::Items(items) = subject
+                    && items.len() == 1
+                {
+                    items.clone()
                 } else {
                     Vec::new()
                 }
@@ -336,8 +372,10 @@ impl Pane {
                 let sel = view.read(cx).selection();
                 if !sel.is_empty() {
                     sel
-                } else if subject.len() == 1 {
-                    subject.clone()
+                } else if let Subject::Items(items) = subject
+                    && items.len() == 1
+                {
+                    items.clone()
                 } else {
                     Vec::new()
                 }
@@ -462,6 +500,7 @@ impl Pane {
                 item: None,
                 view: None,
                 subject: Vec::new(),
+                collection: None,
                 continuous: Vec::new(),
                 continuous_caret: None,
                 mode: self.mode,
@@ -476,6 +515,7 @@ impl Pane {
                     item: Some(item.clone()),
                     view: Some(ViewKind::Editor),
                     subject: vec![item.clone()],
+                    collection: None,
                     continuous: Vec::new(),
                     continuous_caret: None,
                     mode: self.mode,
@@ -485,63 +525,99 @@ impl Pane {
                     open_in_other: self.open_in_other,
                 }
             }
-            PaneContent::Continuous { subject, item, .. } => PaneState {
-                item: item.clone(),
-                view: Some(ViewKind::Continuous),
-                subject: subject.clone(),
-                continuous: subject.clone(),
-                continuous_caret: self.caret(cx).map(|(_, c)| c),
-                mode: self.mode,
-                zoom: self.zoom,
-                carets,
-                locked: self.locked,
-                open_in_other: self.open_in_other,
-            },
-            PaneContent::Cards { subject, .. } => PaneState {
-                item: None,
-                view: Some(ViewKind::Cards),
-                subject: subject.clone(),
-                continuous: Vec::new(),
-                continuous_caret: None,
-                mode: self.mode,
-                zoom: self.zoom,
-                carets,
-                locked: self.locked,
-                open_in_other: self.open_in_other,
-            },
-            PaneContent::Outline { subject, .. } => PaneState {
-                item: None,
-                view: Some(ViewKind::Outline),
-                subject: subject.clone(),
-                continuous: Vec::new(),
-                continuous_caret: None,
-                mode: self.mode,
-                zoom: self.zoom,
-                carets,
-                locked: self.locked,
-                open_in_other: self.open_in_other,
-            },
+            PaneContent::Continuous { subject, item, .. } => {
+                let (items, collection) = match subject {
+                    Subject::Items(ids) => (ids.clone(), None),
+                    Subject::Collection(col) => (Vec::new(), Some(col.clone())),
+                };
+                PaneState {
+                    item: item.clone(),
+                    view: Some(ViewKind::Continuous),
+                    subject: items.clone(),
+                    collection,
+                    continuous: items,
+                    continuous_caret: self.caret(cx).map(|(_, c)| c),
+                    mode: self.mode,
+                    zoom: self.zoom,
+                    carets,
+                    locked: self.locked,
+                    open_in_other: self.open_in_other,
+                }
+            }
+            PaneContent::Cards { subject, .. } => {
+                let (items, collection) = match subject {
+                    Subject::Items(ids) => (ids.clone(), None),
+                    Subject::Collection(col) => (Vec::new(), Some(col.clone())),
+                };
+                PaneState {
+                    item: None,
+                    view: Some(ViewKind::Cards),
+                    subject: items,
+                    collection,
+                    continuous: Vec::new(),
+                    continuous_caret: None,
+                    mode: self.mode,
+                    zoom: self.zoom,
+                    carets,
+                    locked: self.locked,
+                    open_in_other: self.open_in_other,
+                }
+            }
+            PaneContent::Outline { subject, .. } => {
+                let (items, collection) = match subject {
+                    Subject::Items(ids) => (ids.clone(), None),
+                    Subject::Collection(col) => (Vec::new(), Some(col.clone())),
+                };
+                PaneState {
+                    item: None,
+                    view: Some(ViewKind::Outline),
+                    subject: items,
+                    collection,
+                    continuous: Vec::new(),
+                    continuous_caret: None,
+                    mode: self.mode,
+                    zoom: self.zoom,
+                    carets,
+                    locked: self.locked,
+                    open_in_other: self.open_in_other,
+                }
+            }
         }
     }
 
     pub fn restore(&mut self, state: &PaneState, window: &mut Window, cx: &mut Context<Self>) {
         self.open_in_other = state.open_in_other;
-        match state.resolved_view() {
+        match state.resolved_subject() {
             None => {}
-            Some((ViewKind::Editor, subject)) => {
+            Some((view, Subject::Collection(col))) => {
+                if let CollectionRef::User(id) = &col
+                    && self.project.read(cx).project().collection(id).is_none()
+                {
+                    return;
+                }
+                let view = if view == ViewKind::Editor { ViewKind::Continuous } else { view };
+                let caret = (view == ViewKind::Continuous)
+                    .then(|| state.item.as_ref().and_then(|id| Some((id.clone(), state.continuous_caret?))))
+                    .flatten();
+                self.open_collection(col, view, window, cx);
+                if view == ViewKind::Continuous {
+                    self.caret_once_shown(caret, cx);
+                }
+            }
+            Some((ViewKind::Editor, Subject::Items(subject))) => {
                 if let Some(id) = subject.first() {
                     self.open(id, window, cx);
                 }
             }
-            Some((ViewKind::Continuous, subject)) => {
+            Some((ViewKind::Continuous, Subject::Items(subject))) => {
                 let caret = state.item.as_ref().and_then(|id| Some((id.clone(), state.continuous_caret?)));
                 self.open_continuous(subject, window, cx);
                 self.caret_once_shown(caret, cx);
             }
-            Some((ViewKind::Cards, subject)) => {
+            Some((ViewKind::Cards, Subject::Items(subject))) => {
                 self.open_cards(subject, window, cx);
             }
-            Some((ViewKind::Outline, subject)) => {
+            Some((ViewKind::Outline, Subject::Items(subject))) => {
                 self.open_outline(subject, window, cx);
             }
         }
@@ -609,15 +685,39 @@ impl Pane {
         }
     }
 
+    /// Shows a collection in Continuous, Cards or Outline view (§3.4, §8.1, CL-5).
+    /// `ViewKind::Editor` maps to `ViewKind::Continuous` for collections.
+    pub fn open_collection(
+        &mut self,
+        collection: CollectionRef,
+        view: ViewKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = match view {
+            ViewKind::Editor => ViewKind::Continuous,
+            other => other,
+        };
+        let subject = Subject::Collection(collection);
+        self.leave(|e| e.view == view && e.subject == subject, cx);
+        self.reset(window, cx);
+        match view {
+            ViewKind::Continuous | ViewKind::Editor => self.show_continuous(subject, window, cx),
+            ViewKind::Cards => self.show_cards(subject, None, window, cx),
+            ViewKind::Outline => self.show_outline(subject, None, window, cx),
+        }
+    }
+
     /// Shows the documents of a container or a multi-selection as one text
     /// (§6.1), once all of them are read.
     pub fn open_continuous(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        let subject = Subject::Items(subject);
         self.leave(|e| e.view == ViewKind::Continuous && e.subject == subject, cx);
         self.reset(window, cx);
         self.show_continuous(subject, window, cx);
     }
 
-    fn show_continuous(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_continuous(&mut self, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
         self.content = PaneContent::Continuous {
             subject,
             item: None,
@@ -643,6 +743,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let subject = Subject::Items(subject);
         self.leave(|e| e.view == ViewKind::Cards && e.subject == subject, cx);
         self.reset(window, cx);
         self.show_cards(subject, select, window, cx);
@@ -650,7 +751,7 @@ impl Pane {
 
     fn show_cards(
         &mut self,
-        subject: Vec<ItemId>,
+        subject: Subject,
         select: Option<ItemId>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -704,6 +805,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let subject = Subject::Items(subject);
         self.leave(|e| e.view == ViewKind::Outline && e.subject == subject, cx);
         self.reset(window, cx);
         self.show_outline(subject, select, window, cx);
@@ -711,7 +813,7 @@ impl Pane {
 
     fn show_outline(
         &mut self,
-        subject: Vec<ItemId>,
+        subject: Subject,
         select: Option<ItemId>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -772,8 +874,10 @@ impl Pane {
                 self.focus(window, cx);
             }
             PaneContent::Continuous { subject, .. } | PaneContent::Cards { subject, .. } => {
-                let subject = subject.clone();
-                self.open_outline(subject, window, cx);
+                match subject.clone() {
+                    Subject::Items(ids) => self.open_outline(ids, window, cx),
+                    Subject::Collection(col) => self.open_collection(col, ViewKind::Outline, window, cx),
+                }
                 self.focus(window, cx);
             }
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
@@ -804,8 +908,10 @@ impl Pane {
                 self.focus(window, cx);
             }
             PaneContent::Continuous { subject, .. } | PaneContent::Outline { subject, .. } => {
-                let subject = subject.clone();
-                self.open_cards(subject, window, cx);
+                match subject.clone() {
+                    Subject::Items(ids) => self.open_cards(ids, window, cx),
+                    Subject::Collection(col) => self.open_collection(col, ViewKind::Cards, window, cx),
+                }
                 self.focus(window, cx);
             }
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
@@ -850,11 +956,17 @@ impl Pane {
                 self.focus(window, cx);
             }
             PaneContent::Cards { subject, .. } | PaneContent::Outline { subject, .. } => {
-                if subject.is_empty() {
-                    return;
+                match subject.clone() {
+                    Subject::Items(ids) => {
+                        if ids.is_empty() {
+                            return;
+                        }
+                        self.open_continuous(ids, window, cx);
+                    }
+                    Subject::Collection(col) => {
+                        self.open_collection(col, ViewKind::Continuous, window, cx);
+                    }
                 }
-                let subject = subject.clone();
-                self.open_continuous(subject, window, cx);
                 self.focus(window, cx);
             }
         }
@@ -867,7 +979,7 @@ impl Pane {
                 let caret = self.caret(cx).map(|(_, c)| c).or_else(|| self.carets.get(item).copied());
                 Some(NavEntry {
                     view: ViewKind::Editor,
-                    subject: vec![item.clone()],
+                    subject: Subject::Items(vec![item.clone()]),
                     item: Some(item.clone()),
                     mode: self.mode,
                     caret,
@@ -943,7 +1055,11 @@ impl Pane {
         self.mode = to.mode;
         match to.view {
             ViewKind::Editor => {
-                let Some(id) = to.item.or_else(|| to.subject.into_iter().next()) else { return };
+                let first = match to.subject {
+                    Subject::Items(ids) => ids.into_iter().next(),
+                    Subject::Collection(_) => None,
+                };
+                let Some(id) = to.item.or(first) else { return };
                 if let Some(c) = to.caret {
                     self.carets.insert(id.clone(), c);
                 }
@@ -1123,14 +1239,30 @@ impl Pane {
     }
 
     fn project_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let p = self.project.read(cx).project();
+            self.history.retain(|e| retain_existing(e, p));
+        }
         match &mut self.content {
             PaneContent::Empty => {}
-            PaneContent::Continuous { members_at, .. } => {
-                let rev = self.project.read(cx).project().revision();
-                if *members_at != Some(rev) {
+            PaneContent::Continuous { subject, members_at, .. } => match subject {
+                Subject::Collection(CollectionRef::User(id))
+                    if self.project.read(cx).project().collection(id).is_none() =>
+                {
+                    self.content = PaneContent::Empty;
+                    self.content_subs.clear();
+                    cx.emit(PaneEvent::Changed);
+                }
+                Subject::Collection(_) => {
                     self.refresh_members(window, cx);
                 }
-            }
+                Subject::Items(_) => {
+                    let rev = self.project.read(cx).project().revision();
+                    if *members_at != Some(rev) {
+                        self.refresh_members(window, cx);
+                    }
+                }
+            },
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
                 if self.project.read(cx).project().item(item).is_none() {
                     self.content = PaneContent::Empty;
@@ -1138,36 +1270,56 @@ impl Pane {
                     cx.emit(PaneEvent::Changed);
                 }
             }
-            PaneContent::Cards { subject, view } => {
-                let p = self.project.read(cx).project();
-                let before = subject.len();
-                subject.retain(|id| p.item(id).is_some());
-                if subject.is_empty() {
-                    self.content = PaneContent::Empty;
-                    self.content_subs.clear();
-                    cx.emit(PaneEvent::Changed);
-                } else if subject.len() != before {
-                    let next = subject.clone();
-                    let view = view.clone();
-                    view.update(cx, |v, cx| v.set_subject(next, cx));
-                    cx.emit(PaneEvent::Changed);
+            PaneContent::Cards { subject, view } => match subject {
+                Subject::Collection(CollectionRef::User(id)) => {
+                    if self.project.read(cx).project().collection(id).is_none() {
+                        self.content = PaneContent::Empty;
+                        self.content_subs.clear();
+                        cx.emit(PaneEvent::Changed);
+                    }
                 }
-            }
-            PaneContent::Outline { subject, view } => {
-                let p = self.project.read(cx).project();
-                let before = subject.len();
-                subject.retain(|id| p.item(id).is_some());
-                if subject.is_empty() {
-                    self.content = PaneContent::Empty;
-                    self.content_subs.clear();
-                    cx.emit(PaneEvent::Changed);
-                } else if subject.len() != before {
-                    let next = subject.clone();
-                    let view = view.clone();
-                    view.update(cx, |v, cx| v.set_subject(next, cx));
-                    cx.emit(PaneEvent::Changed);
+                Subject::Collection(_) => {}
+                Subject::Items(ids) => {
+                    let p = self.project.read(cx).project();
+                    let before = ids.len();
+                    ids.retain(|id| p.item(id).is_some());
+                    if ids.is_empty() {
+                        self.content = PaneContent::Empty;
+                        self.content_subs.clear();
+                        cx.emit(PaneEvent::Changed);
+                    } else if ids.len() != before {
+                        let next = Subject::Items(ids.clone());
+                        let view = view.clone();
+                        view.update(cx, |v, cx| v.set_subject(next, cx));
+                        cx.emit(PaneEvent::Changed);
+                    }
                 }
-            }
+            },
+            PaneContent::Outline { subject, view } => match subject {
+                Subject::Collection(CollectionRef::User(id)) => {
+                    if self.project.read(cx).project().collection(id).is_none() {
+                        self.content = PaneContent::Empty;
+                        self.content_subs.clear();
+                        cx.emit(PaneEvent::Changed);
+                    }
+                }
+                Subject::Collection(_) => {}
+                Subject::Items(ids) => {
+                    let p = self.project.read(cx).project();
+                    let before = ids.len();
+                    ids.retain(|id| p.item(id).is_some());
+                    if ids.is_empty() {
+                        self.content = PaneContent::Empty;
+                        self.content_subs.clear();
+                        cx.emit(PaneEvent::Changed);
+                    } else if ids.len() != before {
+                        let next = Subject::Items(ids.clone());
+                        let view = view.clone();
+                        view.update(cx, |v, cx| v.set_subject(next, cx));
+                        cx.emit(PaneEvent::Changed);
+                    }
+                }
+            },
         }
     }
 
@@ -1186,16 +1338,26 @@ impl Pane {
             PaneContent::Continuous { subject, .. } => subject.clone(),
             _ => return,
         };
-        let (revision, wanted) = {
-            let p = self.project.read(cx).project();
-            let wanted: Vec<ItemId> =
-                p.text_members(&subject).into_iter().filter(|id| !self.unreadable.contains(id)).collect();
-            (p.revision(), wanted)
+        let (revision, wanted) = match &subject {
+            Subject::Items(ids) => {
+                let p = self.project.read(cx).project();
+                let wanted: Vec<ItemId> =
+                    p.text_members(ids).into_iter().filter(|id| !self.unreadable.contains(id)).collect();
+                (p.revision(), wanted)
+            }
+            Subject::Collection(col) => {
+                let raw = self.project.update(cx, |m, cx| m.collection_members(col, cx));
+                let p = self.project.read(cx).project();
+                let wanted: Vec<ItemId> =
+                    raw.into_iter().filter(|id| p.is_document(id) && !self.unreadable.contains(id)).collect();
+                (p.revision(), wanted)
+            }
         };
         if let PaneContent::Continuous { members, members_at, .. } = &mut self.content {
             *members_at = Some(revision);
             *members = wanted.clone();
         }
+        self.pending.retain(|id| wanted.contains(id));
         let mut ready: Vec<(ItemId, Entity<DocModel>)> = Vec::new();
         for id in &wanted {
             match self.project.update(cx, |m, cx| m.load_doc(id, cx)) {
@@ -1216,8 +1378,10 @@ impl Pane {
         };
         let mut models: Vec<Entity<DocModel>> =
             ready.iter().filter(|(id, m)| keep(id, m)).map(|(_, m)| m.clone()).collect();
-        if models.is_empty() {
-            models.extend(Self::fallback_to_empty_folder(&subject, &ready));
+        if models.is_empty()
+            && let Subject::Items(ids) = &subject
+        {
+            models.extend(Self::fallback_to_empty_folder(ids, &ready));
         }
         if models.is_empty() {
             let had_item = if let PaneContent::Continuous { item, editor, .. } = &mut self.content {
@@ -1704,14 +1868,24 @@ impl Pane {
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => item,
             PaneContent::Continuous { subject, .. }
             | PaneContent::Cards { subject, .. }
-            | PaneContent::Outline { subject, .. } => match subject.as_slice() {
-                [one] => one,
-                many => {
-                    return (
-                        Vec::new(),
-                        lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]),
-                    );
+            | PaneContent::Outline { subject, .. } => match subject {
+                Subject::Collection(col) => {
+                    let name = match col {
+                        CollectionRef::RecentlyEdited => lang.t("collection.recently_edited"),
+                        CollectionRef::SearchResults => lang.t("collection.search_results"),
+                        CollectionRef::User(id) => p.collection(id).map(|c| c.name.clone()).unwrap_or_default(),
+                    };
+                    return (Vec::new(), name);
                 }
+                Subject::Items(items) => match items.as_slice() {
+                    [one] => one,
+                    many => {
+                        return (
+                            Vec::new(),
+                            lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]),
+                        );
+                    }
+                },
             },
         };
         let mut chain = Vec::new();
@@ -1804,14 +1978,30 @@ impl Pane {
         );
         let p = self.project.read(cx).project();
         let text_kind = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
-        let icon = match &self.content {
-            PaneContent::Empty => None,
-            PaneContent::Editor { .. } | PaneContent::Compare { .. } => Some(IconName::FileText),
+        let (dot, icon) = match &self.content {
+            PaneContent::Empty => (None, None),
+            PaneContent::Editor { .. } | PaneContent::Compare { .. } => (None, Some(IconName::FileText)),
             PaneContent::Continuous { subject, .. }
             | PaneContent::Cards { subject, .. }
-            | PaneContent::Outline { subject, .. } => match subject.as_slice() {
-                [one] if text_kind(one) => Some(IconName::FileText),
-                _ => Some(IconName::Folder),
+            | PaneContent::Outline { subject, .. } => match subject {
+                Subject::Collection(col) => match col {
+                    CollectionRef::RecentlyEdited => (None, Some(IconName::Calendar)),
+                    CollectionRef::SearchResults => (None, Some(IconName::Search)),
+                    CollectionRef::User(id) => {
+                        let col = p.collection(id);
+                        let dot = col.and_then(|c| c.color.as_deref()).and_then(parse_hex);
+                        let icon = if col.is_some_and(|c| matches!(c.kind, CollectionKind::Rules { .. })) {
+                            IconName::Settings2
+                        } else {
+                            IconName::BookOpen
+                        };
+                        (dot, Some(icon))
+                    }
+                },
+                Subject::Items(items) => match items.as_slice() {
+                    [one] if text_kind(one) => (None, Some(IconName::FileText)),
+                    _ => (None, Some(IconName::Folder)),
+                },
             },
         };
         let (ancestors, last) = self.crumb_path(cx);
@@ -1867,6 +2057,7 @@ impl Pane {
             .text_sm()
             .child(back)
             .child(forward)
+            .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
             .when_some(icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(c.muted)))
             .when(!crumb_els.is_empty(), |d| {
                 d.child(div().flex().items_center().gap_1().min_w_0().overflow_hidden().children(crumb_els))
@@ -1954,13 +2145,16 @@ impl Pane {
         let editor_target: Option<ItemId> = match &self.content {
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => Some(item.clone()),
             PaneContent::Continuous { item, .. } => item.clone(),
-            PaneContent::Cards { subject, .. } | PaneContent::Outline { subject, .. } => match subject.as_slice() {
+            PaneContent::Cards { subject: Subject::Items(items), .. }
+            | PaneContent::Outline { subject: Subject::Items(items), .. } => match items.as_slice() {
                 [one] if self.project.read(cx).project().item(one).is_some_and(|it| it.kind == ItemKind::Text) => {
                     Some(one.clone())
                 }
                 _ => None,
             },
-            PaneContent::Empty => None,
+            PaneContent::Cards { subject: Subject::Collection(_), .. }
+            | PaneContent::Outline { subject: Subject::Collection(_), .. }
+            | PaneContent::Empty => None,
         };
         let mut group = div().id("pane-view").role(Role::RadioGroup).flex().items_center();
         if let Some(target) = editor_target {
@@ -2136,6 +2330,7 @@ impl Pane {
                 this.focus(window, cx);
             }));
 
+        let flat = self.collection().is_some();
         div()
             .h(px(28.0))
             .px_3()
@@ -2146,7 +2341,7 @@ impl Pane {
             .border_b_1()
             .border_color(c.border)
             .bg(c.bg)
-            .child(div().flex().items_center().gap_1().child(expand_all).child(collapse_all))
+            .child(div().flex().items_center().gap_1().when(!flat, |d| d.child(expand_all).child(collapse_all)))
             .child(div().flex().items_center().gap_1().child(open_other).child(columns_menu))
     }
 
@@ -2466,7 +2661,11 @@ impl Render for Pane {
             let message = if !self.pending.is_empty() {
                 lang.t("pane.loading")
             } else if self.is_continuous() {
-                lang.t("pane.no_text")
+                if self.collection().is_some() {
+                    lang.t("collection.empty_pane")
+                } else {
+                    lang.t("pane.no_text")
+                }
             } else {
                 lang.t("pane.no_document")
             };
@@ -2569,18 +2768,30 @@ impl Render for Pane {
 }
 
 fn retain_existing(e: &mut NavEntry, p: &Project) -> bool {
-    match e.view {
-        ViewKind::Editor => {
-            e.subject.retain(|id| p.item(id).is_some());
-            e.item.as_ref().is_some_and(|id| p.item(id).is_some())
-        }
-        ViewKind::Continuous | ViewKind::Cards | ViewKind::Outline => {
-            e.subject.retain(|id| p.item(id).is_some());
+    match &mut e.subject {
+        Subject::Collection(col) => {
             if e.item.as_ref().is_some_and(|id| p.item(id).is_none()) {
                 e.item = None;
                 e.caret = None;
             }
-            !e.subject.is_empty()
+            match col {
+                CollectionRef::User(id) => p.collection(id).is_some(),
+                CollectionRef::RecentlyEdited | CollectionRef::SearchResults => true,
+            }
         }
+        Subject::Items(ids) => match e.view {
+            ViewKind::Editor => {
+                ids.retain(|id| p.item(id).is_some());
+                e.item.as_ref().is_some_and(|id| p.item(id).is_some())
+            }
+            ViewKind::Continuous | ViewKind::Cards | ViewKind::Outline => {
+                ids.retain(|id| p.item(id).is_some());
+                if e.item.as_ref().is_some_and(|id| p.item(id).is_none()) {
+                    e.item = None;
+                    e.caret = None;
+                }
+                !ids.is_empty()
+            }
+        },
     }
 }

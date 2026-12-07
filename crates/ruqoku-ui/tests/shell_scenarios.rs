@@ -1617,7 +1617,7 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     let synopsis = project.read_with(cx, |m, _| m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap());
     assert_eq!(synopsis, "狐の話");
 
-    search.update(cx, |_, cx| cx.emit(SearchEvent::ShowTree));
+    search.update(cx, |_, cx| cx.emit(SearchEvent::ShowSidebar(SidebarTab::Tree)));
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
@@ -1895,7 +1895,7 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
 
     fs::write(dir.join("01_B.txt"), "old").unwrap();
     emit(cx, &win, TreeEvent::Run(TreeCommand::Export, vec![f.b.clone()]));
-    assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.choice().scope), Scope::Selection);
+    assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.choice().scope.clone()), Scope::Selection);
     assert_eq!(names(cx), ["01_B.txt"]);
     export_to(cx, &f.root.join("items"));
     assert!(!f.root.join("items").join("01_B.txt").exists());
@@ -7501,6 +7501,783 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     });
     assert!(!vis_after.iter().any(|s| s.column == col_num), "deleted custom field dropped from visible columns");
     assert!(!outline.read_with(cx, |v, _| v.totals().custom_sums.contains_key(&f_num)));
+
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::CollectionRef;
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::collections::CollectionsEvent;
+
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "wn", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();
+    let win = open(cx, &root);
+
+    let tree = win.tree(cx);
+    tree.update(cx, |_, cx| cx.emit(TreeEvent::ShowSidebar(SidebarTab::Collections)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
+
+    let project = win.project(cx);
+    let collections = win.ws.read_with(cx, |ws, _| ws.collections().clone());
+
+    let recent = collections.update(cx, |c, cx| {
+        c.select_collection(CollectionRef::RecentlyEdited, cx);
+        c.members(cx)
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let recent_after = collections.update(cx, |c, cx| c.members(cx));
+    assert!(!recent_after.is_empty(), "Recently edited populates after background scan (before: {recent:?})");
+    let search_res = project.update(cx, |p, cx| p.collection_members(&CollectionRef::SearchResults, cx));
+    assert!(search_res.is_empty());
+
+    let (unfinished_id, ep1, done_status) = project.read_with(cx, |m, _| {
+        let p = m.project();
+        let col = p.collections().first().expect("web novel Unfinished collection").id.clone();
+        let ep = p.manuscript_documents().into_iter().next().expect("Episode 1");
+        let done = p.manifest().statuses.last().expect("Done status").id.clone();
+        (col, ep, done)
+    });
+    let unfinished_ref = CollectionRef::User(unfinished_id.clone());
+    collections.update(cx, |c, cx| c.select_collection(unfinished_ref.clone(), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let members = collections.update(cx, |c, cx| c.members(cx));
+    assert!(members.contains(&ep1), "Episode 1 starts unfinished");
+
+    project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(std::slice::from_ref(&ep1), MetaChange::Status(Some(done_status.clone())))).unwrap());
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let members_after_done = collections.update(cx, |c, cx| c.members(cx));
+    assert!(!members_after_done.contains(&ep1), "marking Episode 1 Done removes it from Unfinished");
+
+    project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(std::slice::from_ref(&ep1), MetaChange::Status(None))).unwrap());
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let members_restored = collections.update(cx, |c, cx| c.members(cx));
+    assert!(members_restored.contains(&ep1));
+
+    collections.update(cx, |_, cx| {
+        cx.emit(CollectionsEvent::OpenCollection { collection: unfinished_ref.clone(), view: Some(ViewKind::Cards) });
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.is_cards()));
+
+    collections.update(cx, |_, cx| {
+        cx.emit(CollectionsEvent::OpenCollection { collection: unfinished_ref.clone(), view: Some(ViewKind::Outline) });
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.is_outline()));
+
+    collections.update(cx, |_, cx| {
+        cx.emit(CollectionsEvent::OpenCollection { collection: unfinished_ref, view: Some(ViewKind::Continuous) });
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.is_continuous()));
+
+    win.with(cx, |w, cx| {
+        collections.read(cx).focus_handle(cx).focus(w, cx);
+        frame(w, cx);
+    });
+    win.press(cx, "down");
+    assert_eq!(collections.read_with(cx, |c, _| c.selection()), vec![ep1.clone()]);
+    assert_eq!(win.inspected(cx), vec![ep1]);
+
+    win.with(cx, |w, cx| {
+        collections.update(cx, |c, cx| c.start_create_rules(w, cx));
+        frame(w, cx);
+    });
+    let rule_inp = collections.read_with(cx, |c, _| c.editor_name_input().unwrap());
+    win.with(cx, |w, cx| rule_inp.update(cx, |s, cx| s.set_value("Smart List", w, cx)));
+    assert!(collections.update(cx, |c, cx| c.save_edit(cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let created_id = match collections.read_with(cx, |c, _| c.selected_collection().clone()) {
+        CollectionRef::User(id) => id,
+        other => panic!("expected User collection selected, got {other:?}"),
+    };
+    assert!(matches!(
+        project.read_with(cx, |m, _| m.project().collection(&created_id).map(|c| &c.kind).cloned()),
+        Some(ruqoku_core::collections::CollectionKind::Rules { .. })
+    ));
+
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::CollectionRef;
+
+    let (f, win) = start(cx);
+    let tree = win.tree(cx);
+    let project = win.project(cx);
+    let collections = win.ws.read_with(cx, |ws, _| ws.collections().clone());
+
+    let col_id = tree.update(cx, |t, cx| t.new_collection_with(std::slice::from_ref(&f.a), cx)).expect("created");
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
+    assert_eq!(collections.read_with(cx, |c, _| c.selected_collection().clone()), CollectionRef::User(col_id.clone()));
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone()]);
+
+    collections.update(cx, |c, cx| c.drop_on_collection(&col_id, std::slice::from_ref(&f.b), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone(), f.b.clone()]);
+
+    collections.update(cx, |c, cx| c.drop_on_member(&f.a, true, std::slice::from_ref(&f.b), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone()]);
+    assert_eq!(tree_titles(cx, &win), vec!["A", "B"], "reordering collection leaves manuscript order intact");
+
+    tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&f.b), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone()]);
+
+    tree.update(cx, |t, cx| t.restore(std::slice::from_ref(&f.b), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone()]);
+
+    let c_id = project.update(cx, |m, cx| {
+        let ms = m.project().manifest().manuscript.clone();
+        m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms))).unwrap()
+    });
+    tree.update(cx, |t, cx| t.add_to_collection(&col_id, std::slice::from_ref(&c_id), cx));
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone(), c_id.clone()]);
+    tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&c_id), cx));
+    project.update(cx, |m, cx| m.delete_from_trash(std::slice::from_ref(&c_id), cx).unwrap());
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone()]);
+
+    collections.update(cx, |c, cx| c.remove_members(std::slice::from_ref(&f.a), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone()]);
+    assert!(project.read_with(cx, |m, _| m.project().item(&f.a).is_some()));
+
+    win.with(cx, |w, cx| {
+        collections.read(cx).focus_handle(cx).focus(w, cx);
+        frame(w, cx);
+    });
+    win.press(cx, "down");
+    assert_eq!(collections.read_with(cx, |c, _| c.selection()), vec![f.b.clone()]);
+    win.press(cx, "delete");
+    assert!(collections.update(cx, |c, cx| c.members(cx)).is_empty());
+    assert!(project.read_with(cx, |m, _| m.project().item(&f.b).is_some()));
+
+    win.with(cx, |w, cx| {
+        collections.update(cx, |c, cx| c.start_create_manual(w, cx));
+        frame(w, cx);
+    });
+    assert!(collections.read_with(cx, |c, _| c.is_editing()));
+    let inp = collections.read_with(cx, |c, _| c.editor_name_input().unwrap());
+    win.with(cx, |w, cx| inp.update(cx, |s, cx| s.set_value("Favourites", w, cx)));
+    assert!(collections.update(cx, |c, cx| c.save_edit(cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let fav_id = match collections.read_with(cx, |c, _| c.selected_collection().clone()) {
+        CollectionRef::User(id) => id,
+        other => panic!("expected User collection selected, got {other:?}"),
+    };
+    assert_eq!(project.read_with(cx, |m, _| m.project().collection(&fav_id).map(|c| c.name.as_str()).unwrap().to_string()), "Favourites");
+
+    collections.update(cx, |c, cx| c.delete_collection(&fav_id, cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(project.read_with(cx, |m, _| m.project().collection(&fav_id).is_none()));
+    assert_eq!(collections.read_with(cx, |c, _| c.selected_collection().clone()), CollectionRef::RecentlyEdited);
+
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_rule_based_live_and_disk_eval(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{
+        CollectionKind, CollectionRef, MatchMode, NumCompareOp, Rule, TextRuleField, TextRuleOp,
+    };
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+
+    let text_col = project
+        .update(cx, |m, cx| {
+            m.create_collection(
+                "Long or Matching",
+                Some("#3b82f6".into()),
+                CollectionKind::Rules {
+                    match_mode: MatchMode::All,
+                    rules: vec![
+                        Rule::Text { field: TextRuleField::Text, op: TextRuleOp::Contains, value: "一二".into() },
+                        Rule::Characters { op: NumCompareOp::Gt, value: 2 },
+                    ],
+                },
+                cx,
+            )
+        })
+        .unwrap();
+    let col_ref = CollectionRef::User(text_col);
+    let _ = project.update(cx, |m, cx| m.collection_members(&col_ref, cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(project.update(cx, |m, cx| m.collection_members(&col_ref, cx)), vec![f.a.clone()]);
+
+    let syn_col = project
+        .update(cx, |m, cx| {
+            m.create_collection(
+                "Has Mystery",
+                None,
+                CollectionKind::Rules {
+                    match_mode: MatchMode::All,
+                    rules: vec![Rule::Text {
+                        field: TextRuleField::Synopsis,
+                        op: TextRuleOp::Contains,
+                        value: "謎".into(),
+                    }],
+                },
+                cx,
+            )
+        })
+        .unwrap();
+    let syn_ref = CollectionRef::User(syn_col);
+    let _ = project.update(cx, |m, cx| m.collection_members(&syn_ref, cx));
+    cx.run_until_parked();
+    assert!(project.update(cx, |m, cx| m.collection_members(&syn_ref, cx)).is_empty());
+
+    project.update(cx, |m, cx| m.save_plain(&f.b, TextKind::Synopsis, "深い謎がある", cx));
+    let _ = project.update(cx, |m, cx| m.collection_members(&syn_ref, cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(project.update(cx, |m, cx| m.collection_members(&syn_ref, cx)), vec![f.b.clone()]);
+
+    let recent = project.update(cx, |m, cx| m.collection_members(&CollectionRef::RecentlyEdited, cx));
+    assert!(recent.contains(&f.b));
+
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_search_results_and_save_as_collection(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::CollectionRef;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    let collections = win.ws.read_with(cx, |ws, _| ws.collections().clone());
+
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("四五", w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(
+        project.update(cx, |m, cx| m.collection_members(&CollectionRef::SearchResults, cx)),
+        vec![f.b.clone()]
+    );
+
+    let manual_id = search.update(cx, |s, cx| s.save_as_manual_collection(cx)).expect("manual saved");
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
+    assert_eq!(
+        collections.read_with(cx, |c, _| c.selected_collection().clone()),
+        CollectionRef::User(manual_id.clone())
+    );
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone()]);
+
+    let rule_id = search.update(cx, |s, cx| s.save_as_rule_collection(cx)).expect("rule saved");
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(
+        collections.read_with(cx, |c, _| c.selected_collection().clone()),
+        CollectionRef::User(rule_id.clone())
+    );
+    let _ = collections.update(cx, |c, cx| c.members(cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone()]);
+
+    project.update(cx, |m, cx| m.save_plain(&f.a, TextKind::Synopsis, "四五の話", cx));
+    let _ = collections.update(cx, |c, cx| c.members(cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone(), f.b.clone()]);
+
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("", w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(project.update(cx, |m, cx| m.collection_members(&CollectionRef::SearchResults, cx)).is_empty());
+
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
+    use ruqoku_core::outline::OutlineColumn;
+    use ruqoku_core::project::DropAt;
+    use ruqoku_core::workspace::ViewKind;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+
+    let (ch, child, c_doc) = project.update(cx, |m, cx| {
+        let ch = m.command(cx, |p| p.create_item(ItemKind::Folder, "Ch", Place::LastIn(ms.clone()))).unwrap();
+        let child = m.command(cx, |p| p.create_item(ItemKind::Text, "Child", Place::LastIn(ch.clone()))).unwrap();
+        let c_doc = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap();
+        m.project().save_text(&ch, notation::read_document("序"), Vec::new());
+        m.project().save_text(&child, notation::read_document("子文"), Vec::new());
+        m.project().save_text(&c_doc, notation::read_document("六七八"), Vec::new());
+        m.queue().flush(Duration::from_secs(5)).unwrap();
+        m.ensure_counted(&[ch.clone(), child.clone(), c_doc.clone()], cx);
+        (ch, child, c_doc)
+    });
+    cx.run_until_parked();
+
+    let col_id = project
+        .update(cx, |m, cx| {
+            m.create_collection(
+                "Act One",
+                Some("#e5534b".into()),
+                CollectionKind::Manual { items: vec![f.b.clone(), ch.clone(), f.a.clone()] },
+                cx,
+            )
+        })
+        .unwrap();
+    let col_ref = CollectionRef::User(col_id.clone());
+    let col_subject = Subject::Collection(col_ref.clone());
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_collection(col_ref.clone(), ViewKind::Editor, w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Continuous), Some(col_subject.clone())));
+    let cont_sources: Vec<ItemId> = pane.read_with(cx, |p, cx| {
+        let e = p.editor().expect("continuous editor").read(cx);
+        (0..e.source_count()).map(|i| e.source(i).read(cx).item().clone()).collect()
+    });
+    assert_eq!(cont_sources, vec![f.b.clone(), ch.clone(), f.a.clone()], "exact manual order, no descendants pulled in");
+    assert_eq!(pane.update(cx, |p, cx| p.count(cx).0), 6, "B(2) + Ch(1) + A(3), without Child");
+
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_cards(w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Cards), Some(col_subject.clone())));
+    let cards = pane.read_with(cx, |p, _| p.cards().expect("cards view").clone());
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.b.clone(), ch.clone(), f.a.clone()]);
+    assert!(!cards.read_with(cx, |v, _| v.is_single_container()));
+    assert_eq!(cards.update(cx, |v, cx| v.footer_stats(cx)), (3, 6, 0), "collection Cards footer excludes descendants");
+
+    win.with(cx, |w, cx| cards.update(cx, |v, cx| v.new_card(w, cx)));
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().len()), 3);
+
+    cards.update(cx, |v, cx| v.drop_items(Some((&f.b, DropAt::Before)), std::slice::from_ref(&f.a), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), ch.clone()]);
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().manual_collection_members(&col_id)),
+        vec![f.a.clone(), f.b.clone(), ch.clone()]
+    );
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
+        vec![f.a.clone(), f.b.clone(), ch.clone(), c_doc.clone()],
+        "manuscript order untouched"
+    );
+
+    cards.update(cx, |v, cx| v.drop_items(Some((&ch, DropAt::Before)), std::slice::from_ref(&c_doc), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.cards().to_vec()),
+        vec![f.a.clone(), f.b.clone(), c_doc.clone(), ch.clone()]
+    );
+
+    cards.update(cx, |v, cx| v.drop_items(Some((&ch, DropAt::Into)), std::slice::from_ref(&c_doc), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(project.read_with(cx, |m, _| m.project().item(&c_doc).unwrap().parent.clone()), Some(ms.clone()));
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.cards().to_vec()),
+        vec![f.a.clone(), f.b.clone(), ch.clone(), c_doc.clone()]
+    );
+
+    cards.update(cx, |v, cx| v.remove_from_collection(std::slice::from_ref(&c_doc), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), ch.clone()]);
+    assert!(project.read_with(cx, |m, _| m.project().item(&c_doc).is_some()));
+
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_outline(w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Outline), Some(col_subject.clone())));
+    let outline = pane.read_with(cx, |p, _| p.outline().expect("outline view").clone());
+    let rows = outline.read_with(cx, |v, _| v.rows().to_vec());
+    assert_eq!(rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![f.a.clone(), f.b.clone(), ch.clone()]);
+    for r in &rows {
+        assert_eq!(r.depth, 0);
+        assert!(!r.has_children);
+        assert!(!r.expanded);
+        assert_eq!(r.total_chars, r.own_chars);
+    }
+    let totals = outline.read_with(cx, |v, _| v.totals());
+    assert_eq!((totals.item_count, totals.total_chars), (3, 6), "Outline totals exclude Child");
+
+    outline.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&ch), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
+        vec![ch.clone(), f.a.clone(), f.b.clone()]
+    );
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
+        vec![f.a.clone(), f.b.clone(), ch.clone(), c_doc.clone()],
+        "manuscript order still untouched"
+    );
+
+    outline.update(cx, |v, cx| v.cycle_sort(OutlineColumn::Title, cx));
+    outline.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&f.b), cx));
+    outline.update(cx, |v, cx| v.clear_sort(cx));
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().manual_collection_members(&col_id)),
+        vec![ch.clone(), f.a.clone(), f.b.clone()]
+    );
+
+    outline.update(cx, |v, cx| v.remove_from_collection(std::slice::from_ref(&ch), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
+        vec![f.a.clone(), f.b.clone()]
+    );
+    assert!(project.read_with(cx, |m, _| m.project().item(&ch).is_some()));
+
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.toggle_view(w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Continuous), Some(col_subject)));
+    let cont_after: Vec<ItemId> = pane.read_with(cx, |p, cx| {
+        let e = p.editor().expect("continuous editor").read(cx);
+        (0..e.source_count()).map(|i| e.source(i).read(cx).item().clone()).collect()
+    });
+    assert_eq!(cont_after, vec![f.a.clone(), f.b.clone()]);
+    assert!(project.read_with(cx, |m, _| m.project().item(&child).is_some()));
+
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, RefRuleOp, Rule, Subject};
+    use ruqoku_core::project::DropAt;
+    use ruqoku_core::workspace::ViewKind;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let draft_id = project.update(cx, |m, cx| m.add_value(ValueKind::Status, "Draft", "#3b82f6", cx));
+    let done_id = project.update(cx, |m, cx| m.add_value(ValueKind::Status, "Done", "#10b981", cx));
+
+    let rule_col_id = project
+        .update(cx, |m, cx| {
+            m.create_collection(
+                "Drafts",
+                Some("#3b82f6".into()),
+                CollectionKind::Rules {
+                    match_mode: MatchMode::All,
+                    rules: vec![Rule::Status(RefRuleOp::Is(draft_id.clone()))],
+                },
+                cx,
+            )
+        })
+        .unwrap();
+    let rule_ref = CollectionRef::User(rule_col_id);
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_collection(rule_ref.clone(), ViewKind::Continuous, w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(pane.read_with(cx, |p, _| p.pane_subject()), Some(Subject::Collection(rule_ref.clone())));
+    assert!(pane.read_with(cx, |p, _| p.editor().is_none()), "starts empty");
+
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| p.set_meta(&[f.a.clone(), f.b.clone()], MetaChange::Status(Some(draft_id.clone())))).unwrap()
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let sources: Vec<ItemId> = pane.read_with(cx, |p, cx| {
+        let e = p.editor().expect("continuous editor appeared live").read(cx);
+        (0..e.source_count()).map(|i| e.source(i).read(cx).item().clone()).collect()
+    });
+    assert_eq!(sources, vec![f.a.clone(), f.b.clone()]);
+
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_cards(w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let cards = pane.read_with(cx, |p, _| p.cards().expect("cards").clone());
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone()]);
+
+    cards.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&f.b), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone()], "CD-9: rule Cards read-only");
+
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::Status(Some(done_id.clone())))).unwrap()
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.b.clone()], "A leaves Cards live");
+
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::Status(Some(draft_id.clone())))).unwrap()
+    });
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_outline(w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let outline = pane.read_with(cx, |p, _| p.outline().expect("outline").clone());
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
+        vec![f.a.clone(), f.b.clone()]
+    );
+
+    outline.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&f.b), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
+        vec![f.a.clone(), f.b.clone()],
+        "rule Outline drag-reorder disabled"
+    );
+
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.b), MetaChange::Status(Some(done_id)))).unwrap()
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
+        vec![f.a.clone()],
+        "B leaves Outline live"
+    );
+
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
+    use ruqoku_core::workspace::ViewKind;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let col_id = project
+        .update(cx, |m, cx| {
+            m.create_collection(
+                "Bookmarks",
+                Some("#10b981".into()),
+                CollectionKind::Manual { items: vec![f.b.clone(), f.a.clone()] },
+                cx,
+            )
+        })
+        .unwrap();
+    let col_ref = CollectionRef::User(col_id.clone());
+    let col_subject = Subject::Collection(col_ref.clone());
+
+    let pane = win.pane(cx, 0);
+    win.open_item(cx, &f.a);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_collection(col_ref.clone(), ViewKind::Continuous, w, cx)));
+    cx.run_until_parked();
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_cards(w, cx)));
+    cx.run_until_parked();
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_outline(w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Outline), Some(col_subject.clone())));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.go(false, w, cx)));
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Cards), Some(col_subject.clone())));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.go(false, w, cx)));
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Continuous), Some(col_subject.clone())));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.go(false, w, cx)));
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Editor), Some(Subject::Items(vec![f.a.clone()]))));
+
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.go(true, w, cx)));
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Continuous), Some(col_subject.clone())));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.go(true, w, cx)));
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Cards), Some(col_subject.clone())));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.go(true, w, cx)));
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Outline), Some(col_subject.clone())));
+
+    project.update(cx, |m, cx| m.delete_collection(&col_id, cx).unwrap());
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (None, None));
+    assert!(pane.read_with(cx, |p, _| p.can_go_back()), "Editor(A) remains in history");
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.go(false, w, cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())),
+        (Some(ViewKind::Editor), Some(Subject::Items(vec![f.a.clone()]))),
+        "deleted collection entries were pruned from NavHistory"
+    );
+
+    let kept_id = project
+        .update(cx, |m, cx| {
+            m.create_collection(
+                "Persisted",
+                None,
+                CollectionKind::Manual { items: vec![f.b.clone(), f.a.clone()] },
+                cx,
+            )
+        })
+        .unwrap();
+    let kept_ref = CollectionRef::User(kept_id.clone());
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_collection(kept_ref.clone(), ViewKind::Cards, w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    win.close(cx);
+
+    let win2 = open(cx, &f.root);
+    let pane2 = win2.pane(cx, 0);
+    assert_eq!(
+        pane2.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())),
+        (Some(ViewKind::Cards), Some(Subject::Collection(kept_ref)))
+    );
+    let cards2 = pane2.read_with(cx, |p, _| p.cards().expect("restored cards").clone());
+    assert_eq!(cards2.read_with(cx, |v, _| v.cards().to_vec()), vec![f.b.clone(), f.a.clone()]);
+    win2.close(cx);
+
+    {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        p.delete_collection(&kept_id).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+    }
+    let win3 = open(cx, &f.root);
+    assert_eq!(win3.pane(cx, 0).read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (None, None));
+    win3.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{CollectionKind, CollectionRef};
+    use ruqoku_core::export::{Scope, Split};
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::actions::CopyPlainText;
+
+    setup(cx);
+    let f = fixture();
+    let (ch, child, excluded, res_doc, col1_id, col2_id) = {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
+        let ch = p.create_item(ItemKind::Folder, "Ch", Place::LastIn(ms.clone())).unwrap();
+        let child = p.create_item(ItemKind::Text, "Child", Place::LastIn(ch.clone())).unwrap();
+        let excluded = p.create_item(ItemKind::Text, "Excluded", Place::LastIn(ms.clone())).unwrap();
+        let res_doc = p.create_item(ItemKind::Text, "ResearchDoc", Place::LastIn(research)).unwrap();
+        p.save_text(&ch, notation::read_document("序"), Vec::new());
+        p.save_text(&child, notation::read_document("子文"), Vec::new());
+        p.save_text(&excluded, notation::read_document("除外"), Vec::new());
+        p.save_text(&res_doc, notation::read_document("資料"), Vec::new());
+        p.set_meta(std::slice::from_ref(&excluded), MetaChange::IncludeInExport(false)).unwrap();
+        let col1 = p
+            .create_collection(
+                "Posting Batch",
+                None,
+                CollectionKind::Manual {
+                    items: vec![f.b.clone(), res_doc.clone(), excluded.clone(), ch.clone(), f.a.clone()],
+                },
+            )
+            .unwrap();
+        let col2 = p
+            .create_collection("Only A", None, CollectionKind::Manual { items: vec![f.a.clone()] })
+            .unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        (ch, child, excluded, res_doc, col1, col2)
+    };
+    let _ = (ch, child, excluded, res_doc);
+
+    let win = open(cx, &f.root);
+    let pane = win.pane(cx, 0);
+    let col1_ref = CollectionRef::User(col1_id.clone());
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_collection(col1_ref.clone(), ViewKind::Continuous, w, cx);
+            p.focus(w, cx);
+        });
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(CopyPlainText), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("四五\n\n序\n\n一二三"),
+        "EX-4: manual order, skips descendants, research, and excluded items"
+    );
+
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_cards(w, cx)));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(CopyPlainText), cx));
+    cx.run_until_parked();
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("四五\n\n序\n\n一二三"));
+
+    win.press(cx, "ctrl-shift-e");
+    let dialog = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned());
+    let names = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        dialog(cx).expect("export dialog open").read_with(cx, |d, _| d.names()).expect("files ready")
+    };
+    assert_eq!(
+        dialog(cx).unwrap().read_with(cx, |d, _| d.choice().scope.clone()),
+        Scope::Collection(col1_id.clone()),
+        "defaults to active pane's user collection"
+    );
+    assert_eq!(
+        dialog(cx).unwrap().read_with(cx, |d, _| d.collections().to_vec()),
+        vec![(col1_id.clone(), "Posting Batch".to_string()), (col2_id.clone(), "Only A".to_string())]
+    );
+    assert_eq!(
+        names(cx),
+        vec!["01_B.txt", "02_Ch.txt", "03_A.txt"],
+        "EX-5/EX-6: manual order, skips research, excluded, and descendants"
+    );
+
+    dialog(cx).unwrap().update(cx, |d, cx| d.set_scope(Scope::Collection(col2_id.clone()), cx));
+    assert_eq!(names(cx), vec!["01_A.txt"]);
+
+    dialog(cx).unwrap().update(cx, |d, cx| {
+        d.set_scope(Scope::Collection(col1_id.clone()), cx);
+        d.choose(cx, |c| c.files.split = Split::One);
+        d.choose(cx, |c| c.opts.crlf = false);
+    });
+    assert_eq!(names(cx), vec!["01_B.txt"]);
+    let out = tempfile::TempDir::new().unwrap();
+    let dir = out.path().to_path_buf();
+    win.press(cx, "enter");
+    let dir_cb = dir.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![dir_cb]));
+    cx.run_until_parked();
+    assert!(dialog(cx).is_none(), "dialog closed after export");
+    assert_eq!(
+        fs::read_to_string(dir.join("01_B.txt")).unwrap(),
+        "四五\n\n序\n\n一二三",
+        "exported collection file preserves manual order and skips descendants/research/excluded"
+    );
 
     win.close(cx);
 }

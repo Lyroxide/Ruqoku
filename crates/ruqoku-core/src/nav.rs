@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 
+use crate::collections::Subject;
 use crate::project::{ItemId, WritingMode};
 use crate::workspace::{CaretState, ViewKind};
 
@@ -14,7 +15,7 @@ pub const DEPTH: usize = 50;
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavEntry {
     pub view: ViewKind,
-    pub subject: Vec<ItemId>,
+    pub subject: Subject,
     pub item: Option<ItemId>,
     pub mode: Option<WritingMode>,
     pub caret: Option<CaretState>,
@@ -112,11 +113,12 @@ fn dedup_keep_last(v: &mut Vec<NavEntry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collections::CollectionRef;
 
     fn doc(id: &ItemId, para: usize) -> NavEntry {
         NavEntry {
             view: ViewKind::Editor,
-            subject: vec![id.clone()],
+            subject: Subject::Items(vec![id.clone()]),
             item: Some(id.clone()),
             mode: None,
             caret: Some(CaretState { para, off: 0, scroll: 0.0 }),
@@ -126,7 +128,7 @@ mod tests {
     fn cont(ids: &[&ItemId]) -> NavEntry {
         NavEntry {
             view: ViewKind::Continuous,
-            subject: ids.iter().map(|i| (*i).clone()).collect(),
+            subject: Subject::Items(ids.iter().map(|i| (*i).clone()).collect()),
             item: Some(ids[0].clone()),
             mode: Some(WritingMode::Vertical),
             caret: None,
@@ -136,7 +138,7 @@ mod tests {
     fn cards(ids: &[&ItemId]) -> NavEntry {
         NavEntry {
             view: ViewKind::Cards,
-            subject: ids.iter().map(|i| (*i).clone()).collect(),
+            subject: Subject::Items(ids.iter().map(|i| (*i).clone()).collect()),
             item: None,
             mode: None,
             caret: None,
@@ -146,7 +148,17 @@ mod tests {
     fn outline(ids: &[&ItemId]) -> NavEntry {
         NavEntry {
             view: ViewKind::Outline,
-            subject: ids.iter().map(|i| (*i).clone()).collect(),
+            subject: Subject::Items(ids.iter().map(|i| (*i).clone()).collect()),
+            item: None,
+            mode: None,
+            caret: None,
+        }
+    }
+
+    fn col(view: ViewKind, c: CollectionRef) -> NavEntry {
+        NavEntry {
+            view,
+            subject: Subject::Collection(c),
             item: None,
             mode: None,
             caret: None,
@@ -222,5 +234,30 @@ mod tests {
         h.retain(|e| e.item.as_ref() != Some(&b));
         assert_eq!(h.back(Some(doc(&c, 0))), Some(doc(&a, 2)), "the later of the two");
         assert_eq!(h.back(Some(doc(&a, 2))), None);
+    }
+
+    #[test]
+    fn collection_places_and_retain() {
+        let a = ItemId::generate();
+        let c1 = CollectionRef::User("col-01".into());
+        let c2 = CollectionRef::User("col-02".into());
+        let recent = CollectionRef::RecentlyEdited;
+
+        assert!(col(ViewKind::Cards, c1.clone()).same_subject(&col(ViewKind::Cards, c1.clone())));
+        assert!(!col(ViewKind::Cards, c1.clone()).same_subject(&col(ViewKind::Outline, c1.clone())));
+        assert!(!col(ViewKind::Cards, c1.clone()).same_subject(&col(ViewKind::Cards, c2.clone())));
+        assert!(!col(ViewKind::Cards, c1.clone()).same_subject(&cards(&[&a])));
+
+        let mut h = NavHistory::default();
+        h.push(doc(&a, 0));
+        h.push(col(ViewKind::Cards, c1.clone()));
+        h.push(col(ViewKind::Outline, c1.clone()));
+        h.push(col(ViewKind::Continuous, recent.clone()));
+
+        assert_eq!(h.back(Some(col(ViewKind::Cards, c2.clone()))), Some(col(ViewKind::Continuous, recent.clone())));
+        assert_eq!(h.back(Some(col(ViewKind::Continuous, recent.clone()))), Some(col(ViewKind::Outline, c1.clone())));
+
+        h.retain(|e| !matches!(&e.subject, Subject::Collection(CollectionRef::User(id)) if id == "col-01"));
+        assert_eq!(h.back(Some(col(ViewKind::Continuous, recent))), Some(doc(&a, 0)));
     }
 }

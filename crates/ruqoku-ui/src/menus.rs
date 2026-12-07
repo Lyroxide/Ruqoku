@@ -124,6 +124,7 @@ const VIEW_ITEMS: &[Entry] = &[
     cmd("cmd.toggle_writing_mode", "rq_editor::ToggleWritingMode", || Box::new(ed::ToggleWritingMode)),
     Entry::Separator,
     cmd("cmd.toggle_tree", "ruqoku::ToggleTree", || Box::new(ToggleTree)),
+    cmd("cmd.show_collections", "ruqoku::ShowCollections", || Box::new(ShowCollections)),
     cmd("cmd.toggle_inspector", "ruqoku::ToggleInspector", || Box::new(ToggleInspector)),
     Entry::Separator,
     cmd("cmd.split_right", "ruqoku::SplitRight", || Box::new(SplitRight)),

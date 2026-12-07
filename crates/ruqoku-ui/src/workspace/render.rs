@@ -226,6 +226,7 @@ impl Workspace {
                 .on_drag_move(cx.listener(Self::drag_tree_edge))
                 .child(match self.sidebar {
                     SidebarTab::Tree => panel(&self.tree, window),
+                    SidebarTab::Collections => panel(&self.collections, window),
                     SidebarTab::Search => panel(&self.search, window),
                 })
                 .child(
@@ -511,6 +512,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &FindNext, w, cx| ws.find_step(true, w, cx)))
             .on_action(cx.listener(|ws, _: &FindPrevious, w, cx| ws.find_step(false, w, cx)))
             .on_action(cx.listener(|ws, _: &FindInProject, w, cx| ws.find_in_project(w, cx)))
+            .on_action(cx.listener(|ws, _: &ShowCollections, w, cx| ws.show_sidebar(SidebarTab::Collections, w, cx)))
             // A text field takes these keys first, and hands them on when it
             // does not search itself: Mod+F, and Ctrl+H, or Cmd+Shift+F on macOS.
             .on_action(cx.listener(|ws, _: &text_input::Search, w, cx| ws.find(false, w, cx)))

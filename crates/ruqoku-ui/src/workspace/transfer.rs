@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOptions, Window};
 
+use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::export::{self, Files, Profile, Split, Titles};
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
@@ -87,13 +88,46 @@ impl Workspace {
         pane.item().cloned().into_iter().collect()
     }
 
+    pub(super) fn posting_subject(&self, window: &Window, cx: &App) -> Option<Subject> {
+        let tree = self.tree.read(cx);
+        if tree.focus_handle(cx).contains_focused(window, cx) {
+            let selected = tree.selection(cx);
+            if !selected.is_empty() {
+                return Some(Subject::Items(selected));
+            }
+        }
+        let collections = self.collections.read(cx);
+        if collections.focus_handle(cx).contains_focused(window, cx) {
+            let sel = collections.selection();
+            if !sel.is_empty() {
+                return Some(Subject::Items(sel));
+            }
+            return Some(Subject::Collection(collections.selected_collection().clone()));
+        }
+        let pane = self.active_pane().read(cx);
+        if pane.is_cards() || pane.is_outline() {
+            let sel = pane.inspected_items(cx);
+            if !sel.is_empty() {
+                return Some(Subject::Items(sel));
+            }
+            return pane.pane_subject();
+        }
+        if pane.is_continuous() {
+            return pane.pane_subject();
+        }
+        pane.item().cloned().map(|id| Subject::Items(vec![id]))
+    }
+
     pub(super) fn open_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let subject = self.subject(true, window, cx);
+        let Some(subject) = self.posting_subject(window, cx) else {
+            self.nothing_to_copy(cx);
+            return;
+        };
         self.open_chooser_for(subject, window, cx);
     }
 
-    pub(super) fn open_chooser_for(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
-        if subject.is_empty() {
+    pub(super) fn open_chooser_for(&mut self, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&subject, Subject::Items(ids) if ids.is_empty()) {
             self.nothing_to_copy(cx);
             return;
         }
@@ -120,8 +154,11 @@ impl Workspace {
     }
 
     pub(super) fn copy_direct(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
-        let subject = self.subject(true, window, cx);
-        if subject.is_empty() {
+        let Some(subject) = self.posting_subject(window, cx) else {
+            self.nothing_to_copy(cx);
+            return;
+        };
+        if matches!(&subject, Subject::Items(ids) if ids.is_empty()) {
             self.nothing_to_copy(cx);
             return;
         }
@@ -133,13 +170,14 @@ impl Workspace {
         self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
     }
 
-    fn copy(&mut self, profile: Profile, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy(&mut self, profile: Profile, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         self.commit_compositions(window, cx);
-        let model = self.project.read(cx);
-        model.queue().flush_soon();
-        let texts = model.export_texts_of(&subject, cx);
-        let manifest = (!texts.is_empty()).then(|| model.project().manifest().clone());
+        let texts = self.project.update(cx, |m, cx| {
+            m.queue().flush_soon();
+            m.export_texts_for_subject(&subject, cx)
+        });
+        let manifest = (!texts.is_empty()).then(|| self.project.read(cx).project().manifest().clone());
         let Some(manifest) = manifest else {
             self.nothing_to_copy(cx);
             return;
@@ -181,7 +219,31 @@ impl Workspace {
     pub(super) fn open_export(&mut self, selection: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         self.commit_compositions(window, cx);
-        let initial = if selection.is_some() { export::Scope::Selection } else { export::Scope::Manuscript };
+        let user_collections: Vec<(String, String, Vec<ItemId>)> = self.project.update(cx, |m, cx| {
+            let cols: Vec<(String, String)> =
+                m.project().collections().iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+            cols.into_iter()
+                .map(|(id, name)| {
+                    let members = m.collection_members(&CollectionRef::User(id.clone()), cx);
+                    (id, name, members)
+                })
+                .collect()
+        });
+        let has_col = |id: &str| user_collections.iter().any(|(cid, _, _)| cid == id);
+        let initial = if selection.is_some() {
+            export::Scope::Selection
+        } else if let Some(CollectionRef::User(id)) = self.active_pane().read(cx).collection()
+            && has_col(id)
+        {
+            export::Scope::Collection(id.clone())
+        } else if self.collections.read(cx).focus_handle(cx).contains_focused(window, cx)
+            && let CollectionRef::User(id) = self.collections.read(cx).selected_collection()
+            && has_col(id)
+        {
+            export::Scope::Collection(id.clone())
+        } else {
+            export::Scope::Manuscript
+        };
         let selection = selection.unwrap_or_else(|| self.tree.read(cx).selection(cx));
         let document = self.active_pane().read(cx).item().cloned();
         let model = self.project.read(cx);
@@ -216,6 +278,21 @@ impl Workspace {
             }
             scopes.push((scope, members));
         }
+        let mut collection_labels = Vec::with_capacity(user_collections.len());
+        for (col_id, col_name, raw_members) in user_collections {
+            let mut members = Vec::new();
+            for id in raw_members.into_iter().filter(|id| p.in_manuscript(id)) {
+                let Some(it) = p.item(&id) else { continue };
+                let text = it.kind.has_text() && it.include_in_export;
+                if text && !texts.contains_key(&id) {
+                    texts.insert(id.clone(), model.export_text(&id, cx));
+                }
+                let parent = it.parent.as_ref().map(&title).unwrap_or_default();
+                members.push(ScopeMember { title: title(&id), parent, depth: 1, exportable_text: text, id });
+            }
+            scopes.push((export::Scope::Collection(col_id.clone()), members));
+            collection_labels.push((col_id, col_name));
+        }
         let profiles = posting::ordered_profiles(m);
         let profile = self.state.last_profile.filter(|p| profiles.contains(p)).unwrap_or(profiles[0]);
         let mut opts = m.export_options();
@@ -224,7 +301,7 @@ impl Workspace {
         let choice = export_dialog::Choice { scope: initial, profile, files, opts };
         let basis = m.primary_count;
         let texts: Vec<_> = texts.into_iter().collect();
-        let dialog = cx.new(|cx| ExportDialog::new(scopes, texts, choice, profiles, basis, window, cx));
+        let dialog = cx.new(|cx| ExportDialog::new(scopes, collection_labels, texts, choice, profiles, basis, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, dialog, ev: &ExportEvent, window, cx| match ev {
             ExportEvent::Choose(pending) => ws.choose_export_folder(dialog.clone(), pending.clone(), window, cx),
             ExportEvent::Cancel => ws.close_export(window, cx),

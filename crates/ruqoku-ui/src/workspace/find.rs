@@ -2,13 +2,14 @@ use std::collections::HashSet;
 
 use gpui_kit::{App, AppContext, Context, Entity, EntityInputHandler, Focusable, Window};
 
+use ruqoku_core::collections::CollectionRef;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, Replacement, Text, TextKind, display_title};
 use ruqoku_core::search::{self as rsearch, Field, Hit, ItemText, Matcher, Query, TextSource};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::Translate;
 
-use super::{PendingReplace, Workspace};
+use super::{InspectSource, PendingReplace, Workspace};
 use crate::finder::FinderKind;
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
@@ -34,7 +35,7 @@ impl Workspace {
         self.search.update(cx, |s, cx| s.open(text, false, window, cx));
     }
 
-    pub(super) fn show_sidebar(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_sidebar(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_for_chrome(window, cx);
         if !self.state.tree_visible {
             self.state.tree_visible = true;
@@ -44,6 +45,7 @@ impl Workspace {
             self.sidebar = tab;
             match tab {
                 SidebarTab::Tree => self.tree.read(cx).focus_handle(cx).focus(window, cx),
+                SidebarTab::Collections => self.collections.read(cx).focus_handle(cx).focus(window, cx),
                 SidebarTab::Search => self.search.update(cx, |s, cx| s.open(None, false, window, cx)),
             }
         }
@@ -88,12 +90,22 @@ impl Workspace {
             SearchEvent::Replace { query, fields, items, with } => {
                 self.preview_replace(query, fields.clone(), items, with.clone(), window, cx)
             }
-            SearchEvent::ShowTree => self.show_sidebar(SidebarTab::Tree, window, cx),
+            SearchEvent::ShowSidebar(tab) => self.show_sidebar(*tab, window, cx),
             SearchEvent::Searched(text) => {
                 if self.title_search.read(cx).value().as_ref() != text.as_str() {
                     self.title_search.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
                 }
                 self.title_text = text.clone();
+            }
+            SearchEvent::ResultsChanged(items) => {
+                self.project.update(cx, |p, cx| p.set_search_results(items.clone(), cx));
+            }
+            SearchEvent::SavedCollection { id, root_scope_omitted } => {
+                self.collections.update(cx, |c, cx| c.select_collection(CollectionRef::User(id.clone()), cx));
+                self.show_sidebar(SidebarTab::Collections, window, cx);
+                if *root_scope_omitted {
+                    self.notices.update(cx, |n, cx| n.text(cx.t("collection.search_roots_omitted"), cx));
+                }
             }
         }
     }
@@ -115,7 +127,7 @@ impl Workspace {
             _ => None,
         };
         if kind.is_some() {
-            self.inspect_tree = false;
+            self.inspect_source = InspectSource::Pane;
             self.inspect_result = Some(item.clone());
             if !self.state.inspector_visible {
                 self.state.inspector_visible = true;

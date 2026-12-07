@@ -325,21 +325,30 @@ fn length_problems(site: Site, chars: usize) -> Option<ProblemKind> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
     Manuscript,
     Selection,
     Document,
+    Collection(String),
 }
 
 impl Scope {
-    pub const ALL: [Scope; 3] = [Scope::Manuscript, Scope::Selection, Scope::Document];
+    pub const BASE: [Scope; 3] = [Scope::Manuscript, Scope::Selection, Scope::Document];
 
-    pub fn key(self) -> &'static str {
+    pub fn key(&self) -> &'static str {
         match self {
             Scope::Manuscript => "export.scope.manuscript",
             Scope::Selection => "export.scope.selection",
             Scope::Document => "export.scope.document",
+            Scope::Collection(_) => "export.scope.collection",
+        }
+    }
+
+    pub fn collection_id(&self) -> Option<&str> {
+        match self {
+            Scope::Collection(id) => Some(id.as_str()),
+            _ => None,
         }
     }
 }

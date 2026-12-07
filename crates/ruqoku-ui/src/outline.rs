@@ -14,10 +14,11 @@ use gpui_kit::{
     Subscription, UniformListScrollHandle, WeakEntity, Window, div, point, prelude::*, px, uniform_list,
 };
 
+use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::outline::{
     ColumnSpec, OutlineColumn, OutlineConfig, OutlineProjection, OutlineRow, OutlineSort, OutlineTotals, RowMetrics,
-    SortDirection, build_projection,
+    SortDirection, build_flat_projection, build_projection,
 };
 use ruqoku_core::project::{
     CustomFieldKind, CustomNumber, CustomValue, DropAt, ItemId, ItemKind, Manifest, MetaChange, Place, Project,
@@ -141,7 +142,7 @@ struct RowRenderCtx<'a> {
     show_synopsis: bool,
     row_h: f32,
     dragging: bool,
-    sorted: bool,
+    can_reorder: bool,
     multi: Option<&'a [ItemId]>,
     manifest: &'a Manifest,
     weak: &'a WeakEntity<OutlineView>,
@@ -223,13 +224,14 @@ pub struct OutlineView {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
     focus: FocusHandle,
-    subject: Vec<ItemId>,
+    subject: Subject,
     config: OutlineConfig,
     collapsed: HashSet<ItemId>,
     sort: Option<OutlineSort>,
     projection: OutlineProjection,
     projection_rev: Option<u64>,
     projection_dirty: bool,
+    last_collection_members: Vec<ItemId>,
     selection: Vec<ItemId>,
     cursor: Option<ItemId>,
     anchor: Option<ItemId>,
@@ -258,7 +260,7 @@ impl OutlineView {
     pub fn new(
         project: Entity<ProjectModel>,
         notices: Entity<Notices>,
-        subject: Vec<ItemId>,
+        subject: Subject,
         config: OutlineConfig,
         initial_selection: Option<ItemId>,
         _window: &mut Window,
@@ -290,6 +292,7 @@ impl OutlineView {
             projection: OutlineProjection::default(),
             projection_rev: None,
             projection_dirty: true,
+            last_collection_members: Vec::new(),
             selection: Vec::new(),
             cursor: None,
             anchor: None,
@@ -316,16 +319,35 @@ impl OutlineView {
         view
     }
 
-    pub fn subject(&self) -> &[ItemId] {
+    pub fn subject(&self) -> &Subject {
         &self.subject
     }
 
-    pub fn set_subject(&mut self, subject: Vec<ItemId>, cx: &mut Context<Self>) {
+    pub fn set_subject(&mut self, subject: Subject, cx: &mut Context<Self>) {
         if self.subject != subject {
             self.subject = subject;
+            self.last_collection_members.clear();
             self.projection_dirty = true;
             self.rebuild_projection(cx);
             cx.notify();
+        }
+    }
+
+    fn manual_collection_id(&self, cx: &App) -> Option<String> {
+        let Subject::Collection(CollectionRef::User(id)) = &self.subject else {
+            return None;
+        };
+        let col = self.project.read(cx).project().collection(id)?;
+        matches!(col.kind, CollectionKind::Manual { .. }).then(|| id.clone())
+    }
+
+    fn can_reorder_rows(&self, cx: &App) -> bool {
+        if self.sort.is_some() {
+            return false;
+        }
+        match &self.subject {
+            Subject::Items(_) => true,
+            Subject::Collection(_) => self.manual_collection_id(cx).is_some(),
         }
     }
 
@@ -498,9 +520,22 @@ impl OutlineView {
 
     fn rebuild_projection(&mut self, cx: &mut Context<Self>) {
         let rev = self.project.read(cx).project().revision();
-        if !self.projection_dirty && self.projection_rev == Some(rev) {
-            return;
-        }
+        let resolved_collection = match &self.subject {
+            Subject::Collection(col) => {
+                let col = col.clone();
+                let items = self.project.update(cx, |m, cx| m.collection_members(&col, cx));
+                if !self.projection_dirty && self.projection_rev == Some(rev) && self.last_collection_members == items {
+                    return;
+                }
+                Some(items)
+            }
+            Subject::Items(_) => {
+                if !self.projection_dirty && self.projection_rev == Some(rev) {
+                    return;
+                }
+                None
+            }
+        };
         {
             let m = self.project.read(cx).project().manifest();
             if let Some(s) = &self.sort
@@ -519,44 +554,90 @@ impl OutlineView {
                 self.editing = None;
             }
         }
-        let (counts, missing_docs) = self.project.update(cx, |m, cx| {
-            let basis = m.project().manifest().primary_count;
-            let mut counts = HashMap::new();
-            let mut missing = Vec::new();
-            let mut stack = self.subject.clone();
-            let mut seen = HashSet::new();
-            let trash = m.project().manifest().trash.clone();
-            while let Some(id) = stack.pop() {
-                if id == trash || m.project().in_trash(&id) || !seen.insert(id.clone()) {
-                    continue;
-                }
-                if m.project().is_document(&id) {
-                    match m.counts(&id, cx) {
-                        Some(c) => {
-                            counts.insert(id.clone(), c.primary(basis));
-                        }
-                        None => missing.push(id.clone()),
-                    }
-                }
-                for child in m.project().children(&id) {
-                    if *child != trash {
-                        stack.push(child.clone());
-                    }
-                }
-            }
-            (counts, missing)
-        });
-        if !missing_docs.is_empty() {
-            self.project.update(cx, |m, cx| m.ensure_counted(&missing_docs, cx));
-        }
 
-        let projection = {
-            let p = self.project.read(cx).project();
-            let metrics = |id: &ItemId| RowMetrics {
-                chars: counts.get(id).copied().unwrap_or(0),
-                modified: self.modified.get(id).copied().flatten(),
-            };
-            build_projection(p, &self.subject, &self.collapsed, self.sort.clone(), &metrics)
+        let projection = match resolved_collection {
+            Some(items) => {
+                let (counts, missing_docs) = self.project.update(cx, |m, cx| {
+                    let basis = m.project().manifest().primary_count;
+                    let mut counts = HashMap::new();
+                    let mut missing = Vec::new();
+                    let mut seen = HashSet::new();
+                    for id in &items {
+                        if m.project().in_trash(id) || !seen.insert(id.clone()) {
+                            continue;
+                        }
+                        if m.project().is_document(id) {
+                            match m.counts(id, cx) {
+                                Some(c) => {
+                                    counts.insert(id.clone(), c.primary(basis));
+                                }
+                                None => missing.push(id.clone()),
+                            }
+                        }
+                    }
+                    (counts, missing)
+                });
+                if !missing_docs.is_empty() {
+                    self.project.update(cx, |m, cx| m.ensure_counted(&missing_docs, cx));
+                }
+                let metrics: HashMap<ItemId, RowMetrics> = items
+                    .iter()
+                    .map(|id| {
+                        (
+                            id.clone(),
+                            RowMetrics {
+                                chars: counts.get(id).copied().unwrap_or(0),
+                                modified: self.modified.get(id).copied().flatten(),
+                            },
+                        )
+                    })
+                    .collect();
+                let projection = {
+                    let p = self.project.read(cx).project();
+                    build_flat_projection(p, &items, &metrics, self.sort.as_ref())
+                };
+                self.last_collection_members = items;
+                projection
+            }
+            None => {
+                let Subject::Items(subject_items) = &self.subject else { unreachable!() };
+                let (counts, missing_docs) = self.project.update(cx, |m, cx| {
+                    let basis = m.project().manifest().primary_count;
+                    let mut counts = HashMap::new();
+                    let mut missing = Vec::new();
+                    let mut stack = subject_items.clone();
+                    let mut seen = HashSet::new();
+                    let trash = m.project().manifest().trash.clone();
+                    while let Some(id) = stack.pop() {
+                        if id == trash || m.project().in_trash(&id) || !seen.insert(id.clone()) {
+                            continue;
+                        }
+                        if m.project().is_document(&id) {
+                            match m.counts(&id, cx) {
+                                Some(c) => {
+                                    counts.insert(id.clone(), c.primary(basis));
+                                }
+                                None => missing.push(id.clone()),
+                            }
+                        }
+                        for child in m.project().children(&id) {
+                            if *child != trash {
+                                stack.push(child.clone());
+                            }
+                        }
+                    }
+                    (counts, missing)
+                });
+                if !missing_docs.is_empty() {
+                    self.project.update(cx, |m, cx| m.ensure_counted(&missing_docs, cx));
+                }
+                let p = self.project.read(cx).project();
+                let metrics = |id: &ItemId| RowMetrics {
+                    chars: counts.get(id).copied().unwrap_or(0),
+                    modified: self.modified.get(id).copied().flatten(),
+                };
+                build_projection(p, subject_items, &self.collapsed, self.sort.clone(), &metrics)
+            }
         };
 
         self.projection = projection;
@@ -684,21 +765,40 @@ impl OutlineView {
     }
 
     fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
+        let is_collection = matches!(self.subject, Subject::Collection(_));
         match ev {
             ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.projection.all_items.contains(id) => {
                 self.synopses.insert(id.clone(), single_line_synopsis(text));
-                cx.notify();
-            }
-            ProjectEvent::PlainSaved(id) if self.projection.all_items.contains(id) => {
-                self.modified.insert(id.clone(), Some(Timestamp::now()));
-                if self.sort.as_ref().is_some_and(|s| s.column == OutlineColumn::Modified) {
+                if is_collection {
                     self.projection_dirty = true;
                 }
                 cx.notify();
             }
-            ProjectEvent::TextChanged(id) => {
-                if self.projection.all_items.contains(id) || self.projection.reorder_parent.as_ref() == Some(id) {
+            ProjectEvent::PlainSaved(id) => {
+                let mut changed = false;
+                if self.projection.all_items.contains(id) {
                     self.modified.insert(id.clone(), Some(Timestamp::now()));
+                    if self.sort.as_ref().is_some_and(|s| s.column == OutlineColumn::Modified) {
+                        self.projection_dirty = true;
+                    }
+                    changed = true;
+                }
+                if is_collection {
+                    self.projection_dirty = true;
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }
+            ProjectEvent::TextChanged(id) => {
+                if is_collection
+                    || self.projection.all_items.contains(id)
+                    || self.projection.reorder_parent.as_ref() == Some(id)
+                {
+                    if self.projection.all_items.contains(id) {
+                        self.modified.insert(id.clone(), Some(Timestamp::now()));
+                    }
                     self.projection_dirty = true;
                     cx.notify();
                 }
@@ -1382,10 +1482,88 @@ impl OutlineView {
         }
     }
 
-    /// Reorders or reparents `items` when the view is in manuscript order (OL-3, OL-4).
+    pub fn remove_from_collection(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
+        let Some(col_id) = self.manual_collection_id(cx) else { return };
+        if ids.is_empty() {
+            return;
+        }
+        let first_idx = self.projection.rows.iter().position(|r| ids.contains(&r.id));
+        match self.project.update(cx, |p, cx| p.remove_from_collection(&col_id, ids, cx)) {
+            Ok(_) => {
+                self.projection_dirty = true;
+                self.rebuild_projection(cx);
+                let next = first_idx
+                    .and_then(|i| self.projection.rows.get(i.min(self.projection.rows.len().saturating_sub(1))))
+                    .map(|r| r.id.clone());
+                match next {
+                    Some(n) => self.select_only(&n, cx),
+                    None => self.clear_selection(cx),
+                }
+            }
+            Err(e) => self.refused(e, cx),
+        }
+        cx.notify();
+    }
+
+    /// Reorders or reparents `items` when the view is in manuscript order, or
+    /// reorders/adds them inside a manual collection without changing the
+    /// manuscript (OL-3, OL-4, CL-5).
     pub fn drop_items(&mut self, target: Option<(&ItemId, DropAt)>, items: &[ItemId], cx: &mut Context<Self>) {
         self.drop = None;
         if self.sort.is_some() || items.is_empty() {
+            cx.notify();
+            return;
+        }
+        if matches!(self.subject, Subject::Collection(_)) {
+            let Some(col_id) = self.manual_collection_id(cx) else {
+                cx.notify();
+                return;
+            };
+            let _ = self.project.update(cx, |p, cx| p.add_to_collection(&col_id, items, cx));
+            let current = self.project.read(cx).project().manual_collection_members(&col_id);
+            let moving_set: HashSet<&ItemId> = items.iter().collect();
+            let moving: Vec<ItemId> = current.iter().filter(|id| moving_set.contains(*id)).cloned().collect();
+            if moving.is_empty() {
+                cx.notify();
+                return;
+            }
+            let mut remaining: Vec<ItemId> = current.into_iter().filter(|id| !moving_set.contains(id)).collect();
+            match target {
+                Some((target_id, at)) => {
+                    if moving_set.contains(target_id) {
+                        cx.notify();
+                        return;
+                    }
+                    let Some(pos) = remaining.iter().position(|id| id == target_id) else {
+                        cx.notify();
+                        return;
+                    };
+                    let insert_at = match at {
+                        DropAt::Before => pos,
+                        DropAt::After | DropAt::Into => pos + 1,
+                    };
+                    remaining.splice(insert_at..insert_at, moving);
+                }
+                None => remaining.extend(moving),
+            }
+            match self.project.update(cx, |p, cx| p.reorder_collection_items(&col_id, &remaining, cx)) {
+                Ok(()) => {
+                    self.projection_dirty = true;
+                    self.rebuild_projection(cx);
+                    let kept: Vec<ItemId> =
+                        self.projection.rows.iter().filter(|r| items.contains(&r.id)).map(|r| r.id.clone()).collect();
+                    if !kept.is_empty() {
+                        let changed = self.selection != kept;
+                        self.cursor = kept.first().cloned();
+                        self.anchor = self.cursor.clone();
+                        self.selection = kept;
+                        if changed {
+                            cx.emit(OutlineEvent::SelectionChanged);
+                        }
+                    }
+                }
+                Err(e) => self.refused(e, cx),
+            }
             cx.notify();
             return;
         }
@@ -1436,11 +1614,13 @@ impl OutlineView {
     }
 
     fn drag_over_row(&mut self, id: &ItemId, pos: Point<Pixels>, b: Bounds<Pixels>, cx: &mut Context<Self>) {
-        if self.sort.is_some() || !b.contains(&pos) {
+        if !self.can_reorder_rows(cx) || !b.contains(&pos) {
             return;
         }
         let fraction = (pos.y - b.top()).as_f32() / b.size.height.as_f32().max(1.0);
-        let can_hold = self.project.read(cx).project().item(id).is_some_and(|it| it.kind.can_have_children());
+        let manual_col = self.manual_collection_id(cx).is_some();
+        let can_hold =
+            !manual_col && self.project.read(cx).project().item(id).is_some_and(|it| it.kind.can_have_children());
         let at = DropAt::at(fraction, can_hold, false);
         let next = Some(OutlineDrop::OnRow(id.clone(), at));
         if self.drop != next {
@@ -1664,7 +1844,7 @@ impl OutlineView {
         }
 
         let dragging = cx.has_active_drag();
-        let sorted = self.sort.is_some();
+        let can_reorder = self.can_reorder_rows(cx);
         let weak = cx.entity().downgrade();
         let multi = (self.selection.len() > 1).then(|| self.selection());
         let ctx = RowRenderCtx {
@@ -1672,7 +1852,7 @@ impl OutlineView {
             show_synopsis,
             row_h,
             dragging,
-            sorted,
+            can_reorder,
             multi: multi.as_deref(),
             manifest: &manifest,
             weak: &weak,
@@ -1725,7 +1905,7 @@ impl OutlineView {
         };
 
         let drop_at = match &self.drop {
-            Some(OutlineDrop::OnRow(t, at)) if ctx.dragging && !ctx.sorted && t == id => Some(*at),
+            Some(OutlineDrop::OnRow(t, at)) if ctx.dragging && ctx.can_reorder && t == id => Some(*at),
             _ => None,
         };
         let is_editing_this = self.editing.as_ref().is_some_and(|e| match e {
@@ -1779,21 +1959,24 @@ impl OutlineView {
                 }),
             );
 
-        if !ctx.sorted && !is_editing_this {
+        if !is_editing_this {
             row_div = row_div
-                .on_drag(DraggedItems::new(dragged, snap.drag_label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()))
-                .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                    this.drag_over_row(&id_move, ev.event.position, ev.bounds, cx);
-                }))
-                .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
-                    cx.stop_propagation();
-                    match this.drop.clone() {
-                        Some(OutlineDrop::OnRow(t, at)) if t == id_drop => {
-                            this.drop_items(Some((&id_drop, at)), &d.items, cx);
+                .on_drag(DraggedItems::new(dragged, snap.drag_label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()));
+            if ctx.can_reorder {
+                row_div = row_div
+                    .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
+                        this.drag_over_row(&id_move, ev.event.position, ev.bounds, cx);
+                    }))
+                    .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
+                        cx.stop_propagation();
+                        match this.drop.clone() {
+                            Some(OutlineDrop::OnRow(t, at)) if t == id_drop => {
+                                this.drop_items(Some((&id_drop, at)), &d.items, cx);
+                            }
+                            _ => cx.notify(),
                         }
-                        _ => cx.notify(),
-                    }
-                }));
+                    }));
+            }
         }
 
         let weak_menu = ctx.weak.clone();
@@ -2774,6 +2957,14 @@ fn row_context_menu(
         );
     }
 
+    if v.read(cx).manual_collection_id(cx).is_some() {
+        let ids_remove = targets.clone();
+        menu = menu.separator().item(
+            PopupMenuItem::new(lang.t("collection.remove_member"))
+                .on_click(act(view, move |v, _, cx| v.remove_from_collection(&ids_remove, cx))),
+        );
+    }
+
     let ids_trash = targets;
     menu.separator().item(
         widgets::menu_item(lang.t("cmd.outline_trash"), "ruqoku::OutlineTrash", cx)
@@ -2853,7 +3044,8 @@ impl Render for OutlineView {
 
         let dragging = cx.has_active_drag();
         let sorted = self.sort.is_some();
-        let list_end_bar = (dragging && !sorted && self.drop == Some(OutlineDrop::ListEnd) && self.projection.reorder_parent.is_some())
+        let can_drop_end = !sorted && (self.projection.reorder_parent.is_some() || self.manual_collection_id(cx).is_some());
+        let list_end_bar = (dragging && self.drop == Some(OutlineDrop::ListEnd) && can_drop_end)
             .then(|| div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(c.accent));
 
         let mut body = div()
@@ -2866,7 +3058,7 @@ impl Render for OutlineView {
             .children(empty_hint)
             .children(list_end_bar);
 
-        if !sorted && self.projection.reorder_parent.is_some() {
+        if can_drop_end {
             body = body
                 .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
                     if !ev.bounds.contains(&ev.event.position) {

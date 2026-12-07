@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
@@ -11,6 +12,7 @@ use gpui_kit::{
     prelude::*, px, uniform_list,
 };
 
+use ruqoku_core::collections::{self, CollectionKind};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, display_title};
@@ -34,14 +36,14 @@ const LEAD: usize = 8;
 pub enum SidebarTab {
     #[default]
     Tree,
+    Collections,
     Search,
 }
 
-/// The tab strip at the head of the sidebar; `other` switches to the tab
-/// not shown.
+/// The tab strip at the head of the sidebar; `on_select` switches to the chosen tab.
 pub fn sidebar_tabs<T: 'static>(
     current: SidebarTab,
-    other: fn(&mut T, &mut Window, &mut Context<T>),
+    on_select: fn(&mut T, SidebarTab, &mut Window, &mut Context<T>),
     cx: &mut Context<T>,
 ) -> Stateful<Div> {
     let lang = cx.lang();
@@ -55,7 +57,7 @@ pub fn sidebar_tabs<T: 'static>(
             .toggled(which == current)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if which != current {
-                    other(this, window, cx);
+                    on_select(this, which, window, cx);
                 }
             }))
     };
@@ -64,8 +66,9 @@ pub fn sidebar_tabs<T: 'static>(
         .role(Role::RadioGroup)
         .flex()
         .items_center()
-        .gap_1()
+        .gap_0p5()
         .child(tab("sidebar-tree", lang.t("tree.title"), SidebarTab::Tree, cx))
+        .child(tab("sidebar-collections", lang.t("collection.title"), SidebarTab::Collections, cx))
         .child(tab("sidebar-search", lang.t("search.title"), SidebarTab::Search, cx))
 }
 
@@ -88,8 +91,13 @@ pub enum SearchEvent {
         items: Vec<ItemId>,
         with: String,
     },
-    ShowTree,
+    ShowSidebar(SidebarTab),
     Searched(String),
+    ResultsChanged(Vec<ItemId>),
+    SavedCollection {
+        id: String,
+        root_scope_omitted: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,7 +270,49 @@ impl SearchPanel {
         self.current = None;
         self.unreadable = 0;
         self.truncated = false;
+        self.emit_results_changed(cx);
         cx.notify();
+    }
+
+    fn emit_results_changed(&self, cx: &mut Context<Self>) {
+        let items: Vec<ItemId> = self.results.iter().map(|r| r.id.clone()).collect();
+        cx.emit(SearchEvent::ResultsChanged(items));
+    }
+
+    /// Saves the current search results as a manual collection (SR-6).
+    pub fn save_as_manual_collection(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let (query, _) = self.searched.as_ref()?;
+        let items: Vec<ItemId> = self.results.iter().map(|r| r.id.clone()).collect();
+        let name = collection_name_from_query(&query.text, cx.lang().t("collection.search_results"));
+        let id = self
+            .project
+            .update(cx, |p, cx| p.create_collection(&name, None, CollectionKind::Manual { items }, cx))
+            .ok()?;
+        cx.emit(SearchEvent::SavedCollection { id: id.clone(), root_scope_omitted: false });
+        Some(id)
+    }
+
+    /// Saves the current search query and scope as a rule-based collection (SR-6).
+    pub fn save_as_rule_collection(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let (query, fields) = self.searched.clone()?;
+        let result = {
+            let p = self.project.read(cx).project();
+            collections::rules_from_search(&query, &fields, &self.skip, p)
+        };
+        let name = collection_name_from_query(&query.text, cx.lang().t("collection.search_results"));
+        let id = self
+            .project
+            .update(cx, |p, cx| {
+                p.create_collection(
+                    &name,
+                    None,
+                    CollectionKind::Rules { match_mode: result.match_mode, rules: result.rules },
+                    cx,
+                )
+            })
+            .ok()?;
+        cx.emit(SearchEvent::SavedCollection { id: id.clone(), root_scope_omitted: result.root_scope_omitted });
+        Some(id)
     }
 
     /// The field reports a change also when its text stays the same (on
@@ -364,6 +414,7 @@ impl SearchPanel {
         if !self.searching {
             self.task = None;
             self.keep = None;
+            self.emit_results_changed(cx);
             self.update_dirty(cx);
         }
         cx.notify();
@@ -433,6 +484,7 @@ impl SearchPanel {
             Some((i, k.min(self.results[i].hits.len() - 1)))
         });
         self.rebuild_rows();
+        self.emit_results_changed(cx);
         cx.notify();
     }
 
@@ -649,7 +701,11 @@ impl Render for SearchPanel {
             .justify_between()
             .border_b_1()
             .border_color(c.border)
-            .child(sidebar_tabs(SidebarTab::Search, |_, _, cx: &mut Context<Self>| cx.emit(SearchEvent::ShowTree), cx));
+            .child(sidebar_tabs(
+                SidebarTab::Search,
+                |_, tab, _, cx: &mut Context<Self>| cx.emit(SearchEvent::ShowSidebar(tab)),
+                cx,
+            ));
         let replacing = self.replacing;
         let o = &self.opts;
         let toggle =
@@ -763,7 +819,45 @@ impl Render for SearchPanel {
             .child(roots)
             .when_some(self.status(cx), |d, (s, bad)| {
                 let tone = if bad { c.danger } else { c.muted };
-                d.child(widgets::readout("search-status", s, bad).text_xs().text_color(tone))
+                let can_save = self.searched.is_some() && self.error.is_none() && !self.searching;
+                let has_results = !self.results.is_empty();
+                let weak = cx.entity().downgrade();
+                let save_manual = lang.t("search.save_manual");
+                let save_rules = lang.t("search.save_rules");
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(widgets::readout("search-status", s, bad).min_w_0().truncate().text_xs().text_color(tone))
+                        .when(can_save, |row| {
+                            row.child(
+                                Button::new("search-save-collection")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(lang.t("search.save_as_collection"))
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let w1 = weak.clone();
+                                        let w2 = weak.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(save_manual.clone())
+                                                .disabled(!has_results)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w1.update(cx, |this, cx| {
+                                                        this.save_as_manual_collection(cx);
+                                                    });
+                                                }),
+                                        )
+                                        .item(PopupMenuItem::new(save_rules.clone()).on_click(move |_, _, cx| {
+                                            let _ = w2.update(cx, |this, cx| {
+                                                this.save_as_rule_collection(cx);
+                                            });
+                                        }))
+                                    }),
+                            )
+                        }),
+                )
             });
         let list = uniform_list(
             "search-rows",
@@ -794,6 +888,11 @@ impl Render for SearchPanel {
                     .child(list),
             )
     }
+}
+
+fn collection_name_from_query(query: &str, fallback: String) -> String {
+    let trimmed = query.trim();
+    if trimmed.is_empty() { fallback } else { trimmed.to_string() }
 }
 
 /// Where a match is in its item, for the pane to select (SR-4): a range of

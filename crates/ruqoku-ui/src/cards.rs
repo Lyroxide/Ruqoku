@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::cards::{self, CardsLayout, GridMove};
+use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n;
 use ruqoku_core::project::{DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, display_title};
 use ruqoku_core::settings::{CardLabel, GridDirection};
@@ -78,7 +79,7 @@ pub struct CardsView {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
     focus: FocusHandle,
-    subject: Vec<ItemId>,
+    subject: Subject,
     cards: Vec<ItemId>,
     container: Option<ItemId>,
     cards_at: Option<u64>,
@@ -112,7 +113,7 @@ impl CardsView {
     pub fn new(
         project: Entity<ProjectModel>,
         notices: Entity<Notices>,
-        subject: Vec<ItemId>,
+        subject: Subject,
         layout: CardsLayout,
         initial_selection: Option<ItemId>,
         _window: &mut Window,
@@ -163,17 +164,29 @@ impl CardsView {
         view
     }
 
-    pub fn subject(&self) -> &[ItemId] {
+    pub fn subject(&self) -> &Subject {
         &self.subject
     }
 
-    pub fn set_subject(&mut self, subject: Vec<ItemId>, cx: &mut Context<Self>) {
+    pub fn set_subject(&mut self, subject: Subject, cx: &mut Context<Self>) {
         if self.subject != subject {
             self.subject = subject;
             self.cards_at = None;
             self.refresh_cards(cx);
             cx.notify();
         }
+    }
+
+    fn manual_collection_id(&self, cx: &App) -> Option<String> {
+        let Subject::Collection(CollectionRef::User(id)) = &self.subject else {
+            return None;
+        };
+        let col = self.project.read(cx).project().collection(id)?;
+        matches!(col.kind, CollectionKind::Manual { .. }).then(|| id.clone())
+    }
+
+    fn can_reorder(&self, cx: &App) -> bool {
+        self.container.is_some() || self.manual_collection_id(cx).is_some()
     }
 
     pub fn cards(&self) -> &[ItemId] {
@@ -225,14 +238,21 @@ impl CardsView {
 
     /// Returns `(card_count, total_chars, selected_count)` for the pane footer.
     pub fn footer_stats(&self, cx: &mut App) -> (usize, usize, usize) {
+        let is_collection = matches!(self.subject, Subject::Collection(_));
         let total = self.project.update(cx, |m, cx| {
             let basis = m.project().manifest().primary_count;
             let mut seen = HashSet::new();
             let mut sum = 0;
             for card in &self.cards {
-                for id in m.project().subtree(card) {
-                    if m.project().is_document(&id) && seen.insert(id.clone()) {
-                        sum += m.counts(&id, cx).unwrap_or_default().primary(basis);
+                if is_collection {
+                    if m.project().is_document(card) && seen.insert(card.clone()) {
+                        sum += m.counts(card, cx).unwrap_or_default().primary(basis);
+                    }
+                } else {
+                    for id in m.project().subtree(card) {
+                        if m.project().is_document(&id) && seen.insert(id.clone()) {
+                            sum += m.counts(&id, cx).unwrap_or_default().primary(basis);
+                        }
                     }
                 }
             }
@@ -262,12 +282,25 @@ impl CardsView {
 
     fn refresh_cards(&mut self, cx: &mut Context<Self>) {
         let rev = self.project.read(cx).project().revision();
-        if self.cards_at == Some(rev) {
-            return;
-        }
-        let (cards, container, docs) = {
+        let (cards, container) = match &self.subject {
+            Subject::Items(ids) => {
+                if self.cards_at == Some(rev) {
+                    return;
+                }
+                let p = self.project.read(cx).project();
+                cards::card_items(p, ids)
+            }
+            Subject::Collection(col) => {
+                let col = col.clone();
+                let cards = self.project.update(cx, |m, cx| m.collection_members(&col, cx));
+                if self.cards_at == Some(rev) && self.cards == cards && self.container.is_none() {
+                    return;
+                }
+                (cards, None)
+            }
+        };
+        let docs = {
             let p = self.project.read(cx).project();
-            let (cards, container) = cards::card_items(p, &self.subject);
             let mut seen = HashSet::new();
             let mut docs = Vec::new();
             for card in &cards {
@@ -277,7 +310,7 @@ impl CardsView {
                     }
                 }
             }
-            (cards, container, docs)
+            docs
         };
         self.cards_at = Some(rev);
         self.cards = cards;
@@ -370,6 +403,7 @@ impl CardsView {
     }
 
     fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
+        let is_collection = matches!(self.subject, Subject::Collection(_));
         match ev {
             ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.cards.contains(id) => {
                 if text.trim().is_empty() {
@@ -384,28 +418,50 @@ impl CardsView {
                 } else {
                     self.texts.insert(id.clone(), CardText { synopsis: text.clone(), standin: None });
                 }
-                cx.notify();
-            }
-            ProjectEvent::TextChanged(id) if self.cards.contains(id) => {
-                let needs_standin = self.texts.get(id).is_some_and(|t| t.synopsis.trim().is_empty());
-                if needs_standin {
-                    if let Some(standin) = self.compute_open_standin(id, cx) {
-                        if let Some(entry) = self.texts.get_mut(id) {
-                            entry.standin = Some(standin);
-                        }
-                    } else if self.project.read(cx).open_doc(id).is_some() {
-                        if let Some(entry) = self.texts.get_mut(id) {
-                            entry.standin = None;
-                        }
-                    } else {
-                        self.texts.remove(id);
-                        self.loading_texts.remove(id);
-                        self.load_missing_texts(cx);
-                    }
+                if is_collection {
+                    self.refresh_cards(cx);
                 }
                 cx.notify();
             }
-            ProjectEvent::Counted => cx.notify(),
+            ProjectEvent::PlainSaved(_) if is_collection => {
+                self.refresh_cards(cx);
+                cx.notify();
+            }
+            ProjectEvent::TextChanged(id) => {
+                let mut changed = false;
+                if self.cards.contains(id) {
+                    let needs_standin = self.texts.get(id).is_some_and(|t| t.synopsis.trim().is_empty());
+                    if needs_standin {
+                        if let Some(standin) = self.compute_open_standin(id, cx) {
+                            if let Some(entry) = self.texts.get_mut(id) {
+                                entry.standin = Some(standin);
+                            }
+                        } else if self.project.read(cx).open_doc(id).is_some() {
+                            if let Some(entry) = self.texts.get_mut(id) {
+                                entry.standin = None;
+                            }
+                        } else {
+                            self.texts.remove(id);
+                            self.loading_texts.remove(id);
+                            self.load_missing_texts(cx);
+                        }
+                    }
+                    changed = true;
+                }
+                if is_collection {
+                    self.refresh_cards(cx);
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }
+            ProjectEvent::Counted => {
+                if is_collection {
+                    self.refresh_cards(cx);
+                }
+                cx.notify();
+            }
             _ => {}
         }
     }
@@ -711,18 +767,88 @@ impl CardsView {
         cx.notify();
     }
 
-    /// Reorders or nests `items` on a single-container board (CD-5, CD-8, CD-9).
-    /// `target: Some((id, at))` drops relative to a card; `None` appends to the board container.
+    pub fn remove_from_collection(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
+        let Some(col_id) = self.manual_collection_id(cx) else { return };
+        if ids.is_empty() {
+            return;
+        }
+        let first_idx = self.cards.iter().position(|c| ids.contains(c));
+        match self.project.update(cx, |p, cx| p.remove_from_collection(&col_id, ids, cx)) {
+            Ok(_) => {
+                self.refresh_cards(cx);
+                let next = first_idx
+                    .and_then(|i| self.cards.get(i.min(self.cards.len().saturating_sub(1))))
+                    .cloned();
+                match next {
+                    Some(n) => self.select_only(&n, cx),
+                    None => self.clear_selection(cx),
+                }
+            }
+            Err(e) => self.refused(e, cx),
+        }
+        cx.notify();
+    }
+
+    /// Reorders or nests `items` on a single-container board, or reorders/adds
+    /// them in a manual collection without moving manuscript items (CD-5, CD-8, CD-9, CL-5).
+    /// `target: Some((id, at))` drops relative to a card; `None` appends to the end.
     pub fn drop_items(&mut self, target: Option<(&ItemId, DropAt)>, items: &[ItemId], cx: &mut Context<Self>) {
         self.drop = None;
-        let Some(container) = self.container.clone() else {
-            cx.notify();
-            return;
-        };
         if items.is_empty() {
             cx.notify();
             return;
         }
+        if let Some(col_id) = self.manual_collection_id(cx) {
+            let _ = self.project.update(cx, |p, cx| p.add_to_collection(&col_id, items, cx));
+            let current = self.project.read(cx).project().manual_collection_members(&col_id);
+            let moving_set: HashSet<&ItemId> = items.iter().collect();
+            let moving: Vec<ItemId> = current.iter().filter(|id| moving_set.contains(*id)).cloned().collect();
+            if moving.is_empty() {
+                cx.notify();
+                return;
+            }
+            let mut remaining: Vec<ItemId> = current.into_iter().filter(|id| !moving_set.contains(id)).collect();
+            match target {
+                Some((target_id, at)) => {
+                    if moving_set.contains(target_id) {
+                        cx.notify();
+                        return;
+                    }
+                    let Some(pos) = remaining.iter().position(|id| id == target_id) else {
+                        cx.notify();
+                        return;
+                    };
+                    let insert_at = match at {
+                        DropAt::Before => pos,
+                        DropAt::After | DropAt::Into => pos + 1,
+                    };
+                    remaining.splice(insert_at..insert_at, moving);
+                }
+                None => remaining.extend(moving),
+            }
+            match self.project.update(cx, |p, cx| p.reorder_collection_items(&col_id, &remaining, cx)) {
+                Ok(()) => {
+                    self.refresh_cards(cx);
+                    let kept: Vec<ItemId> = self.cards.iter().filter(|id| items.contains(id)).cloned().collect();
+                    if !kept.is_empty() {
+                        let changed = self.selection != kept;
+                        self.cursor = kept.first().cloned();
+                        self.anchor = self.cursor.clone();
+                        self.selection = kept;
+                        if changed {
+                            cx.emit(CardsEvent::SelectionChanged);
+                        }
+                    }
+                }
+                Err(e) => self.refused(e, cx),
+            }
+            cx.notify();
+            return;
+        }
+        let Some(container) = self.container.clone() else {
+            cx.notify();
+            return;
+        };
         let place = match target {
             Some((target_id, at)) => {
                 if items.contains(target_id) {
@@ -761,7 +887,8 @@ impl CardsView {
     }
 
     fn drag_over_board(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        if self.container.is_none() {
+        let manual = self.manual_collection_id(cx).is_some();
+        if self.container.is_none() && !manual {
             return;
         }
         let next = if !bounds.contains(&pos) {
@@ -773,8 +900,8 @@ impl CardsView {
             match cards::drag_target(count, cols, self.layout, BOARD_PAD, rtl, (local.x.as_f32(), local.y.as_f32())) {
                 Some((i, fraction)) => {
                     let id = self.cards[i].clone();
-                    let can_hold =
-                        self.project.read(cx).project().item(&id).is_some_and(|it| it.kind.can_have_children());
+                    let can_hold = !manual
+                        && self.project.read(cx).project().item(&id).is_some_and(|it| it.kind.can_have_children());
                     Some(CardDrop::OnCard(id, cards::drop_zone(fraction, can_hold, rtl)))
                 }
                 None => Some(CardDrop::BoardEnd),
@@ -892,8 +1019,11 @@ impl CardsView {
         let basis = p.manifest().primary_count;
         let status_name = it.status.as_deref().and_then(|s| p.manifest().status(s)).map(|s| s.name.clone());
         let is_text = it.kind == ItemKind::Text;
+        let is_collection = matches!(self.subject, Subject::Collection(_));
         let target = it.target;
-        let count = if is_text {
+        let count = if !p.is_document(id) && is_collection {
+            Some(0)
+        } else if is_text || is_collection {
             self.project.update(cx, |m, cx| m.counts(id, cx)).map(|cnt| cnt.primary(basis))
         } else {
             let docs: Vec<ItemId> =
@@ -1311,6 +1441,15 @@ fn card_context_menu(
         )
     });
 
+    let in_manual_collection = v.read(cx).manual_collection_id(cx).is_some();
+    if in_manual_collection {
+        let ids_remove = targets.clone();
+        menu = menu.separator().item(
+            PopupMenuItem::new(lang.t("collection.remove_member"))
+                .on_click(act(view, move |v, _, cx| v.remove_from_collection(&ids_remove, cx))),
+        );
+    }
+
     let ids_trash = targets;
     menu.separator().item(
         widgets::menu_item(lang.t("cmd.cards_trash"), "ruqoku::CardsTrash", cx)
@@ -1354,7 +1493,8 @@ impl Render for CardsView {
         }
 
         let dragging = cx.has_active_drag();
-        let board_end_indicator = if dragging && self.drop == Some(CardDrop::BoardEnd) && self.container.is_some() {
+        let can_reorder = self.can_reorder(cx);
+        let board_end_indicator = if dragging && self.drop == Some(CardDrop::BoardEnd) && can_reorder {
             if count > 0 {
                 let (lx, ly, lw, lh) = cards::card_rect(count - 1, cols, card_w, card_h, gap, BOARD_PAD, rtl);
                 let bx = if rtl { lx - gap * 0.5 - 1.5 } else { lx + lw + gap * 0.5 - 1.5 };
@@ -1451,7 +1591,7 @@ impl Render for CardsView {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)));
 
-        if self.container.is_some() {
+        if can_reorder {
             content = content
                 .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
                     this.drag_over_board(ev.event.position, ev.bounds, cx);

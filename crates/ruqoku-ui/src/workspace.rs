@@ -17,6 +17,7 @@ use gpui_kit::{
     MouseUpEvent, Render, Subscription, Task, Window,
 };
 
+use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, display_title};
@@ -30,6 +31,7 @@ use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, ViewKind
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
+use crate::collections::{CollectionsEvent, CollectionsPanel};
 use crate::compare_view::Versions;
 use crate::diff_view::DiffView;
 use crate::finder::{Finder, FinderEvent, FinderKind};
@@ -114,18 +116,27 @@ struct PendingImport {
     _sub: Subscription,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum InspectSource {
+    #[default]
+    Pane,
+    Tree,
+    Collections,
+}
+
 pub struct Workspace {
     project: Entity<ProjectModel>,
     state: WorkspaceState,
     focus: FocusHandle,
     tree: Entity<TreeView>,
+    collections: Entity<CollectionsPanel>,
     search: Entity<SearchPanel>,
     title_search: Entity<text_input::InputState>,
     title_text: String,
     sidebar: SidebarTab,
     replace: Option<PendingReplace>,
     inspector: Entity<Inspector>,
-    inspect_tree: bool,
+    inspect_source: InspectSource,
     inspect_result: Option<ItemId>,
     layout: Layout<Slot>,
     active: usize,
@@ -174,9 +185,11 @@ impl Workspace {
         });
         let (tab, share) = (state.inspector_tab.unwrap_or_default(), state.synopsis_share);
         let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, share, window, cx));
+        let collections = cx.new(|cx| CollectionsPanel::new(project.clone(), notices.clone(), window, cx));
         let search = cx.new(|cx| SearchPanel::new(project.clone(), window, cx));
         let title_search = cx.new(|cx| text_input::InputState::new(window, cx));
         let tree_focus = tree.read(cx).focus_handle(cx);
+        let collections_focus = collections.read(cx).focus_handle(cx);
         let subs = vec![
             widgets::placeholder(&title_search, "search.title_hint", window, cx),
             cx.subscribe_in(&title_search, window, |ws: &mut Self, _, ev: &text_input::InputEvent, window, cx| {
@@ -190,10 +203,17 @@ impl Workspace {
                 }
             }),
             cx.subscribe_in(&tree, window, Self::on_tree_event),
+            cx.subscribe_in(&collections, window, Self::on_collections_event),
             cx.subscribe_in(&search, window, Self::on_search_event),
             cx.on_focus_in(&tree_focus, window, |ws: &mut Self, window, cx| {
-                if !ws.inspect_tree {
-                    ws.inspect_tree = true;
+                if ws.inspect_source != InspectSource::Tree {
+                    ws.inspect_source = InspectSource::Tree;
+                    ws.update_inspector(window, cx);
+                }
+            }),
+            cx.on_focus_in(&collections_focus, window, |ws: &mut Self, window, cx| {
+                if ws.inspect_source != InspectSource::Collections {
+                    ws.inspect_source = InspectSource::Collections;
                     ws.update_inspector(window, cx);
                 }
             }),
@@ -253,13 +273,14 @@ impl Workspace {
             state,
             focus: cx.focus_handle(),
             tree,
+            collections,
             search,
             title_search,
             title_text: String::new(),
             sidebar: SidebarTab::Tree,
             replace: None,
             inspector,
-            inspect_tree: false,
+            inspect_source: InspectSource::Pane,
             inspect_result: None,
             layout,
             active: 0,
@@ -369,6 +390,10 @@ impl Workspace {
         &self.tree
     }
 
+    pub fn collections(&self) -> &Entity<CollectionsPanel> {
+        &self.collections
+    }
+
     pub fn notices(&self) -> &Entity<Notices> {
         &self.notices
     }
@@ -434,10 +459,18 @@ impl Workspace {
             .iter()
             .map(|s| {
                 let pane = s.pane.read(cx);
-                match pane.subject().as_slice() {
-                    [] => None,
-                    [one] => title(one),
-                    many => Some(lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))])),
+                match pane.pane_subject() {
+                    None => None,
+                    Some(Subject::Collection(col)) => match col {
+                        CollectionRef::RecentlyEdited => Some(lang.t("collection.recently_edited")),
+                        CollectionRef::SearchResults => Some(lang.t("collection.search_results")),
+                        CollectionRef::User(id) => p.collection(&id).map(|c| c.name.clone()),
+                    },
+                    Some(Subject::Items(items)) => match items.as_slice() {
+                        [] => None,
+                        [one] => title(one),
+                        many => Some(lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))])),
+                    },
                 }
                 .unwrap_or_else(|| lang.t("tree.pane_empty"))
             })
@@ -472,7 +505,7 @@ impl Workspace {
         let Some(i) = self.layout.panes().iter().position(|s| s.pane == *pane) else { return };
         match ev {
             PaneEvent::Activated => {
-                self.inspect_tree = false;
+                self.inspect_source = InspectSource::Pane;
                 self.inspect_result = None;
                 if self.active != i {
                     self.active = i;
@@ -489,7 +522,7 @@ impl Workspace {
             }
             PaneEvent::SelectionChanged => {
                 if i == self.active {
-                    self.inspect_tree = false;
+                    self.inspect_source = InspectSource::Pane;
                     self.inspect_result = None;
                     self.update_inspector(window, cx);
                 }
@@ -569,12 +602,16 @@ impl Workspace {
     }
 
     fn update_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = if self.inspect_tree {
-            self.tree.read(cx).selection(cx)
-        } else if let Some(id) = &self.inspect_result {
-            vec![id.clone()]
-        } else {
-            self.active_pane().read(cx).inspected_items(cx)
+        let items = match self.inspect_source {
+            InspectSource::Tree => self.tree.read(cx).selection(cx),
+            InspectSource::Collections => self.collections.read(cx).selection(),
+            InspectSource::Pane => {
+                if let Some(id) = &self.inspect_result {
+                    vec![id.clone()]
+                } else {
+                    self.active_pane().read(cx).inspected_items(cx)
+                }
+            }
         };
         self.inspector.update(cx, |i, cx| i.set_items(items, window, cx));
     }
@@ -944,13 +981,63 @@ impl Workspace {
                 self.activate_pane(i, window, cx);
             }
             TreeEvent::SelectionChanged => {
-                if self.inspect_tree {
+                if self.inspect_source == InspectSource::Tree {
                     self.update_inspector(window, cx);
                 }
             }
             TreeEvent::Run(command, items) => self.run_tree_command(*command, items.clone(), window, cx),
             TreeEvent::ExpansionChanged => self.save_state(cx),
-            TreeEvent::ShowSearch => self.show_sidebar(SidebarTab::Search, window, cx),
+            TreeEvent::ShowSidebar(tab) => self.show_sidebar(*tab, window, cx),
+            TreeEvent::CreatedCollection(id) => {
+                self.collections.update(cx, |c, cx| c.select_collection(CollectionRef::User(id.clone()), cx));
+                self.show_sidebar(SidebarTab::Collections, window, cx);
+            }
+        }
+    }
+
+    fn on_collections_event(
+        &mut self,
+        _: &Entity<CollectionsPanel>,
+        ev: &CollectionsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            CollectionsEvent::ShowSidebar(tab) => self.show_sidebar(*tab, window, cx),
+            CollectionsEvent::OpenItem { item, focus } => {
+                if !self.project.read(cx).project().opens_in_pane(item) {
+                    return;
+                }
+                let pane = self.active_pane().clone();
+                let here = {
+                    let p = pane.read(cx);
+                    p.is_locked() && p.subject() == std::slice::from_ref(item)
+                };
+                if here {
+                    if *focus {
+                        pane.update(cx, |p, cx| p.focus(window, cx));
+                    }
+                    return;
+                }
+                let Some(i) = self.unlocked_pane(window, cx) else { return };
+                self.open_in(i, item, *focus, window, cx);
+                self.activate_pane(i, window, cx);
+            }
+            CollectionsEvent::OpenInNext(item) => self.open_in_next(item, window, cx),
+            CollectionsEvent::OpenCollection { collection, view } => {
+                let Some(i) = self.unlocked_pane(window, cx) else { return };
+                let Some(pane) = self.pane_at(i) else { return };
+                pane.update(cx, |p, cx| {
+                    p.open_collection(collection.clone(), view.unwrap_or(ViewKind::Continuous), window, cx);
+                    p.focus(window, cx);
+                });
+                self.activate_pane(i, window, cx);
+            }
+            CollectionsEvent::SelectionChanged => {
+                self.inspect_source = InspectSource::Collections;
+                self.inspect_result = None;
+                self.update_inspector(window, cx);
+            }
         }
     }
 
@@ -958,7 +1045,7 @@ impl Workspace {
         match command {
             TreeCommand::Snapshot => self.take_snapshots(items, "", window, cx),
             TreeCommand::Merge => self.merge_items(items, window, cx),
-            TreeCommand::CopyForPosting => self.open_chooser_for(items, window, cx),
+            TreeCommand::CopyForPosting => self.open_chooser_for(Subject::Items(items), window, cx),
             TreeCommand::Export => self.open_export(Some(items), window, cx),
             TreeCommand::EmptyTrash => self.delete_for_good(None, window, cx),
             TreeCommand::Duplicate => self.duplicate_items(items, window, cx),
@@ -1119,9 +1206,10 @@ impl Workspace {
     }
 
     fn inspector_focused(&self, window: &Window, cx: &App) -> bool {
-        let pane_or_tree = self.active_pane().read(cx).pane_focused(window, cx)
-            || self.tree.read(cx).focus_handle(cx).contains_focused(window, cx);
-        !pane_or_tree && self.focus.contains_focused(window, cx)
+        let pane_or_sidebar = self.active_pane().read(cx).pane_focused(window, cx)
+            || self.tree.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || self.collections.read(cx).focus_handle(cx).contains_focused(window, cx);
+        !pane_or_sidebar && self.focus.contains_focused(window, cx)
     }
 
     pub fn inspector_width(&self) -> f32 {

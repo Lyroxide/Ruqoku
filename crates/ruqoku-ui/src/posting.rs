@@ -4,6 +4,7 @@ use gpui_kit::{
     px,
 };
 
+use ruqoku_core::collections::Subject;
 use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::export::{self, Problem, ProblemKind, Profile, Site};
 use ruqoku_core::i18n::{self, Lang};
@@ -16,12 +17,12 @@ use crate::notices::Jump;
 use crate::theme::chrome;
 
 pub enum ChooserEvent {
-    Picked { profile: Profile, subject: Vec<ItemId> },
+    Picked { profile: Profile, subject: Subject },
     Dismissed,
 }
 
 pub struct Chooser {
-    subject: Vec<ItemId>,
+    subject: Subject,
     profiles: Vec<Profile>,
     sites: Vec<Site>,
     index: usize,
@@ -39,7 +40,7 @@ impl Focusable for Chooser {
 
 impl Chooser {
     pub fn new(
-        subject: Vec<ItemId>,
+        subject: Subject,
         manifest: &Manifest,
         last: Option<Profile>,
         anchor: Option<Point<Pixels>>,

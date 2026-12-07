@@ -1,16 +1,20 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task};
 
 use ruqoku_core::buffer::Delta;
+use ruqoku_core::collections::{
+    self, CollectionKind, CollectionRef, EvalData, EvalNeeds, RECENTLY_EDITED_LIMIT, Subject,
+};
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, ParaKey, Paragraph};
 use ruqoku_core::project::{
-    BodyFile, ItemId, Manifest, Outcome, Project, ReadError, Reason, Repair, Scan, Scanner, SnapshotInfo, SnapshotKind,
-    StoreError, Text, TextKind, ValueKind, display_title,
+    BodyFile, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason, Repair, Scan, Scanner,
+    SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, display_title,
 };
 use ruqoku_core::save_queue::{SaveQueue, WriteError};
 use ruqoku_core::settings::AssistSettings;
@@ -85,7 +89,20 @@ pub struct ProjectModel {
     watcher: Option<FolderWatcher>,
     scanning: bool,
     again: Batch,
+    search_results: Vec<ItemId>,
+    modified_times: HashMap<ItemId, Timestamp>,
+    modified_seeded: bool,
+    modified_scanning: bool,
+    eval_gen: u64,
+    rule_eval_cache: HashMap<String, RuleEvalEntry>,
+    rule_eval_pending: HashMap<String, (u64, u64)>,
     _subs: Vec<Subscription>,
+}
+
+struct RuleEvalEntry {
+    revision: u64,
+    eval_gen: u64,
+    items: Vec<ItemId>,
 }
 
 struct Daily {
@@ -182,6 +199,13 @@ impl ProjectModel {
             watcher: None,
             scanning: false,
             again: Batch::default(),
+            search_results: Vec::new(),
+            modified_times: HashMap::new(),
+            modified_seeded: false,
+            modified_scanning: false,
+            eval_gen: 0,
+            rule_eval_cache: HashMap::new(),
+            rule_eval_pending: HashMap::new(),
             _subs: subs,
         };
         m.count_on_disk(cx);
@@ -232,6 +256,7 @@ impl ProjectModel {
         let before = self.project.revision();
         let r = f(&mut self.project);
         if self.project.revision() != before {
+            self.sync_modified_after_tree_change();
             self.sync_docs(cx);
             self.counts.manuscript_stats = None;
             self.count_on_disk(cx);
@@ -302,11 +327,15 @@ impl ProjectModel {
         self.counts.open.remove(id);
         self.counts.disk.remove(id);
         self.hidden.retain(|h| h != id);
+        self.modified_times.remove(id);
+        self.search_results.retain(|s| s != id);
+        self.eval_gen += 1;
     }
 
     pub fn update_manifest(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Manifest)) {
         self.project.update_manifest(f);
         self.counts.manuscript_stats = None;
+        self.eval_gen += 1;
         self.sync_docs(cx);
         self.reseed_doc_targets(cx);
         self.reseed_project_targets(cx);
@@ -575,6 +604,7 @@ impl ProjectModel {
             DocEvent::Edited(delta) => this.on_doc_edited(&item, delta, cx),
             DocEvent::Reset(_) => {
                 this.counts.manuscript_stats = None;
+                this.touch_modified(&item);
                 this.reseed_doc_target(&item, cx);
                 this.reseed_manuscript_if_complete(cx);
                 cx.emit(ProjectEvent::TextChanged(item.clone()));
@@ -591,6 +621,7 @@ impl ProjectModel {
     fn on_doc_edited(&mut self, item: &ItemId, delta: &Arc<Delta>, cx: &mut Context<Self>) {
         self.queue_text(item, cx);
         self.counts.manuscript_stats = None;
+        self.touch_modified(item);
         let now = Timestamp::now();
         self.check_day_rollover(now, cx);
         let in_manuscript = self.project.in_manuscript(item)
@@ -691,9 +722,13 @@ impl ProjectModel {
                 }
             }
             self.counts.manuscript_stats = None;
+            self.touch_modified(&t.id);
             cx.emit(ProjectEvent::TextChanged(t.id.clone()));
         }
         if r.tree {
+            self.modified_times.retain(|id, _| self.project.item(id).is_some());
+            self.modified_seeded = false;
+            self.eval_gen += 1;
             self.sync_docs(cx);
             self.counts.manuscript_stats = None;
             self.reseed_doc_targets(cx);
@@ -710,6 +745,9 @@ impl ProjectModel {
 
     pub fn save_repairs(&mut self, cx: &mut Context<Self>) -> usize {
         let n = self.project.save_repairs();
+        if n > 0 {
+            self.sync_modified_after_tree_change();
+        }
         cx.notify();
         n
     }
@@ -839,6 +877,7 @@ impl ProjectModel {
                     None => {}
                 }
             }
+            self.touch_modified(id);
             cx.emit(ProjectEvent::TextChanged(id.clone()));
         }
         cx.notify();
@@ -846,8 +885,10 @@ impl ProjectModel {
 
     pub fn save_plain(&mut self, id: &ItemId, kind: TextKind, text: &str, cx: &mut Context<Self>) {
         self.project.save_plain(id, kind, text);
+        self.touch_modified(id);
         cx.emit(ProjectEvent::PlainChanged(id.clone(), kind, text.to_string()));
         cx.emit(ProjectEvent::PlainSaved(id.clone()));
+        cx.notify();
     }
 
     /// The current text of a document: the open buffer, or its file.
@@ -968,6 +1009,7 @@ impl ProjectModel {
             self.counts.disk.insert(id, c);
         }
         self.counts.manuscript_stats = None;
+        self.eval_gen += 1;
         if !self.manuscript_seeded {
             let _ = self.manuscript_stats(cx);
         }
@@ -1052,6 +1094,31 @@ impl ProjectModel {
         self.manuscript_stats(cx).map(|s| s.counts.primary(basis))
     }
 
+    /// The texts of a native [`Subject`] to convert (§3.4, EX-4, EX-6):
+    /// items in tree order with descendants, or collection members in collection
+    /// order without descendants (skipping non-manuscript and excluded items).
+    pub fn export_texts_for_subject(&mut self, subject: &Subject, cx: &mut Context<Self>) -> Vec<(ItemId, ExportText)> {
+        match subject {
+            Subject::Items(ids) => self.export_texts_of(ids, cx),
+            Subject::Collection(col) => {
+                let members = self.collection_members(col, cx);
+                let mut out = Vec::new();
+                for id in members {
+                    if !self.project.in_manuscript(&id) {
+                        continue;
+                    }
+                    let Some(it) = self.project.item(&id) else { continue };
+                    if !it.kind.has_text() || !it.include_in_export {
+                        continue;
+                    }
+                    let text = self.export_text(&id, cx);
+                    out.push((id, text));
+                }
+                out
+            }
+        }
+    }
+
     /// The texts of a subject to convert, in tree order (§3.4), keeping only
     /// items included in export (MD-9). Open documents are taken as they are
     /// now.
@@ -1081,6 +1148,410 @@ impl ProjectModel {
         }
         ExportText::Open(Document::from_paragraphs(paras))
     }
+
+    pub fn set_search_results(&mut self, items: Vec<ItemId>, cx: &mut Context<Self>) {
+        if self.search_results != items {
+            self.search_results = items;
+            cx.notify();
+        }
+    }
+
+    pub fn search_results(&self) -> &[ItemId] {
+        &self.search_results
+    }
+
+    fn touch_modified(&mut self, id: &ItemId) {
+        self.modified_times.insert(id.clone(), Timestamp::now());
+        self.eval_gen += 1;
+    }
+
+    fn sync_modified_after_tree_change(&mut self) {
+        let now = Timestamp::now();
+        let touched = self.project.take_touched_items();
+        self.modified_times.retain(|id, _| self.project.item(id).is_some());
+        for id in touched {
+            if self.project.item(&id).is_some() {
+                self.modified_times.insert(id, now);
+            }
+        }
+        self.eval_gen += 1;
+    }
+
+    fn ensure_modified_times(&mut self, cx: &mut Context<Self>) {
+        if self.modified_seeded || self.modified_scanning {
+            return;
+        }
+        let dirs: Vec<(ItemId, PathBuf)> =
+            non_trash_items(&self.project).into_iter().map(|id| (id.clone(), self.project.item_dir(&id))).collect();
+        self.modified_scanning = true;
+        let scan = cx.background_spawn(async move {
+            dirs.into_iter().map(|(id, dir)| (id, Project::latest_change(&dir))).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let scanned = scan.await;
+            let _ = this.update(cx, |m, cx| {
+                m.modified_scanning = false;
+                m.modified_seeded = true;
+                for (id, ts) in scanned {
+                    if let Some(ts) = ts {
+                        m.modified_times
+                            .entry(id)
+                            .and_modify(|cur| {
+                                if ts > *cur {
+                                    *cur = ts;
+                                }
+                            })
+                            .or_insert(ts);
+                    }
+                }
+                m.eval_gen += 1;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn collection_members(&mut self, col: &CollectionRef, cx: &mut Context<Self>) -> Vec<ItemId> {
+        match col {
+            CollectionRef::User(id) => {
+                let Some(collection) = self.project.collection(id).cloned() else {
+                    return Vec::new();
+                };
+                match &collection.kind {
+                    CollectionKind::Manual { .. } => self.project.manual_collection_members(id),
+                    CollectionKind::Rules { match_mode, rules } => {
+                        self.evaluate_rule_collection(id, *match_mode, rules, cx)
+                    }
+                }
+            }
+            CollectionRef::RecentlyEdited => {
+                self.ensure_modified_times(cx);
+                collections::recently_edited(&self.project, &self.modified_times, RECENTLY_EDITED_LIMIT)
+            }
+            CollectionRef::SearchResults => self.visible_search_results(),
+        }
+    }
+
+    pub fn collection_members_cached(&self, col: &CollectionRef) -> Vec<ItemId> {
+        match col {
+            CollectionRef::User(id) => {
+                let Some(collection) = self.project.collection(id) else {
+                    return Vec::new();
+                };
+                match &collection.kind {
+                    CollectionKind::Manual { .. } => self.project.manual_collection_members(id),
+                    CollectionKind::Rules { match_mode, rules } => {
+                        let rev = self.project.revision();
+                        let eval_gen = self.eval_gen;
+                        if let Some(entry) = self.rule_eval_cache.get(id)
+                            && entry.revision == rev
+                            && entry.eval_gen == eval_gen
+                        {
+                            return entry.items.clone();
+                        }
+                        if !EvalNeeds::for_rules(rules).needs_disk() {
+                            return collections::evaluate_rules(
+                                &self.project,
+                                *match_mode,
+                                rules,
+                                &EvalData::default(),
+                                Timestamp::now(),
+                            );
+                        }
+                        self.rule_eval_cache.get(id).map(|e| e.items.clone()).unwrap_or_default()
+                    }
+                }
+            }
+            CollectionRef::RecentlyEdited => {
+                collections::recently_edited(&self.project, &self.modified_times, RECENTLY_EDITED_LIMIT)
+            }
+            CollectionRef::SearchResults => self.visible_search_results(),
+        }
+    }
+
+    fn visible_search_results(&self) -> Vec<ItemId> {
+        self.search_results
+            .iter()
+            .filter(|id| self.project.item(id).is_some_and(|i| i.kind != ItemKind::Root) && !self.project.in_trash(id))
+            .cloned()
+            .collect()
+    }
+
+    fn evaluate_rule_collection(
+        &mut self,
+        id: &str,
+        match_mode: collections::MatchMode,
+        rules: &[collections::Rule],
+        cx: &mut Context<Self>,
+    ) -> Vec<ItemId> {
+        let rev = self.project.revision();
+        let eval_gen = self.eval_gen;
+        if let Some(entry) = self.rule_eval_cache.get(id)
+            && entry.revision == rev
+            && entry.eval_gen == eval_gen
+        {
+            return entry.items.clone();
+        }
+        let needs = EvalNeeds::for_rules(rules);
+        if !needs.needs_disk() {
+            let items = collections::evaluate_rules(&self.project, match_mode, rules, &EvalData::default(), Timestamp::now());
+            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { revision: rev, eval_gen, items: items.clone() });
+            return items;
+        }
+
+        let basis = self.project.manifest().primary_count;
+        let all_ids = non_trash_items(&self.project);
+        let mut data = EvalData::default();
+        let mut missing_body: Vec<(ItemId, BodyFile)> = Vec::new();
+        let mut missing_synopsis: Vec<(ItemId, PlainFile)> = Vec::new();
+        let mut missing_notes: Vec<(ItemId, PlainFile)> = Vec::new();
+        let mut missing_modified: Vec<(ItemId, PathBuf)> = Vec::new();
+
+        for item_id in &all_ids {
+            let is_doc = self.project.is_document(item_id);
+            if needs.text && is_doc {
+                if let Some(m) = self.docs.get(item_id) {
+                    data.texts.insert(item_id.clone(), doc_plain_text(m.read(cx).doc()));
+                } else {
+                    missing_body.push((item_id.clone(), self.project.body_file(item_id)));
+                }
+            }
+            if needs.chars && is_doc {
+                if let Some(c) = self.counts(item_id, cx) {
+                    data.chars.insert(item_id.clone(), c.primary(basis));
+                } else if !missing_body.iter().any(|(x, _)| x == item_id) {
+                    missing_body.push((item_id.clone(), self.project.body_file(item_id)));
+                }
+            }
+            if needs.synopsis {
+                missing_synopsis.push((item_id.clone(), self.project.plain_file(item_id, TextKind::Synopsis)));
+            }
+            if needs.notes {
+                missing_notes.push((item_id.clone(), self.project.plain_file(item_id, TextKind::Notes)));
+            }
+            if needs.modified {
+                if let Some(&ts) = self.modified_times.get(item_id) {
+                    data.modified.insert(item_id.clone(), ts);
+                }
+                if !self.modified_seeded {
+                    missing_modified.push((item_id.clone(), self.project.item_dir(item_id)));
+                }
+            }
+        }
+
+        if missing_body.is_empty()
+            && missing_synopsis.is_empty()
+            && missing_notes.is_empty()
+            && missing_modified.is_empty()
+        {
+            let items = collections::evaluate_rules(&self.project, match_mode, rules, &data, Timestamp::now());
+            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { revision: rev, eval_gen, items: items.clone() });
+            return items;
+        }
+
+        if self.rule_eval_pending.get(id) != Some(&(rev, eval_gen)) {
+            self.rule_eval_pending.insert(id.to_string(), (rev, eval_gen));
+            let col_id = id.to_string();
+            let scanned_all_modified = needs.modified && !self.modified_seeded;
+            let read = cx.background_spawn(async move {
+                let mut texts = HashMap::new();
+                let mut counts = HashMap::new();
+                for (item_id, file) in missing_body {
+                    if let Ok(body) = file.read() {
+                        if needs.text {
+                            texts.insert(item_id.clone(), doc_plain_text(&body.doc));
+                        }
+                        if needs.chars {
+                            counts.insert(item_id, count::count_document(&body.doc));
+                        }
+                    }
+                }
+                let mut synopses = HashMap::new();
+                for (item_id, file) in missing_synopsis {
+                    if let Ok(s) = file.read() {
+                        synopses.insert(item_id, s);
+                    }
+                }
+                let mut notes = HashMap::new();
+                for (item_id, file) in missing_notes {
+                    if let Ok(s) = file.read() {
+                        notes.insert(item_id, s);
+                    }
+                }
+                let mut modified = HashMap::new();
+                for (item_id, dir) in missing_modified {
+                    if let Some(ts) = Project::latest_change(&dir) {
+                        modified.insert(item_id, ts);
+                    }
+                }
+                (texts, counts, synopses, notes, modified)
+            });
+            cx.spawn(async move |this, cx| {
+                let (texts, counts, synopses, notes, modified) = read.await;
+                let _ = this.update(cx, |m, cx| {
+                    if m.rule_eval_pending.get(&col_id) == Some(&(rev, eval_gen)) {
+                        m.rule_eval_pending.remove(&col_id);
+                    }
+                    for (item_id, c) in &counts {
+                        if !m.docs.contains_key(item_id) {
+                            m.counts.disk.entry(item_id.clone()).or_insert(*c);
+                        }
+                    }
+                    if scanned_all_modified {
+                        m.modified_seeded = true;
+                    }
+                    for (item_id, ts) in modified {
+                        m.modified_times
+                            .entry(item_id)
+                            .and_modify(|cur| {
+                                if ts > *cur {
+                                    *cur = ts;
+                                }
+                            })
+                            .or_insert(ts);
+                    }
+                    let Some(col) = m.project.collection(&col_id).cloned() else {
+                        return;
+                    };
+                    let CollectionKind::Rules { match_mode, rules } = &col.kind else {
+                        return;
+                    };
+                    let needs = EvalNeeds::for_rules(rules);
+                    let basis = m.project.manifest().primary_count;
+                    let mut eval_data = EvalData {
+                        texts,
+                        synopses,
+                        notes,
+                        chars: HashMap::new(),
+                        modified: if needs.modified { m.modified_times.clone() } else { HashMap::new() },
+                    };
+                    if needs.text {
+                        for (item_id, doc_entity) in &m.docs {
+                            eval_data.texts.insert(item_id.clone(), doc_plain_text(doc_entity.read(cx).doc()));
+                        }
+                    }
+                    if needs.chars {
+                        for item_id in non_trash_items(&m.project) {
+                            if m.project.is_document(&item_id)
+                                && let Some(c) = m.counts(&item_id, cx).or_else(|| counts.get(&item_id).copied())
+                            {
+                                eval_data.chars.insert(item_id, c.primary(basis));
+                            }
+                        }
+                    }
+                    let items = collections::evaluate_rules(&m.project, *match_mode, rules, &eval_data, Timestamp::now());
+                    m.rule_eval_cache.insert(col_id, RuleEvalEntry { revision: rev, eval_gen, items });
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        self.rule_eval_cache.get(id).map(|e| e.items.clone()).unwrap_or_default()
+    }
+
+    pub fn create_collection(
+        &mut self,
+        name: &str,
+        color: Option<String>,
+        kind: CollectionKind,
+        cx: &mut Context<Self>,
+    ) -> Result<String, StoreError> {
+        let r = self.project.create_collection(name, color, kind);
+        if r.is_ok() {
+            cx.notify();
+        }
+        r
+    }
+
+    pub fn update_collection(
+        &mut self,
+        id: &str,
+        name: &str,
+        color: Option<String>,
+        kind: CollectionKind,
+        cx: &mut Context<Self>,
+    ) -> Result<(), StoreError> {
+        let r = self.project.update_collection(id, name, color, kind);
+        if r.is_ok() {
+            self.rule_eval_cache.remove(id);
+            self.rule_eval_pending.remove(id);
+            cx.notify();
+        }
+        r
+    }
+
+    pub fn delete_collection(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), StoreError> {
+        let r = self.project.delete_collection(id);
+        if r.is_ok() {
+            self.rule_eval_cache.remove(id);
+            self.rule_eval_pending.remove(id);
+            cx.notify();
+        }
+        r
+    }
+
+    pub fn reorder_collections(&mut self, ids: &[String], cx: &mut Context<Self>) -> Result<(), StoreError> {
+        let r = self.project.reorder_collections(ids);
+        if r.is_ok() {
+            cx.notify();
+        }
+        r
+    }
+
+    pub fn add_to_collection(&mut self, id: &str, items: &[ItemId], cx: &mut Context<Self>) -> Result<usize, StoreError> {
+        let r = self.project.add_to_collection(id, items);
+        if r.is_ok() {
+            cx.notify();
+        }
+        r
+    }
+
+    pub fn remove_from_collection(
+        &mut self,
+        id: &str,
+        items: &[ItemId],
+        cx: &mut Context<Self>,
+    ) -> Result<usize, StoreError> {
+        let r = self.project.remove_from_collection(id, items);
+        if r.is_ok() {
+            cx.notify();
+        }
+        r
+    }
+
+    pub fn reorder_collection_items(
+        &mut self,
+        id: &str,
+        visible_order: &[ItemId],
+        cx: &mut Context<Self>,
+    ) -> Result<(), StoreError> {
+        let r = self.project.reorder_collection_items(id, visible_order);
+        if r.is_ok() {
+            cx.notify();
+        }
+        r
+    }
+}
+
+fn non_trash_items(project: &Project) -> Vec<ItemId> {
+    let trash = &project.manifest().trash;
+    let mut out = Vec::new();
+    for root in project.roots() {
+        if root == *trash {
+            continue;
+        }
+        for id in project.subtree(&root) {
+            if project.item(&id).is_some_and(|i| i.kind != ItemKind::Root) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+fn doc_plain_text(doc: &Document) -> String {
+    doc.paragraphs().iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
 pub enum ExportText {
