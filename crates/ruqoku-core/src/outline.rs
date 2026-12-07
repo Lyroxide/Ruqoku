@@ -1,16 +1,16 @@
 //! Pure column configuration, sorting and tree projection for the Outline view (§6.3).
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::project::{ItemId, Project};
-use crate::timestamp::Timestamp;
+use crate::project::{CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomValue, ItemId, Project};
+use crate::timestamp::{Day, Timestamp};
 
-/// A built-in column of the Outline table (§6.3, OL-1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// A column of the Outline table (§6.3, OL-1, MD-7).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OutlineColumn {
     Title,
     Label,
@@ -23,6 +23,49 @@ pub enum OutlineColumn {
     IncludeInExport,
     Created,
     Modified,
+    Custom(Arc<str>),
+}
+
+impl Serialize for OutlineColumn {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            OutlineColumn::Title => s.serialize_str("title"),
+            OutlineColumn::Label => s.serialize_str("label"),
+            OutlineColumn::Status => s.serialize_str("status"),
+            OutlineColumn::Keywords => s.serialize_str("keywords"),
+            OutlineColumn::Chars => s.serialize_str("chars"),
+            OutlineColumn::TotalChars => s.serialize_str("total_chars"),
+            OutlineColumn::Target => s.serialize_str("target"),
+            OutlineColumn::Progress => s.serialize_str("progress"),
+            OutlineColumn::IncludeInExport => s.serialize_str("include_in_export"),
+            OutlineColumn::Created => s.serialize_str("created"),
+            OutlineColumn::Modified => s.serialize_str("modified"),
+            OutlineColumn::Custom(id) => s.collect_str(&format_args!("custom:{id}")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OutlineColumn {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        match s.as_str() {
+            "title" => Ok(OutlineColumn::Title),
+            "label" => Ok(OutlineColumn::Label),
+            "status" => Ok(OutlineColumn::Status),
+            "keywords" => Ok(OutlineColumn::Keywords),
+            "chars" => Ok(OutlineColumn::Chars),
+            "total_chars" => Ok(OutlineColumn::TotalChars),
+            "target" => Ok(OutlineColumn::Target),
+            "progress" => Ok(OutlineColumn::Progress),
+            "include_in_export" => Ok(OutlineColumn::IncludeInExport),
+            "created" => Ok(OutlineColumn::Created),
+            "modified" => Ok(OutlineColumn::Modified),
+            _ => match s.strip_prefix("custom:") {
+                Some(id) if !id.is_empty() => Ok(OutlineColumn::Custom(Arc::from(id))),
+                _ => Err(serde::de::Error::custom(format!("unknown outline column: {s:?}"))),
+            },
+        }
+    }
 }
 
 impl OutlineColumn {
@@ -40,7 +83,14 @@ impl OutlineColumn {
         OutlineColumn::Modified,
     ];
 
-    pub fn default_visible(self) -> bool {
+    pub fn custom_id(&self) -> Option<&str> {
+        match self {
+            OutlineColumn::Custom(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn default_visible(&self) -> bool {
         matches!(
             self,
             OutlineColumn::Title
@@ -52,7 +102,7 @@ impl OutlineColumn {
         )
     }
 
-    pub fn default_width(self) -> f32 {
+    pub fn default_width(&self) -> f32 {
         match self {
             OutlineColumn::Title => 280.0,
             OutlineColumn::Label => 120.0,
@@ -65,10 +115,27 @@ impl OutlineColumn {
             OutlineColumn::IncludeInExport => 68.0,
             OutlineColumn::Created => 140.0,
             OutlineColumn::Modified => 140.0,
+            OutlineColumn::Custom(_) => 120.0,
         }
     }
 
-    pub fn min_width(self) -> f32 {
+    pub fn default_width_for(&self, custom_fields: &[CustomField]) -> f32 {
+        match self {
+            OutlineColumn::Custom(id) => {
+                match custom_fields.iter().find(|f| f.id == id.as_ref()).map(|f| f.kind.field_type()) {
+                    Some(CustomFieldType::Text) => 140.0,
+                    Some(CustomFieldType::Number) => 88.0,
+                    Some(CustomFieldType::Date) => 110.0,
+                    Some(CustomFieldType::Checkbox) => 68.0,
+                    Some(CustomFieldType::Choice) => 120.0,
+                    None => self.default_width(),
+                }
+            }
+            _ => self.default_width(),
+        }
+    }
+
+    pub fn min_width(&self) -> f32 {
         match self {
             OutlineColumn::Title => 140.0,
             OutlineColumn::Label => 70.0,
@@ -81,25 +148,37 @@ impl OutlineColumn {
             OutlineColumn::IncludeInExport => 52.0,
             OutlineColumn::Created => 100.0,
             OutlineColumn::Modified => 100.0,
+            OutlineColumn::Custom(_) => 60.0,
         }
     }
 
-    pub fn max_width(self) -> f32 {
+    pub fn max_width(&self) -> f32 {
         match self {
             OutlineColumn::Title => 720.0,
             _ => 420.0,
         }
     }
 
-    pub fn is_required(self) -> bool {
+    pub fn is_required(&self) -> bool {
         matches!(self, OutlineColumn::Title)
     }
 
-    pub fn is_right_aligned(self) -> bool {
+    pub fn is_right_aligned(&self) -> bool {
         matches!(self, OutlineColumn::Chars | OutlineColumn::TotalChars | OutlineColumn::Target)
     }
 
-    pub fn label_key(self) -> &'static str {
+    pub fn is_right_aligned_for(&self, custom_fields: &[CustomField]) -> bool {
+        match self {
+            OutlineColumn::Chars | OutlineColumn::TotalChars | OutlineColumn::Target => true,
+            OutlineColumn::Custom(id) => custom_fields
+                .iter()
+                .find(|f| f.id == id.as_ref())
+                .is_some_and(|f| f.kind.field_type() == CustomFieldType::Number),
+            _ => false,
+        }
+    }
+
+    pub fn label_key(&self) -> &'static str {
         match self {
             OutlineColumn::Title => "outline.col.title",
             OutlineColumn::Label => "outline.col.label",
@@ -112,17 +191,23 @@ impl OutlineColumn {
             OutlineColumn::IncludeInExport => "outline.col.include_in_export",
             OutlineColumn::Created => "outline.col.created",
             OutlineColumn::Modified => "outline.col.modified",
+            OutlineColumn::Custom(_) => "",
         }
     }
 
-    fn clamp_width(self, width: f32) -> f32 {
+    fn clamp_width(&self, width: f32) -> f32 {
         let w = if width.is_finite() { width } else { self.default_width() };
+        w.clamp(self.min_width(), self.max_width())
+    }
+
+    fn clamp_width_for(&self, width: f32, custom_fields: &[CustomField]) -> f32 {
+        let w = if width.is_finite() { width } else { self.default_width_for(custom_fields) };
         w.clamp(self.min_width(), self.max_width())
     }
 }
 
 /// Visibility and width of one column in [`OutlineConfig`] (OL-1).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnSpec {
     pub column: OutlineColumn,
     pub visible: bool,
@@ -131,7 +216,9 @@ pub struct ColumnSpec {
 
 impl ColumnSpec {
     pub fn default_for(column: OutlineColumn) -> Self {
-        ColumnSpec { column, visible: column.default_visible(), width: column.default_width() }
+        let visible = column.default_visible();
+        let width = column.default_width();
+        ColumnSpec { column, visible, width }
     }
 }
 
@@ -155,11 +242,9 @@ fn deserialize_columns<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ColumnSpec
         .iter()
         .filter_map(|entry| {
             let raw: RawColumnSpec = serde_json::from_value(entry.clone()).ok()?;
-            Some(ColumnSpec {
-                column: raw.column,
-                visible: raw.visible.unwrap_or_else(|| raw.column.default_visible()),
-                width: raw.width.unwrap_or_else(|| raw.column.default_width()),
-            })
+            let visible = raw.visible.unwrap_or_else(|| raw.column.default_visible());
+            let width = raw.width.unwrap_or_else(|| raw.column.default_width());
+            Some(ColumnSpec { column: raw.column, visible, width })
         })
         .collect();
     Ok(cols)
@@ -183,23 +268,64 @@ impl Default for OutlineConfig {
 impl OutlineConfig {
     /// Returns a normalized configuration: duplicates dropped (keeping first),
     /// widths clamped (non-finite replaced by defaults), required columns forced
-    /// visible, and missing columns appended in canonical order.
+    /// visible, valid custom columns preserved, and missing built-in columns
+    /// appended in canonical order.
     pub fn sanitized(&self) -> OutlineConfig {
-        let mut seen = HashSet::with_capacity(OutlineColumn::ALL.len());
-        let mut columns = Vec::with_capacity(OutlineColumn::ALL.len());
+        let mut seen = HashSet::with_capacity(OutlineColumn::ALL.len() + self.columns.len());
+        let mut columns = Vec::with_capacity(OutlineColumn::ALL.len() + self.columns.len());
         for spec in &self.columns {
-            if !seen.insert(spec.column) {
+            if matches!(&spec.column, OutlineColumn::Custom(id) if id.is_empty()) {
+                continue;
+            }
+            if !seen.insert(spec.column.clone()) {
                 continue;
             }
             columns.push(ColumnSpec {
-                column: spec.column,
+                column: spec.column.clone(),
                 visible: if spec.column.is_required() { true } else { spec.visible },
                 width: spec.column.clamp_width(spec.width),
             });
         }
         for col in OutlineColumn::ALL {
-            if seen.insert(col) {
+            if seen.insert(col.clone()) {
                 columns.push(ColumnSpec::default_for(col));
+            }
+        }
+        OutlineConfig { columns, show_synopsis: self.show_synopsis }
+    }
+
+    /// Returns a normalized configuration reconciled against `custom_fields`:
+    /// deleted custom fields are dropped, and missing custom fields are
+    /// appended hidden with type-appropriate default widths.
+    pub fn sanitized_for(&self, custom_fields: &[CustomField]) -> OutlineConfig {
+        let valid_custom: HashSet<&str> = custom_fields.iter().map(|f| f.id.as_str()).collect();
+        let mut seen = HashSet::with_capacity(OutlineColumn::ALL.len() + custom_fields.len());
+        let mut columns = Vec::with_capacity(OutlineColumn::ALL.len() + custom_fields.len());
+        for spec in &self.columns {
+            if let OutlineColumn::Custom(id) = &spec.column
+                && !valid_custom.contains(id.as_ref())
+            {
+                continue;
+            }
+            if !seen.insert(spec.column.clone()) {
+                continue;
+            }
+            columns.push(ColumnSpec {
+                column: spec.column.clone(),
+                visible: if spec.column.is_required() { true } else { spec.visible },
+                width: spec.column.clamp_width_for(spec.width, custom_fields),
+            });
+        }
+        for col in OutlineColumn::ALL {
+            if seen.insert(col.clone()) {
+                columns.push(ColumnSpec::default_for(col));
+            }
+        }
+        for field in custom_fields {
+            let col = OutlineColumn::Custom(Arc::from(field.id.as_str()));
+            if seen.insert(col.clone()) {
+                let width = col.default_width_for(custom_fields);
+                columns.push(ColumnSpec { column: col, visible: false, width });
             }
         }
         OutlineConfig { columns, show_synopsis: self.show_synopsis }
@@ -207,6 +333,10 @@ impl OutlineConfig {
 
     pub fn visible_columns(&self) -> Vec<ColumnSpec> {
         self.sanitized().columns.into_iter().filter(|c| c.visible).collect()
+    }
+
+    pub fn visible_columns_for(&self, custom_fields: &[CustomField]) -> Vec<ColumnSpec> {
+        self.sanitized_for(custom_fields).columns.into_iter().filter(|c| c.visible).collect()
     }
 
     pub fn total_width(&self) -> f32 {
@@ -220,6 +350,11 @@ impl OutlineConfig {
         }
         if let Some(spec) = self.columns.iter_mut().find(|c| c.column == col) {
             spec.visible = !spec.visible;
+        } else if let OutlineColumn::Custom(id) = &col
+            && !id.is_empty()
+        {
+            let width = col.default_width();
+            self.columns.push(ColumnSpec { column: col, visible: true, width });
         }
     }
 
@@ -260,7 +395,7 @@ pub enum SortDirection {
     Descending,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OutlineSort {
     pub column: OutlineColumn,
     pub direction: SortDirection,
@@ -299,11 +434,12 @@ pub struct OutlineRow {
 }
 
 /// Footer totals across every item in the subject, counted once each (OL-6).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OutlineTotals {
     pub item_count: usize,
     pub total_chars: usize,
     pub total_target: usize,
+    pub custom_sums: BTreeMap<String, CustomNumber>,
 }
 
 /// Projected Outline view: visible rows, subject-wide totals and tree metadata.
@@ -324,6 +460,52 @@ struct Node {
     children: Vec<Node>,
 }
 
+struct ProjectionAcc<'a> {
+    number_fields: Vec<&'a CustomField>,
+    num_values: Vec<Vec<CustomNumber>>,
+    totals: OutlineTotals,
+    all_items: Vec<ItemId>,
+    containers: Vec<ItemId>,
+}
+
+impl<'a> ProjectionAcc<'a> {
+    fn new(project: &'a Project) -> Self {
+        let number_fields: Vec<&CustomField> = project
+            .manifest()
+            .custom_fields
+            .iter()
+            .filter(|f| f.kind.field_type() == CustomFieldType::Number)
+            .collect();
+        let num_values = vec![Vec::new(); number_fields.len()];
+        ProjectionAcc {
+            number_fields,
+            num_values,
+            totals: OutlineTotals::default(),
+            all_items: Vec::new(),
+            containers: Vec::new(),
+        }
+    }
+
+    fn accumulate_custom_numbers(&mut self, project: &Project, id: &ItemId) {
+        let Some(item) = project.item(id) else {
+            return;
+        };
+        for (i, field) in self.number_fields.iter().enumerate() {
+            if let Some(CustomValue::Number(n)) = item.custom_value(field) {
+                self.num_values[i].push(n);
+            }
+        }
+    }
+
+    fn finalize_custom_sums(&mut self) {
+        for (field, values) in self.number_fields.iter().zip(&self.num_values) {
+            if let Some(n) = CustomNumber::sum(values.iter().copied()) {
+                self.totals.custom_sums.insert(field.id.clone(), n);
+            }
+        }
+    }
+}
+
 /// Projects `subject` into visible rows, totals, item inventory and reorder target (§6.3).
 pub fn build_projection(
     project: &Project,
@@ -333,31 +515,35 @@ pub fn build_projection(
     metrics: &impl Fn(&ItemId) -> RowMetrics,
 ) -> OutlineProjection {
     let (top_ids, reorder_parent) = resolve_subject(project, subject);
-    let mut totals = OutlineTotals::default();
+    let mut acc = ProjectionAcc::new(project);
     if let Some(subject_item) = &reorder_parent {
-        totals.total_chars = metrics(subject_item).chars;
-        totals.total_target = project.item(subject_item).and_then(|i| i.target).map_or(0, |t| t.chars());
+        acc.totals.total_chars = metrics(subject_item).chars;
+        acc.totals.total_target = project.item(subject_item).and_then(|i| i.target).map_or(0, |t| t.chars());
+        acc.accumulate_custom_numbers(project, subject_item);
     }
     if top_ids.is_empty() {
-        return OutlineProjection { totals, reorder_parent, ..OutlineProjection::default() };
+        acc.finalize_custom_sums();
+        return OutlineProjection { totals: acc.totals, reorder_parent, ..OutlineProjection::default() };
     }
 
-    let mut all_items = Vec::new();
-    let mut containers = Vec::new();
-    let mut roots: Vec<Node> = top_ids
-        .iter()
-        .map(|id| build_node(project, id, metrics, &mut totals, &mut all_items, &mut containers))
-        .collect();
+    let mut roots: Vec<Node> = top_ids.iter().map(|id| build_node(project, id, metrics, &mut acc)).collect();
+    acc.finalize_custom_sums();
 
     if let Some(s) = sort {
         let ctx = SortContext::new(project, s);
         sort_nodes(&mut roots, &ctx);
     }
 
-    let mut rows = Vec::with_capacity(all_items.len());
+    let mut rows = Vec::with_capacity(acc.all_items.len());
     flatten(&roots, 0, collapsed, &mut rows);
 
-    OutlineProjection { rows, totals, all_items, containers, reorder_parent }
+    OutlineProjection {
+        rows,
+        totals: acc.totals,
+        all_items: acc.all_items,
+        containers: acc.containers,
+        reorder_parent,
+    }
 }
 
 fn resolve_subject(project: &Project, subject: &[ItemId]) -> (Vec<ItemId>, Option<ItemId>) {
@@ -402,16 +588,15 @@ fn build_node(
     project: &Project,
     id: &ItemId,
     metrics: &impl Fn(&ItemId) -> RowMetrics,
-    totals: &mut OutlineTotals,
-    all_items: &mut Vec<ItemId>,
-    containers: &mut Vec<ItemId>,
+    acc: &mut ProjectionAcc<'_>,
 ) -> Node {
     let m = metrics(id);
     let target = project.item(id).and_then(|i| i.target).map_or(0, |t| t.chars());
-    totals.item_count += 1;
-    totals.total_chars += m.chars;
-    totals.total_target += target;
-    all_items.push(id.clone());
+    acc.totals.item_count += 1;
+    acc.totals.total_chars += m.chars;
+    acc.totals.total_target += target;
+    acc.accumulate_custom_numbers(project, id);
+    acc.all_items.push(id.clone());
 
     let trash = &project.manifest().trash;
     let mut children = Vec::new();
@@ -420,12 +605,12 @@ fn build_node(
         if child_id == trash {
             continue;
         }
-        let child = build_node(project, child_id, metrics, totals, all_items, containers);
+        let child = build_node(project, child_id, metrics, acc);
         sub_chars += child.total_chars;
         children.push(child);
     }
     if !children.is_empty() {
-        containers.push(id.clone());
+        acc.containers.push(id.clone());
     }
     Node { id: id.clone(), own_chars: m.chars, total_chars: m.chars + sub_chars, modified: m.modified, children }
 }
@@ -436,6 +621,8 @@ struct SortContext<'a> {
     label_idx: HashMap<&'a str, usize>,
     status_idx: HashMap<&'a str, usize>,
     keyword_info: HashMap<&'a str, (usize, &'a str)>,
+    custom_field: Option<&'a CustomField>,
+    choice_idx: HashMap<&'a str, usize>,
 }
 
 impl<'a> SortContext<'a> {
@@ -456,12 +643,19 @@ impl<'a> SortContext<'a> {
         } else {
             HashMap::new()
         };
-        SortContext { project, sort, label_idx, status_idx, keyword_info }
+        let custom_field = sort.column.custom_id().and_then(|id| m.custom_field(id));
+        let choice_idx = match custom_field {
+            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. }) => {
+                opts.iter().enumerate().map(|(i, o)| (o.id.as_str(), i)).collect()
+            }
+            _ => HashMap::new(),
+        };
+        SortContext { project, sort, label_idx, status_idx, keyword_info, custom_field, choice_idx }
     }
 
     fn key(&self, node: &Node) -> SortKey<'a> {
         let item = self.project.item(&node.id);
-        match self.sort.column {
+        match &self.sort.column {
             OutlineColumn::Title => {
                 let raw = item.map_or("", |i| i.title.as_str());
                 SortKey::Title(raw.to_lowercase(), raw)
@@ -503,6 +697,37 @@ impl<'a> SortContext<'a> {
             OutlineColumn::IncludeInExport => SortKey::Bool(item.is_some_and(|i| i.include_in_export)),
             OutlineColumn::Created => SortKey::OptTimestamp(item.and_then(|i| i.created)),
             OutlineColumn::Modified => SortKey::OptTimestamp(node.modified),
+            OutlineColumn::Custom(_) => match self.custom_field {
+                None => SortKey::Equal,
+                Some(field) => match &field.kind {
+                    CustomFieldKind::Text => match item.and_then(|i| i.custom_value(field)) {
+                        Some(CustomValue::Text(s)) => SortKey::OptText(Some((s.to_lowercase(), s))),
+                        _ => SortKey::OptText(None),
+                    },
+                    CustomFieldKind::Number => match item.and_then(|i| i.custom_value(field)) {
+                        Some(CustomValue::Number(n)) => SortKey::OptNumber(Some(n)),
+                        _ => SortKey::OptNumber(None),
+                    },
+                    CustomFieldKind::Date => match item.and_then(|i| i.custom_value(field)) {
+                        Some(CustomValue::Date(d)) => SortKey::OptDay(Some(d)),
+                        _ => SortKey::OptDay(None),
+                    },
+                    CustomFieldKind::Checkbox => {
+                        let checked = matches!(
+                            item.and_then(|i| i.custom_value(field)),
+                            Some(CustomValue::Checkbox(true))
+                        );
+                        SortKey::Bool(checked)
+                    }
+                    CustomFieldKind::Choice(_) => {
+                        let idx = match item.and_then(|i| i.custom_value(field)) {
+                            Some(CustomValue::Choice(opt_id)) => self.choice_idx.get(opt_id.as_str()).copied(),
+                            _ => None,
+                        };
+                        SortKey::OptUsize(idx)
+                    }
+                },
+            },
         }
     }
 }
@@ -512,9 +737,12 @@ enum SortKey<'a> {
     Usize(usize),
     OptUsize(Option<usize>),
     OptF64(Option<f64>),
+    OptNumber(Option<CustomNumber>),
+    OptDay(Option<Day>),
     Bool(bool),
     OptTimestamp(Option<Timestamp>),
     OptText(Option<(String, String)>),
+    Equal,
 }
 
 impl SortKey<'_> {
@@ -526,11 +754,14 @@ impl SortKey<'_> {
             (SortKey::Usize(a), SortKey::Usize(b)) => apply_dir(a.cmp(b), dir),
             (SortKey::OptUsize(a), SortKey::OptUsize(b)) => cmp_opt(*a, *b, dir, |x, y| x.cmp(&y)),
             (SortKey::OptF64(a), SortKey::OptF64(b)) => cmp_opt(*a, *b, dir, |x, y| x.total_cmp(&y)),
+            (SortKey::OptNumber(a), SortKey::OptNumber(b)) => cmp_opt(*a, *b, dir, |x, y| x.cmp(&y)),
+            (SortKey::OptDay(a), SortKey::OptDay(b)) => cmp_opt(*a, *b, dir, |x, y| x.cmp(&y)),
             (SortKey::Bool(a), SortKey::Bool(b)) => apply_dir(a.cmp(b), dir),
             (SortKey::OptTimestamp(a), SortKey::OptTimestamp(b)) => cmp_opt(*a, *b, dir, |x, y| x.cmp(&y)),
             (SortKey::OptText(a), SortKey::OptText(b)) => {
                 cmp_opt(a.as_ref(), b.as_ref(), dir, |(al, ar), (bl, br)| al.cmp(bl).then_with(|| ar.cmp(br)))
             }
+            (SortKey::Equal, SortKey::Equal) => Ordering::Equal,
             _ => Ordering::Equal,
         }
     }
@@ -692,7 +923,7 @@ mod tests {
 
         let s = OutlineSort::cycle(None, OutlineColumn::Chars);
         let s = OutlineSort::cycle(s, OutlineColumn::Chars);
-        assert_eq!(s.unwrap().direction, SortDirection::Descending);
+        assert_eq!(s.as_ref().unwrap().direction, SortDirection::Descending);
         let switched = OutlineSort::cycle(s, OutlineColumn::Target);
         assert_eq!(switched, Some(OutlineSort { column: OutlineColumn::Target, direction: SortDirection::Ascending }));
     }
@@ -743,7 +974,8 @@ mod tests {
                 OutlineRow { id: ch2.clone(), depth: 0, has_children: false, expanded: true, own_chars: 200, total_chars: 200 },
             ]
         );
-        let expected_totals = OutlineTotals { item_count: 5, total_chars: 1350, total_target: 3500 };
+        let expected_totals =
+            OutlineTotals { item_count: 5, total_chars: 1350, total_target: 3500, custom_sums: BTreeMap::new() };
         assert_eq!(expanded.totals, expected_totals);
         assert_eq!(expanded.all_items, vec![ch1.clone(), s1.clone(), sub.clone(), s2.clone(), ch2.clone()]);
         assert_eq!(expanded.containers, vec![sub.clone(), ch1.clone()]);
@@ -767,10 +999,16 @@ mod tests {
             folder_proj.rows.iter().map(|r| (&r.id, r.depth)).collect::<Vec<_>>(),
             vec![(&s1, 0), (&sub, 0), (&s2, 1)]
         );
-        assert_eq!(folder_proj.totals, OutlineTotals { item_count: 3, total_chars: 1150, total_target: 3500 });
+        assert_eq!(
+            folder_proj.totals,
+            OutlineTotals { item_count: 3, total_chars: 1150, total_target: 3500, custom_sums: BTreeMap::new() }
+        );
         let leaf_proj = build_projection(&p, std::slice::from_ref(&ch2), &HashSet::new(), None, &metrics);
         assert!(leaf_proj.rows.is_empty());
-        assert_eq!(leaf_proj.totals, OutlineTotals { item_count: 0, total_chars: 200, total_target: 0 });
+        assert_eq!(
+            leaf_proj.totals,
+            OutlineTotals { item_count: 0, total_chars: 200, total_target: 0, custom_sums: BTreeMap::new() }
+        );
 
         let multi = build_projection(
             &p,
@@ -992,5 +1230,153 @@ mod tests {
         );
         assert_eq!(proj_collapsed.rows.len(), 40);
         assert_eq!(proj_collapsed.totals, proj.totals);
+    }
+
+    #[test]
+    fn outline_config_custom_columns_serialization_sanitization_and_interleaving() {
+        let fields = vec![
+            CustomField { id: "cf-text".into(), name: "Memo".into(), kind: CustomFieldKind::Text },
+            CustomField { id: "cf-num".into(), name: "Order".into(), kind: CustomFieldKind::Number },
+            CustomField { id: "cf-date".into(), name: "Date".into(), kind: CustomFieldKind::Date },
+            CustomField { id: "cf-check".into(), name: "Done".into(), kind: CustomFieldKind::Checkbox },
+            CustomField { id: "cf-choice".into(), name: "Place".into(), kind: CustomFieldKind::Choice(vec![]) },
+        ];
+
+        assert_eq!(OutlineColumn::Custom(Arc::from("cf-num")).custom_id(), Some("cf-num"));
+        assert_eq!(OutlineColumn::Title.custom_id(), None);
+        assert_eq!(OutlineColumn::Custom(Arc::from("cf-num")).label_key(), "");
+        assert!(OutlineColumn::Custom(Arc::from("cf-num")).is_right_aligned_for(&fields));
+        assert!(!OutlineColumn::Custom(Arc::from("cf-text")).is_right_aligned_for(&fields));
+
+        let json = r#"{
+            "columns": [
+                {"column": "title", "visible": true, "width": 260.0},
+                {"column": "custom:cf-num", "visible": true, "width": 100.0},
+                {"column": "custom:deleted-field", "visible": true, "width": 120.0},
+                {"column": "custom:", "visible": true, "width": 120.0},
+                {"column": "future_custom", "visible": true, "width": 150.0},
+                {"column": "label", "visible": true, "width": 120.0}
+            ],
+            "show_synopsis": true
+        }"#;
+        let parsed: OutlineConfig = serde_json::from_str(json).unwrap();
+        let san = parsed.sanitized();
+        assert!(san.columns.iter().any(|c| c.column == OutlineColumn::Custom(Arc::from("cf-num"))));
+        assert!(san.columns.iter().any(|c| c.column == OutlineColumn::Custom(Arc::from("deleted-field"))));
+        assert!(!san.columns.iter().any(|c| c.column.custom_id() == Some("")));
+
+        let reconciled = parsed.sanitized_for(&fields);
+        assert!(!reconciled.columns.iter().any(|c| c.column.custom_id() == Some("deleted-field")));
+        assert_eq!(reconciled.columns[0].column, OutlineColumn::Title);
+        assert_eq!(reconciled.columns[1].column, OutlineColumn::Custom(Arc::from("cf-num")));
+        assert!(reconciled.columns[1].visible);
+        assert_eq!(reconciled.columns[2].column, OutlineColumn::Label);
+
+        let width_of = |id: &str| {
+            let spec = reconciled.columns.iter().find(|c| c.column.custom_id() == Some(id)).unwrap();
+            (spec.visible, spec.width)
+        };
+        assert_eq!(width_of("cf-text"), (false, 140.0));
+        assert_eq!(width_of("cf-num"), (true, 100.0));
+        assert_eq!(width_of("cf-date"), (false, 110.0));
+        assert_eq!(width_of("cf-check"), (false, 68.0));
+        assert_eq!(width_of("cf-choice"), (false, 120.0));
+
+        let serialized = serde_json::to_string(&reconciled).unwrap();
+        assert!(serialized.contains("\"custom:cf-num\""), "{serialized}");
+        let back: OutlineConfig = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(back.sanitized_for(&fields), reconciled);
+
+        let visible: Vec<OutlineColumn> = reconciled.visible_columns_for(&fields).into_iter().map(|c| c.column).collect();
+        assert!(visible.contains(&OutlineColumn::Custom(Arc::from("cf-num"))));
+        assert!(!visible.contains(&OutlineColumn::Custom(Arc::from("cf-text"))));
+    }
+
+    #[test]
+    fn outline_projection_sorts_all_custom_field_types_and_sums_numbers() {
+        let (_tmp, mut p) = test_project();
+        let ms = p.manifest().manuscript.clone();
+
+        let f_text = p.add_custom_field("Memo", CustomFieldType::Text).unwrap();
+        let f_num = p.add_custom_field("Score", CustomFieldType::Number).unwrap();
+        let f_num_empty = p.add_custom_field("UnusedNum", CustomFieldType::Number).unwrap();
+        let f_date = p.add_custom_field("Date", CustomFieldType::Date).unwrap();
+        let f_check = p.add_custom_field("Done", CustomFieldType::Checkbox).unwrap();
+        let f_choice = p.add_custom_field("Place", CustomFieldType::Choice).unwrap();
+        let opt_0 = p.add_choice_option(&f_choice, "Kyoto", None).unwrap();
+        let opt_1 = p.add_choice_option(&f_choice, "Tokyo", None).unwrap();
+        let opt_2 = p.add_choice_option(&f_choice, "Osaka", None).unwrap();
+
+        let a = p.create_item(ItemKind::Folder, "A", Place::LastIn(ms.clone())).unwrap();
+        let a_child = p.create_item(ItemKind::Text, "A1", Place::LastIn(a.clone())).unwrap();
+        let b = p.create_item(ItemKind::Text, "B", Place::LastIn(ms.clone())).unwrap();
+        let c = p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone())).unwrap();
+        let d = p.create_item(ItemKind::Text, "D", Place::LastIn(ms.clone())).unwrap();
+
+        p.set_meta(std::slice::from_ref(&a), MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("beta".into())) }).unwrap();
+        p.set_meta(std::slice::from_ref(&b), MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("Alpha".into())) }).unwrap();
+        p.set_meta(std::slice::from_ref(&c), MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("alpha".into())) }).unwrap();
+
+        p.set_meta(std::slice::from_ref(&a), MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Number(CustomNumber::new(10.5).unwrap())) }).unwrap();
+        p.set_meta(std::slice::from_ref(&a_child), MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Number(CustomNumber::new(20.0).unwrap())) }).unwrap();
+        p.set_meta(std::slice::from_ref(&b), MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Number(CustomNumber::new(-2.5).unwrap())) }).unwrap();
+        p.set_meta(std::slice::from_ref(&c), MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Number(CustomNumber::new(0.0).unwrap())) }).unwrap();
+
+        let d1 = Day::from_calendar_date(2024, time::Month::January, 1).unwrap();
+        let d2 = Day::from_calendar_date(2025, time::Month::May, 1).unwrap();
+        let d3 = Day::from_calendar_date(2026, time::Month::January, 1).unwrap();
+        p.set_meta(std::slice::from_ref(&a), MetaChange::Custom { field: f_date.clone(), value: Some(CustomValue::Date(d2)) }).unwrap();
+        p.set_meta(std::slice::from_ref(&b), MetaChange::Custom { field: f_date.clone(), value: Some(CustomValue::Date(d1)) }).unwrap();
+        p.set_meta(std::slice::from_ref(&d), MetaChange::Custom { field: f_date.clone(), value: Some(CustomValue::Date(d3)) }).unwrap();
+
+        p.set_meta(std::slice::from_ref(&b), MetaChange::Custom { field: f_check.clone(), value: Some(CustomValue::Checkbox(true)) }).unwrap();
+        p.set_meta(std::slice::from_ref(&d), MetaChange::Custom { field: f_check.clone(), value: Some(CustomValue::Checkbox(true)) }).unwrap();
+
+        p.set_meta(std::slice::from_ref(&a), MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt_2)) }).unwrap();
+        p.set_meta(std::slice::from_ref(&b), MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt_0)) }).unwrap();
+        p.set_meta(std::slice::from_ref(&c), MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt_1)) }).unwrap();
+
+        let metrics = |_: &ItemId| RowMetrics::default();
+        let collapsed: HashSet<ItemId> = [a.clone()].into_iter().collect();
+
+        let exp = build_projection(&p, std::slice::from_ref(&ms), &HashSet::new(), None, &metrics);
+        let col = build_projection(&p, std::slice::from_ref(&ms), &collapsed, None, &metrics);
+        assert_eq!(exp.totals.custom_sums.get(&f_num), Some(&CustomNumber::new(28.0).unwrap()));
+        assert_eq!(exp.totals.custom_sums.get(&f_num_empty), None);
+        assert_eq!(col.totals.custom_sums, exp.totals.custom_sums);
+
+        let folder_proj = build_projection(&p, std::slice::from_ref(&a), &HashSet::new(), None, &metrics);
+        assert_eq!(folder_proj.totals.custom_sums.get(&f_num), Some(&CustomNumber::new(30.5).unwrap()));
+        let leaf_proj = build_projection(&p, std::slice::from_ref(&b), &HashSet::new(), None, &metrics);
+        assert_eq!(leaf_proj.totals.custom_sums.get(&f_num), Some(&CustomNumber::new(-2.5).unwrap()));
+
+        let top_ids = |field_id: &str, dir| {
+            let proj = build_projection(
+                &p,
+                std::slice::from_ref(&ms),
+                &collapsed,
+                Some(OutlineSort { column: OutlineColumn::Custom(Arc::from(field_id)), direction: dir }),
+                &metrics,
+            );
+            proj.rows.into_iter().map(|r| r.id).collect::<Vec<_>>()
+        };
+
+        assert_eq!(top_ids(&f_text, SortDirection::Ascending), vec![b.clone(), c.clone(), a.clone(), d.clone()]);
+        assert_eq!(top_ids(&f_text, SortDirection::Descending), vec![a.clone(), c.clone(), b.clone(), d.clone()]);
+
+        assert_eq!(top_ids(&f_num, SortDirection::Ascending), vec![b.clone(), c.clone(), a.clone(), d.clone()]);
+        assert_eq!(top_ids(&f_num, SortDirection::Descending), vec![a.clone(), c.clone(), b.clone(), d.clone()]);
+
+        assert_eq!(top_ids(&f_date, SortDirection::Ascending), vec![b.clone(), a.clone(), d.clone(), c.clone()]);
+        assert_eq!(top_ids(&f_date, SortDirection::Descending), vec![d.clone(), a.clone(), b.clone(), c.clone()]);
+
+        assert_eq!(top_ids(&f_check, SortDirection::Ascending), vec![a.clone(), c.clone(), b.clone(), d.clone()]);
+        assert_eq!(top_ids(&f_check, SortDirection::Descending), vec![b.clone(), d.clone(), a.clone(), c.clone()]);
+
+        assert_eq!(top_ids(&f_choice, SortDirection::Ascending), vec![b.clone(), c.clone(), a.clone(), d.clone()]);
+        assert_eq!(top_ids(&f_choice, SortDirection::Descending), vec![a.clone(), c.clone(), b.clone(), d.clone()]);
+
+        assert_eq!(top_ids("deleted-id", SortDirection::Ascending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
+        assert_eq!(top_ids("deleted-id", SortDirection::Descending), vec![a, b, c, d]);
     }
 }

@@ -525,7 +525,7 @@ impl Workspace {
                 self.save_state(cx);
             }
             PaneEvent::OutlineConfigChanged(config) => {
-                let clean = config.sanitized();
+                let clean = config.sanitized_for(&self.project.read(cx).project().manifest().custom_fields);
                 self.state.outline = clean.clone();
                 for p in self.panes() {
                     p.update(cx, |p, cx| p.set_outline_config(clean.clone(), cx));

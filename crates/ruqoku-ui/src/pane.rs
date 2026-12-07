@@ -194,6 +194,7 @@ impl Pane {
                 }
             }),
         ];
+        let outline_config = outline_config.sanitized_for(&project.read(cx).project().manifest().custom_fields);
         Pane {
             project,
             notices,
@@ -207,7 +208,7 @@ impl Pane {
             zoom: if state.zoom > 0.0 { state.zoom.clamp(0.5, 3.0) } else { 1.0 },
             carets: state.carets.clone(),
             cards_layout: cards_layout.clamped(),
-            outline_config: outline_config.sanitized(),
+            outline_config,
             open_in_other: state.open_in_other,
             slider_bounds: Rc::new(Cell::new(Bounds::default())),
             marked: false,
@@ -434,7 +435,7 @@ impl Pane {
     }
 
     pub fn set_outline_config(&mut self, config: OutlineConfig, cx: &mut Context<Self>) {
-        let clean = config.sanitized();
+        let clean = config.sanitized_for(&self.project.read(cx).project().manifest().custom_fields);
         self.outline_config = clean.clone();
         if let PaneContent::Outline { view, .. } = &self.content {
             view.update(cx, |v, cx| v.set_config(clean, cx));
@@ -443,9 +444,10 @@ impl Pane {
     }
 
     fn update_outline_config(&mut self, f: impl FnOnce(&mut OutlineConfig), cx: &mut Context<Self>) {
-        let mut next = self.outline_config.clone();
+        let custom_fields = self.project.read(cx).project().manifest().custom_fields.clone();
+        let mut next = self.outline_config.sanitized_for(&custom_fields);
         f(&mut next);
-        next = next.sanitized();
+        next = next.sanitized_for(&custom_fields);
         if next != self.outline_config {
             self.set_outline_config(next.clone(), cx);
             cx.emit(PaneEvent::OutlineConfigChanged(next));
@@ -748,7 +750,7 @@ impl Pane {
                     cx.emit(PaneEvent::OpenInOther(id.clone()));
                 }
                 OutlineEvent::ConfigChanged(cfg) => {
-                    let clean = cfg.sanitized();
+                    let clean = cfg.sanitized_for(&this.project.read(cx).project().manifest().custom_fields);
                     this.outline_config = clean.clone();
                     cx.emit(PaneEvent::OutlineConfigChanged(clean));
                 }
@@ -2032,14 +2034,20 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let lang = cx.lang();
-        let config = self.outline_config.sanitized();
         let manifest = self.project.read(cx).project().manifest().clone();
+        let config = self.outline_config.sanitized_for(&manifest.custom_fields);
         let weak = cx.entity().downgrade();
-        let cols: Vec<(ruqoku_core::outline::OutlineColumn, String, bool)> = config
+        let builtin_cols: Vec<(ruqoku_core::outline::OutlineColumn, String, bool)> = config
             .columns
             .iter()
-            .filter(|spec| !spec.column.is_required())
-            .map(|spec| (spec.column, outline::column_title(spec.column, &manifest, lang), spec.visible))
+            .filter(|spec| !spec.column.is_required() && spec.column.custom_id().is_none())
+            .map(|spec| (spec.column.clone(), outline::column_title(&spec.column, &manifest, lang), spec.visible))
+            .collect();
+        let custom_cols: Vec<(ruqoku_core::outline::OutlineColumn, String, bool)> = config
+            .columns
+            .iter()
+            .filter(|spec| spec.column.custom_id().is_some())
+            .map(|spec| (spec.column.clone(), outline::column_title(&spec.column, &manifest, lang), spec.visible))
             .collect();
         let show_synopsis = config.show_synopsis;
         let show_syn_label = lang.t("outline.show_synopsis");
@@ -2050,16 +2058,34 @@ impl Pane {
             .xsmall()
             .label(lang.t("outline.columns"))
             .dropdown_menu(move |mut menu, _, _| {
-                for (col, label, visible) in &cols {
-                    let col = *col;
+                for (col, label, visible) in &builtin_cols {
+                    let col = col.clone();
                     let w = weak.clone();
                     menu = menu.item(
                         PopupMenuItem::new(label.clone())
                             .checked(*visible)
                             .on_click(move |_, _, cx| {
+                                let col = col.clone();
                                 let _ = w.update(cx, |p, cx| p.update_outline_config(|cfg| cfg.toggle_column(col), cx));
                             }),
                     );
+                }
+                if !custom_cols.is_empty() {
+                    menu = menu.separator();
+                    for (col, label, visible) in &custom_cols {
+                        let col = col.clone();
+                        let w = weak.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(*visible)
+                                .on_click(move |_, _, cx| {
+                                    let col = col.clone();
+                                    let _ = w.update(cx, |p, cx| {
+                                        p.update_outline_config(|cfg| cfg.toggle_column(col), cx)
+                                    });
+                                }),
+                        );
+                    }
                 }
                 let w_syn = weak.clone();
                 let w_reset = weak.clone();

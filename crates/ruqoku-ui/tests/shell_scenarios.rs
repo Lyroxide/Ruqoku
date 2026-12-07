@@ -5658,7 +5658,7 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     win.with(cx, frame);
 
     let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
-    let expected_totals = OutlineTotals { item_count: 6, total_chars: 17, total_target: 3500 };
+    let expected_totals = OutlineTotals { item_count: 6, total_chars: 17, total_target: 3500, ..Default::default() };
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 6);
     assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
     let ch1_row = outline.read_with(cx, |v, _| v.rows().iter().find(|r| r.id == ch1).cloned()).unwrap();
@@ -5724,7 +5724,7 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 3);
     assert_eq!(
         outline.read_with(cx, |v, _| v.totals()),
-        OutlineTotals { item_count: 3, total_chars: 12, total_target: 3500 }
+        OutlineTotals { item_count: 3, total_chars: 12, total_target: 3500, ..Default::default() }
     );
 
     // Typing into ch1's own text in another pane updates that footer.
@@ -6956,5 +6956,551 @@ fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext
     sw.click_on(cx, "focus-default-reset");
     assert_eq!(default(cx), "paper", "reset to Paper (§15)");
     sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue};
+    use ruqoku_core::timestamp::{Day, Month};
+
+    let (f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(config.path().join("settings.toml"), config.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let project = win.project(cx);
+    let weak = project.downgrade();
+    let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    sw.with(cx, |w, _| w.activate_window());
+    page.update(cx, |p, w, cx| p.show_project(w, cx)).unwrap();
+    cx.run_until_parked();
+    sw.with(cx, frame);
+
+    let cf = page.read_with(cx, |p, _| p.custom_fields().unwrap().clone()).unwrap();
+    let manifest = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().manifest().clone());
+    let retype = |cx: &mut TestAppContext, input: &Entity<InputState>, typed: &str| {
+        sw.with(cx, |w, cx| {
+            input.update(cx, |s, cx| {
+                s.focus(w, cx);
+                s.select_all(w, cx);
+            });
+            frame(w, cx);
+        });
+        sw.type_text(cx, typed);
+        sw.press(cx, "enter");
+    };
+
+    // Add all 5 field types (MD-6).
+    let f_text = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Text, w, cx))).unwrap();
+    let f_num = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Number, w, cx))).unwrap();
+    let f_date = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Date, w, cx))).unwrap();
+    let f_cb = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Checkbox, w, cx))).unwrap();
+    let f_choice = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Choice, w, cx))).unwrap();
+    sw.with(cx, frame);
+    assert_eq!(manifest(cx).custom_fields.len(), 5);
+
+    // Rename fields via their inputs; duplicate name is rejected and reverted.
+    let rename_field = |cx: &mut TestAppContext, id: &str, name: &str| {
+        let input = cf.read_with(cx, |s, _| s.field_name_input(id).unwrap());
+        retype(cx, &input, name);
+    };
+    rename_field(cx, &f_text, "場所");
+    rename_field(cx, &f_num, "ページ数");
+    rename_field(cx, &f_date, "作中日付");
+    rename_field(cx, &f_cb, "推敲済");
+    rename_field(cx, &f_choice, "視点");
+    assert_eq!(manifest(cx).custom_field(&f_text).unwrap().name, "場所");
+    assert_eq!(manifest(cx).custom_field(&f_choice).unwrap().name, "視点");
+
+    rename_field(cx, &f_num, "場所");
+    assert_eq!(manifest(cx).custom_field(&f_num).unwrap().name, "ページ数", "duplicate rejected");
+    let taken = cx.update(|cx| cx.t("tree.error.name_taken"));
+    assert_eq!(cf.read_with(cx, |s, cx| s.error(cx)), Some(taken));
+
+    // Add, rename, recolour, and reorder Choice options.
+    let opt1 = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_option(&f_choice, w, cx))).unwrap();
+    let opt2 = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_option(&f_choice, w, cx))).unwrap();
+    sw.with(cx, frame);
+    let opt1_in = cf.read_with(cx, |s, _| s.option_name_input(&f_choice, &opt1).unwrap());
+    let opt2_in = cf.read_with(cx, |s, _| s.option_name_input(&f_choice, &opt2).unwrap());
+    retype(cx, &opt1_in, "太郎");
+    retype(cx, &opt2_in, "花子");
+    cf.update(cx, |s, cx| s.recolor_option(&f_choice, &opt1, None, cx));
+    assert_eq!(manifest(cx).custom_field(&f_choice).unwrap().option(&opt1).unwrap().color, None);
+    cf.update(cx, |s, cx| s.set_default_option_color(&f_choice, &opt1, cx));
+    assert!(manifest(cx).custom_field(&f_choice).unwrap().option(&opt1).unwrap().color.is_some());
+    cf.update(cx, |s, cx| s.shift_option(&f_choice, &opt1, 1, cx));
+    let opt_ids: Vec<String> =
+        manifest(cx).custom_field(&f_choice).unwrap().kind.options().iter().map(|o| o.id.clone()).collect();
+    assert_eq!(opt_ids, vec![opt2.clone(), opt1.clone()]);
+
+    // Reorder fields.
+    cf.update(cx, |s, cx| s.shift_field(&f_text, 1, cx));
+    assert_eq!(manifest(cx).custom_fields[0].id, f_num);
+    assert_eq!(manifest(cx).custom_fields[1].id, f_text);
+
+    // Assign values to item A, then rename the Text field and verify value persists by ID.
+    let day = Day::from_calendar_date(2026, Month::May, 10).unwrap();
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| {
+            p.set_meta(
+                std::slice::from_ref(&f.a),
+                MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("京都".into())) },
+            )?;
+            p.set_meta(
+                std::slice::from_ref(&f.a),
+                MetaChange::Custom {
+                    field: f_num.clone(),
+                    value: Some(CustomValue::Number(CustomNumber::new(12.5).unwrap())),
+                },
+            )?;
+            p.set_meta(
+                std::slice::from_ref(&f.a),
+                MetaChange::Custom { field: f_date.clone(), value: Some(CustomValue::Date(day)) },
+            )?;
+            p.set_meta(
+                std::slice::from_ref(&f.a),
+                MetaChange::Custom { field: f_cb.clone(), value: Some(CustomValue::Checkbox(true)) },
+            )?;
+            p.set_meta(
+                std::slice::from_ref(&f.a),
+                MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt1.clone())) },
+            )
+        })
+        .unwrap();
+    });
+    rename_field(cx, &f_text, "舞台");
+    let text_val = project.read_with(cx, |m, _| {
+        let p = m.project();
+        p.item(&f.a).unwrap().custom_value(p.manifest().custom_field(&f_text).unwrap())
+    });
+    assert_eq!(text_val, Some(CustomValue::Text("京都".into())));
+
+    // Delete in-use Choice option: Cancel keeps it, Delete removes it and clears item value.
+    let (delete, cancel) = cx.update(|cx| (cx.t("inspector.delete"), cx.t("common.cancel")));
+    sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.delete_option(f_choice.clone(), opt1.clone(), w, cx)));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(&cancel);
+    cx.run_until_parked();
+    assert!(manifest(cx).custom_field(&f_choice).unwrap().option(&opt1).is_some());
+
+    sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.delete_option(f_choice.clone(), opt1.clone(), w, cx)));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&delete);
+    cx.run_until_parked();
+    assert!(manifest(cx).custom_field(&f_choice).unwrap().option(&opt1).is_none());
+    assert_eq!(
+        project.read_with(cx, |m, _| {
+            let p = m.project();
+            p.item(&f.a).unwrap().custom_value(p.manifest().custom_field(&f_choice).unwrap())
+        }),
+        None,
+        "deleted choice option is cleared from items"
+    );
+
+    // Delete unused Choice field without prompt; delete in-use Text field with confirmation prompt.
+    sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.delete_field(f_choice.clone(), w, cx)));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(manifest(cx).custom_field(&f_choice).is_none());
+
+    sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.delete_field(f_text.clone(), w, cx)));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(&delete);
+    cx.run_until_parked();
+    assert!(manifest(cx).custom_field(&f_text).is_none());
+    assert!(!project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().custom.contains_key(&f_text)));
+
+    // Verify persistence on disk after reopen.
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+    let reopened = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert!(reopened.manifest().custom_field(&f_text).is_none());
+    assert!(reopened.manifest().custom_field(&f_choice).is_none());
+    assert_eq!(reopened.manifest().custom_fields.len(), 3);
+    assert!(!reopened.item(&f.a).unwrap().custom.contains_key(&f_text));
+    assert_eq!(
+        reopened.item(&f.a).unwrap().custom_value(reopened.manifest().custom_field(&f_num).unwrap()),
+        Some(CustomValue::Number(CustomNumber::new(12.5).unwrap()))
+    );
+}
+
+#[gpui::test]
+fn custom_fields_inspector_editing_and_mixed_batch_updates(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue};
+    use ruqoku_core::timestamp::{Day, Month};
+    use ruqoku_core::workspace::InspectorTab;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let (f_text, f_num, f_date, f_cb, f_choice, opt_a, opt_b) = project.update(cx, |m, cx| {
+        let f_text = m.values(cx, |p| p.add_custom_field("Place", CustomFieldType::Text)).unwrap();
+        let f_num = m.values(cx, |p| p.add_custom_field("Score", CustomFieldType::Number)).unwrap();
+        let f_date = m.values(cx, |p| p.add_custom_field("StoryDate", CustomFieldType::Date)).unwrap();
+        let f_cb = m.values(cx, |p| p.add_custom_field("Done", CustomFieldType::Checkbox)).unwrap();
+        let f_choice = m.values(cx, |p| p.add_custom_field("POV", CustomFieldType::Choice)).unwrap();
+        let opt_a = m.values(cx, |p| p.add_choice_option(&f_choice, "Alice", Some("#e5534b"))).unwrap();
+        let opt_b = m.values(cx, |p| p.add_choice_option(&f_choice, "Bob", None)).unwrap();
+        (f_text, f_num, f_date, f_cb, f_choice, opt_a, opt_b)
+    });
+
+    win.open_item(cx, &f.a);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| {
+        inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Metadata, w, cx));
+        frame(w, cx);
+    });
+
+    let val_of = |cx: &mut TestAppContext, item: &ItemId, field: &str| {
+        project.read_with(cx, |m, _| {
+            let p = m.project();
+            p.item(item).unwrap().custom_value(p.manifest().custom_field(field).unwrap())
+        })
+    };
+
+    // 1. Text field via Inspector input.
+    let txt_in = inspector.read_with(cx, |i, _| i.custom_input(&f_text).unwrap());
+    win.with(cx, |w, cx| txt_in.update(cx, |s, cx| s.set_value("Tokyo", w, cx)));
+    win.focus_input(cx, &txt_in);
+    win.press(cx, "enter");
+    assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Tokyo".into())));
+
+    // 2. Number field: full-width digits accepted, invalid input reverts cleanly.
+    let num_in = inspector.read_with(cx, |i, _| i.custom_input(&f_num).unwrap());
+    win.with(cx, |w, cx| num_in.update(cx, |s, cx| s.set_value("１２３．５", w, cx)));
+    win.focus_input(cx, &num_in);
+    win.press(cx, "enter");
+    assert_eq!(val_of(cx, &f.a, &f_num), Some(CustomValue::Number(CustomNumber::new(123.5).unwrap())));
+    assert_eq!(num_in.read_with(cx, |s, _| s.value().to_string()), "123.5");
+
+    win.with(cx, |w, cx| num_in.update(cx, |s, cx| s.set_value("not-a-number", w, cx)));
+    win.focus_input(cx, &num_in);
+    win.press(cx, "enter");
+    assert_eq!(val_of(cx, &f.a, &f_num), Some(CustomValue::Number(CustomNumber::new(123.5).unwrap())));
+    assert_eq!(num_in.read_with(cx, |s, _| s.value().to_string()), "123.5", "invalid input reverts");
+
+    // 3. Date field: typed YYYY-MM-DD and calendar date picker toggle + pick.
+    let date_in = inspector.read_with(cx, |i, _| i.custom_input(&f_date).unwrap());
+    win.with(cx, |w, cx| date_in.update(cx, |s, cx| s.set_value("2026-04-15", w, cx)));
+    win.focus_input(cx, &date_in);
+    win.press(cx, "enter");
+    let d1 = Day::from_calendar_date(2026, Month::April, 15).unwrap();
+    let d2 = Day::from_calendar_date(2026, Month::June, 20).unwrap();
+    assert_eq!(val_of(cx, &f.a, &f_date), Some(CustomValue::Date(d1)));
+
+    inspector.update(cx, |i, cx| i.toggle_date_picker(f_date.clone(), Some(d1), cx));
+    win.with(cx, frame);
+    assert_eq!(inspector.read_with(cx, |i, _| i.date_picker_open().map(str::to_string)), Some(f_date.clone()));
+    inspector.update(cx, |i, cx| i.shift_date_picker(1, cx));
+    win.with(cx, |w, cx| {
+        inspector.update(cx, |i, cx| i.pick_date(&f_date, Some(d2), w, cx));
+        frame(w, cx);
+    });
+    assert_eq!(inspector.read_with(cx, |i, _| i.date_picker_open().map(str::to_string)), None);
+    assert_eq!(val_of(cx, &f.a, &f_date), Some(CustomValue::Date(d2)));
+    assert_eq!(date_in.read_with(cx, |s, _| s.value().to_string()), "2026-06-20");
+
+    // 4. Checkbox & Choice custom fields.
+    inspector.update(cx, |i, cx| i.set_custom_meta(f_cb.clone(), Some(CustomValue::Checkbox(true)), cx));
+    inspector.update(cx, |i, cx| i.set_custom_meta(f_choice.clone(), Some(CustomValue::Choice(opt_a.clone())), cx));
+    win.with(cx, frame);
+    assert_eq!(val_of(cx, &f.a, &f_cb), Some(CustomValue::Checkbox(true)));
+    assert_eq!(val_of(cx, &f.a, &f_choice), Some(CustomValue::Choice(opt_a.clone())));
+
+    // 5. Multi-item selection with differing values shows Mixed state and batch-updates both items.
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| {
+            p.set_meta(
+                std::slice::from_ref(&f.b),
+                MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("Osaka".into())) },
+            )?;
+            p.set_meta(
+                std::slice::from_ref(&f.b),
+                MetaChange::Custom {
+                    field: f_num.clone(),
+                    value: Some(CustomValue::Number(CustomNumber::new(10.0).unwrap())),
+                },
+            )?;
+            p.set_meta(
+                std::slice::from_ref(&f.b),
+                MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt_b.clone())) },
+            )
+        })
+        .unwrap();
+    });
+    win.with(cx, |w, cx| {
+        inspector.update(cx, |i, cx| i.set_items(vec![f.a.clone(), f.b.clone()], w, cx));
+        frame(w, cx);
+    });
+    assert_eq!(txt_in.read_with(cx, |s, _| s.value().to_string()), "", "mixed text input is blank");
+    assert_eq!(num_in.read_with(cx, |s, _| s.value().to_string()), "", "mixed number input is blank");
+
+    // Batch update Text, Checkbox, and Choice across [a, b].
+    win.with(cx, |w, cx| txt_in.update(cx, |s, cx| s.set_value("Kyoto", w, cx)));
+    win.focus_input(cx, &txt_in);
+    win.press(cx, "enter");
+    assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Kyoto".into())));
+    assert_eq!(val_of(cx, &f.b, &f_text), Some(CustomValue::Text("Kyoto".into())));
+
+    inspector.update(cx, |i, cx| i.set_custom_meta(f_choice.clone(), Some(CustomValue::Choice(opt_b.clone())), cx));
+    assert_eq!(val_of(cx, &f.a, &f_choice), Some(CustomValue::Choice(opt_b.clone())));
+    assert_eq!(val_of(cx, &f.b, &f_choice), Some(CustomValue::Choice(opt_b.clone())));
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut TestAppContext) {
+    use ruqoku_core::outline::{OutlineColumn, OutlineSort, SortDirection};
+    use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue};
+    use ruqoku_core::timestamp::{Day, Month};
+    use ruqoku_ui::actions::{OutlineCollapseAll, OutlineExpandAll, OutlineUndo};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+
+    let (ch, c, f_text, f_num, f_date, f_cb, f_choice, opt1, opt2) = project.update(cx, |m, cx| {
+        let ch = m.command(cx, |p| p.create_item(ItemKind::Folder, "Ch", Place::LastIn(ms.clone()))).unwrap();
+        let c = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ch.clone()))).unwrap();
+        let f_text = m.values(cx, |p| p.add_custom_field("Place", CustomFieldType::Text)).unwrap();
+        let f_num = m.values(cx, |p| p.add_custom_field("Cost", CustomFieldType::Number)).unwrap();
+        let f_date = m.values(cx, |p| p.add_custom_field("When", CustomFieldType::Date)).unwrap();
+        let f_cb = m.values(cx, |p| p.add_custom_field("Ready", CustomFieldType::Checkbox)).unwrap();
+        let f_choice = m.values(cx, |p| p.add_custom_field("POV", CustomFieldType::Choice)).unwrap();
+        let opt1 = m.values(cx, |p| p.add_choice_option(&f_choice, "First", Some("#e5534b"))).unwrap();
+        let opt2 = m.values(cx, |p| p.add_choice_option(&f_choice, "Second", Some("#3b82f6"))).unwrap();
+        (ch, c, f_text, f_num, f_date, f_cb, f_choice, opt1, opt2)
+    });
+
+    let col_text = OutlineColumn::Custom(Arc::from(f_text.as_str()));
+    let col_num = OutlineColumn::Custom(Arc::from(f_num.as_str()));
+    let col_date = OutlineColumn::Custom(Arc::from(f_date.as_str()));
+    let col_cb = OutlineColumn::Custom(Arc::from(f_cb.as_str()));
+    let col_choice = OutlineColumn::Custom(Arc::from(f_choice.as_str()));
+
+    let d_early = Day::from_calendar_date(2025, Month::January, 5).unwrap();
+    let d_late = Day::from_calendar_date(2026, Month::December, 20).unwrap();
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| {
+            // A: 10.5, late date, opt2, checked, "Bravo"
+            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
+                field: f_num.clone(),
+                value: Some(CustomValue::Number(CustomNumber::new(10.5).unwrap())),
+            })?;
+            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
+                field: f_date.clone(),
+                value: Some(CustomValue::Date(d_late)),
+            })?;
+            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
+                field: f_choice.clone(),
+                value: Some(CustomValue::Choice(opt2.clone())),
+            })?;
+            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
+                field: f_cb.clone(),
+                value: Some(CustomValue::Checkbox(true)),
+            })?;
+            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
+                field: f_text.clone(),
+                value: Some(CustomValue::Text("Bravo".into())),
+            })?;
+            // B: 2.25, early date, opt1, unchecked, "Alpha"
+            p.set_meta(std::slice::from_ref(&f.b), MetaChange::Custom {
+                field: f_num.clone(),
+                value: Some(CustomValue::Number(CustomNumber::new(2.25).unwrap())),
+            })?;
+            p.set_meta(std::slice::from_ref(&f.b), MetaChange::Custom {
+                field: f_date.clone(),
+                value: Some(CustomValue::Date(d_early)),
+            })?;
+            p.set_meta(std::slice::from_ref(&f.b), MetaChange::Custom {
+                field: f_choice.clone(),
+                value: Some(CustomValue::Choice(opt1.clone())),
+            })?;
+            p.set_meta(std::slice::from_ref(&f.b), MetaChange::Custom {
+                field: f_text.clone(),
+                value: Some(CustomValue::Text("Alpha".into())),
+            })?;
+            // Ch (folder): 100, C (child of Ch): 5.25 -> total sum = 118.0
+            p.set_meta(std::slice::from_ref(&ch), MetaChange::Custom {
+                field: f_num.clone(),
+                value: Some(CustomValue::Number(CustomNumber::new(100.0).unwrap())),
+            })?;
+            p.set_meta(std::slice::from_ref(&c), MetaChange::Custom {
+                field: f_num.clone(),
+                value: Some(CustomValue::Number(CustomNumber::new(5.25).unwrap())),
+            })
+        })
+        .unwrap();
+    });
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_outline(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+
+    // Toggle all 5 custom columns visible and interleave col_num before OutlineColumn::Label (MD-7).
+    outline.update(cx, |v, cx| {
+        v.toggle_column(col_text.clone(), cx);
+        v.toggle_column(col_num.clone(), cx);
+        v.toggle_column(col_date.clone(), cx);
+        v.toggle_column(col_cb.clone(), cx);
+        v.toggle_column(col_choice.clone(), cx);
+        v.move_column(col_num.clone(), OutlineColumn::Label, cx);
+    });
+    win.with(cx, frame);
+
+    let vis = outline.read_with(cx, |v, cx| {
+        let fields = project.read(cx).project().manifest().custom_fields.clone();
+        v.config().visible_columns_for(&fields)
+    });
+    let num_pos = vis.iter().position(|s| s.column == col_num).expect("Cost visible");
+    let lbl_pos = vis.iter().position(|s| s.column == OutlineColumn::Label).expect("Label visible");
+    assert!(num_pos < lbl_pos, "custom column interleaved before built-in column");
+
+    // Verify Number footer sum across expanded and collapsed rows without double-counting (MD-6, OL-6).
+    let expected_sum = CustomNumber::new(118.0).unwrap();
+    assert_eq!(outline.read_with(cx, |v, _| v.totals().custom_sums.get(&f_num).copied()), Some(expected_sum));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineCollapseAll), cx);
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 3);
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.totals().custom_sums.get(&f_num).copied()),
+        Some(expected_sum),
+        "collapsed descendants still summed once"
+    );
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(OutlineExpandAll), cx);
+        frame(w, cx);
+    });
+
+    // Sort by custom Number, Date, Choice, Text, and Checkbox columns (top-level rows are a, b, ch).
+    let top_order = |cx: &mut TestAppContext| {
+        outline.read_with(cx, |v, _| {
+            v.rows().iter().filter(|r| r.depth == 0).map(|r| r.id.clone()).collect::<Vec<_>>()
+        })
+    };
+    outline.update(cx, |v, cx| v.cycle_sort(col_num.clone(), cx));
+    assert_eq!(top_order(cx), vec![f.b.clone(), f.a.clone(), ch.clone()], "Number ascending");
+    outline.update(cx, |v, cx| v.cycle_sort(col_date.clone(), cx));
+    assert_eq!(top_order(cx), vec![f.b.clone(), f.a.clone(), ch.clone()], "Date ascending, unset last");
+    outline.update(cx, |v, cx| v.cycle_sort(col_choice.clone(), cx));
+    assert_eq!(top_order(cx), vec![f.b.clone(), f.a.clone(), ch.clone()], "Choice option order, unset last");
+    outline.update(cx, |v, cx| v.cycle_sort(col_text.clone(), cx));
+    assert_eq!(top_order(cx), vec![f.b.clone(), f.a.clone(), ch.clone()], "Text ascending, unset last");
+    outline.update(cx, |v, cx| v.cycle_sort(col_cb.clone(), cx));
+    assert_eq!(top_order(cx)[2], f.a, "Checkbox ascending puts true last");
+    outline.update(cx, |v, cx| v.clear_sort(cx));
+
+    // Inline + batch editing across [a, b] (OL-5) with single-step Undo.
+    outline.update(cx, |v, cx| {
+        v.select_only(&f.a, cx);
+        v.toggle_selected(&f.b, cx);
+    });
+    let val_of = |cx: &mut TestAppContext, item: &ItemId, field: &str| {
+        project.read_with(cx, |m, _| {
+            let p = m.project();
+            p.item(item).unwrap().custom_value(p.manifest().custom_field(field).unwrap())
+        })
+    };
+
+    // Batch CustomText inline edit.
+    win.with(cx, |w, cx| {
+        outline.update(cx, |v, cx| v.start_custom_text_edit(&f.a, &f_text, w, cx));
+        frame(w, cx);
+    });
+    let (ef, inp) = outline.read_with(cx, |v, _| v.custom_input().map(|(f, i)| (f.to_string(), i.clone()))).unwrap();
+    assert_eq!(ef, f_text);
+    win.with(cx, |w, cx| inp.update(cx, |s, cx| s.set_value("Nara", w, cx)));
+    win.focus_input(cx, &inp);
+    win.press(cx, "enter");
+    assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Nara".into())));
+    assert_eq!(val_of(cx, &f.b, &f_text), Some(CustomValue::Text("Nara".into())));
+    assert_eq!(val_of(cx, &c, &f_text), None);
+
+    // Batch CustomNumber inline edit updates footer sum immediately and undoes in one step.
+    win.with(cx, |w, cx| {
+        outline.update(cx, |v, cx| v.start_custom_number_edit(&f.a, &f_num, w, cx));
+        frame(w, cx);
+    });
+    let (_, num_inp) = outline.read_with(cx, |v, _| v.custom_input().map(|(f, i)| (f.to_string(), i.clone()))).unwrap();
+    win.with(cx, |w, cx| num_inp.update(cx, |s, cx| s.set_value("20", w, cx)));
+    win.focus_input(cx, &num_inp);
+    win.press(cx, "enter");
+    assert_eq!(val_of(cx, &f.a, &f_num), Some(CustomValue::Number(CustomNumber::new(20.0).unwrap())));
+    assert_eq!(val_of(cx, &f.b, &f_num), Some(CustomValue::Number(CustomNumber::new(20.0).unwrap())));
+    // New sum = 20 + 20 + 100 + 5.25 = 145.25
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.totals().custom_sums.get(&f_num).copied()),
+        Some(CustomNumber::new(145.25).unwrap())
+    );
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(OutlineUndo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(outline.read_with(cx, |v, _| v.totals().custom_sums.get(&f_num).copied()), Some(expected_sum));
+
+    // Batch CustomDate popover edit via calendar pick + Clear.
+    outline.update(cx, |v, cx| {
+        v.select_only(&f.a, cx);
+        v.toggle_selected(&f.b, cx);
+    });
+    win.with(cx, |w, cx| {
+        outline.update(cx, |v, cx| v.start_custom_date_edit(&f.a, &f_date, w, cx));
+        frame(w, cx);
+    });
+    assert!(outline.read_with(cx, |v, _| v.custom_date_month().is_some()));
+    let d_pick = Day::from_calendar_date(2026, Month::August, 1).unwrap();
+    win.with(cx, |w, cx| {
+        outline.update(cx, |v, cx| v.pick_custom_date(Some(d_pick), w, cx));
+        frame(w, cx);
+    });
+    assert_eq!(val_of(cx, &f.a, &f_date), Some(CustomValue::Date(d_pick)));
+    assert_eq!(val_of(cx, &f.b, &f_date), Some(CustomValue::Date(d_pick)));
+
+    // Batch Choice and Checkbox via apply_custom_meta.
+    outline.update(cx, |v, cx| {
+        v.apply_custom_meta(&f.a, f_choice.clone(), Some(CustomValue::Choice(opt1.clone())), cx);
+        v.apply_custom_meta(&f.a, f_cb.clone(), Some(CustomValue::Checkbox(true)), cx);
+    });
+    assert_eq!(val_of(cx, &f.a, &f_choice), Some(CustomValue::Choice(opt1.clone())));
+    assert_eq!(val_of(cx, &f.b, &f_choice), Some(CustomValue::Choice(opt1)));
+    assert_eq!(val_of(cx, &f.a, &f_cb), Some(CustomValue::Checkbox(true)));
+    assert_eq!(val_of(cx, &f.b, &f_cb), Some(CustomValue::Checkbox(true)));
+    outline.update(cx, |v, cx| {
+        v.apply_custom_meta(&f.a, f_cb.clone(), Some(CustomValue::Checkbox(false)), cx);
+    });
+    assert_eq!(val_of(cx, &f.a, &f_cb), None);
+    assert_eq!(val_of(cx, &f.b, &f_cb), None);
+
+    // Sort by col_num, then delete the custom field: column disappears and active sort clears!
+    outline.update(cx, |v, cx| v.cycle_sort(col_num.clone(), cx));
+    assert_eq!(
+        outline.read_with(cx, |v, _| v.sort()),
+        Some(OutlineSort { column: col_num.clone(), direction: SortDirection::Ascending })
+    );
+    project.update(cx, |m, cx| m.values(cx, |p| p.remove_custom_field(&f_num)).unwrap());
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(outline.read_with(cx, |v, _| v.sort()), None, "deleting sorted custom field clears sort");
+    let vis_after = outline.read_with(cx, |v, cx| {
+        let fields = project.read(cx).project().manifest().custom_fields.clone();
+        v.config().visible_columns_for(&fields)
+    });
+    assert!(!vis_after.iter().any(|s| s.column == col_num), "deleted custom field dropped from visible columns");
+    assert!(!outline.read_with(cx, |v, _| v.totals().custom_sums.contains_key(&f_num)));
+
     win.close(cx);
 }
