@@ -151,9 +151,8 @@ impl CustomNumber {
             float_sum += v;
             if let Some(acc) = scaled {
                 if v.abs() <= MAX_SCALED {
-                    let s = v * SCALE;
-                    let rounded = s.round();
-                    if (s - rounded).abs() <= 1e-6 {
+                    let rounded = (v * SCALE).round();
+                    if rounded / SCALE == v {
                         scaled = acc.checked_add(rounded as i128);
                     } else {
                         scaled = None;
@@ -474,6 +473,8 @@ mod tests {
     fn custom_number_sum_avoids_binary_float_drift() {
         let sum = CustomNumber::sum([CustomNumber::new(0.1).unwrap(), CustomNumber::new(0.2).unwrap()]);
         assert_eq!(sum, CustomNumber::new(0.3));
+        let sum = CustomNumber::sum([CustomNumber::new(66.6).unwrap(), CustomNumber::new(0.1).unwrap()]);
+        assert_eq!(sum, CustomNumber::new(66.7));
         assert_eq!(CustomNumber::sum([]), None);
     }
 }
