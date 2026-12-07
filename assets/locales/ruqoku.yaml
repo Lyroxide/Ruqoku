@@ -1026,3 +1026,28 @@ focus.not_an_image: {en: "{name} is not a JPEG or PNG image.", ja: "{name} は J
 focus.image_unreadable: {en: "{name} could not be copied: {error}", ja: "{name} をコピーできませんでした: {error}"}
 focus.unreadable: {en: "{path} could not be read, so only the presets it could read are shown.", ja: "{path} を読み込めなかったため、読み込めたプリセットだけを表示しています。"}
 focus.unsaved: {en: "Changes to presets apply until you quit but are not saved, so the file is not overwritten. To save them again, fix or remove the file and restart Ruqoku.", ja: "プリセットの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。保存できるようにするには、ファイルを直すか削除してから Ruqoku を再起動してください。"}
+
+# Custom fields (§7.4) and date picker
+custom_field.type.text: {en: "Text", ja: "テキスト"}
+custom_field.type.number: {en: "Number", ja: "数値"}
+custom_field.type.date: {en: "Date", ja: "日付"}
+custom_field.type.checkbox: {en: "Checkbox", ja: "チェックボックス"}
+custom_field.type.choice: {en: "Choice", ja: "選択肢"}
+settings.custom_fields: {en: "Custom fields", ja: "カスタム項目"}
+settings.no_custom_fields: {en: "No custom fields yet.", ja: "カスタム項目はまだありません。"}
+settings.add_custom_field: {en: "Add custom field", ja: "カスタム項目を追加"}
+settings.new_custom_field: {en: "New field", ja: "新しい項目"}
+settings.custom_field_name: {en: "Field name", ja: "項目名"}
+settings.add_option: {en: "Add option", ja: "選択肢を追加"}
+settings.new_option: {en: "New option", ja: "新しい選択肢"}
+settings.option_name: {en: "Option name", ja: "選択肢の名前"}
+settings.no_options: {en: "No options yet.", ja: "選択肢はまだありません。"}
+settings.clear_colour: {en: "Clear colour", ja: "色を消す"}
+settings.set_colour: {en: "Set colour", ja: "色を設定"}
+settings.delete_custom_field_detail: {en: "{n} items have a value and will lose it. This cannot be undone.", ja: "値が入っている{n}項目から削除されます。この操作は取り消せません。"}
+date.placeholder: {en: "YYYY-MM-DD", ja: "YYYY-MM-DD"}
+date.pick: {en: "Pick a date", ja: "日付を選択"}
+date.today: {en: "Today", ja: "今日"}
+date.clear: {en: "Clear", ja: "消去"}
+date.prev_month: {en: "Previous month", ja: "前の月"}
+date.next_month: {en: "Next month", ja: "次の月"}

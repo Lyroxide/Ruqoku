@@ -2,6 +2,7 @@ pub mod actions;
 pub mod app;
 pub mod cards;
 pub mod compare_view;
+pub mod custom_field_settings;
 pub mod diff_view;
 pub mod export_dialog;
 pub mod finder;

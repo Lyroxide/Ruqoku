@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -8,18 +9,18 @@ use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::accesskit;
 use gpui_kit::component::{Disableable, Icon, IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, DragMoveEvent, ElementId, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Render,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
 use ruqoku_core::project::{
-    ItemId, ItemKind, MetaChange, Project, SnapshotId, SnapshotInfo, SnapshotKind, StoreError, TextKind, ValueKind,
-    display_title,
+    CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomValue, Item, ItemId, ItemKind, MetaChange,
+    Project, SnapshotId, SnapshotInfo, SnapshotKind, StoreError, TextKind, ValueKind, display_title,
 };
 use ruqoku_core::targets::{DocumentTarget, TargetStatus};
-use ruqoku_core::timestamp::Timestamp;
+use ruqoku_core::timestamp::{self, Day, Month, Timestamp};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{EditorConfig, Translate};
 
@@ -56,6 +57,11 @@ struct PendingReveal {
     shown_while: FocusHandle,
 }
 
+struct CustomInputRow {
+    input: Entity<InputState>,
+    _sub: Subscription,
+}
+
 pub struct Inspector {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
@@ -74,6 +80,9 @@ pub struct Inspector {
     target_chars: Entity<InputState>,
     target_max: Entity<InputState>,
     synced_target: (String, String),
+    custom_inputs: HashMap<String, CustomInputRow>,
+    synced_custom: HashMap<String, String>,
+    date_picker: Option<(String, (i32, Month))>,
     snapshot_title: Entity<InputState>,
     snapshots: Vec<SnapshotInfo>,
     snapshots_of: Option<ItemId>,
@@ -142,12 +151,14 @@ impl Inspector {
                 if !this.target_focused(window, cx) {
                     this.sync_target_inputs(window, cx);
                 }
+                this.sync_custom_inputs(true, window, cx);
                 cx.notify();
             }),
             cx.observe_in(&project, window, |this: &mut Self, _, window, cx| {
                 if !this.target_focused(window, cx) {
                     this.sync_target_inputs(window, cx);
                 }
+                this.sync_custom_inputs(true, window, cx);
                 if this.tab == InspectorTab::Snapshots
                     && this.listed_at.is_some()
                     && this.listed_at != Some(this.project.read(cx).project().revision())
@@ -157,7 +168,7 @@ impl Inspector {
                 cx.notify();
             }),
         ];
-        Inspector {
+        let mut this = Inspector {
             project,
             notices,
             focus: cx.focus_handle(),
@@ -175,6 +186,9 @@ impl Inspector {
             target_chars,
             target_max,
             synced_target: (String::new(), String::new()),
+            custom_inputs: HashMap::new(),
+            synced_custom: HashMap::new(),
+            date_picker: None,
             snapshot_title,
             snapshots: Vec::new(),
             snapshots_of: None,
@@ -184,7 +198,9 @@ impl Inspector {
             restored: None,
             modified: None,
             _subs: subs,
-        }
+        };
+        this.sync_custom_inputs(false, window, cx);
+        this
     }
 
     pub fn items(&self) -> &[ItemId] {
@@ -209,6 +225,171 @@ impl Inspector {
 
     pub fn target_max_input(&self) -> &Entity<InputState> {
         &self.target_max
+    }
+
+    pub fn custom_input(&self, field_id: &str) -> Option<Entity<InputState>> {
+        self.custom_inputs.get(field_id).map(|r| r.input.clone())
+    }
+
+    pub fn date_picker_open(&self) -> Option<&str> {
+        self.date_picker.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    fn sync_custom_inputs(&mut self, skip_focused: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        let (fields, items): (Vec<CustomField>, Vec<Item>) = {
+            let p = self.project.read(cx).project();
+            (
+                p.manifest().custom_fields.clone(),
+                self.items.iter().filter_map(|id| p.item(id)).cloned().collect(),
+            )
+        };
+        let mut live = HashSet::new();
+        for field in &fields {
+            if matches!(field.kind, CustomFieldKind::Text | CustomFieldKind::Number | CustomFieldKind::Date) {
+                live.insert(field.id.clone());
+            }
+        }
+        self.custom_inputs.retain(|id, _| live.contains(id));
+        self.synced_custom.retain(|id, _| live.contains(id));
+        if self.date_picker.as_ref().is_some_and(|(id, _)| {
+            !fields.iter().any(|f| f.id == *id && matches!(f.kind, CustomFieldKind::Date))
+        }) {
+            self.date_picker = None;
+        }
+        for field in &fields {
+            if !matches!(field.kind, CustomFieldKind::Text | CustomFieldKind::Number | CustomFieldKind::Date) {
+                continue;
+            }
+            let input = if let Some(row) = self.custom_inputs.get(&field.id) {
+                row.input.clone()
+            } else {
+                let input = cx.new(|cx| InputState::new(window, cx));
+                let f_id = field.id.clone();
+                let sub = cx.subscribe_in(&input, window, move |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.commit_custom_input(&f_id, window, cx);
+                    }
+                });
+                self.custom_inputs.insert(field.id.clone(), CustomInputRow { input: input.clone(), _sub: sub });
+                input
+            };
+            let shared = widgets::common_value(&items, |it| it.custom_value(field));
+            let mixed = !items.is_empty() && shared.is_none();
+            let text = match shared.flatten() {
+                Some(CustomValue::Text(s)) => s,
+                Some(CustomValue::Number(n)) => n.format_plain(),
+                Some(CustomValue::Date(d)) => timestamp::format_day(d),
+                _ => String::new(),
+            };
+            let placeholder = if mixed {
+                lang.t("meta.mixed")
+            } else if matches!(field.kind, CustomFieldKind::Date) {
+                lang.t("date.placeholder")
+            } else {
+                String::new()
+            };
+            if skip_focused && input.read(cx).focus_handle(cx).is_focused(window) {
+                continue;
+            }
+            self.synced_custom.insert(field.id.clone(), text.clone());
+            input.update(cx, |s, cx| {
+                s.set_placeholder(placeholder, window, cx);
+                if s.value().as_ref() != text.as_str() {
+                    s.set_value(text, window, cx);
+                }
+            });
+        }
+    }
+
+    fn commit_custom_input(&mut self, field_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.custom_inputs.get(field_id).map(|r| r.input.clone()) else {
+            return;
+        };
+        let raw = input.read(cx).value().to_string();
+        if self.synced_custom.get(field_id).map(String::as_str).unwrap_or("") == raw {
+            return;
+        }
+        let Some(field_type) = self
+            .project
+            .read(cx)
+            .project()
+            .manifest()
+            .custom_field(field_id)
+            .map(|f| f.kind.field_type())
+        else {
+            return;
+        };
+        let parsed: Option<Option<CustomValue>> = match field_type {
+            CustomFieldType::Text => {
+                if raw.trim().is_empty() {
+                    Some(None)
+                } else {
+                    Some(Some(CustomValue::Text(raw.clone())))
+                }
+            }
+            CustomFieldType::Number => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Some(None)
+                } else {
+                    CustomNumber::parse(trimmed).map(|n| Some(CustomValue::Number(n)))
+                }
+            }
+            CustomFieldType::Date => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Some(None)
+                } else {
+                    timestamp::parse_day(trimmed).map(|d| Some(CustomValue::Date(d)))
+                }
+            }
+            CustomFieldType::Checkbox | CustomFieldType::Choice => return,
+        };
+        let Some(value) = parsed else {
+            self.sync_custom_inputs(false, window, cx);
+            return;
+        };
+        let already_same = {
+            let p = self.project.read(cx).project();
+            p.manifest().custom_field(field_id).is_some_and(|f| {
+                !self.items.is_empty()
+                    && self.items.iter().all(|id| p.item(id).is_some_and(|it| it.custom_value(f) == value))
+            })
+        };
+        if !already_same {
+            self.set_meta(MetaChange::Custom { field: field_id.to_string(), value }, cx);
+        }
+        self.sync_custom_inputs(false, window, cx);
+    }
+
+    pub fn toggle_date_picker(&mut self, field_id: String, initial: Option<Day>, cx: &mut Context<Self>) {
+        if self.date_picker.as_ref().is_some_and(|(id, _)| id == &field_id) {
+            self.date_picker = None;
+        } else {
+            let anchor = initial.unwrap_or_else(|| Timestamp::local_day().0);
+            self.date_picker = Some((field_id, (anchor.year(), anchor.month())));
+        }
+        cx.notify();
+    }
+
+    pub fn shift_date_picker(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if let Some((_, (year, month))) = &mut self.date_picker {
+            let (y, m) = widgets::shift_month(*year, *month, delta);
+            *year = y;
+            *month = m;
+            cx.notify();
+        }
+    }
+
+    pub fn pick_date(&mut self, field_id: &str, day: Option<Day>, window: &mut Window, cx: &mut Context<Self>) {
+        self.date_picker = None;
+        self.set_meta(MetaChange::Custom { field: field_id.to_string(), value: day.map(CustomValue::Date) }, cx);
+        self.sync_custom_inputs(false, window, cx);
+    }
+
+    pub fn set_custom_meta(&mut self, field: String, value: Option<CustomValue>, cx: &mut Context<Self>) {
+        self.set_meta(MetaChange::Custom { field, value }, cx);
     }
 
     fn target_focused(&self, window: &Window, cx: &App) -> bool {
@@ -307,7 +488,9 @@ impl Inspector {
         self.selected.clear();
         self.listed_at = None;
         self.restored = None;
+        self.date_picker = None;
         self.sync_target_inputs(window, cx);
+        self.sync_custom_inputs(false, window, cx);
         self.load_texts(window, cx);
         self.load_details(window, cx);
         cx.notify();
@@ -834,15 +1017,16 @@ impl Inspector {
                 pick1.clone(),
             )
         });
+        let (pick2, none2) = (pick.clone(), none.clone());
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
         let status_menu = Button::new("insp-status").ghost().small().label(status_text).dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
-                &none,
+                &none2,
                 &statuses,
                 widgets::MenuCheck::from_shared(status_now.as_ref()),
                 MetaChange::Status,
-                pick.clone(),
+                pick2.clone(),
             )
         });
         let common: Vec<String> =
@@ -924,18 +1108,156 @@ impl Inspector {
             }
         });
         let count = |n: Option<usize>| n.map(|n| lang.format_chars(n)).unwrap_or_else(|| "—".into());
-        let row = |key: &'static str, name: String, value: AnyElement| {
-            div()
-                .id(key)
-                .role(Role::Group)
-                .aria_label(name.clone())
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_h(px(28.0))
-                .child(div().w(px(96.0)).flex_none().text_xs().text_color(c.muted).child(name))
-                .child(div().flex_1().min_w_0().child(value))
-        };
+        let row = |key: &'static str, name: String, value: AnyElement| metadata_row(key, name, value, &c);
+        let mut custom_rows: Vec<AnyElement> = Vec::new();
+        for field in &m.custom_fields {
+            let row_id = SharedString::from(format!("row-cf-{}", field.id));
+            match &field.kind {
+                CustomFieldKind::Text | CustomFieldKind::Number => {
+                    let Some(input) = self.custom_inputs.get(&field.id).map(|r| r.input.clone()) else {
+                        continue;
+                    };
+                    let elem = Input::new(&input).xsmall().aria_label(field.name.clone()).into_any_element();
+                    custom_rows.push(metadata_row(row_id, field.name.clone(), elem, &c).into_any_element());
+                }
+                CustomFieldKind::Date => {
+                    let Some(input) = self.custom_inputs.get(&field.id).map(|r| r.input.clone()) else {
+                        continue;
+                    };
+                    let shared_date = widgets::common_value(&items, |it| match it.custom_value(field) {
+                        Some(CustomValue::Date(d)) => Some(d),
+                        _ => None,
+                    });
+                    let selected_day = shared_date.flatten();
+                    let picker_open = self.date_picker.as_ref().is_some_and(|(id, _)| id == &field.id);
+                    let f_btn = field.id.clone();
+                    let elem = div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&input).xsmall().aria_label(field.name.clone())),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("insp-cf-date-btn-{}", field.id)))
+                                .ghost()
+                                .xsmall()
+                                .selected(picker_open)
+                                .icon_tip(IconName::Calendar, lang.t("date.pick"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_date_picker(f_btn.clone(), selected_day, cx);
+                                })),
+                        )
+                        .into_any_element();
+                    custom_rows.push(metadata_row(row_id, field.name.clone(), elem, &c).into_any_element());
+                    if let Some((_, (year, month))) = self.date_picker.as_ref().filter(|(id, _)| id == &field.id) {
+                        let today = Timestamp::local_day().0;
+                        let weak_shift = cx.entity().downgrade();
+                        let weak_pick = cx.entity().downgrade();
+                        let weak_clear = cx.entity().downgrade();
+                        let f_pick = field.id.clone();
+                        let f_clear = field.id.clone();
+                        custom_rows.push(
+                            widgets::date_picker_panel(
+                                format!("insp-cf-dp-{}", field.id),
+                                widgets::DatePickerView {
+                                    year: *year,
+                                    month: *month,
+                                    selected: selected_day,
+                                    today,
+                                },
+                                lang,
+                                &c,
+                                move |delta, _, cx| {
+                                    let _ = weak_shift.update(cx, |this, cx| this.shift_date_picker(delta, cx));
+                                },
+                                move |day, window, cx| {
+                                    let _ = weak_pick.update(cx, |this, cx| this.pick_date(&f_pick, Some(day), window, cx));
+                                },
+                                move |window, cx| {
+                                    let _ = weak_clear.update(cx, |this, cx| this.pick_date(&f_clear, None, window, cx));
+                                },
+                            )
+                            .into_any_element(),
+                        );
+                    }
+                }
+                CustomFieldKind::Checkbox => {
+                    let shared = widgets::common_value(&items, |it| {
+                        matches!(it.custom_value(field), Some(CustomValue::Checkbox(true)))
+                    });
+                    let f_cb = field.id.clone();
+                    let elem = Checkbox::new(SharedString::from(format!("insp-cf-cb-{}", field.id)))
+                        .accessibility_label(field.name.clone())
+                        .checked(shared == Some(true))
+                        .when(shared.is_none(), |cb| cb.label(mixed.clone()))
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            this.set_meta(
+                                MetaChange::Custom { field: f_cb.clone(), value: Some(CustomValue::Checkbox(*checked)) },
+                                cx,
+                            );
+                        }))
+                        .into_any_element();
+                    custom_rows.push(metadata_row(row_id, field.name.clone(), elem, &c).into_any_element());
+                }
+                CustomFieldKind::Choice(options) => {
+                    let shared = widgets::common_value(&items, |it| match it.custom_value(field) {
+                        Some(CustomValue::Choice(opt)) => Some(opt),
+                        _ => None,
+                    });
+                    let (dot_color, label_text) = match &shared {
+                        None => (None, mixed.clone()),
+                        Some(None) => (None, none.clone()),
+                        Some(Some(opt_id)) => match field.option(opt_id) {
+                            Some(opt) => (opt.color.as_deref().and_then(parse_hex), opt.name.clone()),
+                            None => (None, none.clone()),
+                        },
+                    };
+                    let opts: Vec<(String, String, Option<Hsla>)> = options
+                        .iter()
+                        .map(|o| (o.id.clone(), o.name.clone(), o.color.as_deref().and_then(parse_hex)))
+                        .collect();
+                    let f_choice = field.id.clone();
+                    let pick_choice = pick.clone();
+                    let none_choice = none.clone();
+                    let shared_for_menu = shared.clone();
+                    let btn = Button::new(SharedString::from(format!("insp-cf-choice-{}", field.id))).ghost().small();
+                    let btn = match dot_color {
+                        Some(dot) => btn.accessibility_label(label_text.clone()).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
+                                .child(div().min_w_0().truncate().child(label_text)),
+                        ),
+                        None => btn.label(label_text),
+                    };
+                    let menu = btn.dropdown_menu(move |menu, _, _| {
+                        let f_id = f_choice.clone();
+                        let pick_cb = pick_choice.clone();
+                        widgets::choice_menu(
+                            menu,
+                            &none_choice,
+                            &opts,
+                            widgets::MenuCheck::from_shared(shared_for_menu.as_ref()),
+                            move |opt_id, cx| {
+                                pick_cb(
+                                    MetaChange::Custom { field: f_id.clone(), value: opt_id.map(CustomValue::Choice) },
+                                    cx,
+                                );
+                            },
+                        )
+                    });
+                    custom_rows.push(
+                        metadata_row(row_id, field.name.clone(), menu.into_any_element(), &c).into_any_element(),
+                    );
+                }
+            }
+        }
         let text =
             |s: String| div().id("value").role(Role::Label).aria_value(s.clone()).text_sm().child(s).into_any_element();
         let all_have_text = items.iter().all(|it| it.kind.has_text());
@@ -1048,6 +1370,7 @@ impl Inspector {
                     .child(suggest)
                     .into_any_element(),
             ))
+            .children(custom_rows)
             .child(row(
                 "row-include",
                 lang.t("inspector.include"),
@@ -1271,6 +1594,19 @@ pub(crate) fn snapshot_title(s: &SnapshotInfo, lang: i18n::Lang) -> String {
     } else {
         lang.t("inspector.manual_snapshot")
     }
+}
+
+fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &crate::theme::Chrome) -> Stateful<Div> {
+    div()
+        .id(key)
+        .role(Role::Group)
+        .aria_label(name.clone())
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_h(px(28.0))
+        .child(div().w(px(96.0)).flex_none().text_xs().text_color(c.muted).child(name))
+        .child(div().flex_1().min_w_0().child(value))
 }
 
 fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {

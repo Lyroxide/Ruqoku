@@ -19,7 +19,7 @@ use ruqoku_core::export::Site;
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::{self, Lang};
-use ruqoku_core::project::WritingMode;
+use ruqoku_core::project::{CustomFieldType, WritingMode};
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
     Accent, AppSettings, AssistSettings, BoundaryStyle, CardLabel, DAY_START_HOUR, GridDirection, ModeAppearance,
@@ -36,6 +36,7 @@ use ruqoku_text::{
 };
 
 use crate::actions::*;
+use crate::custom_field_settings::CustomFieldSettings;
 use crate::fonts_ui::{self, SystemCatalogue};
 use crate::project::ProjectModel;
 use crate::shortcuts::ShortcutEditor;
@@ -209,6 +210,7 @@ pub struct SettingsPage {
     deadline_invalid: bool,
     session_fixed: Option<Entity<InputState>>,
     values: Option<Entity<ValueSettings>>,
+    custom_fields: Option<Entity<CustomFieldSettings>>,
     shortcuts: Entity<ShortcutEditor>,
     _subs: Vec<Subscription>,
 }
@@ -309,7 +311,7 @@ impl SettingsPage {
                 this.changed(cx);
             }
         }));
-        let (mut title, mut author, mut separator, mut values) = (None, None, None, None);
+        let (mut title, mut author, mut separator, mut values, mut custom_fields) = (None, None, None, None, None);
         let (mut proj_pairs, mut proj_closing) = (None, None);
         let (mut ms_target, mut deadline, mut session_fixed) = (None, None, None);
         if let Some(p) = project.as_ref().and_then(|p| p.upgrade()) {
@@ -391,6 +393,7 @@ impl SettingsPage {
             deadline = Some(dl_in);
             session_fixed = Some(sf_in);
             values = Some(cx.new(|cx| ValueSettings::new(&p, window, cx)));
+            custom_fields = Some(cx.new(|cx| CustomFieldSettings::new(&p, window, cx)));
             proj_pairs = Some(pp);
             proj_closing = Some(pc);
         }
@@ -424,6 +427,7 @@ impl SettingsPage {
             deadline_invalid: false,
             session_fixed,
             values,
+            custom_fields,
             shortcuts: cx.new(|cx| ShortcutEditor::new(window, cx)),
             _subs: subs,
         }
@@ -538,6 +542,9 @@ impl SettingsPage {
         if let Some(v) = &self.values {
             v.update(cx, |v, cx| v.commit_all(window, cx));
         }
+        if let Some(cf) = &self.custom_fields {
+            cf.update(cx, |cf, cx| cf.commit_all(window, cx));
+        }
         self.commit_preset_name(window, cx);
     }
 
@@ -548,6 +555,10 @@ impl SettingsPage {
 
     pub fn values(&self) -> Option<&Entity<ValueSettings>> {
         self.values.as_ref()
+    }
+
+    pub fn custom_fields(&self) -> Option<&Entity<CustomFieldSettings>> {
+        self.custom_fields.as_ref()
     }
 
     pub fn category(&self) -> Category {
@@ -2547,6 +2558,15 @@ impl SettingsPage {
             terms.push(m.label_title.clone());
             terms.push(m.status_title.clone());
             out.push(Entry { terms, heading: false, element: v.clone().into_any_element() });
+        }
+        if let Some(cf) = &self.custom_fields {
+            let mut keys: Vec<&str> = vec!["settings.custom_fields", "settings.add_custom_field"];
+            keys.extend(CustomFieldType::ALL.iter().map(|t| t.key()));
+            let mut terms = terms_of(&keys);
+            for f in &m.custom_fields {
+                terms.push(f.name.clone());
+            }
+            out.push(Entry { terms, heading: false, element: cf.clone().into_any_element() });
         }
         out
     }

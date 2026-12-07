@@ -1,17 +1,18 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, PromptLevel, Rgba, Role, SharedString, Stateful, Styled, Subscription, Window, div, prelude::*, px,
-    relative,
+    App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, PromptLevel, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::*, px, relative,
 };
 
 use ruqoku_core::i18n;
 use ruqoku_core::project::MetaChange;
-use ruqoku_core::targets::TargetStatus;
+use ruqoku_core::targets::{TargetStatus, Weekday};
+pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
 use ruqoku_editor::keymap::ActiveKeymap;
 use ruqoku_editor::{EditorConfig, Translate};
 
@@ -194,6 +195,181 @@ pub fn value_menu(
         menu = menu.item(item.on_click(move |_, _, cx| pick(kind(value.clone()), cx)));
     }
     menu
+}
+
+/// A popup menu for a `Choice` custom field, showing an optional colour dot
+/// beside each option name.
+pub fn choice_menu(
+    menu: PopupMenu,
+    none: &str,
+    options: &[(String, String, Option<Hsla>)],
+    checked: MenuCheck<'_>,
+    pick: impl Fn(Option<String>, &mut App) + Clone + 'static,
+) -> PopupMenu {
+    let p = pick.clone();
+    let none_item = PopupMenuItem::new(none.to_string()).checked(checked == MenuCheck::Selected(None));
+    let mut menu = menu.item(none_item.on_click(move |_, _, cx| p(None, cx)));
+    for (id, name, color) in options {
+        let (pick, value) = (pick.clone(), Some(id.clone()));
+        let is_checked = checked == MenuCheck::Selected(Some(id.as_str()));
+        let item = match *color {
+            Some(dot) => {
+                let label = name.clone();
+                PopupMenuItem::element(move |_, _| {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
+                        .child(gpui_kit::Text::new("label".into(), label.clone().into()))
+                })
+            }
+            None => PopupMenuItem::new(name.clone()),
+        };
+        menu = menu.item(item.checked(is_checked).on_click(move |_, _, cx| pick(value.clone(), cx)));
+    }
+    menu
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DatePickerView {
+    pub year: i32,
+    pub month: Month,
+    pub selected: Option<Day>,
+    pub today: Day,
+}
+
+/// Compact Monday-first calendar panel shared by the Inspector and Outline date pickers.
+pub fn date_picker_panel(
+    id_prefix: impl Into<SharedString>,
+    view: DatePickerView,
+    lang: i18n::Lang,
+    c: &Chrome,
+    on_shift: impl Fn(i32, &mut Window, &mut App) + Clone + 'static,
+    on_pick: impl Fn(Day, &mut Window, &mut App) + Clone + 'static,
+    on_clear: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let DatePickerView { year, month, selected, today } = view;
+    let prefix = id_prefix.into();
+    let on_prev = on_shift.clone();
+    let on_next = on_shift;
+    let on_today = on_pick.clone();
+
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .child(
+            Button::new(SharedString::from(format!("{prefix}-prev")))
+                .ghost()
+                .xsmall()
+                .icon_tip(IconName::ChevronLeft, lang.t("date.prev_month"))
+                .on_click(move |_, window, cx| on_prev(-1, window, cx)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .text_center()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(lang.format_year_month(year, u8::from(month))),
+        )
+        .child(
+            Button::new(SharedString::from(format!("{prefix}-next")))
+                .ghost()
+                .xsmall()
+                .icon_tip(IconName::ChevronRight, lang.t("date.next_month"))
+                .on_click(move |_, window, cx| on_next(1, window, cx)),
+        );
+
+    let mut weekdays = div().flex().items_center().gap_0p5();
+    for w in Weekday::ALL {
+        weekdays = weekdays.child(
+            div().flex_1().text_center().text_xs().text_color(c.muted).child(lang.t(w.key())),
+        );
+    }
+
+    let mut grid = div().flex().flex_col().gap_0p5();
+    for week in month_grid(year, month) {
+        let mut row = div().flex().items_center().gap_0p5();
+        for cell in week {
+            match cell {
+                None => {
+                    row = row.child(div().flex_1().h(px(24.0)));
+                }
+                Some(day) => {
+                    let is_selected = selected == Some(day);
+                    let is_today = day == today;
+                    let on_pick = on_pick.clone();
+                    let aria = lang.format_date(day.year(), u8::from(day.month()), day.day());
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("{prefix}-d-{}", day.day())))
+                            .role(Role::Button)
+                            .aria_label(aria)
+                            .aria_selected(is_selected)
+                            .flex_1()
+                            .h(px(24.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(is_selected, |d| d.bg(c.accent).text_color(gpui_kit::white()))
+                            .when(!is_selected, |d| d.text_color(c.fg).hover(|d| d.bg(c.hover)))
+                            .when(is_today && !is_selected, |d| d.border_1().border_color(c.accent))
+                            .on_click(move |_, window, cx| on_pick(day, window, cx))
+                            .child(day.day().to_string()),
+                    );
+                }
+            }
+        }
+        grid = grid.child(row);
+    }
+
+    let footer = div()
+        .pt_1()
+        .border_t_1()
+        .border_color(c.border)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .child(
+            Button::new(SharedString::from(format!("{prefix}-today")))
+                .ghost()
+                .xsmall()
+                .label(lang.t("date.today"))
+                .on_click(move |_, window, cx| on_today(today, window, cx)),
+        )
+        .child(
+            Button::new(SharedString::from(format!("{prefix}-clear")))
+                .ghost()
+                .xsmall()
+                .label(lang.t("date.clear"))
+                .on_click(move |_, window, cx| on_clear(window, cx)),
+        );
+
+    div()
+        .id(SharedString::from(format!("{prefix}-panel")))
+        .role(Role::Group)
+        .aria_label(lang.t("date.pick"))
+        .rounded(px(8.0))
+        .bg(c.bg)
+        .border_1()
+        .border_color(c.border)
+        .p_2()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(header)
+        .child(weekdays)
+        .child(grid)
+        .child(footer)
 }
 
 pub fn confirm(
