@@ -2737,6 +2737,9 @@ fn a_thumbnail_is_made_once_and_remade_when_the_picture_changes() {
     assert_eq!(source.thumbnail(64).unwrap(), first);
     let thumb = image::load_from_memory(&fs::read(&first).unwrap()).unwrap();
     assert_eq!((thumb.width(), thumb.height()), (64, 32), "a file planted in the cache is made again");
+    fs::File::options().write(true).open(&first).unwrap().set_len(1 << 20).unwrap();
+    assert_eq!(source.thumbnail(64).unwrap(), first);
+    assert!(fs::metadata(&first).unwrap().len() < 1 << 20, "a cached file with more after its picture is made again");
     fs::write(&source.path, png_bytes(300, 100)).unwrap();
     let second = source.thumbnail(64).unwrap();
     assert_ne!(second, first);

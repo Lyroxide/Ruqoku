@@ -180,11 +180,13 @@ fn version_key(len: u64, modified: Option<std::time::SystemTime>) -> String {
     h.finalize().to_hex()[..16].to_string()
 }
 
-/// Whether `path` is a file of its own whose header is a PNG no larger than
-/// `max_side` each way. The cache is shown without the limits of RS-5 and
-/// SP-8, so anything else found there is made again.
+/// Whether `path` is a file of its own, no longer than an uncompressed
+/// picture of `max_side` × `max_side` pixels, whose header is a PNG no larger
+/// than `max_side` each way. The cache is shown without the limits of RS-5
+/// and SP-8, so anything else found there is made again.
 fn is_thumbnail(path: &Path, max_side: u32) -> bool {
-    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+    let most = u64::from(max_side).pow(2) * 4 + 64 * 1024;
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= most) {
         return false;
     }
     let mut head = [0u8; 24];
