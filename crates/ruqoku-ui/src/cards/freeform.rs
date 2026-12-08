@@ -145,7 +145,7 @@ impl CardsView {
             return;
         }
         let positions = self.resolve_freeform_positions(cx);
-        let tidied = cards::freeform_tidy(&positions, self.layout, BOARD_PAD);
+        let tidied = cards::freeform_tidy(&positions, self.layout, BOARD_PAD, Self::is_rtl(cx));
         let moves: Vec<(ItemId, CardPos)> = self.cards.iter().cloned().zip(tidied).collect();
         self.move_freeform_cards(&moves, cx);
     }

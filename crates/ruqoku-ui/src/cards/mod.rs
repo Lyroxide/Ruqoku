@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::cards::{self, CardArrangement, CardsBoardState, CardsLayout, GridMove, LanesConfig};
-use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
+use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n;
 use ruqoku_core::project::{CardPos, DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, display_title};
 use ruqoku_core::settings::{CardLabel, GridDirection};
@@ -998,35 +998,22 @@ impl CardsView {
             return;
         }
         if let Some(col_id) = self.manual_collection_id(cx) {
-            let _ = self.project.update(cx, |p, cx| p.add_to_collection(&col_id, items, cx));
             let current = self.project.read(cx).project().manual_collection_members(&col_id);
-            let moving_set: HashSet<&ItemId> = items.iter().collect();
-            let moving: Vec<ItemId> = current.iter().filter(|id| moving_set.contains(*id)).cloned().collect();
-            if moving.is_empty() {
-                cx.notify();
-                return;
-            }
-            let mut remaining: Vec<ItemId> = current.into_iter().filter(|id| !moving_set.contains(id)).collect();
-            match target {
+            let order = collections::drop_order(&current, items, |rest| match target {
                 Some((target_id, at)) => {
-                    if moving_set.contains(target_id) {
-                        cx.notify();
-                        return;
-                    }
-                    let Some(pos) = remaining.iter().position(|id| id == target_id) else {
-                        cx.notify();
-                        return;
-                    };
-                    let insert_at = match at {
+                    let pos = rest.iter().position(|id| id == target_id)?;
+                    Some(match at {
                         DropAt::Before => pos,
                         DropAt::After | DropAt::Into => pos + 1,
-                    };
-                    remaining.splice(insert_at..insert_at, moving);
+                    })
                 }
-                None => remaining.extend(moving),
-            }
-            match self.project.update(cx, |p, cx| p.reorder_collection_items(&col_id, &remaining, cx)) {
-                Ok(()) => {
+                None => Some(rest.len()),
+            });
+            match self
+                .project
+                .update(cx, |p, cx| p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &[])))
+            {
+                Ok(_) => {
                     self.refresh_cards(cx);
                     self.select_kept(items, cx);
                 }

@@ -696,17 +696,19 @@ impl Project {
     /// Visible (existing, non-root, non-trash) members of a manual collection
     /// in the collection's own order (CL-1, CL-6).
     pub fn manual_collection_members(&self, id: &str) -> Vec<ItemId> {
-        let Some(col) = self.collection(id) else {
-            return Vec::new();
-        };
-        let CollectionKind::Manual { items } = &col.kind else {
-            return Vec::new();
-        };
-        items
+        self.manual_items(id)
+            .unwrap_or_default()
             .iter()
             .filter(|item_id| self.is_collectible(item_id))
             .cloned()
             .collect()
+    }
+
+    fn manual_items(&self, id: &str) -> Option<&[ItemId]> {
+        match &self.collection(id)?.kind {
+            CollectionKind::Manual { items } => Some(items),
+            CollectionKind::Rules { .. } => None,
+        }
     }
 
     fn is_collectible(&self, id: &ItemId) -> bool {
@@ -799,86 +801,58 @@ impl Project {
             .iter()
             .position(|c| c.id == id)
             .ok_or(StoreError::UnknownValue)?;
-        self.collections.collections.remove(idx);
+        self.collections.remove(idx);
         self.save_collections();
         Ok(())
     }
 
     /// Appends collectible, non-duplicate items to a manual collection (CL-1).
-    /// Returns how many items were added.
+    /// Returns how many items were added. Undoable.
     pub fn add_to_collection(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
-        let idx = self
-            .collections
-            .collections
-            .iter()
-            .position(|c| c.id == id)
-            .ok_or(StoreError::UnknownValue)?;
-        let mut existing: HashSet<ItemId> = match &self.collections.collections[idx].kind {
-            CollectionKind::Manual { items } => items.iter().cloned().collect(),
-            CollectionKind::Rules { .. } => return Err(StoreError::CannotHold),
-        };
-        let mut to_add = Vec::new();
-        for item_id in items {
-            if self.is_collectible(item_id) && existing.insert(item_id.clone()) {
-                to_add.push(item_id.clone());
-            }
-        }
-        let added = to_add.len();
-        if added > 0 {
-            if let CollectionKind::Manual { items } = &mut self.collections.collections[idx].kind {
-                items.extend(to_add);
-            }
-            self.save_collections();
-        }
+        let (added, changed) = self.run(|p| p.add_to_collection_in(id, items))?;
+        self.record(items.first().cloned(), changed);
         Ok(added)
     }
 
-    /// Removes `items` from a manual collection (CL-1). Returns how many were removed.
+    fn add_to_collection_in(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
+        let collectible: Vec<ItemId> = items.iter().filter(|i| self.is_collectible(i)).cloned().collect();
+        let members = self.manual_members_mut(id)?;
+        let mut existing: HashSet<ItemId> = members.iter().cloned().collect();
+        let before = members.len();
+        members.extend(collectible.into_iter().filter(|i| existing.insert(i.clone())));
+        Ok(members.len() - before)
+    }
+
+    /// Removes `items` from a manual collection (CL-1). Returns how many were
+    /// removed. Undoable.
     pub fn remove_from_collection(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
-        let idx = self
-            .collections
-            .collections
-            .iter()
-            .position(|c| c.id == id)
-            .ok_or(StoreError::UnknownValue)?;
-        let remove_set: HashSet<&ItemId> = items.iter().collect();
-        let removed = match &mut self.collections.collections[idx].kind {
-            CollectionKind::Manual { items } => {
-                let before = items.len();
-                items.retain(|i| !remove_set.contains(i));
-                before - items.len()
-            }
-            CollectionKind::Rules { .. } => return Err(StoreError::CannotHold),
-        };
-        if removed > 0 {
-            self.save_collections();
-        }
+        let (removed, changed) = self.run(|p| {
+            let gone: HashSet<&ItemId> = items.iter().collect();
+            let members = p.manual_members_mut(id)?;
+            let before = members.len();
+            members.retain(|i| !gone.contains(i));
+            Ok(before - members.len())
+        })?;
+        self.record(items.first().cloned(), changed);
         Ok(removed)
     }
 
     /// Reorders the visible items of a manual collection while keeping any
-    /// temporarily trashed items in place so restoring them brings them back (CL-6).
+    /// temporarily trashed items in place so restoring them brings them back
+    /// (CL-6). Undoable.
     pub fn reorder_collection_items(&mut self, id: &str, visible_order: &[ItemId]) -> Result<(), StoreError> {
-        let idx = self
-            .collections
-            .collections
-            .iter()
-            .position(|c| c.id == id)
-            .ok_or(StoreError::UnknownValue)?;
-        let current_items = match &self.collections.collections[idx].kind {
-            CollectionKind::Manual { items } => items.clone(),
-            CollectionKind::Rules { .. } => return Err(StoreError::CannotHold),
-        };
+        let ((), changed) = self.run(|p| p.reorder_collection_in(id, visible_order))?;
+        self.record(visible_order.first().cloned(), changed);
+        Ok(())
+    }
+
+    fn reorder_collection_in(&mut self, id: &str, visible_order: &[ItemId]) -> Result<(), StoreError> {
+        let current_items = self.manual_members_mut(id)?.clone();
         let visible_set: HashSet<&ItemId> =
             current_items.iter().filter(|item_id| self.is_collectible(item_id)).collect();
         let mut new_visible = Vec::with_capacity(visible_set.len());
         let mut placed = HashSet::with_capacity(visible_set.len());
-        for item_id in visible_order {
-            if visible_set.contains(item_id) && placed.insert(item_id.clone()) {
-                new_visible.push(item_id.clone());
-            }
-        }
-        for item_id in &current_items {
+        for item_id in visible_order.iter().chain(&current_items) {
             if visible_set.contains(item_id) && placed.insert(item_id.clone()) {
                 new_visible.push(item_id.clone());
             }
@@ -887,18 +861,38 @@ impl Project {
         let updated: Vec<ItemId> = current_items
             .iter()
             .map(|item_id| {
-                if self.is_collectible(item_id) {
+                if visible_set.contains(item_id) {
                     vis_iter.next().unwrap_or_else(|| item_id.clone())
                 } else {
                     item_id.clone()
                 }
             })
             .collect();
-        if updated != current_items {
-            self.collections.collections[idx].kind = CollectionKind::Manual { items: updated };
-            self.save_collections();
-        }
+        *self.manual_members_mut(id)? = updated;
         Ok(())
+    }
+
+    /// Drops `items` into a manual collection as one command (CL-5, CD-8):
+    /// adds those not in it yet, puts its visible members in
+    /// `visible_order` (empty keeps their order), and applies `changes` to
+    /// `items`. Returns how many were added. Undoable in one step.
+    pub fn place_in_collection(
+        &mut self,
+        id: &str,
+        items: &[ItemId],
+        visible_order: &[ItemId],
+        changes: &[MetaChange],
+    ) -> Result<usize, StoreError> {
+        let (added, changed) = self.run(|p| {
+            let added = p.add_to_collection_in(id, items)?;
+            p.reorder_collection_in(id, visible_order)?;
+            for change in changes {
+                p.set_meta_in(items, change)?;
+            }
+            Ok(added)
+        })?;
+        self.record(items.first().cloned(), changed);
+        Ok(added)
     }
 
     /// What loading and reading repaired, for the load report (PF-15).

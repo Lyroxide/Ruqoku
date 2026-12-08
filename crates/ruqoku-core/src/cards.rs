@@ -911,7 +911,7 @@ pub fn freeform_resolve_positions(
 /// Snaps card positions to a `(card_w + gap, card_h + gap)` grid anchored at `(min_x, min_y)`.
 /// Each visual row gets its own grid row, and a card that lands on a taken cell moves right
 /// along its row, so reading order is kept and no cards overlap. Idempotent (CD-7).
-pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32) -> Vec<CardPos> {
+pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32, rtl: bool) -> Vec<CardPos> {
     if positions.is_empty() {
         return Vec::new();
     }
@@ -931,13 +931,10 @@ pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32) -> Ve
             gy = gy.max(p + 1);
         }
         prev_gy = Some(gy);
-        row.sort_by(|&a, &b| {
-            positions[a]
-                .x()
-                .total_cmp(&positions[b].x())
-                .then_with(|| positions[a].y().total_cmp(&positions[b].y()))
-                .then_with(|| a.cmp(&b))
-        });
+        sort_row_for_reading(&mut row, positions, rtl);
+        if rtl {
+            row.reverse();
+        }
         let mut prev_gx: Option<i64> = None;
         for idx in row {
             let mut gx = ((positions[idx].x() - origin_x) / step_x).round() as i64;
@@ -978,19 +975,23 @@ pub fn freeform_reading_order(
     let n = cards.len().min(positions.len());
     let mut out = Vec::with_capacity(n);
     for mut row in freeform_rows(&positions[..n], card_h) {
-        row.sort_by(|&a, &b| {
-            let cmp_x = if rtl {
-                positions[b].x().total_cmp(&positions[a].x())
-            } else {
-                positions[a].x().total_cmp(&positions[b].x())
-            };
-            cmp_x
-                .then_with(|| positions[a].y().total_cmp(&positions[b].y()))
-                .then_with(|| a.cmp(&b))
-        });
+        sort_row_for_reading(&mut row, positions, rtl);
         out.extend(row.into_iter().map(|idx| cards[idx].clone()));
     }
     out
+}
+
+fn sort_row_for_reading(row: &mut [usize], positions: &[CardPos], rtl: bool) {
+    row.sort_by(|&a, &b| {
+        let cmp_x = if rtl {
+            positions[b].x().total_cmp(&positions[a].x())
+        } else {
+            positions[a].x().total_cmp(&positions[b].x())
+        };
+        cmp_x
+            .then_with(|| positions[a].y().total_cmp(&positions[b].y()))
+            .then_with(|| a.cmp(&b))
+    });
 }
 
 /// Topmost card containing point `p` in board coordinates on a Freeform canvas.
@@ -1565,18 +1566,18 @@ mod tests {
             CardPos::new(685.0, 42.0).unwrap(),
             CardPos::new(52.0, 205.0).unwrap(),
         ];
-        let tidied = freeform_tidy(&messy, layout, 20.0);
+        let tidied = freeform_tidy(&messy, layout, 20.0, false);
         assert_eq!(tidied[0], CardPos::new(50.0, 40.0).unwrap());
         assert_eq!(tidied[1], CardPos::new(260.0, 40.0).unwrap(), "collision resolved to col 1");
         assert_eq!(tidied[2], CardPos::new(680.0, 40.0).unwrap(), "gap at col 2 preserved");
         assert_eq!(tidied[3], CardPos::new(50.0, 200.0).unwrap());
-        assert_eq!(freeform_tidy(&tidied, layout, 20.0), tidied, "tidy must be idempotent");
+        assert_eq!(freeform_tidy(&tidied, layout, 20.0, false), tidied, "tidy must be idempotent");
         let side_by_side = [
             CardPos::new(139.0, 20.0).unwrap(),
             CardPos::new(373.0, 30.0).unwrap(),
             CardPos::new(20.0, 350.0).unwrap(),
         ];
-        let snapped = freeform_tidy(&side_by_side, CardsLayout::default(), 20.0);
+        let snapped = freeform_tidy(&side_by_side, CardsLayout::default(), 20.0, false);
         assert_eq!(
             (snapped[0], snapped[1]),
             (CardPos::new(256.0, 20.0).unwrap(), CardPos::new(492.0, 20.0).unwrap()),
@@ -1588,7 +1589,7 @@ mod tests {
             CardPos::new(492.0, 19.0).unwrap(),
             CardPos::new(20.0, 350.0).unwrap(),
         ];
-        let snapped = freeform_tidy(&crowded, CardsLayout::default(), 20.0);
+        let snapped = freeform_tidy(&crowded, CardsLayout::default(), 20.0, false);
         assert_eq!(
             snapped[..3],
             [
@@ -1625,11 +1626,18 @@ mod tests {
             CardPos::new(260.0, 102.0).unwrap(),
         ];
         let (_, default_h) = CardsLayout::default().card_size();
-        let tidied_row = freeform_tidy(&split_row, CardsLayout::default(), 20.0);
+        let tidied_row = freeform_tidy(&split_row, CardsLayout::default(), 20.0, false);
         assert_eq!(
             freeform_reading_order(&four_cards[..3], &tidied_row, default_h, false),
             freeform_reading_order(&four_cards[..3], &split_row, default_h, false),
             "Tidy keeps the order Apply order reads"
+        );
+        let stacked = [CardPos::new(20.0, 20.0).unwrap(), CardPos::new(20.0, 30.0).unwrap()];
+        let tidied_rtl = freeform_tidy(&stacked, CardsLayout::default(), 20.0, true);
+        assert_eq!(
+            freeform_reading_order(&four_cards[..2], &tidied_rtl, default_h, true),
+            freeform_reading_order(&four_cards[..2], &stacked, default_h, true),
+            "Tidy keeps the right-to-left reading order"
         );
         assert_eq!(
             freeform_reading_order(&four_cards, &jittered, 150.0, true),

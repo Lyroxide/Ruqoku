@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -14,7 +13,7 @@ use gpui_kit::{
 
 use ruqoku_core::collections::{
     Collection, CollectionKind, CollectionRef, CustomRuleOp, KeywordsRuleOp, KindRuleOp, LocationRuleOp, MatchMode,
-    NumCompareOp, RefRuleOp, Rule, TargetRuleOp, TextRuleField, TextRuleOp, TimeRuleField, TimeRuleOp,
+    NumCompareOp, RefRuleOp, Rule, TargetRuleOp, TextRuleField, TextRuleOp, TimeRuleField, TimeRuleOp, drop_order,
 };
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{
@@ -415,22 +414,15 @@ impl CollectionsPanel {
             cx.notify();
             return;
         }
-        let _ = self.project.update(cx, |p, cx| p.add_to_collection(&col_id, items, cx));
         let current = self.project.read(cx).project().manual_collection_members(&col_id);
-        let moving_set: HashSet<&ItemId> = items.iter().collect();
-        let moving: Vec<ItemId> = current.iter().filter(|id| moving_set.contains(*id)).cloned().collect();
-        if moving.is_empty() || moving_set.contains(target) {
-            cx.notify();
-            return;
-        }
-        let mut remaining: Vec<ItemId> = current.into_iter().filter(|id| !moving_set.contains(id)).collect();
-        let Some(pos) = remaining.iter().position(|id| id == target) else {
-            cx.notify();
-            return;
-        };
-        let insert_at = if before { pos } else { pos + 1 };
-        remaining.splice(insert_at..insert_at, moving);
-        if let Err(e) = self.project.update(cx, |p, cx| p.reorder_collection_items(&col_id, &remaining, cx)) {
+        let order = drop_order(&current, items, |rest| {
+            let pos = rest.iter().position(|id| id == target)?;
+            Some(if before { pos } else { pos + 1 })
+        });
+        if let Err(e) = self
+            .project
+            .update(cx, |p, cx| p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &[])))
+        {
             self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
         }
         cx.notify();

@@ -206,11 +206,12 @@ pub enum Rule {
 pub struct CollectionsFile {
     toml: DocumentMut,
     pub collections: Vec<Collection>,
+    retired: HashSet<String>,
 }
 
 impl CollectionsFile {
     pub fn new(collections: Vec<Collection>) -> Self {
-        CollectionsFile { toml: DocumentMut::new(), collections }
+        CollectionsFile { toml: DocumentMut::new(), collections, retired: HashSet::new() }
     }
 
     pub fn from_toml(s: &str) -> Result<Self, toml_edit::TomlError> {
@@ -231,7 +232,7 @@ impl CollectionsFile {
                 collections.push(col);
             }
         }
-        Ok(CollectionsFile { toml: d, collections })
+        Ok(CollectionsFile { toml: d, collections, retired: HashSet::new() })
     }
 
     pub fn to_toml(&self) -> String {
@@ -266,9 +267,26 @@ impl CollectionsFile {
         d.to_string()
     }
 
+    /// Removes collection `idx`. Its ID isn't given out again this session,
+    /// so undo history that names it can't reach a new collection.
+    pub fn remove(&mut self, idx: usize) -> Collection {
+        let col = self.collections.remove(idx);
+        self.retired.insert(col.id.clone());
+        col
+    }
+
+    /// Takes `next`, read back from disk, and keeps every ID in use or
+    /// retired until now out of [`Self::next_id`] for the session.
+    pub fn reload(&mut self, next: CollectionsFile) {
+        let mut retired = std::mem::take(&mut self.retired);
+        retired.extend(self.collections.drain(..).map(|c| c.id));
+        *self = CollectionsFile { retired, ..next };
+    }
+
     /// Generates the next unused `col-01`, `col-02`, ... ID.
     pub fn next_id(&self) -> String {
         let mut used: HashSet<&str> = self.collections.iter().map(|c| c.id.as_str()).collect();
+        used.extend(self.retired.iter().map(String::as_str));
         if let Some(arr) = self.toml.get("collection").and_then(|v| v.as_array_of_tables()) {
             for t in arr.iter() {
                 if let Some(id) = t.get("id").and_then(|v| v.as_str()) {
@@ -1112,6 +1130,27 @@ pub fn rules_from_search(
     }
 
     SearchRules { match_mode: MatchMode::Any, rules: field_rules, root_scope_omitted: true }
+}
+
+/// The visible order of a manual collection after `items` are dropped into
+/// it (CL-5), for [`Project::place_in_collection`]. `current` is its visible
+/// members; `insert_at` places the dropped items among the rest of them.
+/// Dropped members keep their collection order and the others follow in
+/// drop order. Empty, which keeps the order, when `insert_at` finds no place.
+pub fn drop_order(
+    current: &[ItemId],
+    items: &[ItemId],
+    insert_at: impl FnOnce(&[ItemId]) -> Option<usize>,
+) -> Vec<ItemId> {
+    let dropped: HashSet<&ItemId> = items.iter().collect();
+    let (mut moving, mut rest): (Vec<ItemId>, Vec<ItemId>) =
+        current.iter().cloned().partition(|id| dropped.contains(id));
+    let mut seen: HashSet<&ItemId> = current.iter().collect();
+    moving.extend(items.iter().filter(|id| seen.insert(id)).cloned());
+    let Some(at) = insert_at(&rest) else { return Vec::new() };
+    let at = at.min(rest.len());
+    rest.splice(at..at, moving);
+    rest
 }
 
 #[cfg(test)]

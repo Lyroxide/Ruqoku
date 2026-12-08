@@ -5,6 +5,7 @@ use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType,
 use super::item::{CardPos, IndentAssist, Item, ItemId, ItemKind, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
 use super::{COLLECTIONS, Manifest, Project, TextKind};
+use crate::collections::CollectionKind;
 use crate::doc::{Document, Paragraph, Pos};
 use crate::journal::Operation;
 use crate::order;
@@ -223,10 +224,17 @@ struct TextRestore {
     target: Text,
 }
 
+struct MemberRestore {
+    collection: String,
+    expect: Vec<ItemId>,
+    target: Vec<ItemId>,
+}
+
 struct Entry {
     id: u64,
     subject: Option<ItemId>,
     restores: Vec<Restore>,
+    members: Vec<MemberRestore>,
     texts: Vec<TextRestore>,
 }
 
@@ -237,7 +245,19 @@ pub(super) struct History {
     made: u64,
 }
 
-pub(super) type Touched = Vec<(ItemId, Option<Item>)>;
+/// What a transaction changed, each as it was before: items, and the raw
+/// member lists of manual collections.
+#[derive(Default)]
+pub(super) struct Touched {
+    pub(super) items: Vec<(ItemId, Option<Item>)>,
+    pub(super) members: Vec<(String, Vec<ItemId>)>,
+}
+
+impl Touched {
+    pub(super) fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.members.is_empty()
+    }
+}
 
 impl Project {
 
@@ -256,9 +276,24 @@ impl Project {
             debug_assert!(false, "item changed outside a transaction");
             return;
         };
-        if !tx.iter().any(|(t, _)| t == id) {
-            tx.push((id.clone(), self.items.get(id).cloned()));
+        if !tx.items.iter().any(|(t, _)| t == id) {
+            tx.items.push((id.clone(), self.items.get(id).cloned()));
         }
+    }
+
+    /// The raw member list of manual collection `id`, trashed members
+    /// included (CL-6), for a transaction to change.
+    pub(super) fn manual_members_mut(&mut self, id: &str) -> Result<&mut Vec<ItemId>, StoreError> {
+        let col = self.collections.collections.iter_mut().find(|c| c.id == id).ok_or(StoreError::UnknownValue)?;
+        let CollectionKind::Manual { items } = &mut col.kind else {
+            return Err(StoreError::CannotHold);
+        };
+        match &mut self.tx {
+            Some(tx) if !tx.members.iter().any(|(c, _)| c == id) => tx.members.push((id.to_string(), items.clone())),
+            Some(_) => {}
+            None => debug_assert!(false, "collection changed outside a transaction"),
+        }
+        Ok(items)
     }
 
     pub(super) fn run<R>(
@@ -273,16 +308,24 @@ impl Project {
 
     fn transact<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, StoreError>) -> Result<(R, Touched), StoreError> {
         assert!(self.tx.is_none(), "nested transaction");
-        self.tx = Some(Vec::new());
+        self.tx = Some(Touched::default());
         let r = f(self);
         let touched = self.tx.take().unwrap_or_default();
-        let changed: Touched = touched
-            .into_iter()
-            .filter(|(id, before)| match (before, self.items.get(id)) {
-                (Some(b), Some(a)) => b.to_toml() != a.to_toml(),
-                _ => true,
-            })
-            .collect();
+        let changed = Touched {
+            items: touched
+                .items
+                .into_iter()
+                .filter(|(id, before)| match (before, self.items.get(id)) {
+                    (Some(b), Some(a)) => b.to_toml() != a.to_toml(),
+                    _ => true,
+                })
+                .collect(),
+            members: touched
+                .members
+                .into_iter()
+                .filter(|(id, before)| self.manual_items(id) != Some(before.as_slice()))
+                .collect(),
+        };
         match r {
             Ok(v) => {
                 if !changed.is_empty() {
@@ -292,11 +335,16 @@ impl Project {
                 Ok((v, changed))
             }
             Err(e) => {
-                for (id, before) in changed.into_iter().rev() {
+                for (id, before) in changed.items.into_iter().rev() {
                     match before {
                         Some(it) => self.items.insert(id, it),
                         None => self.items.remove(&id),
                     };
+                }
+                for (id, before) in changed.members {
+                    if let Some(col) = self.collections.collections.iter_mut().find(|c| c.id == id) {
+                        col.kind = CollectionKind::Manual { items: before };
+                    }
                 }
                 self.rebuild_children();
                 Err(e)
@@ -305,16 +353,23 @@ impl Project {
     }
 
     fn write_changed(&mut self, mut op: Operation, changed: &Touched, texts: &[(ItemId, TextKind, Text)]) {
-        if op.is_empty() && texts.is_empty() && changed.len() <= 1 {
-            for (id, _) in changed {
+        if op.is_empty() && texts.is_empty() && changed.members.is_empty() && changed.items.len() <= 1 {
+            for (id, _) in &changed.items {
                 for (path, folder, bytes) in self.item_writes(id) {
                     self.queue.write_now(&path, folder, bytes);
                 }
             }
             return;
         }
-        for (id, _) in changed {
+        for (id, _) in &changed.items {
             self.item_steps(&mut op, id);
+        }
+        if !changed.members.is_empty() {
+            op.write(
+                self.root.join(COLLECTIONS),
+                Folder::Existing,
+                Content::Bytes(Arc::new(self.collections.to_toml().into_bytes())),
+            );
         }
         for (id, kind, text) in texts {
             self.touched_items.insert(id.clone());
@@ -332,6 +387,7 @@ impl Project {
 
     fn entry(&mut self, subject: Option<ItemId>, changed: Touched, texts: Vec<(ItemId, TextKind, Text, Text)>) -> Entry {
         let restores = changed
+            .items
             .into_iter()
             .map(|(id, before)| Restore {
                 expect: self.items.get(&id).map(Item::to_toml).unwrap_or_default(),
@@ -339,12 +395,21 @@ impl Project {
                 id,
             })
             .collect();
+        let members = changed
+            .members
+            .into_iter()
+            .map(|(collection, before)| MemberRestore {
+                expect: self.manual_items(&collection).unwrap_or_default().to_vec(),
+                target: before,
+                collection,
+            })
+            .collect();
         let texts = texts
             .into_iter()
             .map(|(id, kind, before, after)| TextRestore { id, kind, expect: after, target: before })
             .collect();
         self.history.made += 1;
-        Entry { id: self.history.made, subject, restores, texts }
+        Entry { id: self.history.made, subject, restores, members, texts }
     }
 
     pub(super) fn record(&mut self, subject: Option<ItemId>, changed: Touched) {
@@ -433,7 +498,9 @@ impl Project {
         e: Entry,
         current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
     ) -> Result<(Entry, Outcome), StoreError> {
-        if e.restores.iter().any(|r| self.items.get(&r.id).map(Item::to_toml).as_ref() != Some(&r.expect)) {
+        if e.restores.iter().any(|r| self.items.get(&r.id).map(Item::to_toml).as_ref() != Some(&r.expect))
+            || e.members.iter().any(|m| self.manual_items(&m.collection) != Some(m.expect.as_slice()))
+        {
             return Err(StoreError::Changed);
         }
         for t in &e.texts {
@@ -442,6 +509,9 @@ impl Project {
             }
         }
         let ((), changed) = self.transact(|p| {
+            for m in &e.members {
+                *p.manual_members_mut(&m.collection)? = m.target.clone();
+            }
             for r in e.restores.iter().rev() {
                 if let Target::State(it) = &r.target
                     && let Some(cur) = p.item_mut(&r.id)
@@ -948,7 +1018,7 @@ impl Project {
         self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &original, Some(Reason::Split));
         let texts =
             vec![(new.clone(), TextKind::Body, Text::Body(tail.clone())), (id.clone(), TextKind::Body, Text::Body(head.clone()))];
-        let items = changed.iter().map(|(i, _)| i.clone()).collect();
+        let items = changed.items.iter().map(|(i, _)| i.clone()).collect();
         let undo = vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(head))];
         Ok(self.finish(op, changed, undo, Outcome { subject: Some(new), items, texts }))
     }
@@ -1028,7 +1098,7 @@ impl Project {
                 undo.push((survivor.clone(), kind, Text::Plain(parts[0].clone()), Text::Plain(joined)));
             }
         }
-        let items = changed.iter().map(|(i, _)| i.clone()).collect();
+        let items = changed.items.iter().map(|(i, _)| i.clone()).collect();
         Ok(self.finish(op, changed, undo, Outcome { subject: Some(survivor), items, texts }))
     }
 
@@ -1570,7 +1640,7 @@ impl Project {
         self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &title, Some(Reason::Restore));
         let texts = vec![(id.clone(), TextKind::Body, Text::Body(snapshot.clone()))];
         let undo = vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(snapshot))];
-        Ok(self.finish(op, Vec::new(), undo, Outcome { subject: Some(id.clone()), items: vec![id.clone()], texts }))
+        Ok(self.finish(op, Touched::default(), undo, Outcome { subject: Some(id.clone()), items: vec![id.clone()], texts }))
     }
 }
 
@@ -1694,7 +1764,7 @@ impl Project {
         }
         let texts: Vec<(ItemId, TextKind, Text)> =
             items.iter().flat_map(|r| r.texts.iter().map(|(k, _, after)| (r.id.clone(), *k, after.clone()))).collect();
-        let mut ids: Vec<ItemId> = changed.iter().map(|(i, _)| i.clone()).collect();
+        let mut ids: Vec<ItemId> = changed.items.iter().map(|(i, _)| i.clone()).collect();
         for r in items {
             if !ids.contains(&r.id) && (r.title.is_some() || !r.texts.is_empty()) {
                 ids.push(r.id.clone());

@@ -1485,11 +1485,7 @@ impl ProjectModel {
     }
 
     pub fn add_to_collection(&mut self, id: &str, items: &[ItemId], cx: &mut Context<Self>) -> Result<usize, StoreError> {
-        let r = self.project.add_to_collection(id, items);
-        if r.is_ok() {
-            cx.notify();
-        }
-        r
+        self.command(cx, |p| p.add_to_collection(id, items))
     }
 
     pub fn remove_from_collection(
@@ -1498,11 +1494,7 @@ impl ProjectModel {
         items: &[ItemId],
         cx: &mut Context<Self>,
     ) -> Result<usize, StoreError> {
-        let r = self.project.remove_from_collection(id, items);
-        if r.is_ok() {
-            cx.notify();
-        }
-        r
+        self.command(cx, |p| p.remove_from_collection(id, items))
     }
 
     pub fn reorder_collection_items(
@@ -1511,11 +1503,7 @@ impl ProjectModel {
         visible_order: &[ItemId],
         cx: &mut Context<Self>,
     ) -> Result<(), StoreError> {
-        let r = self.project.reorder_collection_items(id, visible_order);
-        if r.is_ok() {
-            cx.notify();
-        }
-        r
+        self.command(cx, |p| p.reorder_collection_items(id, visible_order))
     }
 }
 

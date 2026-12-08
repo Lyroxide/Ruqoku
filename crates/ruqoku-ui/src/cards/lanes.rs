@@ -7,6 +7,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::cards::{self, GridMove, LaneAssignment, LaneId};
+use ruqoku_core::collections;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, Place};
 use ruqoku_editor::Translate;
@@ -157,41 +158,22 @@ impl CardsView {
                 }
             }
             LaneDropMode::ManualCollection(col_id) => {
-                let mut ok = true;
-                if let Some(s) = slot {
+                let order = slot.map_or_else(Vec::new, |s| {
                     let moving_set: HashSet<&ItemId> = items.iter().collect();
                     let insert_at = (0..s.min(self.cards.len()))
                         .filter(|&i| !moving_set.contains(&self.cards[i]))
                         .count();
-                    let _ = self.project.update(cx, |p, cx| p.add_to_collection(&col_id, items, cx));
                     let current = self.project.read(cx).project().manual_collection_members(&col_id);
-                    let moving: Vec<ItemId> = current.iter().filter(|id| moving_set.contains(*id)).cloned().collect();
-                    if !moving.is_empty() {
-                        let mut remaining: Vec<ItemId> =
-                            current.iter().filter(|id| !moving_set.contains(*id)).cloned().collect();
-                        let pos = insert_at.min(remaining.len());
-                        remaining.splice(pos..pos, moving);
-                        if remaining != current
-                            && let Err(e) =
-                                self.project.update(cx, |p, cx| p.reorder_collection_items(&col_id, &remaining, cx))
-                        {
-                            self.refused(e, cx);
-                            ok = false;
-                        }
+                    collections::drop_order(&current, items, |_| Some(insert_at))
+                });
+                match self.project.update(cx, |p, cx| {
+                    p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &meta_changes))
+                }) {
+                    Ok(_) => {
+                        self.refresh_cards(cx);
+                        self.select_kept(items, cx);
                     }
-                }
-                if ok && !meta_changes.is_empty() {
-                    if let Err(e) = self
-                        .project
-                        .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(items, None, &meta_changes)))
-                    {
-                        self.refused(e, cx);
-                        ok = false;
-                    }
-                }
-                if ok {
-                    self.refresh_cards(cx);
-                    self.select_kept(items, cx);
+                    Err(e) => self.refused(e, cx),
                 }
             }
             LaneDropMode::MetadataOnly => {

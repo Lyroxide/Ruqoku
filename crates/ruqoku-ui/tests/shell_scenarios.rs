@@ -8696,6 +8696,60 @@ fn cards_lanes_multi_selection_and_collections_cd9(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn manual_collection_board_drops_undo_in_one_step_cd8(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::{self, CardArrangement, LanesConfig};
+    use ruqoku_core::collections::{CollectionKind, CollectionRef};
+    use ruqoku_core::workspace::ViewKind;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let (c, lbl1, col) = project.update(cx, |m, cx| {
+        let c = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap();
+        let lbl1 = m.add_value(ValueKind::Label, "Urgent", "#c04040", cx);
+        let members = vec![f.a.clone(), f.b.clone(), c.clone()];
+        let col = m.create_collection("Manual", None, CollectionKind::Manual { items: members }, cx).unwrap();
+        (c, lbl1, col)
+    });
+    let lbl1_lane = project.read_with(cx, |m, _| {
+        let a = cards::build_lanes(m.project(), &[f.a.clone()], &LanesConfig::default(), "Unassigned");
+        a.lanes.iter().position(|l| l.id == cards::LaneId::Value(lbl1.clone())).unwrap()
+    });
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_collection(CollectionRef::User(col.clone()), ViewKind::Cards, w, cx);
+            p.set_cards_arrangement(CardArrangement::Lanes, cx);
+        });
+        frame(w, cx);
+    });
+    let view = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let members = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().manual_collection_members(&col));
+    let label = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&c).unwrap().label.clone());
+    let before = vec![f.a.clone(), f.b.clone(), c.clone()];
+
+    view.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&c), cx));
+    assert_eq!(members(cx), [c.clone(), f.a.clone(), f.b.clone()]);
+    assert_eq!(label(cx), Some(lbl1));
+    project.update(cx, |m, cx| m.undo_tree(false, cx).unwrap().unwrap());
+    assert_eq!(members(cx), before, "one undo puts the Lanes order back");
+    assert_eq!(label(cx), None, "and the lane's label with it");
+    win.with(cx, frame);
+    assert_eq!(view.read_with(cx, |v, _| v.cards().to_vec()), before);
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.set_cards_arrangement(CardArrangement::Grid, cx));
+        frame(w, cx);
+    });
+    view.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&c), cx));
+    assert_eq!(members(cx), [c.clone(), f.a.clone(), f.b.clone()]);
+    project.update(cx, |m, cx| m.undo_tree(false, cx).unwrap().unwrap());
+    assert_eq!(members(cx), before, "one undo puts the Grid order back");
+
+    win.close(cx);
+}
+
+#[gpui::test]
 fn cards_freeform_move_persist_reload_and_new_card_cd7(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{self, CardArrangement};
     use ruqoku_core::project::CardPos;

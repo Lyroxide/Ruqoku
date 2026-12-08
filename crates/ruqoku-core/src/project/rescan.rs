@@ -115,13 +115,13 @@ impl Project {
             match f.bytes.as_deref() {
                 None => {
                     seen.take(&f);
-                    self.collections = CollectionsFile::default();
+                    self.collections.reload(CollectionsFile::default());
                     out.tree = true;
                 }
                 Some(bytes) => match CollectionsFile::from_toml(&String::from_utf8_lossy(bytes)) {
                     Ok(cf) => {
                         seen.take(&f);
-                        self.collections = cf;
+                        self.collections.reload(cf);
                         out.tree = true;
                     }
                     Err(_) => {

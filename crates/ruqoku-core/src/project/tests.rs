@@ -2413,3 +2413,154 @@ fn move_and_set_meta_is_atomic_with_single_undo() {
     p.move_and_set_meta(std::slice::from_ref(&c), None, &[MetaChange::Label(None)]).unwrap();
     assert_eq!(p.item(&c).unwrap().label, None);
 }
+
+fn manual(p: &mut Project, items: &[ItemId]) -> String {
+    p.create_collection("M", None, CollectionKind::Manual { items: items.to_vec() }).unwrap()
+}
+
+#[test]
+fn collection_membership_undo_and_redo() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    let c = text(&mut p, ItemKind::Text, "C", Place::LastIn(ms.clone()));
+    let col = manual(&mut p, &[a.clone(), b.clone()]);
+
+    assert_eq!(p.add_to_collection(&col, std::slice::from_ref(&c)).unwrap(), 1);
+    p.reorder_collection_items(&col, &[c.clone(), a.clone(), b.clone()]).unwrap();
+    assert_eq!(p.remove_from_collection(&col, std::slice::from_ref(&a)).unwrap(), 1);
+    assert_eq!(p.manual_collection_members(&col), [c.clone(), b.clone()]);
+
+    let steps = [vec![c.clone(), a.clone(), b.clone()], vec![a.clone(), b.clone(), c.clone()], vec![a.clone(), b.clone()]];
+    for members in &steps {
+        p.undo().unwrap().unwrap();
+        assert_eq!(&p.manual_collection_members(&col), members);
+        assert_eq!(&reopen(&p).manual_collection_members(&col), members);
+    }
+    for members in steps.iter().rev().skip(1) {
+        p.redo().unwrap().unwrap();
+        assert_eq!(&p.manual_collection_members(&col), members);
+    }
+    p.redo().unwrap().unwrap();
+    assert_eq!(p.manual_collection_members(&col), [c.clone(), b.clone()]);
+    assert_eq!(reopen(&p).manual_collection_members(&col), [c, b]);
+}
+
+#[test]
+fn place_in_collection_is_one_step() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    let c = text(&mut p, ItemKind::Text, "C", Place::LastIn(ms.clone()));
+    let col = manual(&mut p, &[a.clone(), b.clone()]);
+    let lbl = p.manifest().labels[0].id.clone();
+    let dropped = [b.clone(), c.clone()];
+
+    let unknown = MetaChange::Label(Some("no-such-label".into()));
+    assert_eq!(
+        p.place_in_collection(&col, &dropped, &[b.clone(), c.clone(), a.clone()], std::slice::from_ref(&unknown)),
+        Err(StoreError::UnknownValue)
+    );
+    assert_eq!(p.manual_collection_members(&col), [a.clone(), b.clone()]);
+
+    let label = MetaChange::Label(Some(lbl.clone()));
+    let added = p.place_in_collection(&col, &dropped, &[b.clone(), c.clone(), a.clone()], &[label]).unwrap();
+    assert_eq!(added, 1);
+    let done = |p: &Project| {
+        assert_eq!(p.manual_collection_members(&col), [b.clone(), c.clone(), a.clone()]);
+        assert!(dropped.iter().all(|id| p.item(id).unwrap().label.as_deref() == Some(lbl.as_str())));
+    };
+    done(&p);
+    done(&reopen(&p));
+
+    p.undo().unwrap().unwrap();
+    let undone = |p: &Project| {
+        assert_eq!(p.manual_collection_members(&col), [a.clone(), b.clone()]);
+        assert!(dropped.iter().all(|id| p.item(id).unwrap().label.is_none()));
+    };
+    undone(&p);
+    undone(&reopen(&p));
+    p.redo().unwrap().unwrap();
+    done(&p);
+}
+
+#[test]
+fn collection_undo_refused_after_the_collection_changed() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    let col = manual(&mut p, &[a.clone(), b.clone()]);
+
+    p.reorder_collection_items(&col, &[b.clone(), a.clone()]).unwrap();
+    p.update_collection(&col, "M", None, CollectionKind::Manual { items: vec![a.clone()] }).unwrap();
+    assert_eq!(p.undo(), Some(Err(StoreError::Changed)));
+    assert_eq!(p.manual_collection_members(&col), [a.clone()]);
+
+    p.add_to_collection(&col, std::slice::from_ref(&b)).unwrap();
+    p.update_collection(&col, "M", None, CollectionKind::Rules { match_mode: MatchMode::All, rules: Vec::new() })
+        .unwrap();
+    assert_eq!(p.undo(), Some(Err(StoreError::Changed)));
+
+    let other = manual(&mut p, &[a.clone(), b.clone()]);
+    p.reorder_collection_items(&other, &[b.clone(), a.clone()]).unwrap();
+    p.delete_collection(&other).unwrap();
+    assert_eq!(p.undo(), Some(Err(StoreError::Changed)));
+    assert!(p.collection(&other).is_none());
+
+    let emptied = manual(&mut p, std::slice::from_ref(&a));
+    p.remove_from_collection(&emptied, std::slice::from_ref(&a)).unwrap();
+    p.delete_collection(&emptied).unwrap();
+    let fresh = manual(&mut p, &[]);
+    assert_ne!(fresh, emptied, "a deleted collection's ID isn't reused while undo can name it");
+    assert_eq!(p.undo(), Some(Err(StoreError::Changed)));
+    assert!(p.manual_collection_members(&fresh).is_empty());
+}
+
+#[test]
+fn collection_ids_stay_retired_across_an_outside_reload() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms));
+    manual(&mut p, &[]);
+    let emptied = manual(&mut p, std::slice::from_ref(&a));
+    p.remove_from_collection(&emptied, std::slice::from_ref(&a)).unwrap();
+    p.delete_collection(&emptied).unwrap();
+    flush(&p);
+    let path = p.root().join(COLLECTIONS);
+    let edited = fs::read_to_string(&path).unwrap().replace("name = \"M\"", "name = \"Renamed outside\"");
+    fs::write(&path, edited).unwrap();
+    assert!(rescan(std::slice::from_ref(&path), &mut p).tree);
+
+    let fresh = manual(&mut p, &[]);
+    assert_ne!(fresh, emptied, "a reload keeps deleted collection IDs retired");
+    assert_eq!(p.undo(), Some(Err(StoreError::Changed)));
+    assert!(p.manual_collection_members(&fresh).is_empty());
+}
+
+#[test]
+fn trashed_members_keep_their_slots_across_collection_undo() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    let c = text(&mut p, ItemKind::Text, "C", Place::LastIn(ms.clone()));
+    let col = manual(&mut p, &[a.clone(), b.clone(), c.clone()]);
+
+    p.move_to_trash(std::slice::from_ref(&b)).unwrap();
+    p.reorder_collection_items(&col, &[c.clone(), a.clone()]).unwrap();
+    assert_eq!(p.manual_collection_members(&col), [c.clone(), a.clone()]);
+
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.manual_collection_members(&col), [a.clone(), c.clone()]);
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.manual_collection_members(&col), [a.clone(), b.clone(), c.clone()]);
+
+    p.redo().unwrap().unwrap();
+    p.redo().unwrap().unwrap();
+    assert_eq!(p.manual_collection_members(&col), [c.clone(), a.clone()]);
+    p.restore_from_trash(&b).unwrap();
+    assert_eq!(p.manual_collection_members(&col), [c, b, a]);
+}
