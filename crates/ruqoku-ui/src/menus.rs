@@ -81,6 +81,8 @@ const FILE_ITEMS: &[Entry] = &[
     cmd("cmd.new_folder", "ruqoku::NewFolder", || Box::new(NewFolder)),
     Entry::Separator,
     cmd("cmd.import_text_files", "ruqoku::ImportTextFiles", || Box::new(ImportTextFiles)),
+    cmd("cmd.import_image", "ruqoku::ImportImage", || Box::new(ImportImage)),
+    cmd("cmd.link_image", "ruqoku::LinkImage", || Box::new(LinkImage)),
     cmd("cmd.export", "ruqoku::Export", || Box::new(Export)),
     cmd("cmd.copy_for_posting", "ruqoku::CopyForPosting", || Box::new(CopyForPosting)),
     Entry::Submenu { label_key: "menu.copy_as", items: COPY_AS_ITEMS },

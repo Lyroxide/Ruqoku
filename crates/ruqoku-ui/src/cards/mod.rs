@@ -13,8 +13,8 @@ use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, canvas, div, point, prelude::*, px,
+    ObjectFit, ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Subscription, WeakEntity, Window, canvas, div, img, point, prelude::*, px,
 };
 
 use ruqoku_core::cards::{self, CardArrangement, CardsBoardState, CardsLayout, GridMove, LanesConfig};
@@ -28,7 +28,7 @@ use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
 use crate::notices::{NoticeAction, Notices};
-use crate::project::{ProjectEvent, ProjectModel};
+use crate::project::{ProjectEvent, ProjectModel, Thumb};
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets;
@@ -581,6 +581,9 @@ impl CardsView {
                 if is_collection {
                     self.refresh_cards(cx);
                 }
+                cx.notify();
+            }
+            ProjectEvent::ThumbnailDone(id) | ProjectEvent::PictureChanged(id) if self.cards.contains(id) => {
                 cx.notify();
             }
             _ => {}
@@ -1176,6 +1179,9 @@ impl CardsView {
         };
         let basis = p.manifest().primary_count;
         let status_name = it.status.as_deref().and_then(|s| p.manifest().status(s)).map(|s| s.name.clone());
+        if it.kind == ItemKind::Image {
+            return (String::new(), c.muted, status_name);
+        }
         let is_text = it.kind == ItemKind::Text;
         let is_collection = matches!(self.subject, Subject::Collection(_));
         let target = it.target;
@@ -1295,10 +1301,13 @@ impl CardsView {
             _ => None,
         };
         let card_text = self.texts.get(id).cloned().unwrap_or_default();
+        // §6.2: an image item's card shows its picture where others show the synopsis.
+        let thumb = if kind == ItemKind::Image { self.project.update(cx, |m, cx| m.thumb(id, cx)) } else { None };
 
-        let icon = match kind {
-            ItemKind::Text => IconName::FileText,
-            _ => IconName::Folder,
+        let icon: Icon = match kind {
+            ItemKind::Text => IconName::FileText.into(),
+            ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+            _ => IconName::Folder.into(),
         };
 
         let pad_x = px((10.0 * scale).max(3.0));
@@ -1318,7 +1327,7 @@ impl CardsView {
             .rounded(px((4.0 * scale).max(2.0)))
             .cursor_pointer()
             .hover(|d| d.bg(c.hover))
-            .child(Icon::new(icon).small().text_color(c.muted))
+            .child(icon.small().text_color(c.muted))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 if ev.click_count() >= 2 && !ev.modifiers().modified() {
                     cx.stop_propagation();
@@ -1386,8 +1395,46 @@ impl CardsView {
             .when(!chips.is_empty(), |d| d.child(div().flex().items_center().gap_1().flex_none().children(chips)));
 
         let id_body = id.clone();
-        let body: AnyElement = match editing_synopsis {
-            Some(input) => div()
+        let body: AnyElement = match (editing_synopsis, thumb) {
+            (None, Some(thumb)) => {
+                let picture: AnyElement = match thumb {
+                    Thumb::Ready(path) => img(path)
+                        .debug_selector(|| "card-picture".into())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    Thumb::Pending => div()
+                        .debug_selector(|| "card-picture-pending".into())
+                        .size_full()
+                        .rounded(radius)
+                        .bg(c.hover.opacity(0.5))
+                        .into_any_element(),
+                    Thumb::Failed(_) => div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(gpui_kit::assets::IconName::Image).large().text_color(c.muted))
+                        .into_any_element(),
+                };
+                div()
+                    .id(SharedString::from(format!("card-body-{id}")))
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(div().absolute().top(pad_y).bottom(pad_y).left(pad_x).right(pad_x).child(picture))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        if ev.click_count() >= 2 && !ev.modifiers().modified() {
+                            cx.stop_propagation();
+                            this.select_only(&id_body, cx);
+                            cx.emit(CardsEvent::OpenItem(id_body.clone()));
+                        }
+                    }))
+                    .into_any_element()
+            }
+            (Some(input), _) => div()
                 .flex_1()
                 .min_h_0()
                 .p_1p5()
@@ -1408,7 +1455,7 @@ impl CardsView {
                         .aria_label(lang.t("inspector.synopsis")),
                 )
                 .into_any_element(),
-            None => {
+            (None, None) => {
                 let (text, muted) = if !card_text.synopsis.trim().is_empty() {
                     (card_text.synopsis, false)
                 } else if let Some(standin) = card_text.standin {
@@ -1442,6 +1489,7 @@ impl CardsView {
             }
         };
 
+        let has_footer = !count_label.is_empty() || status_name.is_some();
         let footer = div()
             .flex()
             .items_center()
@@ -1497,7 +1545,7 @@ impl CardsView {
                     .when(stripe.is_some() && rtl, |d| d.pr(stripe_w))
                     .child(header)
                     .child(body)
-                    .child(footer),
+                    .when(has_footer, |d| d.child(footer)),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.card_click(&id_click, ev, window, cx);

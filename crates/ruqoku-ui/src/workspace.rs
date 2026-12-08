@@ -247,7 +247,11 @@ impl Workspace {
                     let msg = lang.t_args("history.write_failed", &[("error", &e.message(lang))]);
                     ws.notices.update(cx, |n, cx| n.error(msg, cx));
                 }
-                ProjectEvent::PlainChanged(..) | ProjectEvent::PlainSaved(_) | ProjectEvent::SnapshotTaken(..) => {}
+                ProjectEvent::PlainChanged(..)
+                | ProjectEvent::PlainSaved(_)
+                | ProjectEvent::SnapshotTaken(..)
+                | ProjectEvent::PictureChanged(_)
+                | ProjectEvent::ThumbnailDone(_) => {}
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
             cx.observe_global_in::<EditorConfig>(window, |ws: &mut Self, window, cx| {
@@ -541,6 +545,7 @@ impl Workspace {
                 }
                 self.activated(window, cx);
             }
+            PaneEvent::DroppedFiles(paths) => self.drop_pictures(pane, paths.clone(), window, cx),
             PaneEvent::SelectInTree(id) => self.tree.update(cx, |t, cx| t.select_and_show(id, cx)),
             PaneEvent::OpenAlone(id) => {
                 pane.update(cx, |p, cx| {
@@ -705,6 +710,7 @@ impl Workspace {
             Some(ItemKind::Text) if !is_container(p, id) => ViewKind::Editor,
             Some(ItemKind::Text) => self.state.views.get(id).copied().unwrap_or(ViewKind::Editor),
             Some(ItemKind::Folder | ItemKind::Root) => self.state.views.get(id).copied().unwrap_or(ViewKind::Continuous),
+            Some(ItemKind::Image) => ViewKind::Editor,
             _ => ViewKind::Continuous,
         }
     }
@@ -902,10 +908,17 @@ impl Workspace {
         }
     }
 
+    /// Turns the active pane's picture a quarter turn (RS-3).
+    fn rotate_image(&mut self, clockwise: bool, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_pane().read(cx).image().cloned() {
+            view.update(cx, |v, cx| v.rotate(clockwise, cx));
+        }
+    }
+
     pub fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
         let p = pane.read(cx);
-        if p.editor().is_some() || p.is_cards() || p.is_outline() || p.compare().is_some() {
+        if p.editor().is_some() || p.is_cards() || p.is_outline() || p.compare().is_some() || p.image().is_some() {
             pane.update(cx, |p, cx| p.focus(window, cx));
         } else {
             self.tree.read(cx).focus_handle(cx).focus(window, cx);

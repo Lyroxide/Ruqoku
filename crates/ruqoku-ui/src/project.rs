@@ -12,9 +12,10 @@ use ruqoku_core::collections::{
 };
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, ParaKey, Paragraph};
+use ruqoku_core::images::ImageError;
 use ruqoku_core::project::{
-    BodyFile, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason, Repair, Scan, Scanner,
-    SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, display_title,
+    BodyFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason, Repair, Scan,
+    Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, display_title,
 };
 use ruqoku_core::save_queue::{SaveQueue, WriteError};
 use ruqoku_core::settings::AssistSettings;
@@ -50,7 +51,26 @@ pub enum ProjectEvent {
     /// A history line could not be written; it is tried again later. Sent
     /// once until an append succeeds (§19.6).
     HistoryFailed(WriteError),
+    /// An image item's picture changed: relinked, undone, or its file changed
+    /// outside Ruqoku. Viewers showing it read it again (RS-2).
+    PictureChanged(ItemId),
+    /// A thumbnail asked for with [`ProjectModel::thumb`] is made, or could not be.
+    ThumbnailDone(ItemId),
 }
+
+/// The thumbnail of an image item for cards and the inspector (RS-4, §4.6).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Thumb {
+    /// Being made in the background.
+    Pending,
+    /// The cached PNG (RS-5).
+    Ready(PathBuf),
+    /// The picture cannot be shown. Not tried again until it changes.
+    Failed(ImageError),
+}
+
+/// The longer side of every thumbnail.
+const THUMB_SIDE: u32 = 512;
 
 pub enum DocState {
     Ready(Entity<DocModel>),
@@ -96,6 +116,15 @@ pub struct ProjectModel {
     eval_gen: u64,
     rule_eval_cache: HashMap<String, RuleEvalEntry>,
     rule_eval_pending: HashMap<String, (u64, u64)>,
+    /// Thumbnails asked for, with the request that made each.
+    thumbs: HashMap<ItemId, (u64, Thumb)>,
+    /// Each image item's picture reference as last seen, to tell when it changes.
+    pictures: HashMap<ItemId, Option<ImageRef>>,
+    /// Image items whose files changed outside Ruqoku, told once the scan is applied.
+    touched_pictures: HashSet<ItemId>,
+    /// What the save queue had noted when the last batch was taken: a path
+    /// noted later was written by Ruqoku.
+    batch_epoch: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -206,8 +235,14 @@ impl ProjectModel {
             eval_gen: 0,
             rule_eval_cache: HashMap::new(),
             rule_eval_pending: HashMap::new(),
+            thumbs: HashMap::new(),
+            pictures: HashMap::new(),
+            touched_pictures: HashSet::new(),
+            batch_epoch: 0,
             _subs: subs,
         };
+        m.pictures = picture_refs(&m.project);
+        m.batch_epoch = m.project.queue().fingerprints().epoch();
         m.count_on_disk(cx);
         if m.counts.reading.is_empty() {
             let _ = m.manuscript_stats(cx);
@@ -256,6 +291,7 @@ impl ProjectModel {
         let before = self.project.revision();
         let r = f(&mut self.project);
         if self.project.revision() != before {
+            self.check_pictures(cx);
             self.sync_modified_after_tree_change();
             self.sync_docs(cx);
             self.counts.manuscript_stats = None;
@@ -680,8 +716,34 @@ impl ProjectModel {
         if batch.paths.is_empty() && !batch.everything {
             return None;
         }
+        self.note_touched_pictures(&batch);
         self.scanning = true;
         Some((self.project.scanner(), batch))
+    }
+
+    /// Notes the image items whose pictures `batch` says changed: a file in
+    /// the item's folder other than its texts and `item.toml`, not written
+    /// by Ruqoku since the last batch. A linked file outside the project is
+    /// not watched.
+    fn note_touched_pictures(&mut self, batch: &Batch) {
+        let seen = self.project.queue().fingerprints().clone();
+        let since = std::mem::replace(&mut self.batch_epoch, seen.epoch());
+        if batch.everything {
+            self.touched_pictures.extend(self.pictures.keys().cloned());
+            return;
+        }
+        let items = self.project.root().join("items");
+        for path in &batch.paths {
+            let Some(rel) = path.strip_prefix(&items).ok() else { continue };
+            let mut parts = rel.iter().filter_map(|c| c.to_str());
+            let (Some(folder), Some(file), None) = (parts.next(), parts.next(), parts.next()) else { continue };
+            if file == "item.toml" || TextKind::from_file_name(file).is_some() || seen.noted_since(path, since) {
+                continue;
+            }
+            if let Some(id) = ItemId::parse(folder).filter(|id| self.pictures.contains_key(id)) {
+                self.touched_pictures.insert(id);
+            }
+        }
     }
 
     /// Looks at `path` with the next batch, changed or not.
@@ -724,6 +786,10 @@ impl ProjectModel {
             self.counts.manuscript_stats = None;
             self.touch_modified(&t.id);
             cx.emit(ProjectEvent::TextChanged(t.id.clone()));
+        }
+        self.check_pictures(cx);
+        for id in std::mem::take(&mut self.touched_pictures) {
+            self.picture_changed(id, cx);
         }
         if r.tree {
             self.modified_times.retain(|id, _| self.project.item(id).is_some());
@@ -900,6 +966,67 @@ impl ProjectModel {
             Some(m) => Ok(m.read(cx).doc().clone()),
             None => self.project.read_body(id).map(|b| b.doc),
         }
+    }
+
+    /// The thumbnail of an image item; none for another kind of item. One
+    /// not made yet is made in the background, and
+    /// [`ProjectEvent::ThumbnailDone`] tells when (RS-4).
+    pub fn thumb(&mut self, id: &ItemId, cx: &mut Context<Self>) -> Option<Thumb> {
+        if self.project.item(id)?.kind != ItemKind::Image {
+            return None;
+        }
+        if let Some((_, t)) = self.thumbs.get(id) {
+            return Some(t.clone());
+        }
+        let Some(source) = self.project.image_source(id) else {
+            let failed = Thumb::Failed(ImageError::Missing);
+            self.thumbs.insert(id.clone(), (0, failed.clone()));
+            return Some(failed);
+        };
+        self.next_load += 1;
+        let token = self.next_load;
+        self.thumbs.insert(id.clone(), (token, Thumb::Pending));
+        let made = cx.background_spawn(async move { source.thumbnail(THUMB_SIDE) });
+        let item = id.clone();
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            let _ = this.update(cx, |m, cx| {
+                if let Some(entry) = m.thumbs.get_mut(&item)
+                    && entry.0 == token
+                {
+                    entry.1 = match made {
+                        Ok(path) => Thumb::Ready(path),
+                        Err(e) => Thumb::Failed(e),
+                    };
+                    cx.emit(ProjectEvent::ThumbnailDone(item));
+                }
+            });
+        })
+        .detach();
+        Some(Thumb::Pending)
+    }
+
+    /// Tells of every image item whose picture reference changed since last
+    /// seen, as a command, an undo or a rescan left it.
+    fn check_pictures(&mut self, cx: &mut Context<Self>) {
+        let now = picture_refs(&self.project);
+        let changed: Vec<ItemId> = now
+            .iter()
+            .filter(|(id, r)| self.pictures.get(*id).is_some_and(|before| before != *r))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.thumbs.retain(|id, _| now.contains_key(id));
+        self.pictures = now;
+        for id in changed {
+            self.picture_changed(id, cx);
+        }
+    }
+
+    /// Tells that an image item's picture changed, so that it is read and
+    /// its thumbnail made again.
+    pub fn picture_changed(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.thumbs.remove(&id);
+        cx.emit(ProjectEvent::PictureChanged(id));
     }
 
     pub fn open_doc(&self, id: &ItemId) -> Option<&Entity<DocModel>> {
@@ -1505,6 +1632,10 @@ impl ProjectModel {
     ) -> Result<(), StoreError> {
         self.command(cx, |p| p.reorder_collection_items(id, visible_order))
     }
+}
+
+fn picture_refs(project: &Project) -> HashMap<ItemId, Option<ImageRef>> {
+    project.items().filter(|it| it.kind == ItemKind::Image).map(|it| (it.id.clone(), it.image.clone())).collect()
 }
 
 fn non_trash_items(project: &Project) -> Vec<ItemId> {

@@ -10,7 +10,7 @@ use gpui_kit::{
 use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::COMMANDS;
-use ruqoku_core::project::{ItemId, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, display_title};
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::ActiveKeymap;
 use ruqoku_editor::keymap::context::CHOOSER;
@@ -212,10 +212,10 @@ fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Ent
             continue;
         }
         for id in p.subtree(&root) {
-            if !p.is_document(&id) {
+            let Some(it) = p.item(&id) else { continue };
+            if !p.is_document(&id) && it.kind != ItemKind::Image {
                 continue;
             }
-            let Some(it) = p.item(&id) else { continue };
             let label = display_title(it, lang);
             let mut path = p.path_titles(&id, lang);
             path.pop();

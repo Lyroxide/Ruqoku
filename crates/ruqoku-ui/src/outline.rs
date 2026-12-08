@@ -2035,10 +2035,11 @@ impl OutlineView {
                 } else {
                     div().w(px(16.0)).flex_none().into_any_element()
                 };
-                let icon = match kind {
-                    ItemKind::Text => IconName::FileText,
-                    _ if row.has_children && row.expanded => IconName::FolderOpen,
-                    _ => IconName::Folder,
+                let icon: Icon = match kind {
+                    ItemKind::Text => IconName::FileText.into(),
+                    ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+                    _ if row.has_children && row.expanded => IconName::FolderOpen.into(),
+                    _ => IconName::Folder.into(),
                 };
                 let editing_title = match &self.editing {
                     Some(CellEdit::Title { anchor, input, .. }) if anchor == id => Some(input.clone()),
@@ -2074,7 +2075,7 @@ impl OutlineView {
                 base.pl(px(8.0 + indent))
                     .gap_1()
                     .child(chevron)
-                    .child(Icon::new(icon).small().flex_none().text_color(c.muted))
+                    .child(icon.small().flex_none().text_color(c.muted))
                     .child(
                         div()
                             .flex_1()

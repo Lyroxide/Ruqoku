@@ -236,6 +236,17 @@ image.too_large: {en: "The file is larger than 50 MB ({size})", ja: "ファイ�
 image.too_many_pixels: {en: "The picture has more than 100 megapixels ({width} × {height})", ja: "画像が 1 億画素を超えています（{width} × {height}）"}
 image.unsupported: {en: "Not a picture Ruqoku can show. Use PNG, JPEG, WebP, GIF, BMP or SVG", ja: "表示できない形式です。PNG・JPEG・WebP・GIF・BMP・SVG を使ってください"}
 image.damaged: {en: "The picture is damaged and cannot be shown", ja: "画像が壊れているため表示できません"}
+image.viewer: {en: "Picture", ja: "画像"}
+image.fit: {en: "Fit", ja: "全体表示"}
+image.actual_size: {en: "Actual size", ja: "実寸"}
+image.reduced: {en: "Shown reduced from {width} × {height}", ja: "{width} × {height} から縮小して表示しています"}
+image.open_system: {en: "Open in system viewer", ja: "既定のアプリで開く"}
+image.locate: {en: "Locate…", ja: "場所を指定…"}
+image.locate_pick: {en: "Use this file", ja: "このファイルを使う"}
+image.locate_failed: {en: "Could not use {file}: {error}", ja: "{file}を使えませんでした：{error}"}
+image.link_pick: {en: "Link", ja: "リンク"}
+image.not_added: {en: "Could not add {file}: {error}", ja: "{file}を追加できませんでした：{error}"}
+image.pasted_title: {en: "Pasted image", ja: "貼り付けた画像"}
 
 # Snapshots (§9)
 snapshot.reason.restore: {en: "Before restoring a snapshot", ja: "スナップショットの復元前"}
@@ -505,6 +516,10 @@ cmd.copy_plain_readings: {en: "Copy as plain text with readings", ja: "読み付
 cmd.copy_plain_text: {en: "Copy as plain text", ja: "プレーンテキストとしてコピー"}
 cmd.export: {en: "Export…", ja: "書き出し…"}
 cmd.import_text_files: {en: "Import text files…", ja: "テキストファイルを読み込む…"}
+cmd.import_image: {en: "Import image…", ja: "画像を読み込む…"}
+cmd.link_image: {en: "Link image instead of copying…", ja: "画像をコピーせずにリンク…"}
+cmd.rotate_image_left: {en: "Rotate image left", ja: "画像を左に回転"}
+cmd.rotate_image_right: {en: "Rotate image right", ja: "画像を右に回転"}
 cmd.split_right: {en: "Split pane right", ja: "ペインを右に分割"}
 cmd.close_pane: {en: "Close pane", ja: "ペインを閉じる"}
 cmd.split_down: {en: "Split down", ja: "下に分割"}
@@ -548,6 +563,7 @@ cmd.tree_move_up: {en: "Move item up", ja: "項目を上へ移動"}
 cmd.tree_move_down: {en: "Move item down", ja: "項目を下へ移動"}
 cmd.tree_indent: {en: "Indent item", ja: "項目を一段下げる"}
 cmd.tree_outdent: {en: "Outdent item", ja: "項目を一段上げる"}
+cmd.tree_paste: {en: "Paste in the tree", ja: "ツリーに貼り付け"}
 cmd.chooser_up: {en: "Previous choice", ja: "前の選択肢へ"}
 cmd.chooser_down: {en: "Next choice", ja: "次の選択肢へ"}
 cmd.chooser_confirm: {en: "Choose", ja: "決定"}
@@ -650,6 +666,7 @@ menu.project: {en: "Project", ja: "プロジェクト"}
 menu.window: {en: "Window", ja: "ウィンドウ"}
 menu.help: {en: "Help", ja: "ヘルプ"}
 tree.import_txt_only: {en: "Only .txt files can be imported", ja: "読み込めるのは .txt ファイルだけです"}
+tree.import_files_only: {en: "Only text files and pictures can be added", ja: "追加できるのはテキストファイルと画像だけです"}
 tree.import_failed: {en: "Could not read {file}: {error}", ja: "{file}を読めませんでした：{error}"}
 tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く"}
 tree.open_cards: {en: "Open in cards view", ja: "カード表示で開く"}

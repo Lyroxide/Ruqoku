@@ -485,11 +485,16 @@ fn refused_commands_change_nothing() {
         (p.set_meta(&one(&g), MetaChange::Label(Some("lbl-99".into()))), StoreError::UnknownValue),
         (p.set_meta(&one(&g), MetaChange::Keywords(vec!["kw-01".into()])), StoreError::UnknownValue),
         (p.set_meta(&[g.clone(), ms.clone()], MetaChange::Title("x".into())), StoreError::FixedRoot),
+        (p.check_place(ItemKind::Image, &Place::After(g.clone())), StoreError::NotForManuscript),
+        (p.check_place(ItemKind::Image, &Place::LastIn(trash.clone())), StoreError::InTrash),
+        (p.check_place(ItemKind::Image, &Place::LastIn(img.clone())), StoreError::CannotHold),
     ];
     for (i, (r, e)) in cases.into_iter().enumerate() {
         assert_eq!(r, Err(e), "case {i}");
     }
     assert_eq!(p.item(&g).unwrap().title, "G");
+    assert_eq!(p.check_place(ItemKind::Image, &Place::After(img.clone())), Ok(()));
+    assert!(p.opens_in_pane(&img) && !p.opens_in_pane(&trash));
     p.undo().unwrap().unwrap();
     assert!(p.in_trash(&page));
     assert_eq!(p.items().count(), reopen(&p).items().count());

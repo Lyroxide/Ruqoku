@@ -656,6 +656,12 @@ impl Project {
         Ok(())
     }
 
+    /// Whether an item of `kind` can go at `place`, and why not (§3.3).
+    pub fn check_place(&self, kind: ItemKind, place: &Place) -> Result<(), StoreError> {
+        let (parent, _) = self.locate(place, &[])?;
+        self.check_container(&parent, [kind])
+    }
+
     /// Creates an item at `place` (TR-3). It starts empty: its text file is
     /// written with its first text.
     pub fn create_item(&mut self, kind: ItemKind, title: &str, place: Place) -> Result<ItemId, StoreError> {

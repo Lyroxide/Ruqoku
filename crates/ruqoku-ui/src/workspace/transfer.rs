@@ -1,21 +1,23 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOptions, Window};
+use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOptions, Task, Window};
 
 use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::export::{self, Files, Profile, Split, Titles};
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
-use ruqoku_core::project::{ItemId, ReadError, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, Place, ReadError, display_title};
 use ruqoku_editor::Translate;
 
 use super::Workspace;
 use crate::export_dialog::{self, ExportDialog, ExportEvent, Pending, ScopeMember};
 use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::notices::NoticeAction;
+use crate::pane::Pane;
 use crate::posting::{self, Chooser, ChooserEvent, Converted};
 use crate::search::SidebarTab;
+use crate::tree::Pictures;
 use crate::widgets;
 
 impl Workspace {
@@ -61,6 +63,73 @@ impl Workspace {
         dialog.read(cx).focus_handle(cx).focus(window, cx);
         self.import = Some(super::PendingImport { dialog, editing, _sub: sub });
         cx.notify();
+    }
+
+    /// "Import image…" and "Link image instead of copying…" (RS-2).
+    pub(super) fn import_images(&mut self, link: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = Some(cx.t(if link { "image.link_pick" } else { "import.pick" }).into());
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
+        cx.spawn_in(window, async move |ws, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
+                    ws.import_images_from(paths, link, window, cx).detach()
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Adds picture files, copied or linked, where the tree's selection says
+    /// (RS-2), and shows them selected in the tree.
+    pub fn import_images_from(
+        &mut self,
+        paths: Vec<PathBuf>,
+        link: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<ItemId>> {
+        let task = self.tree.update(cx, |t, cx| {
+            let place = t.image_place(cx);
+            t.add_pictures(Pictures::Files { paths, link }, place, cx)
+        });
+        self.show_sidebar(SidebarTab::Tree, window, cx);
+        self.tree.read(cx).focus_handle(cx).focus(window, cx);
+        task
+    }
+
+    /// Files dropped on a pane are added as pictures (RS-2): last in the
+    /// container the pane's Cards or Outline shows, which stays in view, or
+    /// else last in Research, the first opening in the pane.
+    pub(super) fn drop_pictures(
+        &mut self,
+        pane: &Entity<Pane>,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = self.project.read(cx).project();
+        let pn = pane.read(cx);
+        let container = match pn.subject().as_slice() {
+            [one] if pn.is_cards() || pn.is_outline() => {
+                let place = Place::LastIn(one.clone());
+                p.check_place(ItemKind::Image, &place).is_ok().then_some(place)
+            }
+            _ => None,
+        };
+        let stays = container.is_some();
+        let place = container.unwrap_or_else(|| Place::LastIn(p.manifest().research.clone()));
+        let added = self.tree.update(cx, |t, cx| t.add_pictures(Pictures::Files { paths, link: false }, place, cx));
+        let pane = pane.clone();
+        cx.spawn_in(window, async move |ws, cx| {
+            let added = added.await;
+            let Some(first) = added.first().filter(|_| !stays) else { return };
+            let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
+                let Some(i) = ws.layout.panes().iter().position(|s| s.pane == pane) else { return };
+                ws.open_in(i, first, true, window, cx);
+                ws.activate_pane(i, window, cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn subject(&self, whole_view: bool, window: &Window, cx: &App) -> Vec<ItemId> {

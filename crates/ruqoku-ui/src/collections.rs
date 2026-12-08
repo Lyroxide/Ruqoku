@@ -1044,9 +1044,10 @@ impl CollectionsPanel {
         for (id, chars) in slice.iter().zip(counts) {
             let Some(it) = p.item(id) else { continue };
             let selected = self.member_selection.contains(id);
-            let icon = match it.kind {
-                ItemKind::Text => IconName::FileText,
-                _ => IconName::Folder,
+            let icon: Icon = match it.kind {
+                ItemKind::Text => IconName::FileText.into(),
+                ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+                _ => IconName::Folder.into(),
             };
             let title = display_title(it, lang);
             let dot = it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
@@ -1077,7 +1078,7 @@ impl CollectionsPanel {
                 .cursor_pointer()
                 .when(selected, |d| d.bg(c.selected))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
-                .child(Icon::new(icon).xsmall().text_color(c.muted))
+                .child(icon.xsmall().text_color(c.muted))
                 .when_some(dot, |d, color| d.child(div().size(px(7.0)).flex_none().rounded_full().bg(color)))
                 .child(
                     div()

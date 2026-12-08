@@ -9084,3 +9084,283 @@ fn cards_freeform_multi_selection_manual_collection_and_zoom_fit(cx: &mut TestAp
 
     win.close(cx);
 }
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([0, 128, 255, 255]))
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+impl Win {
+    fn research(&self, cx: &mut TestAppContext) -> ItemId {
+        self.project(cx).read_with(cx, |p, _| p.project().manifest().research.clone())
+    }
+
+    fn children(&self, cx: &mut TestAppContext, of: &ItemId) -> Vec<(String, ItemKind)> {
+        let project = self.project(cx);
+        project.read_with(cx, |m, _| {
+            let p = m.project();
+            p.children(of).iter().filter_map(|c| p.item(c)).map(|it| (it.title.clone(), it.kind)).collect()
+        })
+    }
+
+    fn notice_texts(&self, cx: &mut TestAppContext) -> Vec<String> {
+        let notices = self.ws.read_with(cx, |ws, _| ws.notices().clone());
+        notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect())
+    }
+
+    fn flush(&self, cx: &mut TestAppContext) {
+        self.ws.read_with(cx, |ws, cx| ws.queue(cx)).flush(Duration::from_secs(5)).unwrap();
+    }
+
+    fn image_view(&self, cx: &mut TestAppContext, i: usize) -> Entity<ruqoku_ui::image_view::ImageView> {
+        let pane = self.pane(cx, i);
+        pane.read_with(cx, |p, _| p.image().cloned().expect("the image viewer"))
+    }
+
+    fn settle(&self, cx: &mut TestAppContext) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            self.with(cx, frame);
+        }
+    }
+
+    fn import_images(&self, cx: &mut TestAppContext, paths: Vec<PathBuf>, link: bool) -> Vec<ItemId> {
+        let task = self.ws(cx, |ws, w, cx| ws.import_images_from(paths, link, w, cx));
+        cx.foreground_executor().block_test(task)
+    }
+}
+
+#[gpui::test]
+fn pictures_dropped_on_the_tree_become_image_items(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let map = dir.path().join("地図.png");
+    let bytes = png(3, 2);
+    fs::write(&map, &bytes).unwrap();
+    let research = win.research(cx);
+    let tree = win.tree(cx);
+
+    tree.update(cx, |t, cx| t.import_files(&f.a, DropAt::After, vec![map.clone()], cx));
+    cx.run_until_parked();
+    assert_eq!(tree_titles(cx, &win), ["A", "B"], "a picture does not go in the Manuscript");
+    let why = Lang::En.t(ruqoku_core::project::StoreError::NotForManuscript.key());
+    assert_eq!(win.notice_texts(cx).last(), Some(&why));
+
+    tree.update(cx, |t, cx| t.import_files(&research, DropAt::Into, vec![map], cx));
+    cx.run_until_parked();
+    assert_eq!(win.children(cx, &research), [("地図".to_string(), ItemKind::Image)]);
+    let added = tree.read_with(cx, |t, cx| t.selection(cx));
+    assert_eq!(added.len(), 1, "the new item is selected");
+    win.flush(cx);
+    let asset = win.project(cx).read_with(cx, |m, _| m.project().item_dir(&added[0]).join("asset.png"));
+    assert_eq!(fs::read(asset).unwrap(), bytes, "the picture is copied into its item");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn text_and_pictures_dropped_together_are_both_added(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let txt = dir.path().join("取材.txt");
+    fs::write(&txt, "駅前の喫茶店。\n").unwrap();
+    let map = dir.path().join("地図.png");
+    fs::write(&map, png(3, 2)).unwrap();
+    let doc = dir.path().join("memo.docx");
+    fs::write(&doc, b"PK not a picture").unwrap();
+    let research = win.research(cx);
+    let tree = win.tree(cx);
+
+    tree.update(cx, |t, cx| t.import_files(&research, DropAt::Into, vec![map, doc, txt], cx));
+    cx.run_until_parked();
+    assert_eq!(
+        win.children(cx, &research),
+        [("取材".to_string(), ItemKind::Text), ("地図".to_string(), ItemKind::Image)]
+    );
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)).len(), 2, "all that was added is selected");
+    let refused = win.notice_texts(cx).into_iter().find(|t| t.contains("memo.docx"));
+    let only = Lang::En.t("tree.import_files_only");
+    assert!(refused.is_some_and(|t| t.contains(&only)), "{:?}", win.notice_texts(cx));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn an_oversized_picture_is_refused_by_name(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let big = dir.path().join("巨大.png");
+    fs::File::create(&big).unwrap().set_len(51 * 1024 * 1024).unwrap();
+    let research = win.research(cx);
+    let tree = win.tree(cx);
+    tree.update(cx, |t, cx| t.import_files(&research, DropAt::Into, vec![big], cx));
+    cx.run_until_parked();
+    assert!(win.children(cx, &research).is_empty());
+    let notice = win.notice_texts(cx).into_iter().find(|t| t.contains("巨大.png"));
+    let why = ruqoku_core::images::ImageError::TooLarge { bytes: 51 * 1024 * 1024 }.message(Lang::En);
+    assert!(notice.is_some_and(|t| t.contains(&why)), "{:?}", win.notice_texts(cx));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn image_items_open_in_the_viewer_and_come_back(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let map = dir.path().join("地図.png");
+    fs::write(&map, png(3, 2)).unwrap();
+    let id = win.import_images(cx, vec![map], false).remove(0);
+
+    win.open_item(cx, &id);
+    win.settle(cx);
+    let pane = win.pane(cx, 0);
+    assert!(pane.read_with(cx, |p, _| p.editor().is_none() && p.image().is_some()), "the viewer, not the editor");
+    assert!(win.shown(cx, "image-picture"));
+    let view = win.image_view(cx, 0);
+    assert_eq!(view.read_with(cx, |v, _| v.summary()), ["PNG", "3 × 2", "100%"], "a small picture is never enlarged");
+
+    view.update(cx, |v, cx| v.rotate(true, cx));
+    win.settle(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.summary())[1], "2 × 3", "turned a quarter");
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(id)]);
+    assert!(win.shown(cx, "image-picture"), "the workspace shows the picture again");
+    let view = win.image_view(cx, 0);
+    assert_eq!(view.read_with(cx, |v, _| v.summary())[1], "3 × 2", "turning is for viewing only");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn imported_pictures_go_after_the_selection(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (one, two, far) = (dir.path().join("一.png"), dir.path().join("二.png"), dir.path().join("遠く.png"));
+    for p in [&one, &two, &far] {
+        fs::write(p, png(2, 2)).unwrap();
+    }
+    let research = win.research(cx);
+    let project = win.project(cx);
+    let [first, _] = ["資料", "後"].map(|t| {
+        let at = Place::LastIn(research.clone());
+        project.update(cx, |m, cx| m.command(cx, |p| p.create_item(ItemKind::Folder, t, at))).unwrap()
+    });
+    let tree = win.tree(cx);
+    tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(&first), cx));
+
+    let added = win.import_images(cx, vec![one, two], false);
+    let titles: Vec<String> = win.children(cx, &research).into_iter().map(|(t, _)| t).collect();
+    assert_eq!(titles, ["資料", "一", "二", "後"]);
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), added, "the new items are selected");
+
+    tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(&f.a), cx));
+    let linked = win.import_images(cx, vec![far.clone()], true).remove(0);
+    assert_eq!(win.children(cx, &research).last().map(|c| c.0.as_str()), Some("遠く"), "not in the Manuscript");
+    let image = project.read_with(cx, |m, _| m.project().item(&linked).and_then(|it| it.image.clone()));
+    assert_eq!(image, Some(ruqoku_core::project::ImageRef::Link(far)));
+    win.flush(cx);
+    let dir_of = project.read_with(cx, |m, _| m.project().item_dir(&linked));
+    let files: Vec<String> =
+        fs::read_dir(dir_of).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(!files.iter().any(|f| f.starts_with("asset")), "a link copies nothing: {files:?}");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_picture_pasted_in_the_tree_becomes_an_item(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let bytes = png(2, 2);
+    cx.write_to_clipboard(ClipboardItem::from(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes.clone())));
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-v");
+    let research = win.research(cx);
+    assert_eq!(win.children(cx, &research), [("Pasted image".to_string(), ItemKind::Image)]);
+    let id = win.tree(cx).read_with(cx, |t, cx| t.selection(cx)).remove(0);
+    win.flush(cx);
+    let asset = win.project(cx).read_with(cx, |m, _| m.project().item_dir(&id).join("asset.png"));
+    assert_eq!(fs::read(asset).unwrap(), bytes);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_missing_linked_picture_can_be_located(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let gone = dir.path().join("消えた.png");
+    fs::write(&gone, png(2, 2)).unwrap();
+    let id = win.import_images(cx, vec![gone.clone()], true).remove(0);
+    fs::remove_file(&gone).unwrap();
+
+    win.open_item(cx, &id);
+    win.settle(cx);
+    let view = win.image_view(cx, 0);
+    let missing = Some((ruqoku_core::images::ImageError::Missing, true));
+    assert_eq!(view.read_with(cx, |v, _| v.failure()), missing);
+    assert!(win.shown(cx, "image-missing") && win.shown(cx, "image-locate"));
+
+    let found = dir.path().join("見つけた.png");
+    fs::write(&found, png(4, 3)).unwrap();
+    view.update(cx, |v, cx| v.relink(found, cx));
+    win.settle(cx);
+    assert!(win.shown(cx, "image-picture"), "the located picture is shown");
+    assert_eq!(view.read_with(cx, |v, _| v.summary())[1], "4 × 3");
+
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    win.settle(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.failure()), missing, "undo puts the old link back");
+    assert!(win.shown(cx, "image-locate"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn image_cards_show_their_picture(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let map = dir.path().join("地図.png");
+    fs::write(&map, png(40, 30)).unwrap();
+    let id = win.import_images(cx, vec![map], false).remove(0);
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.save_plain(&id, TextKind::Synopsis, "駅から北へ", cx));
+    let research = win.research(cx);
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_cards(vec![research.clone()], w, cx)));
+    win.settle(cx);
+    assert!(win.shown(cx, "card-picture"), "the card shows the picture in place of the synopsis");
+
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned().expect("cards"));
+    cards.update(cx, |v, cx| v.select_only(&id, cx));
+    win.settle(cx);
+    assert_eq!(win.inspected(cx), [id]);
+    assert!(win.shown(cx, "inspector-picture"), "the inspector shows the picture above the synopsis");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn pictures_dropped_on_a_pane_are_added(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (one, two) = (dir.path().join("一.png"), dir.path().join("二.png"));
+    fs::write(&one, png(2, 2)).unwrap();
+    fs::write(&two, png(2, 2)).unwrap();
+    let research = win.research(cx);
+    win.open_item(cx, &f.a);
+    let pane = win.pane(cx, 0);
+    pane.update(cx, |_, cx| cx.emit(PaneEvent::DroppedFiles(vec![one])));
+    win.settle(cx);
+    let first = win.project(cx).read_with(cx, |m, _| m.project().children(&research).to_vec());
+    assert_eq!(first.len(), 1);
+    assert_eq!(win.items(cx), [Some(first[0].clone())], "the picture opens where it was dropped");
+    assert!(win.shown(cx, "image-picture"));
+
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_cards(vec![research.clone()], w, cx)));
+    win.settle(cx);
+    pane.update(cx, |_, cx| cx.emit(PaneEvent::DroppedFiles(vec![two])));
+    win.settle(cx);
+    let titles: Vec<String> = win.children(cx, &research).into_iter().map(|(t, _)| t).collect();
+    assert_eq!(titles, ["一", "二"], "last in the container the cards show");
+    assert!(pane.read_with(cx, |p, _| p.is_cards()), "the cards stay");
+    win.close(cx);
+}

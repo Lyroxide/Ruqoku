@@ -1085,9 +1085,11 @@ impl Project {
         self.items.get(id).is_some_and(|i| i.kind.has_text())
     }
 
-    /// Whether a pane can show an item: one with text or children, not the trash.
+    /// Whether a pane can show an item: one with text or children, or an
+    /// image in the viewer (RS-3), not the trash.
     pub fn opens_in_pane(&self, id: &ItemId) -> bool {
-        *id != self.manifest.trash && self.items.get(id).is_some_and(|it| it.kind.can_have_children())
+        *id != self.manifest.trash
+            && self.items.get(id).is_some_and(|it| it.kind.can_have_children() || it.kind == ItemKind::Image)
     }
 
     /// The indentation assist for a document (§5.8.2): on under Manuscript by default.

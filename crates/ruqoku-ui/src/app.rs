@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
+    App, AppContext, AssetSource, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
     PromptLevel, Render, Styled, Subscription, Window, WindowOptions, div, prelude::*, px, size,
 };
 
@@ -554,6 +554,29 @@ fn install_keymap(cx: &mut App) {
     }
 }
 
+gpui_kit::assets::icon_assets!(ExtraIcons, [Image, ImageOff, RotateCcw]);
+
+/// The components' icons, with the Lucide icons Ruqoku adds for image items
+/// (§12.2).
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match ExtraIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
 /// Writes open projects' unsaved texts when the UI thread panics (AS-9,
 /// AR-30). The application holds it; workspaces register their projects.
 pub struct EmergencyWriter(pub ruqoku_core::recovery::Emergency);
@@ -561,7 +584,7 @@ pub struct EmergencyWriter(pub ruqoku_core::recovery::Emergency);
 impl gpui_kit::Global for EmergencyWriter {}
 
 pub fn run() {
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(AppAssets);
     app.run(|cx: &mut App| {
         gpui_kit::init(cx);
         let (files, settings) = AppFiles::load(AppSettings::path(), Overrides::path());

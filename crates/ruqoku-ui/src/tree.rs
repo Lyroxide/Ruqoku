@@ -9,7 +9,8 @@ use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, 
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
+    AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardEntry, Context, DragMoveEvent, Entity, EventEmitter,
+    ExternalPaths,
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, WeakEntity, Window, div, point, prelude::*, px, uniform_list,
@@ -17,10 +18,11 @@ use gpui_kit::{
 
 use ruqoku_core::collections::CollectionKind;
 use ruqoku_core::i18n;
+use ruqoku_core::images::ImageError;
 use ruqoku_core::import;
 use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::project::{
-    DropAt, ItemId, ItemKind, MetaChange, Nudge, Outcome, Place, Project, StoreError, display_title,
+    DropAt, ItemId, ItemKind, MetaChange, NewImage, Nudge, Outcome, Place, Project, StoreError, display_title,
 };
 use ruqoku_core::settings::{TreeBadge, TreeLabel};
 use ruqoku_core::targets::TargetStatus;
@@ -67,6 +69,48 @@ pub enum TreeEvent {
 }
 
 pub type PaneList = Rc<dyn Fn(&App) -> Vec<String>>;
+
+/// Pictures to add as image items (RS-2).
+pub enum Pictures {
+    /// Picture files, copied into the project or linked.
+    Files { paths: Vec<PathBuf>, link: bool },
+    /// A picture's bytes, such as one pasted, copied into the project.
+    Bytes { title: String, bytes: Vec<u8> },
+}
+
+/// Text files read for import, each with its name.
+type ReadTexts = Vec<(String, Result<Vec<import::Imported>, String>)>;
+/// Pictures checked for adding (RS-5), each with the name a refusal gives it.
+type MadePictures = Vec<(String, Result<NewImage, ImageError>)>;
+
+/// Checks each picture, reading what is copied (RS-5). Run off the UI thread.
+fn make_pictures(pictures: Pictures) -> MadePictures {
+    match pictures {
+        Pictures::Files { paths, link } => paths
+            .iter()
+            .map(|path| {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                (name, NewImage::from_file(path, link))
+            })
+            .collect(),
+        Pictures::Bytes { title, bytes } => {
+            let made = NewImage::copy(&title, bytes);
+            vec![(title, made)]
+        }
+    }
+}
+
+/// Reads text files for import. Run off the UI thread.
+fn read_texts(paths: Vec<PathBuf>, numbered_title: String) -> ReadTexts {
+    let options = import::Options::default().with_numbered_title(numbered_title);
+    paths
+        .into_iter()
+        .map(|path| {
+            let f = import::read_file(&path);
+            (f.name, f.read.map(|(text, _)| import::read(&text, &f.title, &options)))
+        })
+        .collect()
+}
 
 #[derive(Clone, Debug)]
 pub struct DraggedItems {
@@ -508,6 +552,21 @@ impl TreeView {
         }
     }
 
+    /// Where pictures added by command or paste go (RS-2): after the
+    /// selected item, or last in a selected root, when a picture can go
+    /// there; otherwise last in Research.
+    pub fn image_place(&self, cx: &App) -> Place {
+        let p = self.project.read(cx).project();
+        let research = Place::LastIn(p.manifest().research.clone());
+        let Some(a) = self.cursor.clone().or_else(|| self.current.clone()) else { return research };
+        let place = match p.item(&a) {
+            Some(it) if it.kind == ItemKind::Root => Place::LastIn(a),
+            Some(_) => Place::After(a),
+            None => return research,
+        };
+        if p.check_place(ItemKind::Image, &place).is_ok() { place } else { research }
+    }
+
     pub fn create(&mut self, kind: ItemKind, editing: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.new_item_place(editing, cx);
         match self.command(cx, |s| s.create_item(kind, "", place)) {
@@ -719,15 +778,13 @@ impl TreeView {
         }
     }
 
+    /// Files dropped on a row: text files become documents and anything
+    /// else is tried as a picture (RS-2), both at the drop place. Pictures
+    /// are refused where they cannot go, such as the Manuscript (§3.3).
     pub fn import_files(&mut self, target: &ItemId, at: DropAt, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.drop = None;
         self.hover = None;
         cx.notify();
-        let txt: Vec<PathBuf> = paths.into_iter().filter(|p| import::is_text_file(p)).collect();
-        if txt.is_empty() {
-            self.notices.update(cx, |n, cx| n.text(cx.t("tree.import_txt_only"), cx));
-            return;
-        }
         let p = self.project.read(cx).project();
         if *target == p.manifest().trash || p.in_trash(target) {
             return self.refused(StoreError::BadPlace, cx);
@@ -735,29 +792,145 @@ impl TreeView {
         let Some(place) = p.drop_place(target, at, self.open_rows.contains(target)) else {
             return self.refused(StoreError::CannotHold, cx);
         };
+        let (txt, pictures): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
+        let refusal = if pictures.is_empty() { None } else { p.check_place(ItemKind::Image, &place).err() };
+        self.bring_in(txt, pictures, place.clone(), refusal.is_none().then_some(place), cx);
+        if let Some(e) = refusal {
+            self.refused(e, cx);
+        }
+    }
+
+    /// Files pasted in the tree: text files go where a new document would,
+    /// and pictures where the picture commands put them (RS-2).
+    fn paste_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let (txt, pictures): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
+        let (text_place, picture_place) = (self.new_item_place(None, cx), self.image_place(cx));
+        self.bring_in(txt, pictures, text_place, Some(picture_place), cx);
+    }
+
+    /// Imports text files at `text_place` and adds pictures at
+    /// `picture_place`, or after the texts when both go to one place; all
+    /// that was added ends up selected. Without a picture place the
+    /// pictures are left out.
+    fn bring_in(
+        &mut self,
+        txt: Vec<PathBuf>,
+        pictures: Vec<PathBuf>,
+        text_place: Place,
+        picture_place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) {
+        let pictures = if picture_place.is_some() { pictures } else { Vec::new() };
+        if txt.is_empty() && pictures.is_empty() {
+            return;
+        }
         let numbered_title = cx.t("import.numbered_title");
-        let read = cx.background_spawn(async move {
-            let options = import::Options::default().with_numbered_title(numbered_title);
-            txt.into_iter()
-                .map(|path| {
-                    let f = import::read_file(&path);
-                    (f.name, f.read.map(|(text, _)| import::read(&text, &f.title, &options)))
-                })
-                .collect::<Vec<_>>()
+        let work = cx.background_spawn(async move {
+            (read_texts(txt, numbered_title), make_pictures(Pictures::Files { paths: pictures, link: false }))
         });
+        let only = cx.t("tree.import_files_only");
         cx.spawn(async move |this, cx| {
-            let read = read.await;
-            let _ = this.update(cx, |t: &mut TreeView, cx| t.finish_import(read, place, cx));
+            let (read, made) = work.await;
+            let _ = this.update(cx, |t: &mut TreeView, cx| {
+                let mut ids = t.import_read(read, text_place.clone(), cx);
+                if let Some(place) = picture_place {
+                    let place = match ids.last() {
+                        Some(last) if place == text_place => Place::After(last.clone()),
+                        _ => place,
+                    };
+                    ids.extend(t.finish_pictures(made, place, Some(&only), cx));
+                }
+                t.added(&ids, cx);
+            });
         })
         .detach();
     }
 
-    pub fn finish_import(
+    /// Adds pictures as image items at `place` (RS-2): each is checked off
+    /// the UI thread, a refused one gets a notice naming it, and the rest are
+    /// added as one undoable step and selected. The task gives the new items.
+    pub fn add_pictures(&mut self, pictures: Pictures, place: Place, cx: &mut Context<Self>) -> Task<Vec<ItemId>> {
+        let made = cx.background_spawn(async move { make_pictures(pictures) });
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            this.update(cx, |t: &mut TreeView, cx| {
+                let ids = t.finish_pictures(made, place, None, cx);
+                t.added(&ids, cx);
+                ids
+            })
+            .unwrap_or_default()
+        })
+    }
+
+    /// Adds the pictures that were made. `unsupported` stands in for the
+    /// reason a file that is no picture was refused.
+    fn finish_pictures(
         &mut self,
-        read: Vec<(String, Result<Vec<import::Imported>, String>)>,
+        made: MadePictures,
         place: Place,
+        unsupported: Option<&str>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Vec<ItemId> {
+        let lang = cx.lang();
+        let mut images = Vec::new();
+        for (file, made) in made {
+            match made {
+                Ok(image) => images.push(image),
+                Err(e) => {
+                    let error = match unsupported {
+                        Some(text) if e == ImageError::Unsupported => text.to_string(),
+                        _ => e.message(lang),
+                    };
+                    let msg = lang.t_args("image.not_added", &[("file", &file), ("error", &error)]);
+                    self.notices.update(cx, |n, cx| n.error(msg, cx));
+                }
+            }
+        }
+        if images.is_empty() {
+            return Vec::new();
+        }
+        match self.command(cx, |p| p.add_images(images, place)) {
+            Ok(o) => o.items,
+            Err(e) => {
+                self.refused(e, cx);
+                Vec::new()
+            }
+        }
+    }
+
+    fn added(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
+        if !ids.is_empty() {
+            self.select_items(ids, cx);
+            cx.emit(TreeEvent::ExpansionChanged);
+        }
+        cx.notify();
+    }
+
+    /// Pastes a picture, or files, from the clipboard as items (RS-2).
+    fn paste(&mut self, _: &TreePaste, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(clip) = cx.read_from_clipboard() else { return };
+        for entry in clip.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    let pictures = Pictures::Bytes { title: cx.t("image.pasted_title"), bytes: image.bytes.clone() };
+                    let place = self.image_place(cx);
+                    self.add_pictures(pictures, place, cx).detach();
+                    return;
+                }
+                ClipboardEntry::ExternalPaths(paths) => return self.paste_files(paths.paths().to_vec(), cx),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+    }
+
+    pub fn finish_import(&mut self, read: ReadTexts, place: Place, cx: &mut Context<Self>) {
+        let ids = self.import_read(read, place, cx);
+        self.added(&ids, cx);
+    }
+
+    /// Imports what was read as documents at `place`, as one step, and gives
+    /// the new items.
+    fn import_read(&mut self, read: ReadTexts, place: Place, cx: &mut Context<Self>) -> Vec<ItemId> {
         let lang = cx.lang();
         let mut docs = Vec::new();
         for (name, r) in read {
@@ -770,18 +943,19 @@ impl TreeView {
             }
         }
         if docs.is_empty() {
-            return;
+            return Vec::new();
         }
         match self.command(cx, |p| p.import_documents(docs, place)) {
             Ok(o) => {
-                self.select_items(&o.items, cx);
                 let msg = lang.t_args("tree.imported", &[("n", &i18n::format_int(o.items.len()))]);
                 self.notices.update(cx, |n, cx| n.text(msg, cx));
-                cx.emit(TreeEvent::ExpansionChanged);
+                o.items
             }
-            Err(e) => self.refused(e, cx),
+            Err(e) => {
+                self.refused(e, cx);
+                Vec::new()
+            }
         }
-        cx.notify();
     }
 
     fn drag_over_tree(&mut self, pos: Point<Pixels>, b: Bounds<Pixels>, cx: &mut Context<Self>) {
@@ -1070,11 +1244,12 @@ impl TreeView {
             let selected = self.selection.contains(&id);
             let current = self.current.as_ref() == Some(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
-            let icon = match it.kind {
-                ItemKind::Text => IconName::FileText,
-                ItemKind::Root if id == trash => IconName::Delete,
-                _ if expanded => IconName::FolderOpen,
-                _ => IconName::Folder,
+            let icon: Icon = match it.kind {
+                ItemKind::Text => IconName::FileText.into(),
+                ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+                ItemKind::Root if id == trash => IconName::Delete.into(),
+                _ if expanded => IconName::FolderOpen.into(),
+                _ => IconName::Folder.into(),
             };
             let chevron: AnyElement = if has_children {
                 let id2 = id.clone();
@@ -1154,7 +1329,7 @@ impl TreeView {
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
                 .child(chevron)
-                .child(Icon::new(icon).small().text_color(c.muted))
+                .child(icon.small().text_color(c.muted))
                 .when_some(dot, |d, col| d.child(div().size(px(7.0)).flex_none().rounded_full().bg(col)))
                 .child(title)
                 .when_some(badge, |d, b| match b {
@@ -1306,7 +1481,10 @@ fn context_menu(
     let all_kind = |k: ItemKind| targets.iter().all(|t| p.item(t).is_some_and(|i| i.kind == k));
     let duplicate = p.duplicate_plan(&targets).err().map(|e| lang.t(e.key()));
     let merge = p.merge_plan(&targets).err().map(|e| lang.t(e.key()));
-    let opens = targets.iter().any(|t| p.item(t).is_some_and(|i| i.kind.can_have_children()));
+    let opens = targets.iter().any(|t| p.opens_in_pane(t));
+    // Pictures have no text to read in a view or send off (§12.2).
+    let viewed: Vec<ItemId> =
+        targets.iter().filter(|t| p.item(t).is_some_and(|i| i.kind != ItemKind::Image)).cloned().collect();
     let subtree = with_descendants(p, &targets);
     let any_included = subtree.iter().any(|d| p.item(d).is_some_and(|i| i.include_in_export));
     let any_excluded = subtree.iter().any(|d| p.item(d).is_some_and(|i| !i.include_in_export));
@@ -1335,6 +1513,8 @@ fn context_menu(
             tree,
             move |t, w, cx| t.create_at(&i2, ItemKind::Folder, w, cx),
         )))
+        .item(widgets::menu_item(lang.t("cmd.import_image"), "ruqoku::ImportImage", cx).on_click(dispatch(tree, ImportImage)))
+        .item(widgets::menu_item(lang.t("cmd.link_image"), "ruqoku::LinkImage", cx).on_click(dispatch(tree, LinkImage)))
         .separator();
     if one && !p.is_fixed_root(id) {
         menu = menu.item(
@@ -1472,28 +1652,27 @@ fn context_menu(
             m
         });
     }
-    menu = menu
-        .item(
-            PopupMenuItem::new(lang.t("tree.open_continuous"))
-                .on_click(emit(TreeEvent::OpenContinuous(targets.clone()))),
-        )
-        .item(
-            PopupMenuItem::new(lang.t("tree.open_cards"))
-                .on_click(emit(TreeEvent::OpenCards(targets.clone()))),
-        )
-        .item(
-            PopupMenuItem::new(lang.t("tree.open_outline"))
-                .on_click(emit(TreeEvent::OpenOutline(targets.clone()))),
-        )
-        .separator()
-        .item(
-            widgets::menu_item(lang.t("cmd.copy_for_posting"), "ruqoku::CopyForPosting", cx)
-                .on_click(emit(TreeEvent::Run(TreeCommand::CopyForPosting, targets.clone()))),
-        )
-        .item(
-            widgets::menu_item(lang.t("cmd.export"), "ruqoku::Export", cx)
-                .on_click(emit(TreeEvent::Run(TreeCommand::Export, targets.clone()))),
-        );
+    if !viewed.is_empty() {
+        menu = menu
+            .item(
+                PopupMenuItem::new(lang.t("tree.open_continuous"))
+                    .on_click(emit(TreeEvent::OpenContinuous(viewed.clone()))),
+            )
+            .item(PopupMenuItem::new(lang.t("tree.open_cards")).on_click(emit(TreeEvent::OpenCards(viewed.clone()))))
+            .item(
+                PopupMenuItem::new(lang.t("tree.open_outline"))
+                    .on_click(emit(TreeEvent::OpenOutline(viewed.clone()))),
+            )
+            .separator()
+            .item(
+                widgets::menu_item(lang.t("cmd.copy_for_posting"), "ruqoku::CopyForPosting", cx)
+                    .on_click(emit(TreeEvent::Run(TreeCommand::CopyForPosting, viewed.clone()))),
+            )
+            .item(
+                widgets::menu_item(lang.t("cmd.export"), "ruqoku::Export", cx)
+                    .on_click(emit(TreeEvent::Run(TreeCommand::Export, viewed.clone()))),
+            );
+    }
     if !root {
         let item = with_reason(lang.t("cmd.merge"), "ruqoku::Merge", merge, cx);
         menu = menu.item(item.on_click(emit(TreeEvent::Run(TreeCommand::Merge, targets.clone()))));
@@ -1510,6 +1689,19 @@ fn context_menu(
         );
     }
     menu
+}
+
+/// A menu click that runs `action` as if pressed with the tree focused, so
+/// that it applies to the tree's selection.
+fn dispatch<A: gpui_kit::Action + Clone>(
+    tree: &WeakEntity<TreeView>,
+    action: A,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let tree = tree.clone();
+    move |_, window, cx| {
+        let _ = tree.update(cx, |t, cx| t.focus.focus(window, cx));
+        window.dispatch_action(Box::new(action.clone()), cx);
+    }
 }
 
 fn with_reason(label: String, cmd_id: &str, reason: Option<String>, cx: &App) -> PopupMenuItem {
@@ -1619,6 +1811,7 @@ impl Render for TreeView {
             .on_action(cx.listener(Self::expand))
             .on_action(cx.listener(Self::collapse))
             .on_action(cx.listener(Self::open))
+            .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|this, _: &TreeRename, window, cx| {
                 this.on_cursor(cx, |this, s, cx| this.start_rename(s, window, cx))
             }))

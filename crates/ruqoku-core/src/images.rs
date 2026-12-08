@@ -315,7 +315,6 @@ mod decoder {
 
     static DECODER: Mutex<Decoder> = Mutex::new(Decoder(()));
 
-    /// Waits for the decoder.
     pub(super) fn take() -> MutexGuard<'static, Decoder> {
         DECODER.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -404,7 +403,6 @@ fn fit(width: f64, height: f64, cap: u64) -> (u32, u32) {
     (w as u32, h as u32)
 }
 
-/// System fonts for the text of SVG pictures, loaded once.
 static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut db = usvg::fontdb::Database::new();
     db.load_system_fonts();

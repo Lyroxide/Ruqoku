@@ -11,9 +11,8 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
+    AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, prelude::*, px, relative,
 };
 
@@ -36,6 +35,7 @@ use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, Translate, 
 use crate::actions::CloseFind;
 use crate::cards::{CardsEvent, CardsView};
 use crate::compare_view::{CompareEvent, CompareView, Versions};
+use crate::image_view::ImageView;
 use crate::notices::Notices;
 use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::project::{DocState, ProjectEvent, ProjectModel};
@@ -55,6 +55,8 @@ pub enum PaneEvent {
     SplitDown,
     Close,
     Dropped(Vec<ItemId>),
+    /// Files from the operating system were dropped on the pane (RS-2).
+    DroppedFiles(Vec<std::path::PathBuf>),
     SelectInTree(ItemId),
     OpenAlone(ItemId),
     /// Open `item` in another pane without taking focus (PN-8).
@@ -105,6 +107,11 @@ enum PaneContent {
     Compare {
         item: ItemId,
         view: Entity<CompareView>,
+    },
+    /// An image item in the viewer (§12.2), which stands in for the Editor.
+    Image {
+        item: ItemId,
+        view: Entity<ImageView>,
     },
 }
 
@@ -188,6 +195,9 @@ impl Pane {
                 PaneContent::Compare { view, .. } => {
                     view.read(cx).focus_handle(cx).focus(window, cx);
                 }
+                PaneContent::Image { view, .. } => {
+                    view.read(cx).focus_handle(cx).focus(window, cx);
+                }
                 _ => {}
             }),
             cx.observe_in(&project, window, |this: &mut Self, _, window, cx| {
@@ -243,7 +253,9 @@ impl Pane {
     /// caret (CV-8).
     pub fn item(&self) -> Option<&ItemId> {
         match &self.content {
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => Some(item),
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Image { item, .. } => {
+                Some(item)
+            }
             PaneContent::Continuous { item, .. } => item.as_ref(),
             PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => None,
         }
@@ -300,10 +312,20 @@ impl Pane {
         }
     }
 
+    /// The image viewer, when the pane shows an image item (RS-3).
+    pub fn image(&self) -> Option<&Entity<ImageView>> {
+        match &self.content {
+            PaneContent::Image { view, .. } => Some(view),
+            _ => None,
+        }
+    }
+
     pub fn view_kind(&self) -> Option<ViewKind> {
         match &self.content {
             PaneContent::Empty => None,
-            PaneContent::Editor { .. } | PaneContent::Compare { .. } => Some(ViewKind::Editor),
+            PaneContent::Editor { .. } | PaneContent::Compare { .. } | PaneContent::Image { .. } => {
+                Some(ViewKind::Editor)
+            }
             PaneContent::Continuous { .. } => Some(ViewKind::Continuous),
             PaneContent::Cards { .. } => Some(ViewKind::Cards),
             PaneContent::Outline { .. } => Some(ViewKind::Outline),
@@ -314,7 +336,7 @@ impl Pane {
     pub fn pane_subject(&self) -> Option<Subject> {
         match &self.content {
             PaneContent::Empty => None,
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Image { item, .. } => {
                 Some(Subject::Items(vec![item.clone()]))
             }
             PaneContent::Continuous { subject, .. }
@@ -326,7 +348,9 @@ impl Pane {
     pub fn subject(&self) -> Vec<ItemId> {
         match &self.content {
             PaneContent::Empty => Vec::new(),
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => vec![item.clone()],
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Image { item, .. } => {
+                vec![item.clone()]
+            }
             PaneContent::Continuous { subject: Subject::Items(items), .. }
             | PaneContent::Cards { subject: Subject::Items(items), .. }
             | PaneContent::Outline { subject: Subject::Items(items), .. } => items.clone(),
@@ -341,7 +365,7 @@ impl Pane {
     pub fn subject_view(&self) -> Option<(ItemId, ViewKind)> {
         match &self.content {
             PaneContent::Empty => None,
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Image { item, .. } => {
                 Some((item.clone(), ViewKind::Editor))
             }
             PaneContent::Continuous { subject: Subject::Items(items), .. } => match items.as_slice() {
@@ -399,13 +423,15 @@ impl Pane {
         match &self.content {
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => vec![item.clone()],
             PaneContent::Continuous { members, .. } => members.clone(),
-            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } => Vec::new(),
+            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } | PaneContent::Image { .. } => {
+                Vec::new()
+            }
         }
     }
 
     pub fn shows(&self, id: &ItemId) -> bool {
         match &self.content {
-            PaneContent::Editor { item, .. } => item == id,
+            PaneContent::Editor { item, .. } | PaneContent::Image { item, .. } => item == id,
             PaneContent::Continuous { members, .. } => members.contains(id),
             PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } | PaneContent::Compare { .. } => {
                 false
@@ -416,9 +442,11 @@ impl Pane {
     pub fn editor(&self) -> Option<&Entity<EditorView>> {
         match &self.content {
             PaneContent::Editor { editor, .. } | PaneContent::Continuous { editor, .. } => editor.as_ref(),
-            PaneContent::Empty | PaneContent::Cards { .. } | PaneContent::Outline { .. } | PaneContent::Compare { .. } => {
-                None
-            }
+            PaneContent::Empty
+            | PaneContent::Cards { .. }
+            | PaneContent::Outline { .. }
+            | PaneContent::Compare { .. }
+            | PaneContent::Image { .. } => None,
         }
     }
 
@@ -558,7 +586,7 @@ impl Pane {
                 cards_arrangement,
                 cards_lanes,
             },
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Image { item, .. } => {
                 carets.extend(self.caret(cx));
                 PaneState {
                     item: Some(item.clone()),
@@ -734,6 +762,9 @@ impl Pane {
     }
 
     fn load(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read(cx).project().item(id).is_some_and(|it| it.kind == ItemKind::Image) {
+            return self.show_image(id.clone(), cx);
+        }
         match self.project.update(cx, |p, cx| p.load_doc(id, cx)) {
             DocState::Ready(model) => self.show_editor(id.clone(), model, window, cx),
             DocState::Loading => {
@@ -744,6 +775,17 @@ impl Pane {
                 cx.notify();
             }
         }
+    }
+
+    /// Shows an image item in the viewer, in place of the Editor (RS-3).
+    fn show_image(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.find = None;
+        let (project, notices) = (self.project.clone(), self.notices.clone());
+        let view = cx.new(|cx| ImageView::new(project, notices, id.clone(), cx));
+        self.content_subs = vec![cx.observe(&view, |_, _, cx| cx.notify())];
+        self.content = PaneContent::Image { item: id, view };
+        cx.emit(PaneEvent::Changed);
+        cx.notify();
     }
 
     /// Shows a collection in Continuous, Cards or Outline view (§3.4, §8.1, CL-5).
@@ -949,7 +991,7 @@ impl Pane {
                 }
                 self.focus(window, cx);
             }
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Image { item, .. } => {
                 let id = item.clone();
                 let (container, parent) = {
                     let p = self.project.read(cx).project();
@@ -983,7 +1025,7 @@ impl Pane {
                 }
                 self.focus(window, cx);
             }
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Image { item, .. } => {
                 let id = item.clone();
                 let (container, parent) = {
                     let p = self.project.read(cx).project();
@@ -1005,7 +1047,7 @@ impl Pane {
     /// Outline opens Continuous of the same subject.
     pub fn toggle_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.content {
-            PaneContent::Empty => {}
+            PaneContent::Empty | PaneContent::Image { .. } => {}
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
                 let id = item.clone();
                 let at = self.selection(cx).map(|s| s.head.pos);
@@ -1090,6 +1132,13 @@ impl Pane {
                     caret: Some(CaretState { para: 0, off: 0, scroll: v.scroll_y() }),
                 })
             }
+            PaneContent::Image { item, .. } => Some(NavEntry {
+                view: ViewKind::Editor,
+                subject: Subject::Items(vec![item.clone()]),
+                item: Some(item.clone()),
+                mode: self.mode,
+                caret: None,
+            }),
         }
     }
 
@@ -1332,7 +1381,7 @@ impl Pane {
                     }
                 }
             },
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => {
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Image { item, .. } => {
                 if self.project.read(cx).project().item(item).is_none() {
                     self.content = PaneContent::Empty;
                     self.content_subs.clear();
@@ -1727,6 +1776,7 @@ impl Pane {
             PaneContent::Cards { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
             PaneContent::Outline { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
             PaneContent::Compare { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
+            PaneContent::Image { view, .. } => view.read(cx).focus_handle(cx).focus(window, cx),
             _ => self.focus.focus(window, cx),
         }
     }
@@ -1740,6 +1790,7 @@ impl Pane {
             || self.cards().is_some_and(|v| v.read(cx).focus_handle(cx).contains_focused(window, cx))
             || self.outline().is_some_and(|v| v.read(cx).focus_handle(cx).contains_focused(window, cx))
             || self.compare().is_some_and(|v| v.read(cx).contains_focused(window, cx))
+            || self.image().is_some_and(|v| v.read(cx).focus_handle(cx).contains_focused(window, cx))
     }
 
     pub fn arrange(&mut self, marked: bool, can_split: bool, can_close: bool, cx: &mut Context<Self>) {
@@ -1934,7 +1985,7 @@ impl Pane {
         let p = self.project.read(cx).project();
         let single = match &self.content {
             PaneContent::Empty => return (Vec::new(), String::new()),
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => item,
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Image { item, .. } => item,
             PaneContent::Continuous { subject, .. }
             | PaneContent::Cards { subject, .. }
             | PaneContent::Outline { subject, .. } => match subject {
@@ -2047,15 +2098,16 @@ impl Pane {
         );
         let p = self.project.read(cx).project();
         let text_kind = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
-        let (dot, icon) = match &self.content {
+        let (dot, icon): (_, Option<Icon>) = match &self.content {
             PaneContent::Empty => (None, None),
-            PaneContent::Editor { .. } | PaneContent::Compare { .. } => (None, Some(IconName::FileText)),
+            PaneContent::Editor { .. } | PaneContent::Compare { .. } => (None, Some(IconName::FileText.into())),
+            PaneContent::Image { .. } => (None, Some(gpui_kit::assets::IconName::Image.into())),
             PaneContent::Continuous { subject, .. }
             | PaneContent::Cards { subject, .. }
             | PaneContent::Outline { subject, .. } => match subject {
                 Subject::Collection(col) => match col {
-                    CollectionRef::RecentlyEdited => (None, Some(IconName::Calendar)),
-                    CollectionRef::SearchResults => (None, Some(IconName::Search)),
+                    CollectionRef::RecentlyEdited => (None, Some(IconName::Calendar.into())),
+                    CollectionRef::SearchResults => (None, Some(IconName::Search.into())),
                     CollectionRef::User(id) => {
                         let col = p.collection(id);
                         let dot = col.and_then(|c| c.color.as_deref()).and_then(parse_hex);
@@ -2064,12 +2116,12 @@ impl Pane {
                         } else {
                             IconName::BookOpen
                         };
-                        (dot, Some(icon))
+                        (dot, Some(icon.into()))
                     }
                 },
                 Subject::Items(items) => match items.as_slice() {
-                    [one] if text_kind(one) => (None, Some(IconName::FileText)),
-                    _ => (None, Some(IconName::Folder)),
+                    [one] if text_kind(one) => (None, Some(IconName::FileText.into())),
+                    _ => (None, Some(IconName::Folder.into())),
                 },
             },
         };
@@ -2127,7 +2179,7 @@ impl Pane {
             .child(back)
             .child(forward)
             .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-            .when_some(icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(c.muted)))
+            .when_some(icon, |d, icon| d.child(icon.xsmall().text_color(c.muted)))
             .when(!crumb_els.is_empty(), |d| {
                 d.child(div().flex().items_center().gap_1().min_w_0().overflow_hidden().children(crumb_els))
             })
@@ -2223,6 +2275,7 @@ impl Pane {
             },
             PaneContent::Cards { subject: Subject::Collection(_), .. }
             | PaneContent::Outline { subject: Subject::Collection(_), .. }
+            | PaneContent::Image { .. }
             | PaneContent::Empty => None,
         };
         let mut group = div().id("pane-view").role(Role::RadioGroup).flex().items_center();
@@ -2836,7 +2889,12 @@ impl Render for Pane {
                 } else {
                     cx.propagate();
                 }
-            }));
+            }))
+            .on_drop(cx.listener(|this, d: &ExternalPaths, window, cx| {
+                this.focus(window, cx);
+                cx.emit(PaneEvent::DroppedFiles(d.paths().to_vec()));
+            }))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_2().border_color(accent));
         if self.look.is_some() {
             // §11: the text alone, with the find bar floating over it.
             let Some(editor) = self.editor().cloned() else { return root };
@@ -2966,6 +3024,39 @@ impl Render for Pane {
                 div().flex_none().flex().items_center().gap_1().child(view_switch).children(mode_button).child(menu),
             );
             return root.child(header).child(div().flex_1().min_h_0().child(view));
+        }
+
+        if let PaneContent::Image { view, .. } = &self.content {
+            let view = view.clone();
+            let title = self.render_title(false, cx);
+            let header = header.child(title).child(div().flex_none().flex().items_center().gap_1().child(menu));
+            let summary = view.read(cx).summary();
+            let footer = div()
+                .h(px(26.0))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_4()
+                .border_t_1()
+                .border_color(c.border)
+                .bg(c.bg)
+                .text_xs()
+                .text_color(c.muted)
+                .children(summary);
+            return root
+                .child(header)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
+                            this.focus(window, cx);
+                            cx.emit(PaneEvent::Dropped(d.items.clone()));
+                        }))
+                        .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
+                        .child(view),
+                )
+                .child(footer);
         }
 
         let Some(editor) = self.editor().cloned() else {

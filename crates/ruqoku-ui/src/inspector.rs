@@ -10,8 +10,9 @@ use gpui_kit::accesskit;
 use gpui_kit::component::{Disableable, Icon, IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, DragMoveEvent, ElementId, Empty, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ParentElement, Render,
-    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ObjectFit, ParentElement,
+    Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window,
+    div, img, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -27,7 +28,7 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::actions::TreeUndo;
 use crate::compare_view::Versions;
 use crate::notices::Notices;
-use crate::project::{ProjectEvent, ProjectModel};
+use crate::project::{ProjectEvent, ProjectModel, Thumb};
 use crate::theme::{chrome, parse_hex};
 use crate::widgets::{self, IconButton};
 
@@ -538,6 +539,7 @@ impl Inspector {
             }
             ProjectEvent::Counted => cx.notify(),
             ProjectEvent::SnapshotTaken(id, _) if self.one() == Some(id) => self.list_snapshots(window, cx),
+            ProjectEvent::ThumbnailDone(id) | ProjectEvent::PictureChanged(id) if self.one() == Some(id) => cx.notify(),
             _ => {}
         }
     }
@@ -925,6 +927,23 @@ impl Inspector {
             return note(msg, &c);
         }
         let ready = self.texts_of.is_some();
+        let image = self.one().filter(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Image)).cloned();
+        // §4.6: an image item's picture above its synopsis.
+        let picture = image.and_then(|id| self.project.update(cx, |m, cx| m.thumb(&id, cx))).map(|thumb| {
+            let frame = div().h(px(160.0)).flex_none().relative().flex().items_center().justify_center();
+            match thumb {
+                Thumb::Ready(path) => frame.child(
+                    img(path)
+                        .debug_selector(|| "inspector-picture".into())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+                Thumb::Pending => frame.rounded_md().bg(c.hover.opacity(0.5)),
+                Thumb::Failed(_) => frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted)),
+            }
+        });
         let label = |s: String| div().text_xs().text_color(c.muted).child(s);
         div()
             .id("inspector-synopsis")
@@ -936,6 +955,7 @@ impl Inspector {
             .on_drag_move(cx.listener(Self::drag_divider))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_divider))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_divider))
+            .children(picture)
             .child(label(lang.t("inspector.synopsis")))
             .child(
                 div()

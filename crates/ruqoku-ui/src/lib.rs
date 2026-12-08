@@ -10,6 +10,7 @@ pub mod finder;
 pub mod focus;
 pub mod fonts_ui;
 pub mod history_dialog;
+pub mod image_view;
 pub mod import_dialog;
 pub mod inspector;
 pub mod menus;
