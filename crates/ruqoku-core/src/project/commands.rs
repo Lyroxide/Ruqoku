@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomScalar, CustomValue};
-use super::item::{IndentAssist, Item, ItemId, ItemKind, TrashInfo};
+use super::item::{CardPos, IndentAssist, Item, ItemId, ItemKind, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
 use super::{COLLECTIONS, Manifest, Project, TextKind};
 use crate::doc::{Document, Paragraph, Pos};
@@ -717,6 +717,82 @@ impl Project {
     /// An item moved out of the trash is restored there.
     pub fn move_items(&mut self, ids: &[ItemId], place: Place) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| p.move_in(ids, &place))?;
+        self.record(ids.first().cloned(), changed);
+        Ok(())
+    }
+
+    /// Stores freeform card positions for `container` on each item (CD-7, §19.5).
+    pub fn set_card_positions(&mut self, container: &str, positions: &[(ItemId, CardPos)]) -> Result<(), StoreError> {
+        let ((), changed) = self.run(|p| {
+            for (id, _) in positions {
+                if !p.items.contains_key(id) {
+                    return Err(StoreError::NoSuchItem);
+                }
+            }
+            for (id, pos) in positions {
+                if let Some(it) = p.item_mut(id) {
+                    it.card_positions.insert(container.to_string(), *pos);
+                }
+            }
+            Ok(())
+        })?;
+        self.record(positions.first().map(|(id, _)| id.clone()), changed);
+        Ok(())
+    }
+
+    /// Reorders every direct child of `parent` to match `order` (CD-7).
+    pub fn reorder_children(&mut self, parent: &ItemId, order: &[ItemId]) -> Result<(), StoreError> {
+        let ((), changed) = self.run(|p| {
+            if !p.items.contains_key(parent) {
+                return Err(StoreError::NoSuchItem);
+            }
+            if p.in_trash(parent) {
+                return Err(StoreError::InTrash);
+            }
+            let current = p.children(parent);
+            if order.len() != current.len() {
+                return Err(StoreError::Changed);
+            }
+            let expected: HashSet<&ItemId> = current.iter().collect();
+            let mut seen: HashSet<&ItemId> = HashSet::with_capacity(order.len());
+            for id in order {
+                if !expected.contains(id) || !seen.insert(id) {
+                    return Err(StoreError::Changed);
+                }
+            }
+            if order == current {
+                return Ok(());
+            }
+            let keys = order::spread(order.len());
+            for (id, key) in order.iter().zip(keys) {
+                if let Some(it) = p.item_mut(id) {
+                    it.order = key;
+                }
+            }
+            p.rebuild_children();
+            Ok(())
+        })?;
+        self.record(order.first().cloned(), changed);
+        Ok(())
+    }
+
+    /// Moves `ids` (when `place` is given) and applies `changes` in one atomic,
+    /// single-undo transaction (CD-8).
+    pub fn move_and_set_meta(
+        &mut self,
+        ids: &[ItemId],
+        place: Option<Place>,
+        changes: &[MetaChange],
+    ) -> Result<(), StoreError> {
+        let ((), changed) = self.run(|p| {
+            if let Some(place) = &place {
+                p.move_in(ids, place)?;
+            }
+            for change in changes {
+                p.set_meta_in(ids, change)?;
+            }
+            Ok(())
+        })?;
         self.record(ids.first().cloned(), changed);
         Ok(())
     }

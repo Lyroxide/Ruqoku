@@ -97,6 +97,12 @@ pub struct PaneState {
     /// Opening a card in this pane targets another pane instead of replacing it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub open_in_other: bool,
+    /// Card arrangement for the Cards view in this pane (§6.2).
+    #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub cards_arrangement: Option<crate::cards::CardArrangement>,
+    /// Lane configuration for the Cards view in this pane (CD-6).
+    #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub cards_lanes: Option<crate::cards::LanesConfig>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -125,6 +131,8 @@ impl Default for PaneState {
             carets: HashMap::new(),
             locked: false,
             open_in_other: false,
+            cards_arrangement: None,
+            cards_lanes: None,
         }
     }
 }
@@ -561,5 +569,42 @@ mod tests {
         let future: PaneState = serde_json::from_str(r#"{"view": "cards", "collection": "smart_magic"}"#).unwrap();
         assert_eq!(future.collection, None);
         assert_eq!(future.resolved_subject(), None);
+    }
+
+    #[test]
+    fn cards_arrangement_and_lanes_pane_state_round_trip_and_unknown_tolerance() {
+        use crate::cards::{CardArrangement, LaneField, LanesConfig};
+
+        let plain = serde_json::to_string(&PaneState::default()).unwrap();
+        assert!(!plain.contains("cards_arrangement") && !plain.contains("cards_lanes"), "{plain}");
+
+        let pane = PaneState {
+            view: Some(ViewKind::Cards),
+            cards_arrangement: Some(CardArrangement::Lanes),
+            cards_lanes: Some(LanesConfig {
+                field: LaneField::Custom { id: "cf-01".into() },
+                keywords: vec!["kw-01".into()],
+            }),
+            ..PaneState::default()
+        };
+        let json = serde_json::to_string(&pane).unwrap();
+        let back: PaneState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, pane);
+
+        let freeform_pane = PaneState {
+            view: Some(ViewKind::Cards),
+            cards_arrangement: Some(CardArrangement::Freeform),
+            ..PaneState::default()
+        };
+        let back_ff: PaneState = serde_json::from_str(&serde_json::to_string(&freeform_pane).unwrap()).unwrap();
+        assert_eq!(back_ff, freeform_pane);
+
+        let future: PaneState = serde_json::from_str(
+            r#"{"view": "cards", "cards_arrangement": "kanban_3d", "cards_lanes": {"field": {"kind": "future_field"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(future.view, Some(ViewKind::Cards));
+        assert_eq!(future.cards_arrangement, None);
+        assert_eq!(future.cards_lanes, None);
     }
 }

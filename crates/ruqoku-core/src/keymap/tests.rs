@@ -103,6 +103,19 @@ fn defaults_follow_the_platform() {
     assert_eq!(pc.bindings_for("ruqoku::OutlineCollapseAll").count(), 0);
     assert!(command("ruqoku::CopyKakuyomu").is_some_and(|c| c.palette));
     assert_eq!(pc.bindings_for("ruqoku::CopyKakuyomu").count(), 0);
+    for id in [
+        "ruqoku::CardsArrangementGrid",
+        "ruqoku::CardsArrangementLanes",
+        "ruqoku::CardsArrangementFreeform",
+        "ruqoku::CardsTidy",
+        "ruqoku::CardsApplyOrder",
+    ] {
+        let cmd = command(id).expect(id);
+        assert!(cmd.palette, "{id} should appear in palette");
+        assert_eq!(cmd.scope, Scope::Cards, "{id} should be in Cards scope");
+        assert_eq!(pc.bindings_for(id).count(), 0, "{id} should have no default binding");
+        assert_eq!(mac.bindings_for(id).count(), 0, "{id} should have no default binding on mac");
+    }
 }
 
 #[test]

@@ -109,6 +109,54 @@ pub struct TrashInfo {
     pub deleted: Option<Timestamp>,
 }
 
+/// A finite freeform card position `(x, y)` in board logical pixels (§19.5, CD-7).
+/// Rejects NaN and infinities, and normalises `-0.0` to `0.0`.
+#[derive(Clone, Copy, Debug)]
+pub struct CardPos {
+    x: f64,
+    y: f64,
+}
+
+impl CardPos {
+    pub fn new(x: f64, y: f64) -> Option<Self> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        Some(CardPos {
+            x: if x == 0.0 { 0.0 } else { x },
+            y: if y == 0.0 { 0.0 } else { y },
+        })
+    }
+
+    pub fn from_f32(x: f32, y: f32) -> Option<Self> {
+        Self::new(f64::from(x), f64::from(y))
+    }
+
+    pub fn x(self) -> f64 {
+        self.x
+    }
+
+    pub fn y(self) -> f64 {
+        self.y
+    }
+
+    pub fn x_f32(self) -> f32 {
+        self.x as f32
+    }
+
+    pub fn y_f32(self) -> f32 {
+        self.y as f32
+    }
+}
+
+impl PartialEq for CardPos {
+    fn eq(&self, other: &Self) -> bool {
+        self.x.to_bits() == other.x.to_bits() && self.y.to_bits() == other.y.to_bits()
+    }
+}
+
+impl Eq for CardPos {}
+
 /// One item of the tree (§19.5). Only the project store changes items, so that
 /// every change is written and can be undone (TR-11).
 #[derive(Clone, Debug)]
@@ -132,6 +180,8 @@ pub struct Item {
     pub target: Option<DocumentTarget>,
     /// Custom field values keyed by field ID (§7.4, §19.5).
     pub custom: BTreeMap<String, CustomScalar>,
+    /// Freeform card positions keyed by container or collection key (§19.5, CD-7).
+    pub card_positions: BTreeMap<String, CardPos>,
     pub trash: Option<TrashInfo>,
     pub(super) toml: DocumentMut,
     /// Exists in memory only: new, or recreated or recovered on load, and not
@@ -155,6 +205,7 @@ impl Item {
             keywords: Vec::new(),
             target: None,
             custom: BTreeMap::new(),
+            card_positions: BTreeMap::new(),
             trash: None,
             toml: DocumentMut::new(),
             memory_only: true,
@@ -242,6 +293,7 @@ impl Item {
             }
             d["custom"] = TItem::Table(tbl);
         }
+        write_card_positions(&mut d, &self.card_positions);
         match &self.trash {
             Some(t) => {
                 let mut tbl = d.get("trash").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
@@ -293,6 +345,16 @@ impl Item {
                 }
             }
         }
+        let mut card_positions = BTreeMap::new();
+        if let Some(card_tbl) = d.get("card").and_then(|t| t.as_table_like()) {
+            for (k, v) in card_tbl.iter() {
+                if let Some(pos_tbl) = v.as_table_like()
+                    && let Some(pos) = parse_card_pos(pos_tbl)
+                {
+                    card_positions.insert(k.to_string(), pos);
+                }
+            }
+        }
         Ok(Item {
             id,
             kind,
@@ -307,6 +369,7 @@ impl Item {
             keywords,
             target,
             custom,
+            card_positions,
             trash,
             toml: d,
             memory_only: false,
@@ -325,5 +388,87 @@ fn set_opt(d: &mut DocumentMut, key: &str, v: Option<&str>) {
         None => {
             d.remove(key);
         }
+    }
+}
+
+fn parse_card_coord(v: &TItem) -> Option<f64> {
+    v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
+}
+
+fn parse_card_pos(tbl: &dyn toml_edit::TableLike) -> Option<CardPos> {
+    let x = parse_card_coord(tbl.get("x")?)?;
+    let y = parse_card_coord(tbl.get("y")?)?;
+    CardPos::new(x, y)
+}
+
+fn build_card_table(positions: &BTreeMap<String, CardPos>) -> Table {
+    let mut tbl = Table::new();
+    tbl.set_implicit(true);
+    for (k, pos) in positions {
+        let mut sub = Table::new();
+        sub["x"] = value(pos.x());
+        sub["y"] = value(pos.y());
+        tbl[k.as_str()] = TItem::Table(sub);
+    }
+    tbl
+}
+
+fn write_card_positions(d: &mut DocumentMut, positions: &BTreeMap<String, CardPos>) {
+    let existing = d.get("card").cloned();
+    let existing_tbl = match existing {
+        Some(TItem::Table(t)) => Some(t),
+        Some(TItem::Value(toml_edit::Value::InlineTable(it))) => Some(it.into_table()),
+        _ => None,
+    };
+    if let Some(mut tbl) = existing_tbl {
+        let mut to_remove = Vec::new();
+        let mut strip_xy = Vec::new();
+        for (k, v) in tbl.iter() {
+            if positions.contains_key(k) {
+                continue;
+            }
+            if let Some(sub) = v.as_table_like()
+                && parse_card_pos(sub).is_some()
+            {
+                let has_other = sub.iter().any(|(sk, _)| sk != "x" && sk != "y");
+                if has_other {
+                    strip_xy.push(k.to_string());
+                } else {
+                    to_remove.push(k.to_string());
+                }
+            }
+        }
+        for k in to_remove {
+            tbl.remove(&k);
+        }
+        for k in strip_xy {
+            let mut sub = match tbl.remove(&k) {
+                Some(TItem::Table(t)) => t,
+                Some(TItem::Value(toml_edit::Value::InlineTable(it))) => it.into_table(),
+                _ => Table::new(),
+            };
+            sub.remove("x");
+            sub.remove("y");
+            tbl[k.as_str()] = TItem::Table(sub);
+        }
+        for (k, pos) in positions {
+            let mut sub = match tbl.get(k.as_str()).cloned() {
+                Some(TItem::Table(t)) => t,
+                Some(TItem::Value(toml_edit::Value::InlineTable(it))) => it.into_table(),
+                _ => Table::new(),
+            };
+            sub["x"] = value(pos.x());
+            sub["y"] = value(pos.y());
+            tbl[k.as_str()] = TItem::Table(sub);
+        }
+        if tbl.is_empty() {
+            d.remove("card");
+        } else {
+            let all_tables = tbl.iter().all(|(_, v)| v.is_table());
+            tbl.set_implicit(all_tables);
+            d["card"] = TItem::Table(tbl);
+        }
+    } else if !positions.is_empty() {
+        d["card"] = TItem::Table(build_card_table(positions));
     }
 }

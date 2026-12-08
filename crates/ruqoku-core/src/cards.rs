@@ -1,9 +1,14 @@
 //! Pure layout, geometry, navigation and selection helpers for the Cards view (§6.2).
 
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
+use crate::collections::{CollectionRef, Subject};
 use crate::doc::Document;
-use crate::project::{DropAt, ItemId, Project};
+use crate::project::{
+    CardPos, CustomFieldKind, CustomValue, DropAt, ItemId, Manifest, MetaChange, Project,
+};
 
 /// The range of card widths, in logical pixels (CD-1).
 pub const CARD_WIDTH: (f32, f32) = (150.0, 360.0);
@@ -319,6 +324,832 @@ pub fn card_items(project: &Project, subject: &[ItemId]) -> (Vec<ItemId>, Option
     }
 }
 
+/// How cards are arranged on the board (§6.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardArrangement {
+    #[default]
+    Grid,
+    Lanes,
+    Freeform,
+}
+
+impl CardArrangement {
+    pub const ALL: [CardArrangement; 3] = [
+        CardArrangement::Grid,
+        CardArrangement::Lanes,
+        CardArrangement::Freeform,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            CardArrangement::Grid => "cards.arrangement_grid",
+            CardArrangement::Lanes => "cards.arrangement_lanes",
+            CardArrangement::Freeform => "cards.arrangement_freeform",
+        }
+    }
+}
+
+/// Which metadata field defines the horizontal lanes in Lanes arrangement (§6.2, CD-6, MD-7).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LaneField {
+    #[default]
+    Label,
+    Status,
+    Keywords,
+    Custom { id: String },
+}
+
+/// Per-pane configuration for the Lanes arrangement (CD-6).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LanesConfig {
+    pub field: LaneField,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+}
+
+impl LanesConfig {
+    /// Falls back deleted or non-choice custom fields to Label and drops unknown or
+    /// duplicate picked keywords against `manifest`.
+    pub fn sanitized(&self, manifest: &Manifest) -> LanesConfig {
+        let field = match &self.field {
+            LaneField::Custom { id } => match manifest.custom_field(id) {
+                Some(cf) if matches!(cf.kind, CustomFieldKind::Choice(_)) => {
+                    LaneField::Custom { id: id.clone() }
+                }
+                _ => LaneField::Label,
+            },
+            other => other.clone(),
+        };
+        let mut keywords = Vec::new();
+        for kw_id in &self.keywords {
+            if manifest.keyword(kw_id).is_some() && !keywords.contains(kw_id) {
+                keywords.push(kw_id.clone());
+            }
+        }
+        LanesConfig { field, keywords }
+    }
+}
+
+/// Combined arrangement and lane settings for a Cards board.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardsBoardState {
+    pub arrangement: CardArrangement,
+    pub lanes: LanesConfig,
+}
+
+/// Identifies which board a Freeform card position belongs to (CD-7, CD-9).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BoardKey {
+    Container(ItemId),
+    Collection(String),
+    Ephemeral,
+}
+
+impl BoardKey {
+    pub fn for_subject(subject: &Subject) -> Self {
+        match subject {
+            Subject::Items(items) => match items.as_slice() {
+                [one] => BoardKey::Container(one.clone()),
+                _ => BoardKey::Ephemeral,
+            },
+            Subject::Collection(col) => match col {
+                CollectionRef::User(id) => BoardKey::Collection(format!("user:{id}")),
+                CollectionRef::RecentlyEdited => {
+                    BoardKey::Collection("builtin:recently_edited".to_string())
+                }
+                CollectionRef::SearchResults => {
+                    BoardKey::Collection("builtin:search_results".to_string())
+                }
+            },
+        }
+    }
+
+    pub fn storage_key(&self) -> Option<String> {
+        match self {
+            BoardKey::Container(id) => Some(id.as_str().to_string()),
+            BoardKey::Collection(k) => Some(format!("collection:{k}")),
+            BoardKey::Ephemeral => None,
+        }
+    }
+}
+
+/// Identifies one horizontal lane in the Lanes arrangement (CD-6).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LaneId {
+    Value(String),
+    Unassigned,
+}
+
+/// Visual definition of one horizontal lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneDef {
+    pub id: LaneId,
+    pub name: String,
+    pub color: Option<String>,
+}
+
+/// Result of assigning cards to lanes: lanes in display order and each card's lane index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneAssignment {
+    pub lanes: Vec<LaneDef>,
+    pub card_lanes: Vec<usize>,
+}
+
+/// Vertical padding above and below cards inside each lane, in logical pixels.
+pub const LANE_PAD_Y: f32 = 12.0;
+
+/// Total height of one horizontal lane for cards of height `card_h`.
+pub fn lane_height(card_h: f32) -> f32 {
+    card_h + 2.0 * LANE_PAD_Y
+}
+
+fn non_empty_color(c: &str) -> Option<String> {
+    (!c.is_empty()).then(|| c.to_string())
+}
+
+/// Builds the lane list and assigns every card in `cards` to a lane index (CD-6, MD-7).
+pub fn build_lanes(
+    project: &Project,
+    cards: &[ItemId],
+    config: &LanesConfig,
+    unassigned_name: &str,
+) -> LaneAssignment {
+    let manifest = project.manifest();
+    let cfg = config.sanitized(manifest);
+    let mut lanes: Vec<LaneDef> = match &cfg.field {
+        LaneField::Label => manifest
+            .labels
+            .iter()
+            .map(|l| LaneDef {
+                id: LaneId::Value(l.id.clone()),
+                name: l.name.clone(),
+                color: non_empty_color(&l.color),
+            })
+            .collect(),
+        LaneField::Status => manifest
+            .statuses
+            .iter()
+            .map(|s| LaneDef {
+                id: LaneId::Value(s.id.clone()),
+                name: s.name.clone(),
+                color: None,
+            })
+            .collect(),
+        LaneField::Keywords => cfg
+            .keywords
+            .iter()
+            .filter_map(|kw_id| manifest.keyword(kw_id))
+            .map(|kw| LaneDef {
+                id: LaneId::Value(kw.id.clone()),
+                name: kw.name.clone(),
+                color: non_empty_color(&kw.color),
+            })
+            .collect(),
+        LaneField::Custom { id } => manifest
+            .custom_field(id)
+            .map(|cf| {
+                cf.kind
+                    .options()
+                    .iter()
+                    .map(|opt| LaneDef {
+                        id: LaneId::Value(opt.id.clone()),
+                        name: opt.name.clone(),
+                        color: opt.color.as_deref().and_then(non_empty_color),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let unassigned_idx = lanes.len();
+    lanes.push(LaneDef {
+        id: LaneId::Unassigned,
+        name: unassigned_name.to_string(),
+        color: None,
+    });
+
+    let lane_index_of = |val: &str| -> Option<usize> {
+        lanes.iter().position(|l| matches!(&l.id, LaneId::Value(v) if v == val))
+    };
+
+    let custom_field = match &cfg.field {
+        LaneField::Custom { id } => manifest.custom_field(id),
+        _ => None,
+    };
+
+    let card_lanes = cards
+        .iter()
+        .map(|id| {
+            let Some(it) = project.item(id) else {
+                return unassigned_idx;
+            };
+            match &cfg.field {
+                LaneField::Label => it
+                    .label
+                    .as_deref()
+                    .and_then(&lane_index_of)
+                    .unwrap_or(unassigned_idx),
+                LaneField::Status => it
+                    .status
+                    .as_deref()
+                    .and_then(&lane_index_of)
+                    .unwrap_or(unassigned_idx),
+                LaneField::Keywords => cfg
+                    .keywords
+                    .iter()
+                    .position(|kw_id| it.keywords.contains(kw_id))
+                    .unwrap_or(unassigned_idx),
+                LaneField::Custom { .. } => custom_field
+                    .and_then(|cf| it.custom_value(cf))
+                    .and_then(|v| match v {
+                        CustomValue::Choice(opt_id) => lane_index_of(&opt_id),
+                        _ => None,
+                    })
+                    .unwrap_or(unassigned_idx),
+            }
+        })
+        .collect();
+
+    LaneAssignment { lanes, card_lanes }
+}
+
+/// Metadata changes required to move a card into `target_lane` (CD-6, MD-7).
+pub fn lane_meta_changes(
+    manifest: &Manifest,
+    config: &LanesConfig,
+    target_lane: &LaneId,
+) -> Vec<MetaChange> {
+    let cfg = config.sanitized(manifest);
+    let val = match target_lane {
+        LaneId::Value(v) => Some(v.clone()),
+        LaneId::Unassigned => None,
+    };
+    match cfg.field {
+        LaneField::Label => vec![MetaChange::Label(val)],
+        LaneField::Status => vec![MetaChange::Status(val)],
+        LaneField::Custom { id } => vec![MetaChange::Custom {
+            field: id,
+            value: val.map(CustomValue::Choice),
+        }],
+        LaneField::Keywords => {
+            let mut out = Vec::new();
+            for kw in &cfg.keywords {
+                if val.as_deref() != Some(kw.as_str()) {
+                    out.push(MetaChange::RemoveKeyword(kw.clone()));
+                }
+            }
+            if let Some(k) = val {
+                out.push(MetaChange::AddKeyword(k));
+            }
+            out
+        }
+    }
+}
+
+/// Position and size `(x, y, w, h)` of a card at sequence index `seq_index` in `lane_index`.
+pub fn lane_card_rect(
+    seq_index: usize,
+    count: usize,
+    lane_index: usize,
+    layout: CardsLayout,
+    pad: f32,
+    rtl: bool,
+) -> (f32, f32, f32, f32) {
+    let (card_w, card_h) = layout.card_size();
+    let gap = layout.spacing.px();
+    let visual_col = if rtl {
+        count.saturating_sub(1).saturating_sub(seq_index)
+    } else {
+        seq_index
+    };
+    let x = pad + visual_col as f32 * (card_w + gap);
+    let y = lane_index as f32 * lane_height(card_h) + LANE_PAD_Y;
+    (x, y, card_w, card_h)
+}
+
+/// Total logical size `(width, height)` of a Lanes board.
+pub fn lane_board_size(
+    count: usize,
+    lane_count: usize,
+    layout: CardsLayout,
+    pad: f32,
+) -> (f32, f32) {
+    let (card_w, card_h) = layout.card_size();
+    let gap = layout.spacing.px();
+    let width = if count == 0 {
+        2.0 * pad
+    } else {
+        2.0 * pad + count as f32 * card_w + (count - 1) as f32 * gap
+    };
+    let height = lane_count as f32 * lane_height(card_h);
+    (width, height)
+}
+
+/// Index of the card containing point `p` on a Lanes board, if any.
+pub fn lane_card_at_point(
+    card_lanes: &[usize],
+    layout: CardsLayout,
+    pad: f32,
+    rtl: bool,
+    p: (f32, f32),
+) -> Option<usize> {
+    let count = card_lanes.len();
+    (0..count).find(|&i| {
+        let (cx, cy, cw, ch) = lane_card_rect(i, count, card_lanes[i], layout, pad, rtl);
+        p.0 >= cx && p.0 <= cx + cw && p.1 >= cy && p.1 <= cy + ch
+    })
+}
+
+/// Indices of cards intersecting the rubber-band rectangle spanned by `a` and `b` on a Lanes board.
+pub fn lane_cards_in_rect(
+    card_lanes: &[usize],
+    layout: CardsLayout,
+    pad: f32,
+    rtl: bool,
+    a: (f32, f32),
+    b: (f32, f32),
+) -> Vec<usize> {
+    let (rx0, rx1) = (a.0.min(b.0), a.0.max(b.0));
+    let (ry0, ry1) = (a.1.min(b.1), a.1.max(b.1));
+    let count = card_lanes.len();
+    (0..count)
+        .filter(|&i| {
+            let (cx, cy, cw, ch) = lane_card_rect(i, count, card_lanes[i], layout, pad, rtl);
+            cx < rx1 && cx + cw > rx0 && cy < ry1 && cy + ch > ry0
+        })
+        .collect()
+}
+
+/// Lane index containing board coordinate `y`, if within `0..lane_count`.
+pub fn lane_at_y(y: f32, lane_count: usize, card_h: f32) -> Option<usize> {
+    let lh = lane_height(card_h);
+    if lane_count == 0 || !y.is_finite() || y < 0.0 || !lh.is_finite() || lh <= 0.0 {
+        return None;
+    }
+    let idx = (y / lh).floor() as usize;
+    (idx < lane_count).then_some(idx)
+}
+
+/// Manuscript-order insertion slot (`0..=count`) for a horizontal drop at `x` on a Lanes board.
+pub fn lane_drop_slot(
+    x: f32,
+    count: usize,
+    layout: CardsLayout,
+    pad: f32,
+    rtl: bool,
+) -> usize {
+    if count == 0 || !x.is_finite() {
+        return 0;
+    }
+    let (card_w, _) = layout.card_size();
+    let gap = layout.spacing.px();
+    let step = card_w + gap;
+    let first_mid = pad + card_w * 0.5;
+    let vis_slot = if x < first_mid || step <= 0.0 {
+        0
+    } else {
+        (((x - first_mid) / step).floor() as usize + 1).min(count)
+    };
+    if rtl { count - vis_slot } else { vis_slot }
+}
+
+/// Board x coordinate for drawing the drop indicator bar for manuscript insertion `slot`.
+pub fn lane_drop_bar_x(
+    slot: usize,
+    count: usize,
+    layout: CardsLayout,
+    pad: f32,
+    rtl: bool,
+) -> f32 {
+    if count == 0 {
+        return pad;
+    }
+    let slot = slot.min(count);
+    let vis_slot = if rtl { count - slot } else { slot };
+    let (card_w, _) = layout.card_size();
+    let gap = layout.spacing.px();
+    let step = card_w + gap;
+    if vis_slot == 0 {
+        (pad - gap * 0.5).max(0.0)
+    } else {
+        pad + vis_slot as f32 * step - gap * 0.5
+    }
+}
+
+/// Next selected card index for an arrow move on a Lanes board.
+/// Left/Right steps along the current lane respecting `rtl`; Up/Down hops to the
+/// nearest occupied lane above or below, picking the card closest in sequence.
+pub fn lane_step_index(current: usize, card_lanes: &[usize], dir: GridMove, rtl: bool) -> usize {
+    if card_lanes.is_empty() {
+        return 0;
+    }
+    let current = current.min(card_lanes.len() - 1);
+    let cur_lane = card_lanes[current];
+    match dir {
+        GridMove::Left | GridMove::Right => {
+            let forward = matches!((dir, rtl), (GridMove::Right, false) | (GridMove::Left, true));
+            if forward {
+                ((current + 1)..card_lanes.len())
+                    .find(|&i| card_lanes[i] == cur_lane)
+                    .unwrap_or(current)
+            } else {
+                (0..current)
+                    .rev()
+                    .find(|&i| card_lanes[i] == cur_lane)
+                    .unwrap_or(current)
+            }
+        }
+        GridMove::Up => {
+            let Some(target) = card_lanes.iter().copied().filter(|&l| l < cur_lane).max() else {
+                return current;
+            };
+            (0..card_lanes.len())
+                .filter(|&i| card_lanes[i] == target)
+                .min_by_key(|&i| (i.abs_diff(current), i))
+                .unwrap_or(current)
+        }
+        GridMove::Down => {
+            let Some(target) = card_lanes.iter().copied().filter(|&l| l > cur_lane).min() else {
+                return current;
+            };
+            (0..card_lanes.len())
+                .filter(|&i| card_lanes[i] == target)
+                .min_by_key(|&i| (i.abs_diff(current), i))
+                .unwrap_or(current)
+        }
+    }
+}
+
+/// Minimum and maximum zoom levels for the Freeform canvas.
+pub const FREEFORM_ZOOM: (f32, f32) = (0.25, 2.0);
+
+fn freeform_overlaps(existing: &[CardPos], x: f64, y: f64, cw: f64, ch: f64) -> bool {
+    existing
+        .iter()
+        .any(|p| x < p.x() + cw && x + cw > p.x() && y < p.y() + ch && y + ch > p.y())
+}
+
+/// Finds the nearest non-overlapping grid-stepped spot near `anchor` (or `(pad, pad)`),
+/// trying the adjacent slot in reading direction first and then expanding rings (CD-7).
+pub fn freeform_next_free_spot(
+    existing: &[CardPos],
+    anchor: Option<CardPos>,
+    layout: CardsLayout,
+    pad: f32,
+    rtl: bool,
+) -> CardPos {
+    let (card_w, card_h) = layout.card_size();
+    let gap = layout.spacing.px();
+    let cw = f64::from(card_w);
+    let ch = f64::from(card_h);
+    let step_x = f64::from(card_w + gap);
+    let step_y = f64::from(card_h + gap);
+    let pad64 = f64::from(if pad.is_finite() { pad } else { 0.0 });
+    let (ax, ay) = match anchor {
+        Some(a) => (a.x(), a.y()),
+        None => (pad64, pad64),
+    };
+    if anchor.is_none()
+        && !freeform_overlaps(existing, ax, ay, cw, ch)
+        && let Some(pos) = CardPos::new(ax, ay)
+    {
+        return pos;
+    }
+    let dir: i64 = if rtl { -1 } else { 1 };
+    let max_ring = existing.len() as i64 + 2;
+    let mut ring_pts = Vec::new();
+    for r in 1..=max_ring {
+        ring_pts.clear();
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs().max(dy.abs()) == r {
+                    ring_pts.push((dx, dy));
+                }
+            }
+        }
+        ring_pts.sort_by_key(|&(dx, dy)| {
+            let is_primary = !(dy == 0 && dx == r * dir);
+            let above = dy < 0;
+            let dist2 = dx * dx + dy * dy;
+            (is_primary, above, dist2, dy.abs(), -(dx * dir))
+        });
+        for &(dx, dy) in &ring_pts {
+            let x = ax + dx as f64 * step_x;
+            let y = ay + dy as f64 * step_y;
+            if !freeform_overlaps(existing, x, y, cw, ch)
+                && let Some(pos) = CardPos::new(x, y)
+            {
+                return pos;
+            }
+        }
+    }
+    CardPos::new(ax + (max_ring + 1) as f64 * dir as f64 * step_x, ay)
+        .unwrap_or_else(|| CardPos::new(0.0, 0.0).unwrap())
+}
+
+/// Geometry and reading direction of a Freeform board.
+#[derive(Clone, Copy, Debug)]
+pub struct FreeformBoard {
+    pub layout: CardsLayout,
+    pub pad: f32,
+    pub viewport_w: f32,
+    pub rtl: bool,
+}
+
+/// Resolves board positions for every card in `cards` on a Freeform canvas (CD-7, CD-9).
+pub fn freeform_resolve_positions(
+    project: &Project,
+    cards: &[ItemId],
+    board_key: &BoardKey,
+    ephemeral: &HashMap<ItemId, CardPos>,
+    board: FreeformBoard,
+) -> Vec<CardPos> {
+    if cards.is_empty() {
+        return Vec::new();
+    }
+    let storage_key = board_key.storage_key();
+    let stored: Vec<Option<CardPos>> = cards
+        .iter()
+        .map(|id| match &storage_key {
+            Some(key) => project.item(id).and_then(|it| it.card_positions.get(key).copied()),
+            None => ephemeral.get(id).copied(),
+        })
+        .collect();
+
+    if stored.iter().all(Option::is_none) {
+        let (card_w, card_h) = board.layout.card_size();
+        let gap = board.layout.spacing.px();
+        let cols = columns(board.viewport_w, card_w, gap, board.pad);
+        return (0..cards.len())
+            .map(|i| {
+                let (x, y, _, _) = card_rect(i, cols, card_w, card_h, gap, board.pad, board.rtl);
+                CardPos::from_f32(x, y).unwrap_or_else(|| CardPos::new(0.0, 0.0).unwrap())
+            })
+            .collect();
+    }
+
+    let mut occupied: Vec<CardPos> = stored.iter().filter_map(|&p| p).collect();
+    let mut last_pos: Option<CardPos> = None;
+    let mut out = Vec::with_capacity(cards.len());
+    for opt in stored {
+        if let Some(pos) = opt {
+            last_pos = Some(pos);
+            out.push(pos);
+        } else {
+            let pos = freeform_next_free_spot(&occupied, last_pos, board.layout, board.pad, board.rtl);
+            occupied.push(pos);
+            last_pos = Some(pos);
+            out.push(pos);
+        }
+    }
+    out
+}
+
+/// Snaps card positions to a `(card_w + gap, card_h + gap)` grid anchored at `(min_x, min_y)`,
+/// preserving relative arrangement and resolving collisions without overlaps. Idempotent (CD-7).
+pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32) -> Vec<CardPos> {
+    if positions.is_empty() {
+        return Vec::new();
+    }
+    let (card_w, card_h) = layout.card_size();
+    let gap = layout.spacing.px();
+    let step_x = f64::from(card_w + gap);
+    let step_y = f64::from(card_h + gap);
+    let pad64 = f64::from(if pad.is_finite() { pad } else { 0.0 });
+    let origin_x = positions.iter().map(|p| p.x()).reduce(f64::min).unwrap_or(pad64);
+    let origin_y = positions.iter().map(|p| p.y()).reduce(f64::min).unwrap_or(pad64);
+
+    let mut order: Vec<usize> = (0..positions.len()).collect();
+    order.sort_by(|&a, &b| {
+        positions[a]
+            .y()
+            .total_cmp(&positions[b].y())
+            .then_with(|| positions[a].x().total_cmp(&positions[b].x()))
+            .then_with(|| a.cmp(&b))
+    });
+
+    let mut occupied: HashSet<(i64, i64)> = HashSet::with_capacity(positions.len());
+    let mut out = vec![CardPos::new(origin_x, origin_y).unwrap(); positions.len()];
+
+    for idx in order {
+        let gx = ((positions[idx].x() - origin_x) / step_x).round().max(0.0) as i64;
+        let gy = ((positions[idx].y() - origin_y) / step_y).round().max(0.0) as i64;
+        let (cx, cy) = if occupied.insert((gx, gy)) {
+            (gx, gy)
+        } else {
+            let mut best: Option<(i64, i64, i64)> = None;
+            let mut r = 1i64;
+            loop {
+                if let Some((best_d2, _, _)) = best
+                    && r * r >= best_d2
+                {
+                    break;
+                }
+                for dy in -r..=r {
+                    let ny = gy + dy;
+                    if ny < 0 {
+                        continue;
+                    }
+                    for dx in -r..=r {
+                        if dx.abs().max(dy.abs()) != r {
+                            continue;
+                        }
+                        let nx = gx + dx;
+                        if nx < 0 || occupied.contains(&(nx, ny)) {
+                            continue;
+                        }
+                        let d2 = dx * dx + dy * dy;
+                        let cand = (d2, ny, nx);
+                        if best.is_none_or(|b| cand < b) {
+                            best = Some(cand);
+                        }
+                    }
+                }
+                r += 1;
+            }
+            let (_, ny, nx) = best.expect("unoccupied non-negative grid cell exists");
+            occupied.insert((nx, ny));
+            (nx, ny)
+        };
+        let x = origin_x + cx as f64 * step_x;
+        let y = origin_y + cy as f64 * step_y;
+        out[idx] = CardPos::new(x, y).unwrap_or(positions[idx]);
+    }
+
+    out
+}
+
+/// Orders cards into visual rows (clustering cards within `card_h * 0.5` vertically of
+/// each row's topmost card) sorted LTR or RTL within each row, top to bottom (CD-7).
+pub fn freeform_reading_order(
+    cards: &[ItemId],
+    positions: &[CardPos],
+    card_h: f32,
+    rtl: bool,
+) -> Vec<ItemId> {
+    let n = cards.len().min(positions.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut by_y: Vec<usize> = (0..n).collect();
+    by_y.sort_by(|&a, &b| {
+        positions[a]
+            .y()
+            .total_cmp(&positions[b].y())
+            .then_with(|| {
+                if rtl {
+                    positions[b].x().total_cmp(&positions[a].x())
+                } else {
+                    positions[a].x().total_cmp(&positions[b].x())
+                }
+            })
+            .then_with(|| a.cmp(&b))
+    });
+
+    let threshold = f64::from(if card_h.is_finite() { card_h.max(0.0) } else { 0.0 }) * 0.5;
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for idx in by_y {
+        let y = positions[idx].y();
+        let same_row = rows
+            .last()
+            .is_some_and(|row| (y - positions[row[0]].y()).abs() <= threshold);
+        if same_row {
+            rows.last_mut().unwrap().push(idx);
+        } else {
+            rows.push(vec![idx]);
+        }
+    }
+
+    let mut out = Vec::with_capacity(n);
+    for mut row in rows {
+        row.sort_by(|&a, &b| {
+            let cmp_x = if rtl {
+                positions[b].x().total_cmp(&positions[a].x())
+            } else {
+                positions[a].x().total_cmp(&positions[b].x())
+            };
+            cmp_x
+                .then_with(|| positions[a].y().total_cmp(&positions[b].y()))
+                .then_with(|| a.cmp(&b))
+        });
+        for idx in row {
+            out.push(cards[idx].clone());
+        }
+    }
+    out
+}
+
+/// Topmost card containing point `p` in board coordinates on a Freeform canvas.
+pub fn freeform_card_at_point(
+    positions: &[CardPos],
+    layout: CardsLayout,
+    p: (f32, f32),
+) -> Option<usize> {
+    let (cw, ch) = layout.card_size();
+    (0..positions.len()).rev().find(|&i| {
+        let cx = positions[i].x_f32();
+        let cy = positions[i].y_f32();
+        p.0 >= cx && p.0 <= cx + cw && p.1 >= cy && p.1 <= cy + ch
+    })
+}
+
+/// Indices of cards intersecting the rubber-band rectangle spanned by `a` and `b` on a Freeform canvas.
+pub fn freeform_cards_in_rect(
+    positions: &[CardPos],
+    layout: CardsLayout,
+    a: (f32, f32),
+    b: (f32, f32),
+) -> Vec<usize> {
+    let (rx0, rx1) = (a.0.min(b.0), a.0.max(b.0));
+    let (ry0, ry1) = (a.1.min(b.1), a.1.max(b.1));
+    let (cw, ch) = layout.card_size();
+    (0..positions.len())
+        .filter(|&i| {
+            let cx = positions[i].x_f32();
+            let cy = positions[i].y_f32();
+            cx < rx1 && cx + cw > rx0 && cy < ry1 && cy + ch > ry0
+        })
+        .collect()
+}
+
+/// Next selected card index for spatial arrow navigation on a Freeform canvas.
+pub fn freeform_step_index(current: usize, positions: &[CardPos], dir: GridMove) -> usize {
+    if positions.is_empty() {
+        return 0;
+    }
+    let current = current.min(positions.len() - 1);
+    let cur = positions[current];
+    let mut best: Option<(f64, usize)> = None;
+    for (i, p) in positions.iter().enumerate() {
+        if i == current {
+            continue;
+        }
+        let dx = p.x() - cur.x();
+        let dy = p.y() - cur.y();
+        let (primary, cross) = match dir {
+            GridMove::Right => (dx, dy.abs()),
+            GridMove::Left => (-dx, dy.abs()),
+            GridMove::Down => (dy, dx.abs()),
+            GridMove::Up => (-dy, dx.abs()),
+        };
+        if primary <= 0.0 {
+            continue;
+        }
+        let score = primary * primary + 4.0 * cross * cross;
+        if best.is_none_or(|(b_score, b_idx)| {
+            score.total_cmp(&b_score).then_with(|| i.cmp(&b_idx)).is_lt()
+        }) {
+            best = Some((score, i));
+        }
+    }
+    best.map_or(current, |(_, i)| i)
+}
+
+/// Computes `(pan_x, pan_y, zoom)` to fit every card inside `viewport = (vw, vh)` with
+/// `pad` logical pixels of margin under the canvas transform `screen = board * zoom + pan`.
+/// Zoom is clamped to [`FREEFORM_ZOOM`] and capped at `1.0` when all cards already fit.
+pub fn freeform_fit_viewport(
+    positions: &[CardPos],
+    layout: CardsLayout,
+    viewport: (f32, f32),
+    pad: f32,
+) -> (f32, f32, f32) {
+    let (vw, vh) = viewport;
+    if positions.is_empty() || !vw.is_finite() || !vh.is_finite() || vw <= 0.0 || vh <= 0.0 {
+        return (0.0, 0.0, 1.0);
+    }
+    let pad = if pad.is_finite() { pad.max(0.0) } else { 0.0 };
+    let (cw, ch) = layout.card_size();
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in positions {
+        let x = p.x_f32();
+        let y = p.y_f32();
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x + cw);
+        max_y = max_y.max(y + ch);
+    }
+    let bbox_w = (max_x - min_x).max(1.0);
+    let bbox_h = (max_y - min_y).max(1.0);
+    let avail_w = (vw - 2.0 * pad).max(1.0);
+    let avail_h = (vh - 2.0 * pad).max(1.0);
+    let zoom = (avail_w / bbox_w)
+        .min(avail_h / bbox_h)
+        .min(1.0)
+        .clamp(FREEFORM_ZOOM.0, FREEFORM_ZOOM.1);
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+    let pan_x = vw * 0.5 - cx * zoom;
+    let pan_y = vh * 0.5 - cy * zoom;
+    (pan_x, pan_y, zoom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,5 +1332,350 @@ mod tests {
             card_items(&p, &[s3.clone(), dead.clone(), s2.clone(), s1.clone()]),
             (vec![s1, s2, s3], None)
         );
+    }
+
+    #[test]
+    fn arrangement_board_key_and_lanes_config_serde() {
+        assert_eq!(
+            CardArrangement::ALL.map(CardArrangement::key),
+            ["cards.arrangement_grid", "cards.arrangement_lanes", "cards.arrangement_freeform"]
+        );
+
+        let state = CardsBoardState {
+            arrangement: CardArrangement::Lanes,
+            lanes: LanesConfig {
+                field: LaneField::Custom { id: "cf-01".into() },
+                keywords: vec!["kw-01".into(), "kw-02".into()],
+            },
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        let back: CardsBoardState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, state);
+
+        let a = ItemId::generate();
+        let b = ItemId::generate();
+        assert_eq!(BoardKey::for_subject(&Subject::Items(vec![a.clone()])).storage_key(), Some(a.as_str().to_string()));
+        assert_eq!(BoardKey::for_subject(&Subject::Items(vec![a, b])), BoardKey::Ephemeral);
+        assert_eq!(BoardKey::for_subject(&Subject::Items(vec![])), BoardKey::Ephemeral);
+        assert_eq!(BoardKey::Ephemeral.storage_key(), None);
+        assert_eq!(
+            BoardKey::for_subject(&Subject::Collection(CollectionRef::User("col-01".into()))).storage_key(),
+            Some("collection:user:col-01".to_string())
+        );
+        assert_eq!(
+            BoardKey::for_subject(&Subject::Collection(CollectionRef::RecentlyEdited)).storage_key(),
+            Some("collection:builtin:recently_edited".to_string())
+        );
+        assert_eq!(
+            BoardKey::for_subject(&Subject::Collection(CollectionRef::SearchResults)).storage_key(),
+            Some("collection:builtin:search_results".to_string())
+        );
+    }
+
+    #[test]
+    fn build_lanes_and_meta_changes_cover_all_fields() {
+        use crate::project::{CustomFieldType, ValueKind};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
+        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let s1 = p.create_item(ItemKind::Text, "S1", Place::LastIn(ms.clone())).unwrap();
+        let s2 = p.create_item(ItemKind::Text, "S2", Place::LastIn(ms.clone())).unwrap();
+        let s3 = p.create_item(ItemKind::Text, "S3", Place::LastIn(ms.clone())).unwrap();
+        let cards = vec![s1.clone(), s2.clone(), s3.clone()];
+
+        let lbl0 = p.manifest().labels[0].id.clone();
+        let lbl1 = p.manifest().labels[1].id.clone();
+        let st0 = p.manifest().statuses[0].id.clone();
+        let st2 = p.manifest().statuses[2].id.clone();
+        let kw1 = p.add_value(ValueKind::Keyword, "Akira", "#5B8DEF");
+        let kw2 = p.add_value(ValueKind::Keyword, "Mio", "#4FA36B");
+        let kw_extra = p.add_value(ValueKind::Keyword, "Flashback", "");
+        let cf_choice = p.add_custom_field("POV", CustomFieldType::Choice).unwrap();
+        let opt1 = p.add_choice_option(&cf_choice, "First", Some("#5B8DEF")).unwrap();
+        let opt2 = p.add_choice_option(&cf_choice, "Third", None).unwrap();
+        let cf_text = p.add_custom_field("Notes", CustomFieldType::Text).unwrap();
+
+        p.set_meta(std::slice::from_ref(&s1), MetaChange::Label(Some(lbl0.clone()))).unwrap();
+        p.set_meta(std::slice::from_ref(&s2), MetaChange::Label(Some(lbl1.clone()))).unwrap();
+        p.set_meta(std::slice::from_ref(&s1), MetaChange::Status(Some(st0.clone()))).unwrap();
+        p.set_meta(std::slice::from_ref(&s3), MetaChange::Status(Some(st2.clone()))).unwrap();
+        p.set_meta(
+            std::slice::from_ref(&s1),
+            MetaChange::Keywords(vec![kw2.clone(), kw1.clone(), kw_extra.clone()]),
+        )
+        .unwrap();
+        p.set_meta(std::slice::from_ref(&s2), MetaChange::Keywords(vec![kw2.clone()])).unwrap();
+        p.set_meta(std::slice::from_ref(&s3), MetaChange::Keywords(vec![kw_extra.clone()])).unwrap();
+        p.set_meta(
+            std::slice::from_ref(&s1),
+            MetaChange::Custom { field: cf_choice.clone(), value: Some(CustomValue::Choice(opt1.clone())) },
+        )
+        .unwrap();
+        p.set_meta(
+            std::slice::from_ref(&s2),
+            MetaChange::Custom { field: cf_choice.clone(), value: Some(CustomValue::Choice(opt2.clone())) },
+        )
+        .unwrap();
+
+        let label_cfg = LanesConfig { field: LaneField::Label, keywords: Vec::new() };
+        let la = build_lanes(&p, &cards, &label_cfg, "Unassigned");
+        assert_eq!(la.lanes.len(), p.manifest().labels.len() + 1);
+        assert_eq!(la.lanes.last().unwrap().id, LaneId::Unassigned);
+        assert!(la.lanes[0].color.is_some());
+        assert_eq!(la.card_lanes, vec![0, 1, p.manifest().labels.len()]);
+
+        let status_cfg = LanesConfig { field: LaneField::Status, keywords: Vec::new() };
+        let sa = build_lanes(&p, &cards, &status_cfg, "Unassigned");
+        assert_eq!(sa.lanes.len(), p.manifest().statuses.len() + 1);
+        assert!(sa.lanes.iter().all(|l| l.color.is_none()));
+        assert_eq!(sa.card_lanes, vec![0, p.manifest().statuses.len(), 2]);
+
+        let kw_cfg = LanesConfig {
+            field: LaneField::Keywords,
+            keywords: vec![kw1.clone(), kw1.clone(), "missing-kw".into(), kw2.clone()],
+        };
+        let ka = build_lanes(&p, &cards, &kw_cfg, "Unassigned");
+        assert_eq!(ka.lanes.len(), 3);
+        assert_eq!(ka.lanes[0].id, LaneId::Value(kw1.clone()));
+        assert_eq!(ka.lanes[1].id, LaneId::Value(kw2.clone()));
+        assert_eq!(ka.lanes[2].id, LaneId::Unassigned);
+        assert_eq!(ka.card_lanes, vec![0, 1, 2]);
+
+        let choice_cfg = LanesConfig { field: LaneField::Custom { id: cf_choice.clone() }, keywords: Vec::new() };
+        let ca = build_lanes(&p, &cards, &choice_cfg, "Unassigned");
+        assert_eq!(ca.lanes.len(), 3);
+        assert_eq!(ca.lanes[0].color.as_deref(), Some("#5B8DEF"));
+        assert_eq!(ca.lanes[1].color, None);
+        assert_eq!(ca.card_lanes, vec![0, 1, 2]);
+
+        let text_cfg = LanesConfig { field: LaneField::Custom { id: cf_text }, keywords: Vec::new() };
+        assert_eq!(text_cfg.sanitized(p.manifest()).field, LaneField::Label);
+        let gone_cfg = LanesConfig { field: LaneField::Custom { id: "cf-gone".into() }, keywords: Vec::new() };
+        assert_eq!(build_lanes(&p, &cards, &gone_cfg, "Unassigned"), la);
+
+        assert_eq!(
+            lane_meta_changes(p.manifest(), &label_cfg, &LaneId::Value(lbl1.clone())),
+            vec![MetaChange::Label(Some(lbl1))]
+        );
+        assert_eq!(
+            lane_meta_changes(p.manifest(), &label_cfg, &LaneId::Unassigned),
+            vec![MetaChange::Label(None)]
+        );
+        assert_eq!(
+            lane_meta_changes(p.manifest(), &status_cfg, &LaneId::Value(st2.clone())),
+            vec![MetaChange::Status(Some(st2))]
+        );
+        assert_eq!(
+            lane_meta_changes(p.manifest(), &choice_cfg, &LaneId::Value(opt2.clone())),
+            vec![MetaChange::Custom { field: cf_choice.clone(), value: Some(CustomValue::Choice(opt2)) }]
+        );
+        assert_eq!(
+            lane_meta_changes(p.manifest(), &choice_cfg, &LaneId::Unassigned),
+            vec![MetaChange::Custom { field: cf_choice, value: None }]
+        );
+
+        let to_kw2 = lane_meta_changes(p.manifest(), &kw_cfg, &LaneId::Value(kw2.clone()));
+        assert_eq!(to_kw2, vec![MetaChange::RemoveKeyword(kw1.clone()), MetaChange::AddKeyword(kw2.clone())]);
+        p.move_and_set_meta(std::slice::from_ref(&s1), None, &to_kw2).unwrap();
+        assert_eq!(p.item(&s1).unwrap().keywords, vec![kw2.clone(), kw_extra.clone()]);
+
+        let to_unassigned = lane_meta_changes(p.manifest(), &kw_cfg, &LaneId::Unassigned);
+        assert_eq!(
+            to_unassigned,
+            vec![MetaChange::RemoveKeyword(kw1), MetaChange::RemoveKeyword(kw2)]
+        );
+        p.move_and_set_meta(std::slice::from_ref(&s1), None, &to_unassigned).unwrap();
+        assert_eq!(p.item(&s1).unwrap().keywords, vec![kw_extra]);
+    }
+
+    #[test]
+    fn lanes_geometry_hit_test_drop_slot_and_navigation() {
+        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact };
+        assert_eq!(lane_height(150.0), 174.0);
+        assert_eq!(lane_board_size(0, 3, layout, 20.0), (40.0, 522.0));
+        assert_eq!(lane_board_size(3, 2, layout, 20.0), (660.0, 348.0));
+
+        assert_eq!(lane_card_rect(0, 3, 1, layout, 20.0, false), (20.0, 186.0, 200.0, 150.0));
+        assert_eq!(lane_card_rect(2, 3, 0, layout, 20.0, false), (440.0, 12.0, 200.0, 150.0));
+        assert_eq!(lane_card_rect(0, 3, 1, layout, 20.0, true), (440.0, 186.0, 200.0, 150.0));
+        assert_eq!(lane_card_rect(2, 3, 0, layout, 20.0, true), (20.0, 12.0, 200.0, 150.0));
+
+        assert_eq!(lane_at_y(-1.0, 3, 150.0), None);
+        assert_eq!(lane_at_y(0.0, 3, 150.0), Some(0));
+        assert_eq!(lane_at_y(173.9, 3, 150.0), Some(0));
+        assert_eq!(lane_at_y(174.0, 3, 150.0), Some(1));
+        assert_eq!(lane_at_y(522.0, 3, 150.0), None);
+        assert_eq!(lane_at_y(10.0, 0, 150.0), None);
+
+        let card_lanes = [0, 1, 0, 2];
+        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, false, (50.0, 50.0)), Some(0));
+        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, false, (50.0, 200.0)), None);
+        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, false, (250.0, 200.0)), Some(1));
+        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, true, (50.0, 370.0)), Some(3));
+        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, true, (680.0, 50.0)), Some(0));
+
+        assert_eq!(lane_cards_in_rect(&card_lanes, layout, 20.0, false, (10.0, 0.0), (500.0, 170.0)), vec![0, 2]);
+        assert_eq!(lane_cards_in_rect(&card_lanes, layout, 20.0, false, (500.0, 250.0), (200.0, 10.0)), vec![0, 1, 2]);
+        assert_eq!(lane_cards_in_rect(&card_lanes, layout, 20.0, true, (0.0, 350.0), (230.0, 520.0)), vec![3]);
+
+        assert_eq!(lane_drop_slot(10.0, 3, layout, 20.0, false), 0);
+        assert_eq!(lane_drop_slot(119.0, 3, layout, 20.0, false), 0);
+        assert_eq!(lane_drop_slot(120.0, 3, layout, 20.0, false), 1);
+        assert_eq!(lane_drop_slot(225.0, 3, layout, 20.0, false), 1);
+        assert_eq!(lane_drop_slot(330.0, 3, layout, 20.0, false), 2);
+        assert_eq!(lane_drop_slot(540.0, 3, layout, 20.0, false), 3);
+
+        assert_eq!(lane_drop_slot(10.0, 3, layout, 20.0, true), 3);
+        assert_eq!(lane_drop_slot(225.0, 3, layout, 20.0, true), 2);
+        assert_eq!(lane_drop_slot(435.0, 3, layout, 20.0, true), 1);
+        assert_eq!(lane_drop_slot(600.0, 3, layout, 20.0, true), 0);
+
+        assert_eq!(lane_drop_bar_x(0, 3, layout, 20.0, false), 15.0);
+        assert_eq!(lane_drop_bar_x(1, 3, layout, 20.0, false), 225.0);
+        assert_eq!(lane_drop_bar_x(2, 3, layout, 20.0, false), 435.0);
+        assert_eq!(lane_drop_bar_x(3, 3, layout, 20.0, false), 645.0);
+        assert_eq!(lane_drop_bar_x(0, 3, layout, 20.0, true), 645.0);
+        assert_eq!(lane_drop_bar_x(3, 3, layout, 20.0, true), 15.0);
+
+        let sparse = [0, 3, 0, 3, 1];
+        assert_eq!(lane_step_index(0, &sparse, GridMove::Right, false), 2);
+        assert_eq!(lane_step_index(2, &sparse, GridMove::Left, false), 0);
+        assert_eq!(lane_step_index(0, &sparse, GridMove::Left, false), 0);
+        assert_eq!(lane_step_index(0, &sparse, GridMove::Left, true), 2);
+        assert_eq!(lane_step_index(2, &sparse, GridMove::Right, true), 0);
+        assert_eq!(lane_step_index(0, &sparse, GridMove::Down, false), 4, "skips to lane 1 (nearest below lane 0)");
+        assert_eq!(lane_step_index(4, &sparse, GridMove::Down, false), 3, "skips empty lane 2 to lane 3, closest to 4");
+        assert_eq!(lane_step_index(1, &sparse, GridMove::Up, false), 4, "lane 1 is nearest occupied lane above 3");
+        assert_eq!(lane_step_index(0, &sparse, GridMove::Up, false), 0);
+        assert_eq!(lane_step_index(0, &[], GridMove::Right, false), 0);
+    }
+
+    #[test]
+    fn freeform_positions_next_spot_tidy_reading_order_hit_test_and_fit() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
+        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let c0 = p.create_item(ItemKind::Text, "C0", Place::LastIn(ms.clone())).unwrap();
+        let c1 = p.create_item(ItemKind::Text, "C1", Place::LastIn(ms.clone())).unwrap();
+        let c2 = p.create_item(ItemKind::Text, "C2", Place::LastIn(ms.clone())).unwrap();
+        let cards = vec![c0.clone(), c1.clone(), c2.clone()];
+        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact };
+        let board = FreeformBoard { layout, pad: 20.0, viewport_w: 500.0, rtl: false };
+        let board_key = BoardKey::Container(ms.clone());
+        let empty_eph = HashMap::new();
+
+        let initial = freeform_resolve_positions(&p, &cards, &board_key, &empty_eph, board);
+        assert_eq!(
+            initial,
+            vec![
+                CardPos::new(20.0, 20.0).unwrap(),
+                CardPos::new(230.0, 20.0).unwrap(),
+                CardPos::new(20.0, 180.0).unwrap(),
+            ]
+        );
+
+        let anchor = CardPos::new(100.0, 100.0).unwrap();
+        p.set_card_positions(ms.as_str(), &[(c0.clone(), anchor)]).unwrap();
+        let partial = freeform_resolve_positions(&p, &cards, &board_key, &empty_eph, board);
+        assert_eq!(partial[0], anchor);
+        assert_eq!(partial[1], CardPos::new(310.0, 100.0).unwrap());
+        assert_eq!(partial[2], CardPos::new(520.0, 100.0).unwrap());
+
+        let mut eph = HashMap::new();
+        eph.insert(c1.clone(), CardPos::new(400.0, 300.0).unwrap());
+        let eph_pos = freeform_resolve_positions(&p, &cards, &BoardKey::Ephemeral, &eph, board);
+        assert_eq!(eph_pos[1], CardPos::new(400.0, 300.0).unwrap());
+        assert_eq!(eph_pos[0], CardPos::new(20.0, 20.0).unwrap());
+
+        assert_eq!(
+            freeform_next_free_spot(&[anchor], Some(anchor), layout, 20.0, true),
+            CardPos::new(100.0 - 210.0, 100.0).unwrap()
+        );
+        let blocked = [anchor, CardPos::new(310.0, 100.0).unwrap()];
+        let spot = freeform_next_free_spot(&blocked, Some(anchor), layout, 20.0, false);
+        for b in &blocked {
+            assert!(
+                !(spot.x() < b.x() + 200.0 && spot.x() + 200.0 > b.x() && spot.y() < b.y() + 150.0 && spot.y() + 150.0 > b.y()),
+                "spot {spot:?} overlaps {b:?}"
+            );
+        }
+
+        let messy = vec![
+            CardPos::new(50.0, 40.0).unwrap(),
+            CardPos::new(55.0, 45.0).unwrap(),
+            CardPos::new(685.0, 42.0).unwrap(),
+            CardPos::new(52.0, 205.0).unwrap(),
+        ];
+        let tidied = freeform_tidy(&messy, layout, 20.0);
+        assert_eq!(tidied[0], CardPos::new(50.0, 40.0).unwrap());
+        assert_eq!(tidied[1], CardPos::new(260.0, 40.0).unwrap(), "collision resolved to col 1");
+        assert_eq!(tidied[2], CardPos::new(680.0, 40.0).unwrap(), "gap at col 2 preserved");
+        assert_eq!(tidied[3], CardPos::new(50.0, 200.0).unwrap());
+        assert_eq!(freeform_tidy(&tidied, layout, 20.0), tidied, "tidy must be idempotent");
+        for i in 0..tidied.len() {
+            for j in (i + 1)..tidied.len() {
+                let (a, b) = (tidied[i], tidied[j]);
+                assert!(
+                    !(a.x() < b.x() + 200.0 && a.x() + 200.0 > b.x() && a.y() < b.y() + 150.0 && a.y() + 150.0 > b.y())
+                );
+            }
+        }
+
+        let c3 = p.create_item(ItemKind::Text, "C3", Place::LastIn(ms)).unwrap();
+        let four_cards = vec![c0.clone(), c1.clone(), c2.clone(), c3.clone()];
+        let jittered = vec![
+            CardPos::new(300.0, 30.0).unwrap(),
+            CardPos::new(50.0, 10.0).unwrap(),
+            CardPos::new(280.0, 210.0).unwrap(),
+            CardPos::new(40.0, 195.0).unwrap(),
+        ];
+        assert_eq!(
+            freeform_reading_order(&four_cards, &jittered, 150.0, false),
+            vec![c1.clone(), c0.clone(), c3.clone(), c2.clone()]
+        );
+        assert_eq!(
+            freeform_reading_order(&four_cards, &jittered, 150.0, true),
+            vec![c0, c1, c2, c3]
+        );
+
+        let overlapping = [CardPos::new(10.0, 10.0).unwrap(), CardPos::new(60.0, 40.0).unwrap()];
+        assert_eq!(freeform_card_at_point(&overlapping, layout, (20.0, 20.0)), Some(0));
+        assert_eq!(freeform_card_at_point(&overlapping, layout, (80.0, 80.0)), Some(1));
+        assert_eq!(freeform_card_at_point(&overlapping, layout, (500.0, 500.0)), None);
+
+        assert_eq!(freeform_cards_in_rect(&overlapping, layout, (250.0, 200.0), (150.0, 100.0)), vec![0, 1]);
+        assert_eq!(freeform_cards_in_rect(&overlapping, layout, (220.0, 100.0), (255.0, 150.0)), vec![1]);
+        assert_eq!(freeform_cards_in_rect(&overlapping, layout, (400.0, 400.0), (450.0, 450.0)), Vec::<usize>::new());
+
+        let grid_pos = [
+            CardPos::new(0.0, 0.0).unwrap(),
+            CardPos::new(240.0, 10.0).unwrap(),
+            CardPos::new(5.0, 180.0).unwrap(),
+            CardPos::new(240.0, 180.0).unwrap(),
+        ];
+        assert_eq!(freeform_step_index(0, &grid_pos, GridMove::Right), 1);
+        assert_eq!(freeform_step_index(0, &grid_pos, GridMove::Down), 2);
+        assert_eq!(freeform_step_index(0, &grid_pos, GridMove::Left), 0);
+        assert_eq!(freeform_step_index(0, &grid_pos, GridMove::Up), 0);
+        assert_eq!(freeform_step_index(3, &grid_pos, GridMove::Left), 2);
+        assert_eq!(freeform_step_index(3, &grid_pos, GridMove::Up), 1);
+
+        assert_eq!(freeform_fit_viewport(&[], layout, (800.0, 600.0), 20.0), (0.0, 0.0, 1.0));
+        let (px1, py1, z1) = freeform_fit_viewport(&[CardPos::new(20.0, 20.0).unwrap()], layout, (800.0, 600.0), 20.0);
+        assert_eq!(z1, 1.0);
+        assert_eq!((px1, py1), (280.0, 205.0));
+
+        let wide = [CardPos::new(100.0, 50.0).unwrap(), CardPos::new(1420.0, 1020.0).unwrap()];
+        let (px2, py2, z2) = freeform_fit_viewport(&wide, layout, (800.0, 600.0), 20.0);
+        assert!((z2 - 0.5).abs() < 1e-5, "{z2}");
+        assert!((100.0 * z2 + px2 - 20.0).abs() < 1e-4);
+        assert!((50.0 * z2 + py2 - 20.0).abs() < 1e-4);
+
+        let huge = [CardPos::new(0.0, 0.0).unwrap(), CardPos::new(10000.0, 10000.0).unwrap()];
+        let (_, _, z3) = freeform_fit_viewport(&huge, layout, (800.0, 600.0), 20.0);
+        assert_eq!(z3, FREEFORM_ZOOM.0);
     }
 }

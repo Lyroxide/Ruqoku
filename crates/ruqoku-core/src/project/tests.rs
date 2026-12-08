@@ -2204,3 +2204,212 @@ fn interrupted_remove_custom_field_recovers() {
         },
     );
 }
+
+#[test]
+fn card_positions_toml_round_trip_validation_and_unknown_key_preservation() {
+    assert_eq!(CardPos::new(f64::NAN, 1.0), None);
+    assert_eq!(CardPos::new(1.0, f64::INFINITY), None);
+    assert_eq!(CardPos::new(f64::NEG_INFINITY, 0.0), None);
+    assert_eq!(CardPos::from_f32(f32::NAN, 0.0), None);
+    assert_eq!(CardPos::from_f32(0.0, f32::INFINITY), None);
+
+    let z1 = CardPos::new(-0.0, -0.0).unwrap();
+    let z2 = CardPos::from_f32(0.0, 0.0).unwrap();
+    assert_eq!(z1, z2);
+    assert_eq!(z1.x().to_bits(), 0.0f64.to_bits());
+    assert_eq!(z1.y().to_bits(), 0.0f64.to_bits());
+    assert_eq!((z1.x_f32(), z1.y_f32()), (0.0, 0.0));
+
+    let raw = r#"
+kind = "text"
+title = "Scene"
+order = "V"
+
+[card]
+future_flag = true
+
+[card.c1]
+x = 120
+y = 340
+pinned = true
+
+[card.c2]
+x = 10.5
+y = -20.25
+
+[card."collection:user:col-01"]
+x = 0.0
+y = 50.0
+
+[card.c_invalid]
+x = nan
+y = 10.0
+
+[card.c_incomplete]
+x = 10.0
+note = "keep"
+"#;
+    let mut it = Item::from_toml(ItemId::parse("item1").unwrap(), raw).unwrap();
+    assert_eq!(it.card_positions.len(), 3);
+    assert_eq!(it.card_positions.get("c1"), Some(&CardPos::new(120.0, 340.0).unwrap()));
+    assert_eq!(it.card_positions.get("c2"), Some(&CardPos::new(10.5, -20.25).unwrap()));
+    assert_eq!(
+        it.card_positions.get("collection:user:col-01"),
+        Some(&CardPos::new(0.0, 50.0).unwrap())
+    );
+    assert!(!it.card_positions.contains_key("c_invalid"));
+    assert!(!it.card_positions.contains_key("c_incomplete"));
+
+    it.card_positions.insert("c1".into(), CardPos::new(200.0, 400.0).unwrap());
+    it.card_positions.remove("c2");
+    it.card_positions.insert("c3".into(), CardPos::new(15.0, 25.0).unwrap());
+
+    let out1 = it.to_toml();
+    assert!(out1.contains("future_flag = true"), "{out1}");
+    assert!(out1.contains("pinned = true"), "{out1}");
+    assert!(out1.contains("note = \"keep\""), "{out1}");
+    assert!(out1.contains("c_invalid"), "{out1}");
+    assert!(!out1.contains("[card.c2]"), "{out1}");
+
+    let reparsed = Item::from_toml(ItemId::parse("item1").unwrap(), &out1).unwrap();
+    assert_eq!(reparsed.card_positions, it.card_positions);
+    assert_eq!(reparsed.to_toml(), out1);
+
+    let mut it2 = reparsed;
+    it2.card_positions.remove("c1");
+    let out2 = it2.to_toml();
+    assert!(out2.contains("pinned = true"), "{out2}");
+    let reparsed2 = Item::from_toml(ItemId::parse("item1").unwrap(), &out2).unwrap();
+    assert!(!reparsed2.card_positions.contains_key("c1"));
+
+    let mut clean = Item::from_toml(
+        ItemId::parse("item2").unwrap(),
+        "kind = \"text\"\ntitle = \"Clean\"\norder = \"V\"\n[card.k1]\nx = 1.0\ny = 2.0\n",
+    )
+    .unwrap();
+    assert_eq!(clean.card_positions.len(), 1);
+    clean.card_positions.clear();
+    let empty_out = clean.to_toml();
+    assert!(!empty_out.contains("[card"), "{empty_out}");
+}
+
+#[test]
+fn set_card_positions_persists_validates_and_undoes() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    let missing = ItemId::generate();
+
+    let pos_a = CardPos::new(100.0, 200.0).unwrap();
+    let pos_b = CardPos::new(350.5, 200.0).unwrap();
+
+    assert_eq!(
+        p.set_card_positions(ms.as_str(), &[(a.clone(), pos_a), (missing, pos_b)]),
+        Err(StoreError::NoSuchItem)
+    );
+    assert!(p.item(&a).unwrap().card_positions.is_empty());
+
+    let rev0 = p.revision();
+    p.set_card_positions(ms.as_str(), &[(a.clone(), pos_a), (b.clone(), pos_b)]).unwrap();
+    assert!(p.revision() > rev0);
+    assert_eq!(p.item(&a).unwrap().card_positions.get(ms.as_str()), Some(&pos_a));
+    assert_eq!(p.item(&b).unwrap().card_positions.get(ms.as_str()), Some(&pos_b));
+
+    let rev1 = p.revision();
+    let undo_id = p.next_undo();
+    p.set_card_positions(ms.as_str(), &[(a.clone(), pos_a), (b.clone(), pos_b)]).unwrap();
+    assert_eq!(p.revision(), rev1);
+    assert_eq!(p.next_undo(), undo_id);
+
+    let q = reopen(&p);
+    assert_eq!(q.item(&a).unwrap().card_positions.get(ms.as_str()), Some(&pos_a));
+    assert_eq!(q.item(&b).unwrap().card_positions.get(ms.as_str()), Some(&pos_b));
+
+    p.undo().unwrap().unwrap();
+    assert!(p.item(&a).unwrap().card_positions.is_empty());
+    assert!(p.item(&b).unwrap().card_positions.is_empty());
+    p.redo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().card_positions.get(ms.as_str()), Some(&pos_a));
+    assert_eq!(p.item(&b).unwrap().card_positions.get(ms.as_str()), Some(&pos_b));
+}
+
+#[test]
+fn reorder_children_validates_reorders_and_undoes() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let trash = p.manifest().trash.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    let c = text(&mut p, ItemKind::Text, "C", Place::LastIn(ms.clone()));
+    let res = p.manifest().research.clone();
+    let outside = text(&mut p, ItemKind::Text, "Outside", Place::LastIn(res));
+
+    assert_eq!(p.reorder_children(&ItemId::generate(), &[]), Err(StoreError::NoSuchItem));
+    assert_eq!(p.reorder_children(&trash, &[]), Err(StoreError::InTrash));
+    assert_eq!(p.reorder_children(&ms, &[a.clone(), b.clone()]), Err(StoreError::Changed));
+    assert_eq!(p.reorder_children(&ms, &[a.clone(), a.clone(), b.clone()]), Err(StoreError::Changed));
+    assert_eq!(p.reorder_children(&ms, &[a.clone(), b.clone(), outside]), Err(StoreError::Changed));
+
+    let rev0 = p.revision();
+    let undo0 = p.next_undo();
+    p.reorder_children(&ms, &[a.clone(), b.clone(), c.clone()]).unwrap();
+    assert_eq!(p.revision(), rev0);
+    assert_eq!(p.next_undo(), undo0);
+
+    p.reorder_children(&ms, &[c.clone(), a.clone(), b.clone()]).unwrap();
+    assert_eq!(p.children(&ms), &[c.clone(), a.clone(), b.clone()]);
+
+    let q = reopen(&p);
+    assert_eq!(q.children(&ms), &[c.clone(), a.clone(), b.clone()]);
+
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.children(&ms), &[a.clone(), b.clone(), c.clone()]);
+    p.redo().unwrap().unwrap();
+    assert_eq!(p.children(&ms), &[c, a, b]);
+}
+
+#[test]
+fn move_and_set_meta_is_atomic_with_single_undo() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
+    let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
+    let c = text(&mut p, ItemKind::Text, "C", Place::LastIn(ms.clone()));
+    let lbl = p.manifest().labels[0].id.clone();
+    let kw = p.add_value(ValueKind::Keyword, "Action", "#5B8DEF");
+
+    assert_eq!(
+        p.move_and_set_meta(
+            std::slice::from_ref(&c),
+            Some(Place::Before(a.clone())),
+            &[MetaChange::Label(Some("no-such-label".into()))],
+        ),
+        Err(StoreError::UnknownValue)
+    );
+    assert_eq!(p.children(&ms), &[a.clone(), b.clone(), c.clone()]);
+    assert_eq!(p.item(&c).unwrap().label, None);
+
+    p.move_and_set_meta(
+        std::slice::from_ref(&c),
+        Some(Place::Before(a.clone())),
+        &[MetaChange::Label(Some(lbl.clone())), MetaChange::AddKeyword(kw.clone())],
+    )
+    .unwrap();
+    assert_eq!(p.children(&ms), &[c.clone(), a.clone(), b.clone()]);
+    assert_eq!(p.item(&c).unwrap().label.as_deref(), Some(lbl.as_str()));
+    assert_eq!(p.item(&c).unwrap().keywords, vec![kw.clone()]);
+
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.children(&ms), &[a.clone(), b.clone(), c.clone()]);
+    assert_eq!(p.item(&c).unwrap().label, None);
+    assert!(p.item(&c).unwrap().keywords.is_empty());
+
+    p.redo().unwrap().unwrap();
+    assert_eq!(p.children(&ms), &[c.clone(), a, b]);
+    assert_eq!(p.item(&c).unwrap().label.as_deref(), Some(lbl.as_str()));
+    assert_eq!(p.item(&c).unwrap().keywords, vec![kw]);
+
+    p.move_and_set_meta(std::slice::from_ref(&c), None, &[MetaChange::Label(None)]).unwrap();
+    assert_eq!(p.item(&c).unwrap().label, None);
+}

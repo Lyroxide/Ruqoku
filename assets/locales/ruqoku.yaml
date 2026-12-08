@@ -688,6 +688,11 @@ cmd.cards_trash: {en: "Move card to trash", ja: "カードをごみ箱に移動"
 cmd.cards_undo: {en: "Undo in cards", ja: "カードの操作を元に戻す"}
 cmd.cards_redo: {en: "Redo in cards", ja: "カードの操作をやり直す"}
 cmd.cards_select_all: {en: "Select all cards", ja: "すべてのカードを選択"}
+cmd.cards_arrangement_grid: {en: "Cards: Grid", ja: "カード：グリッド"}
+cmd.cards_arrangement_lanes: {en: "Cards: Lanes", ja: "カード：レーン"}
+cmd.cards_arrangement_freeform: {en: "Cards: Freeform", ja: "カード：自由配置"}
+cmd.cards_tidy: {en: "Tidy cards", ja: "カードを整列"}
+cmd.cards_apply_order: {en: "Apply card order to manuscript", ja: "カードの並びを原稿順に反映"}
 cards.spacing_compact: {en: "Compact", ja: "狭い"}
 cards.spacing_normal: {en: "Normal", ja: "標準"}
 cards.spacing_wide: {en: "Wide", ja: "広い"}
@@ -699,6 +704,8 @@ cards.open_in_other: {en: "Open selection in other pane", ja: "選択したカ�
 cards.width: {en: "Card width", ja: "カードの幅"}
 cards.options: {en: "Cards options", ja: "カード表示の設定"}
 cards.arrangement_grid: {en: "Grid", ja: "グリッド"}
+cards.arrangement_lanes: {en: "Lanes", ja: "レーン"}
+cards.arrangement_freeform: {en: "Freeform", ja: "自由配置"}
 cards.aspect: {en: "Aspect ratio", ja: "縦横比"}
 cards.spacing: {en: "Spacing", ja: "間隔"}
 cards.edit_synopsis: {en: "Edit synopsis", ja: "あらすじを編集"}
