@@ -1,0 +1,486 @@
+use gpui_kit::{
+    AnyElement, App, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, Styled, Window, canvas, div, point, px,
+};
+
+use ruqoku_core::cards::{self, BoardKey, FreeformBoard, GridMove};
+use ruqoku_core::project::{CardPos, ItemId, Place};
+use ruqoku_editor::Translate;
+
+use crate::theme::Chrome;
+use crate::tree::DraggedItems;
+
+use super::{BOARD_PAD, CardDraw, CardsView, FreeformInteraction, RubberBand};
+
+impl CardsView {
+    pub(super) fn resolve_freeform_positions(&self, cx: &App) -> Vec<CardPos> {
+        let p = self.project.read(cx).project();
+        let board_key = BoardKey::for_subject(&self.subject);
+        let rtl = Self::is_rtl(cx);
+        cards::freeform_resolve_positions(
+            p,
+            &self.cards,
+            &board_key,
+            &self.freeform.ephemeral,
+            FreeformBoard {
+                layout: self.layout,
+                pad: BOARD_PAD,
+                viewport_w: self.effective_viewport_width(),
+                rtl,
+            },
+        )
+    }
+
+    pub fn freeform_positions(&self, cx: &App) -> Vec<(ItemId, CardPos)> {
+        self.cards.iter().cloned().zip(self.resolve_freeform_positions(cx)).collect()
+    }
+
+    pub fn freeform_zoom(&self) -> f32 {
+        self.freeform.zoom
+    }
+
+    fn zoom_freeform_around(&mut self, next_zoom: f32, screen_anchor: (f32, f32), cx: &mut Context<Self>) {
+        let next = if next_zoom.is_finite() {
+            next_zoom.clamp(cards::FREEFORM_ZOOM.0, cards::FREEFORM_ZOOM.1)
+        } else {
+            1.0
+        };
+        if (next - self.freeform.zoom).abs() < 1e-4 {
+            return;
+        }
+        let old = self.freeform.zoom;
+        let (sx, sy) = screen_anchor;
+        let bx = (sx - self.freeform.pan.0) / old;
+        let by = (sy - self.freeform.pan.1) / old;
+        self.freeform.zoom = next;
+        self.freeform.pan = (sx - bx * next, sy - by * next);
+        cx.notify();
+    }
+
+    pub fn set_freeform_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let anchor = (self.effective_viewport_width() * 0.5, self.effective_viewport_height() * 0.5);
+        self.zoom_freeform_around(zoom, anchor, cx);
+    }
+
+    pub fn zoom_freeform(&mut self, factor: f32, cx: &mut Context<Self>) {
+        if factor.is_finite() && factor > 0.0 {
+            self.set_freeform_zoom(self.freeform.zoom * factor, cx);
+        }
+    }
+
+    pub fn reset_freeform_zoom(&mut self, cx: &mut Context<Self>) {
+        self.set_freeform_zoom(1.0, cx);
+    }
+
+    pub fn fit_freeform(&mut self, cx: &mut Context<Self>) {
+        let positions = self.resolve_freeform_positions(cx);
+        let vw = self.effective_viewport_width();
+        let vh = self.effective_viewport_height();
+        let (pan_x, pan_y, zoom) = cards::freeform_fit_viewport(&positions, self.layout, (vw, vh), BOARD_PAD);
+        self.freeform.pan = (pan_x, pan_y);
+        self.freeform.zoom = zoom;
+        cx.notify();
+    }
+
+    pub fn freeform_pan(&self) -> (f32, f32) {
+        self.freeform.pan
+    }
+
+    pub fn set_freeform_pan(&mut self, pan: (f32, f32), cx: &mut Context<Self>) {
+        if pan.0.is_finite() && pan.1.is_finite() {
+            self.freeform.pan = pan;
+            cx.notify();
+        }
+    }
+
+    pub fn move_freeform_cards(&mut self, moves: &[(ItemId, CardPos)], cx: &mut Context<Self>) {
+        if moves.is_empty() {
+            return;
+        }
+        let board_key = BoardKey::for_subject(&self.subject);
+        match board_key.storage_key() {
+            Some(storage_key) => {
+                let unchanged = {
+                    let p = self.project.read(cx).project();
+                    moves.iter().all(|(id, pos)| {
+                        p.item(id).and_then(|it| it.card_positions.get(&storage_key).copied()) == Some(*pos)
+                    })
+                };
+                if unchanged {
+                    return;
+                }
+                if let Err(e) =
+                    self.project.update(cx, |p, cx| p.command(cx, |s| s.set_card_positions(&storage_key, moves)))
+                {
+                    self.refused(e, cx);
+                }
+                cx.notify();
+            }
+            None => {
+                for (id, pos) in moves {
+                    self.freeform.ephemeral.insert(id.clone(), *pos);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn tidy_freeform(&mut self, cx: &mut Context<Self>) {
+        if self.cards.is_empty() {
+            return;
+        }
+        let positions = self.resolve_freeform_positions(cx);
+        let tidied = cards::freeform_tidy(&positions, self.layout, BOARD_PAD);
+        let moves: Vec<(ItemId, CardPos)> = self.cards.iter().cloned().zip(tidied).collect();
+        self.move_freeform_cards(&moves, cx);
+    }
+
+    pub(super) fn step_freeform_selection(&mut self, dir: GridMove, extend: bool, cx: &mut Context<Self>) {
+        let positions = self.resolve_freeform_positions(cx);
+        let cur = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
+        let next_idx = match cur {
+            Some(i) => cards::freeform_step_index(i, &positions, dir),
+            None => 0,
+        };
+        let id = self.cards[next_idx].clone();
+        if let Some(&pos) = positions.get(next_idx) {
+            self.pan_freeform_pos_into_view(pos, cx);
+        }
+        if extend {
+            self.select_range(&id, cx);
+        } else {
+            self.select_only(&id, cx);
+        }
+    }
+
+    pub(super) fn pan_freeform_pos_into_view(&mut self, pos: CardPos, cx: &mut Context<Self>) {
+        let vw = self.effective_viewport_width();
+        let vh = self.effective_viewport_height();
+        if vw <= 0.0 || vh <= 0.0 {
+            return;
+        }
+        let (card_w, card_h) = self.layout.card_size();
+        let zoom = self.freeform.zoom;
+        let sx = pos.x_f32() * zoom + self.freeform.pan.0;
+        let sy = pos.y_f32() * zoom + self.freeform.pan.1;
+        let sw = card_w * zoom;
+        let sh = card_h * zoom;
+        let margin = BOARD_PAD;
+        let mut dx = 0.0f32;
+        let mut dy = 0.0f32;
+        if sx < margin {
+            dx = margin - sx;
+        } else if sx + sw > vw - margin {
+            dx = (vw - margin) - (sx + sw);
+        }
+        if sy < margin {
+            dy = margin - sy;
+        } else if sy + sh > vh - margin {
+            dy = (vh - margin) - (sy + sh);
+        }
+        if dx.abs() > 0.5 || dy.abs() > 0.5 {
+            self.freeform.pan.0 += dx;
+            self.freeform.pan.1 += dy;
+            cx.notify();
+        }
+    }
+
+    fn freeform_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
+        let origin = self.freeform_bounds.get().origin;
+        point(window_pos.x - origin.x, window_pos.y - origin.y)
+    }
+
+    fn screen_to_board(&self, local: Point<Pixels>) -> (f32, f32) {
+        let z = self.freeform.zoom.max(cards::FREEFORM_ZOOM.0);
+        ((local.x.as_f32() - self.freeform.pan.0) / z, (local.y.as_f32() - self.freeform.pan.1) / z)
+    }
+
+    fn freeform_scroll(&mut self, ev: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.freeform.order_preview.is_some() {
+            return;
+        }
+        let d = ev.delta.pixel_delta(px(20.0));
+        if ev.modifiers.secondary(cx) {
+            let dy = d.y.as_f32();
+            if dy.abs() > 0.01 {
+                let local = self.freeform_local(ev.position);
+                let factor = (1.0 + dy * 0.004).clamp(0.7, 1.4);
+                self.zoom_freeform_around(
+                    self.freeform.zoom * factor,
+                    (local.x.as_f32(), local.y.as_f32()),
+                    cx,
+                );
+            }
+        } else {
+            let (mut dx, mut dy) = (d.x.as_f32(), d.y.as_f32());
+            if ev.modifiers.shift && dx.abs() < 0.01 {
+                dx = dy;
+                dy = 0.0;
+            }
+            if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                self.freeform.pan.0 += dx;
+                self.freeform.pan.1 += dy;
+                cx.notify();
+            }
+        }
+    }
+
+    fn freeform_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_edit(false, window, cx);
+        self.focus.focus(window, cx);
+        let local = self.freeform_local(ev.position);
+        let board_pt = self.screen_to_board(local);
+        let positions = self.resolve_freeform_positions(cx);
+        if cards::freeform_card_at_point(&positions, self.layout, board_pt).is_some() {
+            return;
+        }
+        let additive = ev.modifiers.secondary(cx) || ev.modifiers.shift;
+        if !additive {
+            self.clear_selection(cx);
+        }
+        self.rubber_band = Some(RubberBand {
+            start: local,
+            current: local,
+            base: if additive { self.selection.clone() } else { Vec::new() },
+            additive,
+        });
+        cx.notify();
+    }
+
+    fn freeform_middle_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_edit(false, window, cx);
+        self.focus.focus(window, cx);
+        self.freeform.interaction = FreeformInteraction::Panning {
+            start_window: ev.position,
+            start_pan: self.freeform.pan,
+        };
+        cx.notify();
+    }
+
+    fn freeform_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let FreeformInteraction::Panning { start_window, start_pan } = self.freeform.interaction {
+            if ev.pressed_button == Some(MouseButton::Middle) {
+                self.freeform.pan = (
+                    start_pan.0 + (ev.position.x - start_window.x).as_f32(),
+                    start_pan.1 + (ev.position.y - start_window.y).as_f32(),
+                );
+                cx.notify();
+            } else {
+                self.freeform.interaction = FreeformInteraction::Idle;
+                cx.notify();
+            }
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            if self.rubber_band.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let local = self.freeform_local(ev.position);
+        let Some(rb) = &mut self.rubber_band else { return };
+        rb.current = local;
+        let (start, current, base, additive) = (rb.start, rb.current, rb.base.clone(), rb.additive);
+        let a_board = self.screen_to_board(start);
+        let b_board = self.screen_to_board(current);
+        let positions = self.resolve_freeform_positions(cx);
+        let indices = cards::freeform_cards_in_rect(&positions, self.layout, a_board, b_board);
+        self.apply_rubber_band_indices(indices, base, additive, cx);
+        cx.notify();
+    }
+
+    fn freeform_middle_up(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.freeform.interaction, FreeformInteraction::Panning { .. }) {
+            self.freeform.interaction = FreeformInteraction::Idle;
+            cx.notify();
+        }
+    }
+
+    fn drag_over_freeform(&mut self, ev: &DragMoveEvent<DraggedItems>, cx: &mut Context<Self>) {
+        let dragged = ev.drag(cx);
+        let all_on_board = !dragged.items.is_empty() && dragged.items.iter().all(|id| self.cards.contains(id));
+        if all_on_board {
+            self.freeform.external_drop_pos = None;
+            let zoom = self.freeform.zoom.max(cards::FREEFORM_ZOOM.0);
+            match &mut self.freeform.interaction {
+                FreeformInteraction::DraggingCards { start_window, delta, .. } => {
+                    let dx = (ev.event.position.x - start_window.x).as_f32() / zoom;
+                    let dy = (ev.event.position.y - start_window.y).as_f32() / zoom;
+                    *delta = (dx, dy);
+                }
+                _ => {
+                    let start_window = self.freeform.grab.as_ref().map(|(_, p)| *p).unwrap_or(ev.event.position);
+                    let resolved = self.resolve_freeform_positions(cx);
+                    let items: Vec<(ItemId, CardPos)> = dragged
+                        .items
+                        .iter()
+                        .filter_map(|id| {
+                            let idx = self.cards.iter().position(|c| c == id)?;
+                            Some((id.clone(), *resolved.get(idx)?))
+                        })
+                        .collect();
+                    let dx = (ev.event.position.x - start_window.x).as_f32() / zoom;
+                    let dy = (ev.event.position.y - start_window.y).as_f32() / zoom;
+                    self.freeform.interaction = FreeformInteraction::DraggingCards {
+                        items,
+                        start_window,
+                        delta: (dx, dy),
+                    };
+                }
+            }
+            cx.notify();
+        } else {
+            let local = self.freeform_local(ev.event.position);
+            self.freeform.external_drop_pos = Some(self.screen_to_board(local));
+        }
+    }
+
+    fn drop_in_freeform(&mut self, d: &DraggedItems, cx: &mut Context<Self>) {
+        self.freeform.grab = None;
+        let ext_pos = self.freeform.external_drop_pos.take();
+        if let FreeformInteraction::DraggingCards { items, delta: (dx, dy), .. } =
+            std::mem::replace(&mut self.freeform.interaction, FreeformInteraction::Idle)
+        {
+            let moves: Vec<(ItemId, CardPos)> = items
+                .into_iter()
+                .filter_map(|(id, p0)| {
+                    let pos = CardPos::new((p0.x() + f64::from(dx)).round(), (p0.y() + f64::from(dy)).round())?;
+                    Some((id, pos))
+                })
+                .collect();
+            self.move_freeform_cards(&moves, cx);
+            cx.notify();
+            return;
+        }
+
+        if d.items.is_empty() || d.items.iter().all(|id| self.cards.contains(id)) {
+            cx.notify();
+            return;
+        }
+        if !self.can_reorder(cx) {
+            cx.notify();
+            return;
+        }
+
+        let (card_w, card_h) = self.layout.card_size();
+        let gap = self.layout.spacing.px();
+        let rtl = Self::is_rtl(cx);
+        let (bx, by) = ext_pos.unwrap_or_else(|| {
+            let cx_screen = self.effective_viewport_width() * 0.5;
+            let cy_screen = self.effective_viewport_height() * 0.5;
+            self.screen_to_board(point(px(cx_screen), px(cy_screen)))
+        });
+        let base_x = (bx - card_w * 0.5).round();
+        let base_y = (by - card_h * 0.5).round();
+        let step_x = if rtl { -(card_w + gap) } else { card_w + gap };
+
+        let mut moved_ok = false;
+        if let Some(col_id) = self.manual_collection_id(cx) {
+            match self.project.update(cx, |p, cx| p.add_to_collection(&col_id, &d.items, cx)) {
+                Ok(_) => moved_ok = true,
+                Err(e) => self.refused(e, cx),
+            }
+        } else if let Some(container) = self.container.clone() {
+            match self.project.update(cx, |p, cx| p.command(cx, |s| s.move_items(&d.items, Place::LastIn(container)))) {
+                Ok(()) => moved_ok = true,
+                Err(e) => self.refused(e, cx),
+            }
+        }
+        if moved_ok {
+            self.refresh_cards(cx);
+            let moves: Vec<(ItemId, CardPos)> = d
+                .items
+                .iter()
+                .filter(|id| self.cards.contains(id))
+                .enumerate()
+                .filter_map(|(i, id)| {
+                    let pos = CardPos::new(f64::from((base_x + i as f32 * step_x).round()), f64::from(base_y))?;
+                    Some((id.clone(), pos))
+                })
+                .collect();
+            self.move_freeform_cards(&moves, cx);
+            self.select_kept(&d.items, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_freeform(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let rtl = Self::is_rtl(cx);
+        let (card_w, card_h) = self.layout.card_size();
+        let zoom = self.freeform.zoom;
+        let (pan_x, pan_y) = self.freeform.pan;
+        let positions = self.resolve_freeform_positions(cx);
+
+        let live_drag: Vec<(ItemId, CardPos)> = match &self.freeform.interaction {
+            FreeformInteraction::DraggingCards { items, delta: (dx, dy), .. } => items
+                .iter()
+                .filter_map(|(id, p0)| {
+                    Some((id.clone(), CardPos::new(p0.x() + f64::from(*dx), p0.y() + f64::from(*dy))?))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+
+        let card_ids = self.cards.clone();
+        let mut rendered_cards = Vec::with_capacity(card_ids.len());
+        for (i, id) in card_ids.iter().enumerate() {
+            let Some(&base_pos) = positions.get(i) else { continue };
+            let pos = live_drag.iter().find(|(did, _)| did == id).map(|(_, p)| *p).unwrap_or(base_pos);
+            let sx = pos.x_f32() * zoom + pan_x;
+            let sy = pos.y_f32() * zoom + pan_y;
+            let sw = card_w * zoom;
+            let sh = card_h * zoom;
+            if let Some(el) = self.render_card_box(
+                id,
+                CardDraw { rect: (sx, sy, sw, sh), scale: zoom, drop_at: None, rtl },
+                c,
+                cx,
+            ) {
+                rendered_cards.push(el);
+            }
+        }
+
+        let fb_measure = self.freeform_bounds.clone();
+        let freeform_probe = canvas(
+            move |bounds, _, _| {
+                fb_measure.set(bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        let empty_hint = card_ids.is_empty().then(|| Self::render_empty_hint(lang, c));
+        let rubber_band_overlay = self.render_rubber_band(c);
+
+        div()
+            .id("cards-freeform-canvas")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(freeform_probe)
+            .children(empty_hint)
+            .children(rendered_cards)
+            .children(rubber_band_overlay)
+            .on_scroll(cx.listener(Self::freeform_scroll))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::freeform_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::freeform_middle_down))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.freeform_mouse_move(ev, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _: &MouseUpEvent, _, cx| this.freeform_middle_up(cx)))
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.freeform_middle_up(cx)),
+            )
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
+                this.drag_over_freeform(ev, cx);
+            }))
+            .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
+                cx.stop_propagation();
+                this.drop_in_freeform(d, cx);
+            }))
+            .into_any_element()
+    }
+}

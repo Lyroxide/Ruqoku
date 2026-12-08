@@ -5512,6 +5512,11 @@ fn keymap_has_all_cards_actions_and_zero_conflicts(cx: &mut TestAppContext) {
             "ruqoku::CardsUndo",
             "ruqoku::CardsRedo",
             "ruqoku::CardsSelectAll",
+            "ruqoku::CardsArrangementGrid",
+            "ruqoku::CardsArrangementLanes",
+            "ruqoku::CardsArrangementFreeform",
+            "ruqoku::CardsTidy",
+            "ruqoku::CardsApplyOrder",
         ] {
             assert!(command(id).is_some(), "missing command {id}");
             assert!(cx.build_action(id, None).is_ok(), "action not registered for {id}");
@@ -8356,6 +8361,636 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
         "四五\n\n序\n\n一二三",
         "exported collection file preserves manual order and skips descendants/research/excluded"
     );
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_arrangement_switching_and_workspace_persistence(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::{CardArrangement, CardsBoardState, LaneField, LanesConfig};
+    use ruqoku_core::workspace::ViewKind;
+    use ruqoku_ui::actions::{CardsArrangementFreeform, CardsArrangementGrid, CardsArrangementLanes};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let kw1 = project.update(cx, |m, cx| m.add_value(ValueKind::Keyword, "Plot A", "#c04040", cx));
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert_eq!(cards.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Grid);
+    assert_eq!(pane.read_with(cx, |p, _| p.cards_board_state().arrangement), CardArrangement::Grid);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsArrangementLanes), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Lanes);
+    assert_eq!(pane.read_with(cx, |p, _| p.cards_board_state().arrangement), CardArrangement::Lanes);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsArrangementFreeform), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Freeform);
+    assert_eq!(pane.read_with(cx, |p, _| p.cards_board_state().arrangement), CardArrangement::Freeform);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsArrangementGrid), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Grid);
+
+    let lanes_cfg = LanesConfig { field: LaneField::Keywords, keywords: vec![kw1] };
+    pane.update(cx, |p, cx| {
+        p.set_cards_arrangement(CardArrangement::Lanes, cx);
+        p.set_cards_lanes(lanes_cfg.clone(), cx);
+    });
+    win.with(cx, frame);
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.board_state().clone()),
+        CardsBoardState { arrangement: CardArrangement::Lanes, lanes: lanes_cfg.clone() }
+    );
+
+    win.close(cx);
+    let win2 = open(cx, &f.root);
+    let pane2 = win2.pane(cx, 0);
+    assert_eq!(pane2.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
+    assert_eq!(
+        pane2.read_with(cx, |p, _| p.cards_board_state().clone()),
+        CardsBoardState { arrangement: CardArrangement::Lanes, lanes: lanes_cfg }
+    );
+    let cards2 = pane2.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert_eq!(cards2.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Lanes);
+
+    pane2.update(cx, |p, cx| p.set_cards_arrangement(CardArrangement::Freeform, cx));
+    win2.with(cx, frame);
+    win2.close(cx);
+
+    let win3 = open(cx, &f.root);
+    let pane3 = win3.pane(cx, 0);
+    assert_eq!(pane3.read_with(cx, |p, _| p.cards_board_state().arrangement), CardArrangement::Freeform);
+    win3.close(cx);
+}
+
+#[gpui::test]
+fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::{self, CardArrangement, LaneField, LanesConfig};
+    use ruqoku_core::project::{CustomFieldType, CustomValue};
+    use ruqoku_ui::actions::{CardsDown, CardsRedo, CardsRight, CardsUndo};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let c = project.update(cx, |m, cx| {
+        m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
+    });
+
+    let (lbl1, lbl2, st1, kw1, kw2, cf_pov, opt_akira, opt_mio) = project.update(cx, |m, cx| {
+        let lbl1 = m.add_value(ValueKind::Label, "Main", "#4a80c4", cx);
+        let lbl2 = m.add_value(ValueKind::Label, "Sub", "#c46a4a", cx);
+        let st1 = m.add_value(ValueKind::Status, "Draft", "", cx);
+        let kw1 = m.add_value(ValueKind::Keyword, "Mystery", "#6040a0", cx);
+        let kw2 = m.add_value(ValueKind::Keyword, "Romance", "#c04080", cx);
+        let cf_pov = m.values(cx, |p| p.add_custom_field("POV", CustomFieldType::Choice)).unwrap();
+        let opt_akira = m.values(cx, |p| p.add_choice_option(&cf_pov, "Akira", Some("#308060"))).unwrap();
+        let opt_mio = m.values(cx, |p| p.add_choice_option(&cf_pov, "Mio", Some("#804030"))).unwrap();
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::Label(Some(lbl1.clone())))).unwrap();
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.b), MetaChange::Label(Some(lbl2.clone())))).unwrap();
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::Status(Some(st1.clone())))).unwrap();
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::AddKeyword(kw1.clone()))).unwrap();
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::AddKeyword(kw2.clone()))).unwrap();
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.b), MetaChange::AddKeyword(kw2.clone()))).unwrap();
+        m.command(cx, |p| {
+            p.set_meta(
+                std::slice::from_ref(&f.a),
+                MetaChange::Custom { field: cf_pov.clone(), value: Some(CustomValue::Choice(opt_akira.clone())) },
+            )
+        })
+        .unwrap();
+        (lbl1, lbl2, st1, kw1, kw2, cf_pov, opt_akira, opt_mio)
+    });
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.set_cards_arrangement(CardArrangement::Lanes, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+
+    let label_lanes = project.read_with(cx, |m, _| {
+        cards::build_lanes(m.project(), &[f.a.clone(), f.b.clone(), c.clone()], &LanesConfig::default(), "Unassigned")
+    });
+    let lbl1_lane = label_lanes.card_lanes[0];
+    let lbl2_lane = label_lanes.card_lanes[1];
+    let unassigned_lane = label_lanes.card_lanes[2];
+    assert_ne!(lbl1_lane, lbl2_lane);
+    assert_eq!(unassigned_lane, label_lanes.lanes.len() - 1);
+
+    cards.update(cx, |v, cx| v.drop_in_lanes(lbl2_lane, Some(0), std::slice::from_ref(&f.b), cx));
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.b.clone(), f.a.clone(), c.clone()]);
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().item(&f.b).unwrap().label.clone()),
+        Some(lbl2.clone())
+    );
+
+    cards.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&c), cx));
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![c.clone(), f.b.clone(), f.a.clone()]);
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().item(&c).unwrap().label.clone()),
+        Some(lbl1.clone())
+    );
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsUndo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.cards().to_vec()),
+        vec![f.b.clone(), f.a.clone(), c.clone()],
+        "CD-8: single undo restores sequence"
+    );
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().item(&c).unwrap().label.clone()),
+        None,
+        "CD-8: single undo restores field value too"
+    );
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsRedo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![c.clone(), f.b.clone(), f.a.clone()]);
+    assert_eq!(project.read_with(cx, |m, _| m.project().item(&c).unwrap().label.clone()), Some(lbl1));
+
+    let status_cfg = LanesConfig { field: LaneField::Status, keywords: Vec::new() };
+    pane.update(cx, |p, cx| p.set_cards_lanes(status_cfg.clone(), cx));
+    win.with(cx, frame);
+    let status_lanes = project.read_with(cx, |m, _| {
+        cards::build_lanes(m.project(), &[c.clone(), f.b.clone(), f.a.clone()], &status_cfg, "Unassigned")
+    });
+    let draft_lane = status_lanes.card_lanes[2];
+    cards.update(cx, |v, cx| v.drop_in_lanes(draft_lane, None, std::slice::from_ref(&f.b), cx));
+    assert_eq!(project.read_with(cx, |m, _| m.project().item(&f.b).unwrap().status.clone()), Some(st1));
+
+    let kw_cfg = LanesConfig { field: LaneField::Keywords, keywords: vec![kw1.clone(), kw2.clone()] };
+    pane.update(cx, |p, cx| p.set_cards_lanes(kw_cfg.clone(), cx));
+    win.with(cx, frame);
+    let kw_lanes = project.read_with(cx, |m, _| {
+        cards::build_lanes(m.project(), &[c.clone(), f.b.clone(), f.a.clone()], &kw_cfg, "Unassigned")
+    });
+    assert_eq!(kw_lanes.card_lanes, vec![2, 1, 0], "CD-6: c unassigned, b in kw2, a in first-match kw1");
+    cards.update(cx, |v, cx| v.drop_in_lanes(1, None, std::slice::from_ref(&f.a), cx));
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().keywords.clone()),
+        vec![kw2.clone()],
+        "CD-6: moving from kw1 lane to kw2 lane drops kw1 and keeps kw2"
+    );
+
+    let cf_cfg = LanesConfig { field: LaneField::Custom { id: cf_pov.clone() }, keywords: Vec::new() };
+    pane.update(cx, |p, cx| p.set_cards_lanes(cf_cfg, cx));
+    win.with(cx, frame);
+    cards.update(cx, |v, cx| v.drop_in_lanes(1, None, std::slice::from_ref(&f.b), cx));
+    assert_eq!(
+        project.read_with(cx, |m, _| {
+            let p = m.project();
+            p.item(&f.b).unwrap().custom_value(p.manifest().custom_field(&cf_pov).unwrap())
+        }),
+        Some(CustomValue::Choice(opt_mio))
+    );
+
+    let _ = opt_akira;
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsDown), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsRight), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b]);
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_lanes_multi_selection_and_collections_cd9(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::{self, CardArrangement, LanesConfig};
+    use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, Rule, TextRuleField, TextRuleOp};
+    use ruqoku_core::workspace::ViewKind;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let (c, lbl1, manual_col, rule_col) = project.update(cx, |m, cx| {
+        let c = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap();
+        let lbl1 = m.add_value(ValueKind::Label, "Urgent", "#c04040", cx);
+        let manual_col = m
+            .create_collection(
+                "Manual",
+                None,
+                CollectionKind::Manual { items: vec![f.a.clone(), f.b.clone(), c.clone()] },
+                cx,
+            )
+            .unwrap();
+        let rule_col = m
+            .create_collection(
+                "All Titles",
+                None,
+                CollectionKind::Rules {
+                    match_mode: MatchMode::All,
+                    rules: vec![Rule::Text {
+                        field: TextRuleField::Title,
+                        op: TextRuleOp::NotContains,
+                        value: "NEVER_MATCH".into(),
+                    }],
+                },
+                cx,
+            )
+            .unwrap();
+        (c, lbl1, manual_col, rule_col)
+    });
+
+    let pane = win.pane(cx, 0);
+    let lbl1_lane = project.read_with(cx, |m, _| {
+        let a = cards::build_lanes(m.project(), &[f.a.clone()], &LanesConfig::default(), "Unassigned");
+        a.lanes
+            .iter()
+            .position(|l| l.id == cards::LaneId::Value(lbl1.clone()))
+            .unwrap()
+    });
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![f.a.clone(), c.clone()], w, cx);
+            p.set_cards_arrangement(CardArrangement::Lanes, cx);
+        });
+        frame(w, cx);
+    });
+    let multi = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    multi.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&c), cx));
+    assert_eq!(project.read_with(cx, |m, _| m.project().item(&c).unwrap().label.clone()), Some(lbl1.clone()));
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
+        vec![f.a.clone(), f.b.clone(), c.clone()],
+        "CD-9: multi-selection never reorders manuscript"
+    );
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_collection(CollectionRef::User(rule_col.clone()), ViewKind::Cards, w, cx);
+            p.set_cards_arrangement(CardArrangement::Lanes, cx);
+        });
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let rule_view = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    rule_view.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&f.b), cx));
+    assert_eq!(project.read_with(cx, |m, _| m.project().item(&f.b).unwrap().label.clone()), Some(lbl1.clone()));
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
+        vec![f.a.clone(), f.b.clone(), c.clone()]
+    );
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_collection(CollectionRef::User(manual_col.clone()), ViewKind::Cards, w, cx);
+            p.set_cards_arrangement(CardArrangement::Lanes, cx);
+        });
+        frame(w, cx);
+    });
+    let manual_view = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    manual_view.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&f.a), cx));
+    manual_view.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&c), cx));
+    assert_eq!(manual_view.read_with(cx, |v, _| v.cards().to_vec()), vec![c.clone(), f.a.clone(), f.b.clone()]);
+    assert_eq!(project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().label.clone()), Some(lbl1));
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
+        vec![f.a, f.b, c],
+        "manual collection reorder does not move manuscript items"
+    );
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_freeform_move_persist_reload_and_new_card_cd7(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::{self, CardArrangement};
+    use ruqoku_core::project::CardPos;
+    use ruqoku_ui::actions::{CardsNew, CardsRight};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let pane = win.pane(cx, 0);
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+
+    let pos_a = CardPos::new(420.0, 120.0).unwrap();
+    let pos_b = CardPos::new(80.0, 120.0).unwrap();
+    cards.update(cx, |v, cx| {
+        v.move_freeform_cards(&[(f.a.clone(), pos_a), (f.b.clone(), pos_b)], cx);
+    });
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
+        vec![f.a.clone(), f.b.clone()],
+        "CD-7: freeform move leaves manuscript order untouched"
+    );
+    assert_eq!(cards.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), pos_a), (f.b.clone(), pos_b)]);
+
+    cards.update(cx, |v, cx| v.select_only(&f.b, cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsRight), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone()]);
+
+    project.read_with(cx, |m, _| m.queue().flush(Duration::from_secs(5)).unwrap());
+    win.close(cx);
+
+    let win2 = open(cx, &f.root);
+    let pane2 = win2.pane(cx, 0);
+    let cards2 = pane2.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert_eq!(cards2.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Freeform);
+    assert_eq!(cards2.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), pos_a), (f.b.clone(), pos_b)]);
+
+    cards2.update(cx, |v, cx| v.select_only(&f.a, cx));
+    let expected_spot = cards2.read_with(cx, |v, _| {
+        cards::freeform_next_free_spot(&[pos_a, pos_b], Some(pos_a), v.layout(), 20.0, false)
+    });
+    win2.with(cx, |w, cx| {
+        pane2.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsNew), cx);
+        frame(w, cx);
+    });
+    let created = cards2.read_with(cx, |v, _| v.selection()[0].clone());
+    assert!(cards2.read_with(cx, |v, _| v.title_input().is_some()), "new card starts inline rename");
+    let created_pos = cards2
+        .read_with(cx, |v, cx| v.freeform_positions(cx))
+        .into_iter()
+        .find(|(id, _)| *id == created)
+        .map(|(_, p)| p)
+        .unwrap();
+    assert_eq!(created_pos, expected_spot, "CD-7: new card placed at next free spot near selected card");
+
+    win2.close(cx);
+}
+
+#[gpui::test]
+fn cards_freeform_tidy_apply_order_ltr_rtl_and_undo_cd7(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
+    use ruqoku_core::project::CardPos;
+    use ruqoku_core::settings::GridDirection;
+    use ruqoku_ui::actions::{CardsApplyOrder, CardsTidy, CardsUndo, ChooserCancel, ChooserConfirm};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let c = project.update(cx, |m, cx| {
+        m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
+    });
+    let pane = win.pane(cx, 0);
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+
+    let messy = vec![
+        (f.a.clone(), CardPos::new(53.0, 41.0).unwrap()),
+        (f.b.clone(), CardPos::new(60.0, 45.0).unwrap()),
+        (c.clone(), CardPos::new(300.0, 220.0).unwrap()),
+    ];
+    cards.update(cx, |v, cx| v.move_freeform_cards(&messy, cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsTidy), cx);
+        frame(w, cx);
+    });
+    let tidied = cards.read_with(cx, |v, cx| v.freeform_positions(cx));
+    assert_ne!(tidied, messy);
+    let (cw, ch) = cards.read_with(cx, |v, _| v.layout().card_size());
+    for i in 0..tidied.len() {
+        for j in (i + 1)..tidied.len() {
+            let (pi, pj) = (tidied[i].1, tidied[j].1);
+            let overlap = pi.x() < pj.x() + f64::from(cw)
+                && pi.x() + f64::from(cw) > pj.x()
+                && pi.y() < pj.y() + f64::from(ch)
+                && pi.y() + f64::from(ch) > pj.y();
+            assert!(!overlap, "CD-7: tidied cards must not overlap: {pi:?} vs {pj:?}");
+        }
+    }
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsUndo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(cards.read_with(cx, |v, cx| v.freeform_positions(cx)), messy, "Tidy is undoable");
+
+    let arranged = vec![
+        (c.clone(), CardPos::new(20.0, 20.0).unwrap()),
+        (f.b.clone(), CardPos::new(320.0, 24.0).unwrap()),
+        (f.a.clone(), CardPos::new(20.0, 240.0).unwrap()),
+    ];
+    cards.update(cx, |v, cx| v.move_freeform_cards(&arranged, cx));
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.focus(w, cx));
+        w.dispatch_action(Box::new(CardsApplyOrder), cx);
+        frame(w, cx);
+    });
+    assert!(cards.read_with(cx, |v, _| v.apply_order_preview_open()));
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.apply_order_proposed()),
+        Some(vec![c.clone(), f.b.clone(), f.a.clone()])
+    );
+    assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ChooserCancel), cx);
+        frame(w, cx);
+    });
+    assert!(!cards.read_with(cx, |v, _| v.apply_order_preview_open()));
+    assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsApplyOrder), cx);
+        frame(w, cx);
+    });
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ChooserConfirm), cx);
+        frame(w, cx);
+    });
+    assert!(!cards.read_with(cx, |v, _| v.apply_order_preview_open()));
+    assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![c.clone(), f.b.clone(), f.a.clone()]);
+
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsUndo), cx);
+        frame(w, cx);
+    });
+    assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
+
+    cx.update(|cx| {
+        cx.global_mut::<EditorConfig>().update_settings(|s| s.cards_direction = GridDirection::RightToLeft);
+    });
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsApplyOrder), cx);
+        frame(w, cx);
+    });
+    assert_eq!(
+        cards.read_with(cx, |v, _| v.apply_order_proposed()),
+        Some(vec![f.b.clone(), c.clone(), f.a.clone()])
+    );
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(ChooserConfirm), cx);
+        frame(w, cx);
+    });
+    assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![f.b, c, f.a]);
+
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_freeform_multi_selection_manual_collection_and_zoom_fit(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, ScrollEvent, TouchPhase};
+    use ruqoku_core::cards::CardArrangement;
+    use ruqoku_core::collections::{CollectionKind, CollectionRef};
+    use ruqoku_core::project::CardPos;
+    use ruqoku_core::workspace::ViewKind;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let (c, manual_col) = project.update(cx, |m, cx| {
+        let c = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap();
+        let col = m
+            .create_collection(
+                "Storyboard",
+                None,
+                CollectionKind::Manual { items: vec![f.a.clone(), f.b.clone(), c.clone()] },
+                cx,
+            )
+            .unwrap();
+        (c, col)
+    });
+    let pane = win.pane(cx, 0);
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![f.a.clone(), c.clone()], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+        });
+        frame(w, cx);
+    });
+    let multi = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert!(!multi.read_with(cx, |v, cx| v.can_apply_order(cx)));
+    let eph_a = CardPos::new(90.0, 80.0).unwrap();
+    let eph_c = CardPos::new(100.0, 85.0).unwrap();
+    multi.update(cx, |v, cx| v.move_freeform_cards(&[(f.a.clone(), eph_a), (c.clone(), eph_c)], cx));
+    assert_eq!(multi.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), eph_a), (c.clone(), eph_c)]);
+    assert!(
+        project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().card_positions.is_empty()),
+        "CD-9: ephemeral board does not persist positions to item.toml"
+    );
+    multi.update(cx, |v, cx| v.tidy_freeform(cx));
+    assert_ne!(multi.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), eph_a), (c.clone(), eph_c)]);
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_collection(CollectionRef::User(manual_col.clone()), ViewKind::Cards, w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+        });
+        frame(w, cx);
+    });
+    let col_view = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert!(col_view.read_with(cx, |v, cx| v.can_apply_order(cx)));
+    col_view.update(cx, |v, cx| {
+        v.move_freeform_cards(
+            &[
+                (c.clone(), CardPos::new(20.0, 20.0).unwrap()),
+                (f.b.clone(), CardPos::new(300.0, 20.0).unwrap()),
+                (f.a.clone(), CardPos::new(600.0, 20.0).unwrap()),
+            ],
+            cx,
+        );
+    });
+    win.with(cx, |w, cx| {
+        col_view.update(cx, |v, cx| {
+            v.open_apply_order_preview(w, cx);
+            v.confirm_apply_order(w, cx);
+        });
+        frame(w, cx);
+    });
+    assert_eq!(col_view.read_with(cx, |v, _| v.cards().to_vec()), vec![c.clone(), f.b.clone(), f.a.clone()]);
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
+        vec![f.a.clone(), f.b.clone(), c.clone()],
+        "manual collection Apply order leaves manuscript untouched"
+    );
+
+    col_view.update(cx, |v, cx| v.zoom_freeform(1.25, cx));
+    assert!((col_view.read_with(cx, |v, _| v.freeform_zoom()) - 1.25).abs() < 0.01);
+    col_view.update(cx, |v, cx| v.reset_freeform_zoom(cx));
+    assert!((col_view.read_with(cx, |v, _| v.freeform_zoom()) - 1.0).abs() < 0.01);
+
+    let pan_before = col_view.read_with(cx, |v, _| v.freeform_pan());
+    win.with(cx, |w, cx| {
+        let ev = ScrollEvent {
+            position: point(px(500.0), px(350.0)),
+            delta: ScrollDelta::Pixels(point(px(-40.0), px(-30.0))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            ..ScrollEvent::default()
+        };
+        w.dispatch_event(ev.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    let pan_after = col_view.read_with(cx, |v, _| v.freeform_pan());
+    assert!((pan_after.0 - (pan_before.0 - 40.0)).abs() < 0.5 && (pan_after.1 - (pan_before.1 - 30.0)).abs() < 0.5);
+
+    col_view.update(cx, |v, cx| {
+        v.move_freeform_cards(
+            &[
+                (f.a.clone(), CardPos::new(0.0, 0.0).unwrap()),
+                (c.clone(), CardPos::new(2400.0, 1400.0).unwrap()),
+            ],
+            cx,
+        );
+        v.fit_freeform(cx);
+    });
+    win.with(cx, frame);
+    let fit_zoom = col_view.read_with(cx, |v, _| v.freeform_zoom());
+    assert!(fit_zoom < 1.0 && fit_zoom >= ruqoku_core::cards::FREEFORM_ZOOM.0, "fit zooms out to show spread cards: {fit_zoom}");
 
     win.close(cx);
 }

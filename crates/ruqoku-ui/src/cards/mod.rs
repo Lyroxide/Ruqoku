@@ -1,3 +1,7 @@
+mod apply_order;
+mod freeform;
+mod lanes;
+
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -7,16 +11,16 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, WeakEntity, Window, canvas, div, point, prelude::*, px,
 };
 
-use ruqoku_core::cards::{self, CardsLayout, GridMove};
+use ruqoku_core::cards::{self, CardArrangement, CardsBoardState, CardsLayout, GridMove, LanesConfig};
 use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n;
-use ruqoku_core::project::{DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, display_title};
+use ruqoku_core::project::{CardPos, DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, display_title};
 use ruqoku_core::settings::{CardLabel, GridDirection};
 use ruqoku_core::targets::TargetStatus;
 use ruqoku_editor::keymap::context::CARDS;
@@ -29,16 +33,20 @@ use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets;
 
+use self::apply_order::OrderPreview;
+
 const BOARD_PAD: f32 = 20.0;
 const STANDIN_MAX_CHARS: usize = 240;
 const MAX_KEYWORD_CHIPS: usize = 5;
 const FALLBACK_VIEWPORT_WIDTH: f32 = 800.0;
+const FALLBACK_VIEWPORT_HEIGHT: f32 = 600.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CardsEvent {
     SelectionChanged,
     OpenItem(ItemId),
     OpenInOther(ItemId),
+    BoardStateChanged(CardsBoardState),
 }
 
 enum CardEdit {
@@ -57,8 +65,9 @@ enum CardEdit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CardDrop {
-    OnCard(ItemId, DropAt),
-    BoardEnd,
+    GridCard(ItemId, DropAt),
+    GridEnd,
+    Lane { lane: usize, slot: Option<usize> },
 }
 
 #[derive(Clone, Debug)]
@@ -69,10 +78,55 @@ struct RubberBand {
     additive: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CardDraw {
+    pub rect: (f32, f32, f32, f32),
+    pub scale: f32,
+    pub drop_at: Option<DropAt>,
+    pub rtl: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 struct CardText {
     synopsis: String,
     standin: Option<String>,
+}
+
+enum FreeformInteraction {
+    Idle,
+    Panning {
+        start_window: Point<Pixels>,
+        start_pan: (f32, f32),
+    },
+    DraggingCards {
+        items: Vec<(ItemId, CardPos)>,
+        start_window: Point<Pixels>,
+        delta: (f32, f32),
+    },
+}
+
+struct FreeformState {
+    pan: (f32, f32),
+    zoom: f32,
+    ephemeral: HashMap<ItemId, CardPos>,
+    grab: Option<(ItemId, Point<Pixels>)>,
+    interaction: FreeformInteraction,
+    external_drop_pos: Option<(f32, f32)>,
+    order_preview: Option<OrderPreview>,
+}
+
+impl Default for FreeformState {
+    fn default() -> Self {
+        FreeformState {
+            pan: (0.0, 0.0),
+            zoom: 1.0,
+            ephemeral: HashMap::new(),
+            grab: None,
+            interaction: FreeformInteraction::Idle,
+            external_drop_pos: None,
+            order_preview: None,
+        }
+    }
 }
 
 pub struct CardsView {
@@ -84,6 +138,7 @@ pub struct CardsView {
     container: Option<ItemId>,
     cards_at: Option<u64>,
     layout: CardsLayout,
+    board: CardsBoardState,
     selection: Vec<ItemId>,
     cursor: Option<ItemId>,
     anchor: Option<ItemId>,
@@ -92,12 +147,15 @@ pub struct CardsView {
     loading_texts: HashSet<ItemId>,
     drop: Option<CardDrop>,
     rubber_band: Option<RubberBand>,
+    freeform: FreeformState,
     scroll: ScrollHandle,
-    /// A scroll position from the pane's history, applied once the board is measured (PN-6).
+    lanes_scroll_x: ScrollHandle,
     pending_scroll: Option<f32>,
     viewport_width: Rc<Cell<f32>>,
     viewport_height: Rc<Cell<f32>>,
     board_bounds: Rc<Cell<Bounds<Pixels>>>,
+    lanes_board_bounds: Rc<Cell<Bounds<Pixels>>>,
+    freeform_bounds: Rc<Cell<Bounds<Pixels>>>,
     _subs: Vec<Subscription>,
 }
 
@@ -115,8 +173,8 @@ impl CardsView {
         notices: Entity<Notices>,
         subject: Subject,
         layout: CardsLayout,
+        board: CardsBoardState,
         initial_selection: Option<ItemId>,
-        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let subs = vec![
@@ -138,6 +196,7 @@ impl CardsView {
             container: None,
             cards_at: None,
             layout: layout.clamped(),
+            board,
             selection: Vec::new(),
             cursor: None,
             anchor: None,
@@ -146,11 +205,15 @@ impl CardsView {
             loading_texts: HashSet::new(),
             drop: None,
             rubber_band: None,
+            freeform: FreeformState::default(),
             scroll: ScrollHandle::new(),
+            lanes_scroll_x: ScrollHandle::new(),
             pending_scroll: None,
             viewport_width: Rc::new(Cell::new(0.0)),
             viewport_height: Rc::new(Cell::new(0.0)),
             board_bounds: Rc::new(Cell::new(Bounds::default())),
+            lanes_board_bounds: Rc::new(Cell::new(Bounds::default())),
+            freeform_bounds: Rc::new(Cell::new(Bounds::default())),
             _subs: subs,
         };
         view.refresh_cards(cx);
@@ -172,8 +235,48 @@ impl CardsView {
         if self.subject != subject {
             self.subject = subject;
             self.cards_at = None;
+            self.drop = None;
+            self.rubber_band = None;
+            self.freeform = FreeformState::default();
             self.refresh_cards(cx);
             cx.notify();
+        }
+    }
+
+    pub fn board_state(&self) -> &CardsBoardState {
+        &self.board
+    }
+
+    pub fn set_board_state(&mut self, state: CardsBoardState, cx: &mut Context<Self>) {
+        if self.board != state {
+            let arrangement_changed = self.board.arrangement != state.arrangement;
+            self.board = state;
+            if arrangement_changed {
+                self.drop = None;
+                self.rubber_band = None;
+                self.freeform.grab = None;
+                self.freeform.interaction = FreeformInteraction::Idle;
+                self.freeform.external_drop_pos = None;
+                self.freeform.order_preview = None;
+            }
+            cx.emit(CardsEvent::BoardStateChanged(self.board.clone()));
+            cx.notify();
+        }
+    }
+
+    pub fn set_arrangement(&mut self, arr: CardArrangement, cx: &mut Context<Self>) {
+        if self.board.arrangement != arr {
+            let mut next = self.board.clone();
+            next.arrangement = arr;
+            self.set_board_state(next, cx);
+        }
+    }
+
+    pub fn set_lanes_config(&mut self, lanes: LanesConfig, cx: &mut Context<Self>) {
+        if self.board.lanes != lanes {
+            let mut next = self.board.clone();
+            next.lanes = lanes;
+            self.set_board_state(next, cx);
         }
     }
 
@@ -271,7 +374,24 @@ impl CardsView {
             return measured;
         }
         let sb = self.scroll.bounds().size.width.as_f32();
-        if sb > 0.0 { sb } else { FALLBACK_VIEWPORT_WIDTH }
+        if sb > 0.0 {
+            return sb;
+        }
+        let fb = self.freeform_bounds.get().size.width.as_f32();
+        if fb > 0.0 { fb } else { FALLBACK_VIEWPORT_WIDTH }
+    }
+
+    fn effective_viewport_height(&self) -> f32 {
+        let measured = self.viewport_height.get();
+        if measured > 0.0 {
+            return measured;
+        }
+        let sb = self.scroll.bounds().size.height.as_f32();
+        if sb > 0.0 {
+            return sb;
+        }
+        let fb = self.freeform_bounds.get().size.height.as_f32();
+        if fb > 0.0 { fb } else { FALLBACK_VIEWPORT_HEIGHT }
     }
 
     fn current_cols(&self) -> usize {
@@ -331,6 +451,7 @@ impl CardsView {
 
         self.texts.retain(|id, _| card_set.contains(id));
         self.loading_texts.retain(|id| card_set.contains(id));
+        self.freeform.ephemeral.retain(|id, _| card_set.contains(id));
 
         if !docs.is_empty() {
             self.project.update(cx, |m, cx| m.ensure_counted(&docs, cx));
@@ -552,23 +673,61 @@ impl CardsView {
         }
     }
 
+    fn select_kept(&mut self, items: &[ItemId], cx: &mut Context<Self>) {
+        let kept: Vec<ItemId> = self.cards.iter().filter(|id| items.contains(id)).cloned().collect();
+        if !kept.is_empty() {
+            let changed = self.selection != kept;
+            self.cursor = kept.first().cloned();
+            self.anchor = self.cursor.clone();
+            self.selection = kept;
+            if changed {
+                cx.emit(CardsEvent::SelectionChanged);
+            }
+        }
+    }
+
+    fn apply_rubber_band_indices(&mut self, indices: Vec<usize>, base: Vec<ItemId>, additive: bool, cx: &mut Context<Self>) {
+        let mut next: Vec<ItemId> = if additive { base } else { Vec::new() };
+        for i in indices {
+            if let Some(id) = self.cards.get(i)
+                && !next.contains(id)
+            {
+                next.push(id.clone());
+            }
+        }
+        if self.selection != next {
+            self.selection = next;
+            self.cursor = self.selection.last().cloned();
+            if self.anchor.is_none() {
+                self.anchor = self.selection.first().cloned();
+            }
+            cx.emit(CardsEvent::SelectionChanged);
+        }
+    }
+
     pub fn step_selection(&mut self, dir: GridMove, extend: bool, cx: &mut Context<Self>) {
         if self.cards.is_empty() {
             return;
         }
-        let cols = self.current_cols();
-        let rtl = Self::is_rtl(cx);
-        let cur = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
-        let next_idx = match cur {
-            Some(i) => cards::step_index(i, self.cards.len(), cols, dir, rtl),
-            None => 0,
-        };
-        let id = self.cards[next_idx].clone();
-        self.scroll_card_into_view(next_idx, cols, rtl);
-        if extend {
-            self.select_range(&id, cx);
-        } else {
-            self.select_only(&id, cx);
+        match self.board.arrangement {
+            CardArrangement::Grid => {
+                let cols = self.current_cols();
+                let rtl = Self::is_rtl(cx);
+                let cur = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
+                let next_idx = match cur {
+                    Some(i) => cards::step_index(i, self.cards.len(), cols, dir, rtl),
+                    None => 0,
+                };
+                let id = self.cards[next_idx].clone();
+                self.scroll_card_into_view(next_idx, cols, rtl);
+                if extend {
+                    self.select_range(&id, cx);
+                } else {
+                    self.select_only(&id, cx);
+                }
+            }
+            CardArrangement::Lanes => self.step_lanes_selection(dir, extend, cx),
+            CardArrangement::Freeform => self.step_freeform_selection(dir, extend, cx),
         }
     }
 
@@ -580,6 +739,13 @@ impl CardsView {
         let (card_w, card_h) = self.layout.card_size();
         let gap = self.layout.spacing.px();
         let (_, y, _, h) = cards::card_rect(index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+        self.scroll_vertical_range_into_view(y, h, viewport_h);
+    }
+
+    fn scroll_vertical_range_into_view(&self, y: f32, h: f32, viewport_h: f32) {
+        if viewport_h <= 0.0 {
+            return;
+        }
         let off = self.scroll.offset();
         let visible_top = -off.y.as_f32();
         let visible_bottom = visible_top + viewport_h;
@@ -611,16 +777,46 @@ impl CardsView {
     pub fn new_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(container) = self.container.clone() else { return };
         self.commit_edit(false, window, cx);
+        let freeform_anchor = (self.board.arrangement == CardArrangement::Freeform).then(|| {
+            let existing = self.resolve_freeform_positions(cx);
+            let anchor = self
+                .active_card()
+                .and_then(|sel| self.cards.iter().position(|c| c == &sel))
+                .and_then(|i| existing.get(i).copied());
+            (existing, anchor)
+        });
         let place = match self.active_card() {
             Some(sel) => Place::After(sel),
             None => Place::LastIn(container),
         };
         match self.project.update(cx, |p, cx| p.command(cx, |s| s.create_item(ItemKind::Text, "", place))) {
             Ok(id) => {
-                self.refresh_cards(cx);
-                self.select_only(&id, cx);
-                if let Some(idx) = self.cards.iter().position(|c| c == &id) {
-                    self.scroll_card_into_view(idx, self.current_cols(), Self::is_rtl(cx));
+                if let Some((existing, anchor)) = freeform_anchor {
+                    let spot = cards::freeform_next_free_spot(
+                        &existing,
+                        anchor,
+                        self.layout,
+                        BOARD_PAD,
+                        Self::is_rtl(cx),
+                    );
+                    self.move_freeform_cards(&[(id.clone(), spot)], cx);
+                    self.refresh_cards(cx);
+                    self.select_only(&id, cx);
+                    self.pan_freeform_pos_into_view(spot, cx);
+                } else {
+                    self.refresh_cards(cx);
+                    self.select_only(&id, cx);
+                    if let Some(idx) = self.cards.iter().position(|c| c == &id) {
+                        match self.board.arrangement {
+                            CardArrangement::Grid => {
+                                self.scroll_card_into_view(idx, self.current_cols(), Self::is_rtl(cx));
+                            }
+                            CardArrangement::Lanes => {
+                                self.scroll_lane_card_into_view(idx, cx);
+                            }
+                            CardArrangement::Freeform => {}
+                        }
+                    }
                 }
                 self.start_rename(&id, window, cx);
             }
@@ -656,14 +852,17 @@ impl CardsView {
         cx.notify();
     }
 
+    fn loaded_synopsis(&self, id: &ItemId) -> Option<String> {
+        self.texts.get(id).map(|t| t.synopsis.clone())
+    }
+
     pub fn start_synopsis_edit(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(false, window, cx);
         let p = self.project.read(cx).project();
         if p.item(id).is_none_or(|it| it.kind == ItemKind::Root) {
             return;
         }
-        // Until the synopsis is read, an edit would start empty and overwrite it.
-        let Some(original) = self.texts.get(id).map(|t| t.synopsis.clone()) else { return };
+        let Some(original) = self.loaded_synopsis(id) else { return };
         let placeholder = cx.t("inspector.synopsis_hint");
         let initial = original.clone();
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(initial));
@@ -829,16 +1028,7 @@ impl CardsView {
             match self.project.update(cx, |p, cx| p.reorder_collection_items(&col_id, &remaining, cx)) {
                 Ok(()) => {
                     self.refresh_cards(cx);
-                    let kept: Vec<ItemId> = self.cards.iter().filter(|id| items.contains(id)).cloned().collect();
-                    if !kept.is_empty() {
-                        let changed = self.selection != kept;
-                        self.cursor = kept.first().cloned();
-                        self.anchor = self.cursor.clone();
-                        self.selection = kept;
-                        if changed {
-                            cx.emit(CardsEvent::SelectionChanged);
-                        }
-                    }
+                    self.select_kept(items, cx);
                 }
                 Err(e) => self.refused(e, cx),
             }
@@ -870,23 +1060,14 @@ impl CardsView {
         match self.project.update(cx, |p, cx| p.command(cx, |s| s.move_items(items, place))) {
             Ok(()) => {
                 self.refresh_cards(cx);
-                let kept: Vec<ItemId> = self.cards.iter().filter(|id| items.contains(id)).cloned().collect();
-                if !kept.is_empty() {
-                    let changed = self.selection != kept;
-                    self.cursor = kept.first().cloned();
-                    self.anchor = self.cursor.clone();
-                    self.selection = kept;
-                    if changed {
-                        cx.emit(CardsEvent::SelectionChanged);
-                    }
-                }
+                self.select_kept(items, cx);
             }
             Err(e) => self.refused(e, cx),
         }
         cx.notify();
     }
 
-    fn drag_over_board(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn drag_over_grid(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         let manual = self.manual_collection_id(cx).is_some();
         if self.container.is_none() && !manual {
             return;
@@ -902,9 +1083,9 @@ impl CardsView {
                     let id = self.cards[i].clone();
                     let can_hold = !manual
                         && self.project.read(cx).project().item(&id).is_some_and(|it| it.kind.can_have_children());
-                    Some(CardDrop::OnCard(id, cards::drop_zone(fraction, can_hold, rtl)))
+                    Some(CardDrop::GridCard(id, cards::drop_zone(fraction, can_hold, rtl)))
                 }
-                None => Some(CardDrop::BoardEnd),
+                None => Some(CardDrop::GridEnd),
             }
         };
         if self.drop != next {
@@ -971,32 +1152,22 @@ impl CardsView {
             (start.x.as_f32(), start.y.as_f32()),
             (current.x.as_f32(), current.y.as_f32()),
         );
-        let mut next: Vec<ItemId> = if additive { base } else { Vec::new() };
-        for i in indices {
-            if let Some(id) = self.cards.get(i)
-                && !next.contains(id)
-            {
-                next.push(id.clone());
-            }
-        }
-        if self.selection != next {
-            self.selection = next;
-            self.cursor = self.selection.last().cloned();
-            if self.anchor.is_none() {
-                self.anchor = self.selection.first().cloned();
-            }
-            cx.emit(CardsEvent::SelectionChanged);
-        }
+        self.apply_rubber_band_indices(indices, base, additive, cx);
         cx.notify();
     }
 
     fn board_mouse_up(&mut self, cx: &mut Context<Self>) {
-        if self.rubber_band.take().is_some() {
+        let mut changed = self.rubber_band.take().is_some();
+        if self.freeform.grab.take().is_some() {
+            changed = true;
+        }
+        if changed {
             cx.notify();
         }
     }
 
     fn card_click(&mut self, id: &ItemId, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.freeform.grab = None;
         if self.editing.is_some() {
             self.commit_edit(false, window, cx);
         }
@@ -1058,21 +1229,51 @@ impl CardsView {
         (i18n::format_int(n), c.muted, status_name)
     }
 
-    fn render_card(
+    fn render_rubber_band(&self, c: &Chrome) -> Option<Div> {
+        self.rubber_band.as_ref().and_then(|rb| {
+            let w = (rb.start.x - rb.current.x).abs();
+            let h = (rb.start.y - rb.current.y).abs();
+            (w.as_f32() > 2.0 || h.as_f32() > 2.0).then(|| {
+                let x0 = rb.start.x.min(rb.current.x);
+                let y0 = rb.start.y.min(rb.current.y);
+                div()
+                    .absolute()
+                    .left(x0)
+                    .top(y0)
+                    .w(w)
+                    .h(h)
+                    .bg(c.accent.opacity(0.14))
+                    .border_1()
+                    .border_color(c.accent.opacity(0.75))
+                    .rounded(px(2.0))
+            })
+        })
+    }
+
+    fn render_empty_hint(lang: i18n::Lang, c: &Chrome) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(c.muted)
+            .child(lang.t("cards.empty"))
+    }
+
+    fn render_card_box(
         &mut self,
-        index: usize,
         id: &ItemId,
-        cols: usize,
-        rtl: bool,
+        draw: CardDraw,
         c: &Chrome,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Option<AnyElement>)> {
+    ) -> Option<AnyElement> {
+        let CardDraw { rect: (x, y, w, h), scale, drop_at, rtl } = draw;
         let lang = cx.lang();
         let settings = cx.global::<EditorConfig>().settings();
         let label_mode = settings.cards_label;
-        let (card_w, card_h) = self.layout.card_size();
-        let gap = self.layout.spacing.px();
-        let (x, y, w, h) = cards::card_rect(index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+        let freeform_mode = self.board.arrangement == CardArrangement::Freeform;
 
         let (title_text, title_empty, kind, label_color, keywords, drag_label) = {
             let p = self.project.read(cx).project();
@@ -1098,11 +1299,6 @@ impl CardsView {
 
         let (count_label, count_tone, status_name) = self.card_footer_info(id, c, cx);
         let selected = self.selection.contains(id);
-        let dragging = cx.has_active_drag();
-        let drop_at = match &self.drop {
-            Some(CardDrop::OnCard(target, at)) if dragging && target == id => Some(*at),
-            _ => None,
-        };
         let editing_title = match &self.editing {
             Some(CardEdit::Title { item, input, .. }) if item == id => Some(input.clone()),
             _ => None,
@@ -1118,12 +1314,21 @@ impl CardsView {
             _ => IconName::Folder,
         };
 
+        let pad_x = px((10.0 * scale).max(3.0));
+        let pad_y = px((6.0 * scale).max(2.0));
+        let title_size = px((14.0 * scale).max(7.0));
+        let body_size = px((12.0 * scale).max(6.0));
+        let body_lh = px((16.0 * scale).max(8.0));
+        let radius = px((8.0 * scale).max(3.0));
+        let stripe_w = px((4.0 * scale).max(2.0));
+        let chip_sz = px((8.0 * scale).max(4.0));
+
         let id_icon = id.clone();
         let icon_el = div()
             .id(SharedString::from(format!("card-icon-{id}")))
             .flex_none()
-            .p_0p5()
-            .rounded(px(4.0))
+            .p(px((2.0 * scale).max(1.0)))
+            .rounded(px((4.0 * scale).max(2.0)))
             .cursor_pointer()
             .hover(|d| d.bg(c.hover))
             .child(Icon::new(icon).small().text_color(c.muted))
@@ -1152,7 +1357,7 @@ impl CardsView {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_sm()
+                .text_size(title_size)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .text_color(if title_empty { c.muted } else { c.fg })
                 .child(title_text.clone())
@@ -1172,7 +1377,7 @@ impl CardsView {
             .map(|(ki, (name, color))| {
                 div()
                     .id(SharedString::from(format!("card-kw-{id}-{ki}")))
-                    .size(px(8.0))
+                    .size(chip_sz)
                     .flex_none()
                     .rounded_full()
                     .bg(color)
@@ -1184,9 +1389,9 @@ impl CardsView {
         let header = div()
             .flex()
             .items_center()
-            .gap_1p5()
-            .px_2p5()
-            .py_1p5()
+            .gap(px((6.0 * scale).max(2.0)))
+            .px(pad_x)
+            .py(pad_y)
             .border_b_1()
             .border_color(c.border.opacity(0.6))
             .child(icon_el)
@@ -1228,14 +1433,14 @@ impl CardsView {
                     .id(SharedString::from(format!("card-body-{id}")))
                     .flex_1()
                     .min_h_0()
-                    .px_2p5()
-                    .py_1p5()
+                    .px(pad_x)
+                    .py(pad_y)
                     .child(
                         div()
                             .size_full()
                             .overflow_hidden()
-                            .text_xs()
-                            .line_height(px(16.0))
+                            .text_size(body_size)
+                            .line_height(body_lh)
                             .text_color(if muted { c.muted } else { c.fg })
                             .child(text),
                     )
@@ -1254,10 +1459,10 @@ impl CardsView {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_2p5()
-            .py_1()
-            .text_xs()
+            .gap(px((8.0 * scale).max(2.0)))
+            .px(pad_x)
+            .py(px((4.0 * scale).max(2.0)))
+            .text_size(body_size)
             .border_t_1()
             .border_color(c.border.opacity(0.45))
             .child(div().flex_none().text_color(count_tone).child(count_label))
@@ -1267,7 +1472,7 @@ impl CardsView {
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
         let dragged = self.targets(id);
 
-        let (id_click, id_right, id_menu) = (id.clone(), id.clone(), id.clone());
+        let (id_click, id_right, id_menu, id_grab) = (id.clone(), id.clone(), id.clone(), id.clone());
         let weak = cx.entity().downgrade();
 
         let is_editing_this = self.editing.as_ref().is_some_and(|e| match e {
@@ -1280,16 +1485,10 @@ impl CardsView {
             .aria_label(title_text)
             .aria_selected(selected)
             .size_full()
-            .rounded(px(8.0))
+            .rounded(radius)
             .bg(c.bg)
             .border_1()
-            .border_color(if drop_at == Some(DropAt::Into) {
-                c.accent
-            } else if selected {
-                c.accent
-            } else {
-                c.border
-            })
+            .border_color(if drop_at == Some(DropAt::Into) || selected { c.accent } else { c.border })
             .when(drop_at == Some(DropAt::Into) || selected, |d| d.border_2())
             .shadow_xs()
             .overflow_hidden()
@@ -1299,7 +1498,7 @@ impl CardsView {
             .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
             .when(selected, |d| d.child(div().absolute().inset_0().bg(c.selected.opacity(0.5))))
             .when_some(stripe, |d, col| {
-                let bar = div().absolute().top_0().bottom_0().w(px(4.0)).bg(col);
+                let bar = div().absolute().top_0().bottom_0().w(stripe_w).bg(col);
                 d.child(if rtl { bar.right_0() } else { bar.left_0() })
             })
             .child(
@@ -1307,8 +1506,8 @@ impl CardsView {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .when(stripe.is_some() && !rtl, |d| d.pl(px(4.0)))
-                    .when(stripe.is_some() && rtl, |d| d.pr(px(4.0)))
+                    .when(stripe.is_some() && !rtl, |d| d.pl(stripe_w))
+                    .when(stripe.is_some() && rtl, |d| d.pr(stripe_w))
                     .child(header)
                     .child(body)
                     .child(footer),
@@ -1326,21 +1525,51 @@ impl CardsView {
                 }),
             );
 
+        if freeform_mode && !is_editing_this {
+            card = card.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                    this.freeform.grab = Some((id_grab.clone(), ev.position));
+                }),
+            );
+        }
+
         if !is_editing_this {
             card = card.on_drag(DraggedItems::new(dragged, drag_label), |d: &DraggedItems, _, _, cx| {
                 cx.new(|_| d.clone())
             });
         }
 
-        let card_el = div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(h))
-            .child(card.context_menu(move |menu, window, cx| card_context_menu(&weak, &id_menu, menu, window, cx)))
-            .into_any_element();
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w))
+                .h(px(h))
+                .child(card.context_menu(move |menu, window, cx| card_context_menu(&weak, &id_menu, menu, window, cx)))
+                .into_any_element(),
+        )
+    }
 
+    fn render_grid_card(
+        &mut self,
+        index: usize,
+        id: &ItemId,
+        cols: usize,
+        rtl: bool,
+        c: &Chrome,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, Option<AnyElement>)> {
+        let (card_w, card_h) = self.layout.card_size();
+        let gap = self.layout.spacing.px();
+        let (x, y, w, h) = cards::card_rect(index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+        let dragging = cx.has_active_drag();
+        let drop_at = match &self.drop {
+            Some(CardDrop::GridCard(target, at)) if dragging && target == id => Some(*at),
+            _ => None,
+        };
+        let card_el = self.render_card_box(id, CardDraw { rect: (x, y, w, h), scale: 1.0, drop_at, rtl }, c, cx)?;
         let drop_bar = match drop_at {
             Some(DropAt::Before) => {
                 let bx = if rtl { x + w + gap * 0.5 - 1.5 } else { x - gap * 0.5 - 1.5 };
@@ -1352,8 +1581,100 @@ impl CardsView {
             }
             _ => None,
         };
-
         Some((card_el, drop_bar))
+    }
+
+    fn render_grid(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let rtl = Self::is_rtl(cx);
+        let (card_w, card_h) = self.layout.card_size();
+        let gap = self.layout.spacing.px();
+        let cols = self.current_cols();
+        let count = self.cards.len();
+        let rows = if count == 0 { 0 } else { count.div_ceil(cols) };
+        let rows_h = if rows == 0 {
+            BOARD_PAD * 2.0
+        } else {
+            BOARD_PAD * 2.0 + rows as f32 * card_h + (rows - 1) as f32 * gap
+        };
+        let min_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
+        let content_h = rows_h.max(min_h);
+
+        let card_ids = self.cards.clone();
+        let mut rendered_cards = Vec::with_capacity(card_ids.len() + 1);
+        for (i, id) in card_ids.iter().enumerate() {
+            if let Some((el, bar)) = self.render_grid_card(i, id, cols, rtl, c, cx) {
+                rendered_cards.push(el);
+                if let Some(bar) = bar {
+                    rendered_cards.push(bar);
+                }
+            }
+        }
+
+        let dragging = cx.has_active_drag();
+        let can_reorder = self.can_reorder(cx);
+        let board_end_indicator = if dragging && self.drop == Some(CardDrop::GridEnd) && can_reorder {
+            if count > 0 {
+                let (lx, ly, lw, lh) = cards::card_rect(count - 1, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+                let bx = if rtl { lx - gap * 0.5 - 1.5 } else { lx + lw + gap * 0.5 - 1.5 };
+                Some(div().absolute().left(px(bx)).top(px(ly)).w(px(3.0)).h(px(lh)).rounded_full().bg(c.accent))
+            } else {
+                Some(div().absolute().inset(px(BOARD_PAD)).rounded(px(8.0)).border_2().border_color(c.accent))
+            }
+        } else {
+            None
+        };
+
+        let bb_measure = self.board_bounds.clone();
+        let board_probe = canvas(
+            move |bounds, _, _| {
+                bb_measure.set(bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        let empty_hint = (count == 0).then(|| Self::render_empty_hint(lang, c));
+        let rubber_band_overlay = self.render_rubber_band(c);
+
+        let mut content = div()
+            .id("cards-board-content")
+            .relative()
+            .w_full()
+            .h(px(content_h))
+            .child(board_probe)
+            .children(empty_hint)
+            .children(rendered_cards)
+            .children(board_end_indicator)
+            .children(rubber_band_overlay)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::board_mouse_down))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.board_mouse_move(ev, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)));
+
+        if can_reorder {
+            content = content
+                .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
+                    this.drag_over_grid(ev.event.position, ev.bounds, cx);
+                }))
+                .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
+                    cx.stop_propagation();
+                    match this.drop.clone() {
+                        Some(CardDrop::GridCard(target, at)) => this.drop_items(Some((&target, at)), &d.items, cx),
+                        Some(CardDrop::GridEnd) => this.drop_items(None, &d.items, cx),
+                        _ => cx.notify(),
+                    }
+                }));
+        }
+
+        div()
+            .id("cards-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(content)
+            .into_any_element()
     }
 }
 
@@ -1457,83 +1778,36 @@ fn card_context_menu(
     )
 }
 
+fn visible_viewport_size(bounds: Bounds<Pixels>, window: &Window) -> (f32, f32) {
+    let visible = bounds.intersect(&window.content_mask().bounds);
+    (visible.size.width.as_f32(), visible.size.height.as_f32())
+}
+
 impl Render for CardsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_cards(cx);
+        if !cx.has_active_drag() {
+            self.drop = None;
+            self.freeform.external_drop_pos = None;
+            if matches!(self.freeform.interaction, FreeformInteraction::DraggingCards { .. }) {
+                self.freeform.interaction = FreeformInteraction::Idle;
+            }
+        }
         let lang = cx.lang();
         let c = chrome(cx);
-        let rtl = Self::is_rtl(cx);
-        let (card_w, card_h) = self.layout.card_size();
-        let gap = self.layout.spacing.px();
-        let cols = self.current_cols();
-        let count = self.cards.len();
-        let rows = if count == 0 { 0 } else { count.div_ceil(cols) };
-        let rows_h = if rows == 0 {
-            BOARD_PAD * 2.0
-        } else {
-            BOARD_PAD * 2.0 + rows as f32 * card_h + (rows - 1) as f32 * gap
-        };
-        let min_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
-        let content_h = rows_h.max(min_h);
+
         if self.viewport_width.get() > 0.0
             && let Some(y) = self.pending_scroll.take()
         {
             self.scroll.set_offset(point(px(0.0), px(y)));
         }
 
-        let card_ids = self.cards.clone();
-        let mut rendered_cards = Vec::with_capacity(card_ids.len() + 1);
-        for (i, id) in card_ids.iter().enumerate() {
-            if let Some((el, bar)) = self.render_card(i, id, cols, rtl, &c, cx) {
-                rendered_cards.push(el);
-                if let Some(bar) = bar {
-                    rendered_cards.push(bar);
-                }
-            }
-        }
-
-        let dragging = cx.has_active_drag();
-        let can_reorder = self.can_reorder(cx);
-        let board_end_indicator = if dragging && self.drop == Some(CardDrop::BoardEnd) && can_reorder {
-            if count > 0 {
-                let (lx, ly, lw, lh) = cards::card_rect(count - 1, cols, card_w, card_h, gap, BOARD_PAD, rtl);
-                let bx = if rtl { lx - gap * 0.5 - 1.5 } else { lx + lw + gap * 0.5 - 1.5 };
-                Some(div().absolute().left(px(bx)).top(px(ly)).w(px(3.0)).h(px(lh)).rounded_full().bg(c.accent))
-            } else {
-                Some(div().absolute().inset(px(BOARD_PAD)).rounded(px(8.0)).border_2().border_color(c.accent))
-            }
-        } else {
-            None
-        };
-
-        let rubber_band_overlay = self.rubber_band.as_ref().and_then(|rb| {
-            let w = (rb.start.x - rb.current.x).abs();
-            let h = (rb.start.y - rb.current.y).abs();
-            (w.as_f32() > 2.0 || h.as_f32() > 2.0).then(|| {
-                let x0 = rb.start.x.min(rb.current.x);
-                let y0 = rb.start.y.min(rb.current.y);
-                div()
-                    .absolute()
-                    .left(x0)
-                    .top(y0)
-                    .w(w)
-                    .h(h)
-                    .bg(c.accent.opacity(0.14))
-                    .border_1()
-                    .border_color(c.accent.opacity(0.75))
-                    .rounded(px(2.0))
-            })
-        });
-
         let vw_measure = self.viewport_width.clone();
         let vh_measure = self.viewport_height.clone();
         let weak_vp = cx.entity().downgrade();
         let viewport_probe = canvas(
             move |bounds, window, _| {
-                // Cards wrap in the part of the board that is drawn, beside an inspector lying over it (SH-3).
-                let visible = bounds.intersect(&window.content_mask().bounds);
-                let w = visible.size.width.as_f32();
-                let h = visible.size.height.as_f32();
+                let (w, h) = visible_viewport_size(bounds, window);
                 let w_changed = w > 0.0 && (vw_measure.get() - w).abs() > 0.5;
                 let h_changed = h > 0.0 && (vh_measure.get() - h).abs() > 0.5;
                 if w_changed {
@@ -1554,64 +1828,19 @@ impl Render for CardsView {
         .absolute()
         .inset_0();
 
-        let bb_measure = self.board_bounds.clone();
-        let board_probe = canvas(
-            move |bounds, _, _| {
-                bb_measure.set(bounds);
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
+        let body = match self.board.arrangement {
+            CardArrangement::Grid => self.render_grid(&c, cx),
+            CardArrangement::Lanes => self.render_lanes(&c, cx),
+            CardArrangement::Freeform => self.render_freeform(&c, cx),
+        };
+        let modal = self.render_apply_order_modal(&c, cx);
 
-        let empty_hint = (count == 0).then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(c.muted)
-                .child(lang.t("cards.empty"))
-        });
-
-        let mut content = div()
-            .id("cards-board-content")
-            .relative()
-            .w_full()
-            .h(px(content_h))
-            .child(board_probe)
-            .children(empty_hint)
-            .children(rendered_cards)
-            .children(board_end_indicator)
-            .children(rubber_band_overlay)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::board_mouse_down))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.board_mouse_move(ev, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)));
-
-        if can_reorder {
-            content = content
-                .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                    this.drag_over_board(ev.event.position, ev.bounds, cx);
-                }))
-                .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
-                    cx.stop_propagation();
-                    match this.drop.clone() {
-                        Some(CardDrop::OnCard(target, at)) => this.drop_items(Some((&target, at)), &d.items, cx),
-                        Some(CardDrop::BoardEnd) => this.drop_items(None, &d.items, cx),
-                        None => cx.notify(),
-                    }
-                }));
-        }
-
-        let is_editing = self.editing.is_some();
+        let suspend_cards_keys = self.editing.is_some() || self.freeform.order_preview.is_some();
         div()
             .id("cards-view")
             .role(Role::List)
             .aria_label(lang.t("pane.view_cards"))
-            .when(!is_editing, |d| d.key_context(CARDS))
+            .when(!suspend_cards_keys, |d| d.key_context(CARDS))
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &CardsLeft, _, cx| this.step_selection(GridMove::Left, false, cx)))
             .on_action(cx.listener(|this, _: &CardsRight, _, cx| this.step_selection(GridMove::Right, false, cx)))
@@ -1632,17 +1861,30 @@ impl Render for CardsView {
             .on_action(cx.listener(|this, _: &CardsUndo, _, cx| this.undo(false, cx)))
             .on_action(cx.listener(|this, _: &CardsRedo, _, cx| this.undo(true, cx)))
             .on_action(cx.listener(|this, _: &CardsSelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &CardsArrangementGrid, _, cx| {
+                this.set_arrangement(CardArrangement::Grid, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CardsArrangementLanes, _, cx| {
+                this.set_arrangement(CardArrangement::Lanes, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CardsArrangementFreeform, _, cx| {
+                this.set_arrangement(CardArrangement::Freeform, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CardsTidy, _, cx| {
+                if this.board.arrangement == CardArrangement::Freeform {
+                    this.tidy_freeform(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CardsApplyOrder, window, cx| {
+                if this.board.arrangement == CardArrangement::Freeform && this.can_apply_order(cx) {
+                    this.open_apply_order_preview(window, cx);
+                }
+            }))
             .relative()
             .size_full()
             .bg(c.surround)
             .child(viewport_probe)
-            .child(
-                div()
-                    .id("cards-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(content),
-            )
+            .child(body)
+            .children(modal)
     }
 }

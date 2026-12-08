@@ -69,6 +69,7 @@ item.new_document: {en: "New document", ja: "新規文書"}
 item.new_folder: {en: "New folder", ja: "新規フォルダ"}
 field.label: {en: "Label", ja: "ラベル"}
 field.status: {en: "Status", ja: "ステータス"}
+field.keywords: {en: "Keywords", ja: "キーワード"}
 label.red: {en: "Red", ja: "赤"}
 label.orange: {en: "Orange", ja: "橙"}
 label.yellow: {en: "Yellow", ja: "黄"}
@@ -710,6 +711,21 @@ cards.aspect: {en: "Aspect ratio", ja: "縦横比"}
 cards.spacing: {en: "Spacing", ja: "間隔"}
 cards.edit_synopsis: {en: "Edit synopsis", ja: "あらすじを編集"}
 cards.open_other_pane: {en: "Open in other pane", ja: "別のペインで開く"}
+cards.unassigned: {en: "Unassigned", ja: "未設定"}
+cards.lane_field: {en: "Lane field", ja: "レーンの項目"}
+cards.lane_keywords: {en: "Keyword lanes", ja: "キーワードレーン"}
+cards.no_keywords: {en: "No keywords defined", ja: "キーワードが未定義です"}
+cards.tidy: {en: "Tidy", ja: "整列"}
+cards.apply_order: {en: "Apply order", ja: "原稿順に反映"}
+cards.apply_order_title: {en: "Apply order to manuscript", ja: "カードの並びを原稿順に反映"}
+cards.apply_order_ltr: {en: "Reading order: top to bottom, left to right", ja: "読み順：上から下、左から右"}
+cards.apply_order_rtl: {en: "Reading order: top to bottom, right to left", ja: "読み順：上から下、右から左"}
+cards.apply_order_unchanged: {en: "Cards are already in manuscript order.", ja: "カードはすでに原稿順です。"}
+cards.apply_order_confirm: {en: "Apply", ja: "反映"}
+cards.zoom_in: {en: "Zoom in", ja: "拡大"}
+cards.zoom_out: {en: "Zoom out", ja: "縮小"}
+cards.zoom_reset: {en: "Reset zoom", ja: "ズームを戻す"}
+cards.zoom_fit: {en: "Fit", ja: "全体を表示"}
 
 # Outline view (§6.3)
 cmd.view_outline: {en: "Outline view", ja: "アウトライン表示"}
