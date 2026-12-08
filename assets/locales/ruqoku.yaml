@@ -227,6 +227,15 @@ tree.error.not_duplicable: {en: "Images and web pages cannot be duplicated yet",
 tree.error.not_in_trash: {en: "Only items in the trash can be deleted permanently", ja: "完全に削除できるのはごみ箱の中の項目だけです"}
 tree.error.empty_name: {en: "Enter a name", ja: "名前を入力してください"}
 tree.error.name_taken: {en: "Another one already has that name", ja: "同じ名前のものがすでにあります"}
+tree.error.not_image: {en: "This item is not an image", ja: "この項目は画像ではありません"}
+
+# Images (§12.2)
+image.missing: {en: "The picture's file is missing or cannot be read", ja: "画像のファイルが見つからないか、読み込めません"}
+image.redirected: {en: "The picture's file is a link, which is not followed", ja: "画像のファイルがリンクのため、たどりません"}
+image.too_large: {en: "The file is larger than 50 MB ({size})", ja: "ファイルが 50 MB を超えています（{size}）"}
+image.too_many_pixels: {en: "The picture has more than 100 megapixels ({width} × {height})", ja: "画像が 1 億画素を超えています（{width} × {height}）"}
+image.unsupported: {en: "Not a picture Ruqoku can show. Use PNG, JPEG, WebP, GIF, BMP or SVG", ja: "表示できない形式です。PNG・JPEG・WebP・GIF・BMP・SVG を使ってください"}
+image.damaged: {en: "The picture is damaged and cannot be shown", ja: "画像が壊れているため表示できません"}
 
 # Snapshots (§9)
 snapshot.reason.restore: {en: "Before restoring a snapshot", ja: "スナップショットの復元前"}

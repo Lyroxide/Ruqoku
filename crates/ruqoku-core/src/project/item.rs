@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use toml_edit::{DocumentMut, Item as TItem, Table, value};
 use super::custom::{CustomField, CustomFieldKind, CustomScalar, CustomValue};
 
 use crate::i18n::Lang;
+use crate::images::ImageFormat;
 use crate::order;
 use crate::targets::DocumentTarget;
 use crate::timestamp::Timestamp;
@@ -30,16 +32,20 @@ impl ItemId {
     /// `s` as an ID, if it can name an item folder: one plain path component
     /// that the loader would read back (SP-6).
     pub fn parse(s: &str) -> Option<ItemId> {
-        let ok = !s.is_empty()
-            && s.len() <= 255
-            && !s.starts_with('.')
-            && !s.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control());
-        ok.then(|| ItemId(s.into()))
+        plain_name(s).then(|| ItemId(s.into()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Whether `s` is one plain path component that is not hidden (SP-6).
+fn plain_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 255
+        && !s.starts_with('.')
+        && !s.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
 }
 
 impl AsRef<std::path::Path> for ItemId {
@@ -107,6 +113,49 @@ pub struct TrashInfo {
     pub from_order: String,
     /// None when the file names no moment; what it holds is kept (PF-8).
     pub deleted: Option<Timestamp>,
+}
+
+/// A plain file name inside the item's own folder (SP-6): one path
+/// component, not hidden, not empty. Holding one means the name was checked.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AssetName(String);
+
+impl AssetName {
+    pub fn parse(s: &str) -> Option<AssetName> {
+        plain_name(s).then(|| AssetName(s.to_string()))
+    }
+
+    /// The name a picture copied into the project is kept under (§19.2).
+    pub(super) fn copied(format: ImageFormat) -> AssetName {
+        AssetName(format!("asset.{}", format.extension()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Where an image item's picture is (§19.5, RS-2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageRef {
+    /// A copy in the item's own folder.
+    File(AssetName),
+    /// A file outside the project, by its absolute path.
+    Link(PathBuf),
+}
+
+impl ImageRef {
+    /// The `[image]` table's reference. A `file` that is not a plain name,
+    /// or a `link` that is not absolute, is none (SP-6).
+    fn from_toml(t: &dyn toml_edit::TableLike) -> Option<ImageRef> {
+        match t.get("file") {
+            Some(file) => AssetName::parse(file.as_str()?).map(ImageRef::File),
+            None => {
+                let link = PathBuf::from(t.get("link")?.as_str()?);
+                link.is_absolute().then_some(ImageRef::Link(link))
+            }
+        }
+    }
 }
 
 /// A finite freeform card position `(x, y)` in board logical pixels (§19.5, CD-7).
@@ -183,6 +232,9 @@ pub struct Item {
     /// Freeform card positions keyed by container or collection key (§19.5, CD-7).
     pub card_positions: BTreeMap<String, CardPos>,
     pub trash: Option<TrashInfo>,
+    /// An image item's picture; none for other kinds, and for an image item
+    /// whose reference cannot be used, which shows as missing.
+    pub image: Option<ImageRef>,
     pub(super) toml: DocumentMut,
     /// Exists in memory only: new, or recreated or recovered on load, and not
     /// yet queued for writing (AS-20).
@@ -207,6 +259,7 @@ impl Item {
             custom: BTreeMap::new(),
             card_positions: BTreeMap::new(),
             trash: None,
+            image: None,
             toml: DocumentMut::new(),
             memory_only: true,
         }
@@ -308,6 +361,16 @@ impl Item {
                 d.remove("trash");
             }
         }
+        if let Some(r) = &self.image {
+            let mut tbl = d.get("image").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
+            let (key, other, at) = match r {
+                ImageRef::File(name) => ("file", "link", name.as_str().to_string()),
+                ImageRef::Link(path) => ("link", "file", path.to_string_lossy().into_owned()),
+            };
+            tbl[key] = value(at);
+            tbl.remove(other);
+            d["image"] = TItem::Table(tbl);
+        }
         d.to_string()
     }
 
@@ -345,6 +408,10 @@ impl Item {
                 }
             }
         }
+        let image = match kind {
+            ItemKind::Image => d.get("image").and_then(|t| t.as_table_like()).and_then(ImageRef::from_toml),
+            _ => None,
+        };
         let mut card_positions = BTreeMap::new();
         if let Some(card_tbl) = d.get("card").and_then(|t| t.as_table_like()) {
             for (k, v) in card_tbl.iter() {
@@ -371,6 +438,7 @@ impl Item {
             custom,
             card_positions,
             trash,
+            image,
             toml: d,
             memory_only: false,
         })

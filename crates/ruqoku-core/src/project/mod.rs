@@ -8,6 +8,7 @@
 
 mod commands;
 mod custom;
+mod images;
 mod item;
 mod manifest;
 mod rescan;
@@ -27,7 +28,8 @@ pub use commands::{
     title_from_selection,
 };
 pub use custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomScalar, CustomValue};
-pub use item::{CardPos, IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
+pub use images::{ImageSource, NewImage};
+pub use item::{AssetName, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
 pub use manifest::{Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS};
 pub use rescan::{Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};

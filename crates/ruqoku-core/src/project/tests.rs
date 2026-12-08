@@ -3,6 +3,7 @@ use std::time::Duration;
 use super::*;
 use crate::doc::{Document, Pos};
 use crate::fsx;
+use crate::images::{ImageError, MAX_FILE_BYTES};
 use crate::save_queue::Timing;
 use crate::util;
 
@@ -2563,4 +2564,221 @@ fn trashed_members_keep_their_slots_across_collection_undo() {
     assert_eq!(p.manual_collection_members(&col), [c.clone(), a.clone()]);
     p.restore_from_trash(&b).unwrap();
     assert_eq!(p.manual_collection_members(&col), [c, b, a]);
+}
+
+fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([0, 128, 255, 255]))
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+fn add_image(p: &mut Project, image: NewImage) -> ItemId {
+    let research = p.manifest().research.clone();
+    p.add_images(vec![image], Place::LastIn(research)).unwrap().subject.unwrap()
+}
+
+fn copied_asset() -> Option<ImageRef> {
+    Some(ImageRef::File(AssetName::parse("asset.png").unwrap()))
+}
+
+#[test]
+fn added_pictures_are_copied_into_their_items() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let research = p.manifest().research.clone();
+    let (a, b) = (png_bytes(3, 2), png_bytes(5, 4));
+    let images = vec![NewImage::copy("一", a.clone()).unwrap(), NewImage::copy("二", b.clone()).unwrap()];
+    let o = p.add_images(images, Place::LastIn(research.clone())).unwrap();
+    assert_eq!(titles(&p, &research), ["一", "二"]);
+    assert_eq!(o.items, p.children(&research));
+    assert_eq!(o.subject.as_ref(), o.items.first());
+    flush(&p);
+    let first = &o.items[0];
+    assert_eq!(fs::read(p.item_dir(first).join("asset.png")).unwrap(), a);
+    let toml = fs::read_to_string(p.item_dir(first).join("item.toml")).unwrap();
+    assert!(toml.contains("[image]\nfile = \"asset.png\""), "{toml}");
+    let q = reopen(&p);
+    let it = q.item(first).unwrap();
+    assert_eq!((it.kind, it.image.clone()), (ItemKind::Image, copied_asset()));
+    let source = q.image_source(&o.items[1]).unwrap();
+    assert!(!source.linked);
+    assert_eq!(source.read().unwrap(), b);
+}
+
+#[test]
+fn a_copied_file_is_kept_by_its_content_not_its_name() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let outside = tmp();
+    let file = outside.join("photo.jpg");
+    fs::write(&file, png_bytes(4, 4)).unwrap();
+    let id = add_image(&mut p, NewImage::from_file(&file, false).unwrap());
+    flush(&p);
+    assert_eq!(p.item(&id).unwrap().title, "photo");
+    assert_eq!(p.item(&id).unwrap().image, copied_asset());
+    assert!(p.item_dir(&id).join("asset.png").is_file());
+}
+
+#[test]
+fn a_linked_picture_keeps_only_its_path() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let outside = tmp();
+    let file = outside.join("photo.png");
+    let bytes = png_bytes(4, 4);
+    fs::write(&file, &bytes).unwrap();
+    let id = add_image(&mut p, NewImage::from_file(&file, true).unwrap());
+    let q = reopen(&p);
+    assert_eq!(q.item(&id).unwrap().image, Some(ImageRef::Link(file.clone())));
+    let names: Vec<_> = fs::read_dir(q.item_dir(&id)).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(names, ["item.toml"]);
+    let toml = fs::read_to_string(q.item_dir(&id).join("item.toml")).unwrap();
+    assert!(toml.contains(&format!("link = \"{}\"", file.display())), "{toml}");
+    let source = q.image_source(&id).unwrap();
+    assert!(source.linked);
+    assert_eq!(source.read().unwrap(), bytes);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(source.read().err(), Some(ImageError::Missing));
+}
+
+#[test]
+fn a_file_over_50_mb_is_refused_before_it_is_read() {
+    let outside = tmp();
+    let file = outside.join("huge.png");
+    fs::File::create(&file).unwrap().set_len(MAX_FILE_BYTES + 1).unwrap();
+    for link in [false, true] {
+        assert_eq!(NewImage::from_file(&file, link).err(), Some(ImageError::TooLarge { bytes: MAX_FILE_BYTES + 1 }));
+    }
+    let text = outside.join("notes.png");
+    fs::write(&text, "not a picture").unwrap();
+    assert_eq!(NewImage::from_file(&text, true).err(), Some(ImageError::Unsupported));
+}
+
+#[test]
+fn adding_pictures_is_undone_to_the_trash_and_refused_in_the_manuscript() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let refused = p.add_images(vec![NewImage::copy("x", png_bytes(2, 2)).unwrap()], Place::LastIn(ms.clone()));
+    assert_eq!(refused.err(), Some(StoreError::NotForManuscript));
+    assert!(p.children(&ms).is_empty());
+    let id = add_image(&mut p, NewImage::copy("x", png_bytes(2, 2)).unwrap());
+    p.undo().unwrap().unwrap();
+    assert!(p.in_trash(&id));
+}
+
+#[test]
+fn an_image_reference_outside_its_folder_is_not_used() {
+    let cases = [
+        ("image", "file = \"../x.png\""),
+        ("image", "file = \"a/b.png\""),
+        ("image", "file = \".hidden\""),
+        ("image", "link = \"relative/x.png\""),
+        ("text", "file = \"asset.png\""),
+    ];
+    for (kind, table) in cases {
+        let s = format!("kind = \"{kind}\"\ntitle = \"x\"\norder = \"V\"\n\n[image]\n{table}\n");
+        let it = Item::from_toml(ItemId::parse("a").unwrap(), &s).unwrap();
+        assert_eq!(it.image, None, "{table}");
+        assert!(it.to_toml().contains(table), "{table}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copied_picture_that_is_a_link_is_not_read() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_image(&mut p, NewImage::copy("x", png_bytes(2, 2)).unwrap());
+    flush(&p);
+    let outside = tmp();
+    let elsewhere = outside.join("elsewhere.png");
+    fs::write(&elsewhere, png_bytes(3, 3)).unwrap();
+    let asset = p.item_dir(&id).join("asset.png");
+    fs::remove_file(&asset).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &asset).unwrap();
+    let source = p.image_source(&id).unwrap();
+    assert_eq!(source.read().err(), Some(ImageError::Redirected));
+    assert_eq!(source.thumbnail(64).err(), Some(ImageError::Redirected));
+}
+
+#[test]
+fn unknown_keys_in_an_image_table_survive_a_rewrite() {
+    let (dir, mut p) = new_project(Template::Blank);
+    let id = add_image(&mut p, NewImage::copy("x", png_bytes(2, 2)).unwrap());
+    flush(&p);
+    let path = p.item_dir(&id).join("item.toml");
+    let s = fs::read_to_string(&path).unwrap();
+    fs::write(&path, s.replace("file = \"asset.png\"", "file = \"asset.png\"\ncaption = \"kept\"")).unwrap();
+    let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+    p.rename(&id, "y").unwrap();
+    flush(&p);
+    let s = fs::read_to_string(&path).unwrap();
+    assert!(s.contains("caption = \"kept\"") && s.contains("file = \"asset.png\""), "{s}");
+}
+
+#[test]
+fn a_thumbnail_is_made_once_and_remade_when_the_picture_changes() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_image(&mut p, NewImage::copy("x", png_bytes(200, 100)).unwrap());
+    flush(&p);
+    let source = p.image_source(&id).unwrap();
+    let first = source.thumbnail(64).unwrap();
+    assert!(first.starts_with(p.root().join(".ruqoku").join("cache")), "{}", first.display());
+    let thumb = image::load_from_memory(&fs::read(&first).unwrap()).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (64, 32));
+    fs::write(&first, b"kept").unwrap();
+    assert_eq!(source.thumbnail(64).unwrap(), first);
+    assert_eq!(fs::read(&first).unwrap(), b"kept");
+    fs::write(&source.path, png_bytes(300, 100)).unwrap();
+    let second = source.thumbnail(64).unwrap();
+    assert_ne!(second, first);
+    assert!(!first.exists());
+    let thumb = image::load_from_memory(&fs::read(&second).unwrap()).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (64, 21));
+}
+
+#[test]
+fn relinking_a_picture_is_undoable() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_image(&mut p, NewImage::copy("x", png_bytes(2, 2)).unwrap());
+    let outside = tmp();
+    let file = outside.join("found.png");
+    fs::write(&file, png_bytes(3, 3)).unwrap();
+    p.relink_image(&id, &file).unwrap();
+    assert_eq!(p.item(&id).unwrap().image, Some(ImageRef::Link(file.clone())));
+    let q = reopen(&p);
+    assert_eq!(q.item(&id).unwrap().image, Some(ImageRef::Link(file.clone())));
+    let toml = fs::read_to_string(q.item_dir(&id).join("item.toml")).unwrap();
+    assert!(toml.contains("link = ") && !toml.contains("file = "), "{toml}");
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&id).unwrap().image, copied_asset());
+    assert_eq!(reopen(&p).item(&id).unwrap().image, copied_asset());
+    let research = p.manifest().research.clone();
+    assert_eq!(p.relink_image(&research, &file), Err(StoreError::NotImage));
+}
+
+#[test]
+fn interrupted_add_images_recovers() {
+    let bytes = png_bytes(3, 3);
+    crash_at_every_step(
+        || {
+            let (dir, p) = new_project(Template::Blank);
+            let research = p.manifest().research.clone();
+            drop(p);
+            (dir, research)
+        },
+        |p, research| {
+            let image = NewImage::copy("x", bytes.clone()).unwrap();
+            p.add_images(vec![image], Place::LastIn(research.clone())).unwrap().subject.unwrap()
+        },
+        |n, q, _, id, _| match q.item(id) {
+            Some(it) => {
+                assert_eq!(it.image, copied_asset(), "step {n}");
+                assert_eq!(q.image_source(id).unwrap().read().unwrap(), bytes, "step {n}");
+                true
+            }
+            None => {
+                assert!(!q.item_dir(id).exists(), "step {n}");
+                false
+            }
+        },
+    );
 }

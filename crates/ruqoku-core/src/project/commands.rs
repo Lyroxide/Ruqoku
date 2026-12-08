@@ -52,6 +52,8 @@ pub enum StoreError {
     EmptyName,
     #[error("another one has that name")]
     NameTaken,
+    #[error("the item is not an image")]
+    NotImage,
 }
 
 impl StoreError {
@@ -76,6 +78,7 @@ impl StoreError {
             StoreError::NotInTrash => "tree.error.not_in_trash",
             StoreError::EmptyName => "tree.error.empty_name",
             StoreError::NameTaken => "tree.error.name_taken",
+            StoreError::NotImage => "tree.error.not_image",
         }
     }
 }
@@ -306,7 +309,10 @@ impl Project {
         Ok((v, changed))
     }
 
-    fn transact<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, StoreError>) -> Result<(R, Touched), StoreError> {
+    pub(super) fn transact<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<R, StoreError>,
+    ) -> Result<(R, Touched), StoreError> {
         assert!(self.tx.is_none(), "nested transaction");
         self.tx = Some(Touched::default());
         let r = f(self);
