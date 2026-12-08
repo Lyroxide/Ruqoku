@@ -98,7 +98,22 @@ impl CardsView {
             return;
         }
         let board_key = BoardKey::for_subject(&self.subject);
-        match board_key.storage_key() {
+        let storage_key = board_key.storage_key();
+        let derived_to_pin: Vec<(ItemId, CardPos)> = {
+            let p = self.project.read(cx).project();
+            self.freeform_positions(cx)
+                .into_iter()
+                .filter(|(id, _)| {
+                    !moves.iter().any(|(m, _)| m == id)
+                        && match &storage_key {
+                            Some(key) => p.item(id).is_some_and(|it| !it.card_positions.contains_key(key)),
+                            None => !self.freeform.ephemeral.contains_key(id),
+                        }
+                })
+                .collect()
+        };
+        let moves = &[moves, derived_to_pin.as_slice()].concat();
+        match storage_key {
             Some(storage_key) => {
                 let unchanged = {
                     let p = self.project.read(cx).project();

@@ -195,14 +195,15 @@ impl CardsView {
                 }
             }
             LaneDropMode::MetadataOnly => {
-                if !meta_changes.is_empty() {
+                let on_board: Vec<ItemId> = items.iter().filter(|id| self.cards.contains(id)).cloned().collect();
+                if !on_board.is_empty() && !meta_changes.is_empty() {
                     match self
                         .project
-                        .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(items, None, &meta_changes)))
+                        .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(&on_board, None, &meta_changes)))
                     {
                         Ok(()) => {
                             self.refresh_cards(cx);
-                            self.select_kept(items, cx);
+                            self.select_kept(&on_board, cx);
                         }
                         Err(e) => self.refused(e, cx),
                     }
@@ -472,6 +473,7 @@ impl CardsView {
                     .min_w_0()
                     .h_full()
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .track_scroll(&self.lanes_scroll_x)
                     .child(lanes_board),
             );
@@ -480,6 +482,7 @@ impl CardsView {
             .id("cards-scroll")
             .size_full()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .child(row)
             .into_any_element()

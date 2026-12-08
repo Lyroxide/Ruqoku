@@ -1,6 +1,6 @@
 //! Pure layout, geometry, navigation and selection helpers for the Cards view (§6.2).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -595,12 +595,12 @@ pub fn lane_meta_changes(
             value: val.map(CustomValue::Choice),
         }],
         LaneField::Keywords => {
-            let mut out = Vec::new();
-            for kw in &cfg.keywords {
-                if val.as_deref() != Some(kw.as_str()) {
-                    out.push(MetaChange::RemoveKeyword(kw.clone()));
-                }
-            }
+            let target_rank = val
+                .as_ref()
+                .and_then(|k| cfg.keywords.iter().position(|kw| kw == k))
+                .unwrap_or(cfg.keywords.len());
+            let mut out: Vec<MetaChange> =
+                cfg.keywords[..target_rank].iter().map(|kw| MetaChange::RemoveKeyword(kw.clone())).collect();
             if let Some(k) = val {
                 out.push(MetaChange::AddKeyword(k));
             }
@@ -908,8 +908,9 @@ pub fn freeform_resolve_positions(
     out
 }
 
-/// Snaps card positions to a `(card_w + gap, card_h + gap)` grid anchored at `(min_x, min_y)`,
-/// preserving relative arrangement and resolving collisions without overlaps. Idempotent (CD-7).
+/// Snaps card positions to a `(card_w + gap, card_h + gap)` grid anchored at `(min_x, min_y)`.
+/// Each visual row gets its own grid row, and a card that lands on a taken cell moves right
+/// along its row, so reading order is kept and no cards overlap. Idempotent (CD-7).
 pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32) -> Vec<CardPos> {
     if positions.is_empty() {
         return Vec::new();
@@ -922,68 +923,52 @@ pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32) -> Ve
     let origin_x = positions.iter().map(|p| p.x()).reduce(f64::min).unwrap_or(pad64);
     let origin_y = positions.iter().map(|p| p.y()).reduce(f64::min).unwrap_or(pad64);
 
-    let mut order: Vec<usize> = (0..positions.len()).collect();
-    order.sort_by(|&a, &b| {
-        positions[a]
-            .y()
-            .total_cmp(&positions[b].y())
-            .then_with(|| positions[a].x().total_cmp(&positions[b].x()))
-            .then_with(|| a.cmp(&b))
-    });
-
-    let mut occupied: HashSet<(i64, i64)> = HashSet::with_capacity(positions.len());
-    let mut out = vec![CardPos::new(origin_x, origin_y).unwrap(); positions.len()];
-
-    for idx in order {
-        let gx = ((positions[idx].x() - origin_x) / step_x).round().max(0.0) as i64;
-        let gy = ((positions[idx].y() - origin_y) / step_y).round().max(0.0) as i64;
-        let (cx, cy) = if occupied.insert((gx, gy)) {
-            (gx, gy)
-        } else {
-            let mut best: Option<(i64, i64, i64)> = None;
-            let mut r = 1i64;
-            loop {
-                if let Some((best_d2, _, _)) = best
-                    && r * r >= best_d2
-                {
-                    break;
-                }
-                for dy in -r..=r {
-                    let ny = gy + dy;
-                    if ny < 0 {
-                        continue;
-                    }
-                    for dx in -r..=r {
-                        if dx.abs().max(dy.abs()) != r {
-                            continue;
-                        }
-                        let nx = gx + dx;
-                        if nx < 0 || occupied.contains(&(nx, ny)) {
-                            continue;
-                        }
-                        let d2 = dx * dx + dy * dy;
-                        let cand = (d2, ny, nx);
-                        if best.is_none_or(|b| cand < b) {
-                            best = Some(cand);
-                        }
-                    }
-                }
-                r += 1;
+    let mut out = positions.to_vec();
+    let mut prev_gy: Option<i64> = None;
+    for mut row in freeform_rows(positions, card_h) {
+        let mut gy = ((positions[row[0]].y() - origin_y) / step_y).round() as i64;
+        if let Some(p) = prev_gy {
+            gy = gy.max(p + 1);
+        }
+        prev_gy = Some(gy);
+        row.sort_by(|&a, &b| {
+            positions[a]
+                .x()
+                .total_cmp(&positions[b].x())
+                .then_with(|| positions[a].y().total_cmp(&positions[b].y()))
+                .then_with(|| a.cmp(&b))
+        });
+        let mut prev_gx: Option<i64> = None;
+        for idx in row {
+            let mut gx = ((positions[idx].x() - origin_x) / step_x).round() as i64;
+            if let Some(p) = prev_gx {
+                gx = gx.max(p + 1);
             }
-            let (_, ny, nx) = best.expect("unoccupied non-negative grid cell exists");
-            occupied.insert((nx, ny));
-            (nx, ny)
-        };
-        let x = origin_x + cx as f64 * step_x;
-        let y = origin_y + cy as f64 * step_y;
-        out[idx] = CardPos::new(x, y).unwrap_or(positions[idx]);
+            prev_gx = Some(gx);
+            out[idx] = CardPos::new(origin_x + gx as f64 * step_x, origin_y + gy as f64 * step_y).unwrap_or(positions[idx]);
+        }
     }
-
     out
 }
 
-/// Orders cards into visual rows (clustering cards within `card_h * 0.5` vertically of
-/// each row's topmost card) sorted LTR or RTL within each row, top to bottom (CD-7).
+/// Groups card indices into visual rows, top to bottom. A card joins the current row when
+/// it is within `card_h * 0.5` of that row's topmost card (CD-7).
+fn freeform_rows(positions: &[CardPos], card_h: f32) -> Vec<Vec<usize>> {
+    let mut by_y: Vec<usize> = (0..positions.len()).collect();
+    by_y.sort_by(|&a, &b| positions[a].y().total_cmp(&positions[b].y()).then_with(|| a.cmp(&b)));
+    let threshold = f64::from(if card_h.is_finite() { card_h.max(0.0) } else { 0.0 }) * 0.5;
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for idx in by_y {
+        let y = positions[idx].y();
+        match rows.last_mut() {
+            Some(row) if (y - positions[row[0]].y()).abs() <= threshold => row.push(idx),
+            _ => rows.push(vec![idx]),
+        }
+    }
+    rows
+}
+
+/// Orders cards by visual row, top to bottom, and LTR or RTL within each row (CD-7).
 pub fn freeform_reading_order(
     cards: &[ItemId],
     positions: &[CardPos],
@@ -991,40 +976,8 @@ pub fn freeform_reading_order(
     rtl: bool,
 ) -> Vec<ItemId> {
     let n = cards.len().min(positions.len());
-    if n == 0 {
-        return Vec::new();
-    }
-    let mut by_y: Vec<usize> = (0..n).collect();
-    by_y.sort_by(|&a, &b| {
-        positions[a]
-            .y()
-            .total_cmp(&positions[b].y())
-            .then_with(|| {
-                if rtl {
-                    positions[b].x().total_cmp(&positions[a].x())
-                } else {
-                    positions[a].x().total_cmp(&positions[b].x())
-                }
-            })
-            .then_with(|| a.cmp(&b))
-    });
-
-    let threshold = f64::from(if card_h.is_finite() { card_h.max(0.0) } else { 0.0 }) * 0.5;
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    for idx in by_y {
-        let y = positions[idx].y();
-        let same_row = rows
-            .last()
-            .is_some_and(|row| (y - positions[row[0]].y()).abs() <= threshold);
-        if same_row {
-            rows.last_mut().unwrap().push(idx);
-        } else {
-            rows.push(vec![idx]);
-        }
-    }
-
     let mut out = Vec::with_capacity(n);
-    for mut row in rows {
+    for mut row in freeform_rows(&positions[..n], card_h) {
         row.sort_by(|&a, &b| {
             let cmp_x = if rtl {
                 positions[b].x().total_cmp(&positions[a].x())
@@ -1035,9 +988,7 @@ pub fn freeform_reading_order(
                 .then_with(|| positions[a].y().total_cmp(&positions[b].y()))
                 .then_with(|| a.cmp(&b))
         });
-        for idx in row {
-            out.push(cards[idx].clone());
-        }
+        out.extend(row.into_iter().map(|idx| cards[idx].clone()));
     }
     out
 }
@@ -1480,6 +1431,11 @@ mod tests {
         assert_eq!(to_kw2, vec![MetaChange::RemoveKeyword(kw1.clone()), MetaChange::AddKeyword(kw2.clone())]);
         p.move_and_set_meta(std::slice::from_ref(&s1), None, &to_kw2).unwrap();
         assert_eq!(p.item(&s1).unwrap().keywords, vec![kw2.clone(), kw_extra.clone()]);
+        assert_eq!(
+            lane_meta_changes(p.manifest(), &kw_cfg, &LaneId::Value(kw1.clone())),
+            vec![MetaChange::AddKeyword(kw1.clone())],
+            "keywords ranked below the target lane stay"
+        );
 
         let to_unassigned = lane_meta_changes(p.manifest(), &kw_cfg, &LaneId::Unassigned);
         assert_eq!(
@@ -1615,6 +1571,33 @@ mod tests {
         assert_eq!(tidied[2], CardPos::new(680.0, 40.0).unwrap(), "gap at col 2 preserved");
         assert_eq!(tidied[3], CardPos::new(50.0, 200.0).unwrap());
         assert_eq!(freeform_tidy(&tidied, layout, 20.0), tidied, "tidy must be idempotent");
+        let side_by_side = [
+            CardPos::new(139.0, 20.0).unwrap(),
+            CardPos::new(373.0, 30.0).unwrap(),
+            CardPos::new(20.0, 350.0).unwrap(),
+        ];
+        let snapped = freeform_tidy(&side_by_side, CardsLayout::default(), 20.0);
+        assert_eq!(
+            (snapped[0], snapped[1]),
+            (CardPos::new(256.0, 20.0).unwrap(), CardPos::new(492.0, 20.0).unwrap()),
+            "a collision keeps the right-hand card on the right"
+        );
+        let crowded = [
+            CardPos::new(139.0, 20.0).unwrap(),
+            CardPos::new(373.0, 20.0).unwrap(),
+            CardPos::new(492.0, 19.0).unwrap(),
+            CardPos::new(20.0, 350.0).unwrap(),
+        ];
+        let snapped = freeform_tidy(&crowded, CardsLayout::default(), 20.0);
+        assert_eq!(
+            snapped[..3],
+            [
+                CardPos::new(256.0, 19.0).unwrap(),
+                CardPos::new(492.0, 19.0).unwrap(),
+                CardPos::new(728.0, 19.0).unwrap(),
+            ],
+            "a crowded row keeps its left-right order"
+        );
         for i in 0..tidied.len() {
             for j in (i + 1)..tidied.len() {
                 let (a, b) = (tidied[i], tidied[j]);
@@ -1635,6 +1618,18 @@ mod tests {
         assert_eq!(
             freeform_reading_order(&four_cards, &jittered, 150.0, false),
             vec![c1.clone(), c0.clone(), c3.clone(), c2.clone()]
+        );
+        let split_row = [
+            CardPos::new(20.0, 20.0).unwrap(),
+            CardPos::new(500.0, 100.0).unwrap(),
+            CardPos::new(260.0, 102.0).unwrap(),
+        ];
+        let (_, default_h) = CardsLayout::default().card_size();
+        let tidied_row = freeform_tidy(&split_row, CardsLayout::default(), 20.0);
+        assert_eq!(
+            freeform_reading_order(&four_cards[..3], &tidied_row, default_h, false),
+            freeform_reading_order(&four_cards[..3], &split_row, default_h, false),
+            "Tidy keeps the order Apply order reads"
         );
         assert_eq!(
             freeform_reading_order(&four_cards, &jittered, 150.0, true),

@@ -8650,6 +8650,12 @@ fn cards_lanes_multi_selection_and_collections_cd9(cx: &mut TestAppContext) {
         vec![f.a.clone(), f.b.clone(), c.clone()],
         "CD-9: multi-selection never reorders manuscript"
     );
+    multi.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&f.b), cx));
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().item(&f.b).unwrap().label.clone()),
+        None,
+        "an item dropped from outside a multi-selection board keeps its label"
+    );
 
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| {
@@ -8759,6 +8765,36 @@ fn cards_freeform_move_persist_reload_and_new_card_cd7(cx: &mut TestAppContext) 
     assert_eq!(created_pos, expected_spot, "CD-7: new card placed at next free spot near selected card");
 
     win2.close(cx);
+}
+
+#[gpui::test]
+fn cards_freeform_first_move_leaves_other_cards_in_place_cd7(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
+    use ruqoku_core::project::CardPos;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let before = cards.read_with(cx, |v, cx| v.freeform_positions(cx));
+
+    let far = CardPos::new(900.0, 600.0).unwrap();
+    cards.update(cx, |v, cx| v.move_freeform_cards(&[(f.a.clone(), far)], cx));
+    assert_eq!(
+        cards.read_with(cx, |v, cx| v.freeform_positions(cx)),
+        vec![(f.a.clone(), far), before[1].clone()],
+        "CD-7: moving one card on a fresh board leaves the others where they were"
+    );
+
+    win.close(cx);
 }
 
 #[gpui::test]
