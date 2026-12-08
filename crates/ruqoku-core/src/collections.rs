@@ -4,12 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
-use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item as TItem, Table, Value, value};
 
-use crate::count;
-use crate::project::{CustomFieldKind, CustomNumber, CustomValue, Item, ItemId, ItemKind, Project, TextKind};
+use crate::project::{CustomFieldKind, CustomNumber, CustomValue, Item, ItemId, ItemKind, Project};
 use crate::search::{Field, Matcher, Query};
 use crate::timestamp::{self, Day, Timestamp};
 use crate::util;
@@ -764,46 +762,6 @@ pub struct EvalData {
     pub modified: HashMap<ItemId, Timestamp>,
 }
 
-impl EvalData {
-    /// Reads only the fields marked in `needs` for every non-trash, non-root item.
-    pub fn load_from_project(project: &Project, needs: &EvalNeeds) -> Self {
-        let mut data = EvalData::default();
-        if !needs.needs_disk() {
-            return data;
-        }
-        let basis = project.manifest().primary_count;
-        for id in non_trash_items(project) {
-            if (needs.text || needs.chars) && project.is_document(&id)
-                && let Ok(body) = project.body_file(&id).read()
-            {
-                if needs.text {
-                    let plain = body
-                        .doc
-                        .paragraphs()
-                        .iter()
-                        .map(|p| p.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    data.texts.insert(id.clone(), plain);
-                }
-                if needs.chars {
-                    data.chars.insert(id.clone(), count::count_document(&body.doc).primary(basis));
-                }
-            }
-            if needs.synopsis && let Ok(s) = project.plain_file(&id, TextKind::Synopsis).read() {
-                data.synopses.insert(id.clone(), s);
-            }
-            if needs.notes && let Ok(s) = project.plain_file(&id, TextKind::Notes).read() {
-                data.notes.insert(id.clone(), s);
-            }
-            if needs.modified && let Some(ts) = Project::latest_change(&project.item_dir(&id)) {
-                data.modified.insert(id.clone(), ts);
-            }
-        }
-        data
-    }
-}
-
 fn non_trash_items(project: &Project) -> Vec<ItemId> {
     let trash = &project.manifest().trash;
     let mut out = Vec::new();
@@ -822,7 +780,6 @@ fn non_trash_items(project: &Project) -> Vec<ItemId> {
 
 enum CompiledRule<'a> {
     TextContains { field: TextRuleField, negate: bool, matcher: Option<Matcher> },
-    TextMatches { field: TextRuleField, regex: Option<Regex> },
     CustomContains { field_id: &'a str, negate: bool, matcher: Option<Matcher> },
     Direct(&'a Rule),
 }
@@ -840,11 +797,10 @@ impl<'a> CompiledRule<'a> {
                 negate: true,
                 matcher: Matcher::new(&Query::new(value)).ok(),
             },
-            Rule::Text { field, op: TextRuleOp::Matches, value } => CompiledRule::TextMatches {
+            Rule::Text { field, op: TextRuleOp::Matches, value } => CompiledRule::TextContains {
                 field: *field,
-                regex: (!value.is_empty())
-                    .then(|| RegexBuilder::new(value).size_limit(1 << 22).build().ok())
-                    .flatten(),
+                negate: false,
+                matcher: Matcher::new(&Query { regex: true, ..Query::new(value) }).ok(),
             },
             Rule::CustomField { field_id, op: CustomRuleOp::Contains(value) } => CompiledRule::CustomContains {
                 field_id,
@@ -864,12 +820,8 @@ impl<'a> CompiledRule<'a> {
         match self {
             CompiledRule::TextContains { field, negate, matcher } => {
                 let haystack = text_field_value(item, *field, data);
-                let found = matcher.as_ref().is_some_and(|m| !m.find_in(haystack).is_empty());
+                let found = matcher.as_ref().is_some_and(|m| m.is_match(haystack));
                 if *negate { !found } else { found }
-            }
-            CompiledRule::TextMatches { field, regex } => {
-                let haystack = text_field_value(item, *field, data);
-                regex.as_ref().is_some_and(|re| re.is_match(haystack))
             }
             CompiledRule::CustomContains { field_id, negate, matcher } => {
                 let Some(field) = project.manifest().custom_field(field_id) else {
@@ -1142,7 +1094,7 @@ pub fn rules_from_search(
     let excluded: Vec<ItemId> = active_roots.iter().filter(|r| skip_roots.contains(*r)).cloned().collect();
     let included: Vec<ItemId> = active_roots.iter().filter(|r| !skip_roots.contains(*r)).cloned().collect();
 
-    if excluded.is_empty() {
+    if excluded.is_empty() || field_rules.is_empty() {
         let match_mode = if field_rules.len() > 1 { MatchMode::Any } else { MatchMode::All };
         return SearchRules { match_mode, rules: field_rules, root_scope_omitted: false };
     }
@@ -1171,7 +1123,6 @@ mod tests {
 
     use super::*;
     use crate::i18n::Lang;
-    use crate::notation::read_document;
     use crate::project::{
         COLLECTIONS, CustomFieldType, MetaChange, Place, Repair, RepairKind, StoreError, Template, ValueKind,
         WritingMode,
@@ -1461,6 +1412,19 @@ query = "x > 1"
         assert_eq!(
             eval(
                 MatchMode::All,
+                &[Rule::Text { field: TextRuleField::Title, op: TextRuleOp::Matches, value: r"^episode \d$".into() }],
+            ),
+            vec![ep1.clone(), ep2.clone()],
+            "a regular expression matches as Find's does by default, ignoring case"
+        );
+        assert_eq!(
+            eval(MatchMode::All, &[Rule::Text { field: TextRuleField::Synopsis, op: TextRuleOp::Matches, value: "^$".into() }]),
+            vec![ch1.clone(), ep2.clone(), note.clone(), img.clone()],
+            "an empty match finds the items with no synopsis"
+        );
+        assert_eq!(
+            eval(
+                MatchMode::All,
                 &[
                     Rule::Location { op: LocationRuleOp::Inside, container: ch1.clone() },
                     Rule::Text { field: TextRuleField::Text, op: TextRuleOp::NotContains, value: "雨".into() },
@@ -1677,52 +1641,6 @@ query = "x > 1"
     }
 
     #[test]
-    fn eval_needs_and_load_from_project_read_only_requested_disk_fields() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Project::create(dir.path(), "DiskTest", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
-        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
-        let ms = p.manifest().manuscript.clone();
-        let ep = p.create_item(ItemKind::Text, "第一話", Place::LastIn(ms)).unwrap();
-        p.save_text(&ep, read_document("｜鏤刻《るこく》の街\n静かな夜"), Vec::new());
-        p.save_plain(&ep, TextKind::Synopsis, "旅の始まり");
-        p.save_plain(&ep, TextKind::Notes, "確認事項");
-        flush(&p);
-
-        let mem_only = EvalNeeds::for_rules(&[
-            Rule::Status(RefRuleOp::IsNot("st-04".into())),
-            Rule::Target(TargetRuleOp::IsSet),
-        ]);
-        assert!(!mem_only.needs_disk());
-        let empty = EvalData::load_from_project(&p, &mem_only);
-        assert!(empty.texts.is_empty() && empty.chars.is_empty() && empty.modified.is_empty());
-
-        let disk_rules = vec![
-            Rule::Text { field: TextRuleField::Text, op: TextRuleOp::Contains, value: "鏤刻の街".into() },
-            Rule::Text { field: TextRuleField::Synopsis, op: TextRuleOp::Contains, value: "旅".into() },
-            Rule::Text { field: TextRuleField::Notes, op: TextRuleOp::Contains, value: "確認".into() },
-            Rule::Target(TargetRuleOp::IsNotMet),
-            Rule::Timestamp { field: TimeRuleField::Modified, op: TimeRuleOp::WithinDays(1) },
-        ];
-        let needs = EvalNeeds::for_rules(&disk_rules);
-        assert!(needs.text && needs.synopsis && needs.notes && needs.chars && needs.modified);
-        let data = EvalData::load_from_project(&p, &needs);
-        assert_eq!(data.texts.get(&ep).map(String::as_str), Some("鏤刻の街\n静かな夜"));
-        assert_eq!(data.synopses.get(&ep).map(String::as_str), Some("旅の始まり"));
-        assert_eq!(data.notes.get(&ep).map(String::as_str), Some("確認事項"));
-        assert_eq!(data.chars.get(&ep).copied(), Some(8));
-        assert!(data.modified.contains_key(&ep));
-
-        let matches = evaluate_rules(
-            &p,
-            MatchMode::All,
-            &[Rule::Text { field: TextRuleField::Text, op: TextRuleOp::Contains, value: "鏤刻の街".into() }],
-            &data,
-            Timestamp::now(),
-        );
-        assert_eq!(matches, vec![ep]);
-    }
-
-    #[test]
     fn recently_edited_orders_descending_tie_breaks_by_id_and_caps_at_limit() {
         let dir = tempfile::tempdir().unwrap();
         let root = Project::create(dir.path(), "Recent", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
@@ -1786,6 +1704,9 @@ query = "x > 1"
                 Rule::Location { op: LocationRuleOp::Inside, container: ms.clone() },
             ]
         );
+
+        let no_keyword = rules_from_search(&Query::new("該当なし"), &[Field::Keywords], &skip_rs, &p);
+        assert!(no_keyword.rules.is_empty(), "a scope alone would match every item in it");
 
         let res = rules_from_search(&q, &[Field::Title, Field::Text], &skip_rs, &p);
         assert_eq!(res.match_mode, MatchMode::Any);
@@ -1896,9 +1817,6 @@ query = "x > 1"
         let missing = ItemId::parse("missing").unwrap();
         assert_eq!(p.add_to_collection(&c1, &[b.clone(), c.clone(), a.clone(), ms.clone(), missing]).unwrap(), 2);
         assert_eq!(p.manual_collection_members(&c1), vec![a.clone(), b.clone(), c.clone()]);
-
-        p.reorder_collections(&[c2.clone(), c1.clone()]).unwrap();
-        assert_eq!(p.collections().iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["col-02", "col-01"]);
 
         p.move_to_trash(std::slice::from_ref(&b)).unwrap();
         assert_eq!(p.manual_collection_members(&c1), vec![a.clone(), c.clone()]);

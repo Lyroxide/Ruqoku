@@ -112,7 +112,7 @@ struct RuleRow {
 }
 
 enum CollectionEditorKind {
-    Manual { items: Vec<ItemId> },
+    Manual,
     Rules { match_mode: MatchMode, rules: Vec<RuleRow> },
 }
 
@@ -284,7 +284,7 @@ impl CollectionsPanel {
             s.select_all(window, cx);
         });
         let kind = match kind {
-            CollectionKind::Manual { items } => CollectionEditorKind::Manual { items },
+            CollectionKind::Manual { .. } => CollectionEditorKind::Manual,
             CollectionKind::Rules { match_mode, rules } => {
                 let manifest = self.project.read(cx).project().manifest().clone();
                 let rows = rules.iter().map(|r| RuleRow::from_rule(r, &manifest, window, cx)).collect();
@@ -332,7 +332,15 @@ impl CollectionsPanel {
                 }
                 CollectionKind::Rules { match_mode: *match_mode, rules: parsed }
             }
-            CollectionEditorKind::Manual { items } => CollectionKind::Manual { items: items.clone() },
+            // Members added or moved while the editor is open stay.
+            CollectionEditorKind::Manual => {
+                let live = ed.id.as_deref().and_then(|id| self.project.read(cx).project().collection(id));
+                let items = match live.map(|c| &c.kind) {
+                    Some(CollectionKind::Manual { items }) => items.clone(),
+                    _ => Vec::new(),
+                };
+                CollectionKind::Manual { items }
+            }
         };
         let color = ed.color.clone();
         let existing_id = ed.id.clone();
@@ -667,7 +675,16 @@ impl CollectionsPanel {
                 (rc, sc, list)
             });
 
-        let mut list = div().flex_none().flex().flex_col().py_1().border_b_1().border_color(c.border);
+        let mut list = div()
+            .id("col-list")
+            .flex_none()
+            .max_h(px(COLLECTION_ROW * 8.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .py_1()
+            .border_b_1()
+            .border_color(c.border);
 
         for (col_ref, id_str, icon, label, count) in [
             (
@@ -732,6 +749,7 @@ impl CollectionsPanel {
             let weak_menu = weak.clone();
             let row = div()
                 .id(SharedString::from(format!("col-user-{}", col.id)))
+                .debug_selector(|| format!("col-user-{}", col.id))
                 .role(Role::ListBoxOption)
                 .aria_label(col.name.clone())
                 .aria_selected(selected)

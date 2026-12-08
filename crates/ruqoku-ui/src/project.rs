@@ -874,7 +874,10 @@ impl ProjectModel {
                         self.insert_doc(id, doc.clone(), false, cx);
                         cx.emit(ProjectEvent::Loaded(id.clone(), None));
                     }
-                    None => {}
+                    None => {
+                        self.counts.disk.insert(id.clone(), count::count_document(doc));
+                        self.counts.manuscript_stats = None;
+                    }
                 }
             }
             self.touch_modified(id);
@@ -1232,43 +1235,6 @@ impl ProjectModel {
         }
     }
 
-    pub fn collection_members_cached(&self, col: &CollectionRef) -> Vec<ItemId> {
-        match col {
-            CollectionRef::User(id) => {
-                let Some(collection) = self.project.collection(id) else {
-                    return Vec::new();
-                };
-                match &collection.kind {
-                    CollectionKind::Manual { .. } => self.project.manual_collection_members(id),
-                    CollectionKind::Rules { match_mode, rules } => {
-                        let rev = self.project.revision();
-                        let eval_gen = self.eval_gen;
-                        if let Some(entry) = self.rule_eval_cache.get(id)
-                            && entry.revision == rev
-                            && entry.eval_gen == eval_gen
-                        {
-                            return entry.items.clone();
-                        }
-                        if !EvalNeeds::for_rules(rules).needs_disk() {
-                            return collections::evaluate_rules(
-                                &self.project,
-                                *match_mode,
-                                rules,
-                                &EvalData::default(),
-                                Timestamp::now(),
-                            );
-                        }
-                        self.rule_eval_cache.get(id).map(|e| e.items.clone()).unwrap_or_default()
-                    }
-                }
-            }
-            CollectionRef::RecentlyEdited => {
-                collections::recently_edited(&self.project, &self.modified_times, RECENTLY_EDITED_LIMIT)
-            }
-            CollectionRef::SearchResults => self.visible_search_results(),
-        }
-    }
-
     fn visible_search_results(&self) -> Vec<ItemId> {
         self.search_results
             .iter()
@@ -1284,19 +1250,52 @@ impl ProjectModel {
         rules: &[collections::Rule],
         cx: &mut Context<Self>,
     ) -> Vec<ItemId> {
+        let key = (self.project.revision(), self.eval_gen);
+        if self.rule_eval_pending.get(id) != Some(&key)
+            && let Some(read) = self.read_rule_members(id, match_mode, rules, cx)
+        {
+            self.rule_eval_pending.insert(id.to_string(), key);
+            read.detach();
+        }
+        self.rule_eval_cache.get(id).map(|e| e.items.clone()).unwrap_or_default()
+    }
+
+    /// Reads what rule-based collections need from files, for those whose
+    /// members are not cached; export waits for the tasks so that it does
+    /// not take stale members (CL-2).
+    pub fn read_collections(&mut self, cx: &mut Context<Self>) -> Vec<Task<()>> {
+        let mut rule_based = Vec::new();
+        for c in self.project.collections() {
+            if let CollectionKind::Rules { match_mode, rules } = &c.kind {
+                rule_based.push((c.id.clone(), *match_mode, rules.clone()));
+            }
+        }
+        rule_based.into_iter().filter_map(|(id, mode, rules)| self.read_rule_members(&id, mode, &rules, cx)).collect()
+    }
+
+    /// Evaluates a rule-based collection from what is in memory, or starts
+    /// reading what its rules need from files and caches the members once
+    /// read (CL-2). `None` when the members are cached already.
+    fn read_rule_members(
+        &mut self,
+        id: &str,
+        match_mode: collections::MatchMode,
+        rules: &[collections::Rule],
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
         let rev = self.project.revision();
         let eval_gen = self.eval_gen;
         if let Some(entry) = self.rule_eval_cache.get(id)
             && entry.revision == rev
             && entry.eval_gen == eval_gen
         {
-            return entry.items.clone();
+            return None;
         }
         let needs = EvalNeeds::for_rules(rules);
         if !needs.needs_disk() {
             let items = collections::evaluate_rules(&self.project, match_mode, rules, &EvalData::default(), Timestamp::now());
-            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { revision: rev, eval_gen, items: items.clone() });
-            return items;
+            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { revision: rev, eval_gen, items });
+            return None;
         }
 
         let basis = self.project.manifest().primary_count;
@@ -1345,109 +1344,103 @@ impl ProjectModel {
             && missing_modified.is_empty()
         {
             let items = collections::evaluate_rules(&self.project, match_mode, rules, &data, Timestamp::now());
-            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { revision: rev, eval_gen, items: items.clone() });
-            return items;
+            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { revision: rev, eval_gen, items });
+            return None;
         }
 
-        if self.rule_eval_pending.get(id) != Some(&(rev, eval_gen)) {
-            self.rule_eval_pending.insert(id.to_string(), (rev, eval_gen));
-            let col_id = id.to_string();
-            let scanned_all_modified = needs.modified && !self.modified_seeded;
-            let read = cx.background_spawn(async move {
-                let mut texts = HashMap::new();
-                let mut counts = HashMap::new();
-                for (item_id, file) in missing_body {
-                    if let Ok(body) = file.read() {
-                        if needs.text {
-                            texts.insert(item_id.clone(), doc_plain_text(&body.doc));
-                        }
-                        if needs.chars {
-                            counts.insert(item_id, count::count_document(&body.doc));
-                        }
-                    }
-                }
-                let mut synopses = HashMap::new();
-                for (item_id, file) in missing_synopsis {
-                    if let Ok(s) = file.read() {
-                        synopses.insert(item_id, s);
-                    }
-                }
-                let mut notes = HashMap::new();
-                for (item_id, file) in missing_notes {
-                    if let Ok(s) = file.read() {
-                        notes.insert(item_id, s);
-                    }
-                }
-                let mut modified = HashMap::new();
-                for (item_id, dir) in missing_modified {
-                    if let Some(ts) = Project::latest_change(&dir) {
-                        modified.insert(item_id, ts);
-                    }
-                }
-                (texts, counts, synopses, notes, modified)
-            });
-            cx.spawn(async move |this, cx| {
-                let (texts, counts, synopses, notes, modified) = read.await;
-                let _ = this.update(cx, |m, cx| {
-                    if m.rule_eval_pending.get(&col_id) == Some(&(rev, eval_gen)) {
-                        m.rule_eval_pending.remove(&col_id);
-                    }
-                    for (item_id, c) in &counts {
-                        if !m.docs.contains_key(item_id) {
-                            m.counts.disk.entry(item_id.clone()).or_insert(*c);
-                        }
-                    }
-                    if scanned_all_modified {
-                        m.modified_seeded = true;
-                    }
-                    for (item_id, ts) in modified {
-                        m.modified_times
-                            .entry(item_id)
-                            .and_modify(|cur| {
-                                if ts > *cur {
-                                    *cur = ts;
-                                }
-                            })
-                            .or_insert(ts);
-                    }
-                    let Some(col) = m.project.collection(&col_id).cloned() else {
-                        return;
-                    };
-                    let CollectionKind::Rules { match_mode, rules } = &col.kind else {
-                        return;
-                    };
-                    let needs = EvalNeeds::for_rules(rules);
-                    let basis = m.project.manifest().primary_count;
-                    let mut eval_data = EvalData {
-                        texts,
-                        synopses,
-                        notes,
-                        chars: HashMap::new(),
-                        modified: if needs.modified { m.modified_times.clone() } else { HashMap::new() },
-                    };
+        let col_id = id.to_string();
+        let scanned_all_modified = needs.modified && !self.modified_seeded;
+        let read = cx.background_spawn(async move {
+            let mut texts = HashMap::new();
+            let mut counts = HashMap::new();
+            for (item_id, file) in missing_body {
+                if let Ok(body) = file.read() {
                     if needs.text {
-                        for (item_id, doc_entity) in &m.docs {
-                            eval_data.texts.insert(item_id.clone(), doc_plain_text(doc_entity.read(cx).doc()));
-                        }
+                        texts.insert(item_id.clone(), doc_plain_text(&body.doc));
                     }
                     if needs.chars {
-                        for item_id in non_trash_items(&m.project) {
-                            if m.project.is_document(&item_id)
-                                && let Some(c) = m.counts(&item_id, cx).or_else(|| counts.get(&item_id).copied())
-                            {
-                                eval_data.chars.insert(item_id, c.primary(basis));
+                        counts.insert(item_id, count::count_document(&body.doc));
+                    }
+                }
+            }
+            let mut synopses = HashMap::new();
+            for (item_id, file) in missing_synopsis {
+                if let Ok(s) = file.read() {
+                    synopses.insert(item_id, s);
+                }
+            }
+            let mut notes = HashMap::new();
+            for (item_id, file) in missing_notes {
+                if let Ok(s) = file.read() {
+                    notes.insert(item_id, s);
+                }
+            }
+            let mut modified = HashMap::new();
+            for (item_id, dir) in missing_modified {
+                if let Some(ts) = Project::latest_change(&dir) {
+                    modified.insert(item_id, ts);
+                }
+            }
+            (texts, counts, synopses, notes, modified)
+        });
+        Some(cx.spawn(async move |this, cx| {
+            let (texts, counts, synopses, notes, modified) = read.await;
+            let _ = this.update(cx, |m, cx| {
+                if m.rule_eval_pending.get(&col_id) == Some(&(rev, eval_gen)) {
+                    m.rule_eval_pending.remove(&col_id);
+                }
+                for (item_id, c) in &counts {
+                    if !m.docs.contains_key(item_id) {
+                        m.counts.disk.entry(item_id.clone()).or_insert(*c);
+                    }
+                }
+                if scanned_all_modified {
+                    m.modified_seeded = true;
+                }
+                for (item_id, ts) in modified {
+                    m.modified_times
+                        .entry(item_id)
+                        .and_modify(|cur| {
+                            if ts > *cur {
+                                *cur = ts;
                             }
+                        })
+                        .or_insert(ts);
+                }
+                let Some(col) = m.project.collection(&col_id).cloned() else {
+                    return;
+                };
+                let CollectionKind::Rules { match_mode, rules } = &col.kind else {
+                    return;
+                };
+                let needs = EvalNeeds::for_rules(rules);
+                let basis = m.project.manifest().primary_count;
+                let mut eval_data = EvalData {
+                    texts,
+                    synopses,
+                    notes,
+                    chars: HashMap::new(),
+                    modified: if needs.modified { m.modified_times.clone() } else { HashMap::new() },
+                };
+                if needs.text {
+                    for (item_id, doc_entity) in &m.docs {
+                        eval_data.texts.insert(item_id.clone(), doc_plain_text(doc_entity.read(cx).doc()));
+                    }
+                }
+                if needs.chars {
+                    for item_id in non_trash_items(&m.project) {
+                        if m.project.is_document(&item_id)
+                            && let Some(c) = m.counts(&item_id, cx).or_else(|| counts.get(&item_id).copied())
+                        {
+                            eval_data.chars.insert(item_id, c.primary(basis));
                         }
                     }
-                    let items = collections::evaluate_rules(&m.project, *match_mode, rules, &eval_data, Timestamp::now());
-                    m.rule_eval_cache.insert(col_id, RuleEvalEntry { revision: rev, eval_gen, items });
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-
-        self.rule_eval_cache.get(id).map(|e| e.items.clone()).unwrap_or_default()
+                }
+                let items = collections::evaluate_rules(&m.project, *match_mode, rules, &eval_data, Timestamp::now());
+                m.rule_eval_cache.insert(col_id, RuleEvalEntry { revision: rev, eval_gen, items });
+                cx.notify();
+            });
+        }))
     }
 
     pub fn create_collection(
@@ -1486,14 +1479,6 @@ impl ProjectModel {
         if r.is_ok() {
             self.rule_eval_cache.remove(id);
             self.rule_eval_pending.remove(id);
-            cx.notify();
-        }
-        r
-    }
-
-    pub fn reorder_collections(&mut self, ids: &[String], cx: &mut Context<Self>) -> Result<(), StoreError> {
-        let r = self.project.reorder_collections(ids);
-        if r.is_ok() {
             cx.notify();
         }
         r

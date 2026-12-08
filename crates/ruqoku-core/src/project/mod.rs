@@ -804,39 +804,6 @@ impl Project {
         Ok(())
     }
 
-    /// Reorders user collections according to `ids`. Any existing collection
-    /// omitted from `ids` stays at the end in its prior relative order.
-    pub fn reorder_collections(&mut self, ids: &[String]) -> Result<(), StoreError> {
-        for id in ids {
-            if !self.collections.collections.iter().any(|c| c.id == *id) {
-                return Err(StoreError::UnknownValue);
-            }
-        }
-        let mut by_id: HashMap<String, Collection> = self
-            .collections
-            .collections
-            .iter()
-            .cloned()
-            .map(|c| (c.id.clone(), c))
-            .collect();
-        let mut next = Vec::with_capacity(self.collections.collections.len());
-        for id in ids {
-            if let Some(col) = by_id.remove(id) {
-                next.push(col);
-            }
-        }
-        for col in &self.collections.collections {
-            if let Some(rest) = by_id.remove(&col.id) {
-                next.push(rest);
-            }
-        }
-        if next != self.collections.collections {
-            self.collections.collections = next;
-            self.save_collections();
-        }
-        Ok(())
-    }
-
     /// Appends collectible, non-duplicate items to a manual collection (CL-1).
     /// Returns how many items were added.
     pub fn add_to_collection(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {

@@ -7693,6 +7693,13 @@ fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
     };
     assert_eq!(project.read_with(cx, |m, _| m.project().collection(&fav_id).map(|c| c.name.as_str()).unwrap().to_string()), "Favourites");
 
+    win.with(cx, |w, cx| collections.update(cx, |c, cx| c.start_edit(&fav_id, w, cx)));
+    collections.update(cx, |c, cx| c.drop_on_collection(&fav_id, std::slice::from_ref(&f.a), cx));
+    let inp = collections.read_with(cx, |c, _| c.editor_name_input().unwrap());
+    win.with(cx, |w, cx| inp.update(cx, |s, cx| s.set_value("Best", w, cx)));
+    assert!(collections.update(cx, |c, cx| c.save_edit(cx)));
+    assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone()], "renaming keeps a member added meanwhile");
+
     collections.update(cx, |c, cx| c.delete_collection(&fav_id, cx));
     cx.run_until_parked();
     win.with(cx, frame);
@@ -7703,13 +7710,59 @@ fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn items_dragged_from_the_tree_drop_on_a_collection(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::CollectionKind;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let col_id = project
+        .update(cx, |m, cx| m.create_collection("Batch", None, CollectionKind::Manual { items: Vec::new() }, cx))
+        .unwrap();
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
+
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let from = win.bounds_of(cx, leak(format!("tr-{}", f.b))).center();
+    let tab = win.bounds_of(cx, "sidebar-collections").center();
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    let move_to = |w: &mut Window, cx: &mut App, position| {
+        w.dispatch_event(MouseMoveEvent { position, pressed_button: Some(button), modifiers }.to_platform_input(), cx);
+        frame(w, cx);
+    };
+    win.with(cx, |w, cx| {
+        let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        frame(w, cx);
+        move_to(w, cx, from + point(px(0.0), px(8.0)));
+        move_to(w, cx, tab);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections, "the tab opens under the drag");
+
+    let to = win.bounds_of(cx, leak(format!("col-user-{col_id}"))).center();
+    win.with(cx, |w, cx| {
+        move_to(w, cx, to);
+        w.dispatch_event(MouseUpEvent { button, position: to, modifiers, click_count: 1 }.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(project.read_with(cx, |m, _| m.project().manual_collection_members(&col_id)), vec![f.b.clone()]);
+
+    win.close(cx);
+}
+
+#[gpui_kit::test]
 fn collections_rule_based_live_and_disk_eval(cx: &mut TestAppContext) {
     use ruqoku_core::collections::{
         CollectionKind, CollectionRef, MatchMode, NumCompareOp, Rule, TextRuleField, TextRuleOp,
     };
+    use ruqoku_core::project::{Replacement, Text};
 
     let (f, win) = start(cx);
     let project = win.project(cx);
+    assert!(project.read_with(cx, |m, _| m.open_doc(&f.a).is_none()), "A is closed");
 
     let text_col = project
         .update(cx, |m, cx| {
@@ -7732,6 +7785,20 @@ fn collections_rule_based_live_and_disk_eval(cx: &mut TestAppContext) {
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(project.update(cx, |m, cx| m.collection_members(&col_ref, cx)), vec![f.a.clone()]);
+
+    let before = project.read_with(cx, |m, cx| m.current_body(&f.a, cx)).unwrap();
+    let replaced = Replacement {
+        id: f.a.clone(),
+        title: None,
+        texts: vec![(TextKind::Body, Text::Body(before), Text::Body(notation::read_document("一二")))],
+    };
+    project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.replace_in_project(&[replaced]))).unwrap();
+    let _ = project.update(cx, |m, cx| m.collection_members(&col_ref, cx));
+    cx.run_until_parked();
+    assert!(
+        project.update(cx, |m, cx| m.collection_members(&col_ref, cx)).is_empty(),
+        "a closed document's count follows Replace in Project"
+    );
 
     let syn_col = project
         .update(cx, |m, cx| {
@@ -8172,14 +8239,14 @@ fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
-    use ruqoku_core::collections::{CollectionKind, CollectionRef};
+    use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, Rule, TextRuleField, TextRuleOp};
     use ruqoku_core::export::{Scope, Split};
     use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::CopyPlainText;
 
     setup(cx);
     let f = fixture();
-    let (ch, child, excluded, res_doc, col1_id, col2_id) = {
+    let (ch, child, excluded, res_doc, col1_id, col2_id, col3_id) = {
         let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
         let ch = p.create_item(ItemKind::Folder, "Ch", Place::LastIn(ms.clone())).unwrap();
@@ -8203,8 +8270,12 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
         let col2 = p
             .create_collection("Only A", None, CollectionKind::Manual { items: vec![f.a.clone()] })
             .unwrap();
+        let text_rule = Rule::Text { field: TextRuleField::Text, op: TextRuleOp::Contains, value: "子文".into() };
+        let col3 = p
+            .create_collection("Has 子文", None, CollectionKind::Rules { match_mode: MatchMode::All, rules: vec![text_rule] })
+            .unwrap();
         p.queue().flush(Duration::from_secs(5)).unwrap();
-        (ch, child, excluded, res_doc, col1, col2)
+        (ch, child, excluded, res_doc, col1, col2, col3)
     };
     let _ = (ch, child, excluded, res_doc);
 
@@ -8249,7 +8320,11 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
     );
     assert_eq!(
         dialog(cx).unwrap().read_with(cx, |d, _| d.collections().to_vec()),
-        vec![(col1_id.clone(), "Posting Batch".to_string()), (col2_id.clone(), "Only A".to_string())]
+        vec![
+            (col1_id.clone(), "Posting Batch".to_string()),
+            (col2_id.clone(), "Only A".to_string()),
+            (col3_id.clone(), "Has 子文".to_string())
+        ]
     );
     assert_eq!(
         names(cx),
@@ -8259,6 +8334,9 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
 
     dialog(cx).unwrap().update(cx, |d, cx| d.set_scope(Scope::Collection(col2_id.clone()), cx));
     assert_eq!(names(cx), vec!["01_A.txt"]);
+
+    dialog(cx).unwrap().update(cx, |d, cx| d.set_scope(Scope::Collection(col3_id.clone()), cx));
+    assert_eq!(names(cx), vec!["01_Child.txt"], "a rule collection never shown is read before export opens");
 
     dialog(cx).unwrap().update(cx, |d, cx| {
         d.set_scope(Scope::Collection(col1_id.clone()), cx);

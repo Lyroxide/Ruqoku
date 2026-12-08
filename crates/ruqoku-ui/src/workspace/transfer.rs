@@ -217,8 +217,22 @@ impl Workspace {
     }
 
     pub(super) fn open_export(&mut self, selection: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
-        let lang = cx.lang();
         self.commit_compositions(window, cx);
+        let reads = self.project.update(cx, |m, cx| m.read_collections(cx));
+        if reads.is_empty() {
+            return self.show_export(selection, window, cx);
+        }
+        cx.spawn_in(window, async move |ws, cx| {
+            for read in reads {
+                read.await;
+            }
+            let _ = ws.update_in(cx, |ws, window, cx| ws.show_export(selection, window, cx));
+        })
+        .detach();
+    }
+
+    fn show_export(&mut self, selection: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
         let user_collections: Vec<(String, String, Vec<ItemId>)> = self.project.update(cx, |m, cx| {
             let cols: Vec<(String, String)> =
                 m.project().collections().iter().map(|c| (c.id.clone(), c.name.clone())).collect();

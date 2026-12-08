@@ -6,7 +6,7 @@ use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    AnyElement, App, AppContext, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
     InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledText, Subscription, Task, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
@@ -23,6 +23,7 @@ use ruqoku_editor::Translate;
 
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::theme::chrome;
+use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
 
 /// Past this many matches the search stops, and says so.
@@ -48,7 +49,7 @@ pub fn sidebar_tabs<T: 'static>(
 ) -> Stateful<Div> {
     let lang = cx.lang();
     let tab = |id: &'static str, label: String, which: SidebarTab, cx: &mut Context<T>| {
-        Button::new(id)
+        let button = Button::new(id)
             .ghost()
             .xsmall()
             .label(label)
@@ -59,7 +60,18 @@ pub fn sidebar_tabs<T: 'static>(
                 if which != current {
                     on_select(this, which, window, cx);
                 }
-            }))
+            }));
+        // Items dragged over the Collections tab open it, to be dropped on a collection (TR-7).
+        div().flex().debug_selector(move || id.to_string()).child(button).when(
+            which == SidebarTab::Collections && which != current,
+            |d| {
+                d.on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, window, cx| {
+                    if ev.bounds.contains(&ev.event.position) {
+                        on_select(this, which, window, cx);
+                    }
+                }))
+            },
+        )
     };
     div()
         .id("sidebar-tabs")

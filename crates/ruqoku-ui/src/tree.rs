@@ -1131,6 +1131,7 @@ impl TreeView {
             let (id_file_move, id_file_drop) = (id.clone(), id.clone());
             let mut row = div()
                 .id(SharedString::from(format!("tr-{id}")))
+                .debug_selector(|| format!("tr-{id}"))
                 .role(Role::TreeItem)
                 .aria_label(display_title(it, lang))
                 .aria_selected(selected)

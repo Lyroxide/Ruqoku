@@ -242,6 +242,12 @@ impl Matcher {
         Shadow::new(s, self.fold_width, self.fold_kana)
     }
 
+    /// Whether `s` holds a match, an empty one too, as `^$` finds in an empty
+    /// field.
+    pub fn is_match(&self, s: &str) -> bool {
+        self.re.is_match(&self.shadow(s).text)
+    }
+
     /// The matches in `s`, as byte ranges of `s`. Empty matches are skipped.
     pub fn find_in(&self, s: &str) -> Vec<Range<usize>> {
         let sh = self.shadow(s);
