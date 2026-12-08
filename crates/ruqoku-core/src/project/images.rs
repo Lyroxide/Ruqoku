@@ -114,6 +114,9 @@ impl ImageSource {
     /// picture's size and modification time; thumbnails of an earlier version
     /// of the picture are removed.
     pub fn thumbnail(&self, max_side: u32) -> Result<PathBuf, ImageError> {
+        if self.thumbnails.ancestors().take(3).any(fsx::is_redirection) {
+            return Err(ImageError::Redirected);
+        }
         let pending = self.pending();
         let version = match &pending {
             Some(bytes) => version_key(bytes.len() as u64, None),
@@ -123,7 +126,7 @@ impl ImageSource {
             }
         };
         let path = self.thumbnails.join(format!("{}-{version}-{max_side}.png", self.id));
-        if path.is_file() {
+        if is_thumbnail(&path, max_side) {
             return Ok(path);
         }
         let bytes = match pending {
@@ -175,6 +178,24 @@ fn version_key(len: u64, modified: Option<std::time::SystemTime>) -> String {
     h.update(&len.to_le_bytes());
     h.update(&nanos.to_le_bytes());
     h.finalize().to_hex()[..16].to_string()
+}
+
+/// Whether `path` is a file of its own whose header is a PNG no larger than
+/// `max_side` each way. The cache is shown without the limits of RS-5 and
+/// SP-8, so anything else found there is made again.
+fn is_thumbnail(path: &Path, max_side: u32) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let mut head = [0u8; 24];
+    if File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_err() {
+        return false;
+    }
+    let side = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    head.starts_with(b"\x89PNG\r\n\x1a\n")
+        && &head[12..16] == b"IHDR"
+        && (1..=max_side).contains(&side(16))
+        && (1..=max_side).contains(&side(20))
 }
 
 /// The version a thumbnail file of item `id` was made from, when `name` is

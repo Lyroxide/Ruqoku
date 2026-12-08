@@ -2729,15 +2729,34 @@ fn a_thumbnail_is_made_once_and_remade_when_the_picture_changes() {
     assert!(first.starts_with(p.root().join(".ruqoku").join("cache")), "{}", first.display());
     let thumb = image::load_from_memory(&fs::read(&first).unwrap()).unwrap();
     assert_eq!((thumb.width(), thumb.height()), (64, 32));
-    fs::write(&first, b"kept").unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::File::options().write(true).open(&first).unwrap().set_modified(old).unwrap();
     assert_eq!(source.thumbnail(64).unwrap(), first);
-    assert_eq!(fs::read(&first).unwrap(), b"kept");
+    assert_eq!(fs::metadata(&first).unwrap().modified().unwrap(), old, "a thumbnail is made once");
+    fs::write(&first, br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"/>"#).unwrap();
+    assert_eq!(source.thumbnail(64).unwrap(), first);
+    let thumb = image::load_from_memory(&fs::read(&first).unwrap()).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (64, 32), "a file planted in the cache is made again");
     fs::write(&source.path, png_bytes(300, 100)).unwrap();
     let second = source.thumbnail(64).unwrap();
     assert_ne!(second, first);
     assert!(!first.exists());
     let thumb = image::load_from_memory(&fs::read(&second).unwrap()).unwrap();
     assert_eq!((thumb.width(), thumb.height()), (64, 21));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_thumbnail_is_not_written_through_a_linked_cache() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_image(&mut p, NewImage::copy("x", png_bytes(20, 10)).unwrap());
+    flush(&p);
+    let outside = tempfile::TempDir::new().unwrap();
+    let cache = p.root().join(".ruqoku").join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    std::os::unix::fs::symlink(outside.path(), cache.join("thumbnails")).unwrap();
+    assert_eq!(p.image_source(&id).unwrap().thumbnail(64), Err(ImageError::Redirected));
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0, "nothing is written outside the project");
 }
 
 #[test]
