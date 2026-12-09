@@ -47,7 +47,7 @@ const UNLIKELY: &[&str] = &[
     "-ad-", "ai2html", "banner", "breadcrumb", "combx", "comment", "community", "cover-wrap", "disqus", "extra",
     "footer", "gdpr", "header", "legends", "menu", "related", "remark", "replies", "rss", "shoutbox", "sidebar",
     "skyscraper", "social", "sponsor", "supplemental", "ad-break", "agegate", "pagination", "pager", "popup",
-    "yom-remote", "share", "sns", "pankuzu", "ranking", "recommend",
+    "yom-remote", "share", "sns", "pankuzu", "ranking", "recommend", "editsection",
 ];
 const MAYBE: &[&str] = &["and", "article", "body", "column", "content", "main", "mathjax", "shadow"];
 const UNLIKELY_ROLES: &[&str] = &["menu", "menubar", "complementary", "navigation", "alert", "alertdialog", "dialog"];
@@ -124,10 +124,14 @@ pub fn extract(html: &str, url: &WebUrl) -> Extracted {
     let (mut dom, head) = Dom::parse(html);
     let base = head.base.as_deref().and_then(|b| url.url().join(b).ok()).and_then(WebUrl::from_url);
     dom.resolve(base.as_ref().unwrap_or(url));
+    let h1 = dom.preorder(0).into_iter().find(|&i| dom.tag(i) == Some("h1")).map(|i| collapse(&dom.text(i)));
+    // An og:title loses what follows its last separator only when the
+    // page's own heading shows that it is the site's name.
     let title = head
         .og_title
+        .map(|t| Some(without_site_name(&t)).filter(|short| h1.as_ref() == Some(short)).unwrap_or(t))
         .or_else(|| head.title.as_deref().map(without_site_name).filter(|t| !t.is_empty()))
-        .or_else(|| dom.preorder(0).into_iter().find(|&i| dom.tag(i) == Some("h1")).map(|i| collapse(&dom.text(i))))
+        .or(h1)
         .filter(|t| !t.is_empty());
     let passes = [
         Flags { strip_unlikely: true, weigh_classes: true, clean: true },
@@ -876,6 +880,30 @@ pub(crate) mod tests {
                 assert!(!html.contains(chrome), "{tag}: {chrome} kept in {html}");
             }
             assert!(!html.contains("<h1>"), "the heading that repeats the title goes: {html}");
+        }
+    }
+
+    #[test]
+    fn a_wikis_section_headings_are_kept_without_their_edit_links() {
+        let section = |id: &str, heading: &str, edit: &str, p: &str| {
+            format!(
+                r#"<div class="mw-heading mw-heading2"><h2 id="{id}">{heading}</h2><span class="mw-editsection"><span class="mw-editsection-bracket">[</span><a href="/w/index.php?action=edit&amp;section=1"><span>{edit}</span></a><span class="mw-editsection-bracket">]</span></span></div><p>{p}</p>"#
+            )
+        };
+        let html = format!(
+            r#"<html><head><meta property="og:title" content="羅生門 (小説) - Wikipedia"><title>羅生門 (小説) - Wikipedia</title></head>
+            <body><main><h1><span>羅生門 (小説)</span></h1><div class="mw-parser-output">{}{}</div></main></body></html>"#,
+            section("あらすじ", "あらすじ", "編集", &RASHOMON[..2].join("")),
+            section("Plot", "Plot summary", "edit", &RASHOMON[2..].join("")),
+        );
+        let found = extract(&html, &page_url());
+        assert_eq!(found.title.as_deref(), Some("羅生門 (小説)"), "the site's name goes, as the h1 shows");
+        let html = html_of(found.article.as_ref().unwrap());
+        for heading in [">あらすじ</h2>", ">Plot summary</h2>"] {
+            assert!(html.contains(heading), "{heading} missing in {html}");
+        }
+        for edit in ["編集", "edit", "[", "]"] {
+            assert!(!html.contains(edit), "{edit} kept in {html}");
         }
     }
 
