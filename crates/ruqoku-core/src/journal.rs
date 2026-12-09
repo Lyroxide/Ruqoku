@@ -172,7 +172,7 @@ impl Operation {
             .filter_map(|s| match s {
                 OpStep::Write { path, folder, .. } => Some(RecordStep::Write {
                     file: relative(root, path)?,
-                    creates: matches!(folder, Folder::Item { create: true })
+                    creates: matches!(folder, Folder::Item { create: true } | Folder::InItem)
                         .then(|| path.parent().and_then(|d| relative(root, d)))
                         .flatten(),
                 }),
@@ -349,16 +349,13 @@ pub(crate) fn run(
 
 fn ensure_folder(path: &Path, folder: Folder) -> Result<Option<PathBuf>, WriteError> {
     let dir = fsx::parent_dir(path);
-    if matches!(folder, Folder::Item { .. }) && fsx::is_redirection(dir) {
+    if folder.redirected(dir) {
         return Err(WriteError::Redirected);
     }
     if dir.is_dir() {
         return Ok(None);
     }
-    if !folder.creates() {
-        return Err(WriteError::FolderRemoved);
-    }
-    fsx::create_dir_durable(dir)?;
+    folder.create(dir)?;
     Ok(Some(dir.to_path_buf()))
 }
 
@@ -442,25 +439,32 @@ fn finish(root: &Path, r: &Record) -> io::Result<()> {
     for s in &r.steps {
         match s {
             RecordStep::Write { file, .. } => {
-                let Some(target) = resolve(root, file) else { continue };
+                let Some(target) = resolve(root, file).filter(|t| !through_link(root, t)) else { continue };
                 let staged = staged_path(&target, &r.id);
-                if staged.exists() && !target.parent().is_some_and(fsx::is_redirection) {
+                if staged.exists() {
                     fsx::commit_staged(&staged, &target)?;
                 }
             }
             RecordStep::Remove { file } => {
-                if let Some(p) = resolve(root, file) {
+                if let Some(p) = resolve(root, file).filter(|p| !through_link(root, p)) {
                     fsx::remove_durable(&p)?;
                 }
             }
             RecordStep::RemoveDir { dir } => {
-                if let Some(p) = resolve(root, dir) {
+                if let Some(p) = resolve(root, dir).filter(|p| !through_link(root, p)) {
                     fsx::remove_dir_durable(&p)?;
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Whether `path` is reached through a link inside `root`. Recovery never
+/// writes or removes through one (SP-6, PF-17): a record may have come
+/// with someone else's project.
+fn through_link(root: &Path, path: &Path) -> bool {
+    path.ancestors().skip(1).take_while(|d| *d != root).any(fsx::is_redirection)
 }
 
 #[cfg(test)]
@@ -590,6 +594,27 @@ mod tests {
         assert_eq!(r.iter().map(|r| r.outcome).collect::<Vec<_>>(), [RecoveryOutcome::Completed, RecoveryOutcome::Unreadable]);
         assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
         assert!(journal.join("02.unreadable").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn records_are_not_finished_through_a_link() {
+        let d = setup();
+        let (root, outside) = (d.path().join("p"), d.path().join("outside"));
+        fs::create_dir_all(root.join("items/A")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("kept.txt"), "keep").unwrap();
+        fs::write(staged_path(&outside.join("new.txt"), "x"), "planted").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("items/A/assets")).unwrap();
+        let journal = journal_dir(&root);
+        fs::create_dir_all(&journal).unwrap();
+        let remove = r#"{"step":"remove","file":"items/A/assets/kept.txt"}"#;
+        let write = r#"{"step":"write","file":"items/A/assets/new.txt"}"#;
+        let record = format!(r#"{{"id":"x","op":"evil","items":[],"phase":"commit","steps":[{remove},{write}]}}"#);
+        fs::write(journal.join("01.json"), record).unwrap();
+        recover(&root);
+        assert_eq!(fs::read_to_string(outside.join("kept.txt")).unwrap(), "keep");
+        assert!(!outside.join("new.txt").exists());
     }
 
     #[test]

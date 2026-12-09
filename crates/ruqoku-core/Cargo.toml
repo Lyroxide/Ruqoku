@@ -30,6 +30,10 @@ libc.workspace = true
 time.workspace = true
 image.workspace = true
 resvg.workspace = true
+ureq.workspace = true
+ammonia.workspace = true
+html5ever.workspace = true
+chardetng.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

@@ -13,6 +13,7 @@ mod item;
 mod manifest;
 mod rescan;
 mod snapshots;
+mod webpages;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests;
@@ -29,10 +30,13 @@ pub use commands::{
 };
 pub use custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomScalar, CustomValue};
 pub use images::{ImageSource, NewImage};
-pub use item::{AssetName, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, TrashInfo, display_title};
+pub use item::{
+    AssetName, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, TrashInfo, WebPageRef, display_title,
+};
 pub use manifest::{Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS};
 pub use rescan::{Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
+pub use webpages::WebPageSource;
 pub use crate::targets::{DocumentTarget, ProjectTargets};
 
 use crate::collections::{

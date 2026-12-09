@@ -59,11 +59,35 @@ pub enum Folder {
     /// An item's folder. It is never written into through a redirection
     /// (SP-6, PF-17), and is created only for an item not yet on disk.
     Item { create: bool },
+    /// A folder inside an item's folder, such as a saved page's `assets/`.
+    /// It is created when missing, but the item's folder never is, and
+    /// neither is written into through a redirection (SP-6, PF-17).
+    InItem,
 }
 
 impl Folder {
     pub(crate) fn creates(self) -> bool {
-        matches!(self, Folder::Create | Folder::Item { create: true })
+        matches!(self, Folder::Create | Folder::Item { create: true } | Folder::InItem)
+    }
+
+    /// Whether writing into `dir` would go through a redirection that this
+    /// kind of folder refuses (SP-6, PF-17).
+    pub(crate) fn redirected(self, dir: &Path) -> bool {
+        match self {
+            Folder::Item { .. } => fsx::is_redirection(dir),
+            Folder::InItem => fsx::is_redirection(dir) || fsx::is_redirection(fsx::parent_dir(dir)),
+            Folder::Existing | Folder::Create => false,
+        }
+    }
+
+    /// Creates `dir` for a write when this kind of folder may be created.
+    /// Only the last folder of an [`Folder::InItem`] path is made.
+    pub(crate) fn create(self, dir: &Path) -> Result<(), WriteError> {
+        if !self.creates() || (self == Folder::InItem && !fsx::parent_dir(dir).is_dir()) {
+            return Err(WriteError::FolderRemoved);
+        }
+        fsx::create_dir_durable(dir)?;
+        Ok(())
     }
 
     pub(crate) fn then(self, newer: Folder) -> Folder {
@@ -985,7 +1009,7 @@ fn worker(s: Arc<Shared>) {
 
 fn write(path: &Path, folder: Folder, content: &Content, c: &dyn Committer, seen: &Fingerprints) -> Result<(), WriteError> {
     let dir = fsx::parent_dir(path);
-    if matches!(folder, Folder::Item { .. }) && fsx::is_redirection(dir) {
+    if folder.redirected(dir) {
         return Err(WriteError::Redirected);
     }
     if seen.check(path) == OnDisk::Changed {
@@ -997,10 +1021,7 @@ fn write(path: &Path, folder: Folder, content: &Content, c: &dyn Committer, seen
         return Ok(());
     }
     if !dir.is_dir() {
-        if !folder.creates() {
-            return Err(WriteError::FolderRemoved);
-        }
-        fsx::create_dir_durable(dir)?;
+        folder.create(dir)?;
     }
     let bytes = content.bytes();
     fsx::write_atomic_with(path, &bytes, c)?;

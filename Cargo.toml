@@ -68,6 +68,13 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "s
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 # SVG image items are drawn (RS-1, SP-8). GPUI uses the same version and features.
 resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+# Web pages are captured (RS-6 to RS-13, SP-2, SP-3). Each of these adds only crates GPUI doesn't build, and turns on
+# no feature of one it does, so adding them doesn't rebuild GPUI. ureq 3 would turn on percent-encoding's default
+# feature, which GPUI builds through url. html5ever is the version ammonia parses with, so both share one parser.
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+ammonia = "4.2"
+html5ever = "0.40"
+chardetng = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 proptest = "1"

@@ -4,8 +4,9 @@ use super::*;
 use crate::doc::{Document, Pos};
 use crate::fsx;
 use crate::images::{ImageError, MAX_FILE_BYTES};
-use crate::save_queue::Timing;
+use crate::save_queue::{Timing, WriteError};
 use crate::util;
+use crate::web::{self, Captured, PageError, SavedPage, Skipped, WebUrl};
 
 struct Dir {
     path: PathBuf,
@@ -2804,6 +2805,340 @@ fn interrupted_add_images_recovers() {
             }
             None => {
                 assert!(!q.item_dir(id).exists(), "step {n}");
+                false
+            }
+        },
+    );
+}
+
+const PAGE_URL: &str = "https://blog.example.jp/2024/rashomon.html";
+
+fn web_url(s: &str) -> WebUrl {
+    WebUrl::parse(s).unwrap()
+}
+
+fn add_page(p: &mut Project) -> ItemId {
+    let research = p.manifest().research.clone();
+    p.add_web_page(web_url(PAGE_URL), Place::LastIn(research)).unwrap().subject.unwrap()
+}
+
+/// A capture of [`PAGE_URL`] titled `title`, showing `pictures`.
+fn saved_page(title: &str, pictures: &[(&str, Vec<u8>)]) -> Captured {
+    let imgs: String = pictures.iter().map(|(n, _)| format!(r#"<img src="assets/{n}">"#)).collect();
+    Captured::Saved(SavedPage {
+        final_url: web_url(PAGE_URL),
+        title: Some(title.into()),
+        html: format!(
+            "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+             <body><h1>{title}</h1><p>本文</p>{imgs}</body></html>\n"
+        ),
+        assets: pictures.iter().map(|(n, b)| (AssetName::parse(n).unwrap(), b.clone())).collect(),
+        skipped: Skipped::default(),
+    })
+}
+
+fn listing(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_web_page_is_added_as_a_bookmark_titled_from_its_address() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_page(&mut p);
+    let it = p.item(&id).unwrap();
+    assert_eq!((it.kind, it.title.as_str()), (ItemKind::Webpage, "blog.example.jp/2024/rashomon.html"));
+    assert_eq!(it.webpage, Some(WebPageRef::bookmark(web_url(PAGE_URL))));
+    let q = reopen(&p);
+    assert_eq!(q.item(&id).unwrap().webpage, Some(WebPageRef::bookmark(web_url(PAGE_URL))));
+    let toml = fs::read_to_string(q.item_dir(&id).join("item.toml")).unwrap();
+    assert!(toml.contains(&format!("[webpage]\nurl = \"{PAGE_URL}\"\nbookmark_only = true\n")), "{toml}");
+    assert_eq!(q.web_page_source(&id).unwrap().read_page(), Err(PageError::Missing));
+    p.undo().unwrap().unwrap();
+    assert!(p.in_trash(&id));
+
+    let ms = p.manifest().manuscript.clone();
+    let page = add_page(&mut p);
+    let refused = [
+        (Place::LastIn(ms.clone()), StoreError::NotForManuscript),
+        (Place::LastIn(page.clone()), StoreError::CannotHold),
+    ];
+    for (place, e) in refused {
+        assert_eq!(p.add_web_page(web_url(PAGE_URL), place).err(), Some(e));
+    }
+    assert_eq!(p.create_item(ItemKind::Text, "x", Place::LastIn(page.clone())).err(), Some(StoreError::CannotHold));
+    assert!(p.children(&ms).is_empty() && p.children(&page).is_empty());
+}
+
+#[test]
+fn a_web_page_out_of_place_is_recovered_on_load() {
+    let (dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let research = p.manifest().research.clone();
+    let in_manuscript = add_page(&mut p);
+    let holder = add_page(&mut p);
+    let held = text(&mut p, ItemKind::Text, "N", Place::LastIn(research.clone()));
+    flush(&p);
+    drop(p);
+    let reparent = |id: &ItemId, to: &ItemId| {
+        let path = dir.join("items").join(id).join("item.toml");
+        let s = fs::read_to_string(&path)
+            .unwrap()
+            .replace(&format!("parent = \"{research}\""), &format!("parent = \"{to}\""));
+        fs::write(&path, s).unwrap();
+    };
+    reparent(&in_manuscript, &ms);
+    reparent(&held, &holder);
+    let p = Project::open_unlocked(&dir, Lang::En).unwrap();
+    let recovered = p.recovered.clone().unwrap();
+    for id in [&in_manuscript, &held] {
+        assert!(p.repairs().contains(&Repair { item: id.to_string(), kind: RepairKind::ParentCannotHold }), "{id}");
+        assert_eq!(p.item(id).unwrap().parent.as_ref(), Some(&recovered));
+    }
+    assert_eq!(p.item(&in_manuscript).unwrap().webpage, Some(WebPageRef::bookmark(web_url(PAGE_URL))));
+    assert_eq!(p.item(&holder).unwrap().parent.as_ref(), Some(&research));
+}
+
+#[test]
+fn a_webpage_table_keeps_unknown_keys_and_no_other_scheme() {
+    let id = ItemId::parse("a").unwrap();
+    let s = "kind = \"webpage\"\ntitle = \"x\"\norder = \"V\"\n\n[webpage]\nurl = \"https://example.jp/a?b=1\"\n\
+             page_title = \"題\"\ncaptured = 2025-01-02T03:04:05+09:00\nbookmark_only = false\narchive = \"kept\"\n";
+    let it = Item::from_toml(id.clone(), s).unwrap();
+    let w = it.webpage.clone().unwrap();
+    assert_eq!(
+        (w.url, w.page_title.as_deref(), w.bookmark_only),
+        (WebUrl::parse("https://example.jp/a?b=1"), Some("題"), false)
+    );
+    assert!(w.captured.is_some());
+    let out = it.to_toml();
+    assert!(out.contains("archive = \"kept\"") && out.contains("captured = 2025-01-01T18:04:05Z"), "{out}");
+    assert_eq!(Item::from_toml(id.clone(), &out).unwrap().webpage, it.webpage);
+
+    let bad =
+        ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "/relative", "https://user:pw@example.jp/"];
+    for url in bad {
+        let s = format!("kind = \"webpage\"\ntitle = \"x\"\norder = \"V\"\n\n[webpage]\nurl = \"{url}\"\n");
+        let it = Item::from_toml(id.clone(), &s).unwrap();
+        assert_eq!(
+            it.webpage,
+            Some(WebPageRef { url: None, page_title: None, captured: None, bookmark_only: true }),
+            "{url}"
+        );
+        assert!(it.to_toml().contains(&format!("url = \"{url}\"")), "{url}");
+    }
+    let s = "kind = \"text\"\ntitle = \"x\"\norder = \"V\"\n\n[webpage]\nurl = \"https://example.jp/\"\n";
+    assert_eq!(Item::from_toml(id, s).unwrap().webpage, None);
+}
+
+#[test]
+fn a_capture_writes_the_copy_and_takes_the_page_title() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_page(&mut p);
+    let (a, b) = (png_bytes(3, 2), png_bytes(5, 4));
+    p.apply_capture(&id, saved_page("羅生門", &[("001.png", a.clone()), ("002.png", b.clone())])).unwrap();
+    let source = p.web_page_source(&id).unwrap();
+    assert!(source.read_page().unwrap().contains("<p>本文</p>"), "a copy still being written is read");
+    assert_eq!(source.asset("001.png"), Some(a.clone()));
+    flush(&p);
+    let it = p.item(&id).unwrap();
+    assert_eq!(it.title, "羅生門");
+    let w = it.webpage.clone().unwrap();
+    assert_eq!((w.page_title.as_deref(), w.bookmark_only, w.captured.is_some()), (Some("羅生門"), false, true));
+    let dir = p.item_dir(&id);
+    assert_eq!(listing(&dir.join(web::ASSETS)), ["001.png", "002.png"]);
+    let q = reopen(&p);
+    assert_eq!(q.item(&id).unwrap().webpage, Some(w));
+    let source = q.web_page_source(&id).unwrap();
+    let page = source.read_page().unwrap();
+    assert!(page.contains(r#"<h1>羅生門</h1><p>本文</p><img src="assets/001.png">"#), "{page}");
+    assert!(!page.contains("<title") && !page.contains("<meta"), "{page}");
+    assert_eq!(source.asset("002.png"), Some(b));
+    for name in ["../item.toml", "assets/001.png", "003.png", "item.toml", "page.html", ""] {
+        assert_eq!(source.asset(name), None, "{name}");
+    }
+
+    let mine = add_page(&mut p);
+    p.rename(&mine, "自分の題").unwrap();
+    p.apply_capture(&mine, saved_page("羅生門", &[])).unwrap();
+    assert_eq!(p.item(&mine).unwrap().title, "自分の題", "a title the writer gave is kept");
+    let research = p.manifest().research.clone();
+    assert!(p.web_page_source(&research).is_none());
+}
+
+#[test]
+fn a_new_copy_removes_only_the_pictures_the_old_one_left() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_page(&mut p);
+    let (old, new) = (png_bytes(2, 2), png_bytes(4, 4));
+    p.apply_capture(&id, saved_page("一", &[("001.png", old.clone()), ("002.png", old.clone())])).unwrap();
+    flush(&p);
+    let assets = p.item_dir(&id).join(web::ASSETS);
+    fs::write(assets.join("notes.png"), &old).unwrap();
+    fs::create_dir(assets.join("003.png")).unwrap();
+    p.apply_capture(&id, saved_page("二", &[("001.png", new.clone())])).unwrap();
+    flush(&p);
+    assert_eq!(listing(&assets), ["001.png", "003.png", "notes.png"], "a file of the writer's own stays");
+    assert_eq!(fs::read(assets.join("001.png")).unwrap(), new);
+    let page = p.web_page_source(&id).unwrap().read_page().unwrap();
+    assert!(page.contains("<h1>二</h1>") && !page.contains("002.png"), "{page}");
+    assert_eq!(p.item(&id).unwrap().webpage.as_ref().unwrap().page_title.as_deref(), Some("二"));
+}
+
+#[test]
+fn a_page_that_comes_back_as_a_bookmark_keeps_an_earlier_copy() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let moved = web_url("https://example.jp/moved");
+    let bookmark =
+        || Captured::Bookmark { final_url: web_url("https://example.jp/moved"), title: Some("アプリ".into()) };
+    let id = add_page(&mut p);
+    p.apply_capture(&id, bookmark()).unwrap();
+    let it = p.item(&id).unwrap();
+    assert_eq!(it.title, "アプリ");
+    let want =
+        WebPageRef {
+            url: Some(moved.clone()), page_title: Some("アプリ".into()), captured: None, bookmark_only: true
+        };
+    assert_eq!(it.webpage, Some(want));
+
+    let saved = add_page(&mut p);
+    p.apply_capture(&saved, saved_page("羅生門", &[("001.png", png_bytes(2, 2))])).unwrap();
+    let before = p.item(&saved).unwrap().to_toml();
+    p.apply_capture(&saved, bookmark()).unwrap();
+    assert_eq!(p.item(&saved).unwrap().to_toml(), before);
+    flush(&p);
+    assert_eq!(listing(&p.item_dir(&saved)), ["assets", "item.toml", "page.html"]);
+    assert!(p.web_page_source(&saved).unwrap().read_page().unwrap().contains("羅生門"));
+
+    let research = p.manifest().research.clone();
+    for target in [ItemId::generate(), research] {
+        assert_eq!(p.apply_capture(&target, bookmark()), Err(StoreError::NoSuchItem));
+    }
+}
+
+#[test]
+fn undo_and_redo_keep_what_a_capture_wrote() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_page(&mut p);
+    p.apply_capture(&id, saved_page("羅生門", &[("001.png", png_bytes(2, 2))])).unwrap();
+    let captured = p.item(&id).unwrap().webpage.clone();
+    p.undo().unwrap().unwrap();
+    assert!(p.in_trash(&id));
+    assert_eq!(p.item(&id).unwrap().webpage, captured);
+    p.redo().unwrap().unwrap();
+    assert!(!p.in_trash(&id));
+    assert_eq!((p.item(&id).unwrap().title.as_str(), &p.item(&id).unwrap().webpage), ("羅生門", &captured));
+    let q = reopen(&p);
+    assert_eq!(q.item(&id).unwrap().webpage, captured);
+
+    // The title the capture replaced is replaced in the history too, so
+    // undoing a rename gives the page's title back, not its address.
+    let renamed = add_page(&mut p);
+    p.rename(&renamed, "自分の題").unwrap();
+    p.apply_capture(&renamed, saved_page("羅生門", &[])).unwrap();
+    let captured = p.item(&renamed).unwrap().webpage.clone();
+    p.undo().unwrap().unwrap();
+    assert_eq!((p.item(&renamed).unwrap().title.as_str(), &p.item(&renamed).unwrap().webpage), ("羅生門", &captured));
+    p.undo().unwrap().unwrap();
+    assert!(p.in_trash(&renamed));
+    p.redo().unwrap().unwrap();
+    p.redo().unwrap().unwrap();
+    assert_eq!((p.item(&renamed).unwrap().title.as_str(), &p.item(&renamed).unwrap().webpage), ("自分の題", &captured));
+    assert_eq!(reopen(&p).item(&renamed).unwrap().webpage, captured);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_saved_copy_is_never_read_or_written_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let pic = png_bytes(2, 2);
+    let outside = tmp();
+    fs::write(outside.join("page.html"), "<p>外</p>").unwrap();
+    fs::write(outside.join("001.png"), &pic).unwrap();
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (read, written) = (add_page(&mut p), add_page(&mut p));
+    for id in [&read, &written] {
+        p.apply_capture(id, saved_page("一", &[("001.png", pic.clone())])).unwrap();
+    }
+    flush(&p);
+
+    let dir = p.item_dir(&read);
+    let assets = dir.join(web::ASSETS);
+    let source = p.web_page_source(&read).unwrap();
+    fs::remove_file(dir.join(web::PAGE)).unwrap();
+    symlink(outside.join("page.html"), dir.join(web::PAGE)).unwrap();
+    assert_eq!(source.read_page(), Err(PageError::Redirected));
+    fs::remove_file(assets.join("001.png")).unwrap();
+    symlink(outside.join("001.png"), assets.join("001.png")).unwrap();
+    assert_eq!(source.asset("001.png"), None);
+    fs::remove_dir_all(&assets).unwrap();
+    symlink(&*outside, &assets).unwrap();
+    assert_eq!(source.asset("001.png"), None);
+
+    // A new copy neither writes its pictures into the linked folder nor
+    // removes the ones there.
+    let assets = p.item_dir(&written).join(web::ASSETS);
+    fs::remove_dir_all(&assets).unwrap();
+    symlink(&*outside, &assets).unwrap();
+    p.apply_capture(&written, saved_page("二", &[("002.png", pic.clone())])).unwrap();
+    let failures = p.queue().flush(Duration::from_secs(5)).unwrap_err();
+    assert!(failures.iter().any(|f| f.error == WriteError::Redirected), "{failures:?}");
+    assert_eq!(listing(&outside), ["001.png", "page.html"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_item_folder_is_neither_read_nor_written() {
+    let pic = png_bytes(2, 2);
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_page(&mut p);
+    p.apply_capture(&id, saved_page("一", &[("001.png", pic.clone())])).unwrap();
+    flush(&p);
+    let outside = tmp();
+    let moved = outside.join("item");
+    let dir = p.item_dir(&id);
+    fs::rename(&dir, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &dir).unwrap();
+    let page = fs::read(moved.join(web::PAGE)).unwrap();
+    let source = p.web_page_source(&id).unwrap();
+    assert_eq!(source.read_page(), Err(PageError::Redirected));
+    assert_eq!(source.asset("001.png"), None);
+    p.apply_capture(&id, saved_page("二", &[("002.png", pic.clone())])).unwrap();
+    let failures = p.queue().flush(Duration::from_secs(5)).unwrap_err();
+    assert!(failures.iter().any(|f| f.error == WriteError::Redirected), "{failures:?}");
+    assert_eq!(fs::read(moved.join(web::PAGE)).unwrap(), page);
+    assert_eq!(listing(&moved.join(web::ASSETS)), ["001.png"]);
+}
+
+#[test]
+fn interrupted_capture_recovers() {
+    let (old, new) = (png_bytes(2, 2), png_bytes(4, 4));
+    crash_at_every_step(
+        || {
+            let (dir, mut p) = new_project(Template::Blank);
+            let id = add_page(&mut p);
+            let pictures = [("001.png", old.clone()), ("002.png", old.clone()), ("003.png", old.clone())];
+            p.apply_capture(&id, saved_page("旧", &pictures)).unwrap();
+            flush(&p);
+            drop(p);
+            (dir, id)
+        },
+        |p, id| p.apply_capture(id, saved_page("新", &[("001.png", new.clone())])).unwrap(),
+        |n, q, id, _, _| {
+            let page = q.web_page_source(id).unwrap().read_page().unwrap();
+            let title = q.item(id).unwrap().webpage.clone().unwrap().page_title.unwrap();
+            let assets = q.item_dir(id).join(web::ASSETS);
+            let first = fs::read(assets.join("001.png")).unwrap();
+            if title == "新" {
+                assert!(page.contains("<h1>新</h1>"), "step {n}: {page}");
+                assert_eq!((listing(&assets), first), (vec!["001.png".to_string()], new.clone()), "step {n}");
+                true
+            } else {
+                assert!(page.contains("<h1>旧</h1>"), "step {n}: {page}");
+                assert_eq!(listing(&assets), ["001.png", "002.png", "003.png"], "step {n}");
+                assert_eq!(first, old, "step {n}");
                 false
             }
         },

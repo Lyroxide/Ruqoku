@@ -432,7 +432,7 @@ fn svg_options(draw: bool) -> usvg::Options<'static> {
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures directly")]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use image::{Rgba, RgbaImage};
@@ -477,7 +477,7 @@ mod tests {
     }
 
     /// A PNG that is only a header claiming `width` × `height`: no pixel data.
-    fn png_header(width: u32, height: u32) -> Vec<u8> {
+    pub(crate) fn png_header(width: u32, height: u32) -> Vec<u8> {
         let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
         let mut ihdr = Vec::new();
         ihdr.extend(width.to_be_bytes());

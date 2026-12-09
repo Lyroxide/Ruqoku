@@ -248,6 +248,23 @@ image.link_pick: {en: "Link", ja: "リンク"}
 image.not_added: {en: "Could not add {file}: {error}", ja: "{file}を追加できませんでした：{error}"}
 image.pasted_title: {en: "Pasted image", ja: "貼り付けた画像"}
 
+# Web pages (§12.3)
+webpage.error.network: {en: "The page could not be reached. Check the address and the connection", ja: "ページに接続できませんでした。アドレスと接続を確認してください"}
+webpage.error.status: {en: "The site answered with error {status}", ja: "サイトがエラー {status} を返しました"}
+webpage.error.redirect: {en: "The page redirects too many times, or to an address Ruqoku does not open", ja: "ページの転送が多すぎるか、Ruqoku が開かないアドレスへ転送されます"}
+webpage.error.not_html: {en: "The address is not a web page", ja: "このアドレスはウェブページではありません"}
+webpage.error.timed_out: {en: "The page took longer than 30 seconds", ja: "ページの取得が30秒を超えました"}
+webpage.error.cancelled: {en: "The capture was cancelled", ja: "取り込みを中止しました"}
+webpage.page_missing: {en: "The saved copy is missing or cannot be read", ja: "保存したページが見つからないか、読み込めません"}
+webpage.page_redirected: {en: "The saved copy is a link, which is not followed", ja: "保存したページがリンクのため、たどりません"}
+webpage.page_too_large: {en: "The saved copy is larger than 15 MB", ja: "保存したページが 15 MB を超えています"}
+webpage.skipped.page_cut: {en: "Only the first 15 MB of the page was kept", ja: "ページの先頭 15 MB だけを保存しました"}
+webpage.skipped.over_count: {en: "{count} pictures past the first 200 were left out", ja: "201枚目以降の画像{count}枚を保存しませんでした"}
+webpage.skipped.too_large: {en: "{count} pictures over 10 MB or 100 megapixels were left out", ja: "10 MB または1億画素を超える画像{count}枚を保存しませんでした"}
+webpage.skipped.over_total: {en: "{count} pictures were left out to keep the page under 100 MB of pictures", ja: "画像の合計を 100 MB 以内に収めるため、画像{count}枚を保存しませんでした"}
+webpage.skipped.out_of_time: {en: "{count} pictures were left out when the 30 seconds ran out", ja: "30秒を過ぎたため、画像{count}枚を保存しませんでした"}
+webpage.skipped.failed: {en: "{count} pictures could not be fetched or are not PNG, JPEG, WebP, GIF, BMP or SVG", ja: "画像{count}枚は取得できないか、PNG・JPEG・WebP・GIF・BMP・SVG ではありませんでした"}
+
 # Snapshots (§9)
 snapshot.reason.restore: {en: "Before restoring a snapshot", ja: "スナップショットの復元前"}
 snapshot.reason.split: {en: "Before splitting", ja: "分割前"}

@@ -216,7 +216,8 @@ enum Target {
 
 struct Restore {
     id: ItemId,
-    expect: String,
+    /// The item as the command left it; undo is refused once it differs.
+    expect: Option<Box<Item>>,
     target: Target,
 }
 
@@ -396,7 +397,7 @@ impl Project {
             .items
             .into_iter()
             .map(|(id, before)| Restore {
-                expect: self.items.get(&id).map(Item::to_toml).unwrap_or_default(),
+                expect: self.items.get(&id).cloned().map(Box::new),
                 target: before.map_or(Target::Trash, |b| Target::State(Box::new(b))),
                 id,
             })
@@ -420,6 +421,24 @@ impl Project {
 
     pub(super) fn record(&mut self, subject: Option<ItemId>, changed: Touched) {
         self.record_with_texts(subject, changed, Vec::new());
+    }
+
+    /// Applies `f` to every state of item `id` that undo or redo compares
+    /// with or puts back, for a change made beneath the history rather than
+    /// as a step of it, such as a new saved copy of a web page: undoing an
+    /// earlier command then keeps the change instead of refusing, or
+    /// putting back a state that no longer matches the item's files.
+    pub(super) fn rebase_history(&mut self, id: &ItemId, f: impl Fn(&mut Item)) {
+        for e in self.history.undo.iter_mut().chain(self.history.redo.iter_mut()) {
+            for r in e.restores.iter_mut().filter(|r| r.id == *id) {
+                if let Some(it) = &mut r.expect {
+                    f(it);
+                }
+                if let Target::State(it) = &mut r.target {
+                    f(it);
+                }
+            }
+        }
     }
 
     fn record_with_texts(
@@ -504,7 +523,11 @@ impl Project {
         e: Entry,
         current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
     ) -> Result<(Entry, Outcome), StoreError> {
-        if e.restores.iter().any(|r| self.items.get(&r.id).map(Item::to_toml).as_ref() != Some(&r.expect))
+        let changed = |r: &Restore| match (self.items.get(&r.id), &r.expect) {
+            (Some(now), Some(expect)) => now.to_toml() != expect.to_toml(),
+            _ => true,
+        };
+        if e.restores.iter().any(changed)
             || e.members.iter().any(|m| self.manual_items(&m.collection) != Some(m.expect.as_slice()))
         {
             return Err(StoreError::Changed);

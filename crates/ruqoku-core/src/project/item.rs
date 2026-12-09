@@ -15,6 +15,7 @@ use crate::order;
 use crate::targets::DocumentTarget;
 use crate::timestamp::Timestamp;
 use crate::util;
+use crate::web::WebUrl;
 
 /// An item's ID: the name of its folder under `items/`, and how every other
 /// file refers to the item (PF-4). Items Ruqoku creates get a ULID, but an
@@ -130,6 +131,22 @@ impl AssetName {
         AssetName(format!("asset.{}", format.extension()))
     }
 
+    /// The name the `n`th picture of a saved page is kept under in its
+    /// `assets/` (§19.2, SP-6): a plain number, whatever the page called it.
+    pub(crate) fn numbered(n: usize, format: ImageFormat) -> AssetName {
+        AssetName(format!("{n:03}.{}", format.extension()))
+    }
+
+    /// Whether this is a name [`AssetName::numbered`] gives, so that a new
+    /// saved copy replaces only pictures an earlier one left (PF-3).
+    pub(crate) fn is_numbered(&self) -> bool {
+        let (n, ext) = self.0.split_once('.').unwrap_or_default();
+        n.len() >= 3
+            && n.bytes().all(|b| b.is_ascii_digit())
+            && !ext.is_empty()
+            && ext.bytes().all(|b| b.is_ascii_lowercase())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -155,6 +172,58 @@ impl ImageRef {
                 link.is_absolute().then_some(ImageRef::Link(link))
             }
         }
+    }
+}
+
+/// A web-page item's `[webpage]` table (§19.5, RS-6 to RS-9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebPageRef {
+    /// The page's address; none when the file's is not an absolute `http`
+    /// or `https` one, and the item then has no address to use (SP-2).
+    pub url: Option<WebUrl>,
+    /// The title the page gave when it was last fetched.
+    pub page_title: Option<String>,
+    /// When the saved copy in `page.html` was made.
+    pub captured: Option<Timestamp>,
+    /// The item holds the address only, with no saved copy (RS-9).
+    pub bookmark_only: bool,
+}
+
+impl WebPageRef {
+    /// A page not fetched yet (RS-9).
+    pub fn bookmark(url: WebUrl) -> WebPageRef {
+        WebPageRef { url: Some(url), page_title: None, captured: None, bookmark_only: true }
+    }
+
+    fn from_toml(t: &dyn toml_edit::TableLike) -> WebPageRef {
+        let captured = Timestamp::from_toml(t.get("captured"));
+        WebPageRef {
+            url: t.get("url").and_then(|v| v.as_str()).and_then(WebUrl::parse),
+            page_title: t.get("page_title").and_then(|v| v.as_str()).map(str::to_string),
+            captured,
+            bookmark_only: t.get("bookmark_only").and_then(|v| v.as_bool()).unwrap_or(captured.is_none()),
+        }
+    }
+
+    /// Writes the table's known keys into `tbl`, keeping the rest (PF-8).
+    /// An address that could not be read is left as it was.
+    fn write(&self, tbl: &mut Table) {
+        if let Some(url) = &self.url {
+            tbl["url"] = value(url.as_str());
+        }
+        match &self.page_title {
+            Some(t) => tbl["page_title"] = value(t),
+            None => {
+                tbl.remove("page_title");
+            }
+        }
+        match self.captured {
+            Some(at) => tbl["captured"] = at.to_toml(),
+            None => {
+                tbl.remove("captured");
+            }
+        }
+        tbl["bookmark_only"] = value(self.bookmark_only);
     }
 }
 
@@ -235,6 +304,9 @@ pub struct Item {
     /// An image item's picture; none for other kinds, and for an image item
     /// whose reference cannot be used, which shows as missing.
     pub image: Option<ImageRef>,
+    /// A web-page item's address and saved copy; none for other kinds, and
+    /// for a web-page item with no `[webpage]` table.
+    pub webpage: Option<WebPageRef>,
     pub(super) toml: DocumentMut,
     /// Exists in memory only: new, or recreated or recovered on load, and not
     /// yet queued for writing (AS-20).
@@ -260,6 +332,7 @@ impl Item {
             card_positions: BTreeMap::new(),
             trash: None,
             image: None,
+            webpage: None,
             toml: DocumentMut::new(),
             memory_only: true,
         }
@@ -371,6 +444,11 @@ impl Item {
             tbl.remove(other);
             d["image"] = TItem::Table(tbl);
         }
+        if let Some(w) = &self.webpage {
+            let mut tbl = d.get("webpage").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
+            w.write(&mut tbl);
+            d["webpage"] = TItem::Table(tbl);
+        }
         d.to_string()
     }
 
@@ -412,6 +490,10 @@ impl Item {
             ItemKind::Image => d.get("image").and_then(|t| t.as_table_like()).and_then(ImageRef::from_toml),
             _ => None,
         };
+        let webpage = match kind {
+            ItemKind::Webpage => d.get("webpage").and_then(|t| t.as_table_like()).map(WebPageRef::from_toml),
+            _ => None,
+        };
         let mut card_positions = BTreeMap::new();
         if let Some(card_tbl) = d.get("card").and_then(|t| t.as_table_like()) {
             for (k, v) in card_tbl.iter() {
@@ -439,6 +521,7 @@ impl Item {
             card_positions,
             trash,
             image,
+            webpage,
             toml: d,
             memory_only: false,
         })
