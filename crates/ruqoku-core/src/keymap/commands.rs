@@ -266,6 +266,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::ImportTextFiles", "cmd.import_text_files", W, &[]),
     shown("ruqoku::ImportImage", "cmd.import_image", W, &[]),
     shown("ruqoku::LinkImage", "cmd.link_image", W, &[]),
+    shown("ruqoku::AddWebPage", "cmd.add_web_page", W, &[]),
     shown("ruqoku::RotateImageLeft", "cmd.rotate_image_left", W, &[]),
     shown("ruqoku::RotateImageRight", "cmd.rotate_image_right", W, &[]),
     shown("ruqoku::SplitRight", "cmd.split_right", W, &[(W, Any, "secondary-\\")]),

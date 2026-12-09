@@ -535,6 +535,8 @@ impl Render for RuqokuApp {
             .on_action(cx.listener(Self::close_settings))
             .size_full()
             .font_family(cx.global::<UiFont>().0.clone())
+            // Text in a saved web page is selected through it (RS-7).
+            .child(gpui_kit::base::TextSelectionLayer)
             .child(content)
     }
 }
@@ -554,10 +556,10 @@ fn install_keymap(cx: &mut App) {
     }
 }
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Image, ImageOff, RotateCcw]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Image, ImageOff, RotateCcw, Bookmark]);
 
 /// The components' icons, with the Lucide icons Ruqoku adds for image items
-/// (§12.2).
+/// and bookmarks (§12.2, §12.3).
 struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -609,6 +611,7 @@ pub fn run() {
         let emergency = ruqoku_core::recovery::Emergency::new();
         emergency.install(std::thread::current().id());
         cx.set_global(EmergencyWriter(emergency));
+        cx.set_global(crate::project::Network(Arc::new(ruqoku_core::web::HttpFetch::default())));
         // Settings changed just before quitting are written before the process
         // ends. GPUI waits only briefly for a quit hook's future, so the flush
         // blocks here, as the application exits.

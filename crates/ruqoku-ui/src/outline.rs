@@ -2038,6 +2038,7 @@ impl OutlineView {
                 let icon: Icon = match kind {
                     ItemKind::Text => IconName::FileText.into(),
                     ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+                    ItemKind::Webpage => gpui_kit::assets::IconName::Globe.into(),
                     _ if row.has_children && row.expanded => IconName::FolderOpen.into(),
                     _ => IconName::Folder.into(),
                 };

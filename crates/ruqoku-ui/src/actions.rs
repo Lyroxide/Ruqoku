@@ -42,6 +42,7 @@ gpui_kit::actions!(
         ImportTextFiles,
         ImportImage,
         LinkImage,
+        AddWebPage,
         RotateImageLeft,
         RotateImageRight,
         NextWarning,

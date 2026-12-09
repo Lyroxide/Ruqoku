@@ -19,6 +19,8 @@ impl Workspace {
         let pane = self.active_pane().clone();
         if pane.read(cx).editor().is_some() {
             pane.update(cx, |p, cx| p.open_find(replace, window, cx));
+        } else if let Some(page) = pane.read(cx).web_view().cloned() {
+            page.update(cx, |v, cx| v.open_find(window, cx));
         }
     }
 
@@ -26,6 +28,8 @@ impl Workspace {
         let pane = self.active_pane().clone();
         if pane.read(cx).editor().is_some() {
             pane.update(cx, |p, cx| p.find_step(forward, window, cx));
+        } else if let Some(page) = pane.read(cx).web_view().cloned() {
+            page.update(cx, |v, cx| v.find_step(forward, cx));
         }
     }
 

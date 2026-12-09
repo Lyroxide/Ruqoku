@@ -220,6 +220,10 @@ impl Inspector {
         &self.synopsis
     }
 
+    pub fn notes_input(&self) -> &Entity<TextareaState> {
+        &self.notes
+    }
+
     pub fn target_chars_input(&self) -> &Entity<InputState> {
         &self.target_chars
     }

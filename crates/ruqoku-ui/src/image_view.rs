@@ -627,7 +627,7 @@ fn decode(source: Option<ImageSource>, turns: u8) -> Result<Shown, (ImageError, 
 
 /// A picture as GPUI paints it, in BGRA; its size and the size it was
 /// reduced from.
-fn render_image(mut picture: Picture) -> Option<(RenderImage, (u32, u32), Option<(u32, u32)>)> {
+pub(crate) fn render_image(mut picture: Picture) -> Option<(RenderImage, (u32, u32), Option<(u32, u32)>)> {
     for p in picture.rgba.chunks_exact_mut(4) {
         p.swap(0, 2);
     }

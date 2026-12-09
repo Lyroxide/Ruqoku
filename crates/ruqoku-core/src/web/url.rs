@@ -70,6 +70,19 @@ impl WebUrl {
         let path = self.0.path().trim_end_matches('/');
         format!("{host}{}", percent_decoded(path))
     }
+
+    /// The whole address as a person reads it, for showing in full: like
+    /// [`readable`](Self::readable), but keeping the scheme, `www.`, the
+    /// port, the query and the fragment, so no two addresses look the same.
+    /// Opening and copying still use [`as_str`](Self::as_str).
+    pub fn shown(&self) -> String {
+        let host = match self.0.domain() {
+            Some(d) => ammonia::url::quirks::domain_to_unicode(d),
+            None => self.host().to_string(),
+        };
+        let rest = &self.0[ammonia::url::Position::AfterHost..];
+        format!("{}://{host}{}", self.0.scheme(), percent_decoded(rest))
+    }
 }
 
 /// `s` with its `%XX` escapes decoded, when what they spell is UTF-8.
@@ -165,6 +178,22 @@ mod tests {
         ];
         for (url, want) in cases {
             assert_eq!(WebUrl::parse(url).unwrap().readable(), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_shown_whole_and_decoded() {
+        let cases = [
+            (
+                "https://ja.wikipedia.org/wiki/%E7%BE%85%E7%94%9F%E9%96%80_(%E5%B0%8F%E8%AA%AC)",
+                "https://ja.wikipedia.org/wiki/羅生門_(小説)",
+            ),
+            ("http://www.xn--r8jz45g.jp:8080/a?q=%E3%81%82#top", "http://www.例え.jp:8080/a?q=あ#top"),
+            ("https://[::1]/x", "https://[::1]/x"),
+            ("https://example.com/%FF", "https://example.com/%FF"),
+        ];
+        for (url, want) in cases {
+            assert_eq!(WebUrl::parse(url).unwrap().shown(), want, "{url}");
         }
     }
 }

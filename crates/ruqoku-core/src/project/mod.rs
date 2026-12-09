@@ -1090,10 +1090,12 @@ impl Project {
     }
 
     /// Whether a pane can show an item: one with text or children, or an
-    /// image in the viewer (RS-3), not the trash.
+    /// image or web page in its viewer (§3.4), not the trash.
     pub fn opens_in_pane(&self, id: &ItemId) -> bool {
         *id != self.manifest.trash
-            && self.items.get(id).is_some_and(|it| it.kind.can_have_children() || it.kind == ItemKind::Image)
+            && self.items.get(id).is_some_and(|it| {
+                it.kind.can_have_children() || matches!(it.kind, ItemKind::Image | ItemKind::Webpage)
+            })
     }
 
     /// The indentation assist for a document (§5.8.2): on under Manuscript by default.

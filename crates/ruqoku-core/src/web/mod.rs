@@ -10,6 +10,7 @@
 mod decode;
 mod extract;
 mod fetch;
+mod markdown;
 mod sanitize;
 mod tree;
 mod url;
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 pub use decode::decode;
 pub use extract::{Article, Extracted, MIN_CHARS, extract};
 pub use fetch::{Fetch, FetchError, HttpFetch, MAX_REDIRECTS, Response, user_agent};
+pub use markdown::{PageMarkdown, markdown};
 pub use sanitize::{ASSETS, local_asset, sanitize_saved_page};
 pub use url::WebUrl;
 

@@ -42,6 +42,7 @@ use ruqoku_ui::search::{SearchEvent, SidebarTab};
 use ruqoku_ui::settings_page::{AppFiles, SettingsEvent, SettingsPage};
 use ruqoku_ui::shortcuts::{Recording, Row};
 use ruqoku_ui::tree::{TreeCommand, TreeEvent, TreeView};
+use ruqoku_ui::web_view::{Pictures, WebView, follow_link};
 use ruqoku_ui::workspace::Workspace;
 
 fn setup(cx: &mut TestAppContext) {
@@ -9362,5 +9363,527 @@ fn pictures_dropped_on_a_pane_are_added(cx: &mut TestAppContext) {
     let titles: Vec<String> = win.children(cx, &research).into_iter().map(|(t, _)| t).collect();
     assert_eq!(titles, ["一", "二"], "last in the container the cards show");
     assert!(pane.read_with(cx, |p, _| p.is_cards()), "the cards stay");
+    win.close(cx);
+}
+
+// Web pages (§12.3). Captures go through a fake web set as the `Network`
+// global, so that no test touches the network (RS-13).
+
+const PAGE: &str = "https://blog.example.jp/2024/rashomon.html";
+const GATE: &str = "https://blog.example.jp/img/gate.png";
+
+/// A web that answers from a table, and notes each address asked for.
+#[derive(Default)]
+struct FakeWeb {
+    pages: std::sync::Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl FakeWeb {
+    fn serve(&self, url: &str, content_type: &str, body: impl Into<Vec<u8>>) {
+        self.pages.lock().unwrap().insert(url.to_string(), (content_type.to_string(), body.into()));
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl ruqoku_core::web::Fetch for FakeWeb {
+    fn get(
+        &self,
+        url: &ruqoku_core::web::WebUrl,
+        limit: u64,
+        _: std::time::Instant,
+    ) -> Result<ruqoku_core::web::Response, ruqoku_core::web::FetchError> {
+        self.asked.lock().unwrap().push(url.as_str().to_string());
+        let found = self.pages.lock().unwrap().get(url.as_str()).cloned();
+        let (content_type, mut body) = found.ok_or(ruqoku_core::web::FetchError::Status(404))?;
+        let over_limit = body.len() as u64 > limit;
+        body.truncate(limit as usize);
+        Ok(ruqoku_core::web::Response { final_url: url.clone(), content_type: Some(content_type), body, over_limit })
+    }
+}
+
+/// A blog post with a picture, a link, and enough story to keep, with
+/// `more` at its end.
+fn story_page(more: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><title>羅生門 | 青空ブログ</title></head><body>
+        <nav><a href="/">ホーム</a></nav>
+        <article><h1>羅生門</h1>
+        <p><img src="/img/gate.png" alt="門"></p>
+        <p>ある日の暮方の事である。一人の下人が、羅生門の下で雨やみを待っていた。広い門の下には、この男のほかに誰もいない。ただ、所々丹塗の剥げた、大きな円柱に、蟋蟀が一匹とまっている。</p>
+        <p>作者はさっき、「下人が雨やみを待っていた」と書いた。しかし、下人は雨がやんでも、格別どうしようと云う当てはない。ふだんなら、勿論、主人の家へ帰る可き筈である。</p>
+        <p>下人は、頸をちぢめながら、山吹の汗袗に重ねた、紺の襖の肩を高くして門のまわりを見まわした。雨風の患のない、人目にかかる惧のない、一晩楽にねられそうな所があれば、そこでともかくも、夜を明かそうと思ったからである。</p>
+        <p>続きは<a href="https://www.aozora.gr.jp/cards/000879/">青空文庫</a>で。</p>
+        {more}
+        </article></body></html>"#
+    )
+}
+
+fn fake_web(cx: &mut TestAppContext) -> Arc<FakeWeb> {
+    let web = Arc::new(FakeWeb::default());
+    web.serve(PAGE, "text/html; charset=utf-8", story_page(""));
+    web.serve(GATE, "image/png", png(4, 3));
+    cx.update(|cx| cx.set_global(ruqoku_ui::project::Network(web.clone())));
+    web
+}
+
+fn web_url(s: &str) -> ruqoku_core::web::WebUrl {
+    ruqoku_core::web::WebUrl::parse(s).unwrap()
+}
+
+impl Win {
+    /// Adds the page at `url` as the tree does, and lets its capture end.
+    fn add_page(&self, cx: &mut TestAppContext, url: &str) -> ItemId {
+        let tree = self.tree(cx);
+        let ids = tree.update(cx, |t, cx| t.add_web_pages(vec![web_url(url)], cx));
+        self.settle(cx);
+        ids.into_iter().next().expect("the page is added")
+    }
+
+    fn web_view(&self, cx: &mut TestAppContext, i: usize) -> Entity<WebView> {
+        let pane = self.pane(cx, i);
+        pane.read_with(cx, |p, _| p.web_view().cloned().expect("the web snapshot viewer"))
+    }
+
+    /// The saved copy's text as the viewer shows it.
+    fn page_text(&self, cx: &mut TestAppContext, i: usize) -> String {
+        let view = self.web_view(cx, i);
+        view.read_with(cx, |v, cx| v.text().map(|t| t.read(cx).rendered_text().as_str().to_string()).unwrap_or_default())
+    }
+
+    fn webpage(&self, cx: &mut TestAppContext, id: &ItemId) -> Option<ruqoku_core::project::WebPageRef> {
+        self.project(cx).read_with(cx, |m, _| m.project().item(id).and_then(|it| it.webpage.clone()))
+    }
+}
+
+#[gpui::test]
+fn a_web_page_added_through_its_prompt_is_captured_and_read(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let web = fake_web(cx);
+    let research = win.research(cx);
+    win.press(cx, "ctrl-shift-p");
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("palette open").clone());
+    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Add web page", w, cx)));
+    win.press(cx, "enter");
+    win.settle(cx);
+    let prompt = win.ws.read_with(cx, |ws, _| ws.web_prompt().cloned()).expect("RS-6: the command asks for an address");
+    let input = prompt.read_with(cx, |p, _| p.input().clone());
+
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value("javascript:alert(1)", w, cx)));
+    win.press(cx, "enter");
+    assert!(prompt.read_with(cx, |p, _| p.is_invalid()), "an address that is no web page is refused in place");
+    assert!(win.ws.read_with(cx, |ws, _| ws.web_prompt().is_some()));
+    assert!(win.children(cx, &research).is_empty());
+
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value("blog.example.jp/2024/rashomon.html", w, cx)));
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(win.ws.read_with(cx, |ws, _| ws.web_prompt().is_none()));
+    let ids = win.project(cx).read_with(cx, |m, _| m.project().children(&research).to_vec());
+    let [id] = ids.as_slice() else { panic!("one page is added in Research: {ids:?}") };
+    assert_eq!(win.tree(cx).read_with(cx, |t, cx| t.selection(cx)), [id.clone()], "the new page is selected");
+    assert_eq!(web.asked(), [PAGE, GATE], "the page and its picture are fetched once");
+    let page = win.webpage(cx, id).unwrap();
+    assert!(!page.bookmark_only && page.captured.is_some(), "{page:?}");
+    assert_eq!(win.children(cx, &research), [("羅生門".to_string(), ItemKind::Webpage)], "titled by the page");
+
+    // RS-7: the copy is read in the viewer, picture and all.
+    let view = win.web_view(cx, 0);
+    let text = win.page_text(cx, 0);
+    assert!(text.contains("一人の下人が、羅生門の下で雨やみを待っていた"), "{text}");
+    assert!(!text.contains("ホーム"), "the site's chrome is left out: {text}");
+    assert_eq!(view.read_with(cx, |v, _| v.pictures().map(Pictures::len)), Some(1));
+    for selector in ["web-title", "web-url", "web-page"] {
+        assert!(win.shown(cx, selector), "{selector}");
+    }
+    let saved = Lang::En.t_args("webpage.captured", &[("title", "羅生門")]);
+    assert!(win.notice_texts(cx).contains(&saved), "{:?}", win.notice_texts(cx));
+
+    // RS-8: the original opens in the browser, and its address is copied.
+    win.click_on(cx, "web-open-original");
+    assert_eq!(cx.opened_url().as_deref(), Some(PAGE));
+    win.click_on(cx, "web-copy-url");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some(PAGE));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn web_addresses_pasted_in_the_tree_become_pages_that_are_captured(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let web = fake_web(cx);
+    let research = win.research(cx);
+    let tree = win.tree(cx);
+    tree.update(cx, |t, cx| t.select_only(&research, cx));
+    win.focus_tree(cx);
+
+    cx.write_to_clipboard(ClipboardItem::new_string(format!("読みたい話\n{PAGE}")));
+    win.press(cx, "ctrl-v");
+    win.settle(cx);
+    assert!(win.children(cx, &research).is_empty(), "text that is not all addresses adds no page");
+
+    let gone = "https://blog.example.jp/gone";
+    cx.write_to_clipboard(ClipboardItem::new_string(format!("{PAGE}\n\n  {gone}  \n")));
+    win.press(cx, "ctrl-v");
+    win.settle(cx);
+    let ids = win.project(cx).read_with(cx, |m, _| m.project().children(&research).to_vec());
+    assert_eq!(ids.len(), 2, "RS-11: one page for each address");
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), ids, "both are selected");
+    let mut asked = web.asked();
+    asked.sort();
+    assert_eq!(asked, [PAGE, gone, GATE], "each is captured");
+    assert!(!win.webpage(cx, &ids[0]).unwrap().bookmark_only, "the first has a saved copy");
+    assert!(win.webpage(cx, &ids[1]).unwrap().bookmark_only, "the second stays a bookmark");
+    let failed = Lang::En.t_args(
+        "webpage.capture_failed",
+        &[("title", "blog.example.jp/gone"), ("error", &Lang::En.t_args("webpage.error.status", &[("status", "404")]))],
+    );
+    assert!(win.notice_texts(cx).contains(&failed), "{:?}", win.notice_texts(cx));
+
+    win.project(cx).update(cx, |m, cx| m.undo_tree(false, cx)).unwrap().unwrap();
+    win.settle(cx);
+    assert!(win.children(cx, &research).is_empty(), "the paste is one step to undo");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_page_is_captured_once_at_a_time_and_a_cancelled_capture_changes_nothing(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let web = fake_web(cx);
+    let tree = win.tree(cx);
+    let project = win.project(cx);
+    let id = tree.update(cx, |t, cx| t.add_web_pages(vec![web_url(PAGE)], cx)).remove(0);
+    project.update(cx, |m, cx| {
+        assert!(m.is_capturing(&id));
+        m.capture(&id, cx);
+        m.cancel_capture(&id, cx);
+        assert!(!m.is_capturing(&id));
+    });
+    win.settle(cx);
+    assert!(web.asked().is_empty(), "a capture cancelled before it fetched fetches nothing");
+    assert!(win.webpage(cx, &id).unwrap().bookmark_only);
+    assert!(win.notice_texts(cx).is_empty(), "a cancel needs no word: {:?}", win.notice_texts(cx));
+
+    win.open_item(cx, &id);
+    project.update(cx, |m, cx| {
+        m.capture(&id, cx);
+        m.capture(&id, cx);
+    });
+    win.with(cx, frame);
+    assert!(win.shown(cx, "web-capturing"), "the viewer shows the capture under way");
+    assert!(win.shown(cx, format!("tree-capturing-{id}").leak()), "and so does the tree");
+    win.settle(cx);
+    assert_eq!(web.asked(), [PAGE, GATE], "a second capture is not started while one runs");
+    assert!(!win.shown(cx, "web-capturing"));
+    assert!(win.page_text(cx, 0).contains("下人"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn capture_again_replaces_the_copy_once_confirmed(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let web = fake_web(cx);
+    let id = win.add_page(cx, PAGE);
+    win.open_item(cx, &id);
+    assert!(win.page_text(cx, 0).contains("下人"));
+    web.serve(PAGE, "text/html", story_page("<p>老婆の行方は、誰も知らない。</p>"));
+
+    win.click_on(cx, "web-capture-again");
+    assert!(cx.has_pending_prompt(), "RS-8: the copy is replaced only once confirmed");
+    let (again, cancel) = cx.update(|cx| (cx.t("webpage.capture_again"), cx.t("common.cancel")));
+    cx.simulate_prompt_answer(&cancel);
+    win.settle(cx);
+    assert_eq!(web.asked().len(), 2, "Cancel fetches nothing");
+    assert!(!win.page_text(cx, 0).contains("老婆の行方"));
+
+    win.click_on(cx, "web-capture-again");
+    cx.simulate_prompt_answer(&again);
+    win.settle(cx);
+    assert_eq!(web.asked().len(), 4);
+    assert!(win.page_text(cx, 0).contains("老婆の行方"), "the viewer reads the new copy");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_copy_changed_on_disk_is_read_again(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let _web = fake_web(cx);
+    let id = win.add_page(cx, PAGE);
+    win.open_item(cx, &id);
+    win.flush(cx);
+    let page = f.root.join("items").join(&id).join("page.html");
+    let project = win.project(cx);
+    // The batch that brings Ruqoku's own write of the copy.
+    project.update(cx, |m, _| m.look_again(page.clone()));
+    let (scanner, batch) = project.update(cx, |m, _| m.take_batch()).unwrap();
+    win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
+
+    fs::write(&page, "<p>書き換えた下書き。<script>steal()</script><img src=\"https://tracker.example/p.png\"></p>").unwrap();
+    project.update(cx, |m, _| m.look_again(page.clone()));
+    let (scanner, batch) = project.update(cx, |m, _| m.take_batch()).unwrap();
+    win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
+    win.settle(cx);
+    let text = win.page_text(cx, 0);
+    assert_eq!(text.trim(), "書き換えた下書き。", "read again, and sanitised again (SP-8)");
+    let view = win.web_view(cx, 0);
+    assert_eq!(view.read_with(cx, |v, _| v.pictures().map(Pictures::len)), Some(0));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_missing_copy_says_so_and_is_captured_again_without_asking(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let web = fake_web(cx);
+    let id = win.add_page(cx, PAGE);
+    win.open_item(cx, &id);
+    win.flush(cx);
+    let page = f.root.join("items").join(&id).join("page.html");
+    let project = win.project(cx);
+    // The batch that brings Ruqoku's own write of the copy.
+    project.update(cx, |m, _| m.look_again(page.clone()));
+    let (scanner, batch) = project.update(cx, |m, _| m.take_batch()).unwrap();
+    win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
+
+    fs::remove_file(&page).unwrap();
+    project.update(cx, |m, _| m.look_again(page.clone()));
+    let (scanner, batch) = project.update(cx, |m, _| m.take_batch()).unwrap();
+    win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
+    win.settle(cx);
+    let view = win.web_view(cx, 0);
+    assert_eq!(view.read_with(cx, |v, _| v.failure()), Some(ruqoku_core::web::PageError::Missing));
+    assert!(win.shown(cx, "web-failed"), "says why there is nothing to read");
+
+    let fetched = web.asked().len();
+    win.click_on(cx, "web-failed-capture");
+    assert!(!cx.has_pending_prompt(), "no readable copy is lost, so nothing is asked");
+    win.settle(cx);
+    assert!(web.asked().len() > fetched);
+    assert_eq!(view.read_with(cx, |v, _| v.failure()), None);
+    assert!(win.page_text(cx, 0).contains("下人"), "the new copy is read");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_page_with_too_little_to_keep_stays_a_bookmark_with_its_notes(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::InspectorTab;
+    let (_f, win) = start(cx);
+    let web = fake_web(cx);
+    let app = "https://app.example.jp/";
+    web.serve(app, "text/html", "<html><head><title>アプリ</title></head><body><div id=root></div><script>draw()</script></body></html>");
+    let id = win.add_page(cx, app);
+    let kept = Lang::En.t_args("webpage.kept_bookmark", &[("title", "アプリ")]);
+    assert!(win.notice_texts(cx).contains(&kept), "{:?}", win.notice_texts(cx));
+    win.open_item(cx, &id);
+    let view = win.web_view(cx, 0);
+    assert!(view.read_with(cx, |v, _| v.is_bookmark()), "RS-9");
+    assert!(win.shown(cx, "web-bookmark") && win.shown(cx, "web-notes"));
+
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| {
+        inspector.update(cx, |i, cx| {
+            i.set_items(vec![id.clone()], w, cx);
+            i.set_tab(InspectorTab::Synopsis, w, cx);
+        })
+    });
+    win.settle(cx);
+    let notes = view.read_with(cx, |v, _| v.notes().clone());
+    let inspector_notes = inspector.read_with(cx, |i, _| i.notes_input().clone());
+    win.focus_input_area(cx, &notes);
+    win.type_text(cx, "あとで読む");
+    win.settle(cx);
+    assert_eq!(inspector_notes.read_with(cx, |s, _| s.value().to_string()), "あとで読む", "the inspector follows");
+
+    win.focus_input_area(cx, &inspector_notes);
+    win.type_text(cx, "。");
+    win.settle(cx);
+    let typed = inspector_notes.read_with(cx, |s, _| s.value().to_string());
+    assert!(typed.contains('。') && typed.contains("あとで読む"), "{typed}");
+    assert_eq!(notes.read_with(cx, |s, _| s.value().to_string()), typed, "and the viewer follows it");
+    win.flush(cx);
+    let file = win.project(cx).read_with(cx, |m, _| m.project().plain_file(&id, TextKind::Notes));
+    assert_eq!(file.read().unwrap(), typed);
+
+    // A bookmark has no copy to lose, so it is captured again at once.
+    let before = web.asked().len();
+    win.click_on(cx, "web-capture-again");
+    assert!(!cx.has_pending_prompt());
+    win.settle(cx);
+    assert_eq!(web.asked().len(), before + 1);
+    win.close(cx);
+}
+
+impl Win {
+    fn focus_input_area(&self, cx: &mut TestAppContext, input: &Entity<gpui_kit::component::input::TextareaState>) {
+        self.with(cx, |w, cx| {
+            input.update(cx, |s, cx| s.focus(w, cx));
+            frame(w, cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let _web = fake_web(cx);
+    let id = win.add_page(cx, PAGE);
+    win.open_item(cx, &id);
+    win.focus_pane(cx, 0);
+    let view = win.web_view(cx, 0);
+    win.press(cx, "ctrl-f");
+    assert!(view.read_with(cx, |v, _| v.find_open()), "RS-7: Mod+F opens the find bar");
+    assert!(win.shown(cx, "web-find"));
+    win.type_text(cx, "下人");
+    win.settle(cx);
+    let text = win.page_text(cx, 0);
+    let expected: Vec<std::ops::Range<usize>> = text.match_indices("下人").map(|(i, s)| i..i + s.len()).collect();
+    assert!(expected.len() >= 4, "{text}");
+    let at = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.matches().map(|(m, c)| (m.to_vec(), c)));
+    assert_eq!(at(cx), Some((expected.clone(), Some(0))));
+    win.press(cx, "enter");
+    assert_eq!(at(cx).unwrap().1, Some(1), "Enter goes to the next match");
+    win.press(cx, "shift-enter");
+    assert_eq!(at(cx).unwrap().1, Some(0), "Shift+Enter to the one before");
+    win.press(cx, "shift-enter");
+    assert_eq!(at(cx).unwrap().1, Some(expected.len() - 1), "round to the last");
+    win.press(cx, "f3");
+    assert_eq!(at(cx).unwrap().1, Some(0), "F3 goes on past the last");
+    win.press(cx, "f3 shift-f3");
+    assert_eq!(at(cx).unwrap().1, Some(0));
+    win.press(cx, "escape");
+    assert!(!view.read_with(cx, |v, _| v.find_open()), "Escape closes the bar");
+
+    // RS-7: the viewer's own text zoom.
+    win.press(cx, "ctrl-= ctrl-=");
+    let zoomed = view.read_with(cx, |v, _| v.zoom());
+    assert!(zoomed > 1.2, "{zoomed}");
+    win.press(cx, "ctrl-0");
+    assert_eq!(view.read_with(cx, |v, _| v.zoom()), 1.0);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn links_in_a_saved_page_open_only_web_addresses(cx: &mut TestAppContext) {
+    setup(cx);
+    for refused in ["javascript:alert(1)", "file:///etc/passwd", "mailto:a@example.jp", "data:text/html,x", "/a/b", "page.html"] {
+        assert!(!cx.update(|cx| follow_link(refused, cx)), "SP-7: {refused}");
+    }
+    assert_eq!(cx.opened_url(), None);
+    assert!(cx.update(|cx| follow_link("https://www.aozora.gr.jp/cards/000879/", cx)));
+    assert_eq!(cx.opened_url().as_deref(), Some("https://www.aozora.gr.jp/cards/000879/"));
+}
+
+/// A saved page's text alone in a window, its pictures from `pictures`,
+/// or loaded as GPUI would without them.
+struct PageOnly {
+    text: Entity<gpui_kit::base::TextViewState>,
+    pictures: Option<Pictures>,
+}
+
+impl gpui_kit::Render for PageOnly {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement, Styled};
+        let view = gpui_kit::base::TextView::new(&self.text).scrollable(true);
+        let view = match self.pictures.clone() {
+            Some(p) => view.image_source(move |uri| p.resolve(uri)),
+            None => view,
+        };
+        gpui_kit::div().size_full().child(view)
+    }
+}
+
+/// What a window showing `markdown` asks the network for.
+fn requests_for(cx: &mut TestAppContext, markdown: &'static str, pictures: Option<Pictures>) -> Vec<String> {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let client = gpui_kit::http_client::FakeHttpClient::create({
+        let asked = asked.clone();
+        move |req| {
+            asked.lock().unwrap().push(req.uri().to_string());
+            async move { Ok(gpui_kit::http_client::Response::builder().status(404).body(Default::default()).unwrap()) }
+        }
+    });
+    cx.update(|cx| cx.set_http_client(client));
+    let window = cx.open_window(size(px(800.0), px(600.0)), move |_, cx| PageOnly {
+        text: cx.new(|cx| gpui_kit::base::TextViewState::markdown(markdown, cx)),
+        pictures,
+    });
+    let window: AnyWindowHandle = window.into();
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
+    }
+    cx.run_until_parked();
+    let asked = asked.lock().unwrap().clone();
+    asked
+}
+
+#[gpui::test]
+fn a_saved_page_shows_only_pictures_from_its_own_assets(cx: &mut TestAppContext) {
+    use ruqoku_core::project::AssetName;
+    use ruqoku_core::web::{Captured, SavedPage, Skipped};
+    setup(cx);
+    let f = fixture();
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let research = p.manifest().research.clone();
+    let id = p.add_web_pages(vec![web_url(PAGE)], Place::LastIn(research)).unwrap().items.remove(0);
+    let saved = SavedPage {
+        final_url: web_url(PAGE),
+        title: Some("門".into()),
+        html: r#"<p><img src="assets/001.png"></p>"#.into(),
+        assets: vec![(AssetName::parse("001.png").unwrap(), png(4, 3))],
+        skipped: Skipped::default(),
+    };
+    p.apply_capture(&id, Captured::Saved(saved)).unwrap();
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    let dir = p.item_dir(&id);
+    fs::write(dir.join("secret.png"), png(2, 2)).unwrap();
+    let outside = f.root.join("outside.png");
+    fs::write(&outside, png(2, 2)).unwrap();
+    let source = p.web_page_source(&id).unwrap();
+
+    // SP-8: what the page names is read only from the item's own assets/.
+    let srcs = [
+        "assets/001.png".to_string(),
+        "assets/../secret.png".to_string(),
+        "assets/../../../outside.png".to_string(),
+        outside.display().to_string(),
+        format!("file://{}", outside.display()),
+        "https://tracker.example/pixel.png".to_string(),
+        "assets/002.png".to_string(),
+    ];
+    let pictures = Pictures::load(&source, srcs.to_vec());
+    assert_eq!(pictures.len(), 1, "only the item's own picture is read");
+    for src in &srcs {
+        let shown = pictures.resolve(&src.clone().into());
+        assert!(matches!(shown, gpui_kit::ImageSource::Render(_)), "{src} would be loaded");
+    }
+
+    // With the sanitiser bypassed, as for a page.html edited by hand, the
+    // viewer still asks the network for nothing.
+    let markdown = "![](https://tracker.example/pixel.png)\n\n![](//tracker.example/b.png)\n\n![](assets/001.png)\n\n![x](http://tracker.example/c.gif)";
+    assert_eq!(requests_for(cx, markdown, Some(pictures)), Vec::<String>::new(), "SP-8: no request");
+    // Without the viewer's resolver, GPUI would fetch it: the probe works.
+    let control = requests_for(cx, "![](https://tracker.example/pixel.png)", None);
+    assert!(control.iter().any(|u| u.contains("tracker.example")), "{control:?}");
+}
+
+#[gpui::test]
+fn a_web_page_cannot_be_dragged_into_the_manuscript(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let _web = fake_web(cx);
+    let id = win.add_page(cx, PAGE);
+    let research = win.research(cx);
+    let tree = win.tree(cx);
+    let ms = win.manuscript(cx);
+    tree.update(cx, |t, cx| t.drop_on(&f.a, DropAt::After, std::slice::from_ref(&id), cx));
+    cx.run_until_parked();
+    tree.update(cx, |t, cx| t.drop_on(&ms, DropAt::Into, std::slice::from_ref(&id), cx));
+    cx.run_until_parked();
+    assert_eq!(tree_titles(cx, &win), ["A", "B"], "§3.3: a web page does not go in the Manuscript");
+    let parent = win.project(cx).read_with(cx, |m, _| m.project().item(&id).and_then(|it| it.parent.clone()));
+    assert_eq!(parent, Some(research));
+    let why = Lang::En.t(ruqoku_core::project::StoreError::NotForManuscript.key());
+    assert_eq!(win.notice_texts(cx).last(), Some(&why), "the refusal is explained");
     win.close(cx);
 }

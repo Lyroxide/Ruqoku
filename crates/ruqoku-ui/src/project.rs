@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task};
+use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task};
 
 use ruqoku_core::buffer::Delta;
 use ruqoku_core::collections::{
@@ -15,7 +16,7 @@ use ruqoku_core::doc::{Document, ParaKey, Paragraph};
 use ruqoku_core::images::ImageError;
 use ruqoku_core::project::{
     BodyFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason, Repair, Scan,
-    Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, display_title,
+    Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef, display_title,
 };
 use ruqoku_core::save_queue::{SaveQueue, WriteError};
 use ruqoku_core::settings::AssistSettings;
@@ -26,6 +27,7 @@ use ruqoku_core::targets::{
 use ruqoku_core::timestamp::{Day, Timestamp};
 use ruqoku_core::warnings;
 use ruqoku_core::watch::{Batch, FolderWatcher};
+use ruqoku_core::web::{self, CaptureError, Captured, Fetch, FetchError, Limits, Response, Skipped, WebUrl};
 use ruqoku_core::writing_history::{self, Segment, WritingHistory};
 use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, FirstEditWatch, Translate};
 
@@ -54,9 +56,47 @@ pub enum ProjectEvent {
     /// An image item's picture changed: relinked, undone, or its file changed
     /// outside Ruqoku. Viewers showing it read it again (RS-2).
     PictureChanged(ItemId),
+    /// A web page's saved copy or address changed: captured, or its files
+    /// changed outside Ruqoku. Viewers showing it read it again.
+    PageChanged(ItemId),
+    /// A capture of a web page started (RS-6).
+    Capturing(ItemId),
+    /// A capture of a web page ended, with what it came to. One whose item
+    /// is gone by then ends with no event.
+    Captured(ItemId, CaptureOutcome),
     /// A thumbnail asked for with [`ProjectModel::thumb`] is made, or could not be.
     ThumbnailDone(ItemId),
 }
+
+/// What a capture of a web page came to (RS-6, RS-9, RS-12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureOutcome {
+    /// A copy was saved, with what was left out of it.
+    Saved(Skipped),
+    /// The page held too little to keep, and stays a bookmark (RS-9).
+    Bookmark,
+    Failed(CaptureError),
+}
+
+/// Where captures fetch pages from (RS-13). A global, so that tests put a
+/// fake network in its place; without one, nothing can be reached.
+#[derive(Clone)]
+pub struct Network(pub Arc<dyn Fetch + Send + Sync>);
+
+impl Global for Network {}
+
+/// The network when none is set: every page is out of reach.
+struct Offline;
+
+impl Fetch for Offline {
+    fn get(&self, _: &WebUrl, _: u64, _: Instant) -> Result<Response, FetchError> {
+        Err(FetchError::Connect)
+    }
+}
+
+/// How many captures fetch at once; the rest wait their turn. Each holds a
+/// background thread while it fetches.
+const PARALLEL_CAPTURES: usize = 2;
 
 /// The thumbnail of an image item for cards and the inspector (RS-4, §4.6).
 #[derive(Clone, Debug, PartialEq)]
@@ -120,8 +160,18 @@ pub struct ProjectModel {
     thumbs: HashMap<ItemId, (u64, Thumb)>,
     /// Each image item's picture reference as last seen, to tell when it changes.
     pictures: HashMap<ItemId, Option<ImageRef>>,
-    /// Image items whose files changed outside Ruqoku, told once the scan is applied.
-    touched_pictures: HashSet<ItemId>,
+    /// Each web page's `[webpage]` as last seen, to tell when it changes.
+    pages: HashMap<ItemId, Option<WebPageRef>>,
+    /// Image and web-page items whose files changed outside Ruqoku, told
+    /// once the scan is applied.
+    touched: HashSet<ItemId>,
+    /// The captures asked for and not ended, each with the flag that
+    /// cancels it (RS-6).
+    captures: HashMap<ItemId, Arc<AtomicBool>>,
+    /// Captures waiting for one of the [`PARALLEL_CAPTURES`] turns.
+    waiting: VecDeque<(ItemId, Arc<AtomicBool>)>,
+    /// Captures fetching, cancelled ones included until they stop.
+    fetching: usize,
     /// What the save queue had noted when the last batch was taken: a path
     /// noted later was written by Ruqoku.
     batch_epoch: u64,
@@ -179,10 +229,13 @@ impl EventEmitter<ProjectEvent> for ProjectModel {}
 
 impl ProjectModel {
     pub fn new(project: Project, cx: &mut Context<Self>) -> Self {
-        let subs = vec![cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
-            this.sync_docs(cx);
-            this.snapshot_settings(cx);
-        })];
+        let subs = vec![
+            cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
+                this.sync_docs(cx);
+                this.snapshot_settings(cx);
+            }),
+            cx.on_release(|this: &mut Self, _| this.cancel_captures()),
+        ];
         let (snapshot_limit, day_start_hour) = {
             let s = cx.global::<EditorConfig>().settings();
             (s.snapshot_limit as usize, s.day_start_hour)
@@ -237,11 +290,16 @@ impl ProjectModel {
             rule_eval_pending: HashMap::new(),
             thumbs: HashMap::new(),
             pictures: HashMap::new(),
-            touched_pictures: HashSet::new(),
+            pages: HashMap::new(),
+            touched: HashSet::new(),
+            captures: HashMap::new(),
+            waiting: VecDeque::new(),
+            fetching: 0,
             batch_epoch: 0,
             _subs: subs,
         };
         m.pictures = picture_refs(&m.project);
+        m.pages = page_refs(&m.project);
         m.batch_epoch = m.project.queue().fingerprints().epoch();
         m.count_on_disk(cx);
         if m.counts.reading.is_empty() {
@@ -291,7 +349,7 @@ impl ProjectModel {
         let before = self.project.revision();
         let r = f(&mut self.project);
         if self.project.revision() != before {
-            self.check_pictures(cx);
+            self.check_files(cx);
             self.sync_modified_after_tree_change();
             self.sync_docs(cx);
             self.counts.manuscript_stats = None;
@@ -716,32 +774,38 @@ impl ProjectModel {
         if batch.paths.is_empty() && !batch.everything {
             return None;
         }
-        self.note_touched_pictures(&batch);
+        self.note_touched(&batch);
         self.scanning = true;
         Some((self.project.scanner(), batch))
     }
 
-    /// Notes the image items whose pictures `batch` says changed: a file in
-    /// the item's folder other than its texts and `item.toml`, not written
-    /// by Ruqoku since the last batch. A linked file outside the project is
+    /// Notes the image and web-page items whose files `batch` says
+    /// changed: a file in the item's folder other than its texts and
+    /// `item.toml`, or a web page's picture in `assets/`, not written by
+    /// Ruqoku since the last batch. A linked file outside the project is
     /// not watched.
-    fn note_touched_pictures(&mut self, batch: &Batch) {
+    fn note_touched(&mut self, batch: &Batch) {
         let seen = self.project.queue().fingerprints().clone();
         let since = std::mem::replace(&mut self.batch_epoch, seen.epoch());
         if batch.everything {
-            self.touched_pictures.extend(self.pictures.keys().cloned());
+            self.touched.extend(self.pictures.keys().chain(self.pages.keys()).cloned());
             return;
         }
         let items = self.project.root().join("items");
         for path in &batch.paths {
             let Some(rel) = path.strip_prefix(&items).ok() else { continue };
-            let mut parts = rel.iter().filter_map(|c| c.to_str());
-            let (Some(folder), Some(file), None) = (parts.next(), parts.next(), parts.next()) else { continue };
-            if file == "item.toml" || TextKind::from_file_name(file).is_some() || seen.noted_since(path, since) {
+            let parts: Vec<&str> = rel.iter().filter_map(|c| c.to_str()).collect();
+            let (folder, page_asset) = match parts[..] {
+                [folder, file] if file != "item.toml" && TextKind::from_file_name(file).is_none() => (folder, false),
+                [folder, web::ASSETS, _] => (folder, true),
+                _ => continue,
+            };
+            if seen.noted_since(path, since) {
                 continue;
             }
-            if let Some(id) = ItemId::parse(folder).filter(|id| self.pictures.contains_key(id)) {
-                self.touched_pictures.insert(id);
+            let ours = |id: &ItemId| self.pages.contains_key(id) || (!page_asset && self.pictures.contains_key(id));
+            if let Some(id) = ItemId::parse(folder).filter(ours) {
+                self.touched.insert(id);
             }
         }
     }
@@ -787,9 +851,13 @@ impl ProjectModel {
             self.touch_modified(&t.id);
             cx.emit(ProjectEvent::TextChanged(t.id.clone()));
         }
-        self.check_pictures(cx);
-        for id in std::mem::take(&mut self.touched_pictures) {
-            self.picture_changed(id, cx);
+        self.check_files(cx);
+        for id in std::mem::take(&mut self.touched) {
+            if self.pages.contains_key(&id) {
+                cx.emit(ProjectEvent::PageChanged(id));
+            } else {
+                self.picture_changed(id, cx);
+            }
         }
         if r.tree {
             self.modified_times.retain(|id, _| self.project.item(id).is_some());
@@ -1006,20 +1074,132 @@ impl ProjectModel {
         Some(Thumb::Pending)
     }
 
-    /// Tells of every image item whose picture reference changed since last
-    /// seen, as a command, an undo or a rescan left it.
-    fn check_pictures(&mut self, cx: &mut Context<Self>) {
+    /// Tells of every image item whose picture reference, and every web
+    /// page whose `[webpage]`, changed since last seen, as a command, a
+    /// capture, an undo or a rescan left it.
+    fn check_files(&mut self, cx: &mut Context<Self>) {
         let now = picture_refs(&self.project);
-        let changed: Vec<ItemId> = now
-            .iter()
-            .filter(|(id, r)| self.pictures.get(*id).is_some_and(|before| before != *r))
-            .map(|(id, _)| id.clone())
-            .collect();
+        let changed = changed_since(&self.pictures, &now);
         self.thumbs.retain(|id, _| now.contains_key(id));
         self.pictures = now;
         for id in changed {
             self.picture_changed(id, cx);
         }
+        let now = page_refs(&self.project);
+        let changed = changed_since(&self.pages, &now);
+        self.pages = now;
+        for id in changed {
+            cx.emit(ProjectEvent::PageChanged(id));
+        }
+    }
+
+    /// Captures web page `id` in the background (RS-6): at once, or once
+    /// one of the captures under way ends. What it makes replaces the
+    /// saved copy, even one changed outside Ruqoku before now, since the
+    /// writer asked for it; [`ProjectEvent::Captured`] tells what it came
+    /// to. Does nothing while a capture of the item is under way, or for an
+    /// item that is not a web page with an address.
+    pub fn capture(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if self.captures.contains_key(id) || self.page_url(id).is_none() {
+            return;
+        }
+        self.project.release_copy(id);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.captures.insert(id.clone(), cancel.clone());
+        self.waiting.push_back((id.clone(), cancel));
+        cx.emit(ProjectEvent::Capturing(id.clone()));
+        self.start_captures(cx);
+        cx.notify();
+    }
+
+    fn page_url(&self, id: &ItemId) -> Option<WebUrl> {
+        let it = self.project.item(id).filter(|it| it.kind == ItemKind::Webpage)?;
+        it.webpage.as_ref()?.url.clone()
+    }
+
+    /// Starts the waiting captures that have a turn.
+    fn start_captures(&mut self, cx: &mut Context<Self>) {
+        while self.fetching < PARALLEL_CAPTURES {
+            let Some((id, cancel)) = self.waiting.pop_front() else { return };
+            if !self.captures.get(&id).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                continue;
+            }
+            let Some(url) = self.page_url(&id) else {
+                self.captures.remove(&id);
+                cx.notify();
+                continue;
+            };
+            let fetch = cx.try_global::<Network>().map_or_else(|| Network(Arc::new(Offline)), Network::clone).0;
+            self.fetching += 1;
+            let flag = cancel.clone();
+            let work = cx.background_spawn(async move { web::capture(&url, &*fetch, &Limits::RS12, &flag) });
+            cx.spawn(async move |this, cx| {
+                let captured = work.await;
+                let _ = this.update(cx, |m, cx| m.captured(id, cancel, captured, cx));
+            })
+            .detach();
+        }
+    }
+
+    /// Takes what a capture made, unless it was cancelled meanwhile.
+    fn captured(
+        &mut self,
+        id: ItemId,
+        cancel: Arc<AtomicBool>,
+        captured: Result<Captured, CaptureError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.fetching -= 1;
+        if self.captures.get(&id).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+            self.captures.remove(&id);
+            let outcome = match captured {
+                Ok(captured) => {
+                    let outcome = match &captured {
+                        Captured::Saved(page) => CaptureOutcome::Saved(page.skipped),
+                        Captured::Bookmark { .. } => CaptureOutcome::Bookmark,
+                    };
+                    let before = self.pages.get(&id).cloned();
+                    let applied = self.command(cx, |p| p.apply_capture(&id, captured)).ok();
+                    // A copy saved within the second of the one before
+                    // leaves `[webpage]` as it was, over new files.
+                    if applied.is_some()
+                        && matches!(outcome, CaptureOutcome::Saved(_))
+                        && self.pages.get(&id) == before.as_ref()
+                    {
+                        cx.emit(ProjectEvent::PageChanged(id.clone()));
+                    }
+                    applied.map(|()| outcome)
+                }
+                Err(e) => Some(CaptureOutcome::Failed(e)),
+            };
+            if let Some(outcome) = outcome {
+                cx.emit(ProjectEvent::Captured(id, outcome));
+            }
+            cx.notify();
+        }
+        self.start_captures(cx);
+    }
+
+    /// Whether a capture of `id` is under way or waiting.
+    pub fn is_capturing(&self, id: &ItemId) -> bool {
+        self.captures.contains_key(id)
+    }
+
+    /// Stops the capture of `id`; what it fetched is dropped.
+    pub fn cancel_capture(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.captures.remove(id) {
+            cancel.store(true, Ordering::Relaxed);
+            cx.emit(ProjectEvent::Captured(id.clone(), CaptureOutcome::Failed(CaptureError::Cancelled)));
+            cx.notify();
+        }
+    }
+
+    /// Stops every capture, as the project closes.
+    pub fn cancel_captures(&mut self) {
+        for (_, cancel) in self.captures.drain() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.waiting.clear();
     }
 
     /// Tells that an image item's picture changed, so that it is read and
@@ -1636,6 +1816,15 @@ impl ProjectModel {
 
 fn picture_refs(project: &Project) -> HashMap<ItemId, Option<ImageRef>> {
     project.items().filter(|it| it.kind == ItemKind::Image).map(|it| (it.id.clone(), it.image.clone())).collect()
+}
+
+fn page_refs(project: &Project) -> HashMap<ItemId, Option<WebPageRef>> {
+    project.items().filter(|it| it.kind == ItemKind::Webpage).map(|it| (it.id.clone(), it.webpage.clone())).collect()
+}
+
+/// The items of `now` that `before` had otherwise.
+fn changed_since<T: PartialEq>(before: &HashMap<ItemId, T>, now: &HashMap<ItemId, T>) -> Vec<ItemId> {
+    now.iter().filter(|(id, r)| before.get(*id).is_some_and(|b| b != *r)).map(|(id, _)| id.clone()).collect()
 }
 
 fn non_trash_items(project: &Project) -> Vec<ItemId> {

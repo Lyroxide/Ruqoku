@@ -181,7 +181,7 @@ impl Render for Notices {
                         .flex()
                         .justify_between()
                         .gap_2()
-                        .child(headline.text_color(if n.error { c.danger } else { c.fg }).child(n.text.clone()))
+                        .child(headline.flex_1().min_w_0().text_color(if n.error { c.danger } else { c.fg }).child(n.text.clone()))
                         .child(
                             Button::new(SharedString::from(format!("notice-x-{id}")))
                                 .ghost()

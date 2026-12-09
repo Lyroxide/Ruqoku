@@ -264,6 +264,25 @@ webpage.skipped.too_large: {en: "{count} pictures over 10 MB or 100 megapixels w
 webpage.skipped.over_total: {en: "{count} pictures were left out to keep the page under 100 MB of pictures", ja: "画像の合計を 100 MB 以内に収めるため、画像{count}枚を保存しませんでした"}
 webpage.skipped.out_of_time: {en: "{count} pictures were left out when the 30 seconds ran out", ja: "30秒を過ぎたため、画像{count}枚を保存しませんでした"}
 webpage.skipped.failed: {en: "{count} pictures could not be fetched or are not PNG, JPEG, WebP, GIF, BMP or SVG", ja: "画像{count}枚は取得できないか、PNG・JPEG・WebP・GIF・BMP・SVG ではありませんでした"}
+webpage.viewer: {en: "Saved web page", ja: "保存したウェブページ"}
+webpage.open_original: {en: "Open original in browser", ja: "元のページをブラウザで開く"}
+webpage.capture_again: {en: "Capture again", ja: "取り込み直す"}
+webpage.copy_url: {en: "Copy URL", ja: "URLをコピー"}
+webpage.url_copied: {en: "Copied the page's address", ja: "ページのアドレスをコピーしました"}
+webpage.captured_at: {en: "Captured {time}", ja: "{time}に取り込み"}
+webpage.no_address: {en: "This page has no web address", ja: "このページにはウェブのアドレスがありません"}
+webpage.capture_again_confirm: {en: "Capture “{title}” again?", ja: "「{title}」を取り込み直しますか？"}
+webpage.capture_again_detail: {en: "The saved copy is replaced by the page as it is now.", ja: "保存したページは、今のページで置き換えられます。"}
+webpage.capturing: {en: "Saving the page for reading offline…", ja: "オフラインで読めるようにページを保存しています…"}
+webpage.capturing_again: {en: "Capturing the page again…", ja: "ページを取り込み直しています…"}
+webpage.bookmark: {en: "This page could not be saved for reading offline. Its address is kept here, with room for your own notes.", ja: "このページはオフラインで読めるように保存できませんでした。アドレスはここに残り、メモを書き留められます。"}
+webpage.captured: {en: "Saved “{title}” for reading offline", ja: "「{title}」をオフラインで読めるように保存しました"}
+webpage.captured_skipped: {en: "Saved “{title}”, with some of it left out", ja: "「{title}」を保存しました。一部は保存していません"}
+webpage.kept_bookmark: {en: "“{title}” could not be saved for reading offline, so it is kept as a bookmark", ja: "「{title}」はオフラインで読めるように保存できなかったため、ブックマークとして残しました"}
+webpage.capture_failed: {en: "Could not capture “{title}”: {error}", ja: "「{title}」を取り込めませんでした：{error}"}
+webpage.prompt: {en: "Type or paste the address of the page to add", ja: "追加するページのアドレスを入力するか貼り付けてください"}
+webpage.prompt_invalid: {en: "Not a web address. Use one that starts with http:// or https://", ja: "ウェブのアドレスではありません。http:// か https:// で始まるアドレスを使ってください"}
+webpage.add: {en: "Add", ja: "追加"}
 
 # Snapshots (§9)
 snapshot.reason.restore: {en: "Before restoring a snapshot", ja: "スナップショットの復元前"}
@@ -535,6 +554,7 @@ cmd.export: {en: "Export…", ja: "書き出し…"}
 cmd.import_text_files: {en: "Import text files…", ja: "テキストファイルを読み込む…"}
 cmd.import_image: {en: "Import image…", ja: "画像を読み込む…"}
 cmd.link_image: {en: "Link image instead of copying…", ja: "画像をコピーせずにリンク…"}
+cmd.add_web_page: {en: "Add web page…", ja: "ウェブページを追加…"}
 cmd.rotate_image_left: {en: "Rotate image left", ja: "画像を左に回転"}
 cmd.rotate_image_right: {en: "Rotate image right", ja: "画像を右に回転"}
 cmd.split_right: {en: "Split pane right", ja: "ペインを右に分割"}

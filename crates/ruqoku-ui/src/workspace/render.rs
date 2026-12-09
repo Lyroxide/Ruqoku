@@ -430,6 +430,7 @@ impl Render for Workspace {
         let compare = self.render_compare(&c, cx);
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
         let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
+        let web_prompt = self.web_prompt.as_ref().map(|(p, _)| p.clone());
         let import = self.import.as_ref().map(|p| p.dialog.clone());
         let export = self.export.as_ref().map(|(d, _)| d.clone());
         let history = self.history.as_ref().map(|(h, _)| h.clone());
@@ -525,6 +526,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &ImportTextFiles, window, cx| ws.import_text_files(window, cx)))
             .on_action(cx.listener(|ws, _: &ImportImage, window, cx| ws.import_images(false, window, cx)))
             .on_action(cx.listener(|ws, _: &LinkImage, window, cx| ws.import_images(true, window, cx)))
+            .on_action(cx.listener(|ws, _: &AddWebPage, window, cx| ws.ask_web_page(window, cx)))
             .on_action(cx.listener(|ws, _: &RotateImageLeft, _, cx| ws.rotate_image(false, cx)))
             .on_action(cx.listener(|ws, _: &RotateImageRight, _, cx| ws.rotate_image(true, cx)))
             .on_action(cx.listener(Self::next_warning))
@@ -552,6 +554,7 @@ impl Render for Workspace {
             .when_some(replace, |d, r| d.child(r))
             .when_some(finder, |d, f| d.child(f))
             .when_some(snapshot_prompt, |d, p| d.child(p))
+            .when_some(web_prompt, |d, p| d.child(p))
             .when_some(import, |d, p| d.child(p))
             .when_some(export, |d, p| d.child(p))
             .when_some(history, |d, h| d.child(h))

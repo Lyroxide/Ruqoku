@@ -47,6 +47,7 @@ use crate::project::{ProjectEvent, ProjectModel, ReachedTarget};
 use crate::replace_preview::ReplacePreview;
 use crate::search::{SearchPanel, SidebarTab};
 use crate::snapshot_prompt::SnapshotPrompt;
+use crate::web_prompt::WebPrompt;
 use crate::stats_popover::{StatsEvent, StatsPopover};
 use crate::tree::{TreeCommand, TreeEvent, TreeView};
 use crate::widgets;
@@ -146,6 +147,7 @@ pub struct Workspace {
     compare_focus: FocusHandle,
     finder: Option<(Entity<Finder>, Subscription)>,
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
+    web_prompt: Option<(Entity<WebPrompt>, Subscription)>,
     import: Option<PendingImport>,
     export: Option<(Entity<ExportDialog>, Subscription)>,
     notices: Entity<Notices>,
@@ -247,10 +249,13 @@ impl Workspace {
                     let msg = lang.t_args("history.write_failed", &[("error", &e.message(lang))]);
                     ws.notices.update(cx, |n, cx| n.error(msg, cx));
                 }
+                ProjectEvent::Captured(id, outcome) => ws.captured(id, *outcome, cx),
                 ProjectEvent::PlainChanged(..)
                 | ProjectEvent::PlainSaved(_)
                 | ProjectEvent::SnapshotTaken(..)
                 | ProjectEvent::PictureChanged(_)
+                | ProjectEvent::PageChanged(_)
+                | ProjectEvent::Capturing(_)
                 | ProjectEvent::ThumbnailDone(_) => {}
             }),
             cx.observe_window_bounds(window, |ws: &mut Self, window, cx| ws.window_moved(window, cx)),
@@ -294,6 +299,7 @@ impl Workspace {
             compare_focus: cx.focus_handle(),
             finder: None,
             snapshot_prompt: None,
+            web_prompt: None,
             import: None,
             export: None,
             notices,
@@ -428,6 +434,10 @@ impl Workspace {
 
     pub fn snapshot_prompt(&self) -> Option<&Entity<SnapshotPrompt>> {
         self.snapshot_prompt.as_ref().map(|(p, _)| p)
+    }
+
+    pub fn web_prompt(&self) -> Option<&Entity<WebPrompt>> {
+        self.web_prompt.as_ref().map(|(p, _)| p)
     }
 
     pub fn stats_popover(&self) -> Option<&Entity<StatsPopover>> {
@@ -710,7 +720,7 @@ impl Workspace {
             Some(ItemKind::Text) if !is_container(p, id) => ViewKind::Editor,
             Some(ItemKind::Text) => self.state.views.get(id).copied().unwrap_or(ViewKind::Editor),
             Some(ItemKind::Folder | ItemKind::Root) => self.state.views.get(id).copied().unwrap_or(ViewKind::Continuous),
-            Some(ItemKind::Image) => ViewKind::Editor,
+            Some(ItemKind::Image | ItemKind::Webpage) => ViewKind::Editor,
             _ => ViewKind::Continuous,
         }
     }
@@ -1404,6 +1414,11 @@ impl Workspace {
 
     pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<(), Vec<Failure>>> {
         self.commit_compositions(window, cx);
+        // A capture would write after the last flush (RS-6).
+        self.project.update(cx, |p, cx| {
+            p.cancel_captures();
+            cx.notify();
+        });
         self.state.window = Some(placement::state_of(window));
         self.save_state(cx);
         let flush = self.flush(Duration::from_secs(5), cx);

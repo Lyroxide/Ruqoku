@@ -1047,6 +1047,7 @@ impl CollectionsPanel {
             let icon: Icon = match it.kind {
                 ItemKind::Text => IconName::FileText.into(),
                 ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+                ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()).into(),
                 _ => IconName::Folder.into(),
             };
             let title = display_title(it, lang);

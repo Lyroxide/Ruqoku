@@ -1179,7 +1179,7 @@ impl CardsView {
         };
         let basis = p.manifest().primary_count;
         let status_name = it.status.as_deref().and_then(|s| p.manifest().status(s)).map(|s| s.name.clone());
-        if it.kind == ItemKind::Image {
+        if matches!(it.kind, ItemKind::Image | ItemKind::Webpage) {
             return (String::new(), c.muted, status_name);
         }
         let is_text = it.kind == ItemKind::Text;
@@ -1307,6 +1307,7 @@ impl CardsView {
         let icon: Icon = match kind {
             ItemKind::Text => IconName::FileText.into(),
             ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+            ItemKind::Webpage => gpui_kit::assets::IconName::Globe.into(),
             _ => IconName::Folder.into(),
         };
 

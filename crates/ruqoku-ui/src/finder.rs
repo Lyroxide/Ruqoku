@@ -213,7 +213,7 @@ fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Ent
         }
         for id in p.subtree(&root) {
             let Some(it) = p.item(&id) else { continue };
-            if !p.is_document(&id) && it.kind != ItemKind::Image {
+            if !p.is_document(&id) && !matches!(it.kind, ItemKind::Image | ItemKind::Webpage) {
                 continue;
             }
             let label = display_title(it, lang);

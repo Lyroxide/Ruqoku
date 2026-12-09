@@ -8,6 +8,7 @@ use ruqoku_core::export::{self, Files, Profile, Split, Titles};
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, ItemKind, Place, ReadError, display_title};
+use ruqoku_core::web::{CaptureError, WebUrl};
 use ruqoku_editor::Translate;
 
 use super::Workspace;
@@ -16,8 +17,10 @@ use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::notices::NoticeAction;
 use crate::pane::Pane;
 use crate::posting::{self, Chooser, ChooserEvent, Converted};
+use crate::project::CaptureOutcome;
 use crate::search::SidebarTab;
 use crate::tree::Pictures;
+use crate::web_prompt::{WebPrompt, WebPromptEvent};
 use crate::widgets;
 
 impl Workspace {
@@ -89,12 +92,65 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Task<Vec<ItemId>> {
         let task = self.tree.update(cx, |t, cx| {
-            let place = t.image_place(cx);
+            let place = t.reference_place(ItemKind::Image, cx);
             t.add_pictures(Pictures::Files { paths, link }, place, cx)
         });
         self.show_sidebar(SidebarTab::Tree, window, cx);
         self.tree.read(cx).focus_handle(cx).focus(window, cx);
         task
+    }
+
+    /// "Add web page…" (RS-6): asks for the address.
+    pub(super) fn ask_web_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.web_prompt.is_some() {
+            return;
+        }
+        let prompt = cx.new(|cx| WebPrompt::new(window, cx));
+        let sub = cx.subscribe_in(&prompt, window, |ws: &mut Self, _, ev: &WebPromptEvent, window, cx| {
+            let open = ws.web_prompt.take().is_some();
+            ws.overlay_closed(open, window, cx);
+            if let WebPromptEvent::Add(url) = ev {
+                ws.add_web_page(url.clone(), window, cx);
+            }
+        });
+        self.web_prompt = Some((prompt, sub));
+        cx.notify();
+    }
+
+    /// Adds the page at `url` where the tree's selection says, selects it,
+    /// starts its capture and shows it (RS-6).
+    pub fn add_web_page(&mut self, url: WebUrl, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.tree.update(cx, |t, cx| t.add_web_pages(vec![url], cx));
+        let Some(id) = ids.first() else { return };
+        self.show_sidebar(SidebarTab::Tree, window, cx);
+        if let Some(i) = self.unlocked_pane(window, cx) {
+            self.open_item(i, id, false, true, window, cx);
+            self.activate_pane(i, window, cx);
+        }
+        self.tree.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    /// Tells what a capture came to (RS-6, RS-9, RS-12). A cancelled one
+    /// was the writer's doing and needs no word.
+    pub(super) fn captured(&mut self, id: &ItemId, outcome: CaptureOutcome, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        let Some(it) = self.project.read(cx).project().item(id) else { return };
+        let title = display_title(it, lang);
+        let title = [("title", title.as_str())];
+        self.notices.update(cx, |n, cx| match outcome {
+            CaptureOutcome::Saved(skipped) if skipped.is_empty() => n.text(lang.t_args("webpage.captured", &title), cx),
+            CaptureOutcome::Saved(skipped) => {
+                let notes = skipped.notes(lang).into_iter().map(|s| (s, None)).collect();
+                n.post_with(lang.t_args("webpage.captured_skipped", &title), notes, false, true, None, cx)
+            }
+            CaptureOutcome::Bookmark => n.text(lang.t_args("webpage.kept_bookmark", &title), cx),
+            CaptureOutcome::Failed(CaptureError::Cancelled) => {}
+            CaptureOutcome::Failed(e) => {
+                let error = e.message(lang);
+                let msg = lang.t_args("webpage.capture_failed", &[title[0], ("error", error.as_str())]);
+                n.error(msg, cx)
+            }
+        });
     }
 
     /// Files dropped on a pane are added as pictures (RS-2): last in the

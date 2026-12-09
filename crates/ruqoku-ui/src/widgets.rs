@@ -42,6 +42,15 @@ pub fn shortcut_text(cx: &App, cmd_id: &str) -> Option<String> {
 
 /// A localised tooltip or label with the command's live keyboard shortcut
 /// appended in parentheses when bound (SH-24).
+/// A web page's icon: a globe for a saved copy, a bookmark without one (RS-9).
+pub fn page_icon(page: Option<&ruqoku_core::project::WebPageRef>) -> gpui_kit::assets::IconName {
+    if page.is_none_or(|w| w.bookmark_only) {
+        gpui_kit::assets::IconName::Bookmark
+    } else {
+        gpui_kit::assets::IconName::Globe
+    }
+}
+
 pub fn tip_with_key(cx: &App, label_key: &str, cmd_id: &str) -> String {
     let label = cx.t(label_key);
     match shortcut_text(cx, cmd_id) {

@@ -7,6 +7,7 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardEntry, Context, DragMoveEvent, Entity, EventEmitter,
@@ -26,6 +27,7 @@ use ruqoku_core::project::{
 };
 use ruqoku_core::settings::{TreeBadge, TreeLabel};
 use ruqoku_core::targets::TargetStatus;
+use ruqoku_core::web::WebUrl;
 use ruqoku_editor::keymap::context::TREE;
 use ruqoku_editor::{EditorConfig, Translate};
 
@@ -552,10 +554,10 @@ impl TreeView {
         }
     }
 
-    /// Where pictures added by command or paste go (RS-2): after the
-    /// selected item, or last in a selected root, when a picture can go
-    /// there; otherwise last in Research.
-    pub fn image_place(&self, cx: &App) -> Place {
+    /// Where pictures and web pages added by command or paste go (RS-2,
+    /// RS-6): after the selected item, or last in a selected root, when an
+    /// item of `kind` can go there; otherwise last in Research.
+    pub fn reference_place(&self, kind: ItemKind, cx: &App) -> Place {
         let p = self.project.read(cx).project();
         let research = Place::LastIn(p.manifest().research.clone());
         let Some(a) = self.cursor.clone().or_else(|| self.current.clone()) else { return research };
@@ -564,7 +566,7 @@ impl TreeView {
             Some(_) => Place::After(a),
             None => return research,
         };
-        if p.check_place(ItemKind::Image, &place).is_ok() { place } else { research }
+        if p.check_place(kind, &place).is_ok() { place } else { research }
     }
 
     pub fn create(&mut self, kind: ItemKind, editing: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -804,7 +806,7 @@ impl TreeView {
     /// and pictures where the picture commands put them (RS-2).
     fn paste_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let (txt, pictures): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
-        let (text_place, picture_place) = (self.new_item_place(None, cx), self.image_place(cx));
+        let (text_place, picture_place) = (self.new_item_place(None, cx), self.reference_place(ItemKind::Image, cx));
         self.bring_in(txt, pictures, text_place, Some(picture_place), cx);
     }
 
@@ -906,19 +908,46 @@ impl TreeView {
         cx.notify();
     }
 
-    /// Pastes a picture, or files, from the clipboard as items (RS-2).
+    /// Adds the web pages at `urls`, in order, where the web-page command
+    /// puts them, as one step (RS-6); each is captured, and all end up
+    /// selected.
+    pub fn add_web_pages(&mut self, urls: Vec<WebUrl>, cx: &mut Context<Self>) -> Vec<ItemId> {
+        if urls.is_empty() {
+            return Vec::new();
+        }
+        let place = self.reference_place(ItemKind::Webpage, cx);
+        match self.command(cx, |p| p.add_web_pages(urls, place)) {
+            Ok(o) => {
+                self.project.update(cx, |m, cx| o.items.iter().for_each(|id| m.capture(id, cx)));
+                self.added(&o.items, cx);
+                o.items
+            }
+            Err(e) => {
+                self.refused(e, cx);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Pastes a picture, files, or web addresses one to a line, from the
+    /// clipboard as items (RS-2, RS-11).
     fn paste(&mut self, _: &TreePaste, _: &mut Window, cx: &mut Context<Self>) {
         let Some(clip) = cx.read_from_clipboard() else { return };
         for entry in clip.entries() {
             match entry {
                 ClipboardEntry::Image(image) => {
                     let pictures = Pictures::Bytes { title: cx.t("image.pasted_title"), bytes: image.bytes.clone() };
-                    let place = self.image_place(cx);
+                    let place = self.reference_place(ItemKind::Image, cx);
                     self.add_pictures(pictures, place, cx).detach();
                     return;
                 }
                 ClipboardEntry::ExternalPaths(paths) => return self.paste_files(paths.paths().to_vec(), cx),
-                ClipboardEntry::String(_) => {}
+                ClipboardEntry::String(text) => {
+                    if let Some(urls) = web_addresses(text.text()) {
+                        self.add_web_pages(urls, cx);
+                        return;
+                    }
+                }
             }
         }
     }
@@ -1234,7 +1263,9 @@ impl TreeView {
         let (filtering, query) = (self.filtering(), self.filter_text.trim().to_string());
         let selection = self.selection(cx);
         let weak = cx.entity().downgrade();
-        let p = self.project.read(cx).project();
+        let m = self.project.read(cx);
+        let capturing: HashSet<ItemId> = rows.iter().map(|(id, _)| id).filter(|id| m.is_capturing(id)).cloned().collect();
+        let p = m.project();
         let trash = p.manifest().trash.clone();
         let mut out = Vec::with_capacity(rows.len());
         for ((id, depth), badge) in rows.into_iter().zip(badges) {
@@ -1247,6 +1278,7 @@ impl TreeView {
             let icon: Icon = match it.kind {
                 ItemKind::Text => IconName::FileText.into(),
                 ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+                ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()).into(),
                 ItemKind::Root if id == trash => IconName::Delete.into(),
                 _ if expanded => IconName::FolderOpen.into(),
                 _ => IconName::Folder.into(),
@@ -1329,7 +1361,14 @@ impl TreeView {
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
                 .child(chevron)
-                .child(icon.small().text_color(c.muted))
+                .child(if capturing.contains(&id) {
+                    div()
+                        .debug_selector(|| format!("tree-capturing-{id}"))
+                        .child(Spinner::new().small().color(c.muted))
+                        .into_any_element()
+                } else {
+                    icon.small().text_color(c.muted).into_any_element()
+                })
                 .when_some(dot, |d, col| d.child(div().size(px(7.0)).flex_none().rounded_full().bg(col)))
                 .child(title)
                 .when_some(badge, |d, b| match b {
@@ -1482,9 +1521,12 @@ fn context_menu(
     let duplicate = p.duplicate_plan(&targets).err().map(|e| lang.t(e.key()));
     let merge = p.merge_plan(&targets).err().map(|e| lang.t(e.key()));
     let opens = targets.iter().any(|t| p.opens_in_pane(t));
-    // Pictures have no text to read in a view or send off (§12.2).
-    let viewed: Vec<ItemId> =
-        targets.iter().filter(|t| p.item(t).is_some_and(|i| i.kind != ItemKind::Image)).cloned().collect();
+    // Pictures and web pages have no text to read in a view or send off (§12.2, §12.3).
+    let viewed: Vec<ItemId> = targets
+        .iter()
+        .filter(|t| p.item(t).is_some_and(|i| !matches!(i.kind, ItemKind::Image | ItemKind::Webpage)))
+        .cloned()
+        .collect();
     let subtree = with_descendants(p, &targets);
     let any_included = subtree.iter().any(|d| p.item(d).is_some_and(|i| i.include_in_export));
     let any_excluded = subtree.iter().any(|d| p.item(d).is_some_and(|i| !i.include_in_export));
@@ -1515,6 +1557,7 @@ fn context_menu(
         )))
         .item(widgets::menu_item(lang.t("cmd.import_image"), "ruqoku::ImportImage", cx).on_click(dispatch(tree, ImportImage)))
         .item(widgets::menu_item(lang.t("cmd.link_image"), "ruqoku::LinkImage", cx).on_click(dispatch(tree, LinkImage)))
+        .item(widgets::menu_item(lang.t("cmd.add_web_page"), "ruqoku::AddWebPage", cx).on_click(dispatch(tree, AddWebPage)))
         .separator();
     if one && !p.is_fixed_root(id) {
         menu = menu.item(
@@ -1854,4 +1897,12 @@ impl Render for TreeView {
                     .child(list),
             )
     }
+}
+
+/// The web addresses `text` holds one to a line, blank lines aside, when
+/// every line is one (RS-11).
+pub fn web_addresses(text: &str) -> Option<Vec<WebUrl>> {
+    let urls: Option<Vec<WebUrl>> =
+        text.lines().map(str::trim).filter(|l| !l.is_empty()).map(WebUrl::parse).collect();
+    urls.filter(|u| !u.is_empty())
 }

@@ -30,6 +30,8 @@ pub mod stats_popover;
 pub mod theme;
 pub mod tree;
 pub mod value_settings;
+pub mod web_prompt;
+pub mod web_view;
 pub mod widgets;
 pub mod workspace;
 

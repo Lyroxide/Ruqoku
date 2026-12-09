@@ -2819,7 +2819,7 @@ fn web_url(s: &str) -> WebUrl {
 
 fn add_page(p: &mut Project) -> ItemId {
     let research = p.manifest().research.clone();
-    p.add_web_page(web_url(PAGE_URL), Place::LastIn(research)).unwrap().subject.unwrap()
+    p.add_web_pages(vec![web_url(PAGE_URL)], Place::LastIn(research)).unwrap().subject.unwrap()
 }
 
 /// A capture of [`PAGE_URL`] titled `title`, showing `pictures`.
@@ -2866,10 +2866,24 @@ fn a_web_page_is_added_as_a_bookmark_titled_from_its_address() {
         (Place::LastIn(page.clone()), StoreError::CannotHold),
     ];
     for (place, e) in refused {
-        assert_eq!(p.add_web_page(web_url(PAGE_URL), place).err(), Some(e));
+        assert_eq!(p.add_web_pages(vec![web_url(PAGE_URL)], place).err(), Some(e));
     }
     assert_eq!(p.create_item(ItemKind::Text, "x", Place::LastIn(page.clone())).err(), Some(StoreError::CannotHold));
     assert!(p.children(&ms).is_empty() && p.children(&page).is_empty());
+}
+
+#[test]
+fn several_web_pages_are_added_in_order_as_one_step() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let research = p.manifest().research.clone();
+    let urls = ["https://a.example.jp/1", "https://b.example.jp/2", "https://c.example.jp/3"];
+    let o = p.add_web_pages(urls.iter().map(|u| web_url(u)).collect(), Place::LastIn(research.clone())).unwrap();
+    assert_eq!(o.subject.as_ref(), o.items.first());
+    assert_eq!(p.children(&research), o.items);
+    let titles: Vec<&str> = o.items.iter().map(|id| p.item(id).unwrap().title.as_str()).collect();
+    assert_eq!(titles, ["a.example.jp/1", "b.example.jp/2", "c.example.jp/3"]);
+    p.undo().unwrap().unwrap();
+    assert!(o.items.iter().all(|id| p.in_trash(id)));
 }
 
 #[test]
@@ -2985,6 +2999,32 @@ fn a_new_copy_removes_only_the_pictures_the_old_one_left() {
     let page = p.web_page_source(&id).unwrap().read_page().unwrap();
     assert!(page.contains("<h1>二</h1>") && !page.contains("002.png"), "{page}");
     assert_eq!(p.item(&id).unwrap().webpage.as_ref().unwrap().page_title.as_deref(), Some("二"));
+}
+
+#[test]
+fn a_new_copy_the_writer_asked_for_replaces_one_changed_outside() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (asked, not_asked) = (add_page(&mut p), add_page(&mut p));
+    for id in [&asked, &not_asked] {
+        p.apply_capture(id, saved_page("一", &[("001.png", png_bytes(2, 2))])).unwrap();
+    }
+    flush(&p);
+    for id in [&asked, &not_asked] {
+        let dir = p.item_dir(id);
+        fs::remove_file(dir.join(web::PAGE)).unwrap();
+        fs::write(dir.join(web::ASSETS).join("001.png"), png_bytes(3, 3)).unwrap();
+    }
+
+    p.release_copy(&asked);
+    p.apply_capture(&asked, saved_page("二", &[("001.png", png_bytes(4, 4))])).unwrap();
+    flush(&p);
+    let dir = p.item_dir(&asked);
+    assert!(fs::read_to_string(dir.join(web::PAGE)).unwrap().contains("<h1>二</h1>"));
+    assert_eq!(fs::read(dir.join(web::ASSETS).join("001.png")).unwrap(), png_bytes(4, 4));
+
+    p.apply_capture(&not_asked, saved_page("二", &[])).unwrap();
+    assert!(p.queue().flush(Duration::from_secs(5)).is_err(), "a change the writer has not seen is held (AS-12)");
+    assert!(!p.item_dir(&not_asked).join(web::PAGE).exists());
 }
 
 #[test]
