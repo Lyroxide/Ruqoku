@@ -1326,9 +1326,13 @@ impl CardsView {
         let body_size = px((12.0 * scale).max(6.0));
         let body_lh_f = (17.0 * scale).max(9.0);
         let body_lh = px(body_lh_f);
+        // Keywords get a row of their own above the footer, taking the
+        // synopsis's bottom padding and a few pixels more.
+        let keyword_h = (13.0 * scale).max(7.0);
+        let keyword_extra = if keywords.is_empty() { 0.0 } else { keyword_h - (6.0 * scale).max(2.0) };
         // As many whole lines of synopsis as the card holds under a one-line
         // title and above the footer, so none is cut through.
-        let body_lines = (((h - 86.0 * scale) / body_lh_f).floor() as usize).max(1);
+        let body_lines = (((h - 86.0 * scale - keyword_extra) / body_lh_f).floor() as usize).max(1);
         let radius = px((8.0 * scale).max(3.0));
         let stripe_w = px((4.0 * scale).max(2.0));
 
@@ -1465,7 +1469,8 @@ impl CardsView {
                     .flex_1()
                     .min_h_0()
                     .px(pad_x)
-                    .py(pad_y)
+                    .pt(pad_y)
+                    .when(keywords.is_empty(), |d| d.pb(pad_y))
                     .child(
                         div()
                             .size_full()
@@ -1501,25 +1506,24 @@ impl CardsView {
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
         let inner_w = px(w) - pad_x * 2.0 - if stripe.is_some() { stripe_w } else { px(0.0) };
 
-        // §6.2: keyword chips sit at the footer's trailing end, by the status:
-        // each a dot and its name, as in the inspector, so the colour explains
-        // itself. A card too narrow for the names keeps the dots alone.
+        // §6.2: keyword chips on a row of their own at the trailing end, above
+        // the status: each a dot and its name, as in the inspector, so the
+        // colour explains itself. A card too narrow for the names keeps the
+        // dots alone.
         let gap = px((6.0 * scale).max(2.0));
         let chip_size = body_size * 0.88;
         let dot = px((5.0 * scale).max(3.0));
-        let (named_gap, dot_gap) = (px((5.0 * scale).max(2.0)), px((3.0 * scale).max(1.0)));
+        let (named_gap, dot_gap) = (px((6.0 * scale).max(2.0)), px((3.0 * scale).max(1.0)));
         let est = |s: &str, size: Pixels| size * s.chars().map(|ch| if ch.is_ascii() { 0.52 } else { 1.0 }).sum::<f32>();
-        let status_w = status_name.as_ref().map_or(px(0.0), |(st, ..)| est(st, body_size) + px((14.0 * scale).max(4.0)));
-        let room = inner_w - est(&count_label, body_size) - status_w - gap * 2.0;
         let n = keywords.len() as f32;
         let named_w = keywords.iter().map(|(name, _)| dot + dot_gap + est(name, chip_size)).fold(px(0.0), |a, b| a + b)
             + named_gap * (n - 1.0).max(0.0);
-        let dots_w = dot * n + dot_gap * (n - 1.0).max(0.0);
-        let named = named_w <= room;
-        let keyword_row = (!keywords.is_empty() && (named || dots_w <= room)).then(|| {
+        let named = named_w <= inner_w;
+        let keyword_row = (!keywords.is_empty()).then(|| {
             div()
-                .flex_1()
-                .min_w_0()
+                .flex_none()
+                .h(px(keyword_h))
+                .px(pad_x)
                 .flex()
                 .justify_end()
                 .items_center()
@@ -1541,7 +1545,7 @@ impl CardsView {
                 }))
         });
 
-        let has_footer = !count_label.is_empty() || status_name.is_some() || keyword_row.is_some();
+        let has_footer = !count_label.is_empty() || status_name.is_some();
         let footer = div()
             .flex()
             .items_center()
@@ -1552,7 +1556,6 @@ impl CardsView {
             .pb(px((10.0 * scale).max(3.0)))
             .text_size(body_size)
             .child(div().flex_none().text_color(count_tone).child(count_label))
-            .children(keyword_row)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
                     widgets::status_pill(c, st, rank, count)
@@ -1609,6 +1612,7 @@ impl CardsView {
                     .when(stripe.is_some() && rtl, |d| d.pr(stripe_w))
                     .child(header)
                     .child(body)
+                    .children(keyword_row)
                     .when(has_footer, |d| d.child(footer)),
             )
             .children(progress_bar)

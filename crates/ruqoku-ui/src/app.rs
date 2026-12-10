@@ -534,8 +534,12 @@ impl Render for RuqokuApp {
             .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_settings))
             .size_full()
+            // The theme's family as GPUI Kit has resolved it. The virtual
+            // `.SystemUIFont` fails to load on Linux and GPUI then substitutes
+            // a font of its own without our fallbacks, so Japanese would be
+            // drawn by whatever CJK face the system offers instead of UI_CJK.
             .font(gpui_kit::Font {
-                family: cx.global::<UiFont>().0.clone(),
+                family: gpui_kit::component::ActiveTheme::theme(&**cx).font_family.clone(),
                 features: gpui_kit::FontFeatures::default(),
                 fallbacks: Some(gpui_kit::FontFallbacks::from_fonts(vec![UI_CJK.to_string()])),
                 weight: gpui_kit::FontWeight::NORMAL,
@@ -546,9 +550,6 @@ impl Render for RuqokuApp {
             .child(content)
     }
 }
-
-pub struct UiFont(pub gpui_kit::SharedString);
-impl gpui_kit::Global for UiFont {}
 
 /// FN-9: the bundled face the interface draws Japanese text with, under its
 /// own family name, so kanji keep Japanese forms whatever the system's locale.
@@ -564,6 +565,9 @@ fn register_interface_cjk(cx: &mut App) {
         .files
         .iter()
         .filter_map(|(_, file)| std::fs::read(dir.join(family.id).join(file)).ok())
+        // Its line box is the kanji's own, so Japanese sits level with the
+        // icons and Latin beside it rather than a pixel low.
+        .map(ruqoku_text::fonts::with_typo_line_metrics)
         .map(std::borrow::Cow::Owned)
         .collect();
     if let Err(e) = cx.text_system().add_fonts(data) {
@@ -672,7 +676,6 @@ pub fn run() {
             async {}
         })
         .detach();
-        cx.set_global(UiFont(gpui_kit::component::ActiveTheme::theme(cx).font_family.clone()));
         register_interface_cjk(cx);
         install_keymap(cx);
         menus::set_recent(&RecentList::load(), cx);

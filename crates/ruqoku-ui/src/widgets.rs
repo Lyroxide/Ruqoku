@@ -113,7 +113,9 @@ fn overlay(
         .absolute()
         .inset_0()
         .when(occlude, |d| d.occlude())
-        .when(dim, |d| d.bg(gpui_kit::black().opacity(0.2)))
+        // Dark enough that the page behind stops competing with the dialog,
+        // and warm like the paper it lies on.
+        .when(dim, |d| d.bg(gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, 0.34)))
         .on_mouse_down(MouseButton::Left, on_cancel);
     div().absolute().inset_0().child(backdrop)
 }
@@ -518,7 +520,7 @@ pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count
     pill.bg(bg).border_color(bg).text_color(tone)
 }
 
-fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
+pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
     let t = t.clamp(0.0, 1.0);
     let a = Rgba::from(from);
     let b = Rgba::from(to);
@@ -542,13 +544,20 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
         TargetStatus::Met { .. } => (1.0, c.success),
         TargetStatus::Over { .. } => (1.0, c.warning),
     };
-    let track = div().h(px(height)).rounded_full().bg(c.fg.opacity(0.12)).overflow_hidden();
+    let track = div().h(px(height)).rounded_full().bg(c.fg.opacity(0.15)).overflow_hidden();
     let track = match width {
         Some(w) => track.w(px(w)).flex_none(),
         None => track.w_full(),
     };
     let fill = div().h_full().rounded_full().bg(fill_color);
-    let fill = if fill_ratio >= 1.0 { fill.w_full() } else { fill.w(relative(fill_ratio)) };
+    // A start shows as a round mark, not a sliver too thin to see.
+    let fill = if fill_ratio >= 1.0 {
+        fill.w_full()
+    } else if fill_ratio > 0.0 {
+        fill.w(relative(fill_ratio)).min_w(px(height * 2.0))
+    } else {
+        fill.w(px(0.0))
+    };
     track.child(fill)
 }
 
@@ -692,5 +701,6 @@ pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
 
 /// A small heading over a group of fields in a side panel.
 pub fn section_label(text: impl Into<SharedString>, c: &Chrome) -> Div {
-    div().text_xs().font_weight(FontWeight::MEDIUM).text_color(c.muted).child(text.into())
+    // In bold and near the text's own colour, so a heading leads what it heads.
+    strong(div().text_xs().text_color(blend_hsla(c.muted, c.fg, 0.5))).child(text.into())
 }

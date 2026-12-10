@@ -890,3 +890,19 @@ fn unusable_files_are_reported() {
     r.add_family(r.family(&gone).unwrap()).unwrap();
     assert!(r.load(&gone, 400).is_ok());
 }
+
+#[test]
+fn the_interface_face_takes_its_line_box_from_the_ideographic_em_box() {
+    let before = bundled_file("noto-sans-jp", "NotoSansJP-Regular.otf");
+    let after = with_typo_line_metrics(before.clone());
+    let os2 = |b: &[u8]| FontRef::new(b).unwrap().os2().unwrap().fs_selection();
+    assert!(!os2(&before).contains(read_fonts::tables::os2::SelectionFlags::USE_TYPO_METRICS));
+    assert!(os2(&after).contains(read_fonts::tables::os2::SelectionFlags::USE_TYPO_METRICS));
+    let face = FontRef::new(&after).unwrap();
+    let os2 = face.os2().unwrap();
+    // The box the flag selects is centred where the kanji are: 880 above
+    // the baseline and 120 below, its middle at 380.
+    assert_eq!((os2.s_typo_ascender(), os2.s_typo_descender(), os2.s_typo_line_gap()), (880, -120, 0));
+    let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+    assert_eq!((after.len(), changed), (before.len(), 1), "only the flag's byte changes");
+}

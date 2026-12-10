@@ -518,14 +518,8 @@ impl Render for ExportDialog {
             .child(Input::new(&self.template).small().aria_label(lang.t("export.names")))
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.names_hint")));
         // The blank lines and the line between documents are two decisions,
-        // each on its own row.
-        let separator = div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().text_xs().text_color(c.muted).child(lang.t("export.blank_lines")))
-            .child(blank);
+        // each on its own row, their controls flush with the fields above.
+        let separator = div().flex_1().flex().items_center().child(blank);
         let separator_line =
             div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line")));
         // What to export, then how its text is written, then how it's put

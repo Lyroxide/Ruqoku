@@ -200,6 +200,28 @@ pub const BUNDLED: &[BundledFamily] = &[
 const SERIF_FALLBACK: &str = "noto-serif-jp";
 const SANS_FALLBACK: &str = "noto-sans-jp";
 
+/// Sets a face's OS/2 `USE_TYPO_METRICS` flag, so text engines take its
+/// line box from the typographic metrics instead of `hhea`. In the bundled
+/// Japanese faces the typographic box is the ideographic em box (880 above
+/// the baseline, 120 below), while `hhea` reaches 1160 above and 288 below,
+/// a box whose middle is 56 units above the kanji's. Text centred in a row
+/// by its line box would then hang about a pixel below the icons beside it.
+/// Faces without an OS/2 table come back unchanged.
+pub fn with_typo_line_metrics(mut bytes: Vec<u8>) -> Vec<u8> {
+    const USE_TYPO_METRICS: u16 = 1 << 7;
+    let os2 = FontRef::new(&bytes).ok().and_then(|f| {
+        f.table_directory.table_records().iter().find(|r| r.tag() == read_fonts::types::Tag::new(b"OS/2")).map(|r| r.offset() as usize)
+    });
+    // fsSelection is the u16 at byte 62 of the OS/2 table, in every version.
+    if let Some(at) = os2.map(|o| o + 62)
+        && let Some(field) = bytes.get_mut(at..at + 2)
+    {
+        let flags = u16::from_be_bytes([field[0], field[1]]) | USE_TYPO_METRICS;
+        field.copy_from_slice(&flags.to_be_bytes());
+    }
+    bytes
+}
+
 pub fn assets_dir() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("RUQOKU_ASSETS") {

@@ -1329,7 +1329,7 @@ impl Inspector {
                 .items_center()
                 .gap_3()
                 .h(px(22.0))
-                .child(div().w(LABEL_W).flex_none().text_xs().text_color(c.muted).child(name))
+                .child(div().w(LABEL_W).flex_none().text_xs().text_color(label_ink(&c)).child(name))
                 .child(div().flex_1().min_w_0().child(value))
         };
         let all_have_text = items.iter().all(|it| it.kind.has_text());
@@ -1339,6 +1339,8 @@ impl Inspector {
             let cur = own?;
             Some((cur, t, TargetStatus::progress(cur, t.chars(), t.max_chars())))
         });
+        // The unit after each count, so an empty limit still reads as a count to fill in.
+        let unit = || div().text_xs().text_color(c.muted).child(lang.t("unit.chars_suffix"));
         let target_section = (self.one().is_some() && all_have_text).then(|| {
             let progress = single_target_progress.map(|(cur, t, status)| {
                 let percent = match status {
@@ -1395,22 +1397,28 @@ impl Inspector {
                     Input::new(&self.target_chars)
                         .small()
                         .aria_label(lang.t("inspector.target"))
-                        .when(any_target, |i| {
-                            i.suffix(
-                                Button::new("insp-target-clear")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon_tip(IconName::Close, lang.t("target.clear"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.clear_target(window, cx))),
-                            )
-                        })
+                        .suffix(
+                            div().flex().items_center().gap_1().child(unit()).when(any_target, |d| {
+                                d.child(
+                                    Button::new("insp-target-clear")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon_tip(IconName::Close, lang.t("target.clear"))
+                                        .on_click(cx.listener(|this, _, window, cx| this.clear_target(window, cx))),
+                                )
+                            }),
+                        )
                         .into_any_element(),
                 ))
                 .children(progress)
                 .child(row(
                     "row-target-max",
                     lang.t("inspector.target_max"),
-                    Input::new(&self.target_max).small().aria_label(lang.t("inspector.target_max")).into_any_element(),
+                    Input::new(&self.target_max)
+                        .small()
+                        .aria_label(lang.t("inspector.target_max"))
+                        .suffix(unit())
+                        .into_any_element(),
                 ))
         });
         let rule = || div().my_2().h(px(1.0)).bg(c.border);
@@ -1688,10 +1696,16 @@ fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &
                 .flex()
                 .items_center()
                 .text_xs()
-                .text_color(c.muted)
+                .text_color(label_ink(c))
                 .child(name),
         )
         .child(div().flex_1().min_w_0().min_h(px(30.0)).flex().flex_col().justify_center().child(value))
+}
+
+/// A field's name: a step nearer the text than muted grey, since small
+/// labels at the interface's single weight otherwise read as faint.
+fn label_ink(c: &crate::theme::Chrome) -> gpui_kit::Hsla {
+    widgets::blend_hsla(c.muted, c.fg, 0.35)
 }
 
 /// The width of a metadata row's label column.

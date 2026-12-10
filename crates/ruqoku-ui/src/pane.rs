@@ -2227,7 +2227,11 @@ impl Pane {
                     .on_click(cx.listener(move |this, _, window, cx| this.click_crumb(&id_click, window, cx)))
                     .into_any_element(),
             );
-            crumb_els.push(div().flex_none().text_color(c.muted).child("/").into_any_element());
+            // A chevron, not a slash: a title's own ideographic space is as wide
+            // as a slash and its gaps, and the path would run together.
+            crumb_els.push(
+                Icon::new(IconName::ChevronRight).xsmall().flex_none().text_color(c.muted.opacity(0.7)).into_any_element(),
+            );
         }
         let title = match &self.title_edit {
             Some(t) => div()
@@ -2271,7 +2275,7 @@ impl Pane {
             .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
             .when_some(icon, |d, icon| d.child(icon.xsmall().text_color(c.muted)))
             .when(!crumb_els.is_empty(), |d| {
-                d.child(div().flex().items_center().gap_1().min_w_0().overflow_hidden().children(crumb_els))
+                d.child(div().flex().items_center().gap_1p5().pr_0p5().min_w_0().overflow_hidden().children(crumb_els))
             })
             .child(title)
             .when(read_only, |d| {
@@ -2382,9 +2386,12 @@ impl Pane {
         let view_button = |id: &'static str, icon: AssetIcon, key: &str, active: bool, cx: &mut Context<Self>| {
             let name = cx.lang().t(key);
             // As tall as a small button, with the icon a size up from a
-            // small one's, so the four views tell apart at a glance.
+            // small one's, so the four views tell apart at a glance. The
+            // chosen view also says its name, so which one is showing never
+            // rests on telling a lit icon from an unlit one.
             widgets::segment(Button::new(id).with_size(gpui_kit::component::Size::Size(px(24.0))), active, cx)
                 .icon(Icon::from(icon))
+                .when(active, |b| b.label(name.clone()).h(px(24.0)).pl_1p5().pr_2().gap_1().text_xs())
                 .tooltip(name.clone())
                 .accessibility_label(name)
                 .role(Role::RadioButton)

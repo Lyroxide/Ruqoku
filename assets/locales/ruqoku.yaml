@@ -3,6 +3,7 @@
 
 # Units and counts
 unit.chars: {en: "{n} chars", ja: "{n}字"}
+unit.chars_suffix: {en: "chars", ja: "字"}
 unit.pages: {en: "{n} pages", ja: "{n}枚"}
 unit.minutes: {en: "{n} min", ja: "{n}分"}
 count.no_whitespace: {en: "Without spaces", ja: "空白を除く"}
@@ -321,7 +322,7 @@ export.titles: {en: "Titles", ja: "タイトル"}
 export.titles.omit: {en: "Omit", ja: "書かない"}
 export.titles.file: {en: "File’s title as its first line", ja: "ファイルのタイトルを先頭行に"}
 export.titles.every: {en: "Every document’s title", ja: "文書ごとのタイトル"}
-export.separator: {en: "Between documents", ja: "文書の区切り"}
+export.separator: {en: "Blank lines between", ja: "区切りの空行"}
 export.blank_lines: {en: "Blank lines", ja: "空行"}
 export.line: {en: "Line", ja: "区切り線"}
 export.line_endings: {en: "Line endings", ja: "改行コード"}

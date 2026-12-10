@@ -1358,11 +1358,11 @@ impl TreeView {
                 .aria_level(depth + 1)
                 .when(has_children, |d| d.aria_expanded(expanded))
                 .relative()
+                .w_full()
                 .h(px(ROW_HEIGHT))
-                .mx_1()
                 .px_1()
                 .pl(px(indent))
-                .pr_2()
+                .pr_1()
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
@@ -1794,7 +1794,8 @@ impl Render for TreeView {
         )
         .track_scroll(&self.scroll)
         .size_full()
-        .py_1();
+        // Rows span the list, so a marked row's wash is as wide as a selected one's.
+        .p_1();
         let toolbar = div()
             .h(px(34.0))
             .px_2()
