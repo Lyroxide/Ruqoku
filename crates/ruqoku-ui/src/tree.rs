@@ -1383,7 +1383,9 @@ impl TreeView {
                     // What the pane shows has its icon in the accent: a mark
                     // on the item itself, in a different form from the
                     // selection's wash, so the two never read as two selections.
-                    icon.small().text_color(if shown { c.accent } else { c.muted }).into_any_element()
+                    // The rest stay a step under the muted text, so a row
+                    // leads with its title and label rather than its kind.
+                    icon.small().text_color(if shown { c.accent } else { c.muted.opacity(0.75) }).into_any_element()
                 })
                 .when_some(dot, |d, col| d.child(div().size(px(8.0)).mx(px(1.0)).flex_none().rounded_full().bg(col)))
                 .child(title)

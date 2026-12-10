@@ -2351,7 +2351,7 @@ impl OutlineView {
                 base.child(chips).into_any_element()
             }
             // A folder has no text of its own; it shows what it holds.
-            OutlineColumn::Chars if kind != ItemKind::Text && row.has_children => {
+            OutlineColumn::Chars if rolled => {
                 widgets::strong(base.text_xs().text_color(c.fg)).child(i18n::format_int(row.total_chars)).into_any_element()
             }
             OutlineColumn::Chars => {
@@ -2425,9 +2425,11 @@ impl OutlineView {
                 if let Some((chars, goal, max)) = measured {
                     let status = TargetStatus::progress(chars, goal, max);
                     let (pct, tone) = target_percent_and_tone(status, c);
+                    // A chapter's share is set in weight like its counts.
+                    let share = div().flex_none().text_xs().text_color(tone).child(format!("{pct}%"));
                     base.gap_1p5()
                         .child(widgets::target_bar(status, Some(64.0), 5.0, c))
-                        .child(div().flex_none().text_xs().text_color(tone).child(format!("{pct}%")))
+                        .child(if rolled { widgets::strong(share) } else { share })
                         .into_any_element()
                 } else {
                     base.into_any_element()

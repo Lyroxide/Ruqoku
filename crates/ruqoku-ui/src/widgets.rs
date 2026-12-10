@@ -613,6 +613,12 @@ pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
     .into()
 }
 
+/// The short upright hairline that parts neighbouring groups of controls in
+/// a bar, so two groups never read as one.
+pub fn group_rule(c: &Chrome) -> Div {
+    div().flex_none().w(px(1.0)).h(px(16.0)).bg(c.border)
+}
+
 /// A keyword's colour chip: a small rounded square, where a label's colour is
 /// a round dot or a card's stripe, so the two never read as one code.
 pub fn keyword_mark(color: Hsla, size: Pixels) -> Div {

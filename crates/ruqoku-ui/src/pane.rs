@@ -3137,8 +3137,16 @@ impl Render for Pane {
             let title = self.render_title(false, cx);
             let view_switch = self.view_switch(cx);
             let mode_button = mode.map(|m| self.mode_button(m, cx));
+            let c = chrome(cx);
             let header = header.child(title).child(
-                div().flex_none().flex().items_center().gap_3().children(mode_button).child(view_switch).child(menu),
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .when_some(mode_button, |d, b| d.child(b).child(widgets::group_rule(&c)))
+                    .child(view_switch)
+                    .child(menu),
             );
             return root.child(header).child(div().flex_1().min_h_0().child(view));
         }
@@ -3227,7 +3235,8 @@ impl Render for Pane {
         let view_switch = self.view_switch(cx);
         let title = self.render_title(read_only, cx);
         // The writing direction leads the view switch, so the switch keeps
-        // its place by the menu in views that have no direction.
+        // its place by the menu in views that have no direction. A rule
+        // parts the two, which are alike in shape but not in kind.
         let header = header.child(title).child(
             div()
                 .flex_none()
@@ -3235,6 +3244,7 @@ impl Render for Pane {
                 .items_center()
                 .gap_3()
                 .child(self.mode_button(mode, cx))
+                .child(widgets::group_rule(&chrome(cx)))
                 .child(view_switch)
                 .child(menu),
         );

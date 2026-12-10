@@ -424,8 +424,7 @@ impl Workspace {
         let toggle_pane = pane.clone();
         // Rules part the readouts from the buttons, and the buttons into
         // what they do: mode, zoom, look, leaving.
-        let border = c.border;
-        let rule = move || div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(border);
+        let rule = || widgets::group_rule(&c).mx_1();
         let controls = div()
             .flex()
             .flex_none()
