@@ -125,6 +125,7 @@ app.about_title: {en: "{name} {version}", ja: "{name} {version}"}
 app.about_detail: {en: "{tagline}\nLicense: {license}\n{repo}", ja: "{tagline}\nライセンス：{license}\n{repo}"}
 common.ok: {en: "OK", ja: "OK"}
 common.cancel: {en: "Cancel", ja: "キャンセル"}
+common.close: {en: "Close", ja: "閉じる"}
 common.list_sep: {en: ", ", ja: "、"}
 
 # Start screen and new project

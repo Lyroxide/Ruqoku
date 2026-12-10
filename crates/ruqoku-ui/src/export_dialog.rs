@@ -522,7 +522,7 @@ impl Render for ExportDialog {
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.blank_lines")))
             .child(blank)
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.line")))
-            .child(div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line"))));
+            .child(div().w(px(160.0)).child(Input::new(&self.separator).small().aria_label(lang.t("export.line"))));
         // What to export, then how its text is written, then how it's put
         // into files: three groups under hairlines rather than one long stack.
         let group = |heading: &str| {
@@ -533,7 +533,7 @@ impl Render for ExportDialog {
                 .pt_3()
                 .border_t_1()
                 .border_color(c.border)
-                .child(widgets::section_label(lang.t(heading), &c))
+                .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t(heading)))
         };
         let options = div()
             .px_4()
@@ -573,7 +573,11 @@ impl Render for ExportDialog {
             .border_color(c.border)
             .rounded(px(8.0))
             .shadow_lg()
-            .child(widgets::header(&c, lang.t("cmd.export")))
+            .child(widgets::header(
+                &c,
+                lang.t("cmd.export"),
+                widgets::close_button("export-close", cx).on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
+            ))
             .child(options)
             .child(
                 div()

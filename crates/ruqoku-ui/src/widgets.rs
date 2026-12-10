@@ -111,16 +111,26 @@ pub fn announce(d: Stateful<Div>, live: Live) -> Stateful<Div> {
 
 /// A dialog's title. The command that opened it may end in an ellipsis; the
 /// title doesn't.
-pub fn header(c: &Chrome, title: String) -> Div {
+/// A dialog's title bar, with `close` (a [`close_button`]) at its end.
+pub fn header(c: &Chrome, title: String, close: Button) -> Div {
     let title = title.trim_end_matches(['…', '.']).to_string();
     div()
-        .px_4()
-        .py_3()
+        .pl_4()
+        .pr_2()
+        .py_2()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
         .border_b_1()
         .border_color(c.border)
-        .text_base()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(title)
+        .child(div().py_1().text_base().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(close)
+}
+
+/// The × in a dialog's title bar; give it the dialog's cancel action.
+pub fn close_button(id: &'static str, cx: &App) -> Button {
+    Button::new(id).ghost().small().icon_tip(IconName::Close, cx.lang().t("common.close"))
 }
 
 pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm: Button) -> Div {
@@ -158,9 +168,17 @@ pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
 ) -> Stateful<Div> {
     let c = crate::theme::chrome(cx);
     let mut d = segment_track(&c).id(SharedString::from(id.to_string())).role(Role::RadioGroup).flex_wrap();
+    let mut prev_sel: Option<bool> = None;
     for (i, (v, label, name, enabled)) in options.into_iter().enumerate() {
         let on = on.clone();
         let sel = v == current;
+        // A hairline between two unchosen segments, so their labels read
+        // as separate choices rather than one run of text.
+        if let Some(prev) = prev_sel {
+            let shown = !prev && !sel;
+            d = d.child(div().w(px(1.0)).h(px(12.0)).flex_none().when(shown, |d| d.bg(c.fg.opacity(0.14))));
+        }
+        prev_sel = Some(sel);
         d = d.child(
             segment(Button::new(SharedString::from(format!("{id}-{i}"))).xsmall().px_2().min_w(px(26.0)), sel, cx)
                 .label(label)
@@ -438,6 +456,14 @@ pub fn placeholder<V: 'static, I: Placeholder>(
     })
 }
 
+/// The fill of the pill for the status at `rank` of `count`: the statuses
+/// run from neutral to the accent in their order, as a target's bar fills
+/// (TG-5), so how far along an item is reads at a glance.
+pub fn status_tint(c: &Chrome, rank: usize, count: usize) -> Hsla {
+    let t = if count > 1 { rank as f32 / (count - 1) as f32 } else { 1.0 };
+    blend_hsla(c.track, c.accent, 0.32 * t)
+}
+
 fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
     let t = t.clamp(0.0, 1.0);
     let a = Rgba::from(from);
@@ -462,7 +488,7 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
         TargetStatus::Met { .. } => (1.0, c.success),
         TargetStatus::Over { .. } => (1.0, c.warning),
     };
-    let track = div().h(px(height)).rounded_full().bg(c.border.opacity(0.75)).overflow_hidden();
+    let track = div().h(px(height)).rounded_full().bg(c.fg.opacity(0.12)).overflow_hidden();
     let track = match width {
         Some(w) => track.w(px(w)).flex_none(),
         None => track.w_full(),
@@ -548,7 +574,7 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
     b.custom(
         ButtonCustomVariant::new(cx)
             .color(if chosen { c.raised } else { clear })
-            .foreground(if chosen { c.fg } else { c.muted })
+            .foreground(if chosen { c.fg } else { c.fg.opacity(0.66) })
             .hover_foreground(c.fg)
             .hover(if chosen { c.raised } else { c.raised.opacity(0.55) })
             .active(c.raised)
@@ -557,7 +583,7 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
     .selected(chosen)
     // Every segment has the edge, so choosing one doesn't shift the others.
     .border_1()
-    .border_color(if chosen { c.fg.opacity(0.13) } else { clear })
+    .border_color(if chosen { c.fg.opacity(0.2) } else { clear })
 }
 
 /// A value picker drawn as a field: an optional colour dot and the value at
@@ -571,9 +597,10 @@ pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot
         .w_full()
         .dropdown_caret(true)
         .accessibility_label(text.clone())
-        .bg(c.raised)
+        // The fill and edge of the text inputs beside it.
+        .bg(c.bg)
         .border_1()
-        .border_color(c.border)
+        .border_color(gpui_kit::component::ActiveTheme::theme(cx).input)
         .child(
             div()
                 .flex()

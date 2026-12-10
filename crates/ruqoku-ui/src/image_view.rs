@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, PinchEvent, Pixels, Point, Render,
     RenderImage, Role, ScrollEvent, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
     img, point, prelude::*, px,
@@ -373,28 +373,29 @@ impl ImageView {
         out
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The picture's controls, which sit in the pane's header with the
+    /// other views' controls rather than in a bar of their own; `None`
+    /// until there is a picture. The zoom itself is in the pane's footer.
+    pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.is_shown() {
+            return None;
+        }
         let lang = cx.lang();
         let c = chrome(cx);
         let fit = self.view.zoom == Zoom::Fit;
         let zoom = self.geometry().map(|g| g.zoom);
         let actual = zoom.is_some_and(|z| (z - 1.0).abs() < 0.001);
-        div()
-            .h(px(34.0))
-            .px_2()
+        let controls = div()
             .flex()
             .items_center()
             .gap_1()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            // The zoom itself is in the pane's footer.
             .child(
                 widgets::segment_track(&c)
                     .id("image-zoom")
                     .role(Role::RadioGroup)
+                    .mr_1()
                     .child(
-                        widgets::segment(Button::new("image-fit").xsmall().px_2(), fit, cx)
+                        widgets::segment(Button::new("image-fit").small().px_2(), fit, cx)
                             .label(lang.t("image.fit"))
                             .role(Role::RadioButton)
                             .toggled(fit)
@@ -405,7 +406,7 @@ impl ImageView {
                             })),
                     )
                     .child(
-                        widgets::segment(Button::new("image-actual").xsmall().px_2(), actual && !fit, cx)
+                        widgets::segment(Button::new("image-actual").small().px_2(), actual && !fit, cx)
                             .label(lang.t("image.actual_size"))
                             .role(Role::RadioButton)
                             .toggled(actual && !fit)
@@ -415,11 +416,10 @@ impl ImageView {
                             })),
                     ),
             )
-            .child(div().flex_1())
             .child(
                 Button::new("image-rotate-left")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon_tip(
                         gpui_kit::assets::IconName::RotateCcw,
                         widgets::tip_with_key(cx, "cmd.rotate_image_left", "ruqoku::RotateImageLeft"),
@@ -432,7 +432,7 @@ impl ImageView {
             .child(
                 Button::new("image-rotate-right")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon_tip(
                         IconName::RotateCw,
                         widgets::tip_with_key(cx, "cmd.rotate_image_right", "ruqoku::RotateImageRight"),
@@ -441,7 +441,8 @@ impl ImageView {
                         this.focus.focus(window, cx);
                         this.rotate(true, cx);
                     })),
-            )
+            );
+        Some(controls.into_any_element())
     }
 
     fn render_reduced(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -556,7 +557,6 @@ impl Render for ImageView {
                 }
             },
         };
-        let shown = self.is_shown();
         let pannable = geometry.as_ref().is_some_and(|g| {
             let (vw, vh) = g.viewport_size();
             g.shown.0 > vw + 0.5 || g.shown.1 > vh + 0.5
@@ -586,7 +586,6 @@ impl Render for ImageView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.scroll(ev, cx)))
             .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| this.zoom_at(Some(ev.position), 1.0 + ev.delta, cx)));
-        let toolbar = shown.then(|| self.render_toolbar(cx));
         let reduced = self.render_reduced(cx);
         div()
             .id("image-view")
@@ -601,7 +600,6 @@ impl Render for ImageView {
             .size_full()
             .flex()
             .flex_col()
-            .children(toolbar)
             .children(reduced)
             .child(viewport)
     }

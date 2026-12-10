@@ -175,7 +175,7 @@ impl Inspector {
             focus: cx.focus_handle(),
             items: Vec::new(),
             tab,
-            share: if share.is_finite() { share.clamp(0.15, 0.85) } else { 0.4 },
+            share: if share.is_finite() { share.clamp(0.15, 0.85) } else { ruqoku_core::workspace::SYNOPSIS_SHARE },
             resizing: false,
             synopsis,
             notes,
@@ -972,11 +972,14 @@ impl Inspector {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_divider))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_divider))
             .children(picture)
-            .child(label(lang.t("inspector.synopsis")))
+            // The tab names the synopsis; the notes below it get a label.
+            // Each text is outdented by the field's inset, so it lines up
+            // with the title and labels until it is edited.
             .child(
                 div()
                     .h(gpui_kit::relative(self.share))
                     .min_h(px(60.0))
+                    .mx(-FIELD_INSET)
                     .child(
                         Textarea::new(&self.synopsis)
                             .aria_label(lang.t("inspector.synopsis"))
@@ -990,16 +993,18 @@ impl Inspector {
             .child(
                 div()
                     .id("inspector-divider")
-                    .h(px(14.0))
+                    .h(px(16.0))
                     .flex_none()
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_row_resize()
-                    .child(div().h(px(3.0)).w(px(28.0)).rounded_full().bg(c.border))
+                    .child(div().absolute().left_0().right_0().top(px(7.5)).h(px(1.0)).bg(c.border))
+                    .child(div().h(px(5.0)).w(px(30.0)).rounded_full().bg(c.sidebar).border_1().border_color(c.border))
                     .on_drag(ResizeShare, |d, _, _, cx| cx.new(|_| d.clone()))
                     .on_double_click(cx.listener(|this, _, _, cx| {
-                        this.share = 0.4;
+                        this.share = ruqoku_core::workspace::SYNOPSIS_SHARE;
                         cx.emit(InspectorEvent::Changed);
                         cx.notify();
                     })),
@@ -1009,6 +1014,7 @@ impl Inspector {
                 div()
                     .flex_1()
                     .min_h(px(60.0))
+                    .mx(-FIELD_INSET)
                     .child(
                         Textarea::new(&self.notes)
                             .aria_label(lang.t("inspector.notes"))
@@ -1309,7 +1315,16 @@ impl Inspector {
         let info = |key: &'static str, name: String, s: String| {
             let value =
                 div().id("value").role(Role::Label).aria_value(s.clone()).text_xs().text_color(c.fg.opacity(0.75)).child(s);
-            metadata_row(key, name, value.into_any_element(), &c).min_h(px(22.0))
+            div()
+                .id(key)
+                .role(Role::Group)
+                .aria_label(name.clone())
+                .flex()
+                .items_center()
+                .gap_3()
+                .h(px(22.0))
+                .child(div().w(LABEL_W).flex_none().text_xs().text_color(c.muted).child(name))
+                .child(div().flex_1().min_w_0().child(value))
         };
         let all_have_text = items.iter().all(|it| it.kind.has_text());
         let any_target = items.iter().any(|it| it.target.is_some());
@@ -1371,6 +1386,8 @@ impl Inspector {
                 section = section.child(
                     div()
                         .id("row-target-progress")
+                        // Under the fields, in their column.
+                        .pl(LABEL_W + px(12.0))
                         .pt_0p5()
                         .pb_1()
                         .flex()
@@ -1644,18 +1661,37 @@ pub(crate) fn snapshot_title(s: &SnapshotInfo, lang: i18n::Lang) -> String {
     }
 }
 
+/// How far a medium text field sets its text in from its edge: its
+/// border and padding.
+const FIELD_INSET: gpui_kit::Pixels = px(11.0);
+
 fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &crate::theme::Chrome) -> Stateful<Div> {
     div()
         .id(key)
         .role(Role::Group)
         .aria_label(name.clone())
         .flex()
-        .items_center()
+        .items_start()
         .gap_3()
         .min_h(px(30.0))
-        .child(div().w(px(104.0)).flex_none().text_xs().text_color(c.muted).child(name))
-        .child(div().flex_1().min_w_0().child(value))
+        // The label sits level with the value's first line, so a value of
+        // several rows (keywords) doesn't pull it down to its middle.
+        .child(
+            div()
+                .w(LABEL_W)
+                .min_h(px(30.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .text_xs()
+                .text_color(c.muted)
+                .child(name),
+        )
+        .child(div().flex_1().min_w_0().min_h(px(30.0)).flex().flex_col().justify_center().child(value))
 }
+
+/// The width of a metadata row's label column.
+const LABEL_W: gpui_kit::Pixels = px(104.0);
 
 fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
     div()
@@ -1687,7 +1723,10 @@ impl Render for Inspector {
             [one] if self.tab != InspectorTab::Metadata => p.item(one).filter(|it| it.kind != ItemKind::Root).map(|it| {
                 let m = p.manifest();
                 let label = it.label.as_deref().and_then(|l| m.label(l));
-                let status = it.status.as_deref().and_then(|s| m.status(s));
+                let status = it.status.as_deref().and_then(|s| {
+                    let i = m.statuses.iter().position(|st| st.id == s)?;
+                    Some((&m.statuses[i], widgets::status_tint(&c, i, m.statuses.len())))
+                });
                 div()
                     .id("insp-summary")
                     .px_3()
@@ -1710,8 +1749,8 @@ impl Render for Inspector {
                                 .child(l.name.clone()),
                         )
                     })
-                    .when_some(status, |d, st| {
-                        d.child(div().px_1p5().rounded(px(4.0)).bg(c.track).text_color(c.fg.opacity(0.8)).child(st.name.clone()))
+                    .when_some(status, |d, (st, tint)| {
+                        d.child(div().px_1p5().rounded(px(4.0)).bg(tint).text_color(c.fg.opacity(0.85)).child(st.name.clone()))
                     })
             }),
             _ => None,

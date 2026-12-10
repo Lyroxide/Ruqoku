@@ -12,6 +12,10 @@ use crate::import;
 use crate::layout::Layout;
 use crate::project::{ItemId, WritingMode};
 
+/// The synopsis's share of the inspector's Synopsis tab (§4.6) until the
+/// divider is dragged: a card's few lines, with the notes below taking the rest.
+pub const SYNOPSIS_SHARE: f32 = 0.25;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CaretState {
     pub para: usize,
@@ -283,7 +287,7 @@ impl Default for WorkspaceState {
             inspector_visible: true,
             inspector_width: 280.0,
             inspector_tab: None,
-            synopsis_share: 0.4,
+            synopsis_share: SYNOPSIS_SHARE,
             compare: None,
             views: HashMap::new(),
             cards: crate::cards::CardsLayout::default(),

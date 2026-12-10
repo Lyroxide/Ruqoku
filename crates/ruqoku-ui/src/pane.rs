@@ -3104,7 +3104,13 @@ impl Render for Pane {
         if let PaneContent::Viewer { view, .. } = &self.content {
             let view = view.clone();
             let title = self.render_title(false, cx);
-            let header = header.child(title).child(div().flex_none().flex().items_center().gap_1().child(menu));
+            let controls = match &view {
+                Viewer::Image(v) => v.update(cx, |v, cx| v.header_controls(cx)),
+                Viewer::Page(_) => None,
+            };
+            let header = header
+                .child(title)
+                .child(div().flex_none().flex().items_center().gap_2().children(controls).child(menu));
             let summary = view.summary(cx);
             let footer = div()
                 .h(px(26.0))

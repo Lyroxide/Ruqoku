@@ -560,7 +560,15 @@ impl Render for HistoryDialog {
             .border_color(c.border)
             .rounded(px(8.0))
             .shadow_lg()
-            .child(widgets::header(&c, lang.t("cmd.open_writing_history")).flex_none())
+            .child(
+                widgets::header(
+                    &c,
+                    lang.t("cmd.open_writing_history"),
+                    widgets::close_button("history-close", cx)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close))),
+                )
+                .flex_none(),
+            )
             .child(div().id("history-body").min_h_0().overflow_y_scroll().child(body))
             .child(
                 widgets::footer(

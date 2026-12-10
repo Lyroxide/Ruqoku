@@ -311,11 +311,13 @@ impl EditorView {
                 bounds.top().as_f32() + margin * 0.5,
                 bounds.size.height.as_f32(),
             ),
+            // Columns centred in the pane's height, as lines are in its width,
+            // so a page shorter than the pane has even margins above and below.
             WritingMode::Vertical => (
                 if look.is_some() {
                     bounds.top().as_f32() + (bounds.size.height.as_f32() - style.line_length) / 2.0
                 } else {
-                    bounds.top().as_f32() + margin
+                    bounds.top().as_f32() + ((bounds.size.height.as_f32() - style.line_length) / 2.0).max(margin)
                 },
                 bounds.right().as_f32() - margin * 0.5,
                 bounds.size.width.as_f32(),

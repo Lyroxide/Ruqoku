@@ -1172,13 +1172,22 @@ impl CardsView {
         }
     }
 
-    fn card_footer_info(&self, id: &ItemId, c: &Chrome, cx: &mut Context<Self>) -> (String, gpui_kit::Hsla, Option<String>) {
+    fn card_footer_info(
+        &self,
+        id: &ItemId,
+        c: &Chrome,
+        cx: &mut Context<Self>,
+    ) -> (String, gpui_kit::Hsla, Option<(String, gpui_kit::Hsla)>) {
         let p = self.project.read(cx).project();
         let Some(it) = p.item(id) else {
             return (String::new(), c.muted, None);
         };
         let basis = p.manifest().primary_count;
-        let status_name = it.status.as_deref().and_then(|s| p.manifest().status(s)).map(|s| s.name.clone());
+        let status_name = it.status.as_deref().and_then(|s| {
+            let all = &p.manifest().statuses;
+            let i = all.iter().position(|st| st.id == s)?;
+            Some((all[i].name.clone(), widgets::status_tint(c, i, all.len())))
+        });
         if matches!(it.kind, ItemKind::Image | ItemKind::Webpage) {
             return (String::new(), c.muted, status_name);
         }
@@ -1315,7 +1324,11 @@ impl CardsView {
         let pad_y = px((6.0 * scale).max(2.0));
         let title_size = px((14.0 * scale).max(7.0));
         let body_size = px((12.0 * scale).max(6.0));
-        let body_lh = px((16.0 * scale).max(8.0));
+        let body_lh_f = (17.0 * scale).max(9.0);
+        let body_lh = px(body_lh_f);
+        // As many whole lines of synopsis as the card holds under a one-line
+        // title and above the footer, so none is cut through.
+        let body_lines = (((h - 82.0 * scale) / body_lh_f).floor() as usize).max(1);
         let radius = px((8.0 * scale).max(3.0));
         let stripe_w = px((4.0 * scale).max(2.0));
         let chip_sz = px((8.0 * scale).max(4.0));
@@ -1376,20 +1389,24 @@ impl CardsView {
             .map(|(ki, (name, color))| {
                 div()
                     .id(SharedString::from(format!("card-kw-{id}-{ki}")))
-                    .w(chip_sz * 0.5)
-                    .h(chip_sz * 1.75)
+                    .size(chip_sz)
                     .flex_none()
+                    .rounded(px((2.0 * scale).max(1.0)))
                     .bg(color)
                     .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     .into_any_element()
             })
             .collect();
 
+        // Room at the trailing end for the keyword chips beside the title.
+        let chip_room = if chips.is_empty() { px(0.0) } else { chip_sz + px((4.0 * scale).max(1.0)) };
         let header = div()
             .flex()
             .items_start()
             .gap(px((6.0 * scale).max(2.0)))
             .px(pad_x)
+            .when(rtl, |d| d.pl(pad_x + chip_room))
+            .when(!rtl, |d| d.pr(pad_x + chip_room))
             .pt(pad_y * 1.5)
             .pb(pad_y * 0.5)
             .child(icon_el)
@@ -1397,14 +1414,15 @@ impl CardsView {
         // §6.2: keyword chips sit on the trailing edge, like index tabs,
         // across from the label's stripe on the leading one.
         let chips = (!chips.is_empty()).then(|| {
+            let inset = px((5.0 * scale).max(2.0));
             let col = div()
                 .absolute()
-                .top(pad_y * 1.5)
+                .top(pad_y * 1.5 + px((3.0 * scale).max(1.0)))
                 .flex()
                 .flex_col()
-                .gap(px((2.0 * scale).max(1.0)))
+                .gap(px((3.0 * scale).max(1.0)))
                 .children(chips);
-            if rtl { col.left_0() } else { col.right_0() }
+            if rtl { col.left(inset) } else { col.right(inset) }
         });
 
         let id_body = id.clone();
@@ -1485,11 +1503,22 @@ impl CardsView {
                     .child(
                         div()
                             .size_full()
+                            .relative()
                             .overflow_hidden()
                             .text_size(body_size)
                             .line_height(body_lh)
-                            .text_color(if muted { c.muted } else { c.fg })
-                            .child(text),
+                            // A shade under the title, which leads.
+                            .text_color(if muted { c.muted } else { c.fg.opacity(0.8) })
+                            .child(div().line_clamp(body_lines).text_ellipsis().child(text))
+                            // A line the card cuts off fades out rather than
+                            // ending in half a row of glyphs.
+                            .child(div().absolute().left_0().right_0().bottom_0().h(body_lh * 0.5).bg(
+                                gpui_kit::linear_gradient(
+                                    180.0,
+                                    gpui_kit::linear_color_stop(c.raised.opacity(0.0), 0.0),
+                                    gpui_kit::linear_color_stop(c.raised, 1.0),
+                                ),
+                            )),
                     )
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         if ev.click_count() >= 2 && !ev.modifiers().modified() {
@@ -1513,15 +1542,15 @@ impl CardsView {
             .pb(px((6.0 * scale).max(2.0)))
             .text_size(body_size)
             .child(div().flex_none().text_color(count_tone).child(count_label))
-            .when_some(status_name, |d, st| {
+            .when_some(status_name, |d, (st, tint)| {
                 d.child(
                     div()
                         .min_w_0()
                         .truncate()
                         .px(px((6.0 * scale).max(2.0)))
                         .rounded(px((4.0 * scale).max(2.0)))
-                        .bg(c.track)
-                        .text_color(c.fg.opacity(0.8))
+                        .bg(tint)
+                        .text_color(c.fg.opacity(0.85))
                         .child(st),
                 )
             });
@@ -1546,8 +1575,7 @@ impl CardsView {
             .rounded(radius)
             .bg(c.raised)
             .border_1()
-            .border_color(if drop_at == Some(DropAt::Into) || selected { c.accent } else { c.border })
-            .when(drop_at == Some(DropAt::Into) || selected, |d| d.border_2())
+            .border_color(c.border)
             .shadow_sm()
             .overflow_hidden()
             .flex()
@@ -1598,6 +1626,12 @@ impl CardsView {
             });
         }
 
+        // Selection is a ring just outside the card, so it leaves the
+        // label's stripe and the keyword chips as they are.
+        let ring = (drop_at == Some(DropAt::Into) || selected).then(|| {
+            let gap = px((3.0 * scale).max(2.0));
+            div().absolute().inset(-gap).rounded(radius + gap).border_2().border_color(c.accent)
+        });
         Some(
             div()
                 .absolute()
@@ -1606,6 +1640,7 @@ impl CardsView {
                 .w(px(w))
                 .h(px(h))
                 .child(card.context_menu(move |menu, window, cx| card_context_menu(&weak, &id_menu, menu, window, cx)))
+                .children(ring)
                 .into_any_element(),
         )
     }

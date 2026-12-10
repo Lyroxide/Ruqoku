@@ -368,13 +368,24 @@ impl OutlineView {
     /// others leave, so synopses aren't cut short beside empty space.
     fn laid_out_columns(&self, manifest: &Manifest) -> Vec<ColumnSpec> {
         let mut cols = self.config.visible_columns_for(&manifest.custom_fields);
-        let spare = (self.width.get() - cols.iter().map(|s| s.width).sum::<f32>()).floor();
-        if spare > 0.0
-            && let Some(title) = cols.iter_mut().find(|s| s.column == OutlineColumn::Title)
-        {
-            // The title takes the spare width, but only up to a line's
-            // measure: wider, the values drift away from the rows they're on.
-            title.width = (title.width + spare).min(title.width.max(TITLE_MEASURE));
+        let mut spare = (self.width.get() - cols.iter().map(|s| s.width).sum::<f32>()).floor();
+        if spare <= 0.0 {
+            return cols;
+        }
+        // The title takes the spare width, but only up to a line's measure:
+        // wider, the values drift away from the rows they're on. The other
+        // columns share what's left, so no empty column trails the table.
+        if let Some(title) = cols.iter_mut().find(|s| s.column == OutlineColumn::Title) {
+            let grown = (title.width + spare).min(title.width.max(TITLE_MEASURE));
+            spare -= grown - title.width;
+            title.width = grown;
+        }
+        let others = cols.iter().filter(|s| s.column != OutlineColumn::Title).count();
+        if others > 0 {
+            let share = (spare / others as f32).floor();
+            for s in cols.iter_mut().filter(|s| s.column != OutlineColumn::Title) {
+                s.width += share;
+            }
         }
         cols
     }
@@ -1819,7 +1830,7 @@ impl OutlineView {
                         let (pct, tone) = target_percent_and_tone(status, c);
                         cell = cell
                             .gap_1p5()
-                            .child(widgets::target_bar(status, Some(64.0), 4.0, c))
+                            .child(widgets::target_bar(status, Some(64.0), 5.0, c))
                             .child(div().flex_none().text_color(tone).child(format!("{pct}%")));
                     }
                 }
@@ -2203,6 +2214,9 @@ impl OutlineView {
             }
             OutlineColumn::Status => {
                 let status = status_id.and_then(|s| manifest.status(s));
+                let tint = status_id
+                    .and_then(|s| manifest.statuses.iter().position(|st| st.id == s))
+                    .map(|i| widgets::status_tint(c, i, manifest.statuses.len()));
                 let text = status.map(|s| s.name.clone()).unwrap_or_else(|| "—".into());
                 let weak_m = weak.clone();
                 let id_m = id.clone();
@@ -2222,7 +2236,7 @@ impl OutlineView {
                                         .min_w_0()
                                         .truncate()
                                         .text_xs()
-                                        .when(status.is_some(), |d| d.px_1p5().rounded(px(4.0)).bg(c.track))
+                                        .when_some(tint, |d, tint| d.px_1p5().rounded(px(4.0)).bg(tint))
                                         .text_color(if status.is_some() { c.fg.opacity(0.85) } else { unset })
                                         .child(text),
                                 ),
@@ -2368,7 +2382,7 @@ impl OutlineView {
                     let status = TargetStatus::progress(row.own_chars, t.chars(), t.max_chars());
                     let (pct, tone) = target_percent_and_tone(status, c);
                     base.gap_1p5()
-                        .child(widgets::target_bar(status, Some(64.0), 4.0, c))
+                        .child(widgets::target_bar(status, Some(64.0), 5.0, c))
                         .child(div().flex_none().text_xs().text_color(tone).child(format!("{pct}%")))
                         .into_any_element()
                 } else {

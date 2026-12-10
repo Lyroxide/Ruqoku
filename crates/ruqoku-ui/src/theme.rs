@@ -114,7 +114,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.secondary_active = c(if dark { 0x3A3732 } else { 0xDAD4C9 });
     k.secondary_foreground = c(fg);
     k.tab_bar = c(side);
-    k.tab_bar_segmented = c(if dark { 0x141311 } else { 0xE4DFD5 });
+    k.tab_bar_segmented = c(if dark { 0x121110 } else { 0xDFD9CE });
     k.tab = c(side);
     k.tab_active = c(page);
     k.tab_foreground = c(muted);
@@ -151,7 +151,7 @@ pub fn chrome(cx: &App) -> Chrome {
     let t = cx.theme();
     let accent = t.colors.primary;
     let mut selected = accent;
-    selected.a = 0.18;
+    selected.a = 0.14;
     Chrome {
         bg: t.colors.background,
         surround: t.colors.muted,

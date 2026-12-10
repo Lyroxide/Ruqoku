@@ -164,18 +164,26 @@ impl Workspace {
         let row = axis == layout::Axis::Row;
         let id = format!("divider-{}", path.iter().map(|s| if *s { '1' } else { '0' }).collect::<String>());
         let (drag_path, eq_path) = (path.clone(), path.clone());
-        let divider = div()
+        // A hairline like every other rule, with a handle wider than it to
+        // take hold of.
+        let handle = div()
             .id(gpui_kit::SharedString::from(id))
-            .flex_none()
-            .bg(c.border)
-            .when(row, |d| d.w(px(4.0)).h_full().cursor_col_resize())
-            .when(!row, |d| d.h(px(4.0)).w_full().cursor_row_resize())
+            .absolute()
+            .when(row, |d| d.top_0().bottom_0().left(px(-3.0)).w(px(7.0)).cursor_col_resize())
+            .when(!row, |d| d.left_0().right_0().top(px(-3.0)).h(px(7.0)).cursor_row_resize())
             .on_drag(ResizeSplit { path: path.clone() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .on_double_click(cx.listener(move |ws, _, _, cx| {
                 ws.layout.set_ratio(&eq_path, 0.5);
                 ws.save_state(cx);
                 cx.notify();
             }));
+        let divider = div()
+            .flex_none()
+            .relative()
+            .bg(c.border)
+            .when(row, |d| d.w(px(1.0)).h_full())
+            .when(!row, |d| d.h(px(1.0)).w_full())
+            .child(handle);
         let first_cell = div()
             .flex()
             .flex_none()

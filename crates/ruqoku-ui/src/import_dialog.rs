@@ -383,7 +383,11 @@ impl Render for ImportDialog {
             .border_color(c.border)
             .rounded(px(8.0))
             .shadow_lg()
-            .child(widgets::header(&c, lang.t("cmd.import_text_files")))
+            .child(widgets::header(
+                &c,
+                lang.t("cmd.import_text_files"),
+                widgets::close_button("import-close", cx).on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
+            ))
             .child(options)
             .children(skipped)
             .child(div().border_t_1().border_color(c.border).child(list))
