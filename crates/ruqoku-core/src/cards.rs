@@ -90,6 +90,10 @@ pub struct CardsLayout {
     pub width: f32,
     pub aspect: CardAspect,
     pub spacing: CardSpacing,
+    /// How much wider than `width` a grid lays each card out to fill its
+    /// board ([`CardsLayout::filling`]); never saved.
+    #[serde(skip)]
+    pub grown: f32,
 }
 
 impl Default for CardsLayout {
@@ -98,6 +102,7 @@ impl Default for CardsLayout {
             width: DEFAULT_CARD_WIDTH,
             aspect: CardAspect::ThreeTwo,
             spacing: CardSpacing::Normal,
+            grown: 0.0,
         }
     }
 }
@@ -109,16 +114,18 @@ impl CardsLayout {
         CardsLayout { width, ..self }
     }
 
+    /// A widened card keeps the set width's height: the extra width holds
+    /// more of each line, not an empty band above the footer.
     pub fn card_size(self) -> (f32, f32) {
         let w = self.clamped().width;
-        (w, self.aspect.height_for(w))
+        (w + self.grown.max(0.0), self.aspect.height_for(w))
     }
 
     /// The grid as laid out on a board `viewport_width` wide (CD-1): the set
     /// width decides how many columns fit, and the cards then share the room
     /// left over, so the board has no wide gutters while a synopsis is cut
-    /// short. A card grows by a third at most, and never past the widest
-    /// setting.
+    /// short. A card grows by a third at most, never past the widest
+    /// setting, and keeps its height.
     pub fn filling(self, viewport_width: f32, pad: f32) -> Self {
         let base = self.clamped();
         let (w, gap) = (base.width, base.spacing.px());
@@ -127,7 +134,7 @@ impl CardsLayout {
         if !fill.is_finite() || fill <= w {
             return base;
         }
-        CardsLayout { width: fill.min(w * 4.0 / 3.0).min(CARD_WIDTH.1), ..base }
+        CardsLayout { grown: fill.min(w * 4.0 / 3.0).min(CARD_WIDTH.1) - w, ..base }
     }
 }
 
@@ -1153,7 +1160,7 @@ mod tests {
         assert_eq!(CardsLayout { width: f32::INFINITY, ..def }.clamped().width, DEFAULT_CARD_WIDTH);
         assert_eq!(CardsLayout { width: f32::NEG_INFINITY, ..def }.clamped().width, DEFAULT_CARD_WIDTH);
 
-        let custom = CardsLayout { width: 280.0, aspect: CardAspect::FiveThree, spacing: CardSpacing::Wide };
+        let custom = CardsLayout { width: 280.0, aspect: CardAspect::FiveThree, spacing: CardSpacing::Wide, grown: 0.0 };
         let json = serde_json::to_string(&custom).unwrap();
         assert!(json.contains("\"five_three\"") && json.contains("\"wide\""), "{json}");
         let back: CardsLayout = serde_json::from_str(&json).unwrap();
@@ -1165,17 +1172,21 @@ mod tests {
     #[test]
     fn grid_cards_share_the_room_left_over() {
         let def = CardsLayout::default();
-        // 230 wide with 16 between: three fit in 932, which leaves each 300.
+        let set = def.card_size();
+        // 230 wide with 16 between: three fit in 932, which leaves each 300,
+        // as tall as a card of the set width.
         let wide = def.filling(980.0, 24.0);
-        assert_eq!(wide.width, 300.0);
+        assert_eq!(wide.card_size(), (300.0, set.1));
         assert_eq!(columns(980.0, def.width, 16.0, 24.0), 3, "the set width still decides the columns");
-        assert_eq!((wide.aspect, wide.spacing), (def.aspect, def.spacing));
+        assert_eq!((wide.width, wide.aspect, wide.spacing), (def.width, def.aspect, def.spacing));
         // One column in 352 would be 352 wide; a card grows by a third at most.
-        assert!((def.filling(400.0, 24.0).width - 230.0 * 4.0 / 3.0).abs() < 1e-3);
+        assert!((def.filling(400.0, 24.0).card_size().0 - 230.0 * 4.0 / 3.0).abs() < 1e-3);
         // Never past the widest setting, nor narrower than set.
-        assert_eq!(CardsLayout { width: 340.0, ..def }.filling(500.0, 24.0).width, CARD_WIDTH.1);
-        assert_eq!(def.filling(200.0, 24.0).width, def.width);
-        assert_eq!(def.filling(f32::NAN, 24.0).width, def.width);
+        assert_eq!(CardsLayout { width: 340.0, ..def }.filling(500.0, 24.0).card_size().0, CARD_WIDTH.1);
+        assert_eq!(def.filling(200.0, 24.0).card_size(), set);
+        assert_eq!(def.filling(f32::NAN, 24.0).card_size(), set);
+        // Growth is the grid's alone and never saved.
+        assert!(!serde_json::to_string(&wide).unwrap().contains("grown"));
     }
 
     #[test]
@@ -1227,7 +1238,7 @@ mod tests {
 
     #[test]
     fn rubber_band_rect_intersection() {
-        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact };
+        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
         assert_eq!(cards_in_rect(5, 3, layout, 20.0, false, (10.0, 10.0), (250.0, 200.0)), vec![0, 1, 3, 4]);
         assert_eq!(cards_in_rect(5, 3, layout, 20.0, false, (250.0, 200.0), (10.0, 10.0)), vec![0, 1, 3, 4]);
         assert_eq!(cards_in_rect(5, 3, layout, 20.0, false, (221.0, 20.0), (229.0, 300.0)), Vec::<usize>::new());
@@ -1245,7 +1256,7 @@ mod tests {
     #[test]
     fn a_drag_in_the_gap_between_cards_lands_beside_them() {
         // Cards 200 wide with a 10 gap: card 0 spans 20..220, card 1 spans 230..430.
-        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact };
+        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
         assert_eq!(drag_target(5, 3, layout, 20.0, false, (120.0, 50.0)), Some((0, 0.5)));
         assert_eq!(drag_target(5, 3, layout, 20.0, false, (224.0, 50.0)), Some((0, 1.0)), "left half of the gap");
         assert_eq!(drag_target(5, 3, layout, 20.0, false, (226.0, 50.0)), Some((1, 0.0)), "right half of the gap");
@@ -1483,7 +1494,7 @@ mod tests {
 
     #[test]
     fn lanes_geometry_hit_test_drop_slot_and_navigation() {
-        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact };
+        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
         assert_eq!(lane_height(150.0), 174.0);
         assert_eq!(lane_board_size(0, 3, layout, 20.0), (40.0, 522.0));
         assert_eq!(lane_board_size(3, 2, layout, 20.0), (660.0, 348.0));
@@ -1553,7 +1564,7 @@ mod tests {
         let c1 = p.create_item(ItemKind::Text, "C1", Place::LastIn(ms.clone())).unwrap();
         let c2 = p.create_item(ItemKind::Text, "C2", Place::LastIn(ms.clone())).unwrap();
         let cards = vec![c0.clone(), c1.clone(), c2.clone()];
-        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact };
+        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
         let board = FreeformBoard { layout, pad: 20.0, viewport_w: 500.0, rtl: false };
         let board_key = BoardKey::Container(ms.clone());
         let empty_eph = HashMap::new();

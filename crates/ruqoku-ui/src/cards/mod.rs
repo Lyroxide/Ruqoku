@@ -1522,7 +1522,6 @@ impl CardsView {
         // with the text so the card reads down one edge: each a colour chip
         // and its name, as in the inspector, so the colour explains itself. A
         // card too narrow for the names keeps the chips alone.
-        let gap = px((6.0 * scale).max(2.0));
         // 12 px at the default size: kanji smaller than that lose strokes.
         let chip_size = body_size * (12.0 / 13.0);
         let dot = px((6.0 * scale).max(3.0));
@@ -1568,7 +1567,8 @@ impl CardsView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(gap)
+            // The bar stands clear of the count and the status it sits between.
+            .gap(px((10.0 * scale).max(3.0)))
             .px(pad_x)
             .pt(px((4.0 * scale).max(2.0)))
             .pb(px((10.0 * scale).max(3.0)))

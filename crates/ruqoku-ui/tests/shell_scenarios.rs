@@ -4913,7 +4913,7 @@ fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
     assert_eq!(cards.read_with(cx, |c, _| c.cards().to_vec()), vec![s1.clone(), s2.clone()]);
     assert_eq!(cards.update(cx, |c, cx| c.footer_stats(cx)), (2, 6, 0));
 
-    let custom = CardsLayout { width: 280.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Wide };
+    let custom = CardsLayout { width: 280.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Wide, grown: 0.0 };
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| {
             p.set_cards_layout(custom, cx);

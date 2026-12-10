@@ -27,6 +27,8 @@ use crate::project::ExportText;
 use crate::theme::chrome;
 use crate::widgets;
 
+/// The width of a row's label, room for 「ファイルの分け方」 and a gap.
+const LABEL_W: gpui_kit::Pixels = px(128.0);
 const ROW: f32 = 24.0;
 
 #[derive(Clone, Debug)]
@@ -376,7 +378,7 @@ impl Render for ExportDialog {
             .h(px((rows as f32 * ROW).clamp(ROW * 3.0, 220.0)))
             .px_2();
         let label = |key: &str| {
-            div().w(px(116.0)).h(px(28.0)).flex_none().flex().items_center().text_sm().text_color(widgets::label_ink(&c)).child(lang.t(key))
+            div().w(LABEL_W).h(px(28.0)).flex_none().flex().items_center().text_sm().text_color(widgets::label_ink(&c)).child(lang.t(key))
         };
         let row = |key: &str, content: AnyElement| {
             div()
@@ -473,8 +475,9 @@ impl Render for ExportDialog {
         // Long names, and profiles a project may add to, go in menus rather
         // than in segments that would wrap.
         let menu = |b: AnyElement| div().flex_1().child(b).into_any_element();
-        // A count, a short line and an encoding take a field sized to them.
-        let short = |b: AnyElement| div().w(px(176.0)).child(b).into_any_element();
+        // Every control runs to the same right edge, short values too, so
+        // the form keeps one column.
+        let short = |b: AnyElement| div().flex_1().child(b).into_any_element();
         let profiles: Vec<(Profile, String)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()))).collect();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
             this.choose(cx, |choice| choice.profile = v)
@@ -540,11 +543,13 @@ impl Render for ExportDialog {
         // Line endings and encoding are for the odd site or tool that needs
         // them: folded under the file fields with what they are set to.
         let more = self.more;
+        // In the controls' column, where the rows it opens put their fields.
         let disclosure = div()
             .flex()
             .items_center()
             .gap_2()
             .h(px(28.0))
+            .pl(LABEL_W + px(8.0))
             .child(
                 Button::new("export-more")
                     .ghost()

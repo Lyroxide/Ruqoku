@@ -463,6 +463,7 @@ mod tests {
             width: 260.0,
             aspect: crate::cards::CardAspect::FourThree,
             spacing: crate::cards::CardSpacing::Wide,
+            grown: 0.0,
         };
         let ws = WorkspaceState { cards: custom_cards, ..WorkspaceState::default() };
         let ws_back: WorkspaceState = serde_json::from_slice(&ws.to_bytes()).unwrap();

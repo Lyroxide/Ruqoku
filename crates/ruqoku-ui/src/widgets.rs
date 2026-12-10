@@ -537,9 +537,11 @@ pub fn placeholder<V: 'static, I: Placeholder>(
 
 /// The colour the status at `rank` of `count` is named in. The first, not
 /// yet started, is muted. Those between are the work in hand, moving from a
-/// greyed accent to the full accent in their order, as a target's bar fills
-/// (TG-5), so even the first of them is told from not started. The last, done, takes the success colour, so finished work reads
-/// as settled rather than pulling the eye from what is still in progress.
+/// neutral grey to the full accent in their order, as a target's bar fills
+/// (TG-5); the first of them is told from not started by its wash (see
+/// [`status_pill`]) and from the next by its hue. The last, done, takes the
+/// success colour, so finished work reads as settled rather than pulling the
+/// eye from what is still in progress.
 pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     let last = count.saturating_sub(1);
     if rank == 0 && last > 0 {
@@ -548,7 +550,7 @@ pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     if rank >= last {
         return c.success;
     }
-    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, 0.55 + 0.45 * status_step(rank, last))
+    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, status_step(rank, last))
 }
 
 /// How far along the statuses between the first and the last `rank` is, 0 to 1.
@@ -745,15 +747,16 @@ pub fn panel_tab(b: Button, chosen: bool, cx: &App) -> Div {
 }
 
 /// Styles `b` as one segment of a segmented control: muted in the track,
-/// raised and inked when chosen.
+/// raised and in the accent when chosen, so the choice reads at a glance
+/// even where two controls stand side by side.
 pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
     let c = crate::theme::chrome(cx);
     let clear = c.track.opacity(0.0);
     b.custom(
         ButtonCustomVariant::new(cx)
             .color(if chosen { c.raised } else { clear })
-            .foreground(if chosen { c.fg } else { c.fg.opacity(0.74) })
-            .hover_foreground(c.fg)
+            .foreground(if chosen { c.accent } else { c.fg.opacity(0.74) })
+            .hover_foreground(if chosen { c.accent } else { c.fg })
             .hover(if chosen { c.raised } else { c.raised.opacity(0.55) })
             .active(c.raised)
             .shadow(chosen),

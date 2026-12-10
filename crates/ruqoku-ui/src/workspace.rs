@@ -616,8 +616,11 @@ impl Workspace {
         // A view restored on one item with nothing chosen in the tree has
         // that item chosen there, as if it had been opened from the tree. A
         // view of several items leaves the tree be: as many separate rows
-        // chosen would read as a selection the writer never made.
-        let subject = self.active_pane().read(cx).subject();
+        // chosen would read as a selection the writer never made. So does a
+        // continuous view, whose tree mark and inspector follow the caret's
+        // document (CV-8); a chosen row would hold the inspector on it.
+        let pane = self.active_pane().read(cx);
+        let subject = if pane.is_continuous() { Vec::new() } else { pane.subject() };
         self.tree.update(cx, |t, cx| {
             if t.selection(cx).is_empty() && subject.len() == 1 {
                 t.select_items(&subject, cx);

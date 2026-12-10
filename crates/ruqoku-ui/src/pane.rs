@@ -3042,7 +3042,13 @@ impl Render for Pane {
                 cx.emit(PaneEvent::Dropped(d.items.clone()));
             }))
             .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent));
-        let root = root.child(div().h(px(2.0)).flex_none().bg(if self.marked { c.accent } else { c.bg }));
+        let root = root.child(div().h(px(2.0)).flex_none().bg(if self.marked {
+            c.accent
+        } else if behind {
+            c.sidebar
+        } else {
+            c.bg
+        }));
 
         if let PaneContent::Cards { view, .. } = &self.content {
             let view = view.clone();
