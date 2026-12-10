@@ -538,9 +538,10 @@ pub fn placeholder<V: 'static, I: Placeholder>(
 
 /// The colour the status at `rank` of `count` is named in. The first, not
 /// yet started, is muted. Those between are the work in hand, moving from a
-/// neutral grey to the full accent in their order, as a target's bar fills
-/// (TG-5); the first of them is told from not started by its wash (see
-/// [`status_pill`]) and from the next by its hue. The last, done, takes the
+/// grey already a third of the way to the accent up to the full accent in
+/// their order, as a target's bar fills (TG-5); the first of them is told
+/// from not started by its tint and wash (see [`status_pill`]) and from the
+/// next by its hue. The last, done, takes the
 /// success colour, so finished work reads as settled rather than pulling the
 /// eye from what is still in progress.
 pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
@@ -551,7 +552,7 @@ pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     if rank >= last {
         return c.success;
     }
-    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, status_step(rank, last))
+    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, 0.3 + 0.7 * status_step(rank, last))
 }
 
 /// How far along the statuses between the first and the last `rank` is, 0 to 1.
@@ -562,8 +563,8 @@ fn status_step(rank: usize, last: usize) -> f32 {
 
 /// The pill naming the status at `rank` of `count`, in its
 /// [`status_tone`]. Each stage differs in kind, not only in shade: the
-/// first is an empty outline, the work in hand a wash that turns from grey
-/// to the accent, and the last a wash of the success colour. A wash's name is
+/// first is an empty dashed outline, the work in hand a wash that turns from
+/// a tinted grey to the accent, and the last a wash of the success colour. A wash's name is
 /// inked a third of the way to the text colour, so it reads at body contrast.
 /// The last also leads with a check, so done reads at a glance in any theme.
 pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
@@ -586,7 +587,9 @@ pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, co
         .when(done, |d| d.pl_1().child(Icon::new(IconName::Check).size(glyph).flex_none()))
         .child(name.into());
     if rank == 0 && last > 0 {
-        return pill.border_color(c.fg.opacity(0.18)).text_color(tone);
+        // Dashed, as a page not yet written on, so it never passes for the
+        // pale wash of the first stage in hand.
+        return pill.border_dashed().border_color(c.fg.opacity(0.32)).text_color(tone);
     }
     // Even the first wash is a clear fill, so it never reads as the
     // empty outline of not started.

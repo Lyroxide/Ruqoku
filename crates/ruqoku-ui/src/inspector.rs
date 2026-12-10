@@ -975,7 +975,8 @@ impl Inspector {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_divider))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_divider))
             .children(picture)
-            .child(label(lang.t("inspector.synopsis")))
+            // The tab already names the synopsis; only the notes below the
+            // divider need a heading of their own.
             .child(
                 div()
                     .h(gpui_kit::relative(self.share))
