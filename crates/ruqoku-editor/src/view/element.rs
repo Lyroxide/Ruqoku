@@ -207,6 +207,13 @@ impl Element for EditorElement {
         if let Some((b, c)) = f.bg
             && c.a > 0.0
         {
+            // A look's paper is a sheet on its backdrop: it casts a soft
+            // shadow along the edges it has inside the editor (§11).
+            if b != bounds && c.a > 0.9 {
+                let shadow = gpui_kit::BoxShadow::new(px(0.0), px(2.0), gpui_kit::hsla(30.0 / 360.0, 0.25, 0.1, 0.16))
+                    .blur_radius(px(28.0));
+                window.paint_drop_shadows(b, gpui_kit::Corners::default(), &[shadow]);
+            }
             window.paint_quad(fill(b, c));
         }
         window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {

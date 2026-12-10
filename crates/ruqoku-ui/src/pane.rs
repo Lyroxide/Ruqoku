@@ -11,9 +11,9 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
+    AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, prelude::*, px, relative,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, prelude::*, px, relative,
 };
 
 use ruqoku_core::cards::{
@@ -43,6 +43,7 @@ use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
+use gpui_kit::assets::IconName as AssetIcon;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaneEvent {
@@ -2021,7 +2022,7 @@ impl Pane {
                     .gap_2()
                     .hover(|d| d.text_color(c.fg))
                     .child(counts_label)
-                    .child(widgets::target_bar(status, Some(56.0), 5.0, c))
+                    .child(widgets::target_bar(status, Some(96.0), 4.0, c))
                     .child(div().text_color(tone).child(pct_label))
                     .on_click(cx.listener(|this, _, window, cx| this.edit_target(window, cx)))
                     .into_any_element()
@@ -2037,6 +2038,21 @@ impl Pane {
     fn crumb_path(&self, cx: &App) -> (Vec<(ItemId, String)>, String) {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
+        // The item and the folders above it, outermost first.
+        let chain_of = |id: &ItemId| {
+            let mut chain = Vec::new();
+            let mut seen = HashSet::new();
+            let mut cur = p.item(id);
+            while let Some(it) = cur {
+                if !seen.insert(it.id.clone()) {
+                    break;
+                }
+                chain.push((it.id.clone(), display_title(it, lang)));
+                cur = it.parent.as_ref().and_then(|pid| p.item(pid));
+            }
+            chain.reverse();
+            chain
+        };
         let single = match &self.content {
             PaneContent::Empty => return (Vec::new(), String::new()),
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Viewer { item, .. } => item,
@@ -2053,26 +2069,25 @@ impl Pane {
                 }
                 Subject::Items(items) => match items.as_slice() {
                     [one] => one,
+                    // Several items: the folders they all sit in lead to them.
                     many => {
-                        return (
-                            Vec::new(),
-                            lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]),
-                        );
+                        let mut common: Vec<(ItemId, String)> = Vec::new();
+                        for (k, id) in many.iter().enumerate() {
+                            let mut chain = chain_of(id);
+                            chain.pop();
+                            if k == 0 {
+                                common = chain;
+                            } else {
+                                let shared = common.iter().zip(&chain).take_while(|(a, b)| a.0 == b.0).count();
+                                common.truncate(shared);
+                            }
+                        }
+                        return (common, lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]));
                     }
                 },
             },
         };
-        let mut chain = Vec::new();
-        let mut seen = HashSet::new();
-        let mut cur = p.item(single);
-        while let Some(it) = cur {
-            if !seen.insert(it.id.clone()) {
-                break;
-            }
-            chain.push((it.id.clone(), display_title(it, lang)));
-            cur = it.parent.as_ref().and_then(|pid| p.item(pid));
-        }
-        chain.reverse();
+        let mut chain = chain_of(single);
         let last = chain.pop().map(|(_, t)| t).unwrap_or_default();
         (chain, last)
     }
@@ -2298,27 +2313,38 @@ impl Pane {
         )
     }
 
-    fn mode_button(&self, mode: WritingMode, cx: &mut Context<Self>) -> Button {
+    /// The writing-mode toggle (§4.5), as a pair whose current half is raised.
+    fn mode_button(&self, mode: WritingMode, cx: &mut Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
-        let (mode_label, mode_name) = match mode {
-            WritingMode::Vertical => (lang.t("mode.toggle_v"), lang.t("mode.vertical")),
-            WritingMode::Horizontal => (lang.t("mode.toggle_h"), lang.t("mode.horizontal")),
-        };
-        Button::new("pane-mode")
-            .ghost()
-            .small()
-            .label(mode_label)
-            .accessibility_label(mode_name)
-            .tooltip(widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode"))
-            .on_click(cx.listener(|this, _, window, cx| {
-                // Buttons don't take focus, so the pane takes it (PN-4).
-                this.focus(window, cx);
-                this.toggle_mode(cx);
-            }))
+        let tip = widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode");
+        let mut group = widgets::segment_track(&chrome(cx)).id("pane-mode").role(Role::RadioGroup);
+        for (m, id, label, name) in [
+            (WritingMode::Vertical, "pane-mode-v", "mode.toggle_v", "mode.vertical"),
+            (WritingMode::Horizontal, "pane-mode-h", "mode.toggle_h", "mode.horizontal"),
+        ] {
+            let chosen = m == mode;
+            group = group.child(
+                widgets::segment(Button::new(id).xsmall().compact(), chosen, cx)
+                    .label(lang.t(label))
+                    .accessibility_label(lang.t(name))
+                    .tooltip(tip.clone())
+                    .role(Role::RadioButton)
+                    .toggled(chosen)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // Buttons don't take focus, so the pane takes it (PN-4).
+                        this.focus(window, cx);
+                        if !chosen {
+                            this.toggle_mode(cx);
+                        }
+                    })),
+            );
+        }
+        group
     }
 
+    /// The view switch (§4.5). Every view keeps its place; one the subject
+    /// can't show is disabled rather than removed.
     fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lang = cx.lang();
         let current = self.view_kind();
         let editor_target: Option<ItemId> = match &self.content {
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => Some(item.clone()),
@@ -2335,41 +2361,40 @@ impl Pane {
             | PaneContent::Viewer { .. }
             | PaneContent::Empty => None,
         };
-        let mut group = div().id("pane-view").role(Role::RadioGroup).flex().items_center();
-        if let Some(target) = editor_target {
-            let active = current == Some(ViewKind::Editor);
-            group = group.child(
-                Button::new("pane-view-editor")
-                    .ghost()
-                    .xsmall()
-                    .label(lang.t("pane.view_editor"))
-                    .role(Role::RadioButton)
-                    .selected(active)
-                    .toggled(active)
-                    .on_click(cx.listener(move |this, _, window, cx| match this.view_kind() {
-                        Some(ViewKind::Editor) if this.compare().is_some() => this.close_compare(window, cx),
-                        Some(ViewKind::Editor) => this.focus(window, cx),
-                        Some(ViewKind::Continuous) => this.toggle_view(window, cx),
-                        Some(ViewKind::Cards) | Some(ViewKind::Outline) => {
-                            this.open(&target, window, cx);
-                            this.focus(window, cx);
-                        }
-                        None => {}
-                    })),
-            );
-        }
+        let view_button = |id: &'static str, icon: AssetIcon, key: &str, active: bool, cx: &mut Context<Self>| {
+            let name = cx.lang().t(key);
+            widgets::segment(Button::new(id).xsmall().px_1p5(), active, cx)
+                .icon(Icon::from(icon).xsmall())
+                .tooltip(name.clone())
+                .accessibility_label(name)
+                .role(Role::RadioButton)
+                .toggled(active)
+        };
+        let editor_active = current == Some(ViewKind::Editor);
         let cont_active = current == Some(ViewKind::Continuous);
         let cards_active = current == Some(ViewKind::Cards);
         let outline_active = current == Some(ViewKind::Outline);
-        group
+        let editor = view_button("pane-view-editor", AssetIcon::PenLine, "pane.view_editor", editor_active, cx)
+            .disabled(editor_target.is_none());
+        let editor = match editor_target {
+            Some(target) => editor.on_click(cx.listener(move |this, _, window, cx| match this.view_kind() {
+                Some(ViewKind::Editor) if this.compare().is_some() => this.close_compare(window, cx),
+                Some(ViewKind::Editor) => this.focus(window, cx),
+                Some(ViewKind::Continuous) => this.toggle_view(window, cx),
+                Some(ViewKind::Cards) | Some(ViewKind::Outline) => {
+                    this.open(&target, window, cx);
+                    this.focus(window, cx);
+                }
+                None => {}
+            })),
+            None => editor,
+        };
+        widgets::segment_track(&chrome(cx))
+            .id("pane-view")
+            .role(Role::RadioGroup)
+            .child(editor)
             .child(
-                Button::new("pane-view-continuous")
-                    .ghost()
-                    .xsmall()
-                    .label(lang.t("pane.view_continuous"))
-                    .role(Role::RadioButton)
-                    .selected(cont_active)
-                    .toggled(cont_active)
+                view_button("pane-view-continuous", AssetIcon::ScrollText, "pane.view_continuous", cont_active, cx)
                     .on_click(cx.listener(|this, _, window, cx| match this.view_kind() {
                         Some(ViewKind::Continuous) => this.focus(window, cx),
                         Some(ViewKind::Editor) | Some(ViewKind::Cards) | Some(ViewKind::Outline) => {
@@ -2379,23 +2404,11 @@ impl Pane {
                     })),
             )
             .child(
-                Button::new("pane-view-cards")
-                    .ghost()
-                    .xsmall()
-                    .label(lang.t("pane.view_cards"))
-                    .role(Role::RadioButton)
-                    .selected(cards_active)
-                    .toggled(cards_active)
+                view_button("pane-view-cards", AssetIcon::LayoutGrid, "pane.view_cards", cards_active, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.view_cards(window, cx))),
             )
             .child(
-                Button::new("pane-view-outline")
-                    .ghost()
-                    .xsmall()
-                    .label(lang.t("pane.view_outline"))
-                    .role(Role::RadioButton)
-                    .selected(outline_active)
-                    .toggled(outline_active)
+                view_button("pane-view-outline", AssetIcon::ListTree, "pane.view_outline", outline_active, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.view_outline(window, cx))),
             )
     }
@@ -2429,6 +2442,7 @@ impl Pane {
         let columns_menu = Button::new("outline-columns")
             .ghost()
             .xsmall()
+            .dropdown_caret(true)
             .label(lang.t("outline.columns"))
             .dropdown_menu(move |mut menu, _, _| {
                 for (col, label, visible) in &builtin_cols {
@@ -2620,6 +2634,7 @@ impl Pane {
         let options = Button::new("cards-options")
             .ghost()
             .xsmall()
+            .dropdown_caret(true)
             .label(lang.t(current_arr.key()))
             .tooltip(lang.t("cards.options"))
             .accessibility_label(lang.t("cards.options"))
@@ -2693,6 +2708,7 @@ impl Pane {
                 let field_menu = Button::new("cards-lane-field")
                     .ghost()
                     .xsmall()
+                    .dropdown_caret(true)
                     .label(active_field_title)
                     .tooltip(lang.t("cards.lane_field"))
                     .accessibility_label(lang.t("cards.lane_field"))
@@ -3180,6 +3196,7 @@ impl Render for Pane {
                 lang.t_args("pane.in_document", &[("title", &title)])
             )
         });
+        let zoom_label = format!("{}%", (zoom * 100.0).round() as i32);
         let footer = div()
             .h(px(26.0))
             .px_3()
@@ -3201,7 +3218,17 @@ impl Render for Pane {
                     .when_some(where_, |d, w| d.child(div().truncate().child(w))),
             )
             .child(
-                widgets::text_button("pane-zoom", format!("{}%", (zoom * 100.0).round() as i32))
+                div()
+                    .id("pane-zoom")
+                    .role(Role::Button)
+                    .aria_label(zoom_label.clone())
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .hover(|d| d.text_color(c.fg))
+                    .child(Icon::from(AssetIcon::ZoomIn).xsmall())
+                    .child(zoom_label)
                     .aria_description(cx.t("cmd.zoom_reset"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(e) = this.editor() {

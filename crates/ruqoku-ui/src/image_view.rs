@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
+use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, PinchEvent, Pixels, Point, Render,
@@ -380,7 +380,7 @@ impl ImageView {
         let zoom = self.geometry().map(|g| g.zoom);
         let actual = zoom.is_some_and(|z| (z - 1.0).abs() < 0.001);
         div()
-            .h(px(30.0))
+            .h(px(34.0))
             .px_2()
             .flex()
             .items_center()
@@ -388,36 +388,32 @@ impl ImageView {
             .border_b_1()
             .border_color(c.border)
             .bg(c.bg)
+            // The zoom itself is in the pane's footer.
             .child(
-                Button::new("image-fit")
-                    .ghost()
-                    .xsmall()
-                    .label(lang.t("image.fit"))
-                    .selected(fit)
-                    .tooltip(widgets::tip_with_key(cx, "image.fit", "rq_editor::ZoomReset"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.fit(cx);
-                    })),
-            )
-            .child(
-                Button::new("image-actual")
-                    .ghost()
-                    .xsmall()
-                    .label(lang.t("image.actual_size"))
-                    .selected(actual && !fit)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.actual_size(cx);
-                    })),
-            )
-            .child(
-                div()
+                widgets::segment_track(&c)
                     .id("image-zoom")
-                    .min_w(px(44.0))
-                    .text_xs()
-                    .text_color(c.muted)
-                    .child(zoom.map(percent).unwrap_or_default()),
+                    .role(Role::RadioGroup)
+                    .child(
+                        widgets::segment(Button::new("image-fit").xsmall().px_2(), fit, cx)
+                            .label(lang.t("image.fit"))
+                            .role(Role::RadioButton)
+                            .toggled(fit)
+                            .tooltip(widgets::tip_with_key(cx, "image.fit", "rq_editor::ZoomReset"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.focus.focus(window, cx);
+                                this.fit(cx);
+                            })),
+                    )
+                    .child(
+                        widgets::segment(Button::new("image-actual").xsmall().px_2(), actual && !fit, cx)
+                            .label(lang.t("image.actual_size"))
+                            .role(Role::RadioButton)
+                            .toggled(actual && !fit)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.focus.focus(window, cx);
+                                this.actual_size(cx);
+                            })),
+                    ),
             )
             .child(div().flex_1())
             .child(

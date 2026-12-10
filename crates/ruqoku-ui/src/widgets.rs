@@ -1,4 +1,4 @@
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
@@ -109,15 +109,25 @@ pub fn announce(d: Stateful<Div>, live: Live) -> Stateful<Div> {
     d.a11y_synthetic_children(move |b| b.parent_node().set_live(live))
 }
 
+/// A dialog's title. The command that opened it may end in an ellipsis; the
+/// title doesn't.
 pub fn header(c: &Chrome, title: String) -> Div {
-    div().px_3().py_2().border_b_1().border_color(c.border).text_sm().child(title)
+    let title = title.trim_end_matches(['…', '.']).to_string();
+    div()
+        .px_4()
+        .py_3()
+        .border_b_1()
+        .border_color(c.border)
+        .text_base()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
 }
 
 pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm: Button) -> Div {
     let tone = if error { c.danger } else { c.muted };
     div()
-        .px_3()
-        .py_2()
+        .px_4()
+        .py_3()
         .border_t_1()
         .border_color(c.border)
         .flex()
@@ -146,20 +156,18 @@ pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
     cx: &Context<V>,
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
-    let mut d = div().id(SharedString::from(id.to_string())).role(Role::RadioGroup).flex().flex_wrap().gap_1();
+    let c = crate::theme::chrome(cx);
+    let mut d = segment_track(&c).id(SharedString::from(id.to_string())).role(Role::RadioGroup).flex_wrap();
     for (i, (v, label, name, enabled)) in options.into_iter().enumerate() {
         let on = on.clone();
         let sel = v == current;
         d = d.child(
-            Button::new(SharedString::from(format!("{id}-{i}")))
-                .xsmall()
+            segment(Button::new(SharedString::from(format!("{id}-{i}"))).xsmall().px_2().min_w(px(26.0)), sel, cx)
                 .label(label)
                 .when_some(name, |b, name| b.tooltip(name.clone()).accessibility_label(name))
                 .role(Role::RadioButton)
-                .selected(sel)
                 .toggled(sel)
                 .disabled(!enabled)
-                .when(!sel, |b| b.ghost())
                 .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx))),
         );
     }
@@ -449,7 +457,7 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
     let (fill_ratio, fill_color) = match status {
         TargetStatus::Progress { ratio, .. } => {
             let r = ratio.clamp(0.0, 1.0);
-            (r, blend_hsla(c.muted, c.accent, r))
+            (r, blend_hsla(c.muted, c.accent, 0.4 + 0.6 * r))
         }
         TargetStatus::Met { .. } => (1.0, c.success),
         TargetStatus::Over { .. } => (1.0, c.warning),
@@ -507,4 +515,75 @@ pub fn format_signed_chars(lang: i18n::Lang, n: i64) -> String {
     } else {
         lang.format_chars(n as usize)
     }
+}
+
+/// Ruqoku's seal: 刻 in paper white on vermilion, `size` px square.
+pub fn seal(size: f32) -> Div {
+    div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px((size * 0.22).round()))
+        .bg(gpui_kit::rgb(0xC8372D))
+        .child(
+            gpui_kit::svg()
+                .path(crate::app::SEAL_MARK)
+                .size(px((size * 0.78).round()))
+                .text_color(gpui_kit::rgb(0xFBF7F0)),
+        )
+}
+
+/// The recess a segmented control's segments sit in (§4.11).
+pub fn segment_track(c: &Chrome) -> Div {
+    div().flex().items_center().gap(px(1.0)).p(px(2.0)).rounded(px(7.0)).bg(c.track)
+}
+
+/// Styles `b` as one segment of a segmented control: muted in the track,
+/// raised and inked when chosen.
+pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
+    let c = crate::theme::chrome(cx);
+    let clear = c.track.opacity(0.0);
+    b.custom(
+        ButtonCustomVariant::new(cx)
+            .color(if chosen { c.raised } else { clear })
+            .foreground(if chosen { c.fg } else { c.muted })
+            .hover_foreground(c.fg)
+            .hover(if chosen { c.raised } else { c.raised.opacity(0.55) })
+            .active(c.raised)
+            .shadow(chosen),
+    )
+    .selected(chosen)
+}
+
+/// A value picker drawn as a field: an optional colour dot and the value at
+/// the start, a caret at the end, so it reads as editable beside the inputs.
+pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot: Option<Hsla>, cx: &App) -> Button {
+    let c = crate::theme::chrome(cx);
+    let text = text.into();
+    Button::new(id)
+        .ghost()
+        .small()
+        .w_full()
+        .dropdown_caret(true)
+        .accessibility_label(text.clone())
+        .bg(c.raised)
+        .border_1()
+        .border_color(c.border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .text_color(c.fg)
+                .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
+                .child(div().min_w_0().truncate().child(text)),
+        )
+}
+
+/// A small heading over a group of fields in a side panel.
+pub fn section_label(text: impl Into<SharedString>, c: &Chrome) -> Div {
+    div().text_xs().font_weight(FontWeight::MEDIUM).text_color(c.muted).child(text.into())
 }

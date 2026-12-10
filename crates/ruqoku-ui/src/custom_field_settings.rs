@@ -485,7 +485,7 @@ impl CustomFieldSettings {
                 Button::new(key("delete"))
                     .ghost()
                     .xsmall()
-                    .icon_tip(IconName::Delete, lang.t("inspector.delete"))
+                    .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.delete_option(f_del.clone(), o_del.clone(), window, cx);
                     })),
@@ -555,7 +555,7 @@ impl CustomFieldSettings {
                 Button::new(key("delete"))
                     .ghost()
                     .xsmall()
-                    .icon_tip(IconName::Delete, lang.t("inspector.delete"))
+                    .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                     .on_click(cx.listener(move |this, _, window, cx| this.delete_field(del.clone(), window, cx))),
             );
 

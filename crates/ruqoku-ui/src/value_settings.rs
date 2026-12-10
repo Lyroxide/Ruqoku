@@ -385,7 +385,7 @@ impl ValueSettings {
             Button::new(key("delete"))
                 .ghost()
                 .xsmall()
-                .icon_tip(IconName::Delete, lang.t("inspector.delete"))
+                .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                 .on_click(cx.listener(move |this, _, window, cx| this.delete(kind, gone.clone(), window, cx))),
         );
         let error = self.error.as_ref().filter(|(k, i, _)| *k == kind && i == id).map(|(_, _, key)| lang.t(key));

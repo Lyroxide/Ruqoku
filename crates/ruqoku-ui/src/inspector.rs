@@ -412,8 +412,8 @@ impl Inspector {
     fn sync_target_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         let target = self.edited_target(cx).flatten();
-        let chars_val = target.map(|t| t.chars().to_string()).unwrap_or_default();
-        let max_val = target.and_then(DocumentTarget::max_chars).map(|n| n.to_string()).unwrap_or_default();
+        let chars_val = target.map(|t| i18n::format_int(t.chars())).unwrap_or_default();
+        let max_val = target.and_then(DocumentTarget::max_chars).map(i18n::format_int).unwrap_or_default();
         self.synced_target = (chars_val.clone(), max_val.clone());
         self.target_chars.update(cx, |s, cx| {
             s.set_placeholder(lang.t("target.chars_placeholder"), window, cx);
@@ -948,13 +948,18 @@ impl Inspector {
                 Thumb::Failed(_) => frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted)),
             }
         });
-        let label = |s: String| div().text_xs().text_color(c.muted).child(s);
+        let label = |s: String| widgets::section_label(s, &c).pb_0p5();
+        // Soft fields: a sheet of the page's paper in the panel, outlined
+        // only once focused.
+        let field = c.raised;
+        let edge = c.border.opacity(0.0);
         div()
             .id("inspector-synopsis")
             .size_full()
             .flex()
             .flex_col()
-            .p_2()
+            .px_3()
+            .py_2()
             .gap_1()
             .on_drag_move(cx.listener(Self::drag_divider))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_divider))
@@ -969,18 +974,22 @@ impl Inspector {
                         Textarea::new(&self.synopsis)
                             .aria_label(lang.t("inspector.synopsis"))
                             .h_full()
+                            .bg(field)
+                            .border_color(edge)
+                            .rounded(px(8.0))
                             .readonly(!ready),
                     ),
             )
             .child(
                 div()
                     .id("inspector-divider")
-                    .h(px(8.0))
+                    .h(px(14.0))
                     .flex_none()
                     .flex()
                     .items_center()
+                    .justify_center()
                     .cursor_row_resize()
-                    .child(div().h(px(1.0)).w_full().bg(c.border))
+                    .child(div().h(px(3.0)).w(px(28.0)).rounded_full().bg(c.border))
                     .on_drag(ResizeShare, |d, _, _, cx| cx.new(|_| d.clone()))
                     .on_double_click(cx.listener(|this, _, _, cx| {
                         this.share = 0.4;
@@ -993,7 +1002,15 @@ impl Inspector {
                 div()
                     .flex_1()
                     .min_h(px(60.0))
-                    .child(Textarea::new(&self.notes).aria_label(lang.t("inspector.notes")).h_full().readonly(!ready)),
+                    .child(
+                        Textarea::new(&self.notes)
+                            .aria_label(lang.t("inspector.notes"))
+                            .h_full()
+                            .bg(field)
+                            .border_color(edge)
+                            .rounded(px(8.0))
+                            .readonly(!ready),
+                    ),
             )
             .into_any_element()
     }
@@ -1015,10 +1032,13 @@ impl Inspector {
         let none = lang.t("meta.none");
         let label_now = widgets::common_value(&items, |it| it.label.clone());
         let status_now = widgets::common_value(&items, |it| it.status.clone());
-        let label_text = match &label_now {
-            None => mixed.clone(),
-            Some(None) => none.clone(),
-            Some(Some(l)) => m.label(l).map(|l| l.name.clone()).unwrap_or_else(|| none.clone()),
+        let (label_text, label_dot) = match &label_now {
+            None => (mixed.clone(), None),
+            Some(None) => (none.clone(), None),
+            Some(Some(l)) => match m.label(l) {
+                Some(l) => (l.name.clone(), parse_hex(&l.color)),
+                None => (none.clone(), None),
+            },
         };
         let status_text = match &status_now {
             None => mixed.clone(),
@@ -1031,7 +1051,7 @@ impl Inspector {
         };
         let (pick1, none1) = (pick.clone(), none.clone());
         let labels: Vec<_> = m.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
-        let label_menu = Button::new("insp-label").ghost().small().label(label_text).dropdown_menu(move |menu, _, _| {
+        let label_menu = widgets::field_select("insp-label", label_text, label_dot, cx).dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
                 &none1,
@@ -1043,7 +1063,7 @@ impl Inspector {
         });
         let (pick2, none2) = (pick.clone(), none.clone());
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-        let status_menu = Button::new("insp-status").ghost().small().label(status_text).dropdown_menu(move |menu, _, _| {
+        let status_menu = widgets::field_select("insp-status", status_text, None, cx).dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
                 &none2,
@@ -1069,11 +1089,12 @@ impl Inspector {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .px_2()
+                    .pl_2()
                     .rounded(px(10.0))
-                    .border_1()
-                    .border_color(color)
+                    .bg(color.opacity(0.14))
                     .text_xs()
+                    .text_color(c.fg)
+                    .child(div().size(px(6.0)).rounded_full().bg(color))
                     .child(kw.name.clone())
                     .child(
                         Button::new(SharedString::from(format!("kw-x-{k}")))
@@ -1141,7 +1162,7 @@ impl Inspector {
                     let Some(input) = self.custom_inputs.get(&field.id).map(|r| r.input.clone()) else {
                         continue;
                     };
-                    let elem = Input::new(&input).xsmall().aria_label(field.name.clone()).into_any_element();
+                    let elem = Input::new(&input).small().aria_label(field.name.clone()).into_any_element();
                     custom_rows.push(metadata_row(row_id, field.name.clone(), elem, &c).into_any_element());
                 }
                 CustomFieldKind::Date => {
@@ -1163,7 +1184,7 @@ impl Inspector {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Input::new(&input).xsmall().aria_label(field.name.clone())),
+                                .child(Input::new(&input).small().aria_label(field.name.clone())),
                         )
                         .child(
                             Button::new(SharedString::from(format!("insp-cf-date-btn-{}", field.id)))
@@ -1248,18 +1269,12 @@ impl Inspector {
                     let pick_choice = pick.clone();
                     let none_choice = none.clone();
                     let shared_for_menu = shared.clone();
-                    let btn = Button::new(SharedString::from(format!("insp-cf-choice-{}", field.id))).ghost().small();
-                    let btn = match dot_color {
-                        Some(dot) => btn.accessibility_label(label_text.clone()).child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
-                                .child(div().min_w_0().truncate().child(label_text)),
-                        ),
-                        None => btn.label(label_text),
-                    };
+                    let btn = widgets::field_select(
+                        SharedString::from(format!("insp-cf-choice-{}", field.id)),
+                        label_text,
+                        dot_color,
+                        cx,
+                    );
                     let menu = btn.dropdown_menu(move |menu, _, _| {
                         let f_id = f_choice.clone();
                         let pick_cb = pick_choice.clone();
@@ -1299,18 +1314,11 @@ impl Inspector {
                 .child(row(
                     "row-target",
                     lang.t("inspector.target"),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&self.target_chars).xsmall().aria_label(lang.t("inspector.target"))),
-                        )
-                        .when(any_target, |d| {
-                            d.child(
+                    Input::new(&self.target_chars)
+                        .small()
+                        .aria_label(lang.t("inspector.target"))
+                        .when(any_target, |i| {
+                            i.suffix(
                                 Button::new("insp-target-clear")
                                     .ghost()
                                     .xsmall()
@@ -1323,7 +1331,7 @@ impl Inspector {
                 .child(row(
                     "row-target-max",
                     lang.t("inspector.target_max"),
-                    Input::new(&self.target_max).xsmall().aria_label(lang.t("inspector.target_max")).into_any_element(),
+                    Input::new(&self.target_max).small().aria_label(lang.t("inspector.target_max")).into_any_element(),
                 ));
             if let Some((cur, t, status)) = single_target_progress {
                 let percent = match status {
@@ -1372,11 +1380,13 @@ impl Inspector {
             }
             section
         });
+        let rule = || div().my_2().h(px(1.0)).bg(c.border);
         div()
             .id("inspector-metadata")
             .size_full()
             .overflow_y_scroll()
-            .p_2()
+            .px_3()
+            .py_2()
             .flex()
             .flex_col()
             .gap_1()
@@ -1390,10 +1400,11 @@ impl Inspector {
                     .flex_col()
                     .gap_1()
                     .child(chips)
-                    .child(Input::new(&self.keyword).xsmall().aria_label(lang.t("inspector.keywords")))
+                    .child(Input::new(&self.keyword).small().aria_label(lang.t("inspector.keywords")))
                     .child(suggest)
                     .into_any_element(),
             ))
+            .child(rule())
             .children(custom_rows)
             .child(row(
                 "row-include",
@@ -1410,7 +1421,8 @@ impl Inspector {
                     }))
                     .into_any_element(),
             ))
-            .children(target_section)
+            .when_some(target_section, |d, t| d.child(rule()).child(t))
+            .child(rule())
             .when_some(created, |d, t| {
                 d.child(row("row-created", lang.t("inspector.created"), text(lang.format_timestamp(t))))
             })
@@ -1530,7 +1542,7 @@ impl Inspector {
                                     .debug_selector(move || format!("snap-delete-{i}"))
                                     .ghost()
                                     .xsmall()
-                                    .icon_tip(IconName::Delete, lang.t("inspector.delete"))
+                                    .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.delete_snapshot(d_id.clone(), window, cx)
                                     })),
@@ -1627,14 +1639,24 @@ fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &
         .aria_label(name.clone())
         .flex()
         .items_center()
-        .gap_2()
-        .min_h(px(28.0))
-        .child(div().w(px(96.0)).flex_none().text_xs().text_color(c.muted).child(name))
+        .gap_3()
+        .min_h(px(30.0))
+        .child(div().w(px(104.0)).flex_none().text_xs().text_color(c.muted).child(name))
         .child(div().flex_1().min_w_0().child(value))
 }
 
 fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
-    div().p_3().text_sm().text_color(c.muted).child(msg).into_any_element()
+    div()
+        .size_full()
+        .p_6()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .text_center()
+        .text_color(c.muted)
+        .child(msg)
+        .into_any_element()
 }
 
 impl Render for Inspector {
@@ -1647,16 +1669,52 @@ impl Render for Inspector {
             [one] => p.item(one).map(|it| display_title(it, lang)).unwrap_or_default(),
             many => lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]),
         };
-        let mut tabs = div().id("insp-tabs").role(Role::RadioGroup).flex().items_center().gap_1();
+        // Under the title, what the item is: its label and status. The
+        // metadata tab shows them as fields instead.
+        let summary = match self.items.as_slice() {
+            [one] if self.tab != InspectorTab::Metadata => p.item(one).filter(|it| it.kind != ItemKind::Root).map(|it| {
+                let m = p.manifest();
+                let label = it.label.as_deref().and_then(|l| m.label(l));
+                let status = it.status.as_deref().and_then(|s| m.status(s));
+                div()
+                    .id("insp-summary")
+                    .px_3()
+                    .pb_1()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(c.muted)
+                    .when_some(label, |d, l| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .when_some(parse_hex(&l.color), |d, col| {
+                                    d.child(div().size(px(8.0)).rounded_full().bg(col))
+                                })
+                                .child(l.name.clone()),
+                        )
+                    })
+                    .when_some(status, |d, st| {
+                        d.child(div().px_1p5().rounded(px(4.0)).bg(c.track).text_color(c.fg.opacity(0.8)).child(st.name.clone()))
+                    })
+            }),
+            _ => None,
+        };
+        let mut tabs = widgets::segment_track(&c).id("insp-tabs").role(Role::RadioGroup).flex_1();
         for t in InspectorTab::ALL {
             tabs = tabs.child(
-                Button::new(SharedString::from(format!("insp-tab-{}", t.key())))
-                    .ghost()
-                    .xsmall()
-                    .label(lang.t(t.key()))
-                    .role(Role::RadioButton)
-                    .selected(self.tab == t)
-                    .toggled(self.tab == t)
+                widgets::segment(
+                    Button::new(SharedString::from(format!("insp-tab-{}", t.key()))).xsmall().flex_1(),
+                    self.tab == t,
+                    cx,
+                )
+                .label(lang.t(t.key()))
+                .role(Role::RadioButton)
+                .toggled(self.tab == t)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx))),
             );
         }
@@ -1688,7 +1746,17 @@ impl Render for Inspector {
                     .border_color(c.border)
                     .child(tabs),
             )
-            .child(div().px_3().pt_2().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).truncate().child(heading))
+            .child(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .pb_1()
+                    .text_base()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(heading),
+            )
+            .children(summary)
             .child(div().flex_1().min_h_0().child(body))
     }
 }

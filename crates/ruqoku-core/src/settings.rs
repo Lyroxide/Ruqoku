@@ -95,9 +95,9 @@ impl Palette {
     pub fn colors(self) -> (u32, u32, u32) {
         match self {
             Palette::White => (0xFFFFFF, 0x1A1A1A, 0x6B6B6B),
-            Palette::Paper => (0xF7F3E8, 0x2A2622, 0x7A7268),
+            Palette::Paper => (0xFAF7F0, 0x2A2622, 0x7A7268),
             Palette::Sepia => (0xEADBC0, 0x3B2F22, 0x7D6A52),
-            Palette::Dark => (0x1F2023, 0xD9D6CF, 0x8D8A84),
+            Palette::Dark => (0x201F1D, 0xDDD8CE, 0x8F897F),
             Palette::Black => (0x000000, 0xC8C8C8, 0x7A7A7A),
         }
     }

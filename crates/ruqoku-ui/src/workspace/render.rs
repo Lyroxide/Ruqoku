@@ -42,7 +42,7 @@ fn panel<V: Render>(view: &Entity<V>, window: &Window) -> AnyElement {
 }
 
 impl Workspace {
-    fn render_title_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+    fn render_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let title = self.title(cx);
         let tree_visible = self.state.tree_visible;
@@ -68,8 +68,14 @@ impl Workspace {
                     .gap_2()
                     .overflow_hidden()
                     .child(menus::title_bar_menu_button(cx))
-                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("app.name")))
-                    .child(div().text_sm().text_color(c.muted).truncate().child(title)),
+                    .child(
+                        div()
+                            .id("tb-seal")
+                            .role(Role::Image)
+                            .aria_label(lang.t("app.name"))
+                            .child(widgets::seal(18.0)),
+                    )
+                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).truncate().child(title)),
             )
             .child(search)
             .child(
@@ -194,7 +200,7 @@ impl Workspace {
 
     /// The title bar, the tree, the panes, the inspector and the status bar.
     fn render_body(&mut self, c: &Chrome, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let title_bar = self.render_title_bar(c, cx);
+        let title_bar = self.render_title_bar(cx);
         let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
         let inspector = self.state.inspector_visible.then(|| {
             div()
@@ -264,7 +270,7 @@ impl Workspace {
                 ),
                 Some(widgets::target_bar(
                     TargetStatus::progress(session_count.max(0) as usize, goal, None),
-                    Some(42.0),
+                    Some(72.0),
                     4.0,
                     c,
                 )),
@@ -294,7 +300,7 @@ impl Workspace {
                         "status.manuscript_target",
                         &[("n", &i18n::format_int(n)), ("target", &lang.format_chars(goal))],
                     ),
-                    Some(widgets::target_bar(TargetStatus::progress(n, goal, None), Some(42.0), 4.0, c)),
+                    Some(widgets::target_bar(TargetStatus::progress(n, goal, None), Some(72.0), 4.0, c)),
                 ),
                 None => (lang.t_args("status.manuscript", &[("n", &lang.format_chars(n))]), None),
             },

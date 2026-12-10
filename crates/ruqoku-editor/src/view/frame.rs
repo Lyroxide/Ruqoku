@@ -496,11 +496,7 @@ impl EditorView {
                         });
                     }
                     if let Some(l) = self.layout_row(row, &g, &engine, cx) {
-                        let color = match (&lit, multi) {
-                            (Some(_), _) => dim_c,
-                            (None, true) => secondary_c,
-                            (None, false) => ink_c,
-                        };
+                        let color = if lit.is_some() { dim_c } else { ink_c };
                         emit_glyphs(&mut f, &l, pb + g.band, |_| color, &ctx, cx);
                     }
                     continue;

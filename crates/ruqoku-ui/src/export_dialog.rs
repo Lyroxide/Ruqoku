@@ -369,9 +369,11 @@ impl Render for ExportDialog {
         let rows = self.preview.as_ref().map_or(0, |p| p.rows.len());
         let list = uniform_list("export-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)))
             .track_scroll(&self.scroll)
-            .h(px(220.0))
-            .py_1();
-        let label = |key: &str| div().w(px(130.0)).flex_none().text_sm().text_color(c.muted).child(lang.t(key));
+            .h(px((rows as f32 * ROW).clamp(ROW * 3.0, 220.0)))
+            .px_2();
+        let label = |key: &str| {
+            div().w(px(116.0)).h(px(24.0)).flex_none().flex().items_center().text_sm().text_color(c.muted).child(lang.t(key))
+        };
         let row = |key: &str, content: AnyElement| {
             div()
                 .id(SharedString::from(key.to_string()))
@@ -521,11 +523,11 @@ impl Render for ExportDialog {
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.line")))
             .child(div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line"))));
         let options = div()
-            .px_3()
-            .py_2()
+            .px_4()
+            .py_3()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_2p5()
             .child(row("export.scope", scope.into_any_element()))
             .child(row("export.profile", profile.into_any_element()))
             .child(row("export.split", split.into_any_element()))
@@ -543,7 +545,7 @@ impl Render for ExportDialog {
             // The fields pass Enter on once they have taken it; nothing below may act on it.
             .on_action(|_: &Enter, _, _| {})
             .occlude()
-            .w(px(680.0))
+            .w(px(760.0))
             .max_w(gpui_kit::relative(0.9))
             .flex()
             .flex_col()
@@ -554,7 +556,17 @@ impl Render for ExportDialog {
             .shadow_lg()
             .child(widgets::header(&c, lang.t("cmd.export")))
             .child(options)
-            .child(div().border_t_1().border_color(c.border).child(list))
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(c.border)
+                    .bg(c.sidebar)
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    .child(widgets::section_label(lang.t("export.preview"), &c).px_2().pb_1())
+                    .child(list),
+            )
             .child(widgets::footer(
                 &c,
                 summary,

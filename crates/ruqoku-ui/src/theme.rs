@@ -52,6 +52,7 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     let a: Hsla = rgb(accent).into();
     Theme::update(cx, |t| {
+        washi(t, dark);
         t.colors.primary = a;
         t.colors.primary_hover = a.opacity(0.9);
         t.colors.primary_active = a.opacity(0.8);
@@ -68,6 +69,64 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The interface's own neutrals (§4.11): warm paper greys in light, ink
+/// browns in dark, so the chrome sits with the editor's paper instead of
+/// against it. Each surface steps one shade from its neighbour: the window
+/// frame, the sidebars, the page the panes are drawn on.
+fn washi(t: &mut Theme, dark: bool) {
+    let c = |v: u32| -> Hsla { rgb(v).into() };
+    let (frame, side, page, surround, border, hover, fg, muted, popover) = if dark {
+        (0x161513, 0x1B1A18, 0x201F1D, 0x1C1B19, 0x2F2D29, 0x2A2825, 0xE7E2D9, 0x9E978B, 0x262421)
+    } else {
+        (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x776F64, 0xFFFDF9)
+    };
+    let k = &mut t.colors;
+    k.background = c(page);
+    k.foreground = c(fg);
+    k.border = c(border);
+    k.muted = c(surround);
+    k.muted_foreground = c(muted);
+    k.sidebar = c(side);
+    k.sidebar_border = c(border);
+    k.sidebar_foreground = c(fg);
+    k.sidebar_accent = c(hover);
+    k.sidebar_accent_foreground = c(fg);
+    k.title_bar = c(frame);
+    k.title_bar_border = c(border);
+    k.status_bar = c(frame);
+    k.status_bar_border = c(border);
+    k.window_border = c(border);
+    k.list = c(page);
+    k.list_hover = c(hover);
+    k.list_even = c(side);
+    k.list_head = c(side);
+    k.table = c(page);
+    k.table_head = c(side);
+    k.table_hover = c(hover);
+    k.table_row_border = c(border);
+    k.popover = c(popover);
+    k.popover_foreground = c(fg);
+    k.input = c(border);
+    k.accent = c(hover);
+    k.accent_foreground = c(fg);
+    k.secondary = c(hover);
+    k.secondary_hover = c(if dark { 0x33302C } else { 0xE2DDD3 });
+    k.secondary_active = c(if dark { 0x3A3732 } else { 0xDAD4C9 });
+    k.secondary_foreground = c(fg);
+    k.tab_bar = c(side);
+    k.tab_bar_segmented = c(if dark { 0x161513 } else { 0xE6E2D8 });
+    k.tab = c(side);
+    k.tab_active = c(page);
+    k.tab_foreground = c(muted);
+    k.tab_active_foreground = c(fg);
+    k.group_box = c(side);
+    k.group_box_foreground = c(fg);
+    k.skeleton = c(hover);
+    k.scrollbar_thumb = c(muted).opacity(0.45);
+    k.scrollbar_thumb_hover = c(muted).opacity(0.7);
+    k.overlay = gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, if dark { 0.45 } else { 0.22 });
+}
+
 pub struct Chrome {
     pub bg: Hsla,
     pub surround: Hsla,
@@ -81,6 +140,10 @@ pub struct Chrome {
     pub success: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
+    /// The recess a segmented control's segments sit in.
+    pub track: Hsla,
+    /// A surface raised above the page: the chosen segment, a card.
+    pub raised: Hsla,
 }
 
 pub fn chrome(cx: &App) -> Chrome {
@@ -102,6 +165,8 @@ pub fn chrome(cx: &App) -> Chrome {
         success: t.colors.success,
         danger: t.colors.danger,
         warning: t.colors.warning,
+        track: t.colors.tab_bar_segmented,
+        raised: if t.mode.is_dark() { rgb(0x35322D).into() } else { rgb(0xFFFEFB).into() },
     }
 }
 

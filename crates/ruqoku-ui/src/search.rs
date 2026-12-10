@@ -49,12 +49,9 @@ pub fn sidebar_tabs<T: 'static>(
 ) -> Stateful<Div> {
     let lang = cx.lang();
     let tab = |id: &'static str, label: String, which: SidebarTab, cx: &mut Context<T>| {
-        let button = Button::new(id)
-            .ghost()
-            .xsmall()
+        let button = widgets::segment(Button::new(id).xsmall(), which == current, cx)
             .label(label)
             .role(Role::RadioButton)
-            .selected(which == current)
             .toggled(which == current)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if which != current {
@@ -62,7 +59,7 @@ pub fn sidebar_tabs<T: 'static>(
                 }
             }));
         // Items dragged over the Collections tab open it, to be dropped on a collection (TR-7).
-        div().flex().debug_selector(move || id.to_string()).child(button).when(
+        div().flex().flex_1().debug_selector(move || id.to_string()).child(button.flex_1()).when(
             which == SidebarTab::Collections && which != current,
             |d| {
                 d.on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, window, cx| {
@@ -73,12 +70,11 @@ pub fn sidebar_tabs<T: 'static>(
             },
         )
     };
-    div()
+    widgets::segment_track(&chrome(cx))
+        .flex_1()
+        .mr_1()
         .id("sidebar-tabs")
         .role(Role::RadioGroup)
-        .flex()
-        .items_center()
-        .gap_0p5()
         .child(tab("sidebar-tree", lang.t("tree.title"), SidebarTab::Tree, cx))
         .child(tab("sidebar-collections", lang.t("collection.title"), SidebarTab::Collections, cx))
         .child(tab("sidebar-search", lang.t("search.title"), SidebarTab::Search, cx))

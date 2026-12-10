@@ -556,14 +556,23 @@ fn install_keymap(cx: &mut App) {
     }
 }
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Image, ImageOff, RotateCcw, Bookmark]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Image, ImageOff, RotateCcw, Bookmark, PenLine, ScrollText, LayoutGrid, ListTree, Trash, ZoomIn]
+);
 
 /// The components' icons, with the Lucide icons Ruqoku adds for image items
-/// and bookmarks (§12.2, §12.3).
+/// and bookmarks (§12.2, §12.3), the pane's views, the trash and zoom.
 struct AppAssets;
+
+/// Ruqoku's seal, 刻 cut as lines, drawn in the interface (docs/logo.svg).
+pub const SEAL_MARK: &str = "ruqoku/seal-mark.svg";
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == SEAL_MARK {
+            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!("../../../assets/icons/ruqoku-mark.svg"))));
+        }
         match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => gpui_kit::assets::Assets.load(path),

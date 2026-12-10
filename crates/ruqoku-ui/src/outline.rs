@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -11,7 +13,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
     Pixels, Point, Render, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, UniformListScrollHandle, WeakEntity, Window, div, point, prelude::*, px, uniform_list,
+    Subscription, UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
@@ -244,6 +246,9 @@ pub struct OutlineView {
     resize_start_x: Option<f32>,
     scroll: UniformListScrollHandle,
     h_scroll: ScrollHandle,
+    /// The view's drawn width, for the title column to fill what the
+    /// others leave.
+    width: Rc<Cell<f32>>,
     pending_scroll: Option<f32>,
     _subs: Vec<Subscription>,
 }
@@ -305,6 +310,7 @@ impl OutlineView {
             resize_start_x: None,
             scroll: UniformListScrollHandle::new(),
             h_scroll: ScrollHandle::new(),
+            width: Rc::new(Cell::new(0.0)),
             pending_scroll: None,
             _subs: subs,
         };
@@ -353,6 +359,19 @@ impl OutlineView {
 
     fn sanitized_config(&self, cfg: &OutlineConfig, cx: &App) -> OutlineConfig {
         cfg.sanitized_for(&self.project.read(cx).project().manifest().custom_fields)
+    }
+
+    /// The visible columns as drawn: the title column takes the width the
+    /// others leave, so synopses aren't cut short beside empty space.
+    fn laid_out_columns(&self, manifest: &Manifest) -> Vec<ColumnSpec> {
+        let mut cols = self.config.visible_columns_for(&manifest.custom_fields);
+        let spare = (self.width.get() - cols.iter().map(|s| s.width).sum::<f32>()).floor();
+        if spare > 0.0
+            && let Some(title) = cols.iter_mut().find(|s| s.column == OutlineColumn::Title)
+        {
+            title.width += spare;
+        }
+        cols
     }
 
     pub fn config(&self) -> &OutlineConfig {
@@ -1795,7 +1814,7 @@ impl OutlineView {
                         let (pct, tone) = target_percent_and_tone(status, c);
                         cell = cell
                             .gap_1p5()
-                            .child(widgets::target_bar(status, Some(56.0), 5.0, c))
+                            .child(widgets::target_bar(status, Some(64.0), 4.0, c))
                             .child(div().flex_none().text_color(tone).child(format!("{pct}%")));
                     }
                 }
@@ -1817,7 +1836,7 @@ impl OutlineView {
         let lang = cx.lang();
         let c = chrome(cx);
         let manifest = self.project.read(cx).project().manifest().clone();
-        let visible = self.config.visible_columns_for(&manifest.custom_fields);
+        let visible = self.laid_out_columns(&manifest);
         let show_synopsis = self.config.show_synopsis;
         let row_h = if show_synopsis { ROW_HEIGHT_SYNOPSIS } else { ROW_HEIGHT_COMPACT };
         let rows: Vec<OutlineRow> = self.projection.rows.get(range).unwrap_or_default().to_vec();
@@ -1920,6 +1939,8 @@ impl OutlineView {
             .border_color(ctx.c.border.opacity(0.4))
             .text_sm()
             .when(selected, |d| d.bg(ctx.c.selected))
+            // A folder's row is a heading over the rows it holds.
+            .when(!selected && snap.kind != ItemKind::Text && row.has_children, |d| d.bg(ctx.c.sidebar))
             .when(!selected, |d| d.hover(|d| d.bg(ctx.c.hover)))
             .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(ctx.c.accent));
 
@@ -2060,6 +2081,9 @@ impl OutlineView {
                         .min_w_0()
                         .truncate()
                         .text_color(if title_empty { c.muted } else { c.fg })
+                        .when(kind != ItemKind::Text && row.has_children, |d| {
+                            d.font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        })
                         .child(title_text.to_string())
                         .into_any_element(),
                 };
@@ -2272,6 +2296,10 @@ impl OutlineView {
                 }
                 base.child(chips).into_any_element()
             }
+            // A folder has no text of its own; it shows what it holds.
+            OutlineColumn::Chars if kind != ItemKind::Text && row.has_children => {
+                base.text_xs().text_color(c.muted).child(i18n::format_int(row.total_chars)).into_any_element()
+            }
             OutlineColumn::Chars => {
                 base.text_xs().text_color(c.fg).child(i18n::format_int(row.own_chars)).into_any_element()
             }
@@ -2329,7 +2357,7 @@ impl OutlineView {
                     let status = TargetStatus::progress(row.own_chars, t.chars(), t.max_chars());
                     let (pct, tone) = target_percent_and_tone(status, c);
                     base.gap_1p5()
-                        .child(widgets::target_bar(status, Some(56.0), 5.0, c))
+                        .child(widgets::target_bar(status, Some(64.0), 4.0, c))
                         .child(div().flex_none().text_xs().text_color(tone).child(format!("{pct}%")))
                         .into_any_element()
                 } else {
@@ -2972,7 +3000,7 @@ impl Render for OutlineView {
 
         let lang = cx.lang();
         let c = chrome(cx);
-        let visible = self.config.visible_columns_for(&self.project.read(cx).project().manifest().custom_fields);
+        let visible = self.laid_out_columns(self.project.read(cx).project().manifest());
         let total_width = visible.iter().map(|s| s.width).sum::<f32>().max(1.0);
         let row_count = self.projection.rows.len();
 
@@ -3132,6 +3160,23 @@ impl Render for OutlineView {
             .flex()
             .flex_col()
             .bg(c.bg)
+            .child({
+                let (width, view) = (self.width.clone(), cx.entity_id());
+                canvas(
+                    move |bounds, window, _| {
+                        let w = bounds.size.width.as_f32();
+                        if (w - width.get()).abs() >= 1.0 {
+                            width.set(w);
+                            // Measured mid-draw: the header and footer were
+                            // already laid out with the old width.
+                            window.on_next_frame(move |_, cx| cx.notify(view));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
+            })
             .children(sorted_banner)
             .child(
                 div()

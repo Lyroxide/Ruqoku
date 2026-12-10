@@ -1279,7 +1279,7 @@ impl TreeView {
                 ItemKind::Text => IconName::FileText.into(),
                 ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
                 ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()).into(),
-                ItemKind::Root if id == trash => IconName::Delete.into(),
+                ItemKind::Root if id == trash => gpui_kit::assets::IconName::Trash.into(),
                 _ if expanded => IconName::FolderOpen.into(),
                 _ => IconName::Folder.into(),
             };
@@ -1369,7 +1369,7 @@ impl TreeView {
                 } else {
                     icon.small().text_color(c.muted).into_any_element()
                 })
-                .when_some(dot, |d, col| d.child(div().size(px(7.0)).flex_none().rounded_full().bg(col)))
+                .when_some(dot, |d, col| d.child(div().size(px(8.0)).mx(px(1.0)).flex_none().rounded_full().bg(col)))
                 .child(title)
                 .when_some(badge, |d, b| match b {
                     RowBadge::Text(text) => {

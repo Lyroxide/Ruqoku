@@ -1355,7 +1355,7 @@ impl CardsView {
                 .min_w_0()
                 .truncate()
                 .text_size(title_size)
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(if title_empty { c.muted } else { c.fg })
                 .child(title_text.clone())
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -1374,9 +1374,10 @@ impl CardsView {
             .map(|(ki, (name, color))| {
                 div()
                     .id(SharedString::from(format!("card-kw-{id}-{ki}")))
-                    .size(chip_sz)
+                    .w(chip_sz * 1.75)
+                    .h(chip_sz * 0.625)
                     .flex_none()
-                    .rounded_full()
+                    .rounded(px((2.0 * scale).max(1.0)))
                     .bg(color)
                     .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     .into_any_element()
@@ -1388,9 +1389,8 @@ impl CardsView {
             .items_center()
             .gap(px((6.0 * scale).max(2.0)))
             .px(pad_x)
-            .py(pad_y)
-            .border_b_1()
-            .border_color(c.border.opacity(0.6))
+            .pt(pad_y * 1.5)
+            .pb(pad_y * 0.5)
             .child(icon_el)
             .child(title_el)
             .when(!chips.is_empty(), |d| d.child(div().flex().items_center().gap_1().flex_none().children(chips)));
@@ -1498,11 +1498,21 @@ impl CardsView {
             .gap(px((8.0 * scale).max(2.0)))
             .px(pad_x)
             .py(px((4.0 * scale).max(2.0)))
+            .pb(px((6.0 * scale).max(2.0)))
             .text_size(body_size)
-            .border_t_1()
-            .border_color(c.border.opacity(0.45))
             .child(div().flex_none().text_color(count_tone).child(count_label))
-            .when_some(status_name, |d, st| d.child(div().min_w_0().truncate().text_color(c.muted).child(st)));
+            .when_some(status_name, |d, st| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .px(px((6.0 * scale).max(2.0)))
+                        .rounded(px((4.0 * scale).max(2.0)))
+                        .bg(c.track)
+                        .text_color(c.fg.opacity(0.8))
+                        .child(st),
+                )
+            });
 
         let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
@@ -1522,17 +1532,17 @@ impl CardsView {
             .aria_selected(selected)
             .size_full()
             .rounded(radius)
-            .bg(c.bg)
+            .bg(c.raised)
             .border_1()
             .border_color(if drop_at == Some(DropAt::Into) || selected { c.accent } else { c.border })
             .when(drop_at == Some(DropAt::Into) || selected, |d| d.border_2())
-            .shadow_xs()
+            .shadow_sm()
             .overflow_hidden()
             .flex()
             .flex_col()
             .relative()
             .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
-            .when(selected, |d| d.child(div().absolute().inset_0().bg(c.selected.opacity(0.5))))
+            .when(selected, |d| d.child(div().absolute().inset_0().bg(c.selected.opacity(0.3))))
             .when_some(stripe, |d, col| {
                 let bar = div().absolute().top_0().bottom_0().w(stripe_w).bg(col);
                 d.child(if rtl { bar.right_0() } else { bar.left_0() })
