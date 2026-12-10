@@ -82,7 +82,7 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
 fn washi(t: &mut Theme, dark: bool) {
     let c = |v: u32| -> Hsla { rgb(v).into() };
     let (frame, side, page, surround, border, hover, fg, muted, popover) = if dark {
-        (0x151310, 0x1B1916, 0x22201C, 0x1E1C18, 0x37332D, 0x2C2924, 0xE9E3D8, 0xB0A898, 0x282520)
+        (0x151310, 0x1B1916, 0x22201C, 0x1E1C18, 0x37332D, 0x2C2924, 0xE9E3D8, 0xBDB5A6, 0x282520)
     } else {
         (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x625A4F, 0xFFFDF9)
     };
@@ -155,17 +155,19 @@ pub struct Chrome {
     pub track: Hsla,
     /// A surface raised above the page: the chosen segment, a card.
     pub raised: Hsla,
+    pub dark: bool,
 }
 
 pub fn chrome(cx: &App) -> Chrome {
     use gpui_kit::component::ActiveTheme;
     let t = cx.theme();
     let accent = t.colors.primary;
-    let raised: Hsla = if t.mode.is_dark() { rgb(0x3B3730).into() } else { rgb(0xFFFEFB).into() };
+    let dark = t.mode.is_dark();
+    let raised: Hsla = if dark { rgb(0x3B3730).into() } else { rgb(0xFFFEFB).into() };
     // In light, a wash of the accent. On the ink browns any wash of it
     // turns slate, the one cold surface in the theme, so a chosen row is
-    // raised there as a chosen segment is.
-    let selected = if t.mode.is_dark() { raised } else { accent.opacity(0.14) };
+    // a warm step lighter instead, a little above a chosen segment.
+    let selected = if dark { rgb(0x47413A).into() } else { accent.opacity(0.14) };
     Chrome {
         bg: t.colors.background,
         surround: t.colors.muted,
@@ -181,6 +183,7 @@ pub fn chrome(cx: &App) -> Chrome {
         warning: t.colors.warning,
         track: t.colors.tab_bar_segmented,
         raised,
+        dark,
     }
 }
 

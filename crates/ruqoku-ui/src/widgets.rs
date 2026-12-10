@@ -587,7 +587,9 @@ pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, co
     }
     let wash = if rank >= last { 0.16 } else { 0.14 + 0.08 * status_step(rank, last) };
     let bg = tone.opacity(wash);
-    pill.bg(bg).border_color(bg).text_color(blend_hsla(tone, c.fg, 0.35))
+    // On the dark browns the tone alone sinks into its wash.
+    let text = blend_hsla(tone, c.fg, if c.dark { 0.6 } else { 0.35 });
+    pill.bg(bg).border_color(bg).text_color(text)
 }
 
 pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
@@ -614,7 +616,7 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
         TargetStatus::Met { .. } => (1.0, c.success),
         TargetStatus::Over { .. } => (1.0, c.warning),
     };
-    let track = div().h(px(height)).rounded_full().bg(c.fg.opacity(0.15)).overflow_hidden();
+    let track = div().h(px(height)).rounded_full().bg(c.fg.opacity(0.2)).overflow_hidden();
     let track = match width {
         Some(w) => track.w(px(w)).flex_none(),
         None => track.w_full(),

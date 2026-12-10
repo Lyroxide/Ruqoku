@@ -951,12 +951,13 @@ impl Inspector {
             }
         });
         let label = |s: String| widgets::section_label(s, &c).pb_0p5();
-        // Each text lies on the panel under its label, with no frame round
-        // the space it doesn't fill; it is raised and framed while it's
+        // Each text is a soft well down to the divider, so the room left
+        // under a short synopsis reads as room to write; framed while it's
         // being edited.
+        let well = if c.dark { c.raised.opacity(0.4) } else { c.raised };
         let field = |state: &Entity<TextareaState>| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
-            if focused { (c.raised, c.border) } else { (c.raised.opacity(0.0), c.border.opacity(0.0)) }
+            if focused { (c.raised, c.border) } else { (well, c.border.opacity(0.0)) }
         };
         let (synopsis_bg, synopsis_edge) = field(&self.synopsis);
         let (notes_bg, notes_edge) = field(&self.notes);
@@ -972,14 +973,11 @@ impl Inspector {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_divider))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_divider))
             .children(picture)
-            // Each text is outdented by the field's inset, so it lines up
-            // with the title and labels until it is edited.
             .child(label(lang.t("inspector.synopsis")))
             .child(
                 div()
                     .h(gpui_kit::relative(self.share))
                     .min_h(px(60.0))
-                    .mx(-FIELD_INSET)
                     .child(
                         Textarea::new(&self.synopsis)
                             .aria_label(lang.t("inspector.synopsis"))
@@ -1014,7 +1012,6 @@ impl Inspector {
                 div()
                     .flex_1()
                     .min_h(px(60.0))
-                    .mx(-FIELD_INSET)
                     .child(
                         Textarea::new(&self.notes)
                             .aria_label(lang.t("inspector.notes"))
@@ -1678,10 +1675,6 @@ pub(crate) fn snapshot_title(s: &SnapshotInfo, lang: i18n::Lang) -> String {
         lang.t("inspector.manual_snapshot")
     }
 }
-
-/// How far a medium text field sets its text in from its edge: its
-/// border and padding.
-const FIELD_INSET: gpui_kit::Pixels = px(11.0);
 
 fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &crate::theme::Chrome) -> Stateful<Div> {
     div()

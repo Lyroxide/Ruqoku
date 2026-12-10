@@ -326,6 +326,7 @@ export.separator: {en: "Blank lines between", ja: "区切りの空行"}
 export.line: {en: "Line", ja: "区切り線"}
 export.line_endings: {en: "Line endings", ja: "改行コード"}
 export.encoding: {en: "Encoding", ja: "文字コード"}
+export.more: {en: "Line endings and encoding", ja: "改行コードと文字コード"}
 export.bom: {en: "UTF-8 with BOM", ja: "UTF-8（BOM付き）"}
 export.reading: {en: "Reading documents…", ja: "文書を読み込み中…"}
 export.nothing: {en: "Nothing to export: only documents in the manuscript that have text and are included in export are written", ja: "書き出すものがありません。原稿の中で、本文があり書き出しに含める文書だけが書き出されます"}

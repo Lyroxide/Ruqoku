@@ -986,7 +986,7 @@ fn boundaries_follow_their_settings(cx: &mut TestAppContext) {
         ed.with(cx, frame);
     };
     let h = WritingMode::Horizontal;
-    assert_eq!(ed.hairlines(cx), 2, "a line on each boundary");
+    assert_eq!(ed.hairlines(cx), 1, "a line between the two documents, none above the first");
     ed.select(cx, (1, 0, 0), (1, 0, 0));
     let titled_at = ed.caret_line_at(cx, h);
     set(cx, |s| s.show_title = false);
@@ -994,7 +994,7 @@ fn boundaries_follow_their_settings(cx: &mut TestAppContext) {
     set(cx, |s| s.continuous_titles = false);
     let bare_at = ed.caret_line_at(cx, h);
     assert!(bare_at < titled_at - 20.0, "the title's lines go: {titled_at} -> {bare_at}");
-    assert_eq!(ed.hairlines(cx), 2, "the lines stay");
+    assert_eq!(ed.hairlines(cx), 1, "the line stays");
     set(cx, |s| s.continuous_boundary = BoundaryStyle::Space);
     assert_eq!(ed.hairlines(cx), 0);
     assert_eq!(ed.caret_line_at(cx, h), bare_at, "the space stays");

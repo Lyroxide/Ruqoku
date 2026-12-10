@@ -95,9 +95,11 @@ impl EditorView {
         (style, margin, pad)
     }
 
+    /// ED-38: the title is half again the body's size, in the body's own
+    /// face, so scale alone sets it apart.
     fn title_style(style: &Style) -> Style {
         let mut ts = style.clone();
-        ts.size = (style.size * 1.3).round();
+        ts.size = (style.size * 1.5).round();
         ts.pitch = (ts.size * 1.6).round();
         ts
     }
@@ -506,8 +508,9 @@ impl EditorView {
         for row in self.visible_rows(viewport) {
             let pb = self.rows.start(row);
             let (src, i) = match self.rows.locate(row) {
-                RowRef::Heading(_) => {
-                    if boundary_line {
+                RowRef::Heading(src) => {
+                    // CV-2: the hairline goes between documents, so none above the first.
+                    if boundary_line && src > 0 {
                         let b = pb + g.band / 2.0;
                         f.lines.push(super::element::Stroke {
                             from: g.point(0.0, b, scroll),

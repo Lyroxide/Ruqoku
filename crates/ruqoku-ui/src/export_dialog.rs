@@ -9,7 +9,7 @@ use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::count::CountBasis;
@@ -98,6 +98,8 @@ pub struct ExportDialog {
     preview: Option<Preview>,
     making: Task<()>,
     scroll: UniformListScrollHandle,
+    /// Whether the line endings and encoding are shown rather than summed up.
+    more: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -178,6 +180,7 @@ impl ExportDialog {
             preview: None,
             making,
             scroll: UniformListScrollHandle::new(),
+            more: false,
             _subs: subs,
         }
     }
@@ -470,6 +473,8 @@ impl Render for ExportDialog {
         // Long names, and profiles a project may add to, go in menus rather
         // than in segments that would wrap.
         let menu = |b: AnyElement| div().flex_1().child(b).into_any_element();
+        // A count, a short line and an encoding take a field sized to them.
+        let short = |b: AnyElement| div().w(px(176.0)).child(b).into_any_element();
         let profiles: Vec<(Profile, String)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()))).collect();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
             this.choose(cx, |choice| choice.profile = v)
@@ -498,16 +503,26 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.separator_blank_lines = v),
         );
+        let endings_options = vec![(false, "LF".to_string()), (true, "CRLF".to_string())];
+        let encoding_options = vec![(false, "UTF-8".to_string()), (true, lang.t("export.bom"))];
+        let pick = |options: &[(bool, String)], v: bool| {
+            options.iter().find(|(k, _)| *k == v).map(|(_, l)| l.clone()).unwrap_or_default()
+        };
+        let written_as = format!(
+            "{} · {}",
+            pick(&endings_options, self.choice.opts.crlf),
+            pick(&encoding_options, self.choice.opts.bom)
+        );
         let endings = widgets::menu_choice(
             "export-endings",
-            vec![(false, "LF".to_string()), (true, "CRLF".to_string())],
+            endings_options,
             self.choice.opts.crlf,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.crlf = v),
         );
         let encoding = widgets::menu_choice(
             "export-encoding",
-            vec![(false, "UTF-8".to_string()), (true, lang.t("export.bom"))],
+            encoding_options,
             self.choice.opts.bom,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.bom = v),
@@ -521,8 +536,27 @@ impl Render for ExportDialog {
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.names_hint")));
         // The blank lines and the line between documents are two decisions,
         // each on its own row, their controls flush with the fields above.
-        let separator_line =
-            div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line")));
+        let separator_line = short(Input::new(&self.separator).small().aria_label(lang.t("export.line")).into_any_element());
+        // Line endings and encoding are for the odd site or tool that needs
+        // them: folded under the file fields with what they are set to.
+        let more = self.more;
+        let disclosure = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(28.0))
+            .child(
+                Button::new("export-more")
+                    .ghost()
+                    .xsmall()
+                    .icon(if more { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .label(lang.t("export.more"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.more = !this.more;
+                        cx.notify();
+                    })),
+            )
+            .when(!more, |d| d.child(div().text_xs().text_color(c.muted).child(written_as)));
         // What to export, then how its text is written, then how it's put
         // into files: three groups under hairlines rather than one long stack.
         let group = |heading: &str| {
@@ -546,15 +580,18 @@ impl Render for ExportDialog {
                 group("export.group.text")
                     .child(row("export.profile", menu(profile)))
                     .child(row("export.titles", menu(titles)))
-                    .child(row("export.separator", menu(blank)))
-                    .child(row("export.line", separator_line.into_any_element())),
+                    .child(row("export.separator", short(blank)))
+                    .child(row("export.line", separator_line)),
             )
             .child(
                 group("export.group.files")
                     .child(row("export.split", menu(split)))
                     .child(row("export.names", names.into_any_element()))
-                    .child(row("export.line_endings", menu(endings)))
-                    .child(row("export.encoding", menu(encoding))),
+                    .child(disclosure)
+                    .when(more, |d| {
+                        d.child(row("export.line_endings", short(endings)))
+                            .child(row("export.encoding", short(encoding)))
+                    }),
             );
         let panel = div()
             .key_context(CHOOSER)

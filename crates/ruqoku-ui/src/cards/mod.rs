@@ -1337,6 +1337,8 @@ impl CardsView {
         let body_lines = (((h - 86.0 * scale - keyword_extra) / body_lh_f).floor() as usize).max(1);
         let radius = px((8.0 * scale).max(3.0));
         let stripe_w = px((4.0 * scale).max(2.0));
+        let stripe_inset = px((8.0 * scale).max(3.0));
+        let stripe_room = stripe_w + px((3.0 * scale).max(1.0));
 
         let id_icon = id.clone();
         let icon_el = div()
@@ -1508,7 +1510,7 @@ impl CardsView {
 
         let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
-        let inner_w = px(w) - pad_x * 2.0 - if stripe.is_some() { stripe_w } else { px(0.0) };
+        let inner_w = px(w) - pad_x * 2.0 - if stripe.is_some() { stripe_room } else { px(0.0) };
 
         // §6.2: keyword chips on a row of their own above the count, aligned
         // with the text so the card reads down one edge: each a dot and its
@@ -1568,11 +1570,11 @@ impl CardsView {
             .children(progress_bar)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
-                    widgets::status_pill_at(c, st, rank, count, body_size * 0.9)
+                    widgets::status_pill_at(c, st, rank, count, body_size * 0.85)
                         .flex_none()
-                        .px(px((6.0 * scale).max(2.0)))
+                        .px(px((5.0 * scale).max(2.0)))
                         .rounded(px((4.0 * scale).max(2.0)))
-                        .text_size(body_size),
+                        .text_size(chip_size),
                 )
             });
         let dragged = self.targets(id);
@@ -1600,20 +1602,19 @@ impl CardsView {
             .flex_col()
             .relative()
             .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
-            // The label's stripe stands a little in from the edge, so the
-            // selection ring on the edge never meets it.
+            // The label's stripe stands well in from the edge, so the
+            // selection ring on the edge stays clear of it.
             .when_some(stripe, |d, col| {
-                let inset = px((5.0 * scale).max(2.0));
                 let bar = div().absolute().top(radius).bottom(radius).w(stripe_w).rounded_full().bg(col);
-                d.child(if rtl { bar.right(inset) } else { bar.left(inset) })
+                d.child(if rtl { bar.right(stripe_inset) } else { bar.left(stripe_inset) })
             })
             .child(
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .when(stripe.is_some() && !rtl, |d| d.pl(stripe_w))
-                    .when(stripe.is_some() && rtl, |d| d.pr(stripe_w))
+                    .when(stripe.is_some() && !rtl, |d| d.pl(stripe_room))
+                    .when(stripe.is_some() && rtl, |d| d.pr(stripe_room))
                     .child(header)
                     .child(body)
                     .children(keyword_row)
