@@ -135,7 +135,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.skeleton = c(hover);
     k.scrollbar_thumb = c(muted).opacity(0.45);
     k.scrollbar_thumb_hover = c(muted).opacity(0.7);
-    k.overlay = gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, if dark { 0.55 } else { 0.42 });
+    k.overlay = gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, if dark { 0.6 } else { 0.5 });
 }
 
 pub struct Chrome {

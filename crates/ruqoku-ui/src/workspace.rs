@@ -613,11 +613,13 @@ impl Workspace {
         self.sync_focus_look(window, cx);
         let item = self.active_pane().read(cx).item().cloned();
         self.tree.update(cx, |t, cx| t.set_current(item, cx));
-        // A view restored with nothing chosen in the tree has what it lays
-        // out chosen there, as if it had been opened from the tree.
+        // A view restored on one item with nothing chosen in the tree has
+        // that item chosen there, as if it had been opened from the tree. A
+        // view of several items leaves the tree be: as many separate rows
+        // chosen would read as a selection the writer never made.
         let subject = self.active_pane().read(cx).subject();
         self.tree.update(cx, |t, cx| {
-            if t.selection(cx).is_empty() && !subject.is_empty() {
+            if t.selection(cx).is_empty() && subject.len() == 1 {
                 t.select_items(&subject, cx);
             }
         });

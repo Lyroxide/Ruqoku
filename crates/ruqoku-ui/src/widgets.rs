@@ -779,6 +779,15 @@ pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot
     field_select_showing(id, text, shown, cx)
 }
 
+/// A [`field_select`] with no value, showing `text` in the placeholder's
+/// tone as an empty text field does.
+pub fn field_select_unset(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> Button {
+    let c = crate::theme::chrome(cx);
+    let text = text.into();
+    let shown = div().min_w_0().truncate().text_color(c.muted).child(text.clone());
+    field_select_showing(id, text, shown, cx)
+}
+
 /// A [`field_select`] that shows `shown` for its value, named `text`.
 fn field_select_showing(
     id: impl Into<ElementId>,

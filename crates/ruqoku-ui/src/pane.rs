@@ -2254,7 +2254,9 @@ impl Pane {
                     .min_w(px(40.0))
                     .max_w(px(320.0))
                     .truncate()
-                    .text_color(c.fg)
+                    // Beside the active pane, the others' titles sit back
+                    // with their headers (PN-4).
+                    .text_color(if self.can_close && !self.marked { c.muted } else { c.fg })
                     .child(last)
                     .when(editable, |d| {
                         d.role(Role::Button)
@@ -3130,7 +3132,7 @@ impl Render for Pane {
             let view_switch = self.view_switch(cx);
             let mode_button = mode.map(|m| self.mode_button(m, cx));
             let header = header.child(title).child(
-                div().flex_none().flex().items_center().gap_3().child(view_switch).children(mode_button).child(menu),
+                div().flex_none().flex().items_center().gap_3().children(mode_button).child(view_switch).child(menu),
             );
             return root.child(header).child(div().flex_1().min_h_0().child(view));
         }
@@ -3218,14 +3220,16 @@ impl Render for Pane {
         let find = self.render_find(cx);
         let view_switch = self.view_switch(cx);
         let title = self.render_title(read_only, cx);
+        // The writing direction leads the view switch, so the switch keeps
+        // its place by the menu in views that have no direction.
         let header = header.child(title).child(
             div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(view_switch)
                 .child(self.mode_button(mode, cx))
+                .child(view_switch)
                 .child(menu),
         );
         let where_ = self.is_continuous().then(|| {

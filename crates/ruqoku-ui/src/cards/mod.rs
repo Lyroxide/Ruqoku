@@ -1177,7 +1177,7 @@ impl CardsView {
         id: &ItemId,
         c: &Chrome,
         cx: &mut Context<Self>,
-    ) -> (String, gpui_kit::Hsla, Option<(String, usize, usize)>, Option<(TargetStatus, String)>) {
+    ) -> (String, gpui_kit::Hsla, Option<(String, usize, usize)>, Option<TargetStatus>) {
         let p = self.project.read(cx).project();
         let Some(it) = p.item(id) else {
             return (String::new(), c.muted, None, None);
@@ -1225,10 +1225,8 @@ impl CardsView {
                 TargetStatus::Met { .. } => c.success,
                 TargetStatus::Progress { .. } => c.muted,
             };
-            // The count alone beside the bar, which shows how far it is
-            // to go; the target itself is in the bar's tooltip.
-            let of = format!("{} / {}", i18n::format_int(n), i18n::format_int(t.chars()));
-            return (i18n::format_int(n), tone, status_name, Some((status, of)));
+            let label = format!("{} / {}", i18n::format_int(n), i18n::format_int(t.chars()));
+            return (label, tone, status_name, Some(status));
         }
         (i18n::format_int(n), c.muted, status_name, None)
     }
@@ -1555,14 +1553,8 @@ impl CardsView {
 
         // TG-5: the target's progress as a bar between the count and the
         // status, where it reads as the count's measure.
-        let progress_bar = progress.map(|(status, of)| {
-            div()
-                .id(SharedString::from(format!("card-progress-{id}")))
-                .flex_1()
-                .min_w(px(12.0))
-                .py(px((4.0 * scale).max(2.0)))
-                .child(widgets::target_bar(status, None, (4.0 * scale).max(2.0), c))
-                .tooltip(move |window, cx| Tooltip::new(of.clone()).build(window, cx))
+        let progress_bar = progress.map(|status| {
+            div().flex_1().min_w(px(12.0)).child(widgets::target_bar(status, None, (4.0 * scale).max(2.0), c))
         });
 
         let has_footer = !count_label.is_empty() || status_name.is_some();

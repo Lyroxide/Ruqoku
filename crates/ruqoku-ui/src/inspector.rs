@@ -1042,23 +1042,17 @@ impl Inspector {
         let none = lang.t("meta.none");
         let label_now = widgets::common_value(&items, |it| it.label.clone());
         let status_now = widgets::common_value(&items, |it| it.status.clone());
-        let (label_text, label_dot) = match &label_now {
-            None => (mixed.clone(), None),
-            Some(None) => (none.clone(), None),
-            Some(Some(l)) => match m.label(l) {
-                Some(l) => (l.name.clone(), parse_hex(&l.color)),
-                None => (none.clone(), None),
-            },
+        let label = match &label_now {
+            None => Some((mixed.clone(), None)),
+            Some(None) => None,
+            Some(Some(l)) => m.label(l).map(|l| (l.name.clone(), parse_hex(&l.color))),
         };
-        // A status is shown as its pill, as on the cards and in the outline,
-        // so it doesn't read as a second label beside the label's dot.
-        let (status_text, status_rank) = match &status_now {
-            None => (mixed.clone(), None),
-            Some(None) => (none.clone(), None),
-            Some(Some(s)) => match m.statuses.iter().position(|st| st.id == *s) {
-                Some(rank) => (m.statuses[rank].name.clone(), Some(rank)),
-                None => (none.clone(), None),
-            },
+        let status = match &status_now {
+            None => Some((mixed.clone(), None)),
+            Some(None) => None,
+            Some(Some(s)) => {
+                m.statuses.iter().position(|st| st.id == *s).map(|rank| (m.statuses[rank].name.clone(), Some(rank)))
+            }
         };
         let weak = cx.entity().downgrade();
         let pick = move |change: MetaChange, cx: &mut App| {
@@ -1066,7 +1060,12 @@ impl Inspector {
         };
         let (pick1, none1) = (pick.clone(), none.clone());
         let labels: Vec<_> = m.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
-        let label_menu = widgets::field_select("insp-label", label_text, label_dot, cx).dropdown_menu(move |menu, _, _| {
+        // An unset value reads as the empty fields' placeholder does.
+        let label_field = match label {
+            Some((text, dot)) => widgets::field_select("insp-label", text, dot, cx),
+            None => widgets::field_select_unset("insp-label", none.clone(), cx),
+        };
+        let label_menu = label_field.dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
                 &none1,
@@ -1080,8 +1079,13 @@ impl Inspector {
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
         // The status's tone as a dot beside its name, as the label above
         // shows its colour: a pill inside the field would box it twice.
-        let status_dot = status_rank.map(|rank| widgets::status_tone(&c, rank, m.statuses.len()));
-        let status_field = widgets::field_select("insp-status", status_text, status_dot, cx);
+        let status_field = match status {
+            Some((text, rank)) => {
+                let dot = rank.map(|rank| widgets::status_tone(&c, rank, m.statuses.len()));
+                widgets::field_select("insp-status", text, dot, cx)
+            }
+            None => widgets::field_select_unset("insp-status", none.clone(), cx),
+        };
         let status_menu = status_field.dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
@@ -1322,7 +1326,7 @@ impl Inspector {
         // block at the end.
         let info = |key: &'static str, name: String, s: String| {
             let value =
-                div().id("value").role(Role::Label).aria_value(s.clone()).text_xs().text_color(c.fg.opacity(0.75)).child(s);
+                div().id("value").role(Role::Label).aria_value(s.clone()).text_xs().text_color(c.fg).child(s);
             div()
                 .id(key)
                 .role(Role::Group)

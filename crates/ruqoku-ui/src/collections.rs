@@ -1226,7 +1226,7 @@ impl Render for CollectionsPanel {
                 |_, tab, _, cx: &mut Context<Self>| cx.emit(CollectionsEvent::ShowSidebar(tab)),
                 cx,
             ))
-            .child(
+            .child(div().flex_none().flex().items_center().gap_1().child(div().w(px(1.0)).h(px(14.0)).mr_1().bg(c.border)).child(
                 Button::new("col-new")
                     .ghost()
                     .xsmall()
@@ -1241,7 +1241,7 @@ impl Render for CollectionsPanel {
                             let _ = w2.update(cx, |this, cx| this.start_create_rules(window, cx));
                         }))
                     }),
-            );
+            ));
 
         let collection_list = self.render_collection_list(&c, cx);
         let editor = self.render_editor(&c, cx);
