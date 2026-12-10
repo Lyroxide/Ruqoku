@@ -605,6 +605,12 @@ pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
     .into()
 }
 
+/// A keyword's colour chip: a small rounded square, where a label's colour is
+/// a round dot or a card's stripe, so the two never read as one code.
+pub fn keyword_mark(color: Hsla, size: Pixels) -> Div {
+    div().size(size).flex_none().rounded(size * 0.25).bg(color)
+}
+
 /// Reusable target progress bar (TG-5): moves from neutral to accent as it fills,
 /// turns success at 100%, and warning when over an optional upper limit.
 pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chrome) -> Div {

@@ -1513,13 +1513,13 @@ impl CardsView {
         let inner_w = px(w) - pad_x * 2.0 - if stripe.is_some() { stripe_room } else { px(0.0) };
 
         // §6.2: keyword chips on a row of their own above the count, aligned
-        // with the text so the card reads down one edge: each a dot and its
-        // name, as in the inspector, so the colour explains itself. A card
-        // too narrow for the names keeps the dots alone.
+        // with the text so the card reads down one edge: each a colour chip
+        // and its name, as in the inspector, so the colour explains itself. A
+        // card too narrow for the names keeps the chips alone.
         let gap = px((6.0 * scale).max(2.0));
         // 12 px at the default size: kanji smaller than that lose strokes.
         let chip_size = body_size * (12.0 / 13.0);
-        let dot = px((5.0 * scale).max(3.0));
+        let dot = px((6.0 * scale).max(3.0));
         let (named_gap, dot_gap) = (px((6.0 * scale).max(2.0)), px((3.0 * scale).max(1.0)));
         let est = |s: &str, size: Pixels| size * s.chars().map(|ch| if ch.is_ascii() { 0.52 } else { 1.0 }).sum::<f32>();
         let n = keywords.len() as f32;
@@ -1545,7 +1545,7 @@ impl CardsView {
                         .gap(dot_gap)
                         .text_size(chip_size)
                         .text_color(c.muted)
-                        .child(div().size(dot).flex_none().rounded_full().bg(color))
+                        .child(widgets::keyword_mark(color, dot))
                         .when(named, |d| d.child(name))
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 }))

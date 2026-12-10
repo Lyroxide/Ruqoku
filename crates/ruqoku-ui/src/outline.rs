@@ -2743,7 +2743,7 @@ impl OutlineView {
                                 .justify_center()
                                 .children(mark),
                         )
-                        .child(div().size(px(8.0)).flex_none().rounded_full().bg(color))
+                        .child(widgets::keyword_mark(color, px(8.0)))
                         .child(div().flex_1().min_w_0().truncate().child(kw.name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_keyword_in_editor(&kw_id, cx);

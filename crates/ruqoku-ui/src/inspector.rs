@@ -967,7 +967,8 @@ impl Inspector {
             .flex()
             .flex_col()
             .px_3()
-            .py_2()
+            .pt_2()
+            .pb_3()
             .gap_1()
             .on_drag_move(cx.listener(Self::drag_divider))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_divider))
@@ -1117,7 +1118,7 @@ impl Inspector {
                     .bg(color.opacity(0.14))
                     .text_xs()
                     .text_color(c.fg)
-                    .child(div().size(px(6.0)).rounded_full().bg(color))
+                    .child(widgets::keyword_mark(color, px(6.0)))
                     .child(kw.name.clone())
                     .child(
                         Button::new(SharedString::from(format!("kw-x-{k}")))
@@ -1347,47 +1348,19 @@ impl Inspector {
         // The unit after each count, so an empty limit still reads as a count to fill in.
         let unit = || div().text_xs().text_color(c.muted).child(lang.t("unit.chars_suffix"));
         let target_section = (self.one().is_some() && all_have_text).then(|| {
-            let progress = single_target_progress.map(|status| {
-                let percent = match status {
-                    TargetStatus::Progress { percent, .. }
-                    | TargetStatus::Met { percent }
-                    | TargetStatus::Over { percent, .. } => percent,
-                };
-                let tone = match status {
-                    TargetStatus::Over { .. } => c.warning,
-                    TargetStatus::Met { .. } => c.success,
-                    TargetStatus::Progress { .. } => c.muted,
-                };
-                // The target is in the field above and the count in the
-                // information below, so the bar is named by its share alone.
-                let summary = format!("{percent}%");
-                let over_note = match status {
-                    TargetStatus::Over { max, .. } => {
-                        Some(lang.t_args("target.over_limit", &[("max", &lang.format_chars(max))]))
-                    }
-                    _ => None,
-                };
-                div()
-                    .id("row-target-progress")
-                    // Under the target it measures, in the fields' column.
-                    .pl(LABEL_W + px(12.0))
-                    .pt_0p5()
-                    .pb_1()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(widgets::target_bar(status, None, 5.0, &c))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(tone)
-                            .child(summary)
-                            .when_some(over_note, |d, note| d.child(div().text_color(c.warning).child(note))),
-                    )
+            // TG-5 draws the bar in the pane footer, on the card and in the
+            // outline; here the target only says when it runs over its limit.
+            let over = single_target_progress.and_then(|status| match status {
+                TargetStatus::Over { max, .. } => Some(
+                    div()
+                        .id("row-target-over")
+                        .pl(LABEL_W + px(12.0))
+                        .pb_1()
+                        .text_xs()
+                        .text_color(c.warning)
+                        .child(lang.t_args("target.over_limit", &[("max", &lang.format_chars(max))])),
+                ),
+                _ => None,
             });
             div()
                 .flex()
@@ -1412,7 +1385,7 @@ impl Inspector {
                         )
                         .into_any_element(),
                 ))
-                .children(progress)
+                .children(over)
                 .child(row(
                     "row-target-max",
                     lang.t("inspector.target_max"),

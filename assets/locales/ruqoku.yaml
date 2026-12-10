@@ -306,7 +306,7 @@ export.failed: {en: "Could not export: {error}", ja: "書き出せませんで�
 export.read_failed: {en: "“{title}” could not be read, so nothing was copied or exported: {error}", ja: "「{title}」を読み込めなかったため、コピー・書き出しを中止しました：{error}"}
 export.scope: {en: "Scope", ja: "範囲"}
 export.scope.manuscript: {en: "Whole manuscript", ja: "原稿全体"}
-export.scope.selection: {en: "Tree selection", ja: "ツリーで選択した項目"}
+export.scope.selection: {en: "Tree selection", ja: "ツリーの選択"}
 export.scope.document: {en: "Current document", ja: "現在の文書"}
 export.scope.collection: {en: "Collection", ja: "コレクション"}
 export.profile: {en: "Profile", ja: "書式"}
