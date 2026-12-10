@@ -59,6 +59,7 @@ impl Workspace {
             .on_action(|_: &text_input::Enter, _, _| {})
             .child(text_input::Input::new(&self.title_search).small());
         gpui_kit::component::TitleBar::new()
+            .h(px(widgets::BAND))
             .child(
                 div()
                     .flex_1()
@@ -415,7 +416,7 @@ impl Workspace {
         }
         div()
             .debug_selector(|| "status-bar".into())
-            .h(px(26.0))
+            .h(px(widgets::FOOTER_BAND))
             .px_3()
             .flex()
             .items_center()

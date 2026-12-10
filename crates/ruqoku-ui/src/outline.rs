@@ -38,10 +38,17 @@ use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets;
 
-const ROW_HEIGHT_COMPACT: f32 = 30.0;
-const ROW_HEIGHT_SYNOPSIS: f32 = 48.0;
-const HEADER_HEIGHT: f32 = 28.0;
-const FOOTER_HEIGHT: f32 = 28.0;
+// Each of these ends in a hairline, and is odd so the space inside it is
+// even: the middle then falls on a whole pixel, where icons and text snap
+// level (widgets::BAND).
+const ROW_HEIGHT_COMPACT: f32 = 31.0;
+const ROW_HEIGHT_SYNOPSIS: f32 = 49.0;
+const HEADER_HEIGHT: f32 = 29.0;
+const FOOTER_HEIGHT: f32 = 29.0;
+// The title's line and the synopsis's under it: whole pixels, and even
+// together, so centred in a row they start on a whole pixel.
+const TITLE_LINE: f32 = 20.0;
+const SYNOPSIS_LINE: f32 = 16.0;
 const DEPTH_INDENT: f32 = 18.0;
 const MAX_KEYWORD_CHIPS: usize = 3;
 const SYNOPSIS_MAX_CHARS: usize = 160;
@@ -2105,6 +2112,7 @@ impl OutlineView {
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .line_height(px(TITLE_LINE))
                         .text_color(if title_empty { c.muted } else { c.fg })
                         .when(kind != ItemKind::Text && row.has_children, widgets::strong)
                         .child(title_text.to_string())
@@ -2117,13 +2125,29 @@ impl OutlineView {
                         .min_w_0()
                         .truncate()
                         .text_xs()
+                        .line_height(px(SYNOPSIS_LINE))
                         .text_color(c.muted)
                         .child(syn)
                 });
+                // The chevron and the icon sit on the title's line, not
+                // between it and the synopsis under it.
+                let marks = div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(TITLE_LINE))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(chevron)
+                            .child(icon.small().flex_none().text_color(c.muted)),
+                    )
+                    .when(synopsis_line.is_some(), |d| d.child(div().h(px(SYNOPSIS_LINE))));
                 base.pl(px(8.0 + indent))
                     .gap_1()
-                    .child(chevron)
-                    .child(icon.small().flex_none().text_color(c.muted))
+                    .child(marks)
                     .child(
                         div()
                             .flex_1()
@@ -3033,7 +3057,7 @@ impl Render for OutlineView {
             let msg = lang.t_args("outline.sorted_banner", &[("col", &col_name)]);
             div()
                 .id("outline-sorted-banner")
-                .h(px(28.0))
+                .h(px(widgets::SLIM_BAND))
                 .px_3()
                 .flex_none()
                 .flex()

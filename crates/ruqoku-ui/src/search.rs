@@ -42,6 +42,8 @@ pub enum SidebarTab {
 }
 
 /// The tab strip at the head of the sidebar; `on_select` switches to the chosen tab.
+/// Its tabs stand as tall as the segments in a pane's header, in smaller
+/// type, so the three strips across the window read as one band.
 pub fn sidebar_tabs<T: 'static>(
     current: SidebarTab,
     on_select: fn(&mut T, SidebarTab, &mut Window, &mut Context<T>),
@@ -49,7 +51,7 @@ pub fn sidebar_tabs<T: 'static>(
 ) -> Stateful<Div> {
     let lang = cx.lang();
     let tab = |id: &'static str, label: String, which: SidebarTab, cx: &mut Context<T>| {
-        let button = widgets::segment(Button::new(id).xsmall(), which == current, cx)
+        let button = widgets::segment(Button::new(id).xsmall().h_6(), which == current, cx)
             .label(label)
             .role(Role::RadioButton)
             .toggled(which == current)
@@ -701,7 +703,7 @@ impl Render for SearchPanel {
         let lang = cx.lang();
         let c = chrome(cx);
         let toolbar = div()
-            .h(px(34.0))
+            .h(px(widgets::BAND))
             .flex_none()
             .px_2()
             .flex()

@@ -421,8 +421,10 @@ impl Inspector {
                 s.set_value(chars_val, window, cx);
             }
         });
-        // No placeholder: grey text in an empty limit read as a limit set.
+        // An empty limit says there is none, in words: a number there, even
+        // grey, would read as a limit set.
         self.target_max.update(cx, |s, cx| {
+            s.set_placeholder(lang.t("target.no_max"), window, cx);
             if s.value().as_ref() != max_val.as_str() {
                 s.set_value(max_val, window, cx);
             }
@@ -1417,7 +1419,7 @@ impl Inspector {
                     Input::new(&self.target_max)
                         .small()
                         .aria_label(lang.t("inspector.target_max"))
-                        .suffix(unit())
+                        .when(!self.target_max.read(cx).value().is_empty(), |i| i.suffix(unit()))
                         .into_any_element(),
                 ))
         });
@@ -1777,7 +1779,7 @@ impl Render for Inspector {
         for t in InspectorTab::ALL {
             tabs = tabs.child(
                 widgets::segment(
-                    Button::new(SharedString::from(format!("insp-tab-{}", t.key()))).xsmall().flex_auto(),
+                    Button::new(SharedString::from(format!("insp-tab-{}", t.key()))).xsmall().h_6().flex_auto(),
                     self.tab == t,
                     cx,
                 )
@@ -1807,7 +1809,7 @@ impl Render for Inspector {
             .border_color(c.border)
             .child(
                 div()
-                    .h(px(34.0))
+                    .h(px(widgets::BAND))
                     .px_2()
                     .flex()
                     .items_center()

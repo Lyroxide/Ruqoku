@@ -1213,7 +1213,7 @@ impl Render for CollectionsPanel {
         let new_manual_label = lang.t("collection.new_manual");
         let new_rules_label = lang.t("collection.new_rules");
         let toolbar = div()
-            .h(px(34.0))
+            .h(px(widgets::BAND))
             .flex_none()
             .px_2()
             .flex()

@@ -5,7 +5,7 @@ use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
     App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, PromptLevel, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    MouseDownEvent, ParentElement, Pixels, PromptLevel, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::*, px, relative,
 };
 
@@ -28,6 +28,20 @@ impl IconButton for Button {
         self.icon(icon.into()).tooltip(tip.clone()).accessibility_label(tip)
     }
 }
+
+/// The height of a band that ends in a hairline: the title bar and the
+/// headers along the top of the sidebars and the inspector. Odd, so the
+/// space inside the hairline is even and the band's middle falls on a whole
+/// pixel. On a half pixel, icons snap up and a line's baseline snaps down,
+/// and text sits a pixel under the icons beside it.
+pub const BAND: f32 = 35.0;
+
+/// The height of a pane's toolbar under its header, odd as [`BAND`] is.
+pub const SLIM_BAND: f32 = 29.0;
+
+/// The height of a footer above a hairline and of the status bar, odd as
+/// [`BAND`] is.
+pub const FOOTER_BAND: f32 = 27.0;
 
 pub fn text_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
@@ -187,6 +201,20 @@ pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
     named_choices(id, options, current, cx, on)
 }
 
+/// [`choices`] spanning the width it is given, in body-size type: for a
+/// form whose fields all run to one edge, where a control as wide as its
+/// labels would leave that edge ragged.
+pub fn wide_choices<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &str,
+    options: impl IntoIterator<Item = (T, String, bool)>,
+    current: T,
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> Stateful<Div> {
+    let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
+    segmented(id, options, current, true, cx, on)
+}
+
 pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
     id: &str,
     options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
@@ -194,8 +222,23 @@ pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
     cx: &Context<V>,
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
+    segmented(id, options, current, false, cx, on)
+}
+
+fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &str,
+    options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
+    current: T,
+    wide: bool,
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> Stateful<Div> {
     let c = crate::theme::chrome(cx);
-    let mut d = segment_track(&c).id(SharedString::from(id.to_string())).role(Role::RadioGroup).flex_wrap();
+    let mut d = segment_track(&c)
+        .id(SharedString::from(id.to_string()))
+        .role(Role::RadioGroup)
+        .flex_wrap()
+        .when(wide, |d| d.w_full());
     let mut prev_sel: Option<bool> = None;
     for (i, (v, label, name, enabled)) in options.into_iter().enumerate() {
         let on = on.clone();
@@ -208,13 +251,20 @@ pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
         }
         prev_sel = Some(sel);
         d = d.child(
-            segment(Button::new(SharedString::from(format!("{id}-{i}"))).xsmall().px_2().min_w(px(30.0)), sel, cx)
-                .label(label)
-                .when_some(name, |b, name| b.tooltip(name.clone()).accessibility_label(name))
-                .role(Role::RadioButton)
-                .toggled(sel)
-                .disabled(!enabled)
-                .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx))),
+            segment(
+                Button::new(SharedString::from(format!("{id}-{i}")))
+                    .map(|b| if wide { b.small().flex_1() } else { b.xsmall() })
+                    .px_2()
+                    .min_w(px(30.0)),
+                sel,
+                cx,
+            )
+            .label(label)
+            .when_some(name, |b, name| b.tooltip(name.clone()).accessibility_label(name))
+            .role(Role::RadioButton)
+            .toggled(sel)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx))),
         );
     }
     d
@@ -485,10 +535,10 @@ pub fn placeholder<V: 'static, I: Placeholder>(
 }
 
 /// The colour the status at `rank` of `count` is named in. The first, not
-/// yet started, is muted. Those between are the work in hand, moving toward
-/// the accent in their order, as a target's bar fills (TG-5). The last,
-/// done, takes the success colour, so finished work reads as settled
-/// rather than pulling the eye from what is still in progress.
+/// yet started, is muted. Those between are the work in hand, moving from a
+/// neutral ink to the accent in their order, as a target's bar fills
+/// (TG-5). The last, done, takes the success colour, so finished work reads
+/// as settled rather than pulling the eye from what is still in progress.
 pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     let last = count.saturating_sub(1);
     if rank == 0 && last > 0 {
@@ -497,7 +547,7 @@ pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     if rank >= last {
         return c.success;
     }
-    blend_hsla(blend_hsla(c.fg, c.accent, 0.75), c.accent, status_step(rank, last))
+    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, status_step(rank, last))
 }
 
 /// How far along the statuses between the first and the last `rank` is, 0 to 1.
@@ -507,17 +557,34 @@ fn status_step(rank: usize, last: usize) -> f32 {
 }
 
 /// The pill naming the status at `rank` of `count`, in its
-/// [`status_tone`]: an empty outline for the first, and washes of the tone
-/// for the rest, deepening along the work in hand. A wash's name is inked a
-/// third of the way to the text colour, so it reads at body contrast.
+/// [`status_tone`]. Each stage differs in kind, not only in shade: the
+/// first is its name alone, the work in hand a wash that turns from grey to
+/// the accent, and the last a wash of the success colour. A wash's name is
+/// inked a third of the way to the text colour, so it reads at body contrast.
+/// The last also leads with a check, so done reads at a glance in any theme.
 pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
-    let pill = div().px_1p5().rounded(px(4.0)).border_1().text_xs().child(name.into());
+    status_pill_at(c, name, rank, count, px(11.0))
+}
+
+/// A [`status_pill`] whose check is `glyph` square, for type set at another size.
+pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize, glyph: Pixels) -> Div {
     let tone = status_tone(c, rank, count);
     let last = count.saturating_sub(1);
+    let done = rank >= last && last > 0;
+    let pill = div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .px_1p5()
+        .rounded(px(4.0))
+        .border_1()
+        .text_xs()
+        .when(done, |d| d.pl_1().child(Icon::new(IconName::Check).size(glyph).flex_none()))
+        .child(name.into());
     if rank == 0 && last > 0 {
-        return pill.border_color(c.fg.opacity(0.22)).text_color(tone);
+        return pill.border_color(c.fg.opacity(0.0)).text_color(tone);
     }
-    let wash = if rank >= last { 0.16 } else { 0.12 + 0.12 * status_step(rank, last) };
+    let wash = if rank >= last { 0.16 } else { 0.14 + 0.08 * status_step(rank, last) };
     let bg = tone.opacity(wash);
     pill.bg(bg).border_color(bg).text_color(blend_hsla(tone, c.fg, 0.35))
 }
@@ -647,8 +714,16 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
     )
     .selected(chosen)
     // Every segment has the edge, so choosing one doesn't shift the others.
+    // On a dark track the raised fill alone lifts the chosen one; a light
+    // edge there would read as an outline instead.
     .border_1()
-    .border_color(if chosen { c.fg.opacity(0.2) } else { clear })
+    .border_color(if !chosen {
+        clear
+    } else if c.bg.l < 0.5 {
+        c.fg.opacity(0.06)
+    } else {
+        c.fg.opacity(0.2)
+    })
 }
 
 /// A value picker drawn as a field: an optional colour dot and the value at

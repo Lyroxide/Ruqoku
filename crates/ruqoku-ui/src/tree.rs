@@ -1811,7 +1811,7 @@ impl Render for TreeView {
         // Rows span the list, so a marked row's wash is as wide as a selected one's.
         .p_1();
         let toolbar = div()
-            .h(px(34.0))
+            .h(px(widgets::BAND))
             .px_2()
             .flex()
             .items_center()

@@ -12,8 +12,10 @@ use crate::project::{
 
 /// The range of card widths, in logical pixels (CD-1).
 pub const CARD_WIDTH: (f32, f32) = (150.0, 360.0);
-/// Default card width, in logical pixels (CD-1).
-pub const DEFAULT_CARD_WIDTH: f32 = 220.0;
+/// Default card width, in logical pixels (CD-1): three across a pane
+/// beside both sidebars, and still two beside an inspector overlaid on a
+/// narrow window (SH-3).
+pub const DEFAULT_CARD_WIDTH: f32 = 230.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1115,7 +1117,7 @@ mod tests {
         assert_eq!(def.width, DEFAULT_CARD_WIDTH);
         assert_eq!(def.aspect, CardAspect::ThreeTwo);
         assert_eq!(def.spacing, CardSpacing::Normal);
-        assert_eq!(def.card_size(), (220.0, 147.0));
+        assert_eq!(def.card_size(), (230.0, 153.0));
 
         assert_eq!(CardAspect::ThreeTwo.height_for(220.0), 147.0);
         assert_eq!(CardAspect::FourThree.height_for(200.0), 150.0);
@@ -1577,7 +1579,9 @@ mod tests {
             CardPos::new(373.0, 30.0).unwrap(),
             CardPos::new(20.0, 350.0).unwrap(),
         ];
-        let snapped = freeform_tidy(&side_by_side, CardsLayout::default(), 20.0, false);
+        // Cards 220 wide, 236 apart with the gap, which the positions below assume.
+        let narrow = CardsLayout { width: 220.0, ..CardsLayout::default() };
+        let snapped = freeform_tidy(&side_by_side, narrow, 20.0, false);
         assert_eq!(
             (snapped[0], snapped[1]),
             (CardPos::new(256.0, 20.0).unwrap(), CardPos::new(492.0, 20.0).unwrap()),
@@ -1589,7 +1593,7 @@ mod tests {
             CardPos::new(492.0, 19.0).unwrap(),
             CardPos::new(20.0, 350.0).unwrap(),
         ];
-        let snapped = freeform_tidy(&crowded, CardsLayout::default(), 20.0, false);
+        let snapped = freeform_tidy(&crowded, narrow, 20.0, false);
         assert_eq!(
             snapped[..3],
             [

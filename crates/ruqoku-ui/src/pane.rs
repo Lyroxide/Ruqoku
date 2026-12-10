@@ -2556,7 +2556,7 @@ impl Pane {
 
         let flat = self.collection().is_some();
         div()
-            .h(px(28.0))
+            .h(px(widgets::SLIM_BAND))
             .px_3()
             .flex()
             .items_center()
@@ -2948,7 +2948,7 @@ impl Pane {
             }));
 
         div()
-            .h(px(28.0))
+            .h(px(widgets::SLIM_BAND))
             .px_3()
             .flex()
             .items_center()
@@ -3022,8 +3022,11 @@ impl Render for Pane {
         let menu = self.pane_menu(cx);
         // Beside the active pane, the others' headers sit back (PN-4).
         let behind = self.can_close && !self.marked;
+        // Under the 2 px strip that marks the active pane, so its hairline
+        // runs level with the sidebar's and the inspector's, and the space
+        // inside it is even, as in every band (widgets::BAND).
         let header = div()
-            .h(px(34.0))
+            .h(px(widgets::BAND - 2.0))
             .px_3()
             .flex()
             .items_center()
@@ -3061,7 +3064,7 @@ impl Render for Pane {
                 .then(|| lang.t_args("cards.n_selected", &[("n", &i18n::format_int(selected_count))]));
             let view_for_new = view.clone();
             let footer = div()
-                .h(px(26.0))
+                .h(px(widgets::FOOTER_BAND))
                 .px_3()
                 .flex()
                 .items_center()
@@ -3144,7 +3147,7 @@ impl Render for Pane {
                 .child(div().flex_none().flex().items_center().gap_2().children(controls).child(menu));
             let summary = view.summary(cx);
             let footer = div()
-                .h(px(26.0))
+                .h(px(widgets::FOOTER_BAND))
                 .px_3()
                 .flex()
                 .items_center()

@@ -161,10 +161,11 @@ pub fn chrome(cx: &App) -> Chrome {
     use gpui_kit::component::ActiveTheme;
     let t = cx.theme();
     let accent = t.colors.primary;
-    // A wash of the accent; stronger on dark surfaces, where the same
-    // alpha barely lifts a row from its neighbours.
-    let mut selected = accent;
-    selected.a = if t.mode.is_dark() { 0.26 } else { 0.14 };
+    let raised: Hsla = if t.mode.is_dark() { rgb(0x3B3730).into() } else { rgb(0xFFFEFB).into() };
+    // In light, a wash of the accent. On the ink browns any wash of it
+    // turns slate, the one cold surface in the theme, so a chosen row is
+    // raised there as a chosen segment is.
+    let selected = if t.mode.is_dark() { raised } else { accent.opacity(0.14) };
     Chrome {
         bg: t.colors.background,
         surround: t.colors.muted,
@@ -179,7 +180,7 @@ pub fn chrome(cx: &App) -> Chrome {
         danger: t.colors.danger,
         warning: t.colors.warning,
         track: t.colors.tab_bar_segmented,
-        raised: if t.mode.is_dark() { rgb(0x3B3730).into() } else { rgb(0xFFFEFB).into() },
+        raised,
     }
 }
 

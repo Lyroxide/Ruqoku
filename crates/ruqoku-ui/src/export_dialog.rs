@@ -412,7 +412,7 @@ impl Render for ExportDialog {
         if !self.collections.is_empty() {
             scope_options.push((ScopeTab::Collection, lang.t("export.scope.collection"), true));
         }
-        let scope_buttons = widgets::choices("export-scope", scope_options, current_tab, cx, |this, tab, _, cx| {
+        let scope_buttons = widgets::wide_choices("export-scope", scope_options, current_tab, cx, |this, tab, _, cx| {
             let next = match tab {
                 ScopeTab::Manuscript => Scope::Manuscript,
                 ScopeTab::Selection => Scope::Selection,
@@ -488,7 +488,7 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.titles = v),
         );
-        let blank = widgets::choices(
+        let blank = widgets::wide_choices(
             "export-blank",
             self.blank_lines.iter().map(|n| (*n, n.to_string(), true)).collect::<Vec<_>>(),
             self.choice.opts.separator_blank_lines,
@@ -496,14 +496,14 @@ impl Render for ExportDialog {
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.separator_blank_lines = v),
         )
         .aria_label(lang.t("export.blank_lines"));
-        let endings = widgets::choices(
+        let endings = widgets::wide_choices(
             "export-endings",
             [(false, "LF".to_string(), true), (true, "CRLF".to_string(), true)],
             self.choice.opts.crlf,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.crlf = v),
         );
-        let encoding = widgets::choices(
+        let encoding = widgets::wide_choices(
             "export-encoding",
             [(false, "UTF-8".to_string(), true), (true, lang.t("export.bom"), true)],
             self.choice.opts.bom,

@@ -1320,11 +1320,13 @@ impl CardsView {
             _ => IconName::Folder.into(),
         };
 
-        let pad_x = px((10.0 * scale).max(3.0));
+        let pad_x = px((12.0 * scale).max(3.0));
         let pad_y = px((6.0 * scale).max(2.0));
-        let title_size = px((14.0 * scale).max(7.0));
-        let body_size = px((12.0 * scale).max(6.0));
-        let body_lh_f = (17.0 * scale).max(9.0);
+        let title_size = px((15.0 * scale).max(7.0));
+        // Whole pixels, so the icon centred on the first line lands on one.
+        let title_lh = px((20.0 * scale).max(10.0).round());
+        let body_size = px((13.0 * scale).max(6.0));
+        let body_lh_f = (19.0 * scale).max(9.0);
         let body_lh = px(body_lh_f);
         // Keywords get a row of their own above the footer, taking the
         // synopsis's bottom padding and a few pixels more.
@@ -1373,6 +1375,7 @@ impl CardsView {
                 .text_ellipsis()
                 .line_clamp(2)
                 .text_size(title_size)
+                .line_height(title_lh)
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(if title_empty { c.muted } else { c.fg })
                 .child(title_text.clone())
@@ -1393,7 +1396,8 @@ impl CardsView {
             .px(pad_x)
             .pt(pad_y * 1.5)
             .pb(pad_y * 0.5)
-            .child(icon_el)
+            // Level with the title's first line, however many it takes.
+            .child(div().flex_none().h(title_lh).flex().items_center().child(icon_el))
             .child(title_el);
         let id_body = id.clone();
         let body: AnyElement = match (editing_synopsis, thumb) {
@@ -1506,10 +1510,10 @@ impl CardsView {
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
         let inner_w = px(w) - pad_x * 2.0 - if stripe.is_some() { stripe_w } else { px(0.0) };
 
-        // §6.2: keyword chips on a row of their own at the trailing end, above
-        // the status: each a dot and its name, as in the inspector, so the
-        // colour explains itself. A card too narrow for the names keeps the
-        // dots alone.
+        // §6.2: keyword chips on a row of their own above the count, aligned
+        // with the text so the card reads down one edge: each a dot and its
+        // name, as in the inspector, so the colour explains itself. A card
+        // too narrow for the names keeps the dots alone.
         let gap = px((6.0 * scale).max(2.0));
         let chip_size = body_size * 0.88;
         let dot = px((5.0 * scale).max(3.0));
@@ -1525,7 +1529,6 @@ impl CardsView {
                 .h(px(keyword_h))
                 .px(pad_x)
                 .flex()
-                .justify_end()
                 .items_center()
                 .gap(if named { named_gap } else { dot_gap })
                 .overflow_hidden()
@@ -1565,7 +1568,7 @@ impl CardsView {
             .children(progress_bar)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
-                    widgets::status_pill(c, st, rank, count)
+                    widgets::status_pill_at(c, st, rank, count, body_size * 0.9)
                         .flex_none()
                         .px(px((6.0 * scale).max(2.0)))
                         .rounded(px((4.0 * scale).max(2.0)))
