@@ -244,10 +244,11 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
     for (i, (v, label, name, enabled)) in options.into_iter().enumerate() {
         let on = on.clone();
         let sel = v == current;
-        // A hairline between two unchosen segments, so their labels read
-        // as separate choices rather than one run of text.
+        // A hairline between two unchosen segments, so short labels read as
+        // separate choices rather than one run of text. Wide segments are
+        // spaced apart already, and go without, like the toolbar's.
         if let Some(prev) = prev_sel {
-            let shown = !prev && !sel;
+            let shown = !wide && !prev && !sel;
             d = d.child(div().w(px(1.0)).h(px(12.0)).flex_none().when(shown, |d| d.bg(c.fg.opacity(0.14))));
         }
         prev_sel = Some(sel);

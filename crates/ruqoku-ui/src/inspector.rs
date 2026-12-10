@@ -953,11 +953,12 @@ impl Inspector {
         let label = |s: String| widgets::section_label(s, &c).pb_0p5();
         // Each text is a well of the page's own tone down to the divider,
         // so the room under a short synopsis reads as room to write without
-        // outshining the manuscript; raised and framed while it's edited.
+        // outshining the manuscript. A hairline keeps its edge clear on the
+        // panel's near tone; raised while it's edited.
         let well = c.bg;
         let field = |state: &Entity<TextareaState>| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
-            if focused { (c.raised, c.border) } else { (well, c.border.opacity(0.0)) }
+            if focused { (c.raised, c.border) } else { (well, c.border.opacity(0.7)) }
         };
         let (synopsis_bg, synopsis_edge) = field(&self.synopsis);
         let (notes_bg, notes_edge) = field(&self.notes);

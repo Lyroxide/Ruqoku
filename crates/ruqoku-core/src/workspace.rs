@@ -14,7 +14,7 @@ use crate::project::{ItemId, WritingMode};
 
 /// The synopsis's share of the inspector's Synopsis tab (§4.6) until the
 /// divider is dragged: a card's few lines, with the notes below taking the rest.
-pub const SYNOPSIS_SHARE: f32 = 0.25;
+pub const SYNOPSIS_SHARE: f32 = 0.18;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CaretState {
