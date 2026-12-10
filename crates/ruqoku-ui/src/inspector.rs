@@ -421,8 +421,8 @@ impl Inspector {
                 s.set_value(chars_val, window, cx);
             }
         });
+        // No placeholder: grey text in an empty limit read as a limit set.
         self.target_max.update(cx, |s, cx| {
-            s.set_placeholder(lang.t("target.max_placeholder"), window, cx);
             if s.value().as_ref() != max_val.as_str() {
                 s.set_value(max_val, window, cx);
             }
@@ -949,12 +949,12 @@ impl Inspector {
             }
         });
         let label = |s: String| widgets::section_label(s, &c).pb_0p5();
-        // The text lies on the panel under its label, and becomes a raised
-        // field only while it's being edited.
+        // Each text lies on a soft sheet that shows where to write, raised
+        // and edged while it's being edited.
         let field = |state: &Entity<TextareaState>| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
             (
-                if focused { c.raised } else { c.raised.opacity(0.0) },
+                if focused { c.raised } else { c.raised.opacity(0.6) },
                 if focused { c.border } else { c.border.opacity(0.0) },
             )
         };
@@ -1149,6 +1149,8 @@ impl Inspector {
         let basis = m.primary_count;
         let ids: Vec<ItemId> = self.items.clone();
         let members = p.members(&ids);
+        // The count including descendants says something only when there are some.
+        let nested = members.len() > ids.len();
         let created = self.one().and_then(|_| items[0].created);
         let modified = self.modified.as_ref().filter(|(id, _)| Some(id) == self.one()).and_then(|(_, t)| *t);
         let mut own = Some(0);
@@ -1457,7 +1459,7 @@ impl Inspector {
                 d.child(info("row-modified", lang.t("inspector.modified"), lang.format_timestamp(t)))
             })
             .child(info("row-chars-own", lang.t("inspector.chars_own"), count(own)))
-            .child(info("row-chars-all", lang.t("inspector.chars_all"), count(all)))
+            .when(nested, |d| d.child(info("row-chars-all", lang.t("inspector.chars_all"), count(all))))
             .into_any_element()
     }
 

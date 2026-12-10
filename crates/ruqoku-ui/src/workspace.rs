@@ -538,6 +538,7 @@ impl Workspace {
                 if i == self.active {
                     self.inspect_source = InspectSource::Pane;
                     self.inspect_result = None;
+                    self.mark_picked(cx);
                     self.update_inspector(window, cx);
                 }
             }
@@ -611,13 +612,16 @@ impl Workspace {
         }
         self.sync_focus_look(window, cx);
         let item = self.active_pane().read(cx).item().cloned();
-        let laid_out = self.active_pane().read(cx).laid_out().to_vec();
-        self.tree.update(cx, |t, cx| {
-            t.set_current(item, cx);
-            t.set_shown(laid_out, cx);
-        });
+        self.tree.update(cx, |t, cx| t.set_current(item, cx));
+        self.mark_picked(cx);
         self.update_inspector(window, cx);
         cx.notify();
+    }
+
+    /// Marks the active pane's chosen cards or outline rows in the tree.
+    fn mark_picked(&mut self, cx: &mut Context<Self>) {
+        let picked = self.active_pane().read(cx).picked(cx);
+        self.tree.update(cx, |t, cx| t.set_shown(picked, cx));
     }
 
     fn update_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {

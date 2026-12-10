@@ -1331,11 +1331,12 @@ impl CardsView {
         let body_lines = (((h - 82.0 * scale) / body_lh_f).floor() as usize).max(1);
         let radius = px((8.0 * scale).max(3.0));
         let stripe_w = px((4.0 * scale).max(2.0));
-        let chip_sz = px((10.0 * scale).max(5.0));
-        // Each chip overlaps the one before it, ringed in the card's colour
-        // so the overlap reads as a stack of tags, not a smudge.
-        let chip_ring = px((1.5 * scale).max(1.0));
-        let chip_overlap = px((3.0 * scale).max(1.0));
+        // Keyword chips are short bars on the trailing edge, across from the
+        // label's stripe on the leading one, so they never read as the
+        // label's dot that the tree shows.
+        let chip_w = px((3.0 * scale).max(2.0));
+        let chip_h = px((14.0 * scale).max(6.0));
+        let chip_gap = px((3.0 * scale).max(1.0));
 
         let id_icon = id.clone();
         let icon_el = div()
@@ -1393,47 +1394,30 @@ impl CardsView {
             .map(|(ki, (name, color))| {
                 div()
                     .id(SharedString::from(format!("card-kw-{id}-{ki}")))
-                    .size(chip_sz)
+                    .w(chip_w)
+                    .h(chip_h)
                     .flex_none()
-                    .when(ki > 0, |d| d.ml(-chip_overlap))
-                    .rounded_full()
-                    .border(chip_ring)
-                    .border_color(c.raised)
+                    .when(rtl, |d| d.rounded_r(px(2.0)))
+                    .when(!rtl, |d| d.rounded_l(px(2.0)))
                     .bg(color)
                     .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     .into_any_element()
             })
             .collect();
 
-        // Room at the trailing end for the keyword chips beside the title.
-        let n_chips = chips.len() as f32;
-        let chip_room = if chips.is_empty() {
-            px(0.0)
-        } else {
-            chip_sz * n_chips - chip_overlap * (n_chips - 1.0) + px((6.0 * scale).max(2.0))
-        };
         let header = div()
             .flex()
             .items_start()
             .gap(px((6.0 * scale).max(2.0)))
             .px(pad_x)
-            .when(rtl, |d| d.pl(pad_x + chip_room))
-            .when(!rtl, |d| d.pr(pad_x + chip_room))
             .pt(pad_y * 1.5)
             .pb(pad_y * 0.5)
             .child(icon_el)
             .child(title_el);
-        // §6.2: keyword chips sit at the trailing edge, across from the
-        // label's stripe on the leading one, level with the title's first line.
+        // §6.2: the chips run down the trailing edge from the title's line.
         let chips = (!chips.is_empty()).then(|| {
-            let inset = pad_x;
-            let row = div()
-                .absolute()
-                .top(pad_y * 1.5 + (title_size * 1.4 - chip_sz) / 2.0)
-                .flex()
-                .when(rtl, |d| d.flex_row_reverse())
-                .children(chips);
-            if rtl { row.left(inset) } else { row.right(inset) }
+            let column = div().absolute().top(pad_y * 1.5).flex().flex_col().gap(chip_gap).children(chips);
+            if rtl { column.left_0() } else { column.right_0() }
         });
 
         let id_body = id.clone();
@@ -1638,7 +1622,7 @@ impl CardsView {
         // Selection is a ring just outside the card, so it leaves the
         // label's stripe and the keyword chips as they are.
         let ring = (drop_at == Some(DropAt::Into) || selected).then(|| {
-            let gap = px((3.0 * scale).max(2.0));
+            let gap = px((5.0 * scale).max(3.0));
             div().absolute().inset(-gap).rounded(radius + gap).border_2().border_color(c.accent)
         });
         Some(

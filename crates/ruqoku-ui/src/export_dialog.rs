@@ -469,7 +469,7 @@ impl Render for ExportDialog {
             .children(collection_picker);
         // Long names, and profiles a project may add to, go in menus rather
         // than in segments that would wrap.
-        let menu = |b: AnyElement| div().w(px(300.0)).child(b).into_any_element();
+        let menu = |b: AnyElement| div().flex_1().child(b).into_any_element();
         let profiles: Vec<(Profile, String)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()))).collect();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
             this.choose(cx, |choice| choice.profile = v)
@@ -525,7 +525,7 @@ impl Render for ExportDialog {
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.blank_lines")))
             .child(blank)
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.line")))
-            .child(div().w(px(160.0)).child(Input::new(&self.separator).small().aria_label(lang.t("export.line"))));
+            .child(div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line"))));
         // What to export, then how its text is written, then how it's put
         // into files: three groups under hairlines rather than one long stack.
         let group = |heading: &str| {
@@ -567,7 +567,7 @@ impl Render for ExportDialog {
             // The fields pass Enter on once they have taken it; nothing below may act on it.
             .on_action(|_: &Enter, _, _| {})
             .occlude()
-            .w(px(760.0))
+            .w(px(640.0))
             .max_w(gpui_kit::relative(0.9))
             .flex()
             .flex_col()
@@ -598,12 +598,10 @@ impl Render for ExportDialog {
                 summary,
                 error,
                 Button::new("export-cancel")
-                    .small()
                     .label(lang.t("common.cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
                 Button::new("export-confirm")
                     .primary()
-                    .small()
                     .disabled(!ready)
                     .label(lang.t("export.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),

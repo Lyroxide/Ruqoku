@@ -50,7 +50,11 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
         ThemeChoice::System => reported || cx.has_global::<LaunchedDark>(),
     };
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
-    let a: Hsla = rgb(accent).into();
+    let mut a: Hsla = rgb(accent).into();
+    if dark {
+        // Lifted on dark surfaces, where the same shade sinks into them.
+        a.l = (a.l + 0.16).min(0.78);
+    }
     Theme::update(cx, |t| {
         washi(t, dark);
         t.colors.primary = a;
@@ -76,9 +80,9 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
 fn washi(t: &mut Theme, dark: bool) {
     let c = |v: u32| -> Hsla { rgb(v).into() };
     let (frame, side, page, surround, border, hover, fg, muted, popover) = if dark {
-        (0x161513, 0x1B1A18, 0x201F1D, 0x1C1B19, 0x2F2D29, 0x2A2825, 0xE7E2D9, 0xA9A296, 0x262421)
+        (0x151310, 0x1B1916, 0x22201C, 0x1E1C18, 0x37332D, 0x2C2924, 0xE9E3D8, 0xB0A898, 0x282520)
     } else {
-        (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x6A6257, 0xFFFDF9)
+        (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x625A4F, 0xFFFDF9)
     };
     let k = &mut t.colors;
     k.background = c(page);
@@ -106,15 +110,20 @@ fn washi(t: &mut Theme, dark: bool) {
     k.table_row_border = c(border);
     k.popover = c(popover);
     k.popover_foreground = c(fg);
-    k.input = c(border);
+    // A field's edge a step darker than a divider, so an empty or plain
+    // value still reads as a field.
+    k.input = c(if dark { 0x48433C } else { 0xD3CDC1 });
     k.accent = c(hover);
+    // Muted, as §4.11 asks of the semantic colours: done work and a met
+    // target read as settled, not as an alert.
+    k.success = c(if dark { 0x89BD96 } else { 0x4E7E5A });
     k.accent_foreground = c(fg);
     k.secondary = c(hover);
-    k.secondary_hover = c(if dark { 0x33302C } else { 0xE2DDD3 });
-    k.secondary_active = c(if dark { 0x3A3732 } else { 0xDAD4C9 });
+    k.secondary_hover = c(if dark { 0x35312B } else { 0xE2DDD3 });
+    k.secondary_active = c(if dark { 0x3D3832 } else { 0xDAD4C9 });
     k.secondary_foreground = c(fg);
     k.tab_bar = c(side);
-    k.tab_bar_segmented = c(if dark { 0x121110 } else { 0xDFD9CE });
+    k.tab_bar_segmented = c(if dark { 0x110F0D } else { 0xD9D2C5 });
     k.tab = c(side);
     k.tab_active = c(page);
     k.tab_foreground = c(muted);
@@ -124,7 +133,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.skeleton = c(hover);
     k.scrollbar_thumb = c(muted).opacity(0.45);
     k.scrollbar_thumb_hover = c(muted).opacity(0.7);
-    k.overlay = gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, if dark { 0.45 } else { 0.22 });
+    k.overlay = gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, if dark { 0.5 } else { 0.3 });
 }
 
 pub struct Chrome {
@@ -168,7 +177,7 @@ pub fn chrome(cx: &App) -> Chrome {
         danger: t.colors.danger,
         warning: t.colors.warning,
         track: t.colors.tab_bar_segmented,
-        raised: if t.mode.is_dark() { rgb(0x35322D).into() } else { rgb(0xFFFEFB).into() },
+        raised: if t.mode.is_dark() { rgb(0x3B3730).into() } else { rgb(0xFFFEFB).into() },
     }
 }
 

@@ -205,7 +205,7 @@ pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
         }
         prev_sel = Some(sel);
         d = d.child(
-            segment(Button::new(SharedString::from(format!("{id}-{i}"))).xsmall().px_2().min_w(px(26.0)), sel, cx)
+            segment(Button::new(SharedString::from(format!("{id}-{i}"))).xsmall().px_2().min_w(px(30.0)), sel, cx)
                 .label(label)
                 .when_some(name, |b, name| b.tooltip(name.clone()).accessibility_label(name))
                 .role(Role::RadioButton)
@@ -481,11 +481,11 @@ pub fn placeholder<V: 'static, I: Placeholder>(
     })
 }
 
-/// The pill naming the status at `rank` of `count`. The statuses run from
-/// neutral to the accent in their order, as a target's bar fills (TG-5),
-/// in steps far enough apart to tell at a glance: the first is an empty
-/// outline, the last solid accent, and those between grey turning to a
-/// wash of the accent.
+/// The pill naming the status at `rank` of `count`. The first, not yet
+/// started, is an empty outline. Those between are the work in hand, in
+/// washes of the accent that deepen in their order, as a target's bar fills
+/// (TG-5). The last, done, takes the success colour's soft wash, so finished
+/// work is marked without pulling the eye from what is still in progress.
 pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
     let pill = div().px_1p5().rounded(px(4.0)).border_1().text_xs().child(name.into());
     let last = count.saturating_sub(1);
@@ -493,13 +493,13 @@ pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count
         return pill.border_color(c.fg.opacity(0.22)).text_color(c.muted);
     }
     if rank >= last {
-        return pill.bg(c.accent).border_color(c.accent).text_color(gpui_kit::white());
+        let bg = c.success.opacity(0.16);
+        return pill.bg(bg).border_color(bg).text_color(c.success);
     }
     let between = last - 1;
     let t = if between > 1 { (rank - 1) as f32 / (between - 1) as f32 } else { 1.0 };
-    let wash = blend_hsla(c.track, c.accent, 0.3);
-    let bg = blend_hsla(c.track, wash, t);
-    let fg = blend_hsla(c.fg.opacity(0.85), blend_hsla(c.fg, c.accent, 0.55), t);
+    let bg = c.accent.opacity(0.08 + 0.1 * t);
+    let fg = blend_hsla(blend_hsla(c.fg, c.accent, 0.35), c.accent, t);
     pill.bg(bg).border_color(bg).text_color(fg)
 }
 

@@ -396,12 +396,10 @@ impl Render for ImportDialog {
                 summary,
                 error.is_some(),
                 Button::new("import-cancel")
-                    .small()
                     .label(lang.t("common.cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
                 Button::new("import-confirm")
                     .primary()
-                    .small()
                     .disabled(!ready)
                     .label(lang.t("import.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),

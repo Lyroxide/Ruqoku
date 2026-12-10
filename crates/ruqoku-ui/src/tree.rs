@@ -169,8 +169,8 @@ pub struct TreeView {
     cursor: Option<ItemId>,
     anchor: Option<ItemId>,
     current: Option<ItemId>,
-    /// What the active pane's Cards or Outline lays out, marked so the tree
-    /// says where the board or table comes from.
+    /// The cards or outline rows chosen in the active pane, marked so the
+    /// tree follows the board or table.
     shown: Vec<ItemId>,
     renaming: Option<Renaming>,
     rows: Vec<(ItemId, usize)>,

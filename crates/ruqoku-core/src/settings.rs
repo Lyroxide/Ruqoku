@@ -97,7 +97,7 @@ impl Palette {
             Palette::White => (0xFFFFFF, 0x1A1A1A, 0x6B6B6B),
             Palette::Paper => (0xFAF7F0, 0x2A2622, 0x7A7268),
             Palette::Sepia => (0xEADBC0, 0x3B2F22, 0x7D6A52),
-            Palette::Dark => (0x201F1D, 0xDDD8CE, 0x8F897F),
+            Palette::Dark => (0x22201C, 0xE0DACE, 0xA39B8E),
             Palette::Black => (0x000000, 0xC8C8C8, 0x7A7A7A),
         }
     }
@@ -133,7 +133,7 @@ impl Accent {
     ];
     pub fn rgb(self) -> u32 {
         match self {
-            Accent::Blue => 0x3B7DD8,
+            Accent::Blue => 0x3A69A8,
             Accent::Indigo => 0x5B5FC7,
             Accent::Purple => 0x8B5CC6,
             Accent::Pink => 0xC8558F,

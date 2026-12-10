@@ -173,7 +173,7 @@ fn built_in(id: &str, text: u32, paper: u32, backdrop: Backdrop) -> FocusPreset 
 /// with the application.
 pub static BUILT_IN: LazyLock<[FocusPreset; 4]> = LazyLock::new(|| {
     [
-        built_in(PAPER, 0x2A2622, 0xF7F3E8, Backdrop::Color(0xD8D2C4)),
+        built_in(PAPER, 0x2A2622, 0xF7F3E8, Backdrop::Color(0xE5DFD3)),
         built_in("night", 0xD4D0C8, 0x17181B, Backdrop::Color(0x0B0C0E)),
         FocusPreset {
             font: Some(FamilyId::Bundled("biz-udgothic".into())),

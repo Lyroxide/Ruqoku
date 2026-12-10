@@ -1,6 +1,6 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Escape;
-use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative,
@@ -143,12 +143,10 @@ impl CardsView {
         };
 
         let cancel_btn = Button::new("cards-apply-order-cancel")
-            .small()
             .label(lang.t("common.cancel"))
             .on_click(cx.listener(|this, _, window, cx| this.cancel_apply_order(window, cx)));
         let confirm_btn = Button::new("cards-apply-order-confirm")
             .primary()
-            .small()
             .label(lang.t("cards.apply_order_confirm"))
             .disabled(!preview.changed)
             .on_click(cx.listener(|this, _, window, cx| this.confirm_apply_order(window, cx)));

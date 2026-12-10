@@ -295,13 +295,12 @@ impl Pane {
         }
     }
 
-    /// The items a Cards or Outline view lays out; empty in other views or
-    /// when showing a collection.
-    pub fn laid_out(&self) -> &[ItemId] {
+    /// The cards or rows selected in a Cards or Outline view; empty in other views.
+    pub fn picked(&self, cx: &App) -> Vec<ItemId> {
         match &self.content {
-            PaneContent::Cards { subject: Subject::Items(items), .. }
-            | PaneContent::Outline { subject: Subject::Items(items), .. } => items,
-            _ => &[],
+            PaneContent::Cards { view, .. } => view.read(cx).selection(),
+            PaneContent::Outline { view, .. } => view.read(cx).selection(),
+            _ => Vec::new(),
         }
     }
 
@@ -2374,7 +2373,7 @@ impl Pane {
         let view_button = |id: &'static str, icon: AssetIcon, key: &str, active: bool, cx: &mut Context<Self>| {
             let name = cx.lang().t(key);
             widgets::segment(Button::new(id).small().px_1p5(), active, cx)
-                .icon(Icon::from(icon).small())
+                .icon(Icon::from(icon))
                 .tooltip(name.clone())
                 .accessibility_label(name)
                 .role(Role::RadioButton)
