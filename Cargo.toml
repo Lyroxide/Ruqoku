@@ -12,7 +12,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 repository = "https://github.com/Lyroxide/Ruqoku"
 
@@ -38,7 +38,7 @@ ruqoku-text = { path = "crates/ruqoku-text" }
 ruqoku-editor = { path = "crates/ruqoku-editor" }
 ruqoku-ui = { path = "crates/ruqoku-ui" }
 
-gpui-kit = "=0.9.1"
+gpui-kit = "=0.13.0"
 harfrust = "0.16"
 read-fonts = "0.47"
 write-fonts = "0.56"
@@ -60,14 +60,14 @@ dirs = "6"
 memmap2 = "0.9"
 fontconfig-parser = { version = "0.5", default-features = false }
 # The project folder is watched (AS-11). GPUI's components use the same version and features.
-notify = "8.2"
+notify = "9.0"
 # GPUI uses the same version with these features and more, so this doesn't rebuild GPUI.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
 # Image items are probed and decoded (RS-1, RS-5), and focus-mode backdrops are blurred (FM-4). GPUI uses the same
 # version with these formats and more.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 # SVG image items are drawn (RS-1, SP-8). GPUI uses the same version and features.
-resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 # Web pages are captured (RS-6 to RS-13, SP-2, SP-3). Each of these adds only crates GPUI doesn't build, and turns on
 # no feature of one it does, so adding them doesn't rebuild GPUI. ureq 3 would turn on percent-encoding's default
 # feature, which GPUI builds through url. html5ever is the version ammonia parses with, so both share one parser.

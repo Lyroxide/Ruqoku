@@ -1771,8 +1771,8 @@ rules = [
 
 | Concern | Choice | Notes |
 |---|---|---|
-| Language | Rust, 2024 edition | Minimum toolchain is whatever the pinned GPUI Kit release requires (1.92 at the time of writing) |
-| UI runtime | **GPUI**, through **GPUI Kit** | `gpui-kit` 0.9.1 at the time of writing; it pins a matching GPUI snapshot. The exact version is fixed in M0 and upgraded deliberately |
+| Language | Rust, 2024 edition | Minimum toolchain is whatever the pinned GPUI Kit release requires (1.100 at the time of writing) |
+| UI runtime | **GPUI**, through **GPUI Kit** | `gpui-kit` 0.13.0 at the time of writing; it pins a matching GPUI snapshot. The exact version is fixed in M0 and upgraded deliberately |
 | Components | GPUI Kit's component library | Dock (pane splits and side docks), tree, virtual list, data table, title bar, menus and context menus, dialogs, popovers, command list, settings page, inputs, sliders, colour picker, date picker, charts, notifications, HTML text view, tooltips |
 | Manuscript text layout | **Ruqoku text engine** (§20.3) | Custom, because the framework lays out horizontal text only |
 | Shaping | HarfRust | OpenType shaping including vertical direction and the `vert`/`vrt2` features |

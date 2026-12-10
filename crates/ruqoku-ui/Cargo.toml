@@ -22,5 +22,5 @@ image.workspace = true
 ashpd.workspace = true
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
 tempfile.workspace = true

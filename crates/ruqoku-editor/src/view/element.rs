@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use gpui_kit::{
     App, Bounds, Element, ElementId, ElementInputHandler, Entity, FontId, GlobalElementId, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, IntoElement, LayoutId, PathBuilder, Pixels, Point, SharedString, Style as GStyle,
+    Hsla, InspectorElementId, LayoutId, PathBuilder, Pixels, Point, SharedString, Style as GStyle,
     TextAlign, TextRun, Window, fill, font, outline, point, px, relative,
 };
 
@@ -142,13 +142,6 @@ pub(super) fn emit_glyphs(
 
 pub(super) struct EditorElement {
     pub view: Entity<EditorView>,
-}
-
-impl IntoElement for EditorElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for EditorElement {

@@ -640,19 +640,19 @@ pub fn run() {
             app_id: Some("ruqoku".into()),
             ..gpui_kit::component::TitleBar::window_options()
         };
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = cx.new(|cx| RuqokuApp::new(reopen, window, cx));
             let v = view.clone();
             window.on_window_should_close(cx, move |window, cx| v.update(cx, |app, cx| app.should_close(window, cx)));
             view
         });
-        match opened {
-            Ok(_) => {}
-            Err(e) => {
+        cx.spawn(async move |cx| {
+            if let Err(e) = opening.await {
                 tracing::error!(error = %e, "could not open the window");
-                cx.quit();
+                cx.update(|cx| cx.quit());
             }
-        }
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

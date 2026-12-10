@@ -150,7 +150,7 @@ impl FolderWatcher {
     pub fn start(root: &Path) -> notify::Result<FolderWatcher> {
         let (tx, rx) = mpsc::channel();
         let config = Config::default().with_follow_symlinks(false);
-        let watcher: Box<dyn Watcher + Send> = match RecommendedWatcher::new(tx.clone(), config)
+        let watcher: Box<dyn Watcher + Send> = match RecommendedWatcher::new(tx.clone(), config.clone())
             .and_then(|mut w| w.watch(root, RecursiveMode::Recursive).map(|()| w))
         {
             Ok(w) => {
