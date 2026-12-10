@@ -1177,10 +1177,10 @@ impl CardsView {
         id: &ItemId,
         c: &Chrome,
         cx: &mut Context<Self>,
-    ) -> (String, gpui_kit::Hsla, Option<(String, usize, usize)>) {
+    ) -> (String, gpui_kit::Hsla, Option<(String, usize, usize)>, Option<TargetStatus>) {
         let p = self.project.read(cx).project();
         let Some(it) = p.item(id) else {
-            return (String::new(), c.muted, None);
+            return (String::new(), c.muted, None, None);
         };
         let basis = p.manifest().primary_count;
         let status_name = it.status.as_deref().and_then(|s| {
@@ -1189,7 +1189,7 @@ impl CardsView {
             Some((all[i].name.clone(), i, all.len()))
         });
         if matches!(it.kind, ItemKind::Image | ItemKind::Webpage) {
-            return (String::new(), c.muted, status_name);
+            return (String::new(), c.muted, status_name, None);
         }
         let is_text = it.kind == ItemKind::Text;
         let is_collection = matches!(self.subject, Subject::Collection(_));
@@ -1214,7 +1214,7 @@ impl CardsView {
             }
         };
         let Some(n) = count else {
-            return ("…".into(), c.muted, status_name);
+            return ("…".into(), c.muted, status_name, None);
         };
         if is_text
             && let Some(t) = target
@@ -1226,9 +1226,9 @@ impl CardsView {
                 TargetStatus::Progress { .. } => c.muted,
             };
             let label = format!("{} / {}", i18n::format_int(n), i18n::format_int(t.chars()));
-            return (label, tone, status_name);
+            return (label, tone, status_name, Some(status));
         }
-        (i18n::format_int(n), c.muted, status_name)
+        (i18n::format_int(n), c.muted, status_name, None)
     }
 
     fn render_rubber_band(&self, c: &Chrome) -> Option<Div> {
@@ -1299,7 +1299,7 @@ impl CardsView {
             (display_title(it, lang), it.title.trim().is_empty(), it.kind, label_color, keywords, drag_label)
         };
 
-        let (count_label, count_tone, status_name) = self.card_footer_info(id, c, cx);
+        let (count_label, count_tone, status_name, progress) = self.card_footer_info(id, c, cx);
         let selected = self.selection.contains(id);
         let editing_title = match &self.editing {
             Some(CardEdit::Title { item, input, .. }) if item == id => Some(input.clone()),
@@ -1328,15 +1328,9 @@ impl CardsView {
         let body_lh = px(body_lh_f);
         // As many whole lines of synopsis as the card holds under a one-line
         // title and above the footer, so none is cut through.
-        let body_lines = (((h - 82.0 * scale) / body_lh_f).floor() as usize).max(1);
+        let body_lines = (((h - 86.0 * scale) / body_lh_f).floor() as usize).max(1);
         let radius = px((8.0 * scale).max(3.0));
         let stripe_w = px((4.0 * scale).max(2.0));
-        // Keyword chips are short bars on the trailing edge, across from the
-        // label's stripe on the leading one, so they never read as the
-        // label's dot that the tree shows.
-        let chip_w = px((3.0 * scale).max(2.0));
-        let chip_h = px((14.0 * scale).max(6.0));
-        let chip_gap = px((3.0 * scale).max(1.0));
 
         let id_icon = id.clone();
         let icon_el = div()
@@ -1388,23 +1382,6 @@ impl CardsView {
                 .into_any_element(),
         };
 
-        let chips: Vec<AnyElement> = keywords
-            .into_iter()
-            .enumerate()
-            .map(|(ki, (name, color))| {
-                div()
-                    .id(SharedString::from(format!("card-kw-{id}-{ki}")))
-                    .w(chip_w)
-                    .h(chip_h)
-                    .flex_none()
-                    .when(rtl, |d| d.rounded_r(px(2.0)))
-                    .when(!rtl, |d| d.rounded_l(px(2.0)))
-                    .bg(color)
-                    .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-                    .into_any_element()
-            })
-            .collect();
-
         let header = div()
             .flex()
             .items_start()
@@ -1414,12 +1391,6 @@ impl CardsView {
             .pb(pad_y * 0.5)
             .child(icon_el)
             .child(title_el);
-        // §6.2: the chips run down the trailing edge from the title's line.
-        let chips = (!chips.is_empty()).then(|| {
-            let column = div().absolute().top(pad_y * 1.5).flex().flex_col().gap(chip_gap).children(chips);
-            if rtl { column.left_0() } else { column.right_0() }
-        });
-
         let id_body = id.clone();
         let body: AnyElement = match (editing_synopsis, thumb) {
             (None, Some(thumb)) => {
@@ -1526,30 +1497,80 @@ impl CardsView {
             }
         };
 
-        let has_footer = !count_label.is_empty() || status_name.is_some();
+        let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
+        let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
+        let inner_w = px(w) - pad_x * 2.0 - if stripe.is_some() { stripe_w } else { px(0.0) };
+
+        // §6.2: keyword chips sit at the footer's trailing end, by the status:
+        // each a dot and its name, as in the inspector, so the colour explains
+        // itself. A card too narrow for the names keeps the dots alone.
+        let gap = px((6.0 * scale).max(2.0));
+        let chip_size = body_size * 0.88;
+        let dot = px((5.0 * scale).max(3.0));
+        let (named_gap, dot_gap) = (px((5.0 * scale).max(2.0)), px((3.0 * scale).max(1.0)));
+        let est = |s: &str, size: Pixels| size * s.chars().map(|ch| if ch.is_ascii() { 0.52 } else { 1.0 }).sum::<f32>();
+        let status_w = status_name.as_ref().map_or(px(0.0), |(st, ..)| est(st, body_size) + px((14.0 * scale).max(4.0)));
+        let room = inner_w - est(&count_label, body_size) - status_w - gap * 2.0;
+        let n = keywords.len() as f32;
+        let named_w = keywords.iter().map(|(name, _)| dot + dot_gap + est(name, chip_size)).fold(px(0.0), |a, b| a + b)
+            + named_gap * (n - 1.0).max(0.0);
+        let dots_w = dot * n + dot_gap * (n - 1.0).max(0.0);
+        let named = named_w <= room;
+        let keyword_row = (!keywords.is_empty() && (named || dots_w <= room)).then(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .justify_end()
+                .items_center()
+                .gap(if named { named_gap } else { dot_gap })
+                .overflow_hidden()
+                .children(keywords.into_iter().enumerate().map(|(ki, (name, color))| {
+                    let tip = name.clone();
+                    div()
+                        .id(SharedString::from(format!("card-kw-{id}-{ki}")))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(dot_gap)
+                        .text_size(chip_size)
+                        .text_color(c.muted)
+                        .child(div().size(dot).flex_none().rounded_full().bg(color))
+                        .when(named, |d| d.child(name))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                }))
+        });
+
+        let has_footer = !count_label.is_empty() || status_name.is_some() || keyword_row.is_some();
         let footer = div()
             .flex()
             .items_center()
             .justify_between()
-            .gap(px((8.0 * scale).max(2.0)))
+            .gap(gap)
             .px(pad_x)
-            .py(px((4.0 * scale).max(2.0)))
-            .pb(px((6.0 * scale).max(2.0)))
+            .pt(px((4.0 * scale).max(2.0)))
+            .pb(px((10.0 * scale).max(3.0)))
             .text_size(body_size)
             .child(div().flex_none().text_color(count_tone).child(count_label))
+            .children(keyword_row)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
                     widgets::status_pill(c, st, rank, count)
-                        .min_w_0()
-                        .truncate()
+                        .flex_none()
                         .px(px((6.0 * scale).max(2.0)))
                         .rounded(px((4.0 * scale).max(2.0)))
                         .text_size(body_size),
                 )
             });
+        // TG-5: the target's progress as a hairline along the card's foot.
+        let progress_bar = progress.map(|status| {
+            let bar = widgets::target_bar(status, Some(inner_w.as_f32()), (2.0 * scale).max(1.0), c)
+                .absolute()
+                .bottom(px((5.0 * scale).max(2.0)));
+            let inset = pad_x + if stripe.is_some() { stripe_w } else { px(0.0) };
+            if rtl { bar.right(inset) } else { bar.left(inset) }
+        });
 
-        let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
-        let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
         let dragged = self.targets(id);
 
         let (id_click, id_right, id_menu, id_grab) = (id.clone(), id.clone(), id.clone(), id.clone());
@@ -1590,7 +1611,7 @@ impl CardsView {
                     .child(body)
                     .when(has_footer, |d| d.child(footer)),
             )
-            .children(chips)
+            .children(progress_bar)
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.card_click(&id_click, ev, window, cx);
             }))

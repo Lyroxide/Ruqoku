@@ -169,8 +169,8 @@ pub struct TreeView {
     cursor: Option<ItemId>,
     anchor: Option<ItemId>,
     current: Option<ItemId>,
-    /// The cards or outline rows chosen in the active pane, marked so the
-    /// tree follows the board or table.
+    /// The container the active pane lays out and the cards or rows chosen
+    /// in it, marked so the tree says what the pane shows.
     shown: Vec<ItemId>,
     renaming: Option<Renaming>,
     rows: Vec<(ItemId, usize)>,
@@ -1362,6 +1362,7 @@ impl TreeView {
                 .mx_1()
                 .px_1()
                 .pl(px(indent))
+                .pr_2()
                 .rounded(px(6.0))
                 .flex()
                 .items_center()

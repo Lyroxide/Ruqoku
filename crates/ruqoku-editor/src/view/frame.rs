@@ -434,6 +434,7 @@ impl EditorView {
         let paper = look.as_ref().map(|l| {
             let (i0, i1) = (g.origin_inline - pad, g.origin_inline + g.style.line_length + pad);
             let r = match self.mode {
+                _ if !l.sheet => bounds,
                 WritingMode::Horizontal => Bounds::from_corners(
                     point(px(i0), bounds.top()),
                     point(px(i1), bounds.bottom()),

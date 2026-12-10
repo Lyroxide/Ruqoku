@@ -52,8 +52,10 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     let mut a: Hsla = rgb(accent).into();
     if dark {
-        // Lifted on dark surfaces, where the same shade sinks into them.
-        a.l = (a.l + 0.16).min(0.78);
+        // Lifted on dark surfaces, where the same shade sinks into them, and
+        // a little quieter, so it doesn't glare.
+        a.l = (a.l + 0.1).min(0.7);
+        a.s *= 0.85;
     }
     Theme::update(cx, |t| {
         washi(t, dark);
@@ -133,7 +135,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.skeleton = c(hover);
     k.scrollbar_thumb = c(muted).opacity(0.45);
     k.scrollbar_thumb_hover = c(muted).opacity(0.7);
-    k.overlay = gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, if dark { 0.5 } else { 0.3 });
+    k.overlay = gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, if dark { 0.55 } else { 0.42 });
 }
 
 pub struct Chrome {

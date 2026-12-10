@@ -481,26 +481,41 @@ pub fn placeholder<V: 'static, I: Placeholder>(
     })
 }
 
-/// The pill naming the status at `rank` of `count`. The first, not yet
-/// started, is an empty outline. Those between are the work in hand, in
-/// washes of the accent that deepen in their order, as a target's bar fills
-/// (TG-5). The last, done, takes the success colour's soft wash, so finished
-/// work is marked without pulling the eye from what is still in progress.
-pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
-    let pill = div().px_1p5().rounded(px(4.0)).border_1().text_xs().child(name.into());
+/// The colour the status at `rank` of `count` is named in. The first, not
+/// yet started, is muted. Those between are the work in hand, moving toward
+/// the accent in their order, as a target's bar fills (TG-5). The last,
+/// done, takes the success colour, so finished work reads as settled
+/// rather than pulling the eye from what is still in progress.
+pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     let last = count.saturating_sub(1);
     if rank == 0 && last > 0 {
-        return pill.border_color(c.fg.opacity(0.22)).text_color(c.muted);
+        return c.muted;
     }
     if rank >= last {
-        let bg = c.success.opacity(0.16);
-        return pill.bg(bg).border_color(bg).text_color(c.success);
+        return c.success;
     }
+    blend_hsla(blend_hsla(c.fg, c.accent, 0.55), c.accent, status_step(rank, last))
+}
+
+/// How far along the statuses between the first and the last `rank` is, 0 to 1.
+fn status_step(rank: usize, last: usize) -> f32 {
     let between = last - 1;
-    let t = if between > 1 { (rank - 1) as f32 / (between - 1) as f32 } else { 1.0 };
-    let bg = c.accent.opacity(0.08 + 0.1 * t);
-    let fg = blend_hsla(blend_hsla(c.fg, c.accent, 0.35), c.accent, t);
-    pill.bg(bg).border_color(bg).text_color(fg)
+    if between > 1 { (rank - 1) as f32 / (between - 1) as f32 } else { 1.0 }
+}
+
+/// The pill naming the status at `rank` of `count`, in its
+/// [`status_tone`]: an empty outline for the first, and washes of the tone
+/// for the rest, deepening along the work in hand.
+pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
+    let pill = div().px_1p5().rounded(px(4.0)).border_1().text_xs().child(name.into());
+    let tone = status_tone(c, rank, count);
+    let last = count.saturating_sub(1);
+    if rank == 0 && last > 0 {
+        return pill.border_color(c.fg.opacity(0.22)).text_color(tone);
+    }
+    let wash = if rank >= last { 0.16 } else { 0.12 + 0.12 * status_step(rank, last) };
+    let bg = tone.opacity(wash);
+    pill.bg(bg).border_color(bg).text_color(tone)
 }
 
 fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {

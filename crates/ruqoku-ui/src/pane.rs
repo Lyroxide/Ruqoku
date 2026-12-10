@@ -295,13 +295,22 @@ impl Pane {
         }
     }
 
-    /// The cards or rows selected in a Cards or Outline view; empty in other views.
-    pub fn picked(&self, cx: &App) -> Vec<ItemId> {
-        match &self.content {
-            PaneContent::Cards { view, .. } => view.read(cx).selection(),
-            PaneContent::Outline { view, .. } => view.read(cx).selection(),
+    /// What the tree marks for this pane beside its item: the one container
+    /// a Continuous, Cards or Outline view shows, and the cards or rows
+    /// chosen in it.
+    pub fn marked(&self, cx: &App) -> Vec<ItemId> {
+        let (subject, picked) = match &self.content {
+            PaneContent::Cards { subject, view } => (subject, view.read(cx).selection()),
+            PaneContent::Outline { subject, view } => (subject, view.read(cx).selection()),
+            PaneContent::Continuous { subject, .. } => (subject, Vec::new()),
+            _ => return Vec::new(),
+        };
+        let mut out = match subject {
+            Subject::Items(items) if items.len() == 1 => items.clone(),
             _ => Vec::new(),
-        }
+        };
+        out.extend(picked);
+        out
     }
 
     /// The items a Continuous view stitches; empty in other views or when showing a collection.
@@ -2372,7 +2381,9 @@ impl Pane {
         };
         let view_button = |id: &'static str, icon: AssetIcon, key: &str, active: bool, cx: &mut Context<Self>| {
             let name = cx.lang().t(key);
-            widgets::segment(Button::new(id).small().px_1p5(), active, cx)
+            // As tall as a small button, with the icon a size up from a
+            // small one's, so the four views tell apart at a glance.
+            widgets::segment(Button::new(id).with_size(gpui_kit::component::Size::Size(px(24.0))), active, cx)
                 .icon(Icon::from(icon))
                 .tooltip(name.clone())
                 .accessibility_label(name)
@@ -2518,6 +2529,7 @@ impl Pane {
         let expand_all = Button::new("outline-expand-all")
             .ghost()
             .xsmall()
+            .icon(AssetIcon::ChevronsUpDown)
             .label(lang.t("outline.expand_all"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_exp.update(cx, |v, cx| v.expand_all(cx));
@@ -2526,6 +2538,7 @@ impl Pane {
         let collapse_all = Button::new("outline-collapse-all")
             .ghost()
             .xsmall()
+            .icon(AssetIcon::ChevronsDownUp)
             .label(lang.t("outline.collapse_all"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_col.update(cx, |v, cx| v.collapse_all(cx));
@@ -3027,7 +3040,7 @@ impl Render for Pane {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
                     .child(view_switch)
                     .child(menu),
             );
@@ -3088,7 +3101,7 @@ impl Render for Pane {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
                     .child(view_switch)
                     .child(menu),
             );
@@ -3105,7 +3118,7 @@ impl Render for Pane {
             let view_switch = self.view_switch(cx);
             let mode_button = mode.map(|m| self.mode_button(m, cx));
             let header = header.child(title).child(
-                div().flex_none().flex().items_center().gap_2().child(view_switch).children(mode_button).child(menu),
+                div().flex_none().flex().items_center().gap_3().child(view_switch).children(mode_button).child(menu),
             );
             return root.child(header).child(div().flex_1().min_h_0().child(view));
         }
@@ -3167,7 +3180,7 @@ impl Render for Pane {
                 .child(
                     header
                         .child(title)
-                        .child(div().flex_none().flex().items_center().gap_2().children(view_switch).child(menu)),
+                        .child(div().flex_none().flex().items_center().gap_3().children(view_switch).child(menu)),
                 )
                 .child(
                     div()
@@ -3198,7 +3211,7 @@ impl Render for Pane {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_3()
                 .child(view_switch)
                 .child(self.mode_button(mode, cx))
                 .child(menu),

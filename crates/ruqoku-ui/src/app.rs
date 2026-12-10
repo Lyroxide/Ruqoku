@@ -585,11 +585,25 @@ fn install_keymap(cx: &mut App) {
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Image, ImageOff, RotateCcw, Bookmark, PenLine, ScrollText, LayoutGrid, ListTree, Trash, ZoomIn]
+    [
+        Image,
+        ImageOff,
+        RotateCcw,
+        Bookmark,
+        PenLine,
+        ScrollText,
+        LayoutGrid,
+        ListTree,
+        Trash,
+        ZoomIn,
+        ChevronsUpDown,
+        ChevronsDownUp
+    ]
 );
 
 /// The components' icons, with the Lucide icons Ruqoku adds for image items
-/// and bookmarks (§12.2, §12.3), the pane's views, the trash and zoom.
+/// and bookmarks (§12.2, §12.3), the pane's views, the trash, zoom and the
+/// outline's expand and collapse.
 struct AppAssets;
 
 /// Ruqoku's seal, 刻 cut as lines, drawn in the interface (docs/logo.svg).

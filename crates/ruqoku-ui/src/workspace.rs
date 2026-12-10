@@ -618,10 +618,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Marks the active pane's chosen cards or outline rows in the tree.
+    /// Marks in the tree what the active pane shows (§4.3): the container
+    /// it lays out and the cards or rows chosen in it.
     fn mark_picked(&mut self, cx: &mut Context<Self>) {
-        let picked = self.active_pane().read(cx).picked(cx);
-        self.tree.update(cx, |t, cx| t.set_shown(picked, cx));
+        let marked = self.active_pane().read(cx).marked(cx);
+        self.tree.update(cx, |t, cx| t.set_shown(marked, cx));
     }
 
     fn update_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {

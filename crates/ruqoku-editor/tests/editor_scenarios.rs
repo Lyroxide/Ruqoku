@@ -1296,7 +1296,7 @@ fn a_look_paints_only_a_centred_column_of_paper(cx: &mut TestAppContext) {
     let m = model(cx, "一行目", plain_assists());
     for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
         let ed = open(cx, std::slice::from_ref(&m), mode);
-        look(cx, &ed, |_| {});
+        look(cx, &ed, |p| p.backdrop = ruqoku_core::focus::Backdrop::Color(0x404040));
         let quads = ed.with(cx, |w, cx| {
             frame(w, cx);
             let k = w.scale_factor();
@@ -1324,6 +1324,25 @@ fn a_look_paints_only_a_centred_column_of_paper(cx: &mut TestAppContext) {
         let c = ed.caret_rect(cx).center();
         let (cx_, cy) = (c.x.as_f32(), c.y.as_f32());
         assert!(x < cx_ && cx_ < x + w && y < cy && cy < y + h, "{mode:?}: the text is on the paper");
+    }
+}
+
+#[gpui::test]
+fn paper_on_its_own_colour_fills_the_editor(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "一行目", plain_assists());
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        look(cx, &ed, |p| p.backdrop = ruqoku_core::focus::Backdrop::Color(p.paper));
+        let quads = ed.with(cx, |w, cx| {
+            frame(w, cx);
+            let k = w.scale_factor();
+            w.painted_quads().iter().map(|q| (q.bounds.size.width.0 / k, q.bounds.size.height.0 / k)).collect::<Vec<_>>()
+        });
+        assert!(
+            quads.iter().any(|&(w, h)| w >= SIZE.0 && h >= SIZE.1),
+            "{mode:?}: the paper is the whole editor, with no edge on the backdrop: {quads:?}"
+        );
     }
 }
 

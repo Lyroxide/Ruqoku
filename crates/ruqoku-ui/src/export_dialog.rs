@@ -517,15 +517,17 @@ impl Render for ExportDialog {
             .gap_1()
             .child(Input::new(&self.template).small().aria_label(lang.t("export.names")))
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.names_hint")));
+        // The blank lines and the line between documents are two decisions,
+        // each on its own row.
         let separator = div()
             .flex_1()
             .flex()
             .items_center()
             .gap_2()
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.blank_lines")))
-            .child(blank)
-            .child(div().text_xs().text_color(c.muted).child(lang.t("export.line")))
-            .child(div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line"))));
+            .child(blank);
+        let separator_line =
+            div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line")));
         // What to export, then how its text is written, then how it's put
         // into files: three groups under hairlines rather than one long stack.
         let group = |heading: &str| {
@@ -549,7 +551,8 @@ impl Render for ExportDialog {
                 group("export.group.text")
                     .child(row("export.profile", menu(profile)))
                     .child(row("export.titles", menu(titles)))
-                    .child(row("export.separator", separator.into_any_element())),
+                    .child(row("export.separator", separator.into_any_element()))
+                    .child(row("export.line", separator_line.into_any_element())),
             )
             .child(
                 group("export.group.files")

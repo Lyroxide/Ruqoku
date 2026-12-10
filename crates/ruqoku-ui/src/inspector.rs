@@ -949,14 +949,12 @@ impl Inspector {
             }
         });
         let label = |s: String| widgets::section_label(s, &c).pb_0p5();
-        // Each text lies on a soft sheet that shows where to write, raised
-        // and edged while it's being edited.
+        // Each text is framed by a hairline on the panel, so it reads as a
+        // place to write without a bright slab beside the manuscript; it is
+        // raised while it's being edited.
         let field = |state: &Entity<TextareaState>| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
-            (
-                if focused { c.raised } else { c.raised.opacity(0.6) },
-                if focused { c.border } else { c.border.opacity(0.0) },
-            )
+            (if focused { c.raised } else { c.raised.opacity(0.0) }, c.border)
         };
         let (synopsis_bg, synopsis_edge) = field(&self.synopsis);
         let (notes_bg, notes_edge) = field(&self.notes);
@@ -1053,10 +1051,16 @@ impl Inspector {
                 None => (none.clone(), None),
             },
         };
-        let status_text = match &status_now {
-            None => mixed.clone(),
-            Some(None) => none.clone(),
-            Some(Some(s)) => m.status(s).map(|s| s.name.clone()).unwrap_or_else(|| none.clone()),
+        let (status_text, status_dot) = match &status_now {
+            None => (mixed.clone(), None),
+            Some(None) => (none.clone(), None),
+            Some(Some(s)) => match m.statuses.iter().position(|st| st.id == *s) {
+                Some(rank) => (
+                    m.statuses[rank].name.clone(),
+                    Some(widgets::status_tone(&c, rank, m.statuses.len())),
+                ),
+                None => (none.clone(), None),
+            },
         };
         let weak = cx.entity().downgrade();
         let pick = move |change: MetaChange, cx: &mut App| {
@@ -1076,7 +1080,7 @@ impl Inspector {
         });
         let (pick2, none2) = (pick.clone(), none.clone());
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-        let status_menu = widgets::field_select("insp-status", status_text, None, cx).dropdown_menu(move |menu, _, _| {
+        let status_menu = widgets::field_select("insp-status", status_text, status_dot, cx).dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
                 &none2,

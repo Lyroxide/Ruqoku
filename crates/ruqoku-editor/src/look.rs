@@ -2,7 +2,7 @@
 
 use gpui_kit::{Hsla, rgb};
 
-use ruqoku_core::focus::{Dimming, FocusPreset};
+use ruqoku_core::focus::{Backdrop, Dimming, FocusPreset};
 use ruqoku_core::font::FamilyId;
 
 /// How much of the ink is left on dimmed text (FM-4).
@@ -24,6 +24,9 @@ pub struct Look {
     pub line_length: u32,
     /// Paper beside the text on either side, in characters.
     pub margin: f32,
+    /// Whether the paper is a sheet on its backdrop. Paper over a backdrop
+    /// of its own colour is the whole screen instead, with no edges to draw.
+    pub sheet: bool,
     /// ED-21, in place of the setting.
     pub typewriter: bool,
     pub dimming: Dimming,
@@ -41,6 +44,7 @@ impl From<&FocusPreset> for Look {
             line_spacing: p.line_spacing,
             line_length: u32::from(p.paper_width),
             margin: p.margin,
+            sheet: p.paper_opacity < 100 || p.backdrop != Backdrop::Color(p.paper),
             typewriter: p.typewriter,
             dimming: p.dimming,
         }
