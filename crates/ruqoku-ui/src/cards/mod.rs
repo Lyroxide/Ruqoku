@@ -1353,7 +1353,9 @@ impl CardsView {
                 .id(SharedString::from(format!("card-title-{id}")))
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .overflow_hidden()
+                .text_ellipsis()
+                .line_clamp(2)
                 .text_size(title_size)
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(if title_empty { c.muted } else { c.fg })
@@ -1374,10 +1376,9 @@ impl CardsView {
             .map(|(ki, (name, color))| {
                 div()
                     .id(SharedString::from(format!("card-kw-{id}-{ki}")))
-                    .w(chip_sz * 1.75)
-                    .h(chip_sz * 0.625)
+                    .w(chip_sz * 0.5)
+                    .h(chip_sz * 1.75)
                     .flex_none()
-                    .rounded(px((2.0 * scale).max(1.0)))
                     .bg(color)
                     .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     .into_any_element()
@@ -1386,14 +1387,25 @@ impl CardsView {
 
         let header = div()
             .flex()
-            .items_center()
+            .items_start()
             .gap(px((6.0 * scale).max(2.0)))
             .px(pad_x)
             .pt(pad_y * 1.5)
             .pb(pad_y * 0.5)
             .child(icon_el)
-            .child(title_el)
-            .when(!chips.is_empty(), |d| d.child(div().flex().items_center().gap_1().flex_none().children(chips)));
+            .child(title_el);
+        // §6.2: keyword chips sit on the trailing edge, like index tabs,
+        // across from the label's stripe on the leading one.
+        let chips = (!chips.is_empty()).then(|| {
+            let col = div()
+                .absolute()
+                .top(pad_y * 1.5)
+                .flex()
+                .flex_col()
+                .gap(px((2.0 * scale).max(1.0)))
+                .children(chips);
+            if rtl { col.left_0() } else { col.right_0() }
+        });
 
         let id_body = id.clone();
         let body: AnyElement = match (editing_synopsis, thumb) {
@@ -1542,7 +1554,6 @@ impl CardsView {
             .flex_col()
             .relative()
             .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
-            .when(selected, |d| d.child(div().absolute().inset_0().bg(c.selected.opacity(0.3))))
             .when_some(stripe, |d, col| {
                 let bar = div().absolute().top_0().bottom_0().w(stripe_w).bg(col);
                 d.child(if rtl { bar.right_0() } else { bar.left_0() })
@@ -1558,6 +1569,7 @@ impl CardsView {
                     .child(body)
                     .when(has_footer, |d| d.child(footer)),
             )
+            .children(chips)
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.card_click(&id_click, ev, window, cx);
             }))

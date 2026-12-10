@@ -526,7 +526,7 @@ pub fn seal(size: f32) -> Div {
         .items_center()
         .justify_center()
         .rounded(px((size * 0.22).round()))
-        .bg(gpui_kit::rgb(0xC8372D))
+        .bg(gpui_kit::rgb(0xA9473C))
         .child(
             gpui_kit::svg()
                 .path(crate::app::SEAL_MARK)
@@ -555,6 +555,9 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
             .shadow(chosen),
     )
     .selected(chosen)
+    // Every segment has the edge, so choosing one doesn't shift the others.
+    .border_1()
+    .border_color(if chosen { c.fg.opacity(0.13) } else { clear })
 }
 
 /// A value picker drawn as a field: an optional colour dot and the value at

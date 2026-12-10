@@ -222,6 +222,9 @@ fn single_line_synopsis(raw: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// The widest the title column grows to fill the pane.
+const TITLE_MEASURE: f32 = 680.0;
+
 pub struct OutlineView {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
@@ -369,7 +372,9 @@ impl OutlineView {
         if spare > 0.0
             && let Some(title) = cols.iter_mut().find(|s| s.column == OutlineColumn::Title)
         {
-            title.width += spare;
+            // The title takes the spare width, but only up to a line's
+            // measure: wider, the values drift away from the rows they're on.
+            title.width = (title.width + spare).min(title.width.max(TITLE_MEASURE));
         }
         cols
     }
@@ -2020,6 +2025,9 @@ impl OutlineView {
         let include_in_export = snap.include_in_export;
         let created = snap.created;
         let right = col.is_right_aligned_for(&manifest.custom_fields);
+        // An unset value's dash only marks the cell as clickable; it stays
+        // out of the way of the values around it.
+        let unset = c.muted.opacity(0.45);
         let base = div()
             .w(px(spec.width))
             .flex_none()
@@ -2144,7 +2152,7 @@ impl OutlineView {
                                             .min_w_0()
                                             .truncate()
                                             .text_xs()
-                                            .text_color(if label.is_some() { c.fg } else { c.muted })
+                                            .text_color(if label.is_some() { c.fg } else { unset })
                                             .child(text),
                                     ),
                             )
@@ -2208,13 +2216,16 @@ impl OutlineView {
                             .xsmall()
                             .w_full()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(if status.is_some() { c.fg } else { c.muted })
-                                    .child(text),
+                                // A set status is a pill, as on the cards (§6.2).
+                                div().flex_1().min_w_0().flex().child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .when(status.is_some(), |d| d.px_1p5().rounded(px(4.0)).bg(c.track))
+                                        .text_color(if status.is_some() { c.fg.opacity(0.85) } else { unset })
+                                        .child(text),
+                                ),
                             )
                             .dropdown_menu(move |menu, _, cx| {
                                 let Some(v) = weak_m.upgrade() else { return menu };
@@ -2340,7 +2351,7 @@ impl OutlineView {
                                     .justify_end()
                                     .cursor_pointer()
                                     .text_xs()
-                                    .text_color(if target.is_some() { c.fg } else { c.muted })
+                                    .text_color(if target.is_some() { c.fg } else { unset })
                                     .hover(|d| d.bg(c.hover))
                                     .child(label)
                                     .on_click(cx.listener(move |this, _, window, cx| {

@@ -63,9 +63,15 @@ impl EditorView {
         let margin = (size * 2.0).max(24.0);
         let pad = look.map_or(0.0, |l| l.margin * size);
         let avail = match self.mode {
-            WritingMode::Horizontal => bounds.size.width.as_f32(),
-            WritingMode::Vertical => bounds.size.height.as_f32(),
-        } - 2.0 * (margin + pad);
+            // Beside horizontal lines, margins in proportion to the pane, so
+            // the text of a half-width pane still sits on a page rather than
+            // running to its edges.
+            WritingMode::Horizontal => {
+                let width = bounds.size.width.as_f32();
+                width - 2.0 * (margin.max(width * 0.08) + pad)
+            }
+            WritingMode::Vertical => bounds.size.height.as_f32() - 2.0 * (margin + pad),
+        };
         let cell = size * (1.0 + ap.letter_spacing);
         let (n, fit) = match look {
             Some(l) => (l.line_length, true),

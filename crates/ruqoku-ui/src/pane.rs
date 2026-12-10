@@ -2324,7 +2324,7 @@ impl Pane {
         ] {
             let chosen = m == mode;
             group = group.child(
-                widgets::segment(Button::new(id).xsmall().compact(), chosen, cx)
+                widgets::segment(Button::new(id).small().px_2(), chosen, cx)
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))
                     .tooltip(tip.clone())
@@ -2363,8 +2363,8 @@ impl Pane {
         };
         let view_button = |id: &'static str, icon: AssetIcon, key: &str, active: bool, cx: &mut Context<Self>| {
             let name = cx.lang().t(key);
-            widgets::segment(Button::new(id).xsmall().px_1p5(), active, cx)
-                .icon(Icon::from(icon).xsmall())
+            widgets::segment(Button::new(id).small().px_1p5(), active, cx)
+                .icon(Icon::from(icon).small())
                 .tooltip(name.clone())
                 .accessibility_label(name)
                 .role(Role::RadioButton)
@@ -2989,6 +2989,8 @@ impl Render for Pane {
             return root.child(div().flex_1().min_h_0().child(editor)).children(find);
         }
         let menu = self.pane_menu(cx);
+        // Beside the active pane, the others' headers sit back (PN-4).
+        let behind = self.can_close && !self.marked;
         let header = div()
             .h(px(34.0))
             .px_3()
@@ -2998,7 +3000,7 @@ impl Render for Pane {
             .gap_2()
             .border_b_1()
             .border_color(c.border)
-            .bg(c.bg)
+            .bg(if behind { c.sidebar } else { c.bg })
             .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
                 this.focus(window, cx);
                 cx.emit(PaneEvent::Dropped(d.items.clone()));
@@ -3016,7 +3018,7 @@ impl Render for Pane {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .child(view_switch)
                     .child(menu),
             );
@@ -3077,7 +3079,7 @@ impl Render for Pane {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .child(view_switch)
                     .child(menu),
             );
@@ -3094,7 +3096,7 @@ impl Render for Pane {
             let view_switch = self.view_switch(cx);
             let mode_button = mode.map(|m| self.mode_button(m, cx));
             let header = header.child(title).child(
-                div().flex_none().flex().items_center().gap_1().child(view_switch).children(mode_button).child(menu),
+                div().flex_none().flex().items_center().gap_2().child(view_switch).children(mode_button).child(menu),
             );
             return root.child(header).child(div().flex_1().min_h_0().child(view));
         }
@@ -3150,7 +3152,7 @@ impl Render for Pane {
                 .child(
                     header
                         .child(title)
-                        .child(div().flex_none().flex().items_center().gap_1().children(view_switch).child(menu)),
+                        .child(div().flex_none().flex().items_center().gap_2().children(view_switch).child(menu)),
                 )
                 .child(
                     div()
@@ -3181,7 +3183,7 @@ impl Render for Pane {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap_2()
                 .child(view_switch)
                 .child(self.mode_button(mode, cx))
                 .child(menu),
@@ -3197,15 +3199,20 @@ impl Render for Pane {
             )
         });
         let zoom_label = format!("{}%", (zoom * 100.0).round() as i32);
+        // The footer sits on the editor's paper, so the page runs down to the
+        // status bar instead of ending in a second bar above it.
+        let paper = {
+            let cfg = cx.global::<ruqoku_editor::EditorConfig>();
+            let s = cfg.settings();
+            (if cfg.dark() { s.palette_dark } else { s.palette_light }).colors().0
+        };
         let footer = div()
-            .h(px(26.0))
-            .px_3()
+            .h(px(28.0))
+            .px_4()
             .flex()
             .items_center()
             .justify_between()
-            .border_t_1()
-            .border_color(c.border)
-            .bg(c.bg)
+            .bg(gpui_kit::rgb(paper))
             .text_xs()
             .text_color(c.muted)
             .child(

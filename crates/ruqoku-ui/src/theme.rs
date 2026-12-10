@@ -76,9 +76,9 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
 fn washi(t: &mut Theme, dark: bool) {
     let c = |v: u32| -> Hsla { rgb(v).into() };
     let (frame, side, page, surround, border, hover, fg, muted, popover) = if dark {
-        (0x161513, 0x1B1A18, 0x201F1D, 0x1C1B19, 0x2F2D29, 0x2A2825, 0xE7E2D9, 0x9E978B, 0x262421)
+        (0x161513, 0x1B1A18, 0x201F1D, 0x1C1B19, 0x2F2D29, 0x2A2825, 0xE7E2D9, 0xA9A296, 0x262421)
     } else {
-        (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x776F64, 0xFFFDF9)
+        (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x6A6257, 0xFFFDF9)
     };
     let k = &mut t.colors;
     k.background = c(page);
@@ -114,7 +114,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.secondary_active = c(if dark { 0x3A3732 } else { 0xDAD4C9 });
     k.secondary_foreground = c(fg);
     k.tab_bar = c(side);
-    k.tab_bar_segmented = c(if dark { 0x161513 } else { 0xE6E2D8 });
+    k.tab_bar_segmented = c(if dark { 0x141311 } else { 0xE4DFD5 });
     k.tab = c(side);
     k.tab_active = c(page);
     k.tab_foreground = c(muted);

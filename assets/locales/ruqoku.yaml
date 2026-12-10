@@ -332,6 +332,8 @@ export.summary: {en: "{n} files, {chars}", ja: "{n}個のファイル、{chars}"
 export.problems: {en: "{n} problems", ja: "{n}件の問題"}
 export.confirm: {en: "Export…", ja: "書き出す…"}
 export.preview: {en: "Files to write", ja: "書き出されるファイル"}
+export.group.text: {en: "Text", ja: "本文"}
+export.group.files: {en: "Files", ja: "ファイル"}
 export.pick: {en: "Export here", ja: "ここに書き出す"}
 export.overwrite: {en: "{n} of the files already exist in {path}. Replace them?", ja: "{path}にはすでに同じ名前のファイルが{n}個あります。置き換えますか？"}
 export.overwrite_go: {en: "Replace", ja: "置き換える"}

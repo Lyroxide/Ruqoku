@@ -59,7 +59,7 @@ pub fn sidebar_tabs<T: 'static>(
                 }
             }));
         // Items dragged over the Collections tab open it, to be dropped on a collection (TR-7).
-        div().flex().flex_1().debug_selector(move || id.to_string()).child(button.flex_1()).when(
+        div().flex().flex_auto().debug_selector(move || id.to_string()).child(button.flex_1()).when(
             which == SidebarTab::Collections && which != current,
             |d| {
                 d.on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, window, cx| {
@@ -72,7 +72,7 @@ pub fn sidebar_tabs<T: 'static>(
     };
     widgets::segment_track(&chrome(cx))
         .flex_1()
-        .mr_1()
+        .mr_2()
         .id("sidebar-tabs")
         .role(Role::RadioGroup)
         .child(tab("sidebar-tree", lang.t("tree.title"), SidebarTab::Tree, cx))

@@ -275,6 +275,7 @@ impl ExportDialog {
             let Some(&row) = rows.get(j) else { break };
             let el = match row {
                 Row::File(i) => div()
+                    .w_full()
                     .h(px(ROW))
                     .px_2()
                     .flex()
@@ -522,20 +523,38 @@ impl Render for ExportDialog {
             .child(blank)
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.line")))
             .child(div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line"))));
+        // What to export, then how its text is written, then how it's put
+        // into files: three groups under hairlines rather than one long stack.
+        let group = |heading: &str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .pt_3()
+                .border_t_1()
+                .border_color(c.border)
+                .child(widgets::section_label(lang.t(heading), &c))
+        };
         let options = div()
             .px_4()
             .py_3()
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap_3()
             .child(row("export.scope", scope.into_any_element()))
-            .child(row("export.profile", profile.into_any_element()))
-            .child(row("export.split", split.into_any_element()))
-            .child(row("export.names", names.into_any_element()))
-            .child(row("export.titles", titles.into_any_element()))
-            .child(row("export.separator", separator.into_any_element()))
-            .child(row("export.line_endings", endings.into_any_element()))
-            .child(row("export.encoding", encoding.into_any_element()));
+            .child(
+                group("export.group.text")
+                    .child(row("export.profile", profile.into_any_element()))
+                    .child(row("export.titles", titles.into_any_element()))
+                    .child(row("export.separator", separator.into_any_element())),
+            )
+            .child(
+                group("export.group.files")
+                    .child(row("export.split", split.into_any_element()))
+                    .child(row("export.names", names.into_any_element()))
+                    .child(row("export.line_endings", endings.into_any_element()))
+                    .child(row("export.encoding", encoding.into_any_element())),
+            );
         let panel = div()
             .key_context(CHOOSER)
             .track_focus(&self.focus)

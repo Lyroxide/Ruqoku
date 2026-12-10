@@ -921,7 +921,7 @@ impl Inspector {
         }
     }
 
-    fn render_synopsis(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_synopsis(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let c = chrome(cx);
         let p = self.project.read(cx).project();
@@ -949,10 +949,17 @@ impl Inspector {
             }
         });
         let label = |s: String| widgets::section_label(s, &c).pb_0p5();
-        // Soft fields: a sheet of the page's paper in the panel, outlined
-        // only once focused.
-        let field = c.raised;
-        let edge = c.border.opacity(0.0);
+        // The text lies on the panel under its label, and becomes a raised
+        // field only while it's being edited.
+        let field = |state: &Entity<TextareaState>| {
+            let focused = state.read(cx).focus_handle(cx).is_focused(window);
+            (
+                if focused { c.raised } else { c.raised.opacity(0.0) },
+                if focused { c.border } else { c.border.opacity(0.0) },
+            )
+        };
+        let (synopsis_bg, synopsis_edge) = field(&self.synopsis);
+        let (notes_bg, notes_edge) = field(&self.notes);
         div()
             .id("inspector-synopsis")
             .size_full()
@@ -974,8 +981,8 @@ impl Inspector {
                         Textarea::new(&self.synopsis)
                             .aria_label(lang.t("inspector.synopsis"))
                             .h_full()
-                            .bg(field)
-                            .border_color(edge)
+                            .bg(synopsis_bg)
+                            .border_color(synopsis_edge)
                             .rounded(px(8.0))
                             .readonly(!ready),
                     ),
@@ -1006,8 +1013,8 @@ impl Inspector {
                         Textarea::new(&self.notes)
                             .aria_label(lang.t("inspector.notes"))
                             .h_full()
-                            .bg(field)
-                            .border_color(edge)
+                            .bg(notes_bg)
+                            .border_color(notes_edge)
                             .rounded(px(8.0))
                             .readonly(!ready),
                     ),
@@ -1297,8 +1304,13 @@ impl Inspector {
                 }
             }
         }
-        let text =
-            |s: String| div().id("value").role(Role::Label).aria_value(s.clone()).text_sm().child(s).into_any_element();
+        // Facts about the item rather than settings of it: a quieter, tighter
+        // block at the end.
+        let info = |key: &'static str, name: String, s: String| {
+            let value =
+                div().id("value").role(Role::Label).aria_value(s.clone()).text_xs().text_color(c.fg.opacity(0.75)).child(s);
+            metadata_row(key, name, value.into_any_element(), &c).min_h(px(22.0))
+        };
         let all_have_text = items.iter().all(|it| it.kind.has_text());
         let any_target = items.iter().any(|it| it.target.is_some());
         let single_target_progress = self.one().and_then(|_| {
@@ -1424,13 +1436,13 @@ impl Inspector {
             .when_some(target_section, |d, t| d.child(rule()).child(t))
             .child(rule())
             .when_some(created, |d, t| {
-                d.child(row("row-created", lang.t("inspector.created"), text(lang.format_timestamp(t))))
+                d.child(info("row-created", lang.t("inspector.created"), lang.format_timestamp(t)))
             })
             .when_some(modified, |d, t| {
-                d.child(row("row-modified", lang.t("inspector.modified"), text(lang.format_timestamp(t))))
+                d.child(info("row-modified", lang.t("inspector.modified"), lang.format_timestamp(t)))
             })
-            .child(row("row-chars-own", lang.t("inspector.chars_own"), text(count(own))))
-            .child(row("row-chars-all", lang.t("inspector.chars_all"), text(count(all))))
+            .child(info("row-chars-own", lang.t("inspector.chars_own"), count(own)))
+            .child(info("row-chars-all", lang.t("inspector.chars_all"), count(all)))
             .into_any_element()
     }
 
@@ -1660,7 +1672,7 @@ fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
 }
 
 impl Render for Inspector {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
         let p = self.project.read(cx).project();
@@ -1708,7 +1720,7 @@ impl Render for Inspector {
         for t in InspectorTab::ALL {
             tabs = tabs.child(
                 widgets::segment(
-                    Button::new(SharedString::from(format!("insp-tab-{}", t.key()))).xsmall().flex_1(),
+                    Button::new(SharedString::from(format!("insp-tab-{}", t.key()))).xsmall().flex_auto(),
                     self.tab == t,
                     cx,
                 )
@@ -1719,7 +1731,7 @@ impl Render for Inspector {
             );
         }
         let body = match self.tab {
-            InspectorTab::Synopsis => self.render_synopsis(cx),
+            InspectorTab::Synopsis => self.render_synopsis(window, cx),
             InspectorTab::Metadata => self.render_metadata(cx),
             InspectorTab::Snapshots => self.render_snapshots(cx),
         };
