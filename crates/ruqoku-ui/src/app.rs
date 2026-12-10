@@ -643,6 +643,10 @@ pub fn run() {
     let app = gpui_kit::application().with_assets(AppAssets);
     app.run(|cx: &mut App| {
         gpui_kit::init(cx);
+        // Grayscale edges. GPUI's subpixel default fringes each stroke in
+        // colour, and dense kanji at the interface's small sizes smear into
+        // the fringes on a display at scale 1.
+        cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Grayscale);
         let (files, settings) = AppFiles::load(AppSettings::path(), Overrides::path());
         let registry = match FontRegistry::bundled() {
             Some(r) => Arc::new(r),

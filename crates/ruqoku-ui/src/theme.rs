@@ -114,7 +114,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.popover_foreground = c(fg);
     // A field's edge a step darker than a divider, so an empty or plain
     // value still reads as a field.
-    k.input = c(if dark { 0x48433C } else { 0xD3CDC1 });
+    k.input = c(if dark { 0x5A544B } else { 0xD3CDC1 });
     k.accent = c(hover);
     // Muted, as §4.11 asks of the semantic colours: done work and a met
     // target read as settled, not as an alert.
@@ -164,10 +164,9 @@ pub fn chrome(cx: &App) -> Chrome {
     let accent = t.colors.primary;
     let dark = t.mode.is_dark();
     let raised: Hsla = if dark { rgb(0x3B3730).into() } else { rgb(0xFFFEFB).into() };
-    // In light, a wash of the accent. On the ink browns any wash of it
-    // turns slate, the one cold surface in the theme, so a chosen row is
-    // a warm step lighter instead, a little above a chosen segment.
-    let selected = if dark { rgb(0x47413A).into() } else { accent.opacity(0.14) };
+    // A wash of the accent, stronger on the dark browns, where a step of
+    // brown alone reads as disabled rather than chosen.
+    let selected = accent.opacity(if dark { 0.28 } else { 0.14 });
     Chrome {
         bg: t.colors.background,
         surround: t.colors.muted,

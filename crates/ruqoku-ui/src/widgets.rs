@@ -537,8 +537,8 @@ pub fn placeholder<V: 'static, I: Placeholder>(
 
 /// The colour the status at `rank` of `count` is named in. The first, not
 /// yet started, is muted. Those between are the work in hand, moving from a
-/// neutral ink to the accent in their order, as a target's bar fills
-/// (TG-5). The last, done, takes the success colour, so finished work reads
+/// greyed accent to the full accent in their order, as a target's bar fills
+/// (TG-5), so even the first of them is told from not started. The last, done, takes the success colour, so finished work reads
 /// as settled rather than pulling the eye from what is still in progress.
 pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     let last = count.saturating_sub(1);
@@ -548,7 +548,7 @@ pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     if rank >= last {
         return c.success;
     }
-    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, status_step(rank, last))
+    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, 0.4 + 0.6 * status_step(rank, last))
 }
 
 /// How far along the statuses between the first and the last `rank` is, 0 to 1.
@@ -703,6 +703,38 @@ pub fn segment_track(c: &Chrome) -> Div {
     div().flex().items_center().gap(px(1.0)).p(px(2.0)).rounded(px(7.0)).bg(c.track)
 }
 
+/// A panel's tab strip, the full height of its band. Its tabs pick what
+/// the panel shows, so they are plain labels with an underline, unlike the
+/// segmented controls that pick how a view shows its content.
+pub fn panel_tabs() -> Div {
+    div().flex().h_full().gap_2()
+}
+
+/// One tab of [`panel_tabs`]: `b` as a plain label, muted until chosen,
+/// then inked and underlined on the band's lower edge.
+pub fn panel_tab(b: Button, chosen: bool, cx: &App) -> Div {
+    let c = crate::theme::chrome(cx);
+    let clear = c.fg.opacity(0.0);
+    let b = b
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(clear)
+                .foreground(if chosen { c.fg } else { c.muted })
+                .hover_foreground(c.fg)
+                .hover(clear)
+                .active(clear),
+        )
+        .selected(chosen)
+        .px_1();
+    div()
+        .relative()
+        .h_full()
+        .flex()
+        .items_center()
+        .child(b)
+        .when(chosen, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(c.fg)))
+}
+
 /// Styles `b` as one segment of a segmented control: muted in the track,
 /// raised and inked when chosen.
 pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
@@ -748,7 +780,7 @@ pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot
 }
 
 /// A [`field_select`] that shows `shown` for its value, named `text`.
-pub fn field_select_showing(
+fn field_select_showing(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     shown: impl IntoElement,

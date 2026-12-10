@@ -951,10 +951,10 @@ impl Inspector {
             }
         });
         let label = |s: String| widgets::section_label(s, &c).pb_0p5();
-        // Each text is a soft well down to the divider, so the room left
-        // under a short synopsis reads as room to write; framed while it's
-        // being edited.
-        let well = if c.dark { c.raised.opacity(0.4) } else { c.raised };
+        // Each text is a well of the page's own tone down to the divider,
+        // so the room under a short synopsis reads as room to write without
+        // outshining the manuscript; raised and framed while it's edited.
+        let well = c.bg;
         let field = |state: &Entity<TextareaState>| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
             if focused { (c.raised, c.border) } else { (well, c.border.opacity(0.0)) }
@@ -999,7 +999,7 @@ impl Inspector {
                     .justify_center()
                     .cursor_row_resize()
                     .child(div().absolute().left_0().right_0().top(px(7.5)).h(px(1.0)).bg(c.border))
-                    .child(div().h(px(5.0)).w(px(30.0)).rounded_full().bg(c.sidebar).border_1().border_color(c.border))
+                    .child(div().h(px(5.0)).w(px(36.0)).rounded_full().bg(c.muted.opacity(0.35)))
                     .on_drag(ResizeShare, |d, _, _, cx| cx.new(|_| d.clone()))
                     .on_double_click(cx.listener(|this, _, _, cx| {
                         this.share = ruqoku_core::workspace::SYNOPSIS_SHARE;
@@ -1078,15 +1078,10 @@ impl Inspector {
         });
         let (pick2, none2) = (pick.clone(), none.clone());
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-        let status_field = match status_rank {
-            Some(rank) => widgets::field_select_showing(
-                "insp-status",
-                status_text.clone(),
-                widgets::status_pill(&c, status_text, rank, m.statuses.len()),
-                cx,
-            ),
-            None => widgets::field_select("insp-status", status_text, None, cx),
-        };
+        // The status's tone as a dot beside its name, as the label above
+        // shows its colour: a pill inside the field would box it twice.
+        let status_dot = status_rank.map(|rank| widgets::status_tone(&c, rank, m.statuses.len()));
+        let status_field = widgets::field_select("insp-status", status_text, status_dot, cx);
         let status_menu = status_field.dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
@@ -1772,19 +1767,18 @@ impl Render for Inspector {
             }),
             _ => None,
         };
-        let mut tabs = widgets::segment_track(&c).id("insp-tabs").role(Role::RadioGroup).flex_1();
+        let mut tabs = widgets::panel_tabs().id("insp-tabs").role(Role::RadioGroup).flex_1();
         for t in InspectorTab::ALL {
-            tabs = tabs.child(
-                widgets::segment(
-                    Button::new(SharedString::from(format!("insp-tab-{}", t.key()))).xsmall().h_6().flex_auto(),
-                    self.tab == t,
-                    cx,
-                )
-                .label(lang.t(t.key()))
-                .role(Role::RadioButton)
-                .toggled(self.tab == t)
+            tabs = tabs.child(widgets::panel_tab(
+                Button::new(SharedString::from(format!("insp-tab-{}", t.key())))
+                    .xsmall()
+                    .label(lang.t(t.key()))
+                    .role(Role::RadioButton)
+                    .toggled(self.tab == t)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx))),
-            );
+                self.tab == t,
+                cx,
+            ));
         }
         let body = match self.tab {
             InspectorTab::Synopsis => self.render_synopsis(window, cx),

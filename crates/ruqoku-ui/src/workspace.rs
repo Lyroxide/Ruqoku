@@ -613,6 +613,14 @@ impl Workspace {
         self.sync_focus_look(window, cx);
         let item = self.active_pane().read(cx).item().cloned();
         self.tree.update(cx, |t, cx| t.set_current(item, cx));
+        // A view restored with nothing chosen in the tree has what it lays
+        // out chosen there, as if it had been opened from the tree.
+        let subject = self.active_pane().read(cx).subject();
+        self.tree.update(cx, |t, cx| {
+            if t.selection(cx).is_empty() && !subject.is_empty() {
+                t.select_items(&subject, cx);
+            }
+        });
         self.mark_picked(cx);
         self.update_inspector(window, cx);
         cx.notify();

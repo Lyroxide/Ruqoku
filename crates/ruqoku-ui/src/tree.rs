@@ -1813,6 +1813,7 @@ impl Render for TreeView {
             ))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .gap_1()
                     .child(

@@ -42,8 +42,6 @@ pub enum SidebarTab {
 }
 
 /// The tab strip at the head of the sidebar; `on_select` switches to the chosen tab.
-/// Its tabs stand as tall as the segments in a pane's header, in smaller
-/// type, so the three strips across the window read as one band.
 pub fn sidebar_tabs<T: 'static>(
     current: SidebarTab,
     on_select: fn(&mut T, SidebarTab, &mut Window, &mut Context<T>),
@@ -51,7 +49,8 @@ pub fn sidebar_tabs<T: 'static>(
 ) -> Stateful<Div> {
     let lang = cx.lang();
     let tab = |id: &'static str, label: String, which: SidebarTab, cx: &mut Context<T>| {
-        let button = widgets::segment(Button::new(id).xsmall().h_6(), which == current, cx)
+        let button = Button::new(id)
+            .xsmall()
             .label(label)
             .role(Role::RadioButton)
             .toggled(which == current)
@@ -61,7 +60,7 @@ pub fn sidebar_tabs<T: 'static>(
                 }
             }));
         // Items dragged over the Collections tab open it, to be dropped on a collection (TR-7).
-        div().flex().flex_auto().debug_selector(move || id.to_string()).child(button.flex_1()).when(
+        widgets::panel_tab(button, which == current, cx).debug_selector(move || id.to_string()).when(
             which == SidebarTab::Collections && which != current,
             |d| {
                 d.on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, window, cx| {
@@ -72,9 +71,10 @@ pub fn sidebar_tabs<T: 'static>(
             },
         )
     };
-    widgets::segment_track(&chrome(cx))
+    widgets::panel_tabs()
         .flex_1()
-        .mr_2()
+        .min_w_0()
+        .mr_1()
         .id("sidebar-tabs")
         .role(Role::RadioGroup)
         .child(tab("sidebar-tree", lang.t("tree.title"), SidebarTab::Tree, cx))
