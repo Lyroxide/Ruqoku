@@ -2050,6 +2050,9 @@ impl OutlineView {
         // so its totals stand alone and read as a heading over its items.
         let folder = matches!(kind, ItemKind::Folder | ItemKind::Root);
         let unset = if folder { gpui_kit::transparent_black() } else { c.muted.opacity(0.45) };
+        // A folder has no text of its own; its count, and the target and
+        // progress beside it, are those of what it holds.
+        let rolled = kind != ItemKind::Text && row.has_children;
         let base = div()
             .w(px(spec.width))
             .flex_none()
@@ -2373,11 +2376,19 @@ impl OutlineView {
                         .into_any_element(),
                     None => {
                         let id_t = id.clone();
-                        let label = target.map(|t| i18n::format_int(t.chars())).unwrap_or_else(|| "—".into());
+                        // Without a target of its own, a folder shows its
+                        // items' together, in the bold of its count.
+                        let summed = (target.is_none() && rolled && row.total_target > 0).then_some(row.total_target);
+                        let label = target
+                            .map(|t| t.chars())
+                            .or(summed)
+                            .map(i18n::format_int)
+                            .unwrap_or_else(|| "—".into());
                         base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 div()
                                     .id(SharedString::from(format!("ol-tgt-{id}")))
+                                    .when(summed.is_some(), widgets::strong)
                                     .role(Role::Button)
                                     .aria_label(label.clone())
                                     .w_full()
@@ -2389,7 +2400,7 @@ impl OutlineView {
                                     .justify_end()
                                     .cursor_pointer()
                                     .text_xs()
-                                    .text_color(if target.is_some() { c.fg } else { unset })
+                                    .text_color(if target.is_some() || summed.is_some() { c.fg } else { unset })
                                     .hover(|d| d.bg(c.hover))
                                     .child(label)
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -2402,8 +2413,15 @@ impl OutlineView {
                 }
             }
             OutlineColumn::Progress => {
-                if let Some(t) = target {
-                    let status = TargetStatus::progress(row.own_chars, t.chars(), t.max_chars());
+                let measured = if rolled {
+                    target.map(|t| (row.total_chars, t.chars(), t.max_chars())).or_else(|| {
+                        (row.total_target > 0).then_some((row.total_chars, row.total_target, None))
+                    })
+                } else {
+                    target.map(|t| (row.own_chars, t.chars(), t.max_chars()))
+                };
+                if let Some((chars, goal, max)) = measured {
+                    let status = TargetStatus::progress(chars, goal, max);
                     let (pct, tone) = target_percent_and_tone(status, c);
                     base.gap_1p5()
                         .child(widgets::target_bar(status, Some(64.0), 5.0, c))

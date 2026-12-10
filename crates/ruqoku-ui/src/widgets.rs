@@ -748,16 +748,19 @@ pub fn panel_tab(b: Button, chosen: bool, cx: &App) -> Div {
 }
 
 /// Styles `b` as one segment of a segmented control: muted in the track,
-/// raised and in the accent when chosen, so the choice reads at a glance
-/// even where two controls stand side by side.
+/// raised and inked when chosen, so the choice reads at a glance even where
+/// two controls stand side by side. The ink is the accent on light paper; on
+/// the dark browns the accent sinks into the raised fill, so it's the text's
+/// own light there.
 pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
     let c = crate::theme::chrome(cx);
     let clear = c.track.opacity(0.0);
+    let ink = if c.dark { c.fg } else { c.accent };
     b.custom(
         ButtonCustomVariant::new(cx)
             .color(if chosen { c.raised } else { clear })
-            .foreground(if chosen { c.accent } else { c.fg.opacity(0.74) })
-            .hover_foreground(if chosen { c.accent } else { c.fg })
+            .foreground(if chosen { ink } else { c.fg.opacity(0.74) })
+            .hover_foreground(if chosen { ink } else { c.fg })
             .hover(if chosen { c.raised } else { c.raised.opacity(0.55) })
             .active(c.raised)
             .shadow(chosen),

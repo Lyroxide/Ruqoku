@@ -431,6 +431,9 @@ pub struct OutlineRow {
     pub expanded: bool,
     pub own_chars: usize,
     pub total_chars: usize,
+    /// The item's document target plus its descendants', as `total_chars`
+    /// adds up their text: what a chapter's progress is measured against.
+    pub total_target: usize,
 }
 
 /// Footer totals across every item in the subject, counted once each (OL-6).
@@ -456,6 +459,7 @@ struct Node {
     id: ItemId,
     own_chars: usize,
     total_chars: usize,
+    total_target: usize,
     modified: Option<Timestamp>,
     children: Vec<Node>,
 }
@@ -574,6 +578,7 @@ pub fn build_flat_projection(
             id: id.clone(),
             own_chars: m.chars,
             total_chars: m.chars,
+            total_target: target,
             modified: m.modified,
             children: Vec::new(),
         });
@@ -594,6 +599,7 @@ pub fn build_flat_projection(
             expanded: false,
             own_chars: n.own_chars,
             total_chars: n.total_chars,
+            total_target: n.total_target,
         })
         .collect();
 
@@ -660,19 +666,27 @@ fn build_node(
 
     let trash = &project.manifest().trash;
     let mut children = Vec::new();
-    let mut sub_chars = 0usize;
+    let (mut sub_chars, mut sub_target) = (0usize, 0usize);
     for child_id in project.children(id) {
         if child_id == trash {
             continue;
         }
         let child = build_node(project, child_id, metrics, acc);
         sub_chars += child.total_chars;
+        sub_target += child.total_target;
         children.push(child);
     }
     if !children.is_empty() {
         acc.containers.push(id.clone());
     }
-    Node { id: id.clone(), own_chars: m.chars, total_chars: m.chars + sub_chars, modified: m.modified, children }
+    Node {
+        id: id.clone(),
+        own_chars: m.chars,
+        total_chars: m.chars + sub_chars,
+        total_target: target + sub_target,
+        modified: m.modified,
+        children,
+    }
 }
 
 struct SortContext<'a> {
@@ -865,6 +879,7 @@ fn flatten(nodes: &[Node], depth: usize, collapsed: &HashSet<ItemId>, out: &mut 
             expanded,
             own_chars: node.own_chars,
             total_chars: node.total_chars,
+            total_target: node.total_target,
         });
         if has_children && expanded {
             flatten(&node.children, depth + 1, collapsed, out);
@@ -1027,11 +1042,11 @@ mod tests {
         assert_eq!(
             expanded.rows,
             vec![
-                OutlineRow { id: ch1.clone(), depth: 0, has_children: true, expanded: true, own_chars: 100, total_chars: 1150 },
-                OutlineRow { id: s1.clone(), depth: 1, has_children: false, expanded: true, own_chars: 400, total_chars: 400 },
-                OutlineRow { id: sub.clone(), depth: 1, has_children: true, expanded: true, own_chars: 50, total_chars: 650 },
-                OutlineRow { id: s2.clone(), depth: 2, has_children: false, expanded: true, own_chars: 600, total_chars: 600 },
-                OutlineRow { id: ch2.clone(), depth: 0, has_children: false, expanded: true, own_chars: 200, total_chars: 200 },
+                OutlineRow { id: ch1.clone(), depth: 0, has_children: true, expanded: true, own_chars: 100, total_chars: 1150, total_target: 3500 },
+                OutlineRow { id: s1.clone(), depth: 1, has_children: false, expanded: true, own_chars: 400, total_chars: 400, total_target: 1000 },
+                OutlineRow { id: sub.clone(), depth: 1, has_children: true, expanded: true, own_chars: 50, total_chars: 650, total_target: 2000 },
+                OutlineRow { id: s2.clone(), depth: 2, has_children: false, expanded: true, own_chars: 600, total_chars: 600, total_target: 2000 },
+                OutlineRow { id: ch2.clone(), depth: 0, has_children: false, expanded: true, own_chars: 200, total_chars: 200, total_target: 0 },
             ]
         );
         let expected_totals =
@@ -1045,8 +1060,8 @@ mod tests {
         assert_eq!(
             collapsed.rows,
             vec![
-                OutlineRow { id: ch1.clone(), depth: 0, has_children: true, expanded: false, own_chars: 100, total_chars: 1150 },
-                OutlineRow { id: ch2.clone(), depth: 0, has_children: false, expanded: true, own_chars: 200, total_chars: 200 },
+                OutlineRow { id: ch1.clone(), depth: 0, has_children: true, expanded: false, own_chars: 100, total_chars: 1150, total_target: 3500 },
+                OutlineRow { id: ch2.clone(), depth: 0, has_children: false, expanded: true, own_chars: 200, total_chars: 200, total_target: 0 },
             ]
         );
         assert_eq!(collapsed.totals, expected_totals);
@@ -1508,6 +1523,7 @@ mod tests {
                     expanded: false,
                     own_chars: 100,
                     total_chars: 100,
+                    total_target: 1000,
                 },
                 OutlineRow {
                     id: note.clone(),
@@ -1516,6 +1532,7 @@ mod tests {
                     expanded: false,
                     own_chars: 50,
                     total_chars: 50,
+                    total_target: 0,
                 },
                 OutlineRow {
                     id: doc.clone(),
@@ -1524,6 +1541,7 @@ mod tests {
                     expanded: false,
                     own_chars: 350,
                     total_chars: 350,
+                    total_target: 2000,
                 },
             ]
         );
