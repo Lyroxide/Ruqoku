@@ -1177,7 +1177,7 @@ impl CardsView {
         id: &ItemId,
         c: &Chrome,
         cx: &mut Context<Self>,
-    ) -> (String, gpui_kit::Hsla, Option<(String, gpui_kit::Hsla)>) {
+    ) -> (String, gpui_kit::Hsla, Option<(String, usize, usize)>) {
         let p = self.project.read(cx).project();
         let Some(it) = p.item(id) else {
             return (String::new(), c.muted, None);
@@ -1186,7 +1186,7 @@ impl CardsView {
         let status_name = it.status.as_deref().and_then(|s| {
             let all = &p.manifest().statuses;
             let i = all.iter().position(|st| st.id == s)?;
-            Some((all[i].name.clone(), widgets::status_tint(c, i, all.len())))
+            Some((all[i].name.clone(), i, all.len()))
         });
         if matches!(it.kind, ItemKind::Image | ItemKind::Webpage) {
             return (String::new(), c.muted, status_name);
@@ -1331,7 +1331,11 @@ impl CardsView {
         let body_lines = (((h - 82.0 * scale) / body_lh_f).floor() as usize).max(1);
         let radius = px((8.0 * scale).max(3.0));
         let stripe_w = px((4.0 * scale).max(2.0));
-        let chip_sz = px((8.0 * scale).max(4.0));
+        let chip_sz = px((10.0 * scale).max(5.0));
+        // Each chip overlaps the one before it, ringed in the card's colour
+        // so the overlap reads as a stack of tags, not a smudge.
+        let chip_ring = px((1.5 * scale).max(1.0));
+        let chip_overlap = px((3.0 * scale).max(1.0));
 
         let id_icon = id.clone();
         let icon_el = div()
@@ -1391,7 +1395,10 @@ impl CardsView {
                     .id(SharedString::from(format!("card-kw-{id}-{ki}")))
                     .size(chip_sz)
                     .flex_none()
-                    .rounded(px((2.0 * scale).max(1.0)))
+                    .when(ki > 0, |d| d.ml(-chip_overlap))
+                    .rounded_full()
+                    .border(chip_ring)
+                    .border_color(c.raised)
                     .bg(color)
                     .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     .into_any_element()
@@ -1399,7 +1406,12 @@ impl CardsView {
             .collect();
 
         // Room at the trailing end for the keyword chips beside the title.
-        let chip_room = if chips.is_empty() { px(0.0) } else { chip_sz + px((4.0 * scale).max(1.0)) };
+        let n_chips = chips.len() as f32;
+        let chip_room = if chips.is_empty() {
+            px(0.0)
+        } else {
+            chip_sz * n_chips - chip_overlap * (n_chips - 1.0) + px((6.0 * scale).max(2.0))
+        };
         let header = div()
             .flex()
             .items_start()
@@ -1411,18 +1423,17 @@ impl CardsView {
             .pb(pad_y * 0.5)
             .child(icon_el)
             .child(title_el);
-        // §6.2: keyword chips sit on the trailing edge, like index tabs,
-        // across from the label's stripe on the leading one.
+        // §6.2: keyword chips sit at the trailing edge, across from the
+        // label's stripe on the leading one, level with the title's first line.
         let chips = (!chips.is_empty()).then(|| {
-            let inset = px((5.0 * scale).max(2.0));
-            let col = div()
+            let inset = pad_x;
+            let row = div()
                 .absolute()
-                .top(pad_y * 1.5 + px((3.0 * scale).max(1.0)))
+                .top(pad_y * 1.5 + (title_size * 1.4 - chip_sz) / 2.0)
                 .flex()
-                .flex_col()
-                .gap(px((3.0 * scale).max(1.0)))
+                .when(rtl, |d| d.flex_row_reverse())
                 .children(chips);
-            if rtl { col.left(inset) } else { col.right(inset) }
+            if rtl { row.left(inset) } else { row.right(inset) }
         });
 
         let id_body = id.clone();
@@ -1542,16 +1553,14 @@ impl CardsView {
             .pb(px((6.0 * scale).max(2.0)))
             .text_size(body_size)
             .child(div().flex_none().text_color(count_tone).child(count_label))
-            .when_some(status_name, |d, (st, tint)| {
+            .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
-                    div()
+                    widgets::status_pill(c, st, rank, count)
                         .min_w_0()
                         .truncate()
                         .px(px((6.0 * scale).max(2.0)))
                         .rounded(px((4.0 * scale).max(2.0)))
-                        .bg(tint)
-                        .text_color(c.fg.opacity(0.85))
-                        .child(st),
+                        .text_size(body_size),
                 )
             });
 

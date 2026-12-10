@@ -373,7 +373,7 @@ impl Render for ExportDialog {
             .h(px((rows as f32 * ROW).clamp(ROW * 3.0, 220.0)))
             .px_2();
         let label = |key: &str| {
-            div().w(px(116.0)).h(px(24.0)).flex_none().flex().items_center().text_sm().text_color(c.muted).child(lang.t(key))
+            div().w(px(116.0)).h(px(28.0)).flex_none().flex().items_center().text_sm().text_color(c.muted).child(lang.t(key))
         };
         let row = |key: &str, content: AnyElement| {
             div()
@@ -467,20 +467,23 @@ impl Render for ExportDialog {
             .gap_1p5()
             .child(scope_buttons)
             .children(collection_picker);
-        let profiles: Vec<(Profile, String, bool)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()), true)).collect();
-        let profile = widgets::choices("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
+        // Long names, and profiles a project may add to, go in menus rather
+        // than in segments that would wrap.
+        let menu = |b: AnyElement| div().w(px(300.0)).child(b).into_any_element();
+        let profiles: Vec<(Profile, String)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()))).collect();
+        let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
             this.choose(cx, |choice| choice.profile = v)
         });
-        let split = widgets::choices(
+        let split = widgets::menu_choice(
             "export-split",
-            Split::ALL.map(|s| (s, lang.t(s.key()), true)),
+            Split::ALL.map(|s| (s, lang.t(s.key()))).to_vec(),
             self.choice.files.split,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.split = v),
         );
-        let titles = widgets::choices(
+        let titles = widgets::menu_choice(
             "export-titles",
-            Titles::ALL.map(|t| (t, lang.t(t.key()), true)),
+            Titles::ALL.map(|t| (t, lang.t(t.key()))).to_vec(),
             self.choice.files.titles,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.titles = v),
@@ -533,7 +536,7 @@ impl Render for ExportDialog {
                 .pt_3()
                 .border_t_1()
                 .border_color(c.border)
-                .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t(heading)))
+                .child(widgets::strong(div().text_size(px(15.0))).child(lang.t(heading)))
         };
         let options = div()
             .px_4()
@@ -544,13 +547,13 @@ impl Render for ExportDialog {
             .child(row("export.scope", scope.into_any_element()))
             .child(
                 group("export.group.text")
-                    .child(row("export.profile", profile.into_any_element()))
-                    .child(row("export.titles", titles.into_any_element()))
+                    .child(row("export.profile", menu(profile)))
+                    .child(row("export.titles", menu(titles)))
                     .child(row("export.separator", separator.into_any_element())),
             )
             .child(
                 group("export.group.files")
-                    .child(row("export.split", split.into_any_element()))
+                    .child(row("export.split", menu(split)))
                     .child(row("export.names", names.into_any_element()))
                     .child(row("export.line_endings", endings.into_any_element()))
                     .child(row("export.encoding", encoding.into_any_element())),
@@ -605,13 +608,6 @@ impl Render for ExportDialog {
                     .label(lang.t("export.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             ));
-        widgets::modal(
-            "export-backdrop",
-            40.0,
-            true,
-            true,
-            cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel)),
-            panel,
-        )
+        widgets::centred_modal("export-backdrop", cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel)), panel)
     }
 }

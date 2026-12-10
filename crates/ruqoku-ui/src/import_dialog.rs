@@ -406,13 +406,6 @@ impl Render for ImportDialog {
                     .label(lang.t("import.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             ));
-        widgets::modal(
-            "import-backdrop",
-            64.0,
-            true,
-            true,
-            cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel)),
-            panel,
-        )
+        widgets::centred_modal("import-backdrop", cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel)), panel)
     }
 }

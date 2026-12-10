@@ -169,6 +169,9 @@ pub struct TreeView {
     cursor: Option<ItemId>,
     anchor: Option<ItemId>,
     current: Option<ItemId>,
+    /// What the active pane's Cards or Outline lays out, marked so the tree
+    /// says where the board or table comes from.
+    shown: Vec<ItemId>,
     renaming: Option<Renaming>,
     rows: Vec<(ItemId, usize)>,
     open_rows: HashSet<ItemId>,
@@ -242,6 +245,7 @@ impl TreeView {
             cursor: None,
             anchor: None,
             current: None,
+            shown: Vec::new(),
             renaming: None,
             rows: Vec::new(),
             open_rows: HashSet::new(),
@@ -323,6 +327,13 @@ impl TreeView {
             self.scroll_to(&id, cx);
         }
         cx.notify();
+    }
+
+    pub fn set_shown(&mut self, items: Vec<ItemId>, cx: &mut Context<Self>) {
+        if self.shown != items {
+            self.shown = items;
+            cx.notify();
+        }
     }
 
     fn command<R>(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Project) -> R) -> R {
@@ -1274,6 +1285,7 @@ impl TreeView {
             let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
             let selected = self.selection.contains(&id);
             let current = self.current.as_ref() == Some(&id);
+            let shown = !selected && self.shown.contains(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
             let icon: Icon = match it.kind {
                 ItemKind::Text => IconName::FileText.into(),
@@ -1357,6 +1369,7 @@ impl TreeView {
                 .text_sm()
                 .cursor_pointer()
                 .when(selected, |d| d.bg(c.selected))
+                .when(shown, |d| d.bg(c.selected.opacity(0.5)))
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))

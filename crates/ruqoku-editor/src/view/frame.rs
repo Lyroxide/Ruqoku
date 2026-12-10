@@ -233,7 +233,7 @@ impl EditorView {
     }
 
     fn centred(g: &Geom, line_end: f32) -> f32 {
-        line_end - g.style.size / 2.0 + g.margin * 0.5 - g.viewport / 2.0
+        line_end - g.style.size / 2.0 + g.lead - g.viewport / 2.0
     }
 
     fn scroll_limits(&self, g: &Geom, typewriter: bool) -> (f32, f32) {
@@ -305,10 +305,13 @@ impl EditorView {
         let multi = self.sources.len() > 1;
         let show_title = if multi { settings.continuous_titles } else { settings.show_title };
         let boundary_line = multi && settings.continuous_boundary == BoundaryStyle::Line;
+        // The first column (the title) stands a full margin in from the
+        // pane's right edge, clear of the inspector beside it.
+        let lead = if self.mode == WritingMode::Vertical && look.is_none() { margin } else { margin * 0.5 };
         let (origin_inline, origin_block, viewport) = match self.mode {
             WritingMode::Horizontal => (
                 bounds.left().as_f32() + (bounds.size.width.as_f32() - style.line_length) / 2.0,
-                bounds.top().as_f32() + margin * 0.5,
+                bounds.top().as_f32() + lead,
                 bounds.size.height.as_f32(),
             ),
             // Columns centred in the pane's height, as lines are in its width,
@@ -319,7 +322,7 @@ impl EditorView {
                 } else {
                     bounds.top().as_f32() + ((bounds.size.height.as_f32() - style.line_length) / 2.0).max(margin)
                 },
-                bounds.right().as_f32() - margin * 0.5,
+                bounds.right().as_f32() - lead,
                 bounds.size.width.as_f32(),
             ),
         };
@@ -331,6 +334,7 @@ impl EditorView {
             show_title,
             origin_inline,
             origin_block,
+            lead,
             viewport,
             margin,
         });
@@ -349,6 +353,15 @@ impl EditorView {
             }
             self.comp_layout = None;
             self.idle_row = 0;
+        }
+        // With typewriter scrolling, a view that changes size (the window
+        // going full screen for focus mode) keeps the caret's line in its
+        // middle (ED-21).
+        if typewriter
+            && self.selecting.is_none()
+            && self.geom.as_ref().is_some_and(|old| old.viewport != g.viewport || old.mode != g.mode)
+        {
+            self.autoscroll.get_or_insert(By::Host);
         }
         config::register_pending_fonts(cx);
         self.sync(cx);

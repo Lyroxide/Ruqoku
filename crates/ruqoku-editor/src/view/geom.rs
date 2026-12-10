@@ -12,6 +12,9 @@ pub(super) struct Geom {
     pub band: f32,
     pub origin_inline: f32,
     pub origin_block: f32,
+    /// How far in from the view's leading edge (top, or right in vertical
+    /// writing) the first line starts.
+    pub lead: f32,
     pub viewport: f32,
     pub margin: f32,
 }

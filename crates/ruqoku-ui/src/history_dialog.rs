@@ -589,13 +589,6 @@ impl Render for HistoryDialog {
                 .flex_none()
                 .debug_selector(|| "history-footer".into()),
             );
-        widgets::modal(
-            "history-backdrop",
-            40.0,
-            true,
-            true,
-            cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close)),
-            panel,
-        )
+        widgets::centred_modal("history-backdrop", cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close)), panel)
     }
 }

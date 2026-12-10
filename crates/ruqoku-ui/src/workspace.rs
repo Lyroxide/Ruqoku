@@ -611,7 +611,11 @@ impl Workspace {
         }
         self.sync_focus_look(window, cx);
         let item = self.active_pane().read(cx).item().cloned();
-        self.tree.update(cx, |t, cx| t.set_current(item, cx));
+        let laid_out = self.active_pane().read(cx).laid_out().to_vec();
+        self.tree.update(cx, |t, cx| {
+            t.set_current(item, cx);
+            t.set_shown(laid_out, cx);
+        });
         self.update_inspector(window, cx);
         cx.notify();
     }

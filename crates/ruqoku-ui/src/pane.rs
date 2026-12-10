@@ -295,6 +295,16 @@ impl Pane {
         }
     }
 
+    /// The items a Cards or Outline view lays out; empty in other views or
+    /// when showing a collection.
+    pub fn laid_out(&self) -> &[ItemId] {
+        match &self.content {
+            PaneContent::Cards { subject: Subject::Items(items), .. }
+            | PaneContent::Outline { subject: Subject::Items(items), .. } => items,
+            _ => &[],
+        }
+    }
+
     /// The items a Continuous view stitches; empty in other views or when showing a collection.
     pub fn continuous(&self) -> &[ItemId] {
         match &self.content {

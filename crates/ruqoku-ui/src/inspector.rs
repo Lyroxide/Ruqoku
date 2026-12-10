@@ -972,9 +972,9 @@ impl Inspector {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_divider))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_divider))
             .children(picture)
-            // The tab names the synopsis; the notes below it get a label.
             // Each text is outdented by the field's inset, so it lines up
             // with the title and labels until it is edited.
+            .child(label(lang.t("inspector.synopsis")))
             .child(
                 div()
                     .h(gpui_kit::relative(self.share))
@@ -1334,33 +1334,7 @@ impl Inspector {
             Some((cur, t, TargetStatus::progress(cur, t.chars(), t.max_chars())))
         });
         let target_section = (self.one().is_some() && all_have_text).then(|| {
-            let mut section = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(row(
-                    "row-target",
-                    lang.t("inspector.target"),
-                    Input::new(&self.target_chars)
-                        .small()
-                        .aria_label(lang.t("inspector.target"))
-                        .when(any_target, |i| {
-                            i.suffix(
-                                Button::new("insp-target-clear")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon_tip(IconName::Close, lang.t("target.clear"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.clear_target(window, cx))),
-                            )
-                        })
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "row-target-max",
-                    lang.t("inspector.target_max"),
-                    Input::new(&self.target_max).small().aria_label(lang.t("inspector.target_max")).into_any_element(),
-                ));
-            if let Some((cur, t, status)) = single_target_progress {
+            let progress = single_target_progress.map(|(cur, t, status)| {
                 let percent = match status {
                     TargetStatus::Progress { percent, .. }
                     | TargetStatus::Met { percent }
@@ -1383,31 +1357,55 @@ impl Inspector {
                     }
                     _ => None,
                 };
-                section = section.child(
-                    div()
-                        .id("row-target-progress")
-                        // Under the fields, in their column.
-                        .pl(LABEL_W + px(12.0))
-                        .pt_0p5()
-                        .pb_1()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(widgets::target_bar(status, None, 5.0, &c))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .text_xs()
-                                .text_color(tone)
-                                .child(summary)
-                                .when_some(over_note, |d, note| d.child(div().text_color(c.warning).child(note))),
-                        ),
-                );
-            }
-            section
+                div()
+                    .id("row-target-progress")
+                    // Under the target it measures, in the fields' column.
+                    .pl(LABEL_W + px(12.0))
+                    .pt_0p5()
+                    .pb_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(widgets::target_bar(status, None, 5.0, &c))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(tone)
+                            .child(summary)
+                            .when_some(over_note, |d, note| d.child(div().text_color(c.warning).child(note))),
+                    )
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(row(
+                    "row-target",
+                    lang.t("inspector.target"),
+                    Input::new(&self.target_chars)
+                        .small()
+                        .aria_label(lang.t("inspector.target"))
+                        .when(any_target, |i| {
+                            i.suffix(
+                                Button::new("insp-target-clear")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon_tip(IconName::Close, lang.t("target.clear"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.clear_target(window, cx))),
+                            )
+                        })
+                        .into_any_element(),
+                ))
+                .children(progress)
+                .child(row(
+                    "row-target-max",
+                    lang.t("inspector.target_max"),
+                    Input::new(&self.target_max).small().aria_label(lang.t("inspector.target_max")).into_any_element(),
+                ))
         });
         let rule = || div().my_2().h(px(1.0)).bg(c.border);
         div()
@@ -1725,7 +1723,7 @@ impl Render for Inspector {
                 let label = it.label.as_deref().and_then(|l| m.label(l));
                 let status = it.status.as_deref().and_then(|s| {
                     let i = m.statuses.iter().position(|st| st.id == s)?;
-                    Some((&m.statuses[i], widgets::status_tint(&c, i, m.statuses.len())))
+                    Some((&m.statuses[i], i, m.statuses.len()))
                 });
                 div()
                     .id("insp-summary")
@@ -1749,8 +1747,8 @@ impl Render for Inspector {
                                 .child(l.name.clone()),
                         )
                     })
-                    .when_some(status, |d, (st, tint)| {
-                        d.child(div().px_1p5().rounded(px(4.0)).bg(tint).text_color(c.fg.opacity(0.85)).child(st.name.clone()))
+                    .when_some(status, |d, (st, rank, count)| {
+                        d.child(widgets::status_pill(&c, st.name.clone(), rank, count))
                     })
             }),
             _ => None,
@@ -1798,14 +1796,7 @@ impl Render for Inspector {
                     .child(tabs),
             )
             .child(
-                div()
-                    .px_3()
-                    .pt_3()
-                    .pb_1()
-                    .text_base()
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(heading),
+                widgets::strong(div().px_3().pt_3().pb_1().text_base().truncate()).child(heading),
             )
             .children(summary)
             .child(div().flex_1().min_h_0().child(body))

@@ -1,6 +1,6 @@
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
@@ -87,6 +87,27 @@ pub fn modal(
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     panel: impl IntoElement,
 ) -> Div {
+    overlay(id, occlude, dim, on_cancel)
+        .child(div().absolute().top(px(top)).bottom_0().left_0().right_0().flex().justify_center().items_start().child(panel))
+}
+
+/// A dialog in the middle of the window, for one tall enough that hanging
+/// it from the top would leave the window's lower part empty.
+pub fn centred_modal(
+    id: &'static str,
+    on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    panel: impl IntoElement,
+) -> Div {
+    overlay(id, true, true, on_cancel)
+        .child(div().absolute().inset_0().py(px(40.0)).flex().justify_center().items_center().child(panel))
+}
+
+fn overlay(
+    id: &'static str,
+    occlude: bool,
+    dim: bool,
+    on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
     let backdrop = div()
         .id(id)
         .absolute()
@@ -94,9 +115,7 @@ pub fn modal(
         .when(occlude, |d| d.occlude())
         .when(dim, |d| d.bg(gpui_kit::black().opacity(0.2)))
         .on_mouse_down(MouseButton::Left, on_cancel);
-    div().absolute().inset_0().child(backdrop).child(
-        div().absolute().top(px(top)).bottom_0().left_0().right_0().flex().justify_center().items_start().child(panel),
-    )
+    div().absolute().inset_0().child(backdrop)
 }
 
 pub fn readout(id: impl Into<ElementId>, text: impl Into<SharedString>, alert: bool) -> Stateful<Div> {
@@ -109,9 +128,15 @@ pub fn announce(d: Stateful<Div>, live: Live) -> Stateful<Div> {
     d.a11y_synthetic_children(move |b| b.parent_node().set_live(live))
 }
 
-/// A dialog's title. The command that opened it may end in an ellipsis; the
-/// title doesn't.
-/// A dialog's title bar, with `close` (a [`close_button`]) at its end.
+/// Bold that shows. A variable system font is drawn at its default weight
+/// only, and its fallbacks take that weight from it, so a heading names the
+/// interface's Japanese face (FN-9), which has a bold of its own.
+pub fn strong<E: Styled>(e: E) -> E {
+    e.font_family(crate::app::UI_CJK).font_weight(FontWeight::BOLD)
+}
+
+/// A dialog's title bar, with `close` (a [`close_button`]) at its end. The
+/// command that opened it may end in an ellipsis; the title doesn't.
 pub fn header(c: &Chrome, title: String, close: Button) -> Div {
     let title = title.trim_end_matches(['…', '.']).to_string();
     div()
@@ -124,7 +149,7 @@ pub fn header(c: &Chrome, title: String, close: Button) -> Div {
         .gap_2()
         .border_b_1()
         .border_color(c.border)
-        .child(div().py_1().text_base().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(strong(div().py_1().text_base()).child(title))
         .child(close)
 }
 
@@ -456,12 +481,26 @@ pub fn placeholder<V: 'static, I: Placeholder>(
     })
 }
 
-/// The fill of the pill for the status at `rank` of `count`: the statuses
-/// run from neutral to the accent in their order, as a target's bar fills
-/// (TG-5), so how far along an item is reads at a glance.
-pub fn status_tint(c: &Chrome, rank: usize, count: usize) -> Hsla {
-    let t = if count > 1 { rank as f32 / (count - 1) as f32 } else { 1.0 };
-    blend_hsla(c.track, c.accent, 0.32 * t)
+/// The pill naming the status at `rank` of `count`. The statuses run from
+/// neutral to the accent in their order, as a target's bar fills (TG-5),
+/// in steps far enough apart to tell at a glance: the first is an empty
+/// outline, the last solid accent, and those between grey turning to a
+/// wash of the accent.
+pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
+    let pill = div().px_1p5().rounded(px(4.0)).border_1().text_xs().child(name.into());
+    let last = count.saturating_sub(1);
+    if rank == 0 && last > 0 {
+        return pill.border_color(c.fg.opacity(0.22)).text_color(c.muted);
+    }
+    if rank >= last {
+        return pill.bg(c.accent).border_color(c.accent).text_color(gpui_kit::white());
+    }
+    let between = last - 1;
+    let t = if between > 1 { (rank - 1) as f32 / (between - 1) as f32 } else { 1.0 };
+    let wash = blend_hsla(c.track, c.accent, 0.3);
+    let bg = blend_hsla(c.track, wash, t);
+    let fg = blend_hsla(c.fg.opacity(0.85), blend_hsla(c.fg, c.accent, 0.55), t);
+    pill.bg(bg).border_color(bg).text_color(fg)
 }
 
 fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
@@ -574,7 +613,7 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
     b.custom(
         ButtonCustomVariant::new(cx)
             .color(if chosen { c.raised } else { clear })
-            .foreground(if chosen { c.fg } else { c.fg.opacity(0.66) })
+            .foreground(if chosen { c.fg } else { c.fg.opacity(0.74) })
             .hover_foreground(c.fg)
             .hover(if chosen { c.raised } else { c.raised.opacity(0.55) })
             .active(c.raised)
@@ -611,6 +650,29 @@ pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot
                 .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
                 .child(div().min_w_0().truncate().child(text)),
         )
+}
+
+/// One of several choices as a field that opens a menu, for options too
+/// long to sit side by side as segments.
+pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &str,
+    options: Vec<(T, String)>,
+    current: T,
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> gpui_kit::AnyElement {
+    let text = options.iter().find(|(v, _)| *v == current).map(|(_, l)| l.clone()).unwrap_or_default();
+    let weak = cx.entity().downgrade();
+    field_select(SharedString::from(id.to_string()), text, None, cx).dropdown_menu(move |mut menu, _, _| {
+        for (v, label) in &options {
+            let (w, on, v) = (weak.clone(), on.clone(), *v);
+            menu = menu.item(PopupMenuItem::new(label.clone()).checked(v == current).on_click(move |_, window, cx| {
+                let _ = w.update(cx, |this, cx| on(this, v, window, cx));
+            }));
+        }
+        menu
+    })
+    .into_any_element()
 }
 
 /// A small heading over a group of fields in a side panel.

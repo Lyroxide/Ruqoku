@@ -124,7 +124,7 @@ impl FocusPreset {
     pub fn sanitized(mut self) -> Self {
         self.paper_width = self.paper_width.clamp(PAPER_WIDTH.0, PAPER_WIDTH.1);
         self.paper_opacity = self.paper_opacity.min(100);
-        self.margin = finite_in(self.margin, MARGIN, 2.0);
+        self.margin = finite_in(self.margin, MARGIN, 3.0);
         self.size = self.size.map(|s| finite_in(s, (10.0, 48.0), 18.0));
         self.line_spacing = self.line_spacing.map(|s| finite_in(s, (1.5, 3.0), 1.8));
         if let Backdrop::Image { dim, blur, .. } = &mut self.backdrop {
@@ -160,7 +160,7 @@ fn built_in(id: &str, text: u32, paper: u32, backdrop: Backdrop) -> FocusPreset 
         backdrop,
         paper_width: 40,
         paper_opacity: 100,
-        margin: 2.0,
+        margin: 3.0,
         font: None,
         size: None,
         line_spacing: None,

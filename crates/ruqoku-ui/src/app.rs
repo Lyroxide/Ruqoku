@@ -534,7 +534,13 @@ impl Render for RuqokuApp {
             .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_settings))
             .size_full()
-            .font_family(cx.global::<UiFont>().0.clone())
+            .font(gpui_kit::Font {
+                family: cx.global::<UiFont>().0.clone(),
+                features: gpui_kit::FontFeatures::default(),
+                fallbacks: Some(gpui_kit::FontFallbacks::from_fonts(vec![UI_CJK.to_string()])),
+                weight: gpui_kit::FontWeight::NORMAL,
+                style: gpui_kit::FontStyle::Normal,
+            })
             // Text in a saved web page is selected through it (RS-7).
             .child(gpui_kit::base::TextSelectionLayer)
             .child(content)
@@ -543,6 +549,27 @@ impl Render for RuqokuApp {
 
 pub struct UiFont(pub gpui_kit::SharedString);
 impl gpui_kit::Global for UiFont {}
+
+/// FN-9: the bundled face the interface draws Japanese text with, under its
+/// own family name, so kanji keep Japanese forms whatever the system's locale.
+pub const UI_CJK: &str = "Noto Sans JP";
+
+/// Gives the framework the bundled Noto Sans JP files as they are, under
+/// their own family name; the editor registers the same files under private
+/// names of its own (AR-10).
+fn register_interface_cjk(cx: &mut App) {
+    let Some(dir) = ruqoku_text::fonts::assets_dir().map(|d| d.join("fonts")) else { return };
+    let Some(family) = ruqoku_text::fonts::BUNDLED.iter().find(|f| f.name == UI_CJK) else { return };
+    let data: Vec<std::borrow::Cow<'static, [u8]>> = family
+        .files
+        .iter()
+        .filter_map(|(_, file)| std::fs::read(dir.join(family.id).join(file)).ok())
+        .map(std::borrow::Cow::Owned)
+        .collect();
+    if let Err(e) = cx.text_system().add_fonts(data) {
+        tracing::error!(error = %e, "the interface's Japanese face was not registered");
+    }
+}
 
 fn install_keymap(cx: &mut App) {
     let (overrides, unreadable) = Overrides::load();
@@ -632,6 +659,7 @@ pub fn run() {
         })
         .detach();
         cx.set_global(UiFont(gpui_kit::component::ActiveTheme::theme(cx).font_family.clone()));
+        register_interface_cjk(cx);
         install_keymap(cx);
         menus::set_recent(&RecentList::load(), cx);
         #[cfg(target_os = "linux")]

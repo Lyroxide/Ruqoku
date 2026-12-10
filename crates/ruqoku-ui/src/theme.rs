@@ -150,8 +150,10 @@ pub fn chrome(cx: &App) -> Chrome {
     use gpui_kit::component::ActiveTheme;
     let t = cx.theme();
     let accent = t.colors.primary;
+    // A wash of the accent; stronger on dark surfaces, where the same
+    // alpha barely lifts a row from its neighbours.
     let mut selected = accent;
-    selected.a = 0.14;
+    selected.a = if t.mode.is_dark() { 0.26 } else { 0.14 };
     Chrome {
         bg: t.colors.background,
         surround: t.colors.muted,

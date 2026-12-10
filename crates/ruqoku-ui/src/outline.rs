@@ -1742,6 +1742,7 @@ impl OutlineView {
                 .flex_none()
                 .h_full()
                 .px_2()
+                .when(*col == OutlineColumn::Progress, |d| d.pl_4())
                 .border_r_1()
                 .border_color(c.border.opacity(0.5))
                 .flex()
@@ -1802,6 +1803,7 @@ impl OutlineView {
                 .flex_none()
                 .h_full()
                 .px_2()
+                .when(*col == OutlineColumn::Progress, |d| d.pl_4())
                 .flex()
                 .items_center()
                 .when(right, |d| d.justify_end())
@@ -2037,13 +2039,17 @@ impl OutlineView {
         let created = snap.created;
         let right = col.is_right_aligned_for(&manifest.custom_fields);
         // An unset value's dash only marks the cell as clickable; it stays
-        // out of the way of the values around it.
-        let unset = c.muted.opacity(0.45);
+        // out of the way of the values around it. A folder's row shows none,
+        // so its totals stand alone and read as a heading over its items.
+        let folder = matches!(kind, ItemKind::Folder | ItemKind::Root);
+        let unset = if folder { gpui_kit::transparent_black() } else { c.muted.opacity(0.45) };
         let base = div()
             .w(px(spec.width))
             .flex_none()
             .h_full()
             .px_2()
+            // Away from the right-aligned target before it.
+            .when(*col == OutlineColumn::Progress, |d| d.pl_4())
             .flex()
             .items_center()
             .when(right, |d| d.justify_end())
@@ -2100,9 +2106,7 @@ impl OutlineView {
                         .min_w_0()
                         .truncate()
                         .text_color(if title_empty { c.muted } else { c.fg })
-                        .when(kind != ItemKind::Text && row.has_children, |d| {
-                            d.font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        })
+                        .when(kind != ItemKind::Text && row.has_children, widgets::strong)
                         .child(title_text.to_string())
                         .into_any_element(),
                 };
@@ -2214,9 +2218,8 @@ impl OutlineView {
             }
             OutlineColumn::Status => {
                 let status = status_id.and_then(|s| manifest.status(s));
-                let tint = status_id
-                    .and_then(|s| manifest.statuses.iter().position(|st| st.id == s))
-                    .map(|i| widgets::status_tint(c, i, manifest.statuses.len()));
+                let rank = status_id.and_then(|s| manifest.statuses.iter().position(|st| st.id == s));
+                let count = manifest.statuses.len();
                 let text = status.map(|s| s.name.clone()).unwrap_or_else(|| "—".into());
                 let weak_m = weak.clone();
                 let id_m = id.clone();
@@ -2231,15 +2234,10 @@ impl OutlineView {
                             .w_full()
                             .child(
                                 // A set status is a pill, as on the cards (§6.2).
-                                div().flex_1().min_w_0().flex().child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .when_some(tint, |d, tint| d.px_1p5().rounded(px(4.0)).bg(tint))
-                                        .text_color(if status.is_some() { c.fg.opacity(0.85) } else { unset })
-                                        .child(text),
-                                ),
+                                div().flex_1().min_w_0().flex().child(match rank {
+                                    Some(rank) => widgets::status_pill(c, text, rank, count).min_w_0().truncate(),
+                                    None => div().min_w_0().truncate().text_xs().text_color(unset).child(text),
+                                }),
                             )
                             .dropdown_menu(move |menu, _, cx| {
                                 let Some(v) = weak_m.upgrade() else { return menu };
@@ -2323,7 +2321,7 @@ impl OutlineView {
             }
             // A folder has no text of its own; it shows what it holds.
             OutlineColumn::Chars if kind != ItemKind::Text && row.has_children => {
-                base.text_xs().text_color(c.muted).child(i18n::format_int(row.total_chars)).into_any_element()
+                widgets::strong(base.text_xs().text_color(c.fg)).child(i18n::format_int(row.total_chars)).into_any_element()
             }
             OutlineColumn::Chars => {
                 base.text_xs().text_color(c.fg).child(i18n::format_int(row.own_chars)).into_any_element()

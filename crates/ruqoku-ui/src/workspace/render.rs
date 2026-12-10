@@ -301,18 +301,18 @@ impl Workspace {
         };
         let ms_count = self.manuscript_chars(cx);
         let ms_target = self.project.read(cx).project().manifest().targets.manuscript.map(NonZeroUsize::get);
-        let (manuscript, ms_bar) = match ms_count {
+        // The figures alone: the manuscript's bar is in the statistics
+        // popover, so the window's foot doesn't stack a second bar under
+        // the pane footer's.
+        let manuscript = match ms_count {
             Some(n) => match ms_target {
-                Some(goal) => (
-                    lang.t_args(
-                        "status.manuscript_target",
-                        &[("n", &i18n::format_int(n)), ("target", &lang.format_chars(goal))],
-                    ),
-                    Some(widgets::target_bar(TargetStatus::progress(n, goal, None), Some(72.0), 4.0, c)),
+                Some(goal) => lang.t_args(
+                    "status.manuscript_target",
+                    &[("n", &i18n::format_int(n)), ("target", &lang.format_chars(goal))],
                 ),
-                None => (lang.t_args("status.manuscript", &[("n", &lang.format_chars(n))]), None),
+                None => lang.t_args("status.manuscript", &[("n", &lang.format_chars(n))]),
             },
-            None => (lang.t("status.counting"), None),
+            None => lang.t("status.counting"),
         };
         let (session_text, session_bar) = self.session_readout(c, cx);
         let pane = self.active_pane().clone();
@@ -384,7 +384,6 @@ impl Workspace {
                     .gap_1()
                     .hover(|d| d.text_color(c.fg))
                     .child(manuscript)
-                    .children(ms_bar)
                     .on_click(cx.listener(|ws, _, window, cx| ws.toggle_statistics(window, cx))),
             );
         if warnings > 0 {
