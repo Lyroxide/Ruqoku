@@ -179,15 +179,22 @@ impl Project {
 
     /// The writer asked for a new copy of web-page item `id` (RS-8), having
     /// seen the copy there is, or been told it cannot be read: the save
-    /// queue forgets the copy's files, so that the capture replaces them
-    /// as "Keep mine" would rather than being held (AS-12). A file changed
-    /// after this is still caught.
+    /// queue takes the copy's files as they are now, so that the capture
+    /// replaces them rather than being held (AS-12). A file changed after
+    /// this is still caught. Nothing is read through a link (SP-6).
     pub fn release_copy(&self, id: &ItemId) {
         let dir = self.item_dir(id);
+        let assets = dir.join(ASSETS);
+        if fsx::is_redirection(&dir) {
+            return;
+        }
         let seen = self.queue.fingerprints();
-        seen.forget(&dir.join(PAGE));
-        for entry in fs::read_dir(dir.join(ASSETS)).into_iter().flatten().flatten() {
-            seen.forget(&entry.path());
+        let listed = if fsx::is_redirection(&assets) { None } else { fs::read_dir(&assets).ok() };
+        let pictures = listed.into_iter().flatten().flatten().map(|e| e.path());
+        for path in std::iter::once(dir.join(PAGE)).chain(pictures).filter(|p| !fsx::is_redirection(p)) {
+            if let Ok(Some(found)) = seen.peek(&path) {
+                seen.take(&found);
+            }
         }
     }
 

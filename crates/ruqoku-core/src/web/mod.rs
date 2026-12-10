@@ -15,7 +15,7 @@ mod sanitize;
 mod tree;
 mod url;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -210,8 +210,9 @@ impl PageError {
 }
 
 /// Captures the page at `url` within `limits` (RS-6, RS-12). An `http`
-/// address is tried over `https` first, and over `http` only when no secure
-/// connection can be made (SP-2). `cancel` is checked between requests.
+/// address, the page's or a picture's, is tried over `https` first, and
+/// over `http` only when no secure connection can be made (SP-2). `cancel`
+/// is checked between requests.
 /// Blocks for as long as the capture takes, so it runs off the UI thread.
 pub fn capture(
     url: &WebUrl,
@@ -222,7 +223,8 @@ pub fn capture(
     let deadline = fetch.now() + limits.time;
     let cancelled = || if cancel.load(Ordering::Relaxed) { Err(CaptureError::Cancelled) } else { Ok(()) };
     cancelled()?;
-    let page = fetch_page(url, fetch, limits.page_bytes, deadline)?;
+    let mut insecure = HashSet::new();
+    let page = get_secure(url, fetch, limits.page_bytes, deadline, &mut insecure)?;
     cancelled()?;
     if !is_html(page.content_type.as_deref(), &page.body) {
         return Err(CaptureError::NotHtml);
@@ -234,7 +236,8 @@ pub fn capture(
         return Ok(Captured::Bookmark { final_url: page.final_url, title });
     };
     let mut skipped = Skipped { page_cut: page.over_limit, ..Skipped::default() };
-    let (assets, names) = fetch_images(&article.images(), fetch, limits, deadline, cancel, &mut skipped)?;
+    let (assets, names) =
+        fetch_images(&article.images(), fetch, limits, deadline, cancel, &mut insecure, &mut skipped)?;
     let content = sanitize_saved_page(&article.to_html(&|u| names.get(u).map(|n| format!("{ASSETS}/{}", n.as_str()))));
     tracing::info!(page_bytes = page.body.len(), images = assets.len(), ?skipped, "a web page was captured");
     Ok(Captured::Saved(SavedPage {
@@ -246,14 +249,23 @@ pub fn capture(
     }))
 }
 
-fn fetch_page(url: &WebUrl, fetch: &dyn Fetch, limit: u64, deadline: Instant) -> Result<Response, CaptureError> {
-    if let Some(secure) = url.upgraded() {
+/// Fetches `url` over `https` first when it is `http` (SP-2), unless its
+/// host is in `insecure`: one that made no secure connection earlier in the
+/// capture, and is added there when it makes none now.
+fn get_secure(
+    url: &WebUrl,
+    fetch: &dyn Fetch,
+    limit: u64,
+    deadline: Instant,
+    insecure: &mut HashSet<String>,
+) -> Result<Response, FetchError> {
+    if let Some(secure) = url.upgraded().filter(|_| !insecure.contains(url.host())) {
         match fetch.get(&secure, limit, deadline) {
-            Err(FetchError::Connect) => {}
-            r => return Ok(r?),
+            Err(FetchError::Connect) => _ = insecure.insert(url.host().to_string()),
+            r => return r,
         }
     }
-    Ok(fetch.get(url, limit, deadline)?)
+    fetch.get(url, limit, deadline)
 }
 
 /// Whether a response is a page: by its type, or by its first character
@@ -276,6 +288,7 @@ fn fetch_images(
     limits: &Limits,
     deadline: Instant,
     cancel: &AtomicBool,
+    insecure: &mut HashSet<String>,
     skipped: &mut Skipped,
 ) -> Result<(Vec<(AssetName, Vec<u8>)>, HashMap<WebUrl, AssetName>), CaptureError> {
     let mut assets = Vec::new();
@@ -297,7 +310,7 @@ fn fetch_images(
             continue;
         }
         let limit = limits.image_bytes.min(room);
-        match fetch.get(url, limit, deadline) {
+        match get_secure(url, fetch, limit, deadline, insecure) {
             Err(FetchError::TimedOut) => skipped.out_of_time += 1,
             Err(_) => skipped.failed += 1,
             Ok(r) if r.over_limit && limit < limits.image_bytes => skipped.over_total += 1,
@@ -525,6 +538,32 @@ mod tests {
         let https_only = Fake::new().failing(PAGE_URL, FetchError::Connect).page(http, &story(0));
         assert_eq!(run(&https_only, &Limits::RS12).err(), Some(CaptureError::Network), "https is never downgraded");
         assert_eq!(*https_only.asked.borrow(), [PAGE_URL]);
+    }
+
+    #[test]
+    fn pictures_are_tried_over_https_first() {
+        let imgs = "<p><img src=\"http://a.example.jp/1.png\"></p><p><img src=\"http://b.example.jp/2.png\"></p>\
+                    <p><img src=\"http://b.example.jp/3.png\"></p>";
+        let html = extract::tests::blog("article").replace("</article>", &format!("{imgs}</article>"));
+        let fake = Fake::new()
+            .page(PAGE_URL, &html)
+            .file("https://a.example.jp/1.png", "image/png", png(2, 2))
+            .failing("https://b.example.jp/2.png", FetchError::Connect)
+            .file("http://b.example.jp/2.png", "image/png", png(2, 2))
+            .file("http://b.example.jp/3.png", "image/png", png(2, 2));
+        let p = saved(run(&fake, &Limits::RS12));
+        assert_eq!(p.assets.len(), 3, "{:?}", p.skipped);
+        assert_eq!(
+            // After the page and the story's own picture.
+            fake.asked.borrow()[2..],
+            [
+                "https://a.example.jp/1.png",
+                "https://b.example.jp/2.png",
+                "http://b.example.jp/2.png",
+                "http://b.example.jp/3.png"
+            ],
+            "a host with no secure connection is not tried again"
+        );
     }
 
     #[test]

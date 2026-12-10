@@ -3028,6 +3028,20 @@ fn a_new_copy_the_writer_asked_for_replaces_one_changed_outside() {
 }
 
 #[test]
+fn a_copy_changed_outside_after_the_writer_asked_for_a_new_one_is_kept() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_page(&mut p);
+    p.apply_capture(&id, saved_page("一", &[])).unwrap();
+    flush(&p);
+    p.release_copy(&id);
+    let page = p.item_dir(&id).join(web::PAGE);
+    fs::write(&page, "<p>mine</p>").unwrap();
+    p.apply_capture(&id, saved_page("二", &[])).unwrap();
+    assert!(p.queue().flush(Duration::from_secs(5)).is_err(), "held (AS-12)");
+    assert_eq!(fs::read_to_string(&page).unwrap(), "<p>mine</p>");
+}
+
+#[test]
 fn a_page_that_comes_back_as_a_bookmark_keeps_an_earlier_copy() {
     let (_dir, mut p) = new_project(Template::Blank);
     let moved = web_url("https://example.jp/moved");
@@ -3116,6 +3130,12 @@ fn a_saved_copy_is_never_read_or_written_through_a_link() {
     fs::remove_dir_all(&assets).unwrap();
     symlink(&*outside, &assets).unwrap();
     assert_eq!(source.asset("001.png"), None);
+    let seen = p.queue().fingerprints();
+    let epoch = seen.epoch();
+    p.release_copy(&read);
+    for f in [dir.join(web::PAGE), assets.join("001.png")] {
+        assert!(!seen.noted_since(&f, epoch), "asking for a new copy does not read {f:?}");
+    }
 
     // A new copy neither writes its pictures into the linked folder nor
     // removes the ones there.
@@ -3150,6 +3170,11 @@ fn a_linked_item_folder_is_neither_read_nor_written() {
     assert!(failures.iter().any(|f| f.error == WriteError::Redirected), "{failures:?}");
     assert_eq!(fs::read(moved.join(web::PAGE)).unwrap(), page);
     assert_eq!(listing(&moved.join(web::ASSETS)), ["001.png"]);
+    fs::write(moved.join(web::PAGE), "<p>外</p>").unwrap();
+    let seen = p.queue().fingerprints();
+    let epoch = seen.epoch();
+    p.release_copy(&id);
+    assert!(!seen.noted_since(&dir.join(web::PAGE), epoch), "asking for a new copy does not read through the link");
 }
 
 #[test]
