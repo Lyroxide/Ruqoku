@@ -400,6 +400,12 @@ impl CardsView {
         cards::columns(self.effective_viewport_width(), card_w, gap, BOARD_PAD)
     }
 
+    /// The grid's layout at the board's width: the cards widened to share
+    /// the room the columns leave (CD-1).
+    fn grid_layout(&self) -> CardsLayout {
+        self.layout.filling(self.effective_viewport_width(), BOARD_PAD)
+    }
+
     fn refresh_cards(&mut self, cx: &mut Context<Self>) {
         let rev = self.project.read(cx).project().revision();
         let (cards, container) = match &self.subject {
@@ -739,7 +745,7 @@ impl CardsView {
         if viewport_h <= 0.0 {
             return;
         }
-        let (card_w, card_h) = self.layout.card_size();
+        let (card_w, card_h) = self.grid_layout().card_size();
         let gap = self.layout.spacing.px();
         let (_, y, _, h) = cards::card_rect(index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
         self.scroll_vertical_range_into_view(y, h, viewport_h);
@@ -1068,7 +1074,7 @@ impl CardsView {
             let local = self.board_local(pos);
             let rtl = Self::is_rtl(cx);
             let (count, cols) = (self.cards.len(), self.current_cols());
-            match cards::drag_target(count, cols, self.layout, BOARD_PAD, rtl, (local.x.as_f32(), local.y.as_f32())) {
+            match cards::drag_target(count, cols, self.grid_layout(), BOARD_PAD, rtl, (local.x.as_f32(), local.y.as_f32())) {
                 Some((i, fraction)) => {
                     let id = self.cards[i].clone();
                     let can_hold = !manual
@@ -1098,7 +1104,7 @@ impl CardsView {
         if cards::card_at_point(
             self.cards.len(),
             cols,
-            self.layout,
+            self.grid_layout(),
             BOARD_PAD,
             rtl,
             (local.x.as_f32(), local.y.as_f32()),
@@ -1136,7 +1142,7 @@ impl CardsView {
         let indices = cards::cards_in_rect(
             self.cards.len(),
             cols,
-            self.layout,
+            self.grid_layout(),
             BOARD_PAD,
             rtl,
             (start.x.as_f32(), start.y.as_f32()),
@@ -1675,7 +1681,7 @@ impl CardsView {
         c: &Chrome,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Option<AnyElement>)> {
-        let (card_w, card_h) = self.layout.card_size();
+        let (card_w, card_h) = self.grid_layout().card_size();
         let gap = self.layout.spacing.px();
         let (x, y, w, h) = cards::card_rect(index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
         let dragging = cx.has_active_drag();
@@ -1701,7 +1707,7 @@ impl CardsView {
     fn render_grid(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let rtl = Self::is_rtl(cx);
-        let (card_w, card_h) = self.layout.card_size();
+        let (card_w, card_h) = self.grid_layout().card_size();
         let gap = self.layout.spacing.px();
         let cols = self.current_cols();
         let count = self.cards.len();

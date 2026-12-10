@@ -113,6 +113,22 @@ impl CardsLayout {
         let w = self.clamped().width;
         (w, self.aspect.height_for(w))
     }
+
+    /// The grid as laid out on a board `viewport_width` wide (CD-1): the set
+    /// width decides how many columns fit, and the cards then share the room
+    /// left over, so the board has no wide gutters while a synopsis is cut
+    /// short. A card grows by a third at most, and never past the widest
+    /// setting.
+    pub fn filling(self, viewport_width: f32, pad: f32) -> Self {
+        let base = self.clamped();
+        let (w, gap) = (base.width, base.spacing.px());
+        let cols = columns(viewport_width, w, gap, pad) as f32;
+        let fill = (viewport_width - 2.0 * pad - (cols - 1.0) * gap) / cols;
+        if !fill.is_finite() || fill <= w {
+            return base;
+        }
+        CardsLayout { width: fill.min(w * 4.0 / 3.0).min(CARD_WIDTH.1), ..base }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1144,6 +1160,22 @@ mod tests {
         assert_eq!(back, custom);
         let partial: CardsLayout = serde_json::from_str(r#"{"aspect": "one_one"}"#).unwrap();
         assert_eq!(partial, CardsLayout { aspect: CardAspect::OneOne, ..def });
+    }
+
+    #[test]
+    fn grid_cards_share_the_room_left_over() {
+        let def = CardsLayout::default();
+        // 230 wide with 16 between: three fit in 932, which leaves each 300.
+        let wide = def.filling(980.0, 24.0);
+        assert_eq!(wide.width, 300.0);
+        assert_eq!(columns(980.0, def.width, 16.0, 24.0), 3, "the set width still decides the columns");
+        assert_eq!((wide.aspect, wide.spacing), (def.aspect, def.spacing));
+        // One column in 352 would be 352 wide; a card grows by a third at most.
+        assert!((def.filling(400.0, 24.0).width - 230.0 * 4.0 / 3.0).abs() < 1e-3);
+        // Never past the widest setting, nor narrower than set.
+        assert_eq!(CardsLayout { width: 340.0, ..def }.filling(500.0, 24.0).width, CARD_WIDTH.1);
+        assert_eq!(def.filling(200.0, 24.0).width, def.width);
+        assert_eq!(def.filling(f32::NAN, 24.0).width, def.width);
     }
 
     #[test]

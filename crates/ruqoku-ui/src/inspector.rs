@@ -415,14 +415,14 @@ impl Inspector {
         let chars_val = target.map(|t| i18n::format_int(t.chars())).unwrap_or_default();
         let max_val = target.and_then(DocumentTarget::max_chars).map(i18n::format_int).unwrap_or_default();
         self.synced_target = (chars_val.clone(), max_val.clone());
+        // An empty target or limit says there is none, in words: a number
+        // there, even grey, would read as one set.
         self.target_chars.update(cx, |s, cx| {
-            s.set_placeholder(lang.t("target.chars_placeholder"), window, cx);
+            s.set_placeholder(lang.t("target.no_max"), window, cx);
             if s.value().as_ref() != chars_val.as_str() {
                 s.set_value(chars_val, window, cx);
             }
         });
-        // An empty limit says there is none, in words: a number there, even
-        // grey, would read as a limit set.
         self.target_max.update(cx, |s, cx| {
             s.set_placeholder(lang.t("target.no_max"), window, cx);
             if s.value().as_ref() != max_val.as_str() {
@@ -1336,7 +1336,7 @@ impl Inspector {
                 .items_center()
                 .gap_3()
                 .h(px(22.0))
-                .child(div().w(LABEL_W).flex_none().text_xs().text_color(label_ink(&c)).child(name))
+                .child(div().w(LABEL_W).flex_none().text_xs().text_color(widgets::label_ink(&c)).child(name))
                 .child(div().flex_1().min_w_0().child(value))
         };
         let all_have_text = items.iter().all(|it| it.kind.has_text());
@@ -1345,7 +1345,7 @@ impl Inspector {
             let t = items[0].target?;
             Some(TargetStatus::progress(own?, t.chars(), t.max_chars()))
         });
-        // The unit after each count, so an empty limit still reads as a count to fill in.
+        // The unit after a count; an empty field says 'none' instead.
         let unit = || div().text_xs().text_color(c.muted).child(lang.t("unit.chars_suffix"));
         let target_section = (self.one().is_some() && all_have_text).then(|| {
             // TG-5 draws the bar in the pane footer, on the card and in the
@@ -1373,7 +1373,12 @@ impl Inspector {
                         .small()
                         .aria_label(lang.t("inspector.target"))
                         .suffix(
-                            div().flex().items_center().gap_1().child(unit()).when(any_target, |d| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .when(!self.target_chars.read(cx).value().is_empty(), |d| d.child(unit()))
+                                .when(any_target, |d| {
                                 d.child(
                                     Button::new("insp-target-clear")
                                         .ghost()
@@ -1445,7 +1450,11 @@ impl Inspector {
             .when_some(modified, |d, t| {
                 d.child(info("row-modified", lang.t("inspector.modified"), lang.format_timestamp(t)))
             })
-            .child(info("row-chars-own", lang.t("inspector.chars_own"), count(own)))
+            // A folder with no text of its own shows only what it holds, so
+            // a zero never sits beside the count the pane footer shows.
+            .when(!(nested && own == Some(0)), |d| {
+                d.child(info("row-chars-own", lang.t("inspector.chars_own"), count(own)))
+            })
             .when(nested, |d| d.child(info("row-chars-all", lang.t("inspector.chars_all"), count(all))))
             .into_any_element()
     }
@@ -1667,7 +1676,7 @@ fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &
                 .flex()
                 .items_center()
                 .text_xs()
-                .text_color(label_ink(c))
+                .text_color(widgets::label_ink(c))
                 .child(name),
         )
         .child(div().flex_1().min_w_0().min_h(px(30.0)).flex().flex_col().justify_center().child(value))
@@ -1675,10 +1684,6 @@ fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &
 
 /// A field's name: a step nearer the text than muted grey, since small
 /// labels at the interface's single weight otherwise read as faint.
-fn label_ink(c: &crate::theme::Chrome) -> gpui_kit::Hsla {
-    widgets::blend_hsla(c.muted, c.fg, 0.35)
-}
-
 /// The width of a metadata row's label column.
 const LABEL_W: gpui_kit::Pixels = px(104.0);
 

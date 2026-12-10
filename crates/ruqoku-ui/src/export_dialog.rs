@@ -376,7 +376,7 @@ impl Render for ExportDialog {
             .h(px((rows as f32 * ROW).clamp(ROW * 3.0, 220.0)))
             .px_2();
         let label = |key: &str| {
-            div().w(px(116.0)).h(px(28.0)).flex_none().flex().items_center().text_sm().text_color(c.muted).child(lang.t(key))
+            div().w(px(116.0)).h(px(28.0)).flex_none().flex().items_center().text_sm().text_color(widgets::label_ink(&c)).child(lang.t(key))
         };
         let row = |key: &str, content: AnyElement| {
             div()

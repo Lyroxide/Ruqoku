@@ -548,7 +548,7 @@ pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     if rank >= last {
         return c.success;
     }
-    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, 0.4 + 0.6 * status_step(rank, last))
+    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, 0.55 + 0.45 * status_step(rank, last))
 }
 
 /// How far along the statuses between the first and the last `rank` is, 0 to 1.
@@ -585,7 +585,9 @@ pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, co
     if rank == 0 && last > 0 {
         return pill.border_color(c.fg.opacity(0.18)).text_color(tone);
     }
-    let wash = if rank >= last { 0.16 } else { 0.14 + 0.08 * status_step(rank, last) };
+    // Even the first wash is a clear fill, so it never reads as the
+    // empty outline of not started.
+    let wash = if rank >= last { 0.16 } else { 0.2 + 0.06 * status_step(rank, last) };
     let bg = tone.opacity(wash);
     // On the dark browns the tone alone sinks into its wash.
     let text = blend_hsla(tone, c.fg, if c.dark { 0.6 } else { 0.35 });
@@ -622,7 +624,8 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
         TargetStatus::Met { .. } => (1.0, c.success),
         TargetStatus::Over { .. } => (1.0, c.warning),
     };
-    let track = div().h(px(height)).rounded_full().bg(c.fg.opacity(0.2)).overflow_hidden();
+    // A shade stronger on the dark browns, where the same share sinks in.
+    let track = div().h(px(height)).rounded_full().bg(c.fg.opacity(if c.dark { 0.26 } else { 0.2 })).overflow_hidden();
     let track = match width {
         Some(w) => track.w(px(w)).flex_none(),
         None => track.w_full(),
@@ -836,6 +839,12 @@ pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
         menu
     })
     .into_any_element()
+}
+
+/// A form field's name: a step darker than the muted hints and placeholders
+/// beside it, so a label, a hint and an unset value don't read alike.
+pub fn label_ink(c: &Chrome) -> Hsla {
+    blend_hsla(c.muted, c.fg, 0.35)
 }
 
 /// A small heading over a group of fields in a side panel.
