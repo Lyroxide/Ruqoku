@@ -125,8 +125,11 @@ impl ExportDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let template = cx.new(|cx| InputState::new(window, cx).default_value(choice.files.template.clone()));
+        // Empty writes no line, so it reads "none" as the target's unset
+        // limit does, not an example that looks like a value.
+        let none = cx.lang().t("meta.none");
         let separator = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("＊＊＊").default_value(choice.opts.separator_line.clone())
+            InputState::new(window, cx).placeholder(none).default_value(choice.opts.separator_line.clone())
         });
         let subs = vec![
             cx.subscribe_in(&template, window, |this: &mut Self, input, ev: &InputEvent, _, cx| match ev {

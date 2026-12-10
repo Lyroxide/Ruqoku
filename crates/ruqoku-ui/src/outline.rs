@@ -1697,10 +1697,12 @@ impl OutlineView {
             .font_weight(gpui_kit::FontWeight::MEDIUM)
             .text_color(c.muted);
 
-        for spec in visible {
+        for (i, spec) in visible.iter().enumerate() {
             let col = &spec.column;
             let key = col_key(col);
             let width = spec.width;
+            // The last column ends at the window's edge, which is its rule.
+            let last = i + 1 == visible.len();
             let title = column_title(col, &manifest, lang);
             let sort_icon = self.sort.as_ref().filter(|s| &s.column == col).map(|s| match s.direction {
                 SortDirection::Ascending => IconName::ArrowUp,
@@ -1750,7 +1752,7 @@ impl OutlineView {
                 .h_full()
                 .px_2()
                 .when(*col == OutlineColumn::Progress, |d| d.pl_6())
-                .border_r_1()
+                .when(!last, |d| d.border_r_1())
                 .border_color(c.border.opacity(0.5))
                 .flex()
                 .items_center()
