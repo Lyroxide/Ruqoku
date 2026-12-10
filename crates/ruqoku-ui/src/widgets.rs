@@ -203,7 +203,8 @@ pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
 
 /// [`choices`] spanning the width it is given, in body-size type: for a
 /// form whose fields all run to one edge, where a control as wide as its
-/// labels would leave that edge ragged.
+/// labels would leave that edge ragged. Each segment is as wide as its
+/// label and a share of the rest, so a long label is never cut short.
 pub fn wide_choices<V: 'static, T: Copy + PartialEq + 'static>(
     id: &str,
     options: impl IntoIterator<Item = (T, String, bool)>,
@@ -253,7 +254,7 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         d = d.child(
             segment(
                 Button::new(SharedString::from(format!("{id}-{i}")))
-                    .map(|b| if wide { b.small().flex_1() } else { b.xsmall() })
+                    .map(|b| if wide { b.small().flex_auto() } else { b.xsmall() })
                     .px_2()
                     .min_w(px(30.0)),
                 sel,
@@ -558,8 +559,8 @@ fn status_step(rank: usize, last: usize) -> f32 {
 
 /// The pill naming the status at `rank` of `count`, in its
 /// [`status_tone`]. Each stage differs in kind, not only in shade: the
-/// first is its name alone, the work in hand a wash that turns from grey to
-/// the accent, and the last a wash of the success colour. A wash's name is
+/// first is an empty outline, the work in hand a wash that turns from grey
+/// to the accent, and the last a wash of the success colour. A wash's name is
 /// inked a third of the way to the text colour, so it reads at body contrast.
 /// The last also leads with a check, so done reads at a glance in any theme.
 pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
@@ -582,7 +583,7 @@ pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, co
         .when(done, |d| d.pl_1().child(Icon::new(IconName::Check).size(glyph).flex_none()))
         .child(name.into());
     if rank == 0 && last > 0 {
-        return pill.border_color(c.fg.opacity(0.0)).text_color(tone);
+        return pill.border_color(c.fg.opacity(0.18)).text_color(tone);
     }
     let wash = if rank >= last { 0.16 } else { 0.14 + 0.08 * status_step(rank, last) };
     let bg = tone.opacity(wash);
@@ -619,10 +620,12 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
         None => track.w_full(),
     };
     let fill = div().h_full().rounded_full().bg(fill_color);
-    // A start shows as a round mark, not a sliver too thin to see.
+    // A start shows as a round mark, not a sliver too thin to see, once
+    // there is a whole percent to show; below that the figure beside it
+    // still says 0%.
     let fill = if fill_ratio >= 1.0 {
         fill.w_full()
-    } else if fill_ratio > 0.0 {
+    } else if fill_ratio >= 0.01 {
         fill.w(relative(fill_ratio)).min_w(px(height * 2.0))
     } else {
         fill.w(px(0.0))
@@ -731,26 +734,36 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
 pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot: Option<Hsla>, cx: &App) -> Button {
     let c = crate::theme::chrome(cx);
     let text = text.into();
+    let shown = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .text_color(c.fg)
+        .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
+        .child(div().min_w_0().truncate().child(text.clone()));
+    field_select_showing(id, text, shown, cx)
+}
+
+/// A [`field_select`] that shows `shown` for its value, named `text`.
+pub fn field_select_showing(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    shown: impl IntoElement,
+    cx: &App,
+) -> Button {
+    let c = crate::theme::chrome(cx);
     Button::new(id)
         .ghost()
         .small()
         .w_full()
         .dropdown_caret(true)
-        .accessibility_label(text.clone())
+        .accessibility_label(text.into())
         // The fill and edge of the text inputs beside it.
         .bg(c.bg)
         .border_1()
         .border_color(gpui_kit::component::ActiveTheme::theme(cx).input)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_w_0()
-                .text_color(c.fg)
-                .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-                .child(div().min_w_0().truncate().child(text)),
-        )
+        .child(shown)
 }
 
 /// One of several choices as a field that opens a menu, for options too

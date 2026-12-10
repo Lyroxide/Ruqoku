@@ -323,7 +323,6 @@ export.titles.omit: {en: "Omit", ja: "書かない"}
 export.titles.file: {en: "File’s title as its first line", ja: "ファイルのタイトルを先頭行に"}
 export.titles.every: {en: "Every document’s title", ja: "文書ごとのタイトル"}
 export.separator: {en: "Blank lines between", ja: "区切りの空行"}
-export.blank_lines: {en: "Blank lines", ja: "空行"}
 export.line: {en: "Line", ja: "区切り線"}
 export.line_endings: {en: "Line endings", ja: "改行コード"}
 export.encoding: {en: "Encoding", ja: "文字コード"}

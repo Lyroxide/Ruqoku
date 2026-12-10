@@ -488,24 +488,26 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.titles = v),
         );
-        let blank = widgets::wide_choices(
+        // A count and two encodings are settled once and seldom revisited:
+        // menus like the fields around them, so the scope above is the one
+        // choice laid out in full.
+        let blank = widgets::menu_choice(
             "export-blank",
-            self.blank_lines.iter().map(|n| (*n, n.to_string(), true)).collect::<Vec<_>>(),
+            self.blank_lines.iter().map(|n| (*n, n.to_string())).collect(),
             self.choice.opts.separator_blank_lines,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.separator_blank_lines = v),
-        )
-        .aria_label(lang.t("export.blank_lines"));
-        let endings = widgets::wide_choices(
+        );
+        let endings = widgets::menu_choice(
             "export-endings",
-            [(false, "LF".to_string(), true), (true, "CRLF".to_string(), true)],
+            vec![(false, "LF".to_string()), (true, "CRLF".to_string())],
             self.choice.opts.crlf,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.crlf = v),
         );
-        let encoding = widgets::wide_choices(
+        let encoding = widgets::menu_choice(
             "export-encoding",
-            [(false, "UTF-8".to_string(), true), (true, lang.t("export.bom"), true)],
+            vec![(false, "UTF-8".to_string()), (true, lang.t("export.bom"))],
             self.choice.opts.bom,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.bom = v),
@@ -519,7 +521,6 @@ impl Render for ExportDialog {
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.names_hint")));
         // The blank lines and the line between documents are two decisions,
         // each on its own row, their controls flush with the fields above.
-        let separator = div().flex_1().flex().items_center().child(blank);
         let separator_line =
             div().flex_1().child(Input::new(&self.separator).small().aria_label(lang.t("export.line")));
         // What to export, then how its text is written, then how it's put
@@ -545,15 +546,15 @@ impl Render for ExportDialog {
                 group("export.group.text")
                     .child(row("export.profile", menu(profile)))
                     .child(row("export.titles", menu(titles)))
-                    .child(row("export.separator", separator.into_any_element()))
+                    .child(row("export.separator", menu(blank)))
                     .child(row("export.line", separator_line.into_any_element())),
             )
             .child(
                 group("export.group.files")
                     .child(row("export.split", menu(split)))
                     .child(row("export.names", names.into_any_element()))
-                    .child(row("export.line_endings", endings.into_any_element()))
-                    .child(row("export.encoding", encoding.into_any_element())),
+                    .child(row("export.line_endings", menu(endings)))
+                    .child(row("export.encoding", menu(encoding))),
             );
         let panel = div()
             .key_context(CHOOSER)

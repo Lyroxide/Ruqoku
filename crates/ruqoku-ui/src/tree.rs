@@ -1285,7 +1285,7 @@ impl TreeView {
             let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
             let selected = self.selection.contains(&id);
             let current = self.current.as_ref() == Some(&id);
-            let shown = !selected && self.shown.contains(&id);
+            let shown = self.shown.contains(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
             let icon: Icon = match it.kind {
                 ItemKind::Text => IconName::FileText.into(),
@@ -1370,21 +1370,6 @@ impl TreeView {
                 .text_sm()
                 .cursor_pointer()
                 .when(selected, |d| d.bg(c.selected))
-                // What the pane shows is marked by a bar at the row's start,
-                // a different form from the selection's wash, so the two
-                // never read as two selections.
-                .when(shown, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(6.0))
-                            .bottom(px(6.0))
-                            .w(px(3.0))
-                            .rounded_full()
-                            .bg(c.accent.opacity(0.8)),
-                    )
-                })
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
@@ -1395,7 +1380,10 @@ impl TreeView {
                         .child(Spinner::new().small().color(c.muted))
                         .into_any_element()
                 } else {
-                    icon.small().text_color(c.muted).into_any_element()
+                    // What the pane shows has its icon in the accent: a mark
+                    // on the item itself, in a different form from the
+                    // selection's wash, so the two never read as two selections.
+                    icon.small().text_color(if shown { c.accent } else { c.muted }).into_any_element()
                 })
                 .when_some(dot, |d, col| d.child(div().size(px(8.0)).mx(px(1.0)).flex_none().rounded_full().bg(col)))
                 .child(title)

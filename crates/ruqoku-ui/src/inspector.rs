@@ -951,12 +951,12 @@ impl Inspector {
             }
         });
         let label = |s: String| widgets::section_label(s, &c).pb_0p5();
-        // Each text is framed by a hairline on the panel, so it reads as a
-        // place to write without a bright slab beside the manuscript; it is
-        // raised while it's being edited.
+        // Each text lies on the panel under its label, with no frame round
+        // the space it doesn't fill; it is raised and framed while it's
+        // being edited.
         let field = |state: &Entity<TextareaState>| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
-            (if focused { c.raised } else { c.raised.opacity(0.0) }, c.border)
+            if focused { (c.raised, c.border) } else { (c.raised.opacity(0.0), c.border.opacity(0.0)) }
         };
         let (synopsis_bg, synopsis_edge) = field(&self.synopsis);
         let (notes_bg, notes_edge) = field(&self.notes);
@@ -1053,14 +1053,13 @@ impl Inspector {
                 None => (none.clone(), None),
             },
         };
-        let (status_text, status_dot) = match &status_now {
+        // A status is shown as its pill, as on the cards and in the outline,
+        // so it doesn't read as a second label beside the label's dot.
+        let (status_text, status_rank) = match &status_now {
             None => (mixed.clone(), None),
             Some(None) => (none.clone(), None),
             Some(Some(s)) => match m.statuses.iter().position(|st| st.id == *s) {
-                Some(rank) => (
-                    m.statuses[rank].name.clone(),
-                    Some(widgets::status_tone(&c, rank, m.statuses.len())),
-                ),
+                Some(rank) => (m.statuses[rank].name.clone(), Some(rank)),
                 None => (none.clone(), None),
             },
         };
@@ -1082,7 +1081,16 @@ impl Inspector {
         });
         let (pick2, none2) = (pick.clone(), none.clone());
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-        let status_menu = widgets::field_select("insp-status", status_text, status_dot, cx).dropdown_menu(move |menu, _, _| {
+        let status_field = match status_rank {
+            Some(rank) => widgets::field_select_showing(
+                "insp-status",
+                status_text.clone(),
+                widgets::status_pill(&c, status_text, rank, m.statuses.len()),
+                cx,
+            ),
+            None => widgets::field_select("insp-status", status_text, None, cx),
+        };
+        let status_menu = status_field.dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
                 &none2,
@@ -1338,13 +1346,12 @@ impl Inspector {
         let any_target = items.iter().any(|it| it.target.is_some());
         let single_target_progress = self.one().and_then(|_| {
             let t = items[0].target?;
-            let cur = own?;
-            Some((cur, t, TargetStatus::progress(cur, t.chars(), t.max_chars())))
+            Some(TargetStatus::progress(own?, t.chars(), t.max_chars()))
         });
         // The unit after each count, so an empty limit still reads as a count to fill in.
         let unit = || div().text_xs().text_color(c.muted).child(lang.t("unit.chars_suffix"));
         let target_section = (self.one().is_some() && all_have_text).then(|| {
-            let progress = single_target_progress.map(|(cur, t, status)| {
+            let progress = single_target_progress.map(|status| {
                 let percent = match status {
                     TargetStatus::Progress { percent, .. }
                     | TargetStatus::Met { percent }
@@ -1355,12 +1362,9 @@ impl Inspector {
                     TargetStatus::Met { .. } => c.success,
                     TargetStatus::Progress { .. } => c.muted,
                 };
-                let summary = format!(
-                    "{} / {} ({}%)",
-                    i18n::format_int(cur),
-                    lang.format_chars(t.chars()),
-                    percent,
-                );
+                // The target is in the field above and the count in the
+                // information below, so the bar is named by its share alone.
+                let summary = format!("{percent}%");
                 let over_note = match status {
                     TargetStatus::Over { max, .. } => {
                         Some(lang.t_args("target.over_limit", &[("max", &lang.format_chars(max))]))

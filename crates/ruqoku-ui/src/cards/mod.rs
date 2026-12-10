@@ -1600,12 +1600,12 @@ impl CardsView {
             .flex_col()
             .relative()
             .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
-            // The label's stripe stops short of the corners, so the
-            // selection ring around the card never meets it there.
+            // The label's stripe stands a little in from the edge, so the
+            // selection ring on the edge never meets it.
             .when_some(stripe, |d, col| {
-                let bar = div().absolute().top(radius).bottom(radius).w(stripe_w).bg(col);
-                let bar = if rtl { bar.right_0().rounded_l(stripe_w) } else { bar.left_0().rounded_r(stripe_w) };
-                d.child(bar)
+                let inset = px((5.0 * scale).max(2.0));
+                let bar = div().absolute().top(radius).bottom(radius).w(stripe_w).rounded_full().bg(col);
+                d.child(if rtl { bar.right(inset) } else { bar.left(inset) })
             })
             .child(
                 div()
@@ -1647,12 +1647,10 @@ impl CardsView {
             });
         }
 
-        // Selection is a ring just outside the card, so it leaves the
-        // label's stripe and the keyword chips as they are.
-        let ring = (drop_at == Some(DropAt::Into) || selected).then(|| {
-            let gap = px((5.0 * scale).max(3.0));
-            div().absolute().inset(-gap).rounded(radius + gap).border_2().border_color(c.accent)
-        });
+        // Selection is the card's own edge in the accent, in place of its
+        // hairline rather than a second outline around it.
+        let ring = (drop_at == Some(DropAt::Into) || selected)
+            .then(|| div().absolute().inset_0().rounded(radius).border_2().border_color(c.accent));
         Some(
             div()
                 .absolute()
@@ -1752,16 +1750,28 @@ impl CardsView {
         let empty_hint = (count == 0).then(|| Self::render_empty_hint(lang, c));
         let rubber_band_overlay = self.render_rubber_band(c);
 
+        // The columns are centred in the pane, so the space they leave is
+        // shared by both sides rather than pooled on one. Cards, and the
+        // pointer through `board_local`, are placed within this board.
+        let grid_w = BOARD_PAD * 2.0 + cols as f32 * card_w + cols.saturating_sub(1) as f32 * gap;
+        let inset = ((self.effective_viewport_width() - grid_w) / 2.0).max(0.0).floor();
+        let board = div()
+            .absolute()
+            .top_0()
+            .left(px(inset))
+            .w(px(grid_w))
+            .h(px(content_h))
+            .child(board_probe)
+            .children(rendered_cards)
+            .children(board_end_indicator)
+            .children(rubber_band_overlay);
         let mut content = div()
             .id("cards-board-content")
             .relative()
             .w_full()
             .h(px(content_h))
-            .child(board_probe)
             .children(empty_hint)
-            .children(rendered_cards)
-            .children(board_end_indicator)
-            .children(rubber_band_overlay)
+            .child(board)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::board_mouse_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.board_mouse_move(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
