@@ -2220,8 +2220,11 @@ impl Pane {
         for (anc_id, anc_title) in ancestors {
             let id_click = anc_id.clone();
             crumb_els.push(
+                // Ancestors give way first, each ending in an ellipsis rather
+                // than being cut through a glyph, so the item itself stays whole.
                 widgets::text_button(SharedString::from(format!("crumb-{anc_id}")), anc_title)
-                    .flex_none()
+                    .min_w(px(24.0))
+                    .truncate()
                     .text_color(c.muted)
                     .hover(|d| d.text_color(c.fg))
                     .on_click(cx.listener(move |this, _, window, cx| this.click_crumb(&id_click, window, cx)))
@@ -2247,6 +2250,7 @@ impl Pane {
                 let name = last.clone();
                 div()
                     .id("pane-title")
+                    .flex_shrink_0()
                     .min_w(px(40.0))
                     .max_w(px(320.0))
                     .truncate()
@@ -2386,12 +2390,10 @@ impl Pane {
         let view_button = |id: &'static str, icon: AssetIcon, key: &str, active: bool, cx: &mut Context<Self>| {
             let name = cx.lang().t(key);
             // As tall as a small button, with the icon a size up from a
-            // small one's, so the four views tell apart at a glance. The
-            // chosen view also says its name, so which one is showing never
-            // rests on telling a lit icon from an unlit one.
+            // small one's, so the four views tell apart at a glance. Icons
+            // only, so the switch keeps its width whichever view is chosen.
             widgets::segment(Button::new(id).with_size(gpui_kit::component::Size::Size(px(24.0))), active, cx)
                 .icon(Icon::from(icon))
-                .when(active, |b| b.label(name.clone()).h(px(24.0)).pl_1p5().pr_2().gap_1().text_xs())
                 .tooltip(name.clone())
                 .accessibility_label(name)
                 .role(Role::RadioButton)

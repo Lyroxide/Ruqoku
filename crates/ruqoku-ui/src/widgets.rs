@@ -151,7 +151,8 @@ pub fn header(c: &Chrome, title: String, close: Button) -> Div {
         .gap_2()
         .border_b_1()
         .border_color(c.border)
-        .child(strong(div().py_1().text_base()).child(title))
+        // A size above the sections inside, so the dialog's name leads them.
+        .child(strong(div().py_1().text_size(px(17.0))).child(title))
         .child(close)
 }
 
@@ -496,7 +497,7 @@ pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     if rank >= last {
         return c.success;
     }
-    blend_hsla(blend_hsla(c.fg, c.accent, 0.55), c.accent, status_step(rank, last))
+    blend_hsla(blend_hsla(c.fg, c.accent, 0.75), c.accent, status_step(rank, last))
 }
 
 /// How far along the statuses between the first and the last `rank` is, 0 to 1.
@@ -507,7 +508,8 @@ fn status_step(rank: usize, last: usize) -> f32 {
 
 /// The pill naming the status at `rank` of `count`, in its
 /// [`status_tone`]: an empty outline for the first, and washes of the tone
-/// for the rest, deepening along the work in hand.
+/// for the rest, deepening along the work in hand. A wash's name is inked a
+/// third of the way to the text colour, so it reads at body contrast.
 pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
     let pill = div().px_1p5().rounded(px(4.0)).border_1().text_xs().child(name.into());
     let tone = status_tone(c, rank, count);
@@ -517,7 +519,7 @@ pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count
     }
     let wash = if rank >= last { 0.16 } else { 0.12 + 0.12 * status_step(rank, last) };
     let bg = tone.opacity(wash);
-    pill.bg(bg).border_color(bg).text_color(tone)
+    pill.bg(bg).border_color(bg).text_color(blend_hsla(tone, c.fg, 0.35))
 }
 
 pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {

@@ -532,7 +532,7 @@ impl Render for ExportDialog {
                 .pt_3()
                 .border_t_1()
                 .border_color(c.border)
-                .child(widgets::strong(div().text_size(px(15.0))).child(lang.t(heading)))
+                .child(widgets::strong(div().text_sm()).child(lang.t(heading)))
         };
         let options = div()
             .px_4()

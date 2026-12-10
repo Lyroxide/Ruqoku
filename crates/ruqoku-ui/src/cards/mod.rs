@@ -1545,6 +1545,12 @@ impl CardsView {
                 }))
         });
 
+        // TG-5: the target's progress as a bar between the count and the
+        // status, where it reads as the count's measure.
+        let progress_bar = progress.map(|status| {
+            div().flex_1().min_w(px(12.0)).child(widgets::target_bar(status, None, (3.0 * scale).max(2.0), c))
+        });
+
         let has_footer = !count_label.is_empty() || status_name.is_some();
         let footer = div()
             .flex()
@@ -1556,6 +1562,7 @@ impl CardsView {
             .pb(px((10.0 * scale).max(3.0)))
             .text_size(body_size)
             .child(div().flex_none().text_color(count_tone).child(count_label))
+            .children(progress_bar)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
                     widgets::status_pill(c, st, rank, count)
@@ -1565,15 +1572,6 @@ impl CardsView {
                         .text_size(body_size),
                 )
             });
-        // TG-5: the target's progress as a hairline along the card's foot.
-        let progress_bar = progress.map(|status| {
-            let bar = widgets::target_bar(status, Some(inner_w.as_f32()), (2.0 * scale).max(1.0), c)
-                .absolute()
-                .bottom(px((5.0 * scale).max(2.0)));
-            let inset = pad_x + if stripe.is_some() { stripe_w } else { px(0.0) };
-            if rtl { bar.right(inset) } else { bar.left(inset) }
-        });
-
         let dragged = self.targets(id);
 
         let (id_click, id_right, id_menu, id_grab) = (id.clone(), id.clone(), id.clone(), id.clone());
@@ -1599,9 +1597,12 @@ impl CardsView {
             .flex_col()
             .relative()
             .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
+            // The label's stripe stops short of the corners, so the
+            // selection ring around the card never meets it there.
             .when_some(stripe, |d, col| {
-                let bar = div().absolute().top_0().bottom_0().w(stripe_w).bg(col);
-                d.child(if rtl { bar.right_0() } else { bar.left_0() })
+                let bar = div().absolute().top(radius).bottom(radius).w(stripe_w).bg(col);
+                let bar = if rtl { bar.right_0().rounded_l(stripe_w) } else { bar.left_0().rounded_r(stripe_w) };
+                d.child(bar)
             })
             .child(
                 div()
@@ -1615,7 +1616,6 @@ impl CardsView {
                     .children(keyword_row)
                     .when(has_footer, |d| d.child(footer)),
             )
-            .children(progress_bar)
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.card_click(&id_click, ev, window, cx);
             }))

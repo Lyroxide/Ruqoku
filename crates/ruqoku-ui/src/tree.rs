@@ -1370,7 +1370,21 @@ impl TreeView {
                 .text_sm()
                 .cursor_pointer()
                 .when(selected, |d| d.bg(c.selected))
-                .when(shown, |d| d.bg(c.selected.opacity(0.5)))
+                // What the pane shows is marked by a bar at the row's start,
+                // a different form from the selection's wash, so the two
+                // never read as two selections.
+                .when(shown, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(6.0))
+                            .bottom(px(6.0))
+                            .w(px(3.0))
+                            .rounded_full()
+                            .bg(c.accent.opacity(0.8)),
+                    )
+                })
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
