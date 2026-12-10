@@ -422,6 +422,10 @@ impl Workspace {
                 }))
             });
         let toggle_pane = pane.clone();
+        // Rules part the readouts from the buttons, and the buttons into
+        // what they do: mode, zoom, look, leaving.
+        let border = c.border;
+        let rule = move || div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(border);
         let controls = div()
             .flex()
             .flex_none()
@@ -434,6 +438,7 @@ impl Workspace {
                     .tooltip(widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode"))
                     .on_click(move |_, _, cx| toggle_pane.update(cx, |p, cx| p.toggle_mode(cx))),
             )
+            .child(rule())
             .child(
                 button("focus-zoom-out")
                     .icon(IconName::Minus)
@@ -452,7 +457,9 @@ impl Workspace {
                     .accessibility_label(lang.t("cmd.zoom_in"))
                     .on_click(zoom_by(0.1)),
             )
+            .child(rule())
             .child(appearance)
+            .child(rule())
             .child(
                 button("focus-exit")
                     .icon_tip(IconName::Close, widgets::tip_with_key(cx, "focus.exit", "ruqoku::ToggleFocusMode"))
@@ -487,6 +494,7 @@ impl Workspace {
             .child(div().min_w_0().max_w(px(280.0)).truncate().text_color(ink).child(title))
             .child(count)
             .child(session)
+            .child(rule())
             .child(controls);
         let bar = match state {
             _ if cx.reduce_motion() => bar.into_any_element(),

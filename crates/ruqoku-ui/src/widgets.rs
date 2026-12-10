@@ -756,13 +756,16 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
     let c = crate::theme::chrome(cx);
     let clear = c.track.opacity(0.0);
     let ink = if c.dark { c.fg } else { c.accent };
+    // On the dark browns the raised fill is a step lighter again, so the
+    // chosen half stands out of the track rather than barely above it.
+    let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.12) } else { c.raised };
     b.custom(
         ButtonCustomVariant::new(cx)
-            .color(if chosen { c.raised } else { clear })
+            .color(if chosen { lifted } else { clear })
             .foreground(if chosen { ink } else { c.fg.opacity(0.74) })
             .hover_foreground(if chosen { ink } else { c.fg })
-            .hover(if chosen { c.raised } else { c.raised.opacity(0.55) })
-            .active(c.raised)
+            .hover(if chosen { lifted } else { c.raised.opacity(0.55) })
+            .active(lifted)
             .shadow(chosen),
     )
     .selected(chosen)

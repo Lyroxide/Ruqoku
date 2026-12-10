@@ -380,10 +380,13 @@ impl Render for ExportDialog {
             .track_scroll(&self.scroll)
             .h(px((rows as f32 * ROW).clamp(ROW * 3.0, 220.0)))
             .px_2();
-        let label = |key: &str| {
-            div().w(LABEL_W).h(px(28.0)).flex_none().flex().items_center().text_sm().text_color(widgets::label_ink(&c)).child(lang.t(key))
+        // A label is as tall as its row's control, so the two share a
+        // centre line: the fields and menus are small controls, the scope's
+        // segments sit in a taller track.
+        let label = |key: &str, h: f32| {
+            div().w(LABEL_W).h(px(h)).flex_none().flex().items_center().text_sm().text_color(widgets::label_ink(&c)).child(lang.t(key))
         };
-        let row = |key: &str, content: AnyElement| {
+        let row_at = |key: &str, content: AnyElement, h: f32| {
             div()
                 .id(SharedString::from(key.to_string()))
                 .role(Role::Group)
@@ -391,9 +394,10 @@ impl Render for ExportDialog {
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(label(key))
+                .child(label(key, h))
                 .child(content)
         };
+        let row = |key: &str, content: AnyElement| row_at(key, content, 24.0);
         let current_tab = match &self.choice.scope {
             Scope::Manuscript => ScopeTab::Manuscript,
             Scope::Selection => ScopeTab::Selection,
@@ -583,7 +587,7 @@ impl Render for ExportDialog {
             .flex()
             .flex_col()
             .gap_3()
-            .child(row("export.scope", scope.into_any_element()))
+            .child(row_at("export.scope", scope.into_any_element(), 28.0))
             .child(
                 group("export.group.text")
                     .child(row("export.profile", menu(profile)))
