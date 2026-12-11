@@ -1279,18 +1279,18 @@ impl Inspector {
             let t = items[0].target?;
             Some(TargetStatus::progress(own?, t.chars(), t.max_chars()))
         });
-        // A count's field is as wide as a count, holding the number alone,
-        // with its unit after it outside the field, so the value reads as
-        // typed. An empty field says 'none' instead, with no unit.
+        // A count's field runs to the column's edge like the fields above
+        // it, its unit at the field's end in the placeholder's tone, so the
+        // number reads as typed. An empty field says 'none' instead, with
+        // no unit.
         let counted = |input: &Entity<InputState>, name: String| {
             let filled = !input.read(cx).value().is_empty();
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().w(px(112.0)).flex_none().child(Input::new(input).small().aria_label(name)))
-                .when(filled, |d| d.child(div().text_sm().text_color(c.muted).child(lang.t("unit.chars_suffix"))))
-                .into_any_element()
+            let field = Input::new(input).small().aria_label(name);
+            if filled {
+                field.suffix(div().text_sm().text_color(c.muted).child(lang.t("unit.chars_suffix"))).into_any_element()
+            } else {
+                field.into_any_element()
+            }
         };
         let target_section = (self.one().is_some() && all_have_text).then(|| {
             // TG-5 draws the bar in the status bar, on the card and in the

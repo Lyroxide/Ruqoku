@@ -126,7 +126,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.secondary_active = c(if dark { 0x3D3832 } else { 0xDAD4C9 });
     k.secondary_foreground = c(fg);
     k.tab_bar = c(side);
-    k.tab_bar_segmented = c(if dark { 0x110F0D } else { 0xDCD5C9 });
+    k.tab_bar_segmented = c(if dark { 0x181613 } else { 0xDCD5C9 });
     k.tab = c(side);
     k.tab_active = c(page);
     k.tab_foreground = c(muted);

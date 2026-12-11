@@ -888,7 +888,7 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     // chosen half stands out of the track rather than barely above it, and
     // turns to the accent's slate when inked.
     let lifted = match (c.dark, inked) {
-        (true, true) => blend_hsla(blend_hsla(c.raised, c.fg, 0.2), c.accent, 0.5),
+        (true, true) => blend_hsla(blend_hsla(c.raised, c.fg, 0.2), c.accent, 0.35),
         (true, false) => blend_hsla(c.raised, c.fg, 0.2),
         (false, _) => c.raised,
     };
