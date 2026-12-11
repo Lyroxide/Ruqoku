@@ -44,13 +44,14 @@ pub struct Status {
 }
 
 /// The colours new labels, collections and choice options are given in
-/// turn (MD-1).
+/// turn (MD-1): muted mid tones, so a mark in one reads as a category
+/// rather than an alarm, and holds on both the light and the dark theme.
 pub const VALUE_COLORS: [&str; 8] =
-    ["#5B8DEF", "#4FA36B", "#D9534F", "#E8893A", "#8E6FD8", "#D4B23A", "#3AA7B8", "#C2649A"];
+    ["#577FB7", "#5B9569", "#BF625A", "#C4864F", "#8C73B0", "#BA9D45", "#49919C", "#B36B91"];
 
-/// The colours new keywords are given in turn (MD-4): muted tones that no
-/// default label uses, so a keyword's chip never reads as a label beside
-/// the vivid label colours.
+/// The colours new keywords are given in turn (MD-4): greyer tones than
+/// the labels', and none a default label uses, so a keyword never reads as
+/// a label.
 pub const KEYWORD_COLORS: [&str; 8] =
     ["#6E7F96", "#5F8F86", "#9A7A55", "#8C6A84", "#7C8A4E", "#5D6FA0", "#7A7069", "#A3685A"];
 
@@ -107,12 +108,12 @@ pub struct Manifest {
 impl Manifest {
     pub(super) fn new(title: &str, mode: WritingMode, roots: [ItemId; 3], lang: Lang) -> Manifest {
         const LABELS: [(&str, &str); 6] = [
-            ("label.red", "#D9534F"),
-            ("label.orange", "#E8893A"),
-            ("label.yellow", "#D4B23A"),
-            ("label.green", "#4FA36B"),
-            ("label.blue", "#4A7FD6"),
-            ("label.purple", "#8E6FD8"),
+            ("label.red", "#BF625A"),
+            ("label.orange", "#C4864F"),
+            ("label.yellow", "#BA9D45"),
+            ("label.green", "#5B9569"),
+            ("label.blue", "#577FB7"),
+            ("label.purple", "#8C73B0"),
         ];
         const STATUSES: [&str; 4] = ["status.todo", "status.draft", "status.revising", "status.done"];
         let [manuscript, research, trash] = roots;

@@ -37,7 +37,7 @@ use self::apply_order::OrderPreview;
 
 const BOARD_PAD: f32 = 20.0;
 const STANDIN_MAX_CHARS: usize = 240;
-const MAX_KEYWORD_CHIPS: usize = 5;
+const MAX_KEYWORDS: usize = 5;
 const FALLBACK_VIEWPORT_WIDTH: f32 = 800.0;
 const FALLBACK_VIEWPORT_HEIGHT: f32 = 600.0;
 
@@ -1369,14 +1369,11 @@ impl CardsView {
             let it = p.item(id)?;
             let label_color =
                 it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
-            let keywords: Vec<(String, gpui_kit::Hsla)> = it
+            let keywords: Vec<String> = it
                 .keywords
                 .iter()
-                .filter_map(|k| {
-                    let kw = p.manifest().keyword(k)?;
-                    Some((kw.name.clone(), parse_hex(&kw.color).unwrap_or(c.accent)))
-                })
-                .take(MAX_KEYWORD_CHIPS)
+                .filter_map(|k| Some(p.manifest().keyword(k)?.name.clone()))
+                .take(MAX_KEYWORDS)
                 .collect();
             let dragged = self.targets(id);
             let drag_label = match dragged.as_slice() {
@@ -1597,44 +1594,26 @@ impl CardsView {
 
         let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
-        let inner_w = px(w) - pad_x * 2.0 - if stripe.is_some() { stripe_room } else { px(0.0) };
 
-        // §6.2: keyword chips on a row of their own above the count, aligned
-        // with the text so the card reads down one edge: each a colour chip
-        // and its name, as in the inspector, so the colour explains itself. A
-        // card too narrow for the names keeps the chips alone.
+        // §6.2: the keywords on a row of their own above the count, aligned
+        // with the text so the card reads down one edge: their names alone,
+        // muted, cut short with an ellipsis when the card is too narrow.
+        // Their colours belong to the inspector and the lanes.
         // 12 px at the default size: kanji smaller than that lose strokes.
         let chip_size = body_size * (12.0 / 13.0);
-        let dot = px((8.0 * scale).max(4.0));
-        let (named_gap, dot_gap) = (px((6.0 * scale).max(2.0)), px((3.0 * scale).max(1.0)));
-        let est = |s: &str, size: Pixels| size * s.chars().map(|ch| if ch.is_ascii() { 0.52 } else { 1.0 }).sum::<f32>();
-        let n = keywords.len() as f32;
-        let named_w = keywords.iter().map(|(name, _)| dot + dot_gap + est(name, chip_size)).fold(px(0.0), |a, b| a + b)
-            + named_gap * (n - 1.0).max(0.0);
-        let named = named_w <= inner_w;
         let keyword_row = (!keywords.is_empty()).then(|| {
+            let names: SharedString = keywords.join(&lang.t("common.list_sep")).into();
             div()
+                .id(SharedString::from(format!("card-kw-{id}")))
                 .flex_none()
                 .h(px(keyword_h))
                 .px(pad_x)
                 .flex()
                 .items_center()
-                .gap(if named { named_gap } else { dot_gap })
-                .overflow_hidden()
-                .children(keywords.into_iter().enumerate().map(|(ki, (name, color))| {
-                    let tip = name.clone();
-                    div()
-                        .id(SharedString::from(format!("card-kw-{id}-{ki}")))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(dot_gap)
-                        .text_size(chip_size)
-                        .text_color(c.muted)
-                        .child(widgets::keyword_mark(color, dot))
-                        .when(named, |d| d.child(name))
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                }))
+                .text_size(chip_size)
+                .text_color(c.muted)
+                .child(div().min_w_0().truncate().child(names.clone()))
+                .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx))
         });
 
         // TG-5: the target's progress as a bar between the count and the

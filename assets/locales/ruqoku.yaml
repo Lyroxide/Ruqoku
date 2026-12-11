@@ -355,7 +355,7 @@ settings.assists: {en: "Typing assists", ja: "入力補助"}
 settings.project: {en: "Project", ja: "プロジェクト"}
 settings.structure: {en: "Structure views", ja: "構成ビュー"}
 settings.tree_label: {en: "Label colour", ja: "ラベルの色の表示"}
-settings.tree_label_dot: {en: "Dot", ja: "点"}
+settings.tree_label_icon: {en: "Icon", ja: "アイコン"}
 settings.tree_label_tint: {en: "Row tint", ja: "行の色"}
 settings.tree_badge: {en: "Badge at the end of each row", ja: "行末の表示"}
 settings.tree_badge_chars: {en: "Character count", ja: "文字数"}
@@ -726,6 +726,7 @@ cmd.tree_select_down: {en: "Extend selection down", ja: "選択を下に広げ�
 
 # Continuous view (§6.1)
 pane.n_items: {en: "{n} selected items", ja: "選択した{n}項目"}
+pane.view: {en: "View", ja: "表示"}
 pane.view_editor: {en: "Editor", ja: "エディタ"}
 pane.view_continuous: {en: "Continuous", ja: "連続"}
 pane.view_cards: {en: "Cards", ja: "カード"}

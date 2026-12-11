@@ -180,9 +180,11 @@ pub enum TabInserts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeLabel {
-    /// A dot beside the kind icon.
+    /// The kind icon in the label's colour. Settings from before it read
+    /// "dot", for the mark it replaced.
     #[default]
-    Dot,
+    #[serde(alias = "dot")]
+    Icon,
     /// A tint over the whole row.
     Tint,
 }
@@ -439,7 +441,7 @@ impl Default for AppSettings {
             standard_mark_vertical: ExplicitMark::SesameFilled,
             standard_mark_horizontal: ExplicitMark::DotFilled,
             assists: AssistSettings::default(),
-            tree_label: TreeLabel::Dot,
+            tree_label: TreeLabel::Icon,
             tree_badge: TreeBadge::None,
             continuous_titles: true,
             continuous_boundary: BoundaryStyle::Line,
@@ -588,13 +590,14 @@ mod tests {
         assert!(text.contains("focus_preset = \"night\""), "{text}");
         std::fs::write(
             &p,
-            "tree_badge = \"target\"\nsnapshot_limit = 0\nday_start_hour = 99\nreading_speed = 10\n[vertical]\nsize = 200.0\n",
+            "tree_label = \"dot\"\ntree_badge = \"target\"\nsnapshot_limit = 0\nday_start_hour = 99\nreading_speed = 10\n[vertical]\nsize = 200.0\n",
         )
         .unwrap();
         let (s4, _) = AppSettings::load_from(&p);
         assert_eq!(s4.vertical.size, 48.0);
         assert_eq!((s4.snapshot_limit, s4.snapshot_daily), (1, false));
         assert_eq!(s4.tree_badge, TreeBadge::Target);
+        assert_eq!(s4.tree_label, TreeLabel::Icon, "the old dot reads as the icon that replaced it");
         assert!(s4.notify_target);
         assert_eq!(s4.day_start_hour, DAY_START_HOUR.1);
         assert!(!s4.restart_session_on_day_change);

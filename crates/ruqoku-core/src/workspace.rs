@@ -12,10 +12,6 @@ use crate::import;
 use crate::layout::Layout;
 use crate::project::{ItemId, WritingMode};
 
-/// The synopsis's share of the inspector's Synopsis tab (§4.6) until the
-/// divider is dragged: a card's few lines, with the notes below taking the rest.
-pub const SYNOPSIS_SHARE: f32 = 0.18;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CaretState {
     pub para: usize,
@@ -211,8 +207,6 @@ pub struct WorkspaceState {
     /// The tab shown; one this version does not know reads as the first.
     #[serde(deserialize_with = "known_or_none")]
     pub inspector_tab: Option<InspectorTab>,
-    /// The synopsis's share of the Synopsis tab's height, above the notes.
-    pub synopsis_share: f32,
     /// How the compare view was last shown (SN-8); one this version does
     /// not know reads as none.
     #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
@@ -287,7 +281,6 @@ impl Default for WorkspaceState {
             inspector_visible: true,
             inspector_width: 280.0,
             inspector_tab: None,
-            synopsis_share: SYNOPSIS_SHARE,
             compare: None,
             views: HashMap::new(),
             cards: crate::cards::CardsLayout::default(),

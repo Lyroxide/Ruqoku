@@ -309,7 +309,7 @@ Items in the trash are never members. Each view then narrows the list: Continuou
 
 The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§8.2).
 
-**Row anatomy.** Disclosure arrow, kind icon, title, and an optional trailing badge. The label colour appears as a dot beside the icon or as a tint over the whole row (setting). The trailing badge shows one of: nothing, character count, target progress, or status (setting).
+**Row anatomy.** Disclosure arrow, kind icon, title, and an optional trailing badge. The label colour appears in the kind icon or as a tint over the whole row (setting). What the active pane lays out (its container, and the cards or rows chosen in it) has a short accent bar at the row's start. The trailing badge shows one of: nothing, character count, target progress, or status (setting).
 
 - **TR-1** Single click selects an item and opens it in the active pane. `Alt`-click opens it in the next pane, creating a split if only one pane exists. Middle click does the same.
 - **TR-2** Double click, or `F2`, starts inline renaming. `Enter` commits, `Esc` cancels. An empty title falls back to a placeholder ("Untitled" / "無題") without being stored.
@@ -332,7 +332,7 @@ The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§
 - **PN-1** The pane area holds one to four panes. A pane is split to the right (`Mod+\`) or downward (`Mod+Shift+\`). Any nesting that yields at most four panes is allowed, including a 2 × 2 grid.
 - **PN-2** Splitting duplicates the current subject and view into the new pane. A fifth split is refused; the command is disabled when four panes exist.
 - **PN-3** Dividers between panes are draggable. Double-clicking a divider equalises the two sides.
-- **PN-4** Exactly one pane is **active**. It is marked by an accent line on its header. Clicking inside a pane, or moving focus into it with `Mod+Alt+Arrow`, makes it active. Tree clicks and menu commands act on the active pane.
+- **PN-4** Exactly one pane is **active**. It is marked by an accent line on its header. The other panes' headers sit back: on the sidebar's tone, with their title and controls dimmed until the pointer is over them. Clicking inside a pane, or moving focus into it with `Mod+Alt+Arrow`, makes it active. Tree clicks and menu commands act on the active pane.
 - **PN-5** A pane can be **locked** from its header menu. A locked pane ignores "open here" requests from the tree; the request goes to the next unlocked pane.
 - **PN-6** Each pane has a navigation history. `Alt+Left`/`Alt+Right` (`Mod+[`/`Mod+]` on macOS) go back and forward. History entries remember subject, view, writing mode, caret and scroll position. Depth is 50 entries.
 - **PN-7** `Mod+W` closes the active pane. The last remaining pane cannot be closed. Closing a pane never discards text because all buffers are saved automatically.
@@ -341,7 +341,7 @@ The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§
 
 ### 4.5 Pane header
 
-**Header** (left to right): back and forward buttons; the breadcrumb path, ending in the subject's icon and its title, which is editable in place; the view switch (Editor/Continuous, Cards, Outline) when the subject supports more than one view; the writing-mode toggle (縦 / 横) for text views; the pane menu (split right, split down, lock, close).
+**Header** (left to right): back and forward buttons; the breadcrumb path, ending in the subject's icon and its title, which is editable in place; the view switch, a menu button named by the current view and its icon that lists Editor, Continuous, Cards and Outline, with those the subject can't show disabled; the writing-mode toggle (縦 / 横) for text views; the pane menu (split right, split down, lock, close).
 
 A pane has no footer. What it would say at its foot appears in the status bar while the pane is active (§4.7), so a split never stacks a bar under each pane above the window's own.
 
@@ -353,7 +353,7 @@ The inspector shows the **inspected item**: the document being edited in the act
 
 | Tab | Content |
 |---|---|
-| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor, with a draggable divider. For image items the image thumbnail appears above the synopsis. |
+| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor. Each sits unframed on the panel, as tall as its text (a few lines when empty, scrolling past a cap), and takes a frame only while it is being edited. For image items the image thumbnail appears above the synopsis. |
 | **Metadata** | Label, status, keywords, custom fields, "Include in export", document target, created and modified times, character counts (own and including descendants). |
 | **Snapshots** | The snapshot list for the document with Take, Compare, Restore and Delete (§9). |
 
@@ -876,7 +876,7 @@ Every child of the subject is a **card**. Moving a card moves the manuscript sec
 +--------------------------------------------------------------------------+
 ```
 
-**Card anatomy.** Kind icon and title; the synopsis; a footer with character count (and target when set) and status. The label colours a stripe on the card's leading edge, or tints the whole card (setting). Up to five keyword colour chips sit on the trailing edge. An image item shows its picture instead of a synopsis. When the synopsis is empty, the first lines of the document's text are shown greyed as a stand-in; they are not stored as the synopsis.
+**Card anatomy.** Kind icon and title; the synopsis; a footer with character count (and target when set) and status. The label colours a stripe on the card's leading edge, or tints the whole card (setting). Up to five keywords are named in a muted line above the footer; their colours are shown in the inspector and in lanes, not on the card. An image item shows its picture instead of a synopsis. When the synopsis is empty, the first lines of the document's text are shown greyed as a stand-in; they are not stored as the synopsis.
 
 - **CD-1** Card width (slider), aspect ratio (3:2, 4:3, 1:1, 5:3) and spacing are settings per project. Synopsis text is horizontal in v1.
 - **CD-2** Selection: click, `Mod`-click, `Shift`-click, rubber-band drag on empty space, arrow keys. The inspector follows the selection.
@@ -955,7 +955,7 @@ The Outline shows the subject's descendants as an expandable tree table.
 
 One label per item, or none. A label has a name and a colour. It is the primary colour-coding device and appears in the tree, on cards, in the outline and as lanes.
 
-- **MD-1** New projects start with labels 赤 / Red, 橙 / Orange, 黄 / Yellow, 緑 / Green, 青 / Blue, 紫 / Purple (names localised at creation). Labels can be added, renamed, recoloured, reordered and deleted in Project settings. Deleting a label clears it from its items after confirmation.
+- **MD-1** New projects start with labels 赤 / Red, 橙 / Orange, 黄 / Yellow, 緑 / Green, 青 / Blue, 紫 / Purple (names localised at creation), in muted mid tones that read as categories rather than alarms on both themes; new labels take their colours from the same muted palette. Labels can be added, renamed, recoloured, reordered and deleted in Project settings. Deleting a label clears it from its items after confirmation.
 - **MD-2** The field's own title is renamable per project (for example to 視点 "Point of view"), and the new title appears everywhere the field is shown.
 
 ### 7.2 Status
@@ -968,7 +968,7 @@ One status per item, or none, expressing the revision stage.
 
 Any number of keywords per item.
 
-- **MD-4** Keywords are project-wide. Each has a name and an automatically assigned colour that can be changed. Keyword colours come from their own palette of muted tones that no default label uses, so a keyword's chip never reads as a label beside the vivid label colours. Typing in the keyword field suggests existing keywords; a new name creates one.
+- **MD-4** Keywords are project-wide. Each has a name and an automatically assigned colour that can be changed. Keyword colours come from their own palette of greyer tones that no default label uses, so a keyword never reads as a label. Typing in the keyword field suggests existing keywords; a new name creates one.
 - **MD-5** Project settings list all keywords with their usage count, and allow rename (applied to all items), merge and delete.
 
 ### 7.4 Custom fields
@@ -1124,7 +1124,7 @@ Focus mode shows only the text.
 | Text colour, paper colour | Any colour |
 | Backdrop | A colour, or an image (fit: cover, contain, tile) with adjustable dimming and blur |
 | Paper | Width (line length in characters), opacity (0–100%), margins |
-| Font, size, line spacing | As §5.13, or "same as editor" |
+| Font, size, line spacing | As §5.13, or "same as editor". On a screen taller than 1000 px (and wider than 1600 px) the size grows with it, to at most 1.6 times, so a large display holds a page rather than a narrow column |
 | Typewriter scrolling | On by default |
 | Dimming | None, or dim everything except the current paragraph, sentence or line |
 
@@ -1349,7 +1349,7 @@ A project may override the application's typing-assist settings ("Use applicatio
 | | `Tab` inserts | Full-width space |
 | **Structure views** | Continuous view: show titles; boundary style | On; Line |
 | | Tree click scrolls within Continuous view | On |
-| | Tree: label display (dot, row tint); trailing badge | Dot; None |
+| | Tree: label display (icon, row tint); trailing badge | Icon; None |
 | | Cards: label display (stripe, tint); grid direction | Stripe; Left to right |
 | **Snapshots** | Automatic snapshot at first edit of the day | Off |
 | | Automatic snapshots kept per document | 20 |
@@ -1617,7 +1617,7 @@ status_title = "ステータス"
 [[labels]]
 id = "lbl-01"
 name = "アキラ視点"
-color = "#D9534F"
+color = "#BF625A"
 
 [[statuses]]
 id = "st-01"
@@ -1626,7 +1626,7 @@ name = "下書き"
 [[keywords]]
 id = "kw-01"
 name = "回想"
-color = "#5B8DEF"
+color = "#6E7F96"
 
 [[custom_fields]]
 id = "cf-01"

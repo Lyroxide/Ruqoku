@@ -1829,7 +1829,7 @@ impl SettingsPage {
         let s = cx.global::<EditorConfig>().settings().clone();
         let def = AppSettings::default();
         let labels =
-            vec![(TreeLabel::Dot, lang.t("settings.tree_label_dot")), (TreeLabel::Tint, lang.t("settings.tree_label_tint"))];
+            vec![(TreeLabel::Icon, lang.t("settings.tree_label_icon")), (TreeLabel::Tint, lang.t("settings.tree_label_tint"))];
         let status = match self.project.as_ref().and_then(|p| p.upgrade()) {
             Some(p) => p.read(cx).project().manifest().status_title.clone(),
             None => lang.t("field.status"),

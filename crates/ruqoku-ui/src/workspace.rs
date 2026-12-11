@@ -185,8 +185,8 @@ impl Workspace {
         tree.update(cx, |t, _| {
             t.set_panes(Rc::new(move |cx: &App| this.upgrade().map(|ws| ws.read(cx).pane_titles(cx)).unwrap_or_default()))
         });
-        let (tab, share) = (state.inspector_tab.unwrap_or_default(), state.synopsis_share);
-        let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, share, window, cx));
+        let tab = state.inspector_tab.unwrap_or_default();
+        let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, window, cx));
         let collections = cx.new(|cx| CollectionsPanel::new(project.clone(), notices.clone(), window, cx));
         let search = cx.new(|cx| SearchPanel::new(project.clone(), window, cx));
         let title_search = cx.new(|cx| text_input::InputState::new(window, cx));
@@ -1134,9 +1134,7 @@ impl Workspace {
         self.state.layout = Some(self.layout.map_ref(|s| s.pane.read(app).state(app)));
         self.state.active_pane = self.active;
         self.state.expanded = self.tree.read(cx).expanded();
-        let inspector = self.inspector.read(cx);
-        self.state.inspector_tab = Some(inspector.tab());
-        self.state.synopsis_share = inspector.share();
+        self.state.inspector_tab = Some(self.inspector.read(cx).tab());
         let p = self.project.read(cx).project();
         self.state.views.retain(|id, _| p.item(id).is_some());
         self.project.read(cx).project().save_workspace_state(&self.state);

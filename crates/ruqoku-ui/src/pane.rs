@@ -2443,9 +2443,11 @@ impl Pane {
         group
     }
 
-    /// The view switch (§4.5). Every view keeps its place; one the subject
+    /// The view switch (§4.5): the current view by name, opening a menu of
+    /// all four. Every view keeps its place in the menu; one the subject
     /// can't show is disabled rather than removed.
     fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lang = cx.lang();
         let current = self.view_kind();
         let editor_target: Option<ItemId> = match &self.content {
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => Some(item.clone()),
@@ -2462,61 +2464,67 @@ impl Pane {
             | PaneContent::Viewer { .. }
             | PaneContent::Empty => None,
         };
-        let view_button = |id: &'static str, icon: Icon, key: &str, active: bool, cx: &mut Context<Self>| {
-            let name = cx.lang().t(key);
-            // As tall as a small button, with the icon a size up from a
-            // small one's, so the four views tell apart at a glance. Icons
-            // only, so the switch keeps its width whichever view is chosen.
-            widgets::segment(Button::new(id).with_size(gpui_kit::component::Size::Size(px(24.0))), active, cx)
-                .icon(icon)
-                .tooltip(name.clone())
-                .accessibility_label(name)
-                .role(Role::RadioButton)
-                .toggled(active)
-        };
-        let editor_active = current == Some(ViewKind::Editor);
-        let cont_active = current == Some(ViewKind::Continuous);
-        let cards_active = current == Some(ViewKind::Cards);
-        let outline_active = current == Some(ViewKind::Outline);
         // A page, as the tree draws a document: a pen would read as a tool.
         // Continuous is the same page stacked, so the two text views pair.
-        let editor = view_button("pane-view-editor", Icon::from(IconName::FileText), "pane.view_editor", editor_active, cx)
-            .disabled(editor_target.is_none());
-        let editor = match editor_target {
-            Some(target) => editor.on_click(cx.listener(move |this, _, window, cx| match this.view_kind() {
-                Some(ViewKind::Editor) if this.compare().is_some() => this.close_compare(window, cx),
-                Some(ViewKind::Editor) => this.focus(window, cx),
-                Some(ViewKind::Continuous) => this.toggle_view(window, cx),
-                Some(ViewKind::Cards) | Some(ViewKind::Outline) => {
-                    this.open(&target, window, cx);
-                    this.focus(window, cx);
+        let views = [
+            (ViewKind::Editor, Icon::from(IconName::FileText), lang.t("pane.view_editor")),
+            (ViewKind::Continuous, Icon::from(AssetIcon::Files), lang.t("pane.view_continuous")),
+            (ViewKind::Cards, Icon::from(AssetIcon::LayoutGrid), lang.t("pane.view_cards")),
+            (ViewKind::Outline, Icon::from(AssetIcon::ListTree), lang.t("pane.view_outline")),
+        ];
+        let (icon, name) = views
+            .iter()
+            .find(|(kind, ..)| Some(*kind) == current)
+            .map(|(_, icon, name)| (icon.clone(), name.clone()))
+            .unwrap_or_else(|| (views[0].1.clone(), views[0].2.clone()));
+        let weak = cx.entity().downgrade();
+        Button::new("pane-view")
+            .ghost()
+            .small()
+            .icon(icon)
+            .label(name)
+            .tooltip(lang.t("pane.view"))
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.check_side(gpui_kit::component::Side::Right);
+                for (kind, icon, name) in &views {
+                    let (kind, w, target) = (*kind, weak.clone(), editor_target.clone());
+                    let enabled = target.is_some() || kind != ViewKind::Editor;
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .icon(icon.clone())
+                            .checked(Some(kind) == current)
+                            .disabled(!enabled)
+                            .on_click(move |_, window, cx| {
+                                let _ = w.update(cx, |this, cx| this.choose_view(kind, target.as_ref(), window, cx));
+                            }),
+                    );
                 }
-                None => {}
-            })),
-            None => editor,
-        };
-        widgets::segment_track(&chrome(cx))
-            .id("pane-view")
-            .role(Role::RadioGroup)
-            .child(editor)
-            .child(
-                view_button("pane-view-continuous", Icon::from(AssetIcon::Files), "pane.view_continuous", cont_active, cx)
-                    .on_click(cx.listener(|this, _, window, cx| match this.view_kind() {
-                        Some(ViewKind::Continuous) => this.focus(window, cx),
-                        Some(ViewKind::Editor) | Some(ViewKind::Cards) | Some(ViewKind::Outline) => {
-                            this.toggle_view(window, cx)
-                        }
-                        None => {}
-                    })),
-            )
-            .child(
-                view_button("pane-view-cards", Icon::from(AssetIcon::LayoutGrid), "pane.view_cards", cards_active, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.view_cards(window, cx))),
-            )
-            .child(
-                view_button("pane-view-outline", Icon::from(AssetIcon::ListTree), "pane.view_outline", outline_active, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.view_outline(window, cx))),
-            )
+                menu
+            })
+    }
+
+    /// What picking `kind` in the view switch does from the current view;
+    /// `target` is the document the editor would show.
+    fn choose_view(&mut self, kind: ViewKind, target: Option<&ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+        match (kind, self.view_kind()) {
+            (_, None) => {}
+            (ViewKind::Editor, Some(ViewKind::Editor)) if self.compare().is_some() => self.close_compare(window, cx),
+            (ViewKind::Editor, Some(ViewKind::Editor)) | (ViewKind::Continuous, Some(ViewKind::Continuous)) => {
+                self.focus(window, cx)
+            }
+            (ViewKind::Editor, Some(ViewKind::Continuous)) | (ViewKind::Continuous, Some(_)) => {
+                self.toggle_view(window, cx)
+            }
+            (ViewKind::Editor, Some(ViewKind::Cards | ViewKind::Outline)) => {
+                if let Some(target) = target {
+                    self.open(target, window, cx);
+                    self.focus(window, cx);
+                }
+            }
+            (ViewKind::Cards, Some(_)) => self.view_cards(window, cx),
+            (ViewKind::Outline, Some(_)) => self.view_outline(window, cx),
+        }
     }
 
     fn outline_controls(
@@ -3115,20 +3123,31 @@ impl Render for Pane {
         // runs level with the sidebar's and the inspector's, and the space
         // inside it is even, as in every band (widgets::BAND).
         let header = div()
-            .h(px(widgets::BAND - 2.0))
-            .px_3()
+            .size_full()
             .flex()
             .items_center()
             .justify_between()
             .gap_2()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(if behind { c.sidebar } else { c.bg })
-            .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
-                this.focus(window, cx);
-                cx.emit(PaneEvent::Dropped(d.items.clone()));
-            }))
-            .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent));
+            // The whole of an inactive pane's header sits back, its
+            // controls with its title, and comes forward under the pointer.
+            .when(behind, |d| d.opacity(0.6).hover(|d| d.opacity(1.0)));
+        let drop = cx.listener(|this, d: &DraggedItems, window, cx| {
+            this.focus(window, cx);
+            cx.emit(PaneEvent::Dropped(d.items.clone()));
+        });
+        let (edge, band_bg) = (c.border, if behind { c.sidebar } else { c.bg });
+        let band = move |header: Div| {
+            div()
+                .h(px(widgets::BAND - 2.0))
+                .flex_none()
+                .px_3()
+                .border_b_1()
+                .border_color(edge)
+                .bg(band_bg)
+                .on_drop(drop)
+                .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
+                .child(header)
+        };
         let root = root.child(div().h(px(2.0)).flex_none().bg(if self.marked {
             c.accent
         } else if behind {
@@ -3151,7 +3170,7 @@ impl Render for Pane {
                     .child(view_switch)
                     .child(menu),
             );
-            return root.child(header).child(controls).child(div().flex_1().min_h_0().child(view));
+            return root.child(band(header)).child(controls).child(div().flex_1().min_h_0().child(view));
         }
 
         if let PaneContent::Outline { view, .. } = &self.content {
@@ -3169,7 +3188,7 @@ impl Render for Pane {
                     .child(menu),
             );
             return root
-                .child(header)
+                .child(band(header))
                 .child(controls)
                 .child(div().flex_1().min_h_0().child(view));
         }
@@ -3191,7 +3210,7 @@ impl Render for Pane {
                     .child(view_switch)
                     .child(menu),
             );
-            return root.child(header).child(div().flex_1().min_h_0().child(view));
+            return root.child(band(header)).child(div().flex_1().min_h_0().child(view));
         }
 
         if let PaneContent::Viewer { view, .. } = &self.content {
@@ -3205,7 +3224,7 @@ impl Render for Pane {
                 .child(title)
                 .child(div().flex_none().flex().items_center().gap_2().children(controls).child(menu));
             return root
-                .child(header)
+                .child(band(header))
                 .child(
                     div()
                         .flex_1()
@@ -3234,11 +3253,11 @@ impl Render for Pane {
             let title = self.render_title(false, cx);
             let view_switch = self.view_kind().is_some().then(|| self.view_switch(cx));
             return root
-                .child(
+                .child(band(
                     header
                         .child(title)
                         .child(div().flex_none().flex().items_center().gap_3().children(view_switch).child(menu)),
-                )
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -3277,7 +3296,7 @@ impl Render for Pane {
                 .child(view_switch)
                 .child(menu),
         );
-        root.child(header)
+        root.child(band(header))
             .children(find)
             .child(
                 div()

@@ -7,10 +7,10 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::accesskit;
-use gpui_kit::component::{Disableable, Icon, IconName, InteractiveElementExt, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, DragMoveEvent, ElementId, Empty, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, ObjectFit, ParentElement,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
     Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window,
     div, img, prelude::*, px,
 };
@@ -34,20 +34,10 @@ use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum InspectorEvent {
-    /// The tab or the synopsis's share of its tab changed: saved with the
-    /// layout (SH-2).
+    /// The tab changed: saved with the layout (SH-2).
     Changed,
     /// Compare was pressed for two versions of `item` (SN-6).
     Compare { item: ItemId, versions: Versions },
-}
-
-#[derive(Clone)]
-struct ResizeShare;
-
-impl Render for ResizeShare {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
 }
 
 struct PendingReveal {
@@ -69,8 +59,6 @@ pub struct Inspector {
     focus: FocusHandle,
     items: Vec<ItemId>,
     tab: InspectorTab,
-    share: f32,
-    resizing: bool,
     synopsis: Entity<TextareaState>,
     notes: Entity<TextareaState>,
     texts_of: Option<ItemId>,
@@ -102,12 +90,13 @@ impl Inspector {
         project: Entity<ProjectModel>,
         notices: Entity<Notices>,
         tab: InspectorTab,
-        share: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let synopsis = cx.new(|cx| TextareaState::new(window, cx));
-        let notes = cx.new(|cx| TextareaState::new(window, cx));
+        // Each text is as tall as what it holds (§4.6), from a few lines for
+        // an empty one to a cap past which it scrolls.
+        let synopsis = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12));
+        let notes = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 24));
         let keyword = cx.new(|cx| InputState::new(window, cx));
         let target_chars = cx.new(|cx| InputState::new(window, cx));
         let target_max = cx.new(|cx| InputState::new(window, cx));
@@ -175,8 +164,6 @@ impl Inspector {
             focus: cx.focus_handle(),
             items: Vec::new(),
             tab,
-            share: if share.is_finite() { share.clamp(0.15, 0.85) } else { ruqoku_core::workspace::SYNOPSIS_SHARE },
-            resizing: false,
             synopsis,
             notes,
             texts_of: None,
@@ -210,10 +197,6 @@ impl Inspector {
 
     pub fn tab(&self) -> InspectorTab {
         self.tab
-    }
-
-    pub fn share(&self) -> f32 {
-        self.share
     }
 
     pub fn synopsis_input(&self) -> &Entity<TextareaState> {
@@ -909,20 +892,6 @@ impl Inspector {
         .detach();
     }
 
-    fn drag_divider(&mut self, ev: &DragMoveEvent<ResizeShare>, _: &mut Window, cx: &mut Context<Self>) {
-        let b = ev.bounds;
-        let r = (ev.event.position.y - b.top()).as_f32() / b.size.height.as_f32().max(1.0);
-        self.share = r.clamp(0.15, 0.85);
-        self.resizing = true;
-        cx.notify();
-    }
-
-    fn end_divider(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.resizing) {
-            cx.emit(InspectorEvent::Changed);
-        }
-    }
-
     fn render_synopsis(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let c = chrome(cx);
@@ -936,7 +905,7 @@ impl Inspector {
         let image = self.one().filter(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Image)).cloned();
         // §4.6: an image item's picture above its synopsis.
         let picture = image.and_then(|id| self.project.update(cx, |m, cx| m.thumb(&id, cx))).map(|thumb| {
-            let frame = div().h(px(160.0)).flex_none().relative().flex().items_center().justify_center();
+            let frame = div().h(px(160.0)).mx_2().flex_none().relative().flex().items_center().justify_center();
             match thumb {
                 Thumb::Ready(path) => frame.child(
                     img(path)
@@ -950,81 +919,42 @@ impl Inspector {
                 Thumb::Failed(_) => frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted)),
             }
         });
-        let label = |s: String| widgets::section_label(s, &c).pb_0p5();
-        // Each text is a well of the page's own tone down to the divider,
-        // so the room under a short synopsis reads as room to write without
-        // outshining the manuscript. A hairline keeps its edge clear on the
-        // panel's near tone; raised while it's edited.
-        let well = c.bg;
-        let field = |state: &Entity<TextareaState>| {
+        // §4.6: each text sits on the panel unframed, as tall as what it holds,
+        // and takes a frame only while it is edited. The fields reach nearly
+        // to the panel's edges, so their text, inside a small field's edge
+        // and padding, starts level with the title and the headings above.
+        let label = |s: String| widgets::section_label(s, &c).pl(px(8.0)).pb_0p5();
+        let field = |state: &Entity<TextareaState>, name: String| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
-            if focused { (c.raised, c.border) } else { (well, c.border.opacity(0.7)) }
+            let clear = gpui_kit::transparent_black();
+            let (bg, edge) = if focused { (c.raised, c.border) } else { (clear, clear) };
+            div().rounded(px(8.0)).when(!focused && ready, |d| d.hover(|d| d.bg(c.hover.opacity(0.6)))).child(
+                Textarea::new(state)
+                    .small()
+                    .py(px(6.0))
+                    .aria_label(name)
+                    .bg(bg)
+                    .border_color(edge)
+                    .rounded(px(8.0))
+                    .readonly(!ready),
+            )
         };
-        let (synopsis_bg, synopsis_edge) = field(&self.synopsis);
-        let (notes_bg, notes_edge) = field(&self.notes);
         div()
             .id("inspector-synopsis")
             .size_full()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .px_3()
+            .px_1()
             .pt_2()
             .pb_3()
             .gap_1()
-            .on_drag_move(cx.listener(Self::drag_divider))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_divider))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_divider))
             .children(picture)
-            // The tab already names the synopsis; only the notes below the
-            // divider need a heading of their own.
-            .child(
-                div()
-                    .h(gpui_kit::relative(self.share))
-                    .min_h(px(60.0))
-                    .child(
-                        Textarea::new(&self.synopsis)
-                            .aria_label(lang.t("inspector.synopsis"))
-                            .h_full()
-                            .bg(synopsis_bg)
-                            .border_color(synopsis_edge)
-                            .rounded(px(8.0))
-                            .readonly(!ready),
-                    ),
-            )
-            .child(
-                div()
-                    .id("inspector-divider")
-                    .h(px(16.0))
-                    .flex_none()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_row_resize()
-                    .child(div().absolute().left_0().right_0().top(px(7.5)).h(px(1.0)).bg(c.border))
-                    .child(div().h(px(5.0)).w(px(36.0)).rounded_full().bg(c.muted.opacity(0.35)))
-                    .on_drag(ResizeShare, |d, _, _, cx| cx.new(|_| d.clone()))
-                    .on_double_click(cx.listener(|this, _, _, cx| {
-                        this.share = ruqoku_core::workspace::SYNOPSIS_SHARE;
-                        cx.emit(InspectorEvent::Changed);
-                        cx.notify();
-                    })),
-            )
-            .child(label(lang.t("inspector.notes")))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(60.0))
-                    .child(
-                        Textarea::new(&self.notes)
-                            .aria_label(lang.t("inspector.notes"))
-                            .h_full()
-                            .bg(notes_bg)
-                            .border_color(notes_edge)
-                            .rounded(px(8.0))
-                            .readonly(!ready),
-                    ),
-            )
+            // The tab already names the synopsis; only the notes below it
+            // need a heading of their own.
+            .child(field(&self.synopsis, lang.t("inspector.synopsis")))
+            .child(label(lang.t("inspector.notes")).pt_3())
+            .child(field(&self.notes, lang.t("inspector.notes")))
             .into_any_element()
     }
 

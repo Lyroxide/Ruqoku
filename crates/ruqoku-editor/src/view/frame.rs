@@ -20,6 +20,7 @@ use super::geom::Geom;
 use super::rows::{Estimate, RowRef};
 use super::{By, DocPos, EditorEvent, EditorView};
 use crate::config::{self, EditorConfig};
+use crate::look::Look;
 
 /// What a look's dimming leaves at full ink in the caret's paragraph (FM-4).
 enum Lit {
@@ -55,7 +56,14 @@ impl EditorView {
         let s = cfg.settings();
         let ap = s.appearance(self.mode);
         let look = self.look.as_ref();
-        let size = (look.and_then(|l| l.size).unwrap_or(ap.size) * self.zoom).round().max(4.0);
+        // FM-4: a look's text grows with a screen past 1000 × 1600 px, so a
+        // large display holds a page rather than a column in a field of
+        // backdrop.
+        let screen = |l: &Look| {
+            let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+            l.size.unwrap_or(ap.size) * (h / 1000.0).min(w / 1600.0).clamp(1.0, 1.6)
+        };
+        let size = (look.map_or(ap.size, screen) * self.zoom).round().max(4.0);
         let chain = match look.and_then(|l| l.family.as_ref()) {
             Some(f) => cfg.font_chain_for(f, self.mode, 400),
             None => cfg.font_chain(self.mode, 400),

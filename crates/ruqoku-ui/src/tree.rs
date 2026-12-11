@@ -1337,7 +1337,7 @@ impl TreeView {
                 }
             };
             let color = it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
-            let (dot, row_tint) = if tint { (None, color) } else { (color, None) };
+            let (icon_color, row_tint) = if tint { (None, color) } else { (color, None) };
             let dragged: Vec<ItemId> = if selected { selection.clone() } else { vec![id.clone()] };
             let label = match dragged.as_slice() {
                 [one] => p.item(one).map(|it| display_title(it, lang)).unwrap_or_default(),
@@ -1373,6 +1373,21 @@ impl TreeView {
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
+                // What a pane shows has a short accent bar at the row's start:
+                // a mark in a different form from the selection's wash, so the
+                // two never read as two selections.
+                .when(shown, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px((ROW_HEIGHT - 14.0) / 2.0))
+                            .w(px(3.0))
+                            .h(px(14.0))
+                            .rounded_full()
+                            .bg(c.accent),
+                    )
+                })
                 .child(chevron)
                 .child(if capturing.contains(&id) {
                     div()
@@ -1380,16 +1395,11 @@ impl TreeView {
                         .child(Spinner::new().small().color(c.muted))
                         .into_any_element()
                 } else {
-                    // What the pane shows has its icon in the accent: a mark
-                    // on the item itself, in a different form from the
-                    // selection's wash, so the two never read as two selections.
-                    // The rest stay a step under the muted text, so a row
-                    // leads with its title and label rather than its kind.
-                    icon.small().text_color(if shown { c.accent } else { c.muted.opacity(0.75) }).into_any_element()
+                    // §4.3: the kind icon carries the label's colour. One
+                    // without a label stays a step under the muted text, so a
+                    // row leads with its title rather than its kind.
+                    icon.small().text_color(icon_color.unwrap_or(c.muted.opacity(0.75))).into_any_element()
                 })
-                // The label's dot stands a little off the icon, so the two read
-                // as two marks rather than one.
-                .when_some(dot, |d, col| d.child(div().size(px(8.0)).ml(px(3.0)).mr(px(1.0)).flex_none().rounded_full().bg(col)))
                 .child(title)
                 .when_some(badge, |d, b| match b {
                     RowBadge::Text(text) => {
