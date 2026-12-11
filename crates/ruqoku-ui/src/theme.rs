@@ -53,9 +53,9 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     let mut a: Hsla = rgb(accent).into();
     if dark {
         // Lifted on dark surfaces, where the same shade sinks into them, and
-        // a little quieter, so it doesn't glare.
+        // quieter, so a filled checkbox or button doesn't glare off the browns.
         a.l = (a.l + 0.1).min(0.7);
-        a.s *= 0.85;
+        a.s *= 0.72;
     }
     Theme::update(cx, |t| {
         washi(t, dark);

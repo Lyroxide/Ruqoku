@@ -378,9 +378,10 @@ impl ImageView {
 
     /// The picture's controls, which sit in the pane's header with the
     /// other views' controls rather than in a bar of their own; `None`
-    /// until there is a picture. The zoom itself is in the status bar.
-    /// The zoom pair and rotation for the pane header; `active` inks the
-    /// chosen zoom in the accent, as only the active pane's controls are.
+    /// until there is a picture.
+    /// The zoom pair, the zoom it stands at and rotation for the pane
+    /// header; `active` inks the chosen zoom in the accent, as only the
+    /// active pane's controls are.
     pub fn header_controls(&self, active: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.is_shown() {
             return None;
@@ -421,6 +422,23 @@ impl ImageView {
                             })),
                     ),
             )
+            // The zoom the picture stands at, beside the pair that sets it,
+            // so a wheel or pinch between the two still says where it is,
+            // in an inactive pane too.
+            .children(zoom.map(|z| {
+                let level = percent(z);
+                div()
+                    .id("image-zoom-level")
+                    .role(Role::Status)
+                    .aria_label(level.clone())
+                    .min_w(px(40.0))
+                    .mr_1()
+                    .flex()
+                    .justify_end()
+                    .text_xs()
+                    .text_color(c.muted)
+                    .child(level)
+            }))
             .child(
                 Button::new("image-rotate-left")
                     .ghost()

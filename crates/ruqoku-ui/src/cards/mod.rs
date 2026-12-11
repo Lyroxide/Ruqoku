@@ -1679,8 +1679,10 @@ impl CardsView {
             .rounded(radius)
             .bg(c.raised)
             .border_1()
-            .border_color(c.border)
-            .shadow_sm()
+            // Chosen, the ring around it is its one edge: no border or
+            // shadow of its own inside it.
+            .border_color(if selected { c.raised } else { c.border })
+            .when(!selected, |d| d.shadow_sm())
             .overflow_hidden()
             .flex()
             .flex_col()

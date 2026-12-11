@@ -3143,7 +3143,8 @@ impl Render for Pane {
             .gap_2()
             // The whole of an inactive pane's header sits back, its
             // controls with its title, and comes forward under the pointer.
-            .when(behind, |d| d.opacity(0.8).hover(|d| d.opacity(1.0)));
+            // A step back, not so far that it reads as disabled.
+            .when(behind, |d| d.opacity(0.9).hover(|d| d.opacity(1.0)));
         let drop = cx.listener(|this, d: &DraggedItems, window, cx| {
             this.focus(window, cx);
             cx.emit(PaneEvent::Dropped(d.items.clone()));
