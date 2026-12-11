@@ -531,8 +531,10 @@ impl Workspace {
             .border_1()
             .border_color(c.border)
             .bg(surface)
-            .shadow_lg()
-            .text_sm()
+            .shadow_md()
+            // A step over the chrome's text: the bar is read from across a
+            // full-screen page, at a glance.
+            .text_size(px(15.0))
             .text_color(c.muted)
             .child(widgets::strong(div().min_w_0().max_w(px(320.0)).truncate().text_color(ink)).child(title))
             // What the page is, parted from how far it has come.

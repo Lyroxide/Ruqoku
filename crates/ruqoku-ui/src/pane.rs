@@ -2502,9 +2502,15 @@ impl Pane {
             .map(|(_, icon, name)| (icon.clone(), name.clone()))
             .unwrap_or_else(|| (views[0].1.clone(), views[0].2.clone()));
         let weak = cx.entity().downgrade();
+        let c = chrome(cx);
+        // The pane's main switch, so it sits on the segmented control's
+        // track in the text's colour, as weighty as 縦 / 横 beside it rather
+        // than one more quiet text button.
         Button::new("pane-view")
             .ghost()
             .xsmall()
+            .bg(c.track.opacity(if c.dark { 0.9 } else { 0.7 }))
+            .text_color(c.fg)
             .icon(icon)
             .label(name)
             .tooltip(lang.t("pane.view"))

@@ -677,9 +677,30 @@ impl Render for ExportDialog {
                 }
                 menu
             });
-        let separator_line = short(
-            Input::new(&self.separator).small().aria_label(lang.t("export.line")).suffix(presets).into_any_element(),
-        );
+        let separator_line =
+            Input::new(&self.separator).small().aria_label(lang.t("export.line")).suffix(presets).into_any_element();
+        // The two things put between documents share a row, each named in
+        // a word before it, so neither a count nor a short line is given a
+        // control as long as the menus' and the column keeps its edge.
+        let sub = |key: &str| div().flex_none().text_sm().text_color(widgets::label_ink(&c)).child(lang.t(key));
+        let between = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(sub("export.blank_short"))
+            .child(
+                div()
+                    .id("export.separator")
+                    .role(Role::Group)
+                    .aria_label(lang.t("export.separator"))
+                    .w(px(72.0))
+                    .flex_none()
+                    .child(blank),
+            )
+            .child(sub("export.line_short").ml_2())
+            .child(div().flex_1().min_w_0().child(separator_line));
         // Line endings and encoding are for the odd site or tool that needs
         // them: folded under the file fields with what they are set to.
         let more = self.more;
@@ -727,8 +748,7 @@ impl Render for ExportDialog {
                 group("export.group.text")
                     .child(row("export.profile", menu(profile)))
                     .child(row("export.titles", menu(titles)))
-                    .child(row("export.separator", short(blank)))
-                    .child(row("export.line", separator_line)),
+                    .child(row("export.between", between.into_any_element())),
             )
             .child(
                 group("export.group.files")

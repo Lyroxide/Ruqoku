@@ -97,7 +97,7 @@ impl Palette {
             Palette::White => (0xFFFFFF, 0x1A1A1A, 0x6B6B6B),
             Palette::Paper => (0xFAF7F0, 0x2A2622, 0x7A7268),
             Palette::Sepia => (0xEADBC0, 0x3B2F22, 0x7D6A52),
-            Palette::Dark => (0x22201C, 0xE0DACE, 0xA39B8E),
+            Palette::Dark => (0x272420, 0xE0DACE, 0xA39B8E),
             Palette::Black => (0x000000, 0xC8C8C8, 0x7A7A7A),
         }
     }

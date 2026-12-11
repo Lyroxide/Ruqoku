@@ -1972,12 +1972,15 @@ impl OutlineView {
             .w_full()
             .flex()
             .items_center()
+            // A hairline under each row, firm enough to lead the eye across
+            // the gap a short synopsis leaves before the figures.
             .border_b_1()
-            .border_color(ctx.c.border.opacity(0.4))
+            .border_color(ctx.c.border.opacity(0.75))
             .text_sm()
             .when(selected, |d| d.bg(ctx.c.selected))
-            // A folder's row is a heading over the rows it holds.
-            .when(!selected && snap.kind != ItemKind::Text && row.has_children, |d| d.bg(ctx.c.sidebar))
+            // A folder's row is a heading over the rows it holds, on a band
+            // a shade deeper than the sidebar's, so it parts the rows.
+            .when(!selected && snap.kind != ItemKind::Text && row.has_children, |d| d.bg(ctx.c.surround))
             .when(!selected, |d| d.hover(|d| d.bg(ctx.c.hover)))
             .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(ctx.c.accent));
 

@@ -78,11 +78,13 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
 /// The interface's own neutrals (§4.11): warm paper greys in light, ink
 /// browns in dark, so the chrome sits with the editor's paper instead of
 /// against it. Each surface steps one shade from its neighbour: the window
-/// frame, the sidebars, the page the panes are drawn on.
+/// frame, the sidebars, the page the panes are drawn on. On the dark browns
+/// the page stands a clear step above the sidebars, as the editor's sheet
+/// does, or the three panels would read as one near-black.
 fn washi(t: &mut Theme, dark: bool) {
     let c = |v: u32| -> Hsla { rgb(v).into() };
     let (frame, side, page, surround, border, hover, fg, muted, popover) = if dark {
-        (0x131110, 0x191714, 0x24221E, 0x1E1C18, 0x38342E, 0x2E2B26, 0xE9E3D8, 0xC9C1B3, 0x2B2823)
+        (0x131110, 0x171512, 0x272420, 0x1E1C18, 0x38342E, 0x2E2B26, 0xE9E3D8, 0xC9C1B3, 0x2B2823)
     } else {
         (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x58514A, 0xFFFDF9)
     };
