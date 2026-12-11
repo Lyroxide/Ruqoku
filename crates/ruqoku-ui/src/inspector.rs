@@ -919,9 +919,10 @@ impl Inspector {
                 Thumb::Failed(_) => frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted)),
             }
         });
-        // §4.6: each text sits on a sheet of the page's tone, edgeless, as
-        // tall as what it holds, so it reads as a place to write; it takes an
-        // edge under the pointer and a raised frame while it is edited. The
+        // §4.6: each text sits on a sheet of the page's tone with a soft
+        // edge, as tall as what it holds, so it reads as a field to write in
+        // and not as quoted text; the edge firms under the pointer, and the
+        // sheet takes a raised frame while it is edited. The
         // sheets reach nearly to the panel's edges, so their text, inside a
         // small field's padding, starts level with the title and the
         // headings above.
@@ -934,7 +935,7 @@ impl Inspector {
                 .rounded(px(8.0))
                 .bg(sheet)
                 .border_1()
-                .border_color(clear)
+                .border_color(if focused { clear } else { c.border.opacity(0.75) })
                 .when(!focused && ready, |d| d.hover(|d| d.border_color(c.border)))
                 .child(
                 Textarea::new(state)
@@ -1018,13 +1019,13 @@ impl Inspector {
         });
         let (pick2, none2) = (pick.clone(), none.clone());
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-        // The status's tone as a dot beside its name, as the label above
-        // shows its colour: a pill inside the field would box it twice.
+        // The status's stage as its figure beside its name, as the cards
+        // and the outline show it, where the label above shows its dot.
         let status_field = match status {
-            Some((text, rank)) => {
-                let dot = rank.map(|rank| widgets::status_tone(&c, rank, m.statuses.len()));
-                widgets::field_select("insp-status", text, dot, cx)
+            Some((text, Some(rank))) if m.statuses.len() > 1 => {
+                widgets::field_select_status("insp-status", text, rank, m.statuses.len(), cx)
             }
+            Some((text, _)) => widgets::field_select("insp-status", text, None, cx),
             None => widgets::field_select_unset("insp-status", none.clone(), cx),
         };
         let status_menu = status_field.dropdown_menu(move |menu, _, _| {

@@ -551,9 +551,8 @@ pub fn placeholder<V: 'static, I: Placeholder>(
 /// The colour the status at `rank` of `count` is named in. The first, not
 /// yet started, is muted. Those between are the work in hand, moving from a
 /// grey already a third of the way to the accent up to the full accent in
-/// their order, as a target's bar fills (TG-5); the first of them is told
-/// from not started by its tint and wash (see [`status_pill`]) and from the
-/// next by its hue. The last, done, takes the
+/// their order, as a target's bar fills (TG-5); each is told from the others
+/// by its figure as well (see [`status_mark`]). The last, done, takes the
 /// success colour, so finished work reads as settled rather than pulling the
 /// eye from what is still in progress.
 pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
@@ -573,49 +572,94 @@ fn status_step(rank: usize, last: usize) -> f32 {
     if between > 1 { (rank - 1) as f32 / (between - 1) as f32 } else { 1.0 }
 }
 
-/// The pill naming the status at `rank` of `count`, in its
-/// [`status_tone`]. Each stage differs in kind, not only in shade: the
-/// first is an empty chip, only its edge drawn, the work in hand a wash that
-/// turns from a tinted grey to the accent, and the last a wash of the success
-/// colour. A wash's name is inked a third of the way to the text colour, so
-/// it reads at body contrast. Each leads with a glyph of its stage, a dashed
-/// ring for not started, a half-filled one for the work in hand and a check
-/// for done, so the stage reads at a glance in any theme and without colour.
+/// The status at `rank` of `count` by name, led by its [`status_mark`], as
+/// a label is by its dot: no box around it, so a run of them reads as a
+/// column of words and not as a row of buttons. The name of a status in hand
+/// or done is set in the text's colour and not started in the muted one, so
+/// the glyph carries the stage and the word stays readable.
 pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
-    status_pill_at(c, name, rank, count, px(11.0))
+    status_pill_at(c, name, rank, count, px(12.0))
 }
 
 /// A [`status_pill`] whose glyph is `glyph` square, for type set at another size.
 pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize, glyph: Pixels) -> Div {
-    let tone = status_tone(c, rank, count);
-    let last = count.saturating_sub(1);
-    let mark: Option<Icon> = match rank {
-        _ if last == 0 => None,
-        0 => Some(Icon::from(gpui_kit::assets::IconName::CircleDashed)),
-        r if r >= last => Some(Icon::new(IconName::Check)),
-        _ => Some(Icon::from(gpui_kit::assets::IconName::Contrast)),
-    };
-    let pill = div()
+    let untouched = rank == 0 && count > 1;
+    div()
         .flex()
         .items_center()
         .gap_1()
-        .px_1p5()
-        .rounded(px(4.0))
-        .border_1()
         .text_xs()
-        .when_some(mark, |d, icon| d.pl_1().child(icon.size(glyph).flex_none()))
-        .child(name.into());
-    if rank == 0 && last > 0 {
-        // Untouched: the chip's solid edge and no fill, so it never passes
-        // for the grey wash of the first stage in hand. A dashed edge read
-        // as a place to drop something.
-        return pill.border_color(c.fg.opacity(if c.dark { 0.28 } else { 0.24 })).text_color(tone);
-    }
-    let wash = if rank >= last { 0.16 } else { 0.14 + 0.06 * status_step(rank, last) };
-    let bg = tone.opacity(wash);
-    // On the dark browns the tone alone sinks into its wash.
-    let text = blend_hsla(tone, c.fg, if c.dark { 0.6 } else { 0.35 });
-    pill.bg(bg).border_color(bg).text_color(text)
+        .text_color(if untouched { c.muted } else { c.fg })
+        .when(count > 1, |d| d.child(status_mark(c, rank, count, glyph)))
+        .child(name.into())
+}
+
+/// How far along a status is, drawn: a dashed ring before it starts, a ring
+/// whose pie fills by the stage's share of the way while it is in hand, and a
+/// disc with a check when done, each in its [`status_tone`]. Every stage has
+/// its own figure, so the stage reads without the colour (AC-3).
+pub fn status_mark(c: &Chrome, rank: usize, count: usize, size: Pixels) -> impl IntoElement {
+    let tone = status_tone(c, rank, count);
+    let last = count.saturating_sub(1).max(1);
+    let share = rank.min(last) as f32 / last as f32;
+    let knock = if c.dark { c.bg } else { gpui_kit::white() };
+    gpui_kit::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            use gpui_kit::{PathBuilder, point};
+            let s = bounds.size.width.min(bounds.size.height).as_f32();
+            let (cx, cy) = (bounds.center().x.as_f32(), bounds.center().y.as_f32());
+            let w = (s * 0.11).max(1.0);
+            let r = s / 2.0 - w / 2.0;
+            let at = |x: f32, y: f32| point(px(x), px(y));
+            let circle = |pb: &mut PathBuilder, r: f32| {
+                pb.move_to(at(cx + r, cy));
+                pb.arc_to(at(r, r), px(0.0), false, true, at(cx - r, cy));
+                pb.arc_to(at(r, r), px(0.0), false, true, at(cx + r, cy));
+                pb.close();
+            };
+            if share >= 1.0 {
+                let mut disc = PathBuilder::fill();
+                circle(&mut disc, s / 2.0);
+                if let Ok(path) = disc.build() {
+                    window.paint_path(path, tone);
+                }
+                let mut check = PathBuilder::stroke(px(w * 1.2));
+                let (x0, y0) = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
+                check.move_to(at(x0 + s * 0.29, y0 + s * 0.52));
+                check.line_to(at(x0 + s * 0.44, y0 + s * 0.66));
+                check.line_to(at(x0 + s * 0.72, y0 + s * 0.36));
+                if let Ok(path) = check.build() {
+                    window.paint_path(path, knock);
+                }
+                return;
+            }
+            let mut ring = PathBuilder::stroke(px(w));
+            if share <= 0.0 {
+                let round = std::f32::consts::TAU * r;
+                ring = ring.dash_array(&[px(round / 16.0), px(round / 16.0)]);
+            }
+            circle(&mut ring, r);
+            if let Ok(path) = ring.build() {
+                window.paint_path(path, tone);
+            }
+            if share > 0.0 {
+                // From twelve o'clock, clockwise, inside the ring with a gap.
+                let ri = r - w * 1.6;
+                let a = share * std::f32::consts::TAU;
+                let mut pie = PathBuilder::fill();
+                pie.move_to(at(cx, cy));
+                pie.line_to(at(cx, cy - ri));
+                pie.arc_to(at(ri, ri), px(0.0), share > 0.5, true, at(cx + ri * a.sin(), cy - ri * a.cos()));
+                pie.close();
+                if let Ok(path) = pie.build() {
+                    window.paint_path(path, tone);
+                }
+            }
+        },
+    )
+    .size(size)
+    .flex_none()
 }
 
 pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
@@ -813,8 +857,10 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
         ButtonCustomVariant::new(cx)
             .color(if chosen { lifted } else { clear })
             // The other half in the text's colour, a little lighter, so it
-            // reads as on offer and not as disabled.
-            .foreground(if chosen { ink } else { c.fg.opacity(0.86) })
+            // reads as on offer and not as disabled. On the dark browns light
+            // text pulls forward, so there it steps further back, or it would
+            // outshine the chosen half on its grey.
+            .foreground(if chosen { ink } else { c.fg.opacity(if c.dark { 0.62 } else { 0.86 }) })
             .hover_foreground(if chosen { ink } else { c.fg })
             .hover(if chosen { lifted } else { c.raised.opacity(0.55) })
             .active(lifted)
@@ -846,6 +892,22 @@ pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot
         .min_w_0()
         .text_color(c.fg)
         .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
+        .child(div().min_w_0().truncate().child(text.clone()));
+    field_select_showing(id, text, shown, cx)
+}
+
+/// A [`field_select`] for a status: its stage's figure beside its name, as
+/// the cards and the outline show it.
+pub fn field_select_status(id: impl Into<ElementId>, text: impl Into<SharedString>, rank: usize, count: usize, cx: &App) -> Button {
+    let c = crate::theme::chrome(cx);
+    let text = text.into();
+    let shown = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .text_color(c.fg)
+        .child(status_mark(&c, rank, count, px(12.0)))
         .child(div().min_w_0().truncate().child(text.clone()));
     field_select_showing(id, text, shown, cx)
 }

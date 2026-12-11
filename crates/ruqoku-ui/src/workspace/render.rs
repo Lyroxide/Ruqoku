@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::component::{Icon, IconName, InteractiveElementExt, Selectable, Sizable};
+use gpui_kit::component::{Icon, IconName, InteractiveElementExt, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
     AnyElement, AppContext, Axis, Context, DragMoveEvent, Entity, InteractiveElement, IntoElement, MouseButton,
@@ -23,6 +23,7 @@ use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
 use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, Workspace, WorkspaceEvent};
 use crate::actions::*;
+use crate::app;
 use crate::finder::FinderKind;
 use crate::menus;
 use crate::search::SidebarTab;
@@ -92,8 +93,10 @@ impl Workspace {
                         Button::new("tb-tree")
                             .ghost()
                             .small()
-                            .icon_tip(IconName::PanelLeft, widgets::tip_with_key(cx, "tree.toggle", "ruqoku::ToggleTree"))
-                            .selected(tree_visible)
+                            .icon_tip(
+                                Icon::empty().path(if tree_visible { app::PANEL_LEFT_SHOWN } else { app::PANEL_LEFT }),
+                                widgets::tip_with_key(cx, "tree.toggle", "ruqoku::ToggleTree"),
+                            )
                             .toggled(tree_visible)
                             .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx))),
                     )
@@ -102,10 +105,13 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon_tip(
-                                IconName::PanelRight,
+                                Icon::empty().path(if inspector_visible {
+                                    app::PANEL_RIGHT_SHOWN
+                                } else {
+                                    app::PANEL_RIGHT
+                                }),
                                 widgets::tip_with_key(cx, "inspector.toggle", "ruqoku::ToggleInspector"),
                             )
-                            .selected(inspector_visible)
                             .toggled(inspector_visible)
                             .on_click(
                                 cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),

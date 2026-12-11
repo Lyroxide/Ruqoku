@@ -441,10 +441,20 @@ impl Render for ExportDialog {
                 // box shows as many whole lines as fit.
                 .child(
                     div()
+                        .relative()
                         .h(px(21.0 * OPENING_LINES as f32))
                         .overflow_hidden()
                         .line_height(px(21.0))
-                        .children(lines.into_iter().map(|l| div().min_h(px(21.0)).child(l))),
+                        .children(lines.into_iter().map(|l| div().min_h(px(21.0)).child(l)))
+                        // The last line fades into the box, so the text reads
+                        // as going on past it rather than cut off.
+                        .child(div().absolute().left_0().right_0().bottom_0().h(px(21.0)).bg(
+                            gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(c.bg.opacity(0.0), 0.0),
+                                gpui_kit::linear_color_stop(c.bg, 1.0),
+                            ),
+                        )),
                 )
         });
         // A label is as tall as its row's control, so the two share a

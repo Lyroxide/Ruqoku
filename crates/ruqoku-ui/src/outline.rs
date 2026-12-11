@@ -229,6 +229,9 @@ fn single_line_synopsis(raw: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// The room left after the last column when the pane is wide enough.
+const END_GUTTER: f32 = 12.0;
+
 /// The widest the title column grows to fill the pane.
 const TITLE_MEASURE: f32 = 720.0;
 
@@ -375,7 +378,9 @@ impl OutlineView {
     /// others leave, so synopses aren't cut short beside empty space.
     fn laid_out_columns(&self, manifest: &Manifest) -> Vec<ColumnSpec> {
         let mut cols = self.config.visible_columns_for(&manifest.custom_fields);
-        let mut spare = (self.width.get() - cols.iter().map(|s| s.width).sum::<f32>()).floor();
+        // The table keeps a gutter at its end as wide as the start's, so the
+        // last figures don't run to the pane's edge.
+        let mut spare = (self.width.get() - END_GUTTER - cols.iter().map(|s| s.width).sum::<f32>()).floor();
         if spare <= 0.0 {
             return cols;
         }
@@ -2267,7 +2272,7 @@ impl OutlineView {
                             .xsmall()
                             .w_full()
                             .child(
-                                // A set status is a pill, as on the cards (§6.2).
+                                // A set status by its stage's figure and name, as on the cards (§6.2).
                                 div().flex_1().min_w_0().flex().child(match rank {
                                     Some(rank) => widgets::status_pill(c, text, rank, count).min_w_0().truncate(),
                                     None => div().min_w_0().truncate().text_xs().text_color(unset).child(text),

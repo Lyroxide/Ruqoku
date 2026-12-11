@@ -353,7 +353,7 @@ The inspector shows the **inspected item**: the document being edited in the act
 
 | Tab | Content |
 |---|---|
-| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor, each under its own heading. Each sits on an edgeless sheet of the page's tone, as tall as its text (a few lines when empty, scrolling past a cap), and takes a raised frame while it is being edited. For image items the image thumbnail appears above the synopsis. |
+| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor, each under its own heading. Each sits on a sheet of the page's tone with a soft edge, as tall as its text (a few lines when empty, scrolling past a cap), and takes a raised frame while it is being edited. For image items the image thumbnail appears above the synopsis. |
 | **Metadata** | Label, status, keywords, custom fields, "Include in export", document target, created and modified times, character counts (own and including descendants). |
 | **Snapshots** | The snapshot list for the document with Take, Compare, Restore and Delete (§9). |
 
@@ -841,7 +841,7 @@ The Continuous view stitches the text of several documents into one scrolling, e
 ```
 
 - **CV-1** The view shows the text-bearing members of the subject in the order defined in §3.4: tree order for an item or a selection, with a container's own text before its children's, and collection order for a manual collection. Items of other kinds and empty containers with no text are skipped.
-- **CV-2** Between documents a **boundary** is drawn: a hairline with the document's title, in the secondary ink colour. Boundaries are not text; the caret cannot enter them. Settings: show titles (default on), boundary style (line, extra space only). In vertical writing the boundary is a vertical hairline between two lines with the title set vertically.
+- **CV-2** Between documents a **boundary** is drawn: a hairline with the document's title, in the secondary ink colour, a line's space clear of the text before it and of the title after it. Boundaries are not text; the caret cannot enter them. Settings: show titles (default on), boundary style (line, extra space only). In vertical writing the boundary is a vertical hairline between two lines with the title set vertically.
 - **CV-3** Editing works exactly as in the Editor view, and every edit is applied to the document that owns the edited text. Typing assists, ruby and emphasis commands, find and replace, and undo all work.
 - **CV-4** Document boundaries are preserved by all edits. `Backspace` at the start of a document and `Delete` at its end do nothing. Deleting or replacing a selection that crosses boundaries removes the selected part of each document but never joins documents; replacement text goes into the first one. Joining is done only by the Merge command (ED-45).
 - **CV-5** A selection may cross boundaries for copying and counting. Copied text joins the documents with one blank line.

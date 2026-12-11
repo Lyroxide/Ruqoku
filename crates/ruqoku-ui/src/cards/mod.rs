@@ -1421,8 +1421,7 @@ impl CardsView {
         let body_lines = (((h - 86.0 * scale - keyword_extra) / body_lh_f).floor() as usize).max(1);
         let radius = px((8.0 * scale).max(3.0));
         let stripe_w = px((4.0 * scale).max(2.0));
-        let stripe_inset = px((8.0 * scale).max(3.0));
-        let stripe_room = stripe_w + px((3.0 * scale).max(1.0));
+        let stripe_room = stripe_w;
 
         let id_icon = id.clone();
         let icon_el = div()
@@ -1643,12 +1642,10 @@ impl CardsView {
             .children(progress_bar)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
-                    widgets::status_pill_at(c, st, rank, count, body_size * 0.85)
+                    widgets::status_pill_at(c, st, rank, count, chip_size * 1.05)
                         .flex_none()
                         .min_w(chip_size * 4.0)
-                        .justify_center()
-                        .px(px((5.0 * scale).max(2.0)))
-                        .rounded(px((4.0 * scale).max(2.0)))
+                        .justify_end()
                         .text_size(chip_size),
                 )
             });
@@ -1677,11 +1674,16 @@ impl CardsView {
             .flex_col()
             .relative()
             .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
-            // The label's stripe stands well in from the edge, so the
-            // selection ring on the edge stays clear of it.
+            // The label's stripe runs down the card's leading edge, rounded
+            // with it, so it reads as the card's own edge in its colour.
             .when_some(stripe, |d, col| {
-                let bar = div().absolute().top(radius).bottom(radius).w(stripe_w).rounded_full().bg(col);
-                d.child(if rtl { bar.right(stripe_inset) } else { bar.left(stripe_inset) })
+                let bar = div().absolute().top_0().bottom_0().w(stripe_w).bg(col);
+                let inner = radius - px(1.0);
+                d.child(if rtl {
+                    bar.right_0().rounded_tr(inner).rounded_br(inner)
+                } else {
+                    bar.left_0().rounded_tl(inner).rounded_bl(inner)
+                })
             })
             .child(
                 div()
@@ -1723,10 +1725,20 @@ impl CardsView {
             });
         }
 
-        // Selection is the card's own edge in the accent, in place of its
-        // hairline rather than a second outline around it.
-        let ring = (drop_at == Some(DropAt::Into) || selected)
-            .then(|| div().absolute().inset_0().rounded(radius).border_2().border_color(c.accent));
+        // Selection is a ring standing just off the card, clear of the
+        // label's stripe on its edge, as a focus ring stands off a control.
+        let off = px(3.0);
+        let ring = (drop_at == Some(DropAt::Into) || selected).then(|| {
+            div()
+                .absolute()
+                .top(-off)
+                .bottom(-off)
+                .left(-off)
+                .right(-off)
+                .rounded(radius + off)
+                .border_2()
+                .border_color(c.accent)
+        });
         Some(
             div()
                 .absolute()

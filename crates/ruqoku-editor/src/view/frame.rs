@@ -126,14 +126,15 @@ impl EditorView {
         cx: &App,
     ) -> Option<Arc<ParagraphLayout>> {
         match self.rows.locate(row) {
-            RowRef::Heading(_) => {
+            RowRef::Heading(src) => {
                 let title = self.rows.row(row).para.clone();
+                let band = g.band_before(src);
                 if !g.show_title || title.text.trim().is_empty() {
-                    self.set_row_extent(row, g.band);
+                    self.set_row_extent(row, band);
                     return None;
                 }
                 let l = self.cached_layout(row, || engine.layout(&title, &g.title_style));
-                self.set_row_extent(row, g.band + l.extent() + g.style.pitch);
+                self.set_row_extent(row, band + l.extent() + g.style.pitch);
                 Some(l)
             }
             RowRef::Para(src, para) => {
@@ -519,7 +520,7 @@ impl EditorView {
                 RowRef::Heading(src) => {
                     // CV-2: the hairline goes between documents, so none above the first.
                     if boundary_line && src > 0 {
-                        let b = pb + g.band / 2.0;
+                        let b = pb + g.band_before(src) / 2.0;
                         f.lines.push(super::element::Stroke {
                             from: g.point(0.0, b, scroll),
                             to: g.point(g.style.line_length, b, scroll),
@@ -530,7 +531,7 @@ impl EditorView {
                     }
                     if let Some(l) = self.layout_row(row, &g, &engine, cx) {
                         let color = if lit.is_some() { dim_c } else { ink_c };
-                        emit_glyphs(&mut f, &l, pb + g.band, |_| color, &ctx, cx);
+                        emit_glyphs(&mut f, &l, pb + g.band_before(src), |_| color, &ctx, cx);
                     }
                     continue;
                 }

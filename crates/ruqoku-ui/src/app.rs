@@ -617,10 +617,26 @@ struct AppAssets;
 /// Ruqoku's seal, 刻 cut as lines, drawn in the interface (docs/logo.svg).
 pub const SEAL_MARK: &str = "ruqoku/seal-mark.svg";
 
+/// The sidebar's and the inspector's switches, each a window with its panel
+/// marked, filled while the panel is shown: the state is in the figure, and
+/// the two read as left and right at a glance.
+pub const PANEL_LEFT: &str = "ruqoku/panel-left.svg";
+pub const PANEL_LEFT_SHOWN: &str = "ruqoku/panel-left-shown.svg";
+pub const PANEL_RIGHT: &str = "ruqoku/panel-right.svg";
+pub const PANEL_RIGHT_SHOWN: &str = "ruqoku/panel-right-shown.svg";
+
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if path == SEAL_MARK {
-            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!("../../../assets/icons/ruqoku-mark.svg"))));
+        let own: Option<&'static [u8]> = match path {
+            SEAL_MARK => Some(include_bytes!("../../../assets/icons/ruqoku-mark.svg")),
+            PANEL_LEFT => Some(include_bytes!("../../../assets/icons/panel-left.svg")),
+            PANEL_LEFT_SHOWN => Some(include_bytes!("../../../assets/icons/panel-left-shown.svg")),
+            PANEL_RIGHT => Some(include_bytes!("../../../assets/icons/panel-right.svg")),
+            PANEL_RIGHT_SHOWN => Some(include_bytes!("../../../assets/icons/panel-right-shown.svg")),
+            _ => None,
+        };
+        if let Some(bytes) = own {
+            return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
         }
         match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
