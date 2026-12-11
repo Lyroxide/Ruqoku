@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::component::{IconName, InteractiveElementExt, Selectable, Sizable};
+use gpui_kit::component::{Icon, IconName, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
     AnyElement, AppContext, Axis, Context, DragMoveEvent, Entity, InteractiveElement, IntoElement, MouseButton,
@@ -409,9 +409,20 @@ impl Workspace {
         if let Some(zoom) = zoom {
             right = right.child(zoom);
         }
+        // A globe says what the language's name is there for.
         right = right.child(
-            widgets::text_button("status-lang", lang.native_name())
+            div()
+                .id("status-lang")
+                .role(Role::Button)
+                .aria_label(lang.native_name())
                 .aria_description(lang.t("settings.language"))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_1()
+                .hover(|d| d.text_color(c.fg))
+                .child(Icon::from(gpui_kit::assets::IconName::Globe).xsmall())
+                .child(lang.native_name())
                 .on_click(cx.listener(|_, _, _, cx| crate::app::toggle_language(cx))),
         );
         div()

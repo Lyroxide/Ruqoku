@@ -128,7 +128,7 @@ fn overlay(
         .when(occlude, |d| d.occlude())
         // Dark enough that the page behind stops competing with the dialog,
         // and warm like the paper it lies on.
-        .when(dim, |d| d.bg(gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, 0.34)))
+        .when(dim, |d| d.bg(gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, 0.46)))
         .on_mouse_down(MouseButton::Left, on_cancel);
     div().absolute().inset_0().child(backdrop)
 }
@@ -592,7 +592,7 @@ pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, co
     }
     // Even the first wash is a clear fill, so it never reads as the
     // empty outline of not started.
-    let wash = if rank >= last { 0.16 } else { 0.2 + 0.06 * status_step(rank, last) };
+    let wash = if rank >= last { 0.16 } else { 0.14 + 0.06 * status_step(rank, last) };
     let bg = tone.opacity(wash);
     // On the dark browns the tone alone sinks into its wash.
     let text = blend_hsla(tone, c.fg, if c.dark { 0.6 } else { 0.35 });
