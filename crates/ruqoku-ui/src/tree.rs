@@ -1387,7 +1387,9 @@ impl TreeView {
                     // leads with its title and label rather than its kind.
                     icon.small().text_color(if shown { c.accent } else { c.muted.opacity(0.75) }).into_any_element()
                 })
-                .when_some(dot, |d, col| d.child(div().size(px(8.0)).mx(px(1.0)).flex_none().rounded_full().bg(col)))
+                // The label's dot stands a little off the icon, so the two read
+                // as two marks rather than one.
+                .when_some(dot, |d, col| d.child(div().size(px(8.0)).ml(px(3.0)).mr(px(1.0)).flex_none().rounded_full().bg(col)))
                 .child(title)
                 .when_some(badge, |d, b| match b {
                     RowBadge::Text(text) => {

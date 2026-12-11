@@ -2346,11 +2346,13 @@ impl Pane {
             .text_sm()
             .child(back)
             .child(forward)
-            .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-            .when_some(icon, |d, icon| d.child(icon.xsmall().text_color(c.muted)))
             .when(!crumb_els.is_empty(), |d| {
                 d.child(div().flex().items_center().gap_1p5().pr_0p5().min_w_0().overflow_hidden().children(crumb_els))
             })
+            // The subject's mark sits with its title at the path's end, so
+            // it never reads as the kind of the outermost folder.
+            .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
+            .when_some(icon, |d, icon| d.child(icon.xsmall().flex_none().text_color(c.muted)))
             .child(title)
             .when(read_only, |d| {
                 d.child(

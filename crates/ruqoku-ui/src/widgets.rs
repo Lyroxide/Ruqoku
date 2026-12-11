@@ -128,7 +128,7 @@ fn overlay(
         .when(occlude, |d| d.occlude())
         // Dark enough that the page behind stops competing with the dialog,
         // and warm like the paper it lies on.
-        .when(dim, |d| d.bg(gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, 0.46)))
+        .when(dim, |d| d.bg(gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, 0.56)))
         .on_mouse_down(MouseButton::Left, on_cancel);
     div().absolute().inset_0().child(backdrop)
 }

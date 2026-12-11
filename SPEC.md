@@ -341,7 +341,7 @@ The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§
 
 ### 4.5 Pane header
 
-**Header** (left to right): back and forward buttons; the subject's icon and breadcrumb path, with the final segment editable in place as the title; the view switch (Editor/Continuous, Cards, Outline) when the subject supports more than one view; the writing-mode toggle (縦 / 横) for text views; the pane menu (split right, split down, lock, close).
+**Header** (left to right): back and forward buttons; the breadcrumb path, ending in the subject's icon and its title, which is editable in place; the view switch (Editor/Continuous, Cards, Outline) when the subject supports more than one view; the writing-mode toggle (縦 / 横) for text views; the pane menu (split right, split down, lock, close).
 
 A pane has no footer. What it would say at its foot appears in the status bar while the pane is active (§4.7), so a split never stacks a bar under each pane above the window's own.
 

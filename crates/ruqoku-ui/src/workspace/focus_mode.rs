@@ -386,10 +386,39 @@ impl Workspace {
             let e = e.read(cx);
             (e.mode(), e.zoom())
         });
-        let (mode_label, mode_name) = match mode {
-            WritingMode::Vertical => (lang.t("mode.toggle_v"), lang.t("mode.vertical")),
-            WritingMode::Horizontal => (lang.t("mode.toggle_h"), lang.t("mode.horizontal")),
-        };
+        // Both directions, the current one raised, so the pair reads as a
+        // choice and not as a label of the page.
+        let chosen_style =
+            ButtonCustomVariant::new(cx).color(ink.opacity(0.1)).foreground(ink).hover(ink.opacity(0.14)).active(ink.opacity(0.18));
+        let other_style = ButtonCustomVariant::new(cx)
+            .foreground(ink.opacity(0.5))
+            .hover_foreground(ink)
+            .hover(ink.opacity(0.1))
+            .active(ink.opacity(0.18));
+        let mode_tip = widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode");
+        let mut mode_pair = div().id("focus-mode").role(Role::RadioGroup).flex().items_center().gap_0p5();
+        for (m, id, label, name) in [
+            (WritingMode::Vertical, "focus-mode-v", "mode.toggle_v", "mode.vertical"),
+            (WritingMode::Horizontal, "focus-mode-h", "mode.toggle_h", "mode.horizontal"),
+        ] {
+            let chosen = m == mode;
+            let pane = pane.clone();
+            mode_pair = mode_pair.child(
+                Button::new(id)
+                    .custom(if chosen { chosen_style } else { other_style })
+                    .small()
+                    .label(lang.t(label))
+                    .accessibility_label(lang.t(name))
+                    .tooltip(mode_tip.clone())
+                    .role(Role::RadioButton)
+                    .toggled(chosen)
+                    .on_click(move |_, _, cx| {
+                        if !chosen {
+                            pane.update(cx, |p, cx| p.toggle_mode(cx));
+                        }
+                    }),
+            );
+        }
         let zoom_by = |step: f32| {
             let editor = editor.clone();
             move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -421,7 +450,6 @@ impl Workspace {
                     let _ = ws.update(cx, |_, cx| cx.emit(super::WorkspaceEvent::OpenFocusPresets));
                 }))
             });
-        let toggle_pane = pane.clone();
         // Rules part the readouts from the buttons, and the buttons into
         // what they do: mode, zoom, look, leaving.
         let rule = || widgets::group_rule(&c).mx_1();
@@ -430,13 +458,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap_1()
-            .child(
-                button("focus-mode-toggle")
-                    .label(mode_label)
-                    .accessibility_label(mode_name)
-                    .tooltip(widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode"))
-                    .on_click(move |_, _, cx| toggle_pane.update(cx, |p, cx| p.toggle_mode(cx))),
-            )
+            .child(mode_pair)
             .child(rule())
             .child(
                 button("focus-zoom-out")
