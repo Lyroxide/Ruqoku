@@ -1810,9 +1810,12 @@ impl OutlineView {
             .w_full()
             .flex()
             .items_center()
+            // On the page's tone under a firmer rule than the rows', as a
+            // table's foot: in the sidebar's tone it would read as one more
+            // chapter's band.
             .border_t_1()
-            .border_color(c.border)
-            .bg(c.sidebar)
+            .border_color(c.muted.opacity(0.45))
+            .bg(c.bg)
             .text_xs()
             .text_color(c.muted);
 
