@@ -607,15 +607,16 @@ gpui_kit::assets::icon_assets!(
         Contrast,
         FolderPlus,
         LogOut,
-        ListChecks
+        ListChecks,
+        ListFilter
     ]
 );
 
 /// The components' icons, with the Lucide icons Ruqoku adds for image items
 /// and bookmarks (§12.2, §12.3), the pane's views, the trash, zoom and the
 /// outline's expand and collapse, the status bar's language, the cards'
-/// keywords, the stages of a status, the tree's new folder, leaving the
-/// project and a pane of several chosen items.
+/// keywords, the stages of a status, the tree's new folder and its filter,
+/// leaving the project and a pane of several chosen items.
 struct AppAssets;
 
 /// Ruqoku's seal, 刻 cut as lines, drawn in the interface (docs/logo.svg).
@@ -767,6 +768,7 @@ mod tests {
             Image,
             ImageOff,
             ListChecks,
+            ListFilter,
             LogOut,
             RefreshCw,
             RotateCcw,

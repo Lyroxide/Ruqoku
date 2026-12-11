@@ -589,12 +589,11 @@ pub fn placeholder<V: 'static, I: Placeholder>(
 }
 
 /// The colour the status at `rank` of `count` is named in. The first, not
-/// yet started, is muted. Those between are the work in hand, moving from a
-/// grey already a third of the way to the accent up to the full accent in
-/// their order, as a target's bar fills (TG-5); each is told from the others
-/// by its figure as well (see [`status_mark`]). The last, done, takes the
-/// success colour, so finished work reads as settled rather than pulling the
-/// eye from what is still in progress.
+/// yet started, is muted. Those between are the work in hand, darkening from
+/// a grey toward the text's ink in their order; each is told from the others
+/// by its figure (see [`status_mark`]), so none needs the accent, which
+/// marks what is chosen and would make a stage of the work look like an
+/// alert. The last, done, takes the success colour.
 pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     let last = count.saturating_sub(1);
     if rank == 0 && last > 0 {
@@ -603,7 +602,7 @@ pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
     if rank >= last {
         return c.success;
     }
-    blend_hsla(blend_hsla(c.muted, c.fg, 0.4), c.accent, 0.3 + 0.7 * status_step(rank, last))
+    blend_hsla(c.muted, c.fg, 0.45 + 0.4 * status_step(rank, last))
 }
 
 /// How far along the statuses between the first and the last `rank` is, 0 to 1.
@@ -741,10 +740,10 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
     let (fill_ratio, fill_color) = match status {
         TargetStatus::Progress { ratio, .. } => {
             let r = ratio.clamp(0.0, 1.0);
-            // Near the neutral ink at the start, which already shows against
-            // the track, and coming to the accent as it fills (TG-5), so a
-            // board of fresh drafts isn't a row of coloured bars.
-            (r, blend_hsla(c.muted, c.accent, 0.2 + 0.8 * r))
+            // The neutral ink at the start, which already shows against the
+            // track, coming to the accent as it nears the target (TG-5), so
+            // a board of fresh drafts isn't a row of coloured bars.
+            (r, blend_hsla(c.muted, c.accent, r * r))
         }
         TargetStatus::Met { .. } => (1.0, c.success),
         TargetStatus::Over { .. } => (1.0, c.warning),

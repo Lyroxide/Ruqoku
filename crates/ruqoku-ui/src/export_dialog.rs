@@ -712,7 +712,8 @@ impl Render for ExportDialog {
                 .pt_3()
                 .border_t_1()
                 .border_color(c.border)
-                .child(widgets::strong(div().text_sm()).child(lang.t(heading)))
+                // A size above the fields' names, so a group reads as led.
+                .child(widgets::strong(div().text_size(px(15.0))).child(lang.t(heading)))
         };
         let options = div()
             .w(px(560.0))

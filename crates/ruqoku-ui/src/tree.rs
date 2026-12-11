@@ -1908,10 +1908,12 @@ impl Render for TreeView {
             }))
             .child(
                 // The size of the panels' other fields, its text the rows' size.
+                // A filter's lines and not a magnifier, so it isn't taken for
+                // a third way into the search beside the palette and the tab.
                 Input::new(&self.filter)
                     .small()
                     .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
+                    .prefix(Icon::from(gpui_kit::assets::IconName::ListFilter).xsmall().text_color(c.muted)),
             );
         let nothing = (count == 0 && self.filtering())
             .then(|| div().px_3().py_2().text_sm().text_color(c.muted).child(lang.t("tree.filter_none")));
