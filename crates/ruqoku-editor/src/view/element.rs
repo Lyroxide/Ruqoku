@@ -296,8 +296,12 @@ impl Element for EditorElement {
 /// Text scrolled to an edge of the editor fades into the background there,
 /// rather than ending in a line sliced by the pane's header or the status
 /// bar: at the top and bottom of horizontal lines, at the two sides of
-/// vertical columns. The caret is painted over it.
+/// vertical columns. The outer part of the fade is solid, a strip of paper
+/// that keeps scrolled text off the pane's edge as the margins keep text at
+/// rest. The caret is painted over it.
 fn paint_edge_fades(window: &mut Window, bounds: Bounds<Pixels>, c: Hsla, depth: f32, vertical: bool) {
+    /// The share of the fade, from the edge, that is solid paper.
+    const SOLID: f32 = 0.4;
     let d = px(depth);
     let (start, end, angle) = if vertical {
         (
@@ -312,11 +316,12 @@ fn paint_edge_fades(window: &mut Window, bounds: Bounds<Pixels>, c: Hsla, depth:
             180.0,
         )
     };
-    let fade = |from: Hsla, to: Hsla| {
-        gpui_kit::linear_gradient(angle, gpui_kit::linear_color_stop(from, 0.0), gpui_kit::linear_color_stop(to, 1.0))
+    let fade = |(from, at): (Hsla, f32), (to, until): (Hsla, f32)| {
+        gpui_kit::linear_gradient(angle, gpui_kit::linear_color_stop(from, at), gpui_kit::linear_color_stop(to, until))
     };
-    window.paint_quad(fill(start, fade(c, c.opacity(0.0))));
-    window.paint_quad(fill(end, fade(c.opacity(0.0), c)));
+    let clear = c.opacity(0.0);
+    window.paint_quad(fill(start, fade((c, SOLID), (clear, 1.0))));
+    window.paint_quad(fill(end, fade((clear, 0.0), (c, 1.0 - SOLID))));
 }
 
 fn paint_invisible(window: &mut Window, inv: &InvisibleDraw) {
