@@ -121,14 +121,27 @@ fn overlay(
     dim: bool,
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
+    // A veil that takes the page behind out of play, warm like the paper it
+    // lies on. A dark wash leaves dark text on a light page legible, so on
+    // the light theme it is a near-opaque mid grey that brings text and page
+    // together; on the dark theme, a deep shade.
+    let veil = gpui_kit::canvas(
+        |_, _, _| {},
+        |bounds, _, window, cx| {
+            let tone = if crate::theme::chrome(cx).dark {
+                gpui_kit::hsla(30.0 / 360.0, 0.2, 0.05, 0.66)
+            } else {
+                gpui_kit::hsla(30.0 / 360.0, 0.06, 0.46, 0.85)
+            };
+            window.paint_quad(gpui_kit::fill(bounds, tone));
+        },
+    );
     let backdrop = div()
         .id(id)
         .absolute()
         .inset_0()
         .when(occlude, |d| d.occlude())
-        // Dark enough that the page behind stops competing with the dialog,
-        // and warm like the paper it lies on.
-        .when(dim, |d| d.bg(gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, 0.56)))
+        .when(dim, |d| d.child(veil.absolute().inset_0().size_full()))
         .on_mouse_down(MouseButton::Left, on_cancel);
     div().absolute().inset_0().child(backdrop)
 }

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{IconName, Sizable};
+use gpui_kit::component::IconName;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Context, DispatchPhase, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseMoveEvent, ObjectFit, ParentElement, RenderImage, Role, StatefulInteractiveElement, Styled,
@@ -381,7 +381,7 @@ impl Workspace {
             .child(session)
             .children(session_bar);
         let style = ButtonCustomVariant::new(cx).foreground(ink).hover(ink.opacity(0.1)).active(ink.opacity(0.18));
-        let button = |id: &'static str| Button::new(id).custom(style).small();
+        let button = |id: &'static str| Button::new(id).custom(style);
         let (mode, zoom) = editor.as_ref().map_or((WritingMode::Vertical, 1.0), |e| {
             let e = e.read(cx);
             (e.mode(), e.zoom())
@@ -407,7 +407,6 @@ impl Workspace {
             mode_pair = mode_pair.child(div().rounded_md().when(chosen, |d| d.bg(ink.opacity(0.12))).child(
                 Button::new(id)
                     .custom(if chosen { chosen_style } else { other_style })
-                    .small()
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))
                     .tooltip(mode_tip.clone())
@@ -451,14 +450,18 @@ impl Workspace {
                     let _ = ws.update(cx, |_, cx| cx.emit(super::WorkspaceEvent::OpenFocusPresets));
                 }))
             });
-        // Rules part the readouts from the buttons, and the buttons into
-        // what they do: mode, zoom, look, leaving.
+        // FM-3: what the page is and how far it has come on the left; the
+        // view's controls gathered on a tray of their own, parted by rules
+        // into mode, zoom and look; and leaving apart from them, at the end.
         let rule = || widgets::group_rule(&c).mx_1();
         let controls = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_1()
+            .p_0p5()
+            .rounded_lg()
+            .bg(ink.opacity(0.05))
             .child(mode_pair)
             .child(rule())
             .child(
@@ -480,13 +483,10 @@ impl Workspace {
                     .on_click(zoom_by(0.1)),
             )
             .child(rule())
-            .child(appearance)
-            .child(rule())
-            .child(
-                button("focus-exit")
-                    .icon_tip(IconName::Close, widgets::tip_with_key(cx, "focus.exit", "ruqoku::ToggleFocusMode"))
-                    .on_click(cx.listener(|ws, _, window, cx| ws.leave_focus_mode(window, cx))),
-            );
+            .child(appearance);
+        let exit = button("focus-exit")
+            .icon_tip(IconName::Close, widgets::tip_with_key(cx, "focus.exit", "ruqoku::ToggleFocusMode"))
+            .on_click(cx.listener(|ws, _, window, cx| ws.leave_focus_mode(window, cx)));
         let bar = div()
             .id("focus-bar")
             .debug_selector(|| "focus-bar".into())
@@ -501,23 +501,24 @@ impl Workspace {
                 }
             }))
             .max_w(gpui_kit::relative(0.96))
-            .h(px(40.0))
-            .px_3()
+            .h(px(48.0))
+            .pl_4()
+            .pr_1p5()
             .flex()
             .items_center()
             .gap_4()
-            .rounded_lg()
+            .rounded_xl()
             .border_1()
             .border_color(c.border)
             .bg(paper.opacity(0.94))
             .shadow_lg()
             .text_sm()
             .text_color(c.muted)
-            .child(div().min_w_0().max_w(px(280.0)).truncate().text_color(ink).child(title))
+            .child(widgets::strong(div().min_w_0().max_w(px(320.0)).truncate().text_color(ink)).child(title))
             .child(count)
             .child(session)
-            .child(rule())
-            .child(controls);
+            .child(controls)
+            .child(exit);
         let bar = match state {
             _ if cx.reduce_motion() => bar.into_any_element(),
             Bar::Leaving => bar

@@ -1284,7 +1284,6 @@ impl TreeView {
             let expanded = self.open_rows.contains(&id);
             let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
             let selected = self.selection.contains(&id);
-            let current = self.current.as_ref() == Some(&id);
             let shown = self.shown.contains(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
             let icon: Icon = match it.kind {
@@ -1331,7 +1330,11 @@ impl TreeView {
                         .flex_1()
                         .truncate()
                         .when(dim, |d| d.text_color(c.muted))
-                        .when(current, |d| d.font_weight(gpui_kit::FontWeight::MEDIUM))
+                        // What the active pane lays out has its title in
+                        // bold: a mark in a different form from the
+                        // selection's wash, so the two never read as two
+                        // selections.
+                        .when(shown, widgets::strong)
                         .child(display_title(it, lang))
                         .into_any_element()
                 }
@@ -1373,21 +1376,6 @@ impl TreeView {
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
-                // What a pane shows has a short accent bar at the row's start:
-                // a mark in a different form from the selection's wash, so the
-                // two never read as two selections.
-                .when(shown, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px((ROW_HEIGHT - 14.0) / 2.0))
-                            .w(px(3.0))
-                            .h(px(14.0))
-                            .rounded_full()
-                            .bg(c.accent),
-                    )
-                })
                 .child(chevron)
                 .child(if capturing.contains(&id) {
                     div()
