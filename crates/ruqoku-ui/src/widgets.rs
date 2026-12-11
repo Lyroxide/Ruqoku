@@ -894,9 +894,9 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     };
     // The other half in the text's colour, lighter, so it reads as on offer
     // and not as disabled, and a step behind the chosen half's even where
-    // that isn't inked. On the dark track a step further, where the chosen
-    // half's chip takes some of its text's contrast.
-    let offered = c.fg.opacity(if c.dark { 0.56 } else { 0.72 });
+    // that isn't inked. On the dark track a little further, where the
+    // chosen half's chip takes some of its text's contrast.
+    let offered = c.fg.opacity(if c.dark { 0.66 } else { 0.72 });
     // On the dark browns the raised fill is lighter, so the chosen half
     // stands well out of the track, and no more, so its text stands out of it.
     let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.2) } else { c.raised };

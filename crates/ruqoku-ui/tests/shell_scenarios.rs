@@ -1692,7 +1692,7 @@ fn open_in_a_chosen_pane(cx: &mut TestAppContext) {
     let both = vec![f.a.clone(), f.b.clone()];
     emit(cx, &win, TreeEvent::OpenIn { items: both.clone(), target: PaneTarget::Existing(1) });
     assert_eq!(win.continuous(cx, 1), both);
-    let two = cx.update(|cx| cx.t_args("pane.n_items", &[("n", "2")]));
+    let two = cx.update(|cx| cx.t_args("pane.n_gathered", &[("n", "2")]));
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.pane_titles(cx)), ["A".to_string(), two]);
     win.close(cx);
 }

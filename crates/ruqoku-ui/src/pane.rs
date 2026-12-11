@@ -2168,7 +2168,9 @@ impl Pane {
                                 common.truncate(shared);
                             }
                         }
-                        return (common, lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]));
+                        // Titled by the count alone: called the selected
+                        // items, they read as the cards chosen in the pane.
+                        return (common, lang.t_args("pane.n_gathered", &[("n", &i18n::format_int(many.len()))]));
                     }
                 },
             },

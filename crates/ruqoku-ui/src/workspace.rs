@@ -483,7 +483,7 @@ impl Workspace {
                     Some(Subject::Items(items)) => match items.as_slice() {
                         [] => None,
                         [one] => title(one),
-                        many => Some(lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))])),
+                        many => Some(lang.t_args("pane.n_gathered", &[("n", &i18n::format_int(many.len()))])),
                     },
                 }
                 .unwrap_or_else(|| lang.t("tree.pane_empty"))
@@ -616,7 +616,7 @@ impl Workspace {
         // A view restored with nothing chosen in the tree has its subject
         // chosen there, as if it had just been opened from the tree: its
         // item, or each item of the multi-selection it was opened on, so a
-        // header naming the selected items matches the rows chosen. A
+        // header counting the items matches the rows chosen. A
         // continuous view leaves the tree be, as its tree mark and inspector
         // follow the caret's document (CV-8); a chosen row would hold the
         // inspector on it.

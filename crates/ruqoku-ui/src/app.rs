@@ -605,7 +605,6 @@ gpui_kit::assets::icon_assets!(
         Tag,
         CircleDashed,
         Contrast,
-        FilePlus,
         FolderPlus,
         LogOut
     ]
@@ -614,7 +613,7 @@ gpui_kit::assets::icon_assets!(
 /// The components' icons, with the Lucide icons Ruqoku adds for image items
 /// and bookmarks (§12.2, §12.3), the pane's views, the trash, zoom and the
 /// outline's expand and collapse, the status bar's language, the cards'
-/// keywords, the stages of a status, the tree's new items and leaving the
+/// keywords, the stages of a status, the tree's new folder and leaving the
 /// project.
 struct AppAssets;
 
@@ -762,7 +761,6 @@ mod tests {
             Bookmark,
             Copy,
             ExternalLink,
-            FilePlus,
             FolderPlus,
             Globe,
             Image,

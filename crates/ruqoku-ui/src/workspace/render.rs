@@ -117,7 +117,8 @@ impl Workspace {
                                 cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
                             ),
                     )
-                    // The two panels' switches, then the app's own.
+                    // The two panels' switches, then the app's own, then
+                    // the way out of the project, each group parted.
                     .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
                     .child(
                         Button::new("tb-settings")
@@ -129,6 +130,7 @@ impl Workspace {
                             )
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings))),
                     )
+                    .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
                     .child(
                         // Leaving the project, drawn as a way out: a folder
                         // would read as opening one.
