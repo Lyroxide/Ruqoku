@@ -642,12 +642,11 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
         None => track.w_full(),
     };
     let fill = div().h_full().rounded_full().bg(fill_color);
-    // A start shows as a round mark, not a sliver too thin to see, once
-    // there is a whole percent to show; below that the figure beside it
-    // still says 0%.
+    // Any start shows as a round mark, not a sliver too thin to see, as the
+    // figure beside it says 1% at least (TargetStatus::progress).
     let fill = if fill_ratio >= 1.0 {
         fill.w_full()
-    } else if fill_ratio >= 0.01 {
+    } else if fill_ratio > 0.0 {
         fill.w(relative(fill_ratio)).min_w(px(height * 2.0))
     } else {
         fill.w(px(0.0))

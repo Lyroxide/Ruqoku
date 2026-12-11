@@ -389,9 +389,9 @@ impl Workspace {
         // Both directions, the current one raised, so the pair reads as a
         // choice and not as a label of the page.
         let chosen_style =
-            ButtonCustomVariant::new(cx).color(ink.opacity(0.1)).foreground(ink).hover(ink.opacity(0.14)).active(ink.opacity(0.18));
+            ButtonCustomVariant::new(cx).color(ink.opacity(0.14)).foreground(ink).hover(ink.opacity(0.18)).active(ink.opacity(0.22));
         let other_style = ButtonCustomVariant::new(cx)
-            .foreground(ink.opacity(0.5))
+            .foreground(ink.opacity(0.45))
             .hover_foreground(ink)
             .hover(ink.opacity(0.1))
             .active(ink.opacity(0.18));

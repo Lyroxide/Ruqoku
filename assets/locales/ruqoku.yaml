@@ -324,6 +324,7 @@ export.titles.file: {en: "File’s title as its first line", ja: "ファイル�
 export.titles.every: {en: "Every document’s title", ja: "文書ごとのタイトル"}
 export.separator: {en: "Blank lines between", ja: "区切りの空行"}
 export.line: {en: "Line", ja: "区切り線"}
+export.line_presets: {en: "Common lines", ja: "よく使う区切り線"}
 export.line_endings: {en: "Line endings", ja: "改行コード"}
 export.encoding: {en: "Encoding", ja: "文字コード"}
 export.more: {en: "Line endings and encoding", ja: "改行コードと文字コード"}

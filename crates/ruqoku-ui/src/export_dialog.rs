@@ -27,6 +27,9 @@ use crate::project::ExportText;
 use crate::theme::chrome;
 use crate::widgets;
 
+/// The separator lines offered beside the free-text field, none first.
+const SEPARATOR_PRESETS: [&str; 5] = ["", "＊　＊　＊", "◇　◇　◇", "＊＊＊", "――――"];
+
 /// The width of a row's label, room for 「ファイルの分け方」 and a gap.
 const LABEL_W: gpui_kit::Pixels = px(128.0);
 const ROW: f32 = 24.0;
@@ -546,7 +549,35 @@ impl Render for ExportDialog {
             .child(div().text_xs().text_color(c.muted).child(lang.t("export.names_hint")));
         // The blank lines and the line between documents are two decisions,
         // each on its own row, their controls flush with the fields above.
-        let separator_line = short(Input::new(&self.separator).small().aria_label(lang.t("export.line")).into_any_element());
+        // Free text (EX-8), with the common lines a chevron away, so the
+        // row offers choices as the dropdowns around it do.
+        let current_line = self.choice.opts.separator_line.clone();
+        let none_label = lang.t("meta.none");
+        let weak = cx.entity().downgrade();
+        let presets = Button::new("export-line-presets")
+            .ghost()
+            .xsmall()
+            .icon(IconName::ChevronDown)
+            .accessibility_label(lang.t("export.line_presets"))
+            .tooltip(lang.t("export.line_presets"))
+            .dropdown_menu(move |mut menu, _, _| {
+                for line in SEPARATOR_PRESETS {
+                    let label = if line.is_empty() { none_label.clone() } else { line.to_string() };
+                    let w = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(current_line == line).on_click(
+                        move |_, window, cx| {
+                            let _ = w.update(cx, |this, cx| {
+                                this.separator.update(cx, |s, cx| s.set_value(line, window, cx));
+                                this.choose(cx, |c| c.opts.separator_line = line.to_string());
+                            });
+                        },
+                    ));
+                }
+                menu
+            });
+        let separator_line = short(
+            Input::new(&self.separator).small().aria_label(lang.t("export.line")).suffix(presets).into_any_element(),
+        );
         // Line endings and encoding are for the odd site or tool that needs
         // them: folded under the file fields with what they are set to.
         let more = self.more;

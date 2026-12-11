@@ -2476,6 +2476,7 @@ impl Pane {
         let cards_active = current == Some(ViewKind::Cards);
         let outline_active = current == Some(ViewKind::Outline);
         // A page, as the tree draws a document: a pen would read as a tool.
+        // Continuous is the same page stacked, so the two text views pair.
         let editor = view_button("pane-view-editor", Icon::from(IconName::FileText), "pane.view_editor", editor_active, cx)
             .disabled(editor_target.is_none());
         let editor = match editor_target {
@@ -2496,7 +2497,7 @@ impl Pane {
             .role(Role::RadioGroup)
             .child(editor)
             .child(
-                view_button("pane-view-continuous", Icon::from(AssetIcon::ScrollText), "pane.view_continuous", cont_active, cx)
+                view_button("pane-view-continuous", Icon::from(AssetIcon::Files), "pane.view_continuous", cont_active, cx)
                     .on_click(cx.listener(|this, _, window, cx| match this.view_kind() {
                         Some(ViewKind::Continuous) => this.focus(window, cx),
                         Some(ViewKind::Editor) | Some(ViewKind::Cards) | Some(ViewKind::Outline) => {

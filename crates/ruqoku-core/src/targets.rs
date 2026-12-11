@@ -253,10 +253,13 @@ pub enum TargetStatus {
 }
 
 impl TargetStatus {
+    /// The percentage never rounds up to 100 before the target is met,
+    /// and never down to 0 once a draft is begun, so a started document
+    /// never reads as an untouched one.
     pub fn progress(current: usize, target: usize, max: Option<usize>) -> TargetStatus {
         if current < target {
             let denom = target.max(1);
-            let percent = ((current as u128 * 100) / denom as u128).min(99) as u32;
+            let percent = ((current as u128 * 100) / denom as u128).clamp(u128::from(current > 0), 99) as u32;
             let ratio = (current as f32 / denom as f32).clamp(0.0, 1.0);
             return TargetStatus::Progress { ratio, percent };
         }
@@ -908,6 +911,11 @@ mod tests {
     #[test]
     fn target_status_progress_never_rounds_up_to_100_early() {
         assert_eq!(TargetStatus::progress(0, 3000, None), TargetStatus::Progress { ratio: 0.0, percent: 0 });
+        // A begun draft shows as begun, however little is written.
+        match TargetStatus::progress(19, 3000, None) {
+            TargetStatus::Progress { percent, .. } => assert_eq!(percent, 1),
+            other => panic!("expected Progress, got {other:?}"),
+        }
         match TargetStatus::progress(2999, 3000, None) {
             TargetStatus::Progress { ratio, percent } => {
                 assert_eq!(percent, 99);
