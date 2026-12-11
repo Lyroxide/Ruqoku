@@ -741,9 +741,10 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
     let (fill_ratio, fill_color) = match status {
         TargetStatus::Progress { ratio, .. } => {
             let r = ratio.clamp(0.0, 1.0);
-            // Already half way to the accent at the start, so a first dot
-            // shows against the track.
-            (r, blend_hsla(c.muted, c.accent, 0.55 + 0.45 * r))
+            // Near the neutral ink at the start, which already shows against
+            // the track, and coming to the accent as it fills (TG-5), so a
+            // board of fresh drafts isn't a row of coloured bars.
+            (r, blend_hsla(c.muted, c.accent, 0.2 + 0.8 * r))
         }
         TargetStatus::Met { .. } => (1.0, c.success),
         TargetStatus::Over { .. } => (1.0, c.warning),

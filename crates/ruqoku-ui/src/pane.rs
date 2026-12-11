@@ -2330,10 +2330,11 @@ impl Pane {
             None => {
                 let editable = self.titled_item(cx).is_some();
                 let name = last.clone();
-                // In bold, so what the pane shows stands out of its path
-                // and the view's controls beside it.
+                // In bold and a size up, so what the pane shows anchors the
+                // header, standing out of its path and the view's controls.
                 widgets::strong(div())
                     .id("pane-title")
+                    .text_size(px(15.0))
                     .flex_shrink_0()
                     .min_w(px(40.0))
                     .max_w(px(320.0))
