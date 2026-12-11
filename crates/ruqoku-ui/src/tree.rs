@@ -172,6 +172,9 @@ pub struct TreeView {
     /// The container the active pane lays out and the cards or rows chosen
     /// in it, marked so the tree says what the pane shows.
     shown: Vec<ItemId>,
+    /// The one item the inspector shows, set apart among several chosen
+    /// rows so the tree says which of them the inspector and the pane are on.
+    inspected: Option<ItemId>,
     renaming: Option<Renaming>,
     rows: Vec<(ItemId, usize)>,
     open_rows: HashSet<ItemId>,
@@ -246,6 +249,7 @@ impl TreeView {
             anchor: None,
             current: None,
             shown: Vec::new(),
+            inspected: None,
             renaming: None,
             rows: Vec::new(),
             open_rows: HashSet::new(),
@@ -327,6 +331,18 @@ impl TreeView {
             self.scroll_to(&id, cx);
         }
         cx.notify();
+    }
+
+    pub fn set_inspected(&mut self, item: Option<ItemId>, cx: &mut Context<Self>) {
+        if self.inspected != item {
+            self.inspected = item;
+            cx.notify();
+        }
+    }
+
+    /// The chosen row set apart as the one inspected, when several are chosen.
+    pub fn focal(&self) -> Option<&ItemId> {
+        self.inspected.as_ref().filter(|id| self.selection.len() > 1 && self.selection.contains(id))
     }
 
     pub fn set_shown(&mut self, items: Vec<ItemId>, cx: &mut Context<Self>) {
@@ -1284,6 +1300,9 @@ impl TreeView {
             let expanded = self.open_rows.contains(&id);
             let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
             let selected = self.selection.contains(&id);
+            // Among several chosen rows, the one the inspector shows takes
+            // a deeper wash, as its card or row in the pane takes the ring.
+            let focal = self.focal() == Some(&id);
             let shown = self.shown.contains(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
             let icon: Icon = match it.kind {
@@ -1372,7 +1391,7 @@ impl TreeView {
                 .gap_1()
                 .text_sm()
                 .cursor_pointer()
-                .when(selected, |d| d.bg(c.selected))
+                .when(selected, |d| d.bg(if focal { c.accent.opacity(if c.dark { 0.44 } else { 0.26 }) } else { c.selected }))
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))

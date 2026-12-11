@@ -4968,6 +4968,16 @@ fn a_restored_view_of_several_items_has_them_chosen_in_the_tree(cx: &mut TestApp
     assert_eq!(win2.pane(cx, 0).read_with(cx, |p, _| p.subject()), both);
     let tree2 = win2.ws.read_with(cx, |ws, _| ws.tree().clone());
     assert_eq!(tree2.read_with(cx, |t, cx| t.selection(cx)), both, "the rows chosen are the items the header counts");
+    assert_eq!(tree2.read_with(cx, |t, _| t.focal().cloned()), None, "no one card is inspected yet");
+
+    // The card the inspector shows is set apart among the chosen rows.
+    let cards = win2.pane(cx, 0).read_with(cx, |p, _| p.cards().cloned()).expect("cards view");
+    win2.with(cx, |w, cx| {
+        cards.update(cx, |v, cx| v.select_only(&f.b, cx));
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tree2.read_with(cx, |t, _| t.focal().cloned()), Some(f.b.clone()));
     win2.close(cx);
 }
 

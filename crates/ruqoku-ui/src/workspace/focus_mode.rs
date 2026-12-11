@@ -344,7 +344,7 @@ impl Workspace {
         let (ink, paper): (gpui_kit::Hsla, gpui_kit::Hsla) = (rgb(preset.text).into(), rgb(preset.paper).into());
         // The readouts a step under the title, still at reading contrast on
         // the paper, as they are what a glance at the bar is for.
-        let c = Chrome { fg: ink, muted: ink.opacity(0.72), border: ink.opacity(0.18), ..chrome(cx) };
+        let c = Chrome { fg: ink, muted: ink.opacity(0.72), border: ink.opacity(0.22), ..chrome(cx) };
         let pane = self.active_pane().clone();
         let editor = pane.read(cx).editor().cloned();
         let title = {
@@ -400,7 +400,7 @@ impl Workspace {
         let chosen_style =
             ButtonCustomVariant::new(cx).foreground(chosen_ink).hover(ink.opacity(0.06)).active(ink.opacity(0.1));
         let other_style = ButtonCustomVariant::new(cx)
-            .foreground(ink.opacity(0.6))
+            .foreground(ink.opacity(0.72))
             .hover_foreground(ink)
             .hover(ink.opacity(0.1))
             .active(ink.opacity(0.18));
@@ -503,6 +503,15 @@ impl Workspace {
         let exit = button("focus-exit")
             .icon_tip(IconName::Close, widgets::tip_with_key(cx, "focus.exit", "ruqoku::ToggleFocusMode"))
             .on_click(cx.listener(|ws, _, window, cx| ws.leave_focus_mode(window, cx)));
+        // The bar's surface a step off the page, lighter on light paper and
+        // darker on dark, so it reads as a thing laid on the page and not as
+        // a patch of it.
+        let surface = if paper.l > 0.5 {
+            widgets::blend_hsla(paper, gpui_kit::white(), 0.6)
+        } else {
+            widgets::blend_hsla(paper, gpui_kit::black(), 0.3)
+        }
+        .opacity(0.97);
         let bar = div()
             .id("focus-bar")
             .debug_selector(|| "focus-bar".into())
@@ -526,7 +535,7 @@ impl Workspace {
             .rounded_xl()
             .border_1()
             .border_color(c.border)
-            .bg(paper.opacity(0.94))
+            .bg(surface)
             .shadow_lg()
             .text_sm()
             .text_color(c.muted)
@@ -546,6 +555,6 @@ impl Workspace {
                 .with_animation("focus-bar-in", Animation::new(FADE).with_easing(ease_in_out), |b, t| b.opacity(t))
                 .into_any_element(),
         };
-        Some(div().absolute().left_0().right_0().bottom(px(16.0)).flex().justify_center().child(bar).into_any_element())
+        Some(div().absolute().left_0().right_0().bottom(px(28.0)).flex().justify_center().child(bar).into_any_element())
     }
 }

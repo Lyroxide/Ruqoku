@@ -1636,12 +1636,17 @@ impl CardsView {
             .pt(px((4.0 * scale).max(2.0)))
             .pb(px((10.0 * scale).max(3.0)))
             .text_size(body_size)
-            .child(div().flex_none().text_color(count_tone).child(count_label))
+            // The count and the status keep a common width, so the bars
+            // between them start and end together down a run of cards and
+            // their lengths compare.
+            .child(div().flex_none().min_w(body_size * 5.8).text_color(count_tone).child(count_label))
             .children(progress_bar)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
                     widgets::status_pill_at(c, st, rank, count, body_size * 0.85)
                         .flex_none()
+                        .min_w(chip_size * 4.0)
+                        .justify_center()
                         .px(px((5.0 * scale).max(2.0)))
                         .rounded(px((4.0 * scale).max(2.0)))
                         .text_size(chip_size),

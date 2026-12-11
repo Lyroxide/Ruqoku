@@ -651,6 +651,11 @@ impl Workspace {
                 }
             }
         };
+        let one = match items.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        };
+        self.tree.update(cx, |t, cx| t.set_inspected(one, cx));
         self.inspector.update(cx, |i, cx| i.set_items(items, window, cx));
     }
 
