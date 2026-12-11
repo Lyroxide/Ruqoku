@@ -2457,13 +2457,13 @@ impl Pane {
             | PaneContent::Viewer { .. }
             | PaneContent::Empty => None,
         };
-        let view_button = |id: &'static str, icon: AssetIcon, key: &str, active: bool, cx: &mut Context<Self>| {
+        let view_button = |id: &'static str, icon: Icon, key: &str, active: bool, cx: &mut Context<Self>| {
             let name = cx.lang().t(key);
             // As tall as a small button, with the icon a size up from a
             // small one's, so the four views tell apart at a glance. Icons
             // only, so the switch keeps its width whichever view is chosen.
             widgets::segment(Button::new(id).with_size(gpui_kit::component::Size::Size(px(24.0))), active, cx)
-                .icon(Icon::from(icon))
+                .icon(icon)
                 .tooltip(name.clone())
                 .accessibility_label(name)
                 .role(Role::RadioButton)
@@ -2473,7 +2473,8 @@ impl Pane {
         let cont_active = current == Some(ViewKind::Continuous);
         let cards_active = current == Some(ViewKind::Cards);
         let outline_active = current == Some(ViewKind::Outline);
-        let editor = view_button("pane-view-editor", AssetIcon::PenLine, "pane.view_editor", editor_active, cx)
+        // A page, as the tree draws a document: a pen would read as a tool.
+        let editor = view_button("pane-view-editor", Icon::from(IconName::FileText), "pane.view_editor", editor_active, cx)
             .disabled(editor_target.is_none());
         let editor = match editor_target {
             Some(target) => editor.on_click(cx.listener(move |this, _, window, cx| match this.view_kind() {
@@ -2493,7 +2494,7 @@ impl Pane {
             .role(Role::RadioGroup)
             .child(editor)
             .child(
-                view_button("pane-view-continuous", AssetIcon::ScrollText, "pane.view_continuous", cont_active, cx)
+                view_button("pane-view-continuous", Icon::from(AssetIcon::ScrollText), "pane.view_continuous", cont_active, cx)
                     .on_click(cx.listener(|this, _, window, cx| match this.view_kind() {
                         Some(ViewKind::Continuous) => this.focus(window, cx),
                         Some(ViewKind::Editor) | Some(ViewKind::Cards) | Some(ViewKind::Outline) => {
@@ -2503,11 +2504,11 @@ impl Pane {
                     })),
             )
             .child(
-                view_button("pane-view-cards", AssetIcon::LayoutGrid, "pane.view_cards", cards_active, cx)
+                view_button("pane-view-cards", Icon::from(AssetIcon::LayoutGrid), "pane.view_cards", cards_active, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.view_cards(window, cx))),
             )
             .child(
-                view_button("pane-view-outline", AssetIcon::ListTree, "pane.view_outline", outline_active, cx)
+                view_button("pane-view-outline", Icon::from(AssetIcon::ListTree), "pane.view_outline", outline_active, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.view_outline(window, cx))),
             )
     }

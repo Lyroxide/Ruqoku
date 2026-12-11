@@ -1842,7 +1842,7 @@ impl OutlineView {
                         cell = cell
                             .gap_1p5()
                             .child(widgets::target_bar(status, Some(64.0), 5.0, c))
-                            .child(div().flex_none().text_color(tone).child(format!("{pct}%")));
+                            .child(share_slot().text_color(tone).child(format!("{pct}%")));
                     }
                 }
                 OutlineColumn::Custom(id) => {
@@ -2426,7 +2426,7 @@ impl OutlineView {
                     let status = TargetStatus::progress(chars, goal, max);
                     let (pct, tone) = target_percent_and_tone(status, c);
                     // A chapter's share is set in weight like its counts.
-                    let share = div().flex_none().text_xs().text_color(tone).child(format!("{pct}%"));
+                    let share = share_slot().text_xs().text_color(tone).child(format!("{pct}%"));
                     base.gap_1p5()
                         .child(widgets::target_bar(status, Some(64.0), 5.0, c))
                         .child(if rolled { widgets::strong(share) } else { share })
@@ -2928,6 +2928,12 @@ impl OutlineView {
             .into_any_element(),
         )
     }
+}
+
+/// The slot a progress percentage is set in after its bar: right-aligned
+/// and wide enough for "100%", so the column's digits line up.
+fn share_slot() -> gpui_kit::Div {
+    div().flex_none().min_w(px(32.0)).text_right()
 }
 
 fn target_percent_and_tone(status: TargetStatus, c: &Chrome) -> (u32, gpui_kit::Hsla) {

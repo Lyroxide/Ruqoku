@@ -358,8 +358,13 @@ impl Workspace {
         }
         // The active pane's own figures follow the project's save state,
         // parted from it by a rule; the project's counts close the bar.
+        // Its first figure is the one being written to, so it alone is set
+        // in the body colour.
         if !readout.is_empty() {
-            left = left.child(widgets::group_rule(c).h(px(12.0))).children(readout);
+            left = left.child(widgets::group_rule(c).h(px(12.0)));
+            for (i, piece) in readout.into_iter().enumerate() {
+                left = left.child(div().when(i == 0, |d| d.text_color(c.fg)).child(piece));
+            }
         }
         if warnings > 0 {
             left = left.child(
@@ -406,6 +411,9 @@ impl Workspace {
                     .child(manuscript)
                     .on_click(cx.listener(|ws, _, window, cx| ws.toggle_statistics(window, cx))),
             );
+        // The counts are read while writing; the zoom and language are
+        // set now and then, so a rule parts them.
+        right = right.child(widgets::group_rule(c).h(px(12.0)));
         if let Some(zoom) = zoom {
             right = right.child(zoom);
         }

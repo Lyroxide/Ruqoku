@@ -283,8 +283,11 @@ impl ImageView {
             return None;
         }
         let full = s.full();
+        // A fitted picture keeps a margin, so its frame shows it as an
+        // object lying on the canvas rather than a band across it.
+        let (fw, fh) = ((vw - 2.0 * FIT_MARGIN).max(1.0), (vh - 2.0 * FIT_MARGIN).max(1.0));
         let zoom = match self.view.zoom {
-            Zoom::Fit => fit_zoom(full, (vw * k, vh * k)),
+            Zoom::Fit => fit_zoom(full, (fw * k, fh * k)),
             Zoom::Scale(z) => z,
         };
         Some(Geometry { zoom, shown: (full.0 * zoom / k, full.1 * zoom / k), viewport })
@@ -553,6 +556,8 @@ impl Render for ImageView {
                         .top(px(top))
                         .w(px(g.shown.0))
                         .h(px(g.shown.1))
+                        .border_1()
+                        .border_color(c.border)
                         .into_any_element()
                 }
             },
@@ -667,6 +672,9 @@ fn percent(zoom: f32) -> String {
 
 /// The zoom at which a picture `full` pixels in size fits `viewport` device
 /// pixels; one smaller than the viewport is shown at actual size (RS-3).
+/// The space kept around a picture fitted to the pane, in logical pixels.
+const FIT_MARGIN: f32 = 24.0;
+
 fn fit_zoom(full: (f32, f32), viewport: (f32, f32)) -> f32 {
     (viewport.0 / full.0).min(viewport.1 / full.1).min(1.0)
 }

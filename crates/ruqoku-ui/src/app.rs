@@ -594,7 +594,6 @@ gpui_kit::assets::icon_assets!(
         ImageOff,
         RotateCcw,
         Bookmark,
-        PenLine,
         ScrollText,
         LayoutGrid,
         ListTree,
