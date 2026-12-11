@@ -1074,6 +1074,11 @@ impl Inspector {
         if some_differ {
             chips = chips.child(div().text_xs().text_color(c.muted).child(mixed.clone()));
         }
+        // The chips stand a step clear of the field that adds to them, so
+        // they read as the field's values and not as its frame.
+        if !common.is_empty() || some_differ {
+            chips = chips.pb_1();
+        }
         let typed = self.keyword.read(cx).value().trim().to_lowercase();
         let suggestions: Vec<(String, String)> = if typed.is_empty() {
             Vec::new()
