@@ -795,6 +795,21 @@ fn snapshots_restore_and_prune() {
 }
 
 #[test]
+fn a_snapshot_reads_before_it_is_written() {
+    let (dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "初稿");
+    drop(p);
+    let timing = Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
+    let failing = SaveQueue::with(timing, Box::new(fsx::FailAt(fsx::Step::CreateTemp)));
+    let p = Project::open_unlocked_with(&dir, failing, Lang::En).unwrap();
+    let snap = p.take_snapshot(&a, &doc("初稿"), SnapshotKind::Manual, "", None);
+    assert!(p.queue().flush(Duration::from_secs(5)).is_err());
+    assert!(!p.snapshots(&a).body_path(&snap.id).exists());
+    assert_eq!(p.snapshots(&a).read(&snap.id).unwrap().plain_text(), "初稿");
+    p.queue().discard_failing();
+}
+
+#[test]
 fn daily_snapshot_is_found_for_its_day() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "初稿");

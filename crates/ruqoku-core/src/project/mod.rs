@@ -1162,7 +1162,7 @@ impl Project {
 
     /// An item's snapshots, to list and read on a background thread (§9).
     pub fn snapshots(&self, id: &ItemId) -> Snapshots {
-        Snapshots::new(self.item_dir(id))
+        Snapshots::new(self.item_dir(id), Arc::downgrade(&self.queue))
     }
 
     pub fn read_body(&self, id: &ItemId) -> Result<Body, ReadError> {

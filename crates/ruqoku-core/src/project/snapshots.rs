@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Weak;
 
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, value};
@@ -11,6 +12,7 @@ use super::ReadError;
 use crate::doc::Document;
 use crate::fsx;
 use crate::notation;
+use crate::save_queue::{Content, SaveQueue};
 use crate::timestamp::{Day, Timestamp};
 use crate::util;
 
@@ -139,12 +141,13 @@ impl SnapshotInfo {
 pub struct Snapshots {
     item_dir: PathBuf,
     dir: PathBuf,
+    queue: Weak<SaveQueue>,
 }
 
 impl Snapshots {
-    pub(super) fn new(item_dir: PathBuf) -> Snapshots {
+    pub(super) fn new(item_dir: PathBuf, queue: Weak<SaveQueue>) -> Snapshots {
         let dir = item_dir.join("snapshots");
-        Snapshots { item_dir, dir }
+        Snapshots { item_dir, dir, queue }
     }
 
     #[cfg(test)]
@@ -192,10 +195,16 @@ impl Snapshots {
         self.list().iter().any(|s| s.reason == Some(Reason::Daily) && s.taken.is_some_and(|t| t.local_date() == day))
     }
 
+    /// A snapshot's text. One the save queue has yet to write is read from
+    /// the queue, so a snapshot listed as soon as it is taken can be
+    /// compared and restored at once.
     pub fn read(&self, id: &SnapshotId) -> Result<Document, ReadError> {
         let path = self.body_path(id);
         if fsx::is_redirection(&self.item_dir) || fsx::is_redirection(&self.dir) || fsx::is_redirection(&path) {
             return Err(ReadError::Redirected);
+        }
+        if let Some(Content::Text { doc, .. }) = self.queue.upgrade().and_then(|q| q.pending(&path)) {
+            return Ok(doc);
         }
         let bytes = fs::read(&path)?;
         Ok(notation::read_document(&String::from_utf8_lossy(&bytes)))
@@ -203,7 +212,7 @@ impl Snapshots {
 }
 
 pub(super) fn prune(item_dir: &Path, keep: usize) -> io::Result<()> {
-    let s = Snapshots::new(item_dir.to_path_buf());
+    let s = Snapshots::new(item_dir.to_path_buf(), Weak::new());
     let autos: Vec<SnapshotInfo> = s.list().into_iter().filter(|i| i.kind == SnapshotKind::Auto).collect();
     for old in autos.iter().skip(keep) {
         fsx::remove_durable(&s.body_path(&old.id))?;
@@ -220,7 +229,7 @@ mod tests {
     #[test]
     fn descriptions_round_trip_and_untitled_bodies_list() {
         let d = tempfile::TempDir::new().unwrap();
-        let s = Snapshots::new(d.path().to_path_buf());
+        let s = Snapshots::new(d.path().to_path_buf(), Weak::new());
         fs::create_dir_all(s.dir()).unwrap();
         let a = SnapshotInfo::new(SnapshotId::generate(), SnapshotKind::Auto, "", Some(Reason::Split), 12);
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -251,7 +260,7 @@ mod tests {
     #[test]
     fn pruning_keeps_manual_snapshots() {
         let d = tempfile::TempDir::new().unwrap();
-        let s = Snapshots::new(d.path().to_path_buf());
+        let s = Snapshots::new(d.path().to_path_buf(), Weak::new());
         fs::create_dir_all(s.dir()).unwrap();
         let mut autos = Vec::new();
         for k in 0..5 {
