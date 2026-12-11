@@ -1570,8 +1570,10 @@ impl CardsView {
                             .overflow_hidden()
                             .text_size(body_size)
                             .line_height(body_lh)
-                            // A shade under the title, which leads.
-                            .text_color(if muted { c.muted } else { c.fg.opacity(0.8) })
+                            // A shade under the title, which leads, and a
+                            // step over the figures and names below it,
+                            // which are about the text and not the text.
+                            .text_color(if muted { c.muted } else { c.fg.opacity(0.88) })
                             .child(div().line_clamp(body_lines).text_ellipsis().child(text))
                             // A line the card cuts off fades out rather than
                             // ending in half a row of glyphs.
@@ -1682,11 +1684,15 @@ impl CardsView {
                 d.child(
                     // Room for a figure and a three-character name, so the
                     // bars of a row end together whatever each card's stage.
+                    // The name in the footer's muted ink like the rest of it:
+                    // the figure carries the stage, and the synopsis above
+                    // stays the card's darkest text after its title.
                     widgets::status_pill_at(c, st, rank, count, chip_size * 1.05)
                         .flex_none()
                         .min_w(chip_size * 5.0)
                         .justify_end()
-                        .text_size(chip_size),
+                        .text_size(chip_size)
+                        .text_color(c.muted),
                 )
             });
         let dragged = self.targets(id);
