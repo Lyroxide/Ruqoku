@@ -4953,6 +4953,25 @@ fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_restored_view_of_several_items_has_them_chosen_in_the_tree(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
+    win.with(cx, |w, cx| {
+        tree.update(cx, |_, cx| cx.emit(TreeEvent::OpenCards(vec![f.a.clone(), f.b.clone()])));
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.close(cx);
+
+    let win2 = open(cx, &f.root);
+    let both = vec![f.a.clone(), f.b.clone()];
+    assert_eq!(win2.pane(cx, 0).read_with(cx, |p, _| p.subject()), both);
+    let tree2 = win2.ws.read_with(cx, |ws, _| ws.tree().clone());
+    assert_eq!(tree2.read_with(cx, |t, cx| t.selection(cx)), both, "the rows chosen are the items the header counts");
+    win2.close(cx);
+}
+
+#[gpui::test]
 fn cards_view_switching_and_history(cx: &mut TestAppContext) {
     use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::{GoBack, GoForward, ToggleContinuous, ViewCards};

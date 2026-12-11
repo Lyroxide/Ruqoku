@@ -72,7 +72,7 @@ pub fn sidebar_tabs<T: 'static>(
         )
     };
     // Three tabs and two actions share the sidebar's width, so the tabs
-    // stand closer than the inspector's and the divider keeps its room.
+    // stand closer than the inspector's and the actions' tray keeps its room.
     widgets::panel_tabs()
         .gap_1()
         .flex_1()

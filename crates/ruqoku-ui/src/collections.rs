@@ -1226,7 +1226,7 @@ impl Render for CollectionsPanel {
                 |_, tab, _, cx: &mut Context<Self>| cx.emit(CollectionsEvent::ShowSidebar(tab)),
                 cx,
             ))
-            .child(div().flex_none().flex().items_center().gap_1().child(div().w(px(1.0)).h(px(14.0)).mr_1().bg(c.border)).child(
+            .child(widgets::band_actions(&c).child(
                 Button::new("col-new")
                     .ghost()
                     .xsmall()

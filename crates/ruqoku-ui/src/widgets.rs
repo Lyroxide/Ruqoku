@@ -575,10 +575,11 @@ fn status_step(rank: usize, last: usize) -> f32 {
 
 /// The pill naming the status at `rank` of `count`, in its
 /// [`status_tone`]. Each stage differs in kind, not only in shade: the
-/// first is an empty dashed outline, the work in hand a wash that turns from
-/// a tinted grey to the accent, and the last a wash of the success colour. A wash's name is
-/// inked a third of the way to the text colour, so it reads at body contrast.
-/// The last also leads with a check, so done reads at a glance in any theme.
+/// first is an empty chip, only its edge drawn, the work in hand a wash that
+/// turns from a tinted grey to the accent, and the last a wash of the success
+/// colour. A wash's name is inked a third of the way to the text colour, so
+/// it reads at body contrast. The last also leads with a check, so done reads
+/// at a glance in any theme.
 pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
     status_pill_at(c, name, rank, count, px(11.0))
 }
@@ -599,10 +600,10 @@ pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, co
         .when(done, |d| d.pl_1().child(Icon::new(IconName::Check).size(glyph).flex_none()))
         .child(name.into());
     if rank == 0 && last > 0 {
-        // The same chip as every stage, in a neutral wash with muted text:
-        // untouched, where the stages in hand take a tint.
-        let bg = c.fg.opacity(if c.dark { 0.1 } else { 0.07 });
-        return pill.bg(bg).border_color(bg).text_color(tone);
+        // Untouched: the chip's solid edge and no fill, so it never passes
+        // for the grey wash of the first stage in hand. A dashed edge read
+        // as a place to drop something.
+        return pill.border_color(c.fg.opacity(if c.dark { 0.28 } else { 0.24 })).text_color(tone);
     }
     let wash = if rank >= last { 0.16 } else { 0.14 + 0.06 * status_step(rank, last) };
     let bg = tone.opacity(wash);
@@ -622,6 +623,20 @@ pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
         a: a.a + (b.a - a.a) * t,
     }
     .into()
+}
+
+/// The tray holding a sidebar band's actions after its tabs: icon buttons
+/// on a faint fill of their own, so they read as tools and never as more
+/// tabs, as a hairline alone between the two did not.
+pub fn band_actions(c: &Chrome) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .p_0p5()
+        .rounded_md()
+        .bg(c.fg.opacity(if c.dark { 0.07 } else { 0.05 }))
 }
 
 /// The short upright hairline that parts neighbouring groups of controls in

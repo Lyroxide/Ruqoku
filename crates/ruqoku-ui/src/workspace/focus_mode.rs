@@ -342,7 +342,9 @@ impl Workspace {
         let bar_focus = fm.bar_focus.clone();
         let lang = cx.lang();
         let (ink, paper): (gpui_kit::Hsla, gpui_kit::Hsla) = (rgb(preset.text).into(), rgb(preset.paper).into());
-        let c = Chrome { fg: ink, muted: ink.opacity(0.62), border: ink.opacity(0.18), ..chrome(cx) };
+        // The readouts a step under the title, still at reading contrast on
+        // the paper, as they are what a glance at the bar is for.
+        let c = Chrome { fg: ink, muted: ink.opacity(0.72), border: ink.opacity(0.18), ..chrome(cx) };
         let pane = self.active_pane().clone();
         let editor = pane.read(cx).editor().cloned();
         let title = {
@@ -391,7 +393,12 @@ impl Workspace {
         // track a shade under it, as the window's segmented controls are.
         // The button paints a custom fill too faintly to see on paper, so
         // the chosen one's fill is drawn by the box it sits in.
-        let chosen_style = ButtonCustomVariant::new(cx).foreground(ink).hover(ink.opacity(0.06)).active(ink.opacity(0.1));
+        // The chosen one is inked in the accent on light paper, as the
+        // window's segmented controls are; on dark paper the accent sinks
+        // into the pill, so it keeps the ink.
+        let chosen_ink = if paper.l > 0.5 { c.accent } else { ink };
+        let chosen_style =
+            ButtonCustomVariant::new(cx).foreground(chosen_ink).hover(ink.opacity(0.06)).active(ink.opacity(0.1));
         let other_style = ButtonCustomVariant::new(cx)
             .foreground(ink.opacity(0.6))
             .hover_foreground(ink)

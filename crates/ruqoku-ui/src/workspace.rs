@@ -613,16 +613,17 @@ impl Workspace {
         self.sync_focus_look(window, cx);
         let item = self.active_pane().read(cx).item().cloned();
         self.tree.update(cx, |t, cx| t.set_current(item, cx));
-        // A view restored on one item with nothing chosen in the tree has
-        // that item chosen there, as if it had been opened from the tree. A
-        // view of several items leaves the tree be: as many separate rows
-        // chosen would read as a selection the writer never made. So does a
-        // continuous view, whose tree mark and inspector follow the caret's
-        // document (CV-8); a chosen row would hold the inspector on it.
+        // A view restored with nothing chosen in the tree has its subject
+        // chosen there, as if it had just been opened from the tree: its
+        // item, or each item of the multi-selection it was opened on, so a
+        // header naming the selected items matches the rows chosen. A
+        // continuous view leaves the tree be, as its tree mark and inspector
+        // follow the caret's document (CV-8); a chosen row would hold the
+        // inspector on it.
         let pane = self.active_pane().read(cx);
         let subject = if pane.is_continuous() { Vec::new() } else { pane.subject() };
         self.tree.update(cx, |t, cx| {
-            if t.selection(cx).is_empty() && subject.len() == 1 {
+            if t.selection(cx).is_empty() && !subject.is_empty() {
                 t.select_items(&subject, cx);
             }
         });

@@ -1817,13 +1817,7 @@ impl Render for TreeView {
                 cx,
             ))
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    // Actions, set off from the tabs before them.
-                    .child(div().w(px(1.0)).h(px(14.0)).mr_1().bg(c.border))
+                widgets::band_actions(&c)
                     .child(
                         Button::new("tree-new-doc")
                             .ghost()
