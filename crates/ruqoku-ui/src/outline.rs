@@ -232,9 +232,10 @@ fn single_line_synopsis(raw: &str) -> String {
 /// The room left after the last column when the pane is wide enough.
 const END_GUTTER: f32 = 12.0;
 
-/// The widest the title column grows to fill the pane: a synopsis line's
-/// measure, so the values stay near the rows they're on.
-const TITLE_MEASURE: f32 = 640.0;
+/// The widest the title column grows to fill the pane: room for a
+/// synopsis line of a sentence or two, and no more, so the values stay
+/// near the rows they're on.
+const TITLE_MEASURE: f32 = 720.0;
 
 pub struct OutlineView {
     project: Entity<ProjectModel>,
@@ -3162,18 +3163,29 @@ impl Render for OutlineView {
         let list_end_bar = (dragging && self.drop == Some(OutlineDrop::ListEnd) && can_drop_end)
             .then(|| div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(c.accent));
 
-        let mut body = div()
+        // The rows take only their own height, so the totals sit under the
+        // last of them as the table's foot, and stay in view at the pane's
+        // foot once the rows outgrow it (OL-6).
+        let row_h = if self.config.show_synopsis { ROW_HEIGHT_SYNOPSIS } else { ROW_HEIGHT_COMPACT };
+        let body = div()
             .id("outline-body")
             .relative()
-            .flex_1()
             .min_h_0()
             .w_full()
+            .map(|d| if row_count == 0 { d.flex_1() } else { d.flex_initial().flex_basis(px(row_count as f32 * row_h)) })
             .child(list)
             .children(empty_hint)
             .children(list_end_bar);
+        // The rows, their totals and the page below them, which takes drops
+        // at the list's end as the space under the last row did.
+        let mut rows_and_totals =
+            div().id("outline-rows-and-totals").flex_1().min_h_0().w_full().flex().flex_col().child(body).child(footer);
+        if row_count > 0 {
+            rows_and_totals = rows_and_totals.child(div().flex_1());
+        }
 
         if can_drop_end {
-            body = body
+            rows_and_totals = rows_and_totals
                 .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
                     if !ev.bounds.contains(&ev.event.position) {
                         return;
@@ -3222,8 +3234,7 @@ impl Render for OutlineView {
                 this.resize_start_x = None;
             }))
             .child(header)
-            .child(body)
-            .child(footer);
+            .child(rows_and_totals);
 
         let popover = self.render_keywords_popover(&c, cx).or_else(|| self.render_date_popover(&c, cx));
         let is_editing = self.editing.is_some();
