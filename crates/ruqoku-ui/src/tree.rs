@@ -1280,9 +1280,12 @@ impl TreeView {
         }
     }
 
-    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let c = chrome(cx);
+        // While the writer works elsewhere the selection stays in view, a
+        // shade lighter, so the pane they work in carries the stronger mark.
+        let fill = if self.focus.contains_focused(window, cx) { c.selected } else { c.selected.opacity(0.6) };
         let dragging = cx.has_active_drag();
         // Whether the rows just above and below the range are chosen, so a
         // run of chosen rows joins into one band across the range's edges.
@@ -1407,7 +1410,7 @@ impl TreeView {
                 .gap_1()
                 .text_sm()
                 .cursor_pointer()
-                .when(selected, |d| d.bg(c.selected))
+                .when(selected, |d| d.bg(fill))
                 .when(focal, |d| {
                     d.child(
                         div()
@@ -1842,7 +1845,7 @@ impl Render for TreeView {
         let list = uniform_list(
             "tree-rows",
             count,
-            cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+            cx.processor(|this, range: Range<usize>, window, cx| this.render_rows(range, window, cx)),
         )
         .track_scroll(&self.scroll)
         .size_full()

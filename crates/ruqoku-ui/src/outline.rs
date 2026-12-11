@@ -2132,7 +2132,11 @@ impl OutlineView {
                         .truncate()
                         .line_height(px(TITLE_LINE))
                         .text_color(if title_empty { c.muted } else { c.fg })
-                        .when(kind != ItemKind::Text && row.has_children, widgets::strong)
+                        // In bold, as on a card, so the titles lead the eye
+                        // down the column and the synopses under them read as
+                        // what they are about; a folder's row is set apart by
+                        // its band.
+                        .when(!title_empty, widgets::strong)
                         .child(title_text.to_string())
                         .into_any_element(),
                 };
