@@ -1286,10 +1286,11 @@ impl TreeView {
         // While the writer works elsewhere the selection stays in view, a
         // shade lighter, so the pane they work in carries the stronger mark.
         let fill = if self.focus.contains_focused(window, cx) { c.selected } else { c.selected.opacity(0.6) };
-        // Among several chosen rows the accent goes only to the one the
-        // inspector shows, with its ring; the others join it in a neutral
-        // band, so a pane of several items doesn't paint the tree in the
-        // accent from end to end (§4.3).
+        // Among several chosen rows the accent's fill goes only to the one
+        // the inspector shows, at full strength; the others join it in a
+        // neutral band, so a pane of several items doesn't paint the tree in
+        // the accent from end to end, and the one in hand needs no ring of
+        // its own beside the ring on its card or row in the pane (§4.3).
         let band = c.fg.opacity(if c.dark { 0.1 } else { 0.065 });
         let several = self.focal().is_some();
         let dragging = cx.has_active_drag();
@@ -1416,16 +1417,12 @@ impl TreeView {
                 .gap_1()
                 .text_sm()
                 .cursor_pointer()
-                .when(selected, |d| d.bg(if several && !focal { band } else { fill }))
-                .when(focal, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(c.accent.opacity(if c.dark { 0.9 } else { 0.75 })),
-                    )
+                .when(selected, |d| {
+                    d.bg(match (several, focal) {
+                        (true, true) => c.selected,
+                        (true, false) => band,
+                        _ => fill,
+                    })
                 })
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))

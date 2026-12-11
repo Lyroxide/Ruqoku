@@ -232,8 +232,9 @@ fn single_line_synopsis(raw: &str) -> String {
 /// The room left after the last column when the pane is wide enough.
 const END_GUTTER: f32 = 12.0;
 
-/// The widest the title column grows to fill the pane.
-const TITLE_MEASURE: f32 = 720.0;
+/// The widest the title column grows to fill the pane: a synopsis line's
+/// measure, so the values stay near the rows they're on.
+const TITLE_MEASURE: f32 = 640.0;
 
 pub struct OutlineView {
     project: Entity<ProjectModel>,
