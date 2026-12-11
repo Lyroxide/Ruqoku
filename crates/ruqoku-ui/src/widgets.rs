@@ -131,7 +131,7 @@ fn overlay(
             let tone = if crate::theme::chrome(cx).dark {
                 gpui_kit::hsla(30.0 / 360.0, 0.2, 0.05, 0.66)
             } else {
-                gpui_kit::hsla(30.0 / 360.0, 0.06, 0.46, 0.94)
+                gpui_kit::hsla(30.0 / 360.0, 0.06, 0.46, 0.97)
             };
             window.paint_quad(gpui_kit::fill(bounds, tone));
         },
@@ -884,23 +884,26 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     let c = crate::theme::chrome(cx);
     let clear = c.track.opacity(0.0);
     // Inked, the chosen half's text takes the accent in both themes, as a
-    // chip of paper with blue on it; on the dark browns the accent is
-    // lightened toward the text, or it would sink into the chip.
+    // chip of paper with blue on it; on the dark browns it takes a light
+    // tone of the accent, as bright as the text, or the chosen half would
+    // read dimmer than the one beside it.
     let ink = match (c.dark, inked) {
         (_, false) => c.fg,
         (false, true) => c.accent,
-        (true, true) => blend_hsla(c.accent, c.fg, 0.45),
+        (true, true) => Hsla { l: 0.84, ..c.accent },
     };
+    // The other half in the text's colour, lighter, so it reads as on offer
+    // and not as disabled, and a step behind the chosen half's even where
+    // that isn't inked. On the dark track a step further, where the chosen
+    // half's chip takes some of its text's contrast.
+    let offered = c.fg.opacity(if c.dark { 0.6 } else { 0.72 });
     // On the dark browns the raised fill is a step lighter, so the chosen
     // half stands out of the track, and no more, so its text stands out of it.
     let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.12) } else { c.raised };
     b.custom(
         ButtonCustomVariant::new(cx)
             .color(if chosen { lifted } else { clear })
-            // The other half in the text's colour, lighter, so it reads as
-            // on offer and not as disabled, and a step behind the chosen
-            // half's even where that isn't inked.
-            .foreground(if chosen { ink } else { c.fg.opacity(0.72) })
+            .foreground(if chosen { ink } else { offered })
             .hover_foreground(if chosen { ink } else { c.fg })
             .hover(if chosen { lifted } else { c.raised.opacity(0.55) })
             .active(lifted)

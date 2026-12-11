@@ -585,8 +585,8 @@ impl Render for ExportDialog {
         // Long names, and profiles a project may add to, go in menus rather
         // than in segments that would wrap.
         let menu = |b: AnyElement| div().flex_1().min_w_0().child(b).into_any_element();
-        // A count and the two encodings are set in controls sized to their
-        // short values.
+        // The line endings and the encoding, in the disclosure, are set in
+        // controls sized to their short values.
         let short = |b: AnyElement| div().w(px(176.0)).flex_none().child(b).into_any_element();
         let profiles: Vec<(Profile, String)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()))).collect();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
@@ -727,9 +727,9 @@ impl Render for ExportDialog {
                     .child(row("export.profile", menu(profile)))
                     .child(row("export.titles", menu(titles)))
                     // The blank lines and the line between documents, each
-                    // on its own row of the one grid: the count in a control
-                    // sized to it, the line as wide as the fields.
-                    .child(row("export.separator", short(blank)))
+                    // on its own row of the one grid, as wide as the fields
+                    // above them so the form keeps one right edge.
+                    .child(row("export.separator", menu(blank)))
                     .child(row("export.line", menu(separator_line))),
             )
             .child(
