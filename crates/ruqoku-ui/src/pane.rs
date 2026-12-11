@@ -2700,6 +2700,8 @@ impl Pane {
             .items_center()
             .cursor_pointer()
             .child(slider_probe)
+            // In the header's ink, as its other tools are: the accent is for
+            // what is chosen, and a width is a setting, not a choice.
             .child(
                 div()
                     .relative()
@@ -2707,18 +2709,19 @@ impl Pane {
                     .h(px(4.0))
                     .rounded_full()
                     .bg(c.border)
-                    .child(div().h_full().rounded_full().bg(c.accent).w(relative(frac))),
+                    .child(div().h_full().rounded_full().bg(c.fg.opacity(0.45)).w(relative(frac))),
             )
             .child(
                 div()
                     .absolute()
                     .left(relative(frac))
-                    .ml(px(-5.0))
-                    .size(px(10.0))
+                    .ml(px(-6.0))
+                    .size(px(12.0))
                     .rounded_full()
-                    .bg(c.accent)
+                    .bg(c.raised)
                     .border_1()
-                    .border_color(c.bg),
+                    .border_color(c.fg.opacity(0.3))
+                    .shadow_sm(),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -3044,6 +3047,10 @@ impl Pane {
     }
 }
 
+/// The strip over a pane's header, in the accent on the active pane (PN-4):
+/// thick enough to find at a glance beside its neighbours.
+const MARK: f32 = 3.0;
+
 fn is_container(p: &Project, id: &ItemId) -> bool {
     p.item(id).is_some_and(|it| it.kind != ItemKind::Text || !p.children(id).is_empty())
 }
@@ -3104,7 +3111,7 @@ impl Render for Pane {
         let menu = self.pane_menu(cx);
         // Beside the active pane, the others' headers sit back (PN-4).
         let behind = self.can_close && !self.marked;
-        // Under the 2 px strip that marks the active pane, so its hairline
+        // Under the strip that marks the active pane, so its hairline
         // runs level with the sidebar's and the inspector's, and the space
         // inside it is even, as in every band (widgets::BAND).
         let header = div()
@@ -3123,7 +3130,7 @@ impl Render for Pane {
         let (edge, band_bg) = (c.border, if behind { c.sidebar } else { c.bg });
         let band = move |header: Div| {
             div()
-                .h(px(widgets::BAND - 2.0))
+                .h(px(widgets::BAND - MARK))
                 .flex_none()
                 .px_3()
                 .border_b_1()
@@ -3133,7 +3140,7 @@ impl Render for Pane {
                 .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
                 .child(header)
         };
-        let root = root.child(div().h(px(2.0)).flex_none().bg(if self.marked {
+        let root = root.child(div().h(px(MARK)).flex_none().bg(if self.marked {
             c.accent
         } else if behind {
             c.sidebar

@@ -958,8 +958,8 @@ impl Inspector {
             .pb_3()
             .gap_1()
             .children(picture)
-            // The tab already names the synopsis; only the notes below it
-            // need a heading of their own.
+            // Each text under a heading of its own, so the two read as a pair.
+            .child(label(lang.t("inspector.synopsis")))
             .child(field(&self.synopsis, lang.t("inspector.synopsis")))
             .child(label(lang.t("inspector.notes")).pt_3())
             .child(field(&self.notes, lang.t("inspector.notes")))

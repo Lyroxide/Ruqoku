@@ -535,6 +535,8 @@ impl Workspace {
             .text_sm()
             .text_color(c.muted)
             .child(widgets::strong(div().min_w_0().max_w(px(320.0)).truncate().text_color(ink)).child(title))
+            // What the page is, parted from how far it has come.
+            .child(widgets::group_rule(&c))
             .child(count)
             .child(session)
             .child(controls)
@@ -550,6 +552,6 @@ impl Workspace {
                 .with_animation("focus-bar-in", Animation::new(FADE).with_easing(ease_in_out), |b, t| b.opacity(t))
                 .into_any_element(),
         };
-        Some(div().absolute().left_0().right_0().bottom(px(28.0)).flex().justify_center().child(bar).into_any_element())
+        Some(div().absolute().left_0().right_0().bottom(px(40.0)).flex().justify_center().child(bar).into_any_element())
     }
 }

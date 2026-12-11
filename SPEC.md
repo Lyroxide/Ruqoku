@@ -353,7 +353,7 @@ The inspector shows the **inspected item**: the document being edited in the act
 
 | Tab | Content |
 |---|---|
-| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor. Each sits on an edgeless sheet of the page's tone, as tall as its text (a few lines when empty, scrolling past a cap), and takes a raised frame while it is being edited. For image items the image thumbnail appears above the synopsis. |
+| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor, each under its own heading. Each sits on an edgeless sheet of the page's tone, as tall as its text (a few lines when empty, scrolling past a cap), and takes a raised frame while it is being edited. For image items the image thumbnail appears above the synopsis. |
 | **Metadata** | Label, status, keywords, custom fields, "Include in export", document target, created and modified times, character counts (own and including descendants). |
 | **Snapshots** | The snapshot list for the document with Take, Compare, Restore and Delete (§9). |
 

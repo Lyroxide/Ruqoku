@@ -436,7 +436,16 @@ impl Render for ExportDialog {
                 .bg(c.bg)
                 .text_sm()
                 .text_color(c.fg)
-                .children(lines.into_iter().map(|l| div().h(px(21.0)).truncate().child(l)))
+                // Lines wrap as they would on a page, so a paragraph's
+                // breaks and ruby past the box's width can be checked; the
+                // box shows as many whole lines as fit.
+                .child(
+                    div()
+                        .h(px(21.0 * OPENING_LINES as f32))
+                        .overflow_hidden()
+                        .line_height(px(21.0))
+                        .children(lines.into_iter().map(|l| div().min_h(px(21.0)).child(l))),
+                )
         });
         // A label is as tall as its row's control, so the two share a
         // centre line: the fields and menus are small controls, the scope's
@@ -661,7 +670,7 @@ impl Render for ExportDialog {
             div()
                 .flex()
                 .flex_col()
-                .gap_2p5()
+                .gap_3()
                 .pt_3()
                 .border_t_1()
                 .border_color(c.border)

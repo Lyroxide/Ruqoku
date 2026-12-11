@@ -578,26 +578,32 @@ fn status_step(rank: usize, last: usize) -> f32 {
 /// first is an empty chip, only its edge drawn, the work in hand a wash that
 /// turns from a tinted grey to the accent, and the last a wash of the success
 /// colour. A wash's name is inked a third of the way to the text colour, so
-/// it reads at body contrast. The last also leads with a check, so done reads
-/// at a glance in any theme.
+/// it reads at body contrast. Each leads with a glyph of its stage, a dashed
+/// ring for not started, a half-filled one for the work in hand and a check
+/// for done, so the stage reads at a glance in any theme and without colour.
 pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
     status_pill_at(c, name, rank, count, px(11.0))
 }
 
-/// A [`status_pill`] whose check is `glyph` square, for type set at another size.
+/// A [`status_pill`] whose glyph is `glyph` square, for type set at another size.
 pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize, glyph: Pixels) -> Div {
     let tone = status_tone(c, rank, count);
     let last = count.saturating_sub(1);
-    let done = rank >= last && last > 0;
+    let mark: Option<Icon> = match rank {
+        _ if last == 0 => None,
+        0 => Some(Icon::from(gpui_kit::assets::IconName::CircleDashed)),
+        r if r >= last => Some(Icon::new(IconName::Check)),
+        _ => Some(Icon::from(gpui_kit::assets::IconName::Contrast)),
+    };
     let pill = div()
         .flex()
         .items_center()
-        .gap_0p5()
+        .gap_1()
         .px_1p5()
         .rounded(px(4.0))
         .border_1()
         .text_xs()
-        .when(done, |d| d.pl_1().child(Icon::new(IconName::Check).size(glyph).flex_none()))
+        .when_some(mark, |d, icon| d.pl_1().child(icon.size(glyph).flex_none()))
         .child(name.into());
     if rank == 0 && last > 0 {
         // Untouched: the chip's solid edge and no fill, so it never passes
@@ -657,7 +663,9 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
     let (fill_ratio, fill_color) = match status {
         TargetStatus::Progress { ratio, .. } => {
             let r = ratio.clamp(0.0, 1.0);
-            (r, blend_hsla(c.muted, c.accent, 0.4 + 0.6 * r))
+            // Already half way to the accent at the start, so a first dot
+            // shows against the track.
+            (r, blend_hsla(c.muted, c.accent, 0.55 + 0.45 * r))
         }
         TargetStatus::Met { .. } => (1.0, c.success),
         TargetStatus::Over { .. } => (1.0, c.warning),
@@ -800,11 +808,13 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     let ink = if c.dark || !inked { c.fg } else { c.accent };
     // On the dark browns the raised fill is a step lighter again, so the
     // chosen half stands out of the track rather than barely above it.
-    let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.12) } else { c.raised };
+    let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.2) } else { c.raised };
     b.custom(
         ButtonCustomVariant::new(cx)
             .color(if chosen { lifted } else { clear })
-            .foreground(if chosen { ink } else { c.fg.opacity(0.74) })
+            // The other half in the text's colour, a little lighter, so it
+            // reads as on offer and not as disabled.
+            .foreground(if chosen { ink } else { c.fg.opacity(0.86) })
             .hover_foreground(if chosen { ink } else { c.fg })
             .hover(if chosen { lifted } else { c.raised.opacity(0.55) })
             .active(lifted)

@@ -1888,11 +1888,12 @@ impl Render for TreeView {
             );
         // TR-9: Enter or Down goes on to the rows, Escape empties the field.
         // The field passes Enter and Escape on; Down it would keep.
+        // The field sits on the rows' ground without a rule of its own, so
+        // the sidebar's one rule is its tab bar's, in line with the panes'.
         let filter = div()
             .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(c.border)
+            .pt_1p5()
+            .pb_0p5()
             .on_action(cx.listener(|this, _: &text_input::Enter, window, cx| this.leave_filter(window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape_filter(window, cx)))
             .capture_action(cx.listener(|this, _: &text_input::MoveDown, window, cx| {

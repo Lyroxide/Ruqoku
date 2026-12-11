@@ -230,7 +230,7 @@ fn single_line_synopsis(raw: &str) -> String {
 }
 
 /// The widest the title column grows to fill the pane.
-const TITLE_MEASURE: f32 = 680.0;
+const TITLE_MEASURE: f32 = 720.0;
 
 pub struct OutlineView {
     project: Entity<ProjectModel>,
