@@ -43,9 +43,24 @@ pub struct Status {
     pub name: String,
 }
 
-/// The colours new labels and keywords are given in turn (MD-1, MD-4).
+/// The colours new labels, collections and choice options are given in
+/// turn (MD-1).
 pub const VALUE_COLORS: [&str; 8] =
     ["#5B8DEF", "#4FA36B", "#D9534F", "#E8893A", "#8E6FD8", "#D4B23A", "#3AA7B8", "#C2649A"];
+
+/// The colours new keywords are given in turn (MD-4): muted tones that no
+/// default label uses, so a keyword's chip never reads as a label beside
+/// the vivid label colours.
+pub const KEYWORD_COLORS: [&str; 8] =
+    ["#6E7F96", "#5F8F86", "#9A7A55", "#8C6A84", "#7C8A4E", "#5D6FA0", "#7A7069", "#A3685A"];
+
+/// The palette a new value of `kind` takes its colour from.
+pub fn value_colors(kind: ValueKind) -> &'static [&'static str] {
+    match kind {
+        ValueKind::Keyword => &KEYWORD_COLORS,
+        ValueKind::Label | ValueKind::Status => &VALUE_COLORS,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keyword {
@@ -239,11 +254,12 @@ impl Manifest {
     }
 
     /// The colour a new label or keyword takes (MD-1, MD-4): the first of
-    /// [`VALUE_COLORS`] that no value of `kind` has, else the next in turn.
+    /// its [`value_colors`] that no value of `kind` has, else the next in turn.
     pub fn fresh_color(&self, kind: ValueKind) -> &'static str {
+        let palette = value_colors(kind);
         let values = self.values(kind);
         let taken = |c: &str| values.iter().any(|(_, _, v)| v.is_some_and(|v| v.eq_ignore_ascii_case(c)));
-        VALUE_COLORS.iter().find(|c| !taken(c)).copied().unwrap_or(VALUE_COLORS[values.len() % VALUE_COLORS.len()])
+        palette.iter().find(|c| !taken(c)).copied().unwrap_or(palette[values.len() % palette.len()])
     }
 
     pub(super) fn to_toml(&self) -> String {

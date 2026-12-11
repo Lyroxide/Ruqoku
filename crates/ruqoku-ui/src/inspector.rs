@@ -1120,7 +1120,7 @@ impl Inspector {
                     .bg(color.opacity(0.14))
                     .text_xs()
                     .text_color(c.fg)
-                    .child(widgets::keyword_mark(color, px(6.0)))
+                    .child(widgets::keyword_mark(color, px(8.0)))
                     .child(kw.name.clone())
                     .child(
                         Button::new(SharedString::from(format!("kw-x-{k}")))
@@ -1350,7 +1350,7 @@ impl Inspector {
         // The unit after a count; an empty field says 'none' instead.
         let unit = || div().text_xs().text_color(c.muted).child(lang.t("unit.chars_suffix"));
         let target_section = (self.one().is_some() && all_have_text).then(|| {
-            // TG-5 draws the bar in the pane footer, on the card and in the
+            // TG-5 draws the bar in the status bar, on the card and in the
             // outline; here the target only says when it runs over its limit.
             let over = single_target_progress.and_then(|status| match status {
                 TargetStatus::Over { max, .. } => Some(
@@ -1453,7 +1453,7 @@ impl Inspector {
                 d.child(info("row-modified", lang.t("inspector.modified"), lang.format_timestamp(t)))
             })
             // A folder with no text of its own shows only what it holds, so
-            // a zero never sits beside the count the pane footer shows.
+            // a zero never sits beside the count the status bar shows.
             .when(!(nested && own == Some(0)), |d| {
                 d.child(info("row-chars-own", lang.t("inspector.chars_own"), count(own)))
             })

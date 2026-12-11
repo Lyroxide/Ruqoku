@@ -764,7 +764,7 @@ fn missing_family_falls_back_to_the_mode_default() {
     assert_eq!(r.load(&gone, 400), Err(FontError::UnknownFamily));
     let family = |c: &[FaceId]| c.iter().map(|&id| r.face(id).family.to_string()).collect::<Vec<_>>();
     assert_eq!(family(&r.chain(&gone, WritingMode::Vertical, 400)), ["noto-serif-jp", "noto-sans-jp"]);
-    assert_eq!(family(&r.chain(&gone, WritingMode::Horizontal, 400)), ["noto-sans-jp", "noto-serif-jp"]);
+    assert_eq!(family(&r.chain(&gone, WritingMode::Horizontal, 400)), ["noto-serif-jp", "noto-sans-jp"]);
 }
 
 #[test]
@@ -879,8 +879,8 @@ fn unusable_files_are_reported() {
         r.add_family(family(name, s)).unwrap();
         let id = system_id(name);
         assert_eq!(r.load(&id, 400), Err(err), "{name}");
-        let sans = r.load(&bundled("noto-sans-jp"), 400).unwrap();
-        assert_eq!(r.chain(&id, WritingMode::Horizontal, 400)[0], sans, "{name}");
+        let mincho = r.load(&bundled("noto-serif-jp"), 400).unwrap();
+        assert_eq!(r.chain(&id, WritingMode::Horizontal, 400)[0], mincho, "{name}");
     }
     assert_eq!(faces_in(b"not a font at all"), Err(FontError::NotAFont));
 

@@ -185,14 +185,103 @@ pub fn card_rect(
     (x, y, card_w, card_h)
 }
 
+/// The height of a run's heading in a grid whose cards fall into runs
+/// (CD-9), and the room that parts one run from the next.
+pub const RUN_HEADING: f32 = 36.0;
+pub const RUN_SPACE: f32 = 16.0;
+
+/// The top of each run's heading in a grid whose cards fall into `runs`,
+/// each a number of cards in order. A grid of fewer than two runs has no
+/// headings, and lays its cards out as one run from `pad`.
+pub fn run_tops(runs: &[usize], cols: usize, card_h: f32, gap: f32, pad: f32) -> Vec<f32> {
+    let cols = cols.max(1);
+    let mut y = pad;
+    runs.iter()
+        .map(|&n| {
+            let top = y;
+            let rows = n.div_ceil(cols);
+            y += RUN_HEADING + rows as f32 * card_h + rows.saturating_sub(1) as f32 * gap + gap + RUN_SPACE;
+            top
+        })
+        .collect()
+}
+
+/// The run card `index` falls in, and its place within that run.
+fn run_of(runs: &[usize], index: usize) -> (usize, usize) {
+    let mut start = 0;
+    for (r, &n) in runs.iter().enumerate() {
+        if index < start + n {
+            return (r, index - start);
+        }
+        start += n;
+    }
+    let last = runs.len().saturating_sub(1);
+    (last, index - (start - runs.get(last).copied().unwrap_or(0)))
+}
+
+/// Position and size `(x, y, w, h)` of card `index` in a grid of `cols`
+/// columns whose cards fall into `runs` (see [`run_tops`]).
+#[allow(clippy::too_many_arguments)]
+pub fn grid_rect(
+    runs: &[usize],
+    index: usize,
+    cols: usize,
+    card_w: f32,
+    card_h: f32,
+    gap: f32,
+    pad: f32,
+    rtl: bool,
+) -> (f32, f32, f32, f32) {
+    if runs.len() < 2 {
+        return card_rect(index, cols, card_w, card_h, gap, pad, rtl);
+    }
+    let (run, i) = run_of(runs, index);
+    let top = run_tops(runs, cols, card_h, gap, pad)[run] + RUN_HEADING;
+    let (x, y, w, h) = card_rect(i, cols, card_w, card_h, gap, 0.0, rtl);
+    (pad + x, top + y, w, h)
+}
+
+/// The height of a grid of `count` cards in `cols` columns whose cards
+/// fall into `runs`, with `pad` above and below.
+pub fn grid_height(runs: &[usize], count: usize, cols: usize, card_h: f32, gap: f32, pad: f32) -> f32 {
+    let cols = cols.max(1);
+    let block = |n: usize| {
+        let rows = n.div_ceil(cols);
+        rows as f32 * card_h + rows.saturating_sub(1) as f32 * gap
+    };
+    if runs.len() < 2 {
+        return pad * 2.0 + block(count);
+    }
+    let last = runs.len() - 1;
+    run_tops(runs, cols, card_h, gap, pad)[last] + RUN_HEADING + block(runs[last]) + pad
+}
+
 /// Next selected card index for an arrow move in a grid of `len` cards and
-/// `cols` columns, respecting `rtl` horizontal reading direction.
-pub fn step_index(current: usize, len: usize, cols: usize, dir: GridMove, rtl: bool) -> usize {
+/// `cols` columns whose cards fall into `runs`, respecting `rtl`
+/// horizontal reading direction. Up and down cross from one run's rows to
+/// the next run's, keeping the column where the row is long enough.
+pub fn step_index(runs: &[usize], current: usize, len: usize, cols: usize, dir: GridMove, rtl: bool) -> usize {
     if len == 0 {
         return 0;
     }
     let current = current.min(len - 1);
     let cols = cols.max(1);
+    if runs.len() >= 2 && matches!(dir, GridMove::Up | GridMove::Down) {
+        let (run, i) = run_of(runs, current);
+        let start = |r: usize| runs[..r].iter().sum::<usize>();
+        let (row, col) = (i / cols, i % cols);
+        let n = runs[run];
+        return match dir {
+            GridMove::Up if row > 0 => current - cols,
+            GridMove::Up if run > 0 && runs[run - 1] > 0 => {
+                let m = runs[run - 1];
+                start(run - 1) + ((m - 1) / cols * cols + col).min(m - 1)
+            }
+            GridMove::Down if row < (n - 1) / cols => (current + cols).min(start(run) + n - 1),
+            GridMove::Down if run + 1 < runs.len() && runs[run + 1] > 0 => start(run + 1) + col.min(runs[run + 1] - 1),
+            _ => current,
+        };
+    }
     match dir {
         GridMove::Left => {
             if rtl {
@@ -216,8 +305,10 @@ pub fn step_index(current: usize, len: usize, cols: usize, dir: GridMove, rtl: b
     }
 }
 
-/// Index of the card containing point `p` in board coordinates, if any.
+/// Index of the card containing point `p` in board coordinates, if any, in
+/// a grid whose cards fall into `runs`.
 pub fn card_at_point(
+    runs: &[usize],
     count: usize,
     cols: usize,
     layout: CardsLayout,
@@ -228,7 +319,7 @@ pub fn card_at_point(
     let (card_w, card_h) = layout.card_size();
     let gap = layout.spacing.px();
     (0..count).find(|&i| {
-        let (cx, cy, cw, ch) = card_rect(i, cols, card_w, card_h, gap, pad, rtl);
+        let (cx, cy, cw, ch) = grid_rect(runs, i, cols, card_w, card_h, gap, pad, rtl);
         p.0 >= cx && p.0 <= cx + cw && p.1 >= cy && p.1 <= cy + ch
     })
 }
@@ -254,8 +345,11 @@ pub fn drag_target(
 }
 
 /// Indices of cards intersecting the rubber-band rectangle spanned by `a` and `b`,
-/// in ascending order. Reversed drags are handled.
+/// in ascending order, in a grid whose cards fall into `runs`. Reversed
+/// drags are handled.
+#[allow(clippy::too_many_arguments)]
 pub fn cards_in_rect(
+    runs: &[usize],
     count: usize,
     cols: usize,
     layout: CardsLayout,
@@ -270,7 +364,7 @@ pub fn cards_in_rect(
     let gap = layout.spacing.px();
     (0..count)
         .filter(|&i| {
-            let (cx, cy, cw, ch) = card_rect(i, cols, card_w, card_h, gap, pad, rtl);
+            let (cx, cy, cw, ch) = grid_rect(runs, i, cols, card_w, card_h, gap, pad, rtl);
             cx < rx1 && cx + cw > rx0 && cy < ry1 && cy + ch > ry0
         })
         .collect()
@@ -347,6 +441,27 @@ pub fn card_items(project: &Project, subject: &[ItemId]) -> (Vec<ItemId>, Option
             (items, None)
         }
     }
+}
+
+/// The runs a multi-selection's cards fall into in the grid (CD-9): each a
+/// stretch of cards, in tree order, that share a parent, with that parent.
+/// Cards of a single subject, or all of one parent, make no runs.
+pub fn parent_runs(project: &Project, subject: &[ItemId], cards: &[ItemId]) -> Vec<(Option<ItemId>, usize)> {
+    if subject.len() < 2 {
+        return Vec::new();
+    }
+    let mut runs: Vec<(Option<ItemId>, usize)> = Vec::new();
+    for id in cards {
+        let parent = project.item(id).and_then(|it| it.parent.clone());
+        match runs.last_mut() {
+            Some((p, n)) if *p == parent => *n += 1,
+            _ => runs.push((parent, 1)),
+        }
+    }
+    if runs.len() < 2 {
+        runs.clear();
+    }
+    runs
 }
 
 /// How cards are arranged on the board (§6.2).
@@ -1211,46 +1326,46 @@ mod tests {
 
     #[test]
     fn step_navigation_ltr_and_rtl() {
-        assert_eq!(step_index(0, 0, 3, GridMove::Right, false), 0);
-        assert_eq!(step_index(5, 0, 3, GridMove::Left, true), 0);
+        assert_eq!(step_index(&[], 0, 0, 3, GridMove::Right, false), 0);
+        assert_eq!(step_index(&[], 5, 0, 3, GridMove::Left, true), 0);
 
-        assert_eq!(step_index(0, 5, 3, GridMove::Left, false), 0);
-        assert_eq!(step_index(0, 5, 3, GridMove::Right, false), 1);
-        assert_eq!(step_index(2, 5, 3, GridMove::Right, false), 3);
-        assert_eq!(step_index(4, 5, 3, GridMove::Right, false), 4);
-        assert_eq!(step_index(3, 5, 3, GridMove::Left, false), 2);
+        assert_eq!(step_index(&[], 0, 5, 3, GridMove::Left, false), 0);
+        assert_eq!(step_index(&[], 0, 5, 3, GridMove::Right, false), 1);
+        assert_eq!(step_index(&[], 2, 5, 3, GridMove::Right, false), 3);
+        assert_eq!(step_index(&[], 4, 5, 3, GridMove::Right, false), 4);
+        assert_eq!(step_index(&[], 3, 5, 3, GridMove::Left, false), 2);
 
-        assert_eq!(step_index(0, 5, 3, GridMove::Left, true), 1);
-        assert_eq!(step_index(0, 5, 3, GridMove::Right, true), 0);
-        assert_eq!(step_index(2, 5, 3, GridMove::Left, true), 3);
-        assert_eq!(step_index(3, 5, 3, GridMove::Right, true), 2);
-        assert_eq!(step_index(4, 5, 3, GridMove::Left, true), 4);
+        assert_eq!(step_index(&[], 0, 5, 3, GridMove::Left, true), 1);
+        assert_eq!(step_index(&[], 0, 5, 3, GridMove::Right, true), 0);
+        assert_eq!(step_index(&[], 2, 5, 3, GridMove::Left, true), 3);
+        assert_eq!(step_index(&[], 3, 5, 3, GridMove::Right, true), 2);
+        assert_eq!(step_index(&[], 4, 5, 3, GridMove::Left, true), 4);
 
-        assert_eq!(step_index(1, 5, 3, GridMove::Up, false), 1);
-        assert_eq!(step_index(3, 5, 3, GridMove::Up, false), 0);
-        assert_eq!(step_index(4, 5, 3, GridMove::Up, true), 1);
-        assert_eq!(step_index(0, 5, 3, GridMove::Down, false), 3);
-        assert_eq!(step_index(1, 5, 3, GridMove::Down, true), 4);
-        assert_eq!(step_index(2, 5, 3, GridMove::Down, false), 4, "partial last row clamps to last card");
-        assert_eq!(step_index(3, 5, 3, GridMove::Down, false), 3, "already on last row");
-        assert_eq!(step_index(4, 5, 3, GridMove::Down, false), 4);
+        assert_eq!(step_index(&[], 1, 5, 3, GridMove::Up, false), 1);
+        assert_eq!(step_index(&[], 3, 5, 3, GridMove::Up, false), 0);
+        assert_eq!(step_index(&[], 4, 5, 3, GridMove::Up, true), 1);
+        assert_eq!(step_index(&[], 0, 5, 3, GridMove::Down, false), 3);
+        assert_eq!(step_index(&[], 1, 5, 3, GridMove::Down, true), 4);
+        assert_eq!(step_index(&[], 2, 5, 3, GridMove::Down, false), 4, "partial last row clamps to last card");
+        assert_eq!(step_index(&[], 3, 5, 3, GridMove::Down, false), 3, "already on last row");
+        assert_eq!(step_index(&[], 4, 5, 3, GridMove::Down, false), 4);
     }
 
     #[test]
     fn rubber_band_rect_intersection() {
         let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
-        assert_eq!(cards_in_rect(5, 3, layout, 20.0, false, (10.0, 10.0), (250.0, 200.0)), vec![0, 1, 3, 4]);
-        assert_eq!(cards_in_rect(5, 3, layout, 20.0, false, (250.0, 200.0), (10.0, 10.0)), vec![0, 1, 3, 4]);
-        assert_eq!(cards_in_rect(5, 3, layout, 20.0, false, (221.0, 20.0), (229.0, 300.0)), Vec::<usize>::new());
-        assert_eq!(cards_in_rect(5, 3, layout, 20.0, true, (10.0, 10.0), (210.0, 300.0)), vec![2]);
-        assert_eq!(cards_in_rect(5, 3, layout, 20.0, true, (450.0, 10.0), (650.0, 300.0)), vec![0, 3]);
+        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, false, (10.0, 10.0), (250.0, 200.0)), vec![0, 1, 3, 4]);
+        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, false, (250.0, 200.0), (10.0, 10.0)), vec![0, 1, 3, 4]);
+        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, false, (221.0, 20.0), (229.0, 300.0)), Vec::<usize>::new());
+        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, true, (10.0, 10.0), (210.0, 300.0)), vec![2]);
+        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, true, (450.0, 10.0), (650.0, 300.0)), vec![0, 3]);
 
-        assert_eq!(card_at_point(5, 3, layout, 20.0, false, (19.95, 20.0)), None);
-        assert_eq!(card_at_point(5, 3, layout, 20.0, false, (20.0, 20.0)), Some(0));
-        assert_eq!(card_at_point(5, 3, layout, 20.0, false, (225.0, 50.0)), None);
-        assert_eq!(card_at_point(5, 3, layout, 20.0, false, (230.0, 180.0)), Some(4));
-        assert_eq!(card_at_point(5, 3, layout, 20.0, true, (50.0, 50.0)), Some(2));
-        assert_eq!(card_at_point(5, 3, layout, 20.0, true, (500.0, 50.0)), Some(0));
+        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, false, (19.95, 20.0)), None);
+        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, false, (20.0, 20.0)), Some(0));
+        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, false, (225.0, 50.0)), None);
+        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, false, (230.0, 180.0)), Some(4));
+        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, true, (50.0, 50.0)), Some(2));
+        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, true, (500.0, 50.0)), Some(0));
     }
 
     #[test]
@@ -1329,6 +1444,52 @@ mod tests {
             card_items(&p, &[s3.clone(), dead.clone(), s2.clone(), s1.clone()]),
             (vec![s1, s2, s3], None)
         );
+    }
+
+    #[test]
+    fn a_selection_across_folders_falls_into_runs() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
+        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let ch1 = p.create_item(ItemKind::Folder, "Ch 1", Place::LastIn(ms.clone())).unwrap();
+        let ch2 = p.create_item(ItemKind::Folder, "Ch 2", Place::LastIn(ms.clone())).unwrap();
+        let s1 = p.create_item(ItemKind::Text, "S1", Place::LastIn(ch1.clone())).unwrap();
+        let s2 = p.create_item(ItemKind::Text, "S2", Place::LastIn(ch1.clone())).unwrap();
+        let s3 = p.create_item(ItemKind::Text, "S3", Place::LastIn(ch2.clone())).unwrap();
+
+        let subject = [s3.clone(), s1.clone(), s2.clone()];
+        let (cards, _) = card_items(&p, &subject);
+        assert_eq!(parent_runs(&p, &subject, &cards), [(Some(ch1.clone()), 2), (Some(ch2), 1)]);
+        let (one_parent, _) = card_items(&p, &[s1.clone(), s2.clone()]);
+        assert!(parent_runs(&p, &[s1, s2], &one_parent).is_empty());
+        let (children, _) = card_items(&p, std::slice::from_ref(&ch1));
+        assert!(parent_runs(&p, &[ch1], &children).is_empty());
+    }
+
+    #[test]
+    fn runs_lay_out_under_headings_and_arrows_cross_them() {
+        let (w, h, gap, pad) = (200.0, 120.0, 10.0, 20.0);
+        let runs = [3, 2];
+        // Run 0: one full row under its heading; run 1 starts below it.
+        assert_eq!(run_tops(&runs, 3, h, gap, pad), [20.0, 20.0 + RUN_HEADING + h + gap + RUN_SPACE]);
+        assert_eq!(grid_rect(&runs, 0, 3, w, h, gap, pad, false), (20.0, 20.0 + RUN_HEADING, w, h));
+        let second = 20.0 + RUN_HEADING + h + gap + RUN_SPACE + RUN_HEADING;
+        assert_eq!(grid_rect(&runs, 3, 3, w, h, gap, pad, false), (20.0, second, w, h));
+        assert_eq!(grid_rect(&runs, 4, 3, w, h, gap, pad, true), (230.0, second, w, h));
+        assert_eq!(grid_height(&runs, 5, 3, h, gap, pad), second + h + pad);
+        // One run lays out as a plain grid.
+        assert_eq!(grid_rect(&[5], 4, 3, w, h, gap, pad, false), card_rect(4, 3, w, h, gap, pad, false));
+        assert_eq!(grid_height(&[], 5, 3, h, gap, pad), pad * 2.0 + h * 2.0 + gap);
+
+        assert_eq!(step_index(&runs, 2, 5, 3, GridMove::Down, false), 4, "into the next run, column kept where it can be");
+        assert_eq!(step_index(&runs, 0, 5, 3, GridMove::Down, false), 3);
+        assert_eq!(step_index(&runs, 4, 5, 3, GridMove::Up, false), 1);
+        assert_eq!(step_index(&runs, 3, 5, 3, GridMove::Down, false), 3, "last row of the last run");
+        assert_eq!(step_index(&runs, 1, 5, 3, GridMove::Up, false), 1, "first row of the first run");
+        assert_eq!(step_index(&runs, 2, 5, 3, GridMove::Right, false), 3, "left and right run on through the runs");
+        assert_eq!(step_index(&[1, 4], 4, 5, 3, GridMove::Up, false), 1);
+        assert_eq!(step_index(&[1, 4], 1, 5, 3, GridMove::Up, false), 0);
     }
 
     #[test]

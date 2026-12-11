@@ -363,7 +363,7 @@ impl ImageView {
         }
     }
 
-    /// What the pane's footer says of the picture: its format, its own
+    /// What the status bar says of the picture: its format, its own
     /// size and the zoom.
     pub fn summary(&self) -> Vec<String> {
         let Load::Shown(s) = &self.load else { return Vec::new() };
@@ -375,7 +375,7 @@ impl ImageView {
 
     /// The picture's controls, which sit in the pane's header with the
     /// other views' controls rather than in a bar of their own; `None`
-    /// until there is a picture. The zoom itself is in the pane's footer.
+    /// until there is a picture. The zoom itself is in the status bar.
     pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.is_shown() {
             return None;

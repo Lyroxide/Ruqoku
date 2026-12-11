@@ -34,15 +34,11 @@ const STYLE_SEP: &str = "::";
 
 impl FamilyId {
     /// The bundled default for a writing mode (§5.13), and the fallback when
-    /// the chosen family is missing (FN-16).
-    pub fn default_for(mode: WritingMode) -> FamilyId {
-        FamilyId::Bundled(
-            match mode {
-                WritingMode::Vertical => "noto-serif-jp",
-                WritingMode::Horizontal => "noto-sans-jp",
-            }
-            .into(),
-        )
+    /// the chosen family is missing (FN-16). Both modes start in Mincho, the
+    /// face a novel is printed in, so switching direction keeps the prose's
+    /// look; each can still be given its own face (ED-11).
+    pub fn default_for(_mode: WritingMode) -> FamilyId {
+        FamilyId::Bundled("noto-serif-jp".into())
     }
 
     /// Constructs a [`FamilyId::System`], treating an empty style as `None`.
@@ -132,6 +128,6 @@ mod tests {
     #[test]
     fn defaults_per_mode() {
         assert_eq!(FamilyId::default_for(WritingMode::Vertical).to_string(), "noto-serif-jp");
-        assert_eq!(FamilyId::default_for(WritingMode::Horizontal).to_string(), "noto-sans-jp");
+        assert_eq!(FamilyId::default_for(WritingMode::Horizontal).to_string(), "noto-serif-jp");
     }
 }

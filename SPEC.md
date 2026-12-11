@@ -285,10 +285,10 @@ Items in the trash are never members. Each view then narrows the list: Continuou
 |     Akira      |                                             |  +-----------------+  |
 | v Research     |                                             |  | check the date  |  |
 |     Kyoto map  |                                             |  +-----------------+  |
-|   Trash        |---------------------------------------------|                       |
-|                | 2,184 chars / 3,000   73%          100%     |  Label: POV Akira     |  Pane footer
+|   Trash        |                                             |                       |
+|                |                                             |  Label: POV Akira     |
 +----------------+---------------------------------------------+-----------------------+
-| Saved    Session 1,204 / 2,000     Manuscript 48,220 / 120,000     日本語 | 縦書き     |  Status bar
+| Saved | 2,184 / 3,000 [===  ] 73%    Session 1,204 / 2,000   Manuscript 48,220   100%  日本語 |  Status bar
 +--------------------------------------------------------------------------------------+
 ```
 
@@ -339,11 +339,11 @@ The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§
 - **PN-8** A Cards or Outline pane has a toggle **"Open selection in other pane"**. When on, selecting a card or row opens that item in the neighbouring pane, so one pane can drive another.
 - **PN-9** Tab strips inside panes are not provided in v1 (D10).
 
-### 4.5 Pane header and footer
+### 4.5 Pane header
 
 **Header** (left to right): back and forward buttons; the subject's icon and breadcrumb path, with the final segment editable in place as the title; the view switch (Editor/Continuous, Cards, Outline) when the subject supports more than one view; the writing-mode toggle (縦 / 横) for text views; the pane menu (split right, split down, lock, close).
 
-**Footer**: character count of the subject, or of the selection when one exists; the document target and a progress bar when a target is set; text zoom percentage (click to reset); in Continuous view, the number of documents and the title of the one containing the caret.
+A pane has no footer. What it would say at its foot appears in the status bar while the pane is active (§4.7), so a split never stacks a bar under each pane above the window's own.
 
 ### 4.6 Inspector
 
@@ -362,7 +362,14 @@ The inspector shows the **inspected item**: the document being edited in the act
 
 ### 4.7 Status bar
 
-Left to right: save state ("Saved", "Saving…", or an error with a "Details" link); session count against the session target; manuscript count against the manuscript target; the number of active convention warnings in the current document (click to jump to the next); interface language; writing mode of the active pane.
+One bar at the foot of the window. Left to right:
+
+- save state ("Saved", "Saving…", or an error with a "Details" link);
+- the active pane's readout: in a text view, the character count of the subject, or of the selection when one exists, with the document target and a progress bar when a target is set (click to set the target), and in Continuous view the number of documents and the title of the one containing the caret; in Cards, the number of cards, their characters and how many are selected; for an image or web page, its summary;
+- the number of active convention warnings in the current document (click to jump to the next);
+- at the trailing end, the session count against the session target, the manuscript count against the manuscript target, the active pane's text zoom (click to reset) and the interface language.
+
+The writing mode isn't repeated here: the pane header's 縦 / 横 toggle shows it.
 
 - **SH-10** Clicking a count opens the Targets and statistics popover (§10.4).
 
@@ -503,7 +510,7 @@ Each text pane is in one of two modes, switched with the 縦 / 横 toggle in the
 
 - **ED-9** Switching mode keeps the caret on the same character and scrolls it into view. It does not change the document.
 - **ED-10** The mode is remembered per pane. A new pane starts in the project's default mode (project setting, chosen at project creation).
-- **ED-11** Font family, font size, line spacing and line length are configured separately for each mode (§5.13), because writers commonly prefer a Mincho face for vertical text and a Gothic face for horizontal.
+- **ED-11** Font family, font size, line spacing and line length are configured separately for each mode (§5.13), so a writer can, for example, keep Mincho for vertical text and draft horizontally in a Gothic face. Both modes default to Mincho, the face a novel is printed in, so switching direction doesn't change the look of the prose.
 
 ### 5.4 Typesetting
 
@@ -772,7 +779,7 @@ Settings in this section affect the editor only. They never alter the stored tex
 
 | Setting | Per writing mode | Default (vertical / horizontal) | Range |
 |---|---|---|---|
-| Font family | Yes | Noto Serif JP / Noto Sans JP | Bundled and imported fonts (§18) |
+| Font family | Yes | Noto Serif JP / Noto Serif JP | Bundled and imported fonts (§18) |
 | Font size | Yes | 18 px / 16 px | 10–48 px |
 | Line spacing | Yes | 1.8 / 1.8 | 1.5–3.0 |
 | Letter spacing | Yes | 0 / 0 | 0–0.2 em |
@@ -888,7 +895,7 @@ Every child of the subject is a **card**. Moving a card moves the manuscript sec
 - **CD-6** In Lanes, a card with no value for the field sits in an "Unassigned" lane. With keywords as the field, the user picks which keywords get lanes, and a card with several of them appears in the lane of the first.
 - **CD-7** In Freeform, positions are stored per item per container. New cards appear at the next free spot near the last selected card. **"Apply order to manuscript"** reorders the items by position (reading order: top to bottom rows, each left to right, or right to left by setting) after showing a preview. **"Tidy"** snaps cards to a grid without changing their relative arrangement.
 - **CD-8** Reordering by drag in Grid and Lanes is undoable from the tree's undo stack.
-- **CD-9** When the subject is a collection, the cards are its members: dragging reorders a manual collection and is disabled for a rule-based one. When the subject is a multi-selection, the cards are the selected items in tree order and dragging to reorder is disabled, because the cards may come from different parents; creating a card (CD-3) is disabled too, because a new item would not be among the selected ones. Lanes and Freeform still work.
+- **CD-9** When the subject is a collection, the cards are its members: dragging reorders a manual collection and is disabled for a rule-based one. When the subject is a multi-selection, the cards are the selected items in tree order and dragging to reorder is disabled, because the cards may come from different parents; creating a card (CD-3) is disabled too, because a new item would not be among the selected ones. Lanes and Freeform still work. In Grid, cards from more than one parent fall into runs, one per stretch of cards that share a parent, each under a heading with the parent's title, the number of its cards and their characters, so a selection across chapters keeps the chapters' shape; arrow keys move between runs as between rows.
 
 ### 6.3 Outline view
 
@@ -961,7 +968,7 @@ One status per item, or none, expressing the revision stage.
 
 Any number of keywords per item.
 
-- **MD-4** Keywords are project-wide. Each has a name and an automatically assigned colour that can be changed. Typing in the keyword field suggests existing keywords; a new name creates one.
+- **MD-4** Keywords are project-wide. Each has a name and an automatically assigned colour that can be changed. Keyword colours come from their own palette of muted tones that no default label uses, so a keyword's chip never reads as a label beside the vivid label colours. Typing in the keyword field suggests existing keywords; a new name creates one.
 - **MD-5** Project settings list all keywords with their usage count, and allow rename (applied to all items), merge and delete.
 
 ### 7.4 Custom fields
@@ -1067,7 +1074,7 @@ Japanese manuscripts are measured in characters (文字数), not words. The exac
 
 - **TG-1** One grapheme cluster counts as one character. Ruby text, notation characters and line breaks are never counted.
 - **TG-2** The project chooses the **primary count**: *excluding whitespace* (default) or *including whitespace*. The primary count is used for every target, progress bar and history figure. Statistics show both.
-- **TG-3** A selection's count replaces the document count in the pane footer while the selection exists.
+- **TG-3** A selection's count replaces the document count in the status bar while the selection exists.
 - **TG-4** The **manuscript total** is the sum over all items under Manuscript whose "Include in export" is on.
 
 ### 10.2 Targets
@@ -1075,10 +1082,10 @@ Japanese manuscripts are measured in characters (文字数), not words. The exac
 | Target | Scope | Set in |
 |---|---|---|
 | **Manuscript target** | Manuscript total | Project ▸ Targets |
-| **Document target** | One document's own text | Inspector, outline, pane footer |
+| **Document target** | One document's own text | Inspector, outline, status bar |
 | **Session target** | Characters written in the current session | Project ▸ Targets |
 
-- **TG-5** A document target is a single number of characters. Progress is count ÷ target, shown as a bar in the pane footer, on the card, in the outline and optionally in the tree. The bar's colour moves from neutral to the accent as it fills and turns to the success colour at 100%. An optional upper limit marks the bar as "over" beyond it (useful for posting-site episode limits).
+- **TG-5** A document target is a single number of characters. Progress is count ÷ target, shown as a bar in the status bar, on the card, in the outline and optionally in the tree. The bar's colour moves from neutral to the accent as it fills and turns to the success colour at 100%. An optional upper limit marks the bar as "over" beyond it (useful for posting-site episode limits).
 - **TG-6** The manuscript target may have a **deadline** and a set of **writing days** (days of the week). The application then shows the daily amount needed: remaining characters ÷ remaining writing days, recalculated each day.
 - **TG-7** The session target can be fixed, or set to follow the daily amount from TG-6.
 - **TG-8** Reaching a target shows a brief, unobtrusive notice once (setting, default on). No sounds.
@@ -1469,8 +1476,8 @@ All bundled fonts come from Google Fonts under the SIL Open Font License 1.1, wh
 
 | Family | Style | Weights bundled | Role |
 |---|---|---|---|
-| **Noto Serif JP** | Mincho | Regular, Bold | Default for vertical writing; fallback for all serif faces |
-| **Noto Sans JP** | Gothic | Regular, Bold | Default for horizontal writing; interface CJK face; final fallback |
+| **Noto Serif JP** | Mincho | Regular, Bold | Default for both writing modes; fallback for all serif faces |
+| **Noto Sans JP** | Gothic | Regular, Bold | Interface CJK face; final fallback |
 | **Shippori Mincho** | Mincho, literary | Regular | Choice |
 | **Zen Old Mincho** | Mincho, old style | Regular | Choice |
 | **BIZ UDMincho** | Mincho, high legibility | Regular | Choice |
@@ -2076,7 +2083,7 @@ Throwaway prototypes are acceptable. The goal is evidence, not product code.
 
 ### M1 — Write
 
-Project create and open; storage format v1; the single-writer lock (AS-14); basic tree; one pane; the editor in both writing modes with typesetting (§5.4), IME, typing assists, ruby and emphasis, clipboard and undo; auto-save with atomic and durable writes (AS-4, AS-17); bundled fonts and editor appearance settings; English and Japanese interface; character count in the footer; copy for posting and single-document export.
+Project create and open; storage format v1; the single-writer lock (AS-14); basic tree; one pane; the editor in both writing modes with typesetting (§5.4), IME, typing assists, ruby and emphasis, clipboard and undo; auto-save with atomic and durable writes (AS-4, AS-17); bundled fonts and editor appearance settings; English and Japanese interface; character count in the status bar; copy for posting and single-document export.
 
 **Exit:** a 100,000-character story can be written from an empty project in either mode on all three platforms; notation round-trip and assist tests pass; the IME matrix passes; no data loss under failure-injection tests.
 

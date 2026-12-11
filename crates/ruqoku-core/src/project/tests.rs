@@ -1384,13 +1384,21 @@ fn new_values_get_free_names_and_colours() {
     assert_eq!(m.fresh_name(ValueKind::Label, "New label"), "New label 2");
     assert_eq!(m.fresh_name(ValueKind::Status, "New label"), "New label");
     assert_ne!(m.fresh_color(ValueKind::Label), first);
-    assert_eq!(m.fresh_color(ValueKind::Keyword), VALUE_COLORS[0]);
-    for c in VALUE_COLORS {
+    assert_eq!(m.fresh_color(ValueKind::Keyword), KEYWORD_COLORS[0]);
+    for c in KEYWORD_COLORS {
         p.add_value(ValueKind::Keyword, c, c);
     }
-    assert_eq!(p.manifest().fresh_color(ValueKind::Keyword), VALUE_COLORS[0]);
-    p.add_value(ValueKind::Keyword, "x", VALUE_COLORS[0]);
-    assert_eq!(p.manifest().fresh_color(ValueKind::Keyword), VALUE_COLORS[1]);
+    assert_eq!(p.manifest().fresh_color(ValueKind::Keyword), KEYWORD_COLORS[0]);
+    p.add_value(ValueKind::Keyword, "x", KEYWORD_COLORS[0]);
+    assert_eq!(p.manifest().fresh_color(ValueKind::Keyword), KEYWORD_COLORS[1]);
+}
+
+#[test]
+fn keywords_never_take_a_label_colour() {
+    let (_dir, p) = new_project(Template::Blank);
+    for l in &p.manifest().labels {
+        assert!(!KEYWORD_COLORS.iter().any(|k| k.eq_ignore_ascii_case(&l.color)), "{}", l.color);
+    }
 }
 
 #[test]

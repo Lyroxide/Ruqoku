@@ -421,7 +421,7 @@ impl WebView {
         cx.notify();
     }
 
-    /// What the pane's footer says of the page: its length and the zoom.
+    /// What the status bar says of the page: its length and the zoom.
     pub fn summary(&self, cx: &App) -> Vec<String> {
         let Body::Page { counted: Some((_, chars)), .. } = &self.body else { return Vec::new() };
         let lang = cx.lang();

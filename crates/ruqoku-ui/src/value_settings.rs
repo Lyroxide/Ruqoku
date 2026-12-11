@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::i18n;
-use ruqoku_core::project::{StoreError, VALUE_COLORS, ValueKind};
+use ruqoku_core::project::{StoreError, ValueKind, value_colors};
 use ruqoku_editor::Translate;
 
 use crate::project::ProjectModel;
@@ -325,7 +325,7 @@ impl ValueSettings {
         let id = values[index].0.as_str();
         let Some(row) = self.rows.get(&(kind, id.to_string())) else { return div().into_any_element() };
         let key = |what: &str| SharedString::from(format!("{what}-{kind:?}-{id}"));
-        let featured: Vec<Hsla> = VALUE_COLORS.iter().filter_map(|c| parse_hex(c)).collect();
+        let featured: Vec<Hsla> = value_colors(kind).iter().filter_map(|c| parse_hex(c)).collect();
         let mut line = div().py_1().flex().items_center().gap_2();
         if let Some(state) = &row.color {
             line = line.child(

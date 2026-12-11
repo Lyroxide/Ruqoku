@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use ruqoku_core::export::Profile;
 use ruqoku_core::i18n;
-use ruqoku_core::project::{ItemKind, WritingMode};
+use ruqoku_core::project::ItemKind;
 use ruqoku_core::save_queue::SaveStatus;
 use ruqoku_core::layout::{self, Node};
 use ruqoku_core::keymap::Platform;
@@ -305,8 +305,7 @@ impl Workspace {
         let ms_count = self.manuscript_chars(cx);
         let ms_target = self.project.read(cx).project().manifest().targets.manuscript.map(NonZeroUsize::get);
         // The figures alone: the manuscript's bar is in the statistics
-        // popover, so the window's foot doesn't stack a second bar under
-        // the pane footer's.
+        // popover, so the one bar in the status bar is the document's.
         let manuscript = match ms_count {
             Some(n) => match ms_target {
                 Some(goal) => lang.t_args(
@@ -319,10 +318,8 @@ impl Workspace {
         };
         let (session_text, session_bar) = self.session_readout(c, cx);
         let pane = self.active_pane().clone();
-        let (item, mode) = {
-            let p = pane.read(cx);
-            (p.item().cloned(), p.mode(cx))
-        };
+        let item = pane.read(cx).item().cloned();
+        let (readout, zoom) = pane.update(cx, |p, cx| p.status_readout(c, cx));
         let warnings = item.map_or(0, |id| self.project.update(cx, |p, cx| p.warnings(&id, cx)));
         let mut left = div().flex().items_center().gap_4().child(
             div()
@@ -359,7 +356,27 @@ impl Workspace {
                         .on_click(cx.listener(move |ws, _, window, cx| ws.open_compare(compare.clone(), window, cx))),
                 );
         }
-        left = left
+        // The active pane's own figures follow the project's save state,
+        // parted from it by a rule; the project's counts close the bar.
+        if !readout.is_empty() {
+            left = left.child(widgets::group_rule(c).h(px(12.0))).children(readout);
+        }
+        if warnings > 0 {
+            left = left.child(
+                widgets::text_button(
+                    "status-warnings",
+                    lang.t_args("status.warnings", &[("n", &i18n::format_int(warnings))]),
+                )
+                .aria_description(lang.t("cmd.next_warning"))
+                .text_color(c.warning)
+                .on_click(cx.listener(|ws, _, window, cx| ws.next_warning(&NextWarning, window, cx))),
+            );
+        }
+        let mut right = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_4()
             .child(
                 div()
                     .id("status-session")
@@ -389,33 +406,14 @@ impl Workspace {
                     .child(manuscript)
                     .on_click(cx.listener(|ws, _, window, cx| ws.toggle_statistics(window, cx))),
             );
-        if warnings > 0 {
-            left = left.child(
-                widgets::text_button(
-                    "status-warnings",
-                    lang.t_args("status.warnings", &[("n", &i18n::format_int(warnings))]),
-                )
-                .aria_description(lang.t("cmd.next_warning"))
-                .text_color(c.warning)
-                .on_click(cx.listener(|ws, _, window, cx| ws.next_warning(&NextWarning, window, cx))),
-            );
+        if let Some(zoom) = zoom {
+            right = right.child(zoom);
         }
-        let mut right = div().flex().items_center().gap_4().child(
+        right = right.child(
             widgets::text_button("status-lang", lang.native_name())
                 .aria_description(lang.t("settings.language"))
                 .on_click(cx.listener(|_, _, _, cx| crate::app::toggle_language(cx))),
         );
-        if let Some(m) = mode {
-            let name = match m {
-                WritingMode::Vertical => lang.t("mode.vertical"),
-                WritingMode::Horizontal => lang.t("mode.horizontal"),
-            };
-            right = right.child(
-                widgets::text_button("status-mode", name)
-                    .aria_description(lang.t("mode.toggle"))
-                    .on_click(cx.listener(move |_, _, _, cx| pane.update(cx, |p, cx| p.toggle_mode(cx)))),
-            );
-        }
         div()
             .debug_selector(|| "status-bar".into())
             .h(px(widgets::FOOTER_BAND))
@@ -428,7 +426,8 @@ impl Workspace {
             .bg(c.sidebar)
             .text_xs()
             .text_color(c.muted)
-            .child(left)
+            .gap_4()
+            .child(left.min_w_0().overflow_hidden())
             .child(right)
             .into_any_element()
     }

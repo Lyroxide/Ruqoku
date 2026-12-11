@@ -133,7 +133,7 @@ impl Viewer {
         }
     }
 
-    /// What the pane's footer says of the item.
+    /// What the status bar says of the item.
     fn summary(&self, cx: &App) -> Vec<String> {
         match self {
             Viewer::Image(v) => v.read(cx).summary(),
@@ -1984,6 +1984,74 @@ impl Pane {
         (count, self.project.read(cx).project().item(&id).and_then(|it| it.target))
     }
 
+    /// What the status bar says of this pane while it is the active one
+    /// (§4.7): the pieces that lead the bar, and the text zoom it ends
+    /// with when the pane holds an editor. One bar serves every pane, so a
+    /// split never stacks a footer under each pane.
+    pub fn status_readout(&mut self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<AnyElement>) {
+        let lang = cx.lang();
+        match &self.content {
+            PaneContent::Cards { view, .. } => {
+                let (cards, chars, selected) = view.update(cx, |v, cx| v.footer_stats(cx));
+                let mut out = vec![
+                    div().child(lang.t_args("cards.n_cards", &[("n", &i18n::format_int(cards))])).into_any_element(),
+                    div().child(lang.format_chars(chars)).into_any_element(),
+                ];
+                if selected > 1 {
+                    out.push(
+                        div()
+                            .child(lang.t_args("cards.n_selected", &[("n", &i18n::format_int(selected))]))
+                            .into_any_element(),
+                    );
+                }
+                return (out, None);
+            }
+            PaneContent::Viewer { view, .. } => {
+                let out = view.summary(cx).into_iter().map(|s| div().child(s).into_any_element()).collect();
+                return (out, None);
+            }
+            _ => {}
+        }
+        let Some(editor) = self.editor().cloned() else { return (Vec::new(), None) };
+        let mut out = vec![self.render_footer_count(c, cx)];
+        if self.is_continuous() {
+            let n = editor.read(cx).source_count();
+            let p = self.project.read(cx).project();
+            let title = self.item().and_then(|id| p.item(id)).map(|it| display_title(it, lang)).unwrap_or_default();
+            out.push(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!(
+                        "{}　{}",
+                        lang.t_args("pane.n_documents", &[("n", &i18n::format_int(n))]),
+                        lang.t_args("pane.in_document", &[("title", &title)])
+                    ))
+                    .into_any_element(),
+            );
+        }
+        let zoom_label = format!("{}%", (editor.read(cx).zoom() * 100.0).round() as i32);
+        let zoom = div()
+            .id("pane-zoom")
+            .role(Role::Button)
+            .aria_label(zoom_label.clone())
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_1()
+            .hover(|d| d.text_color(c.fg))
+            .child(Icon::from(AssetIcon::ZoomIn).xsmall())
+            .child(zoom_label)
+            .aria_description(cx.t("cmd.zoom_reset"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(e) = this.editor() {
+                    e.update(cx, |e, cx| e.set_zoom(1.0, cx));
+                }
+            }))
+            .into_any_element();
+        (out, Some(zoom))
+    }
+
     fn render_footer_count(&self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> AnyElement {
         let Some(editor) = self.editor().cloned() else { return div().into_any_element() };
         let lang = cx.lang();
@@ -2578,6 +2646,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let lang = cx.lang();
+        let view_for_new = view.clone();
         let layout = self.cards_layout.clamped();
         let (min_w, max_w) = CARD_WIDTH;
         let frac = ((layout.width - min_w) / (max_w - min_w)).clamp(0.0, 1.0);
@@ -2949,6 +3018,17 @@ impl Pane {
                 this.focus(window, cx);
             }));
 
+        let new_card = view_for_new.read(cx).is_single_container().then(|| {
+            Button::new("cards-new")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Plus)
+                .label(lang.t("cards.new_card"))
+                .on_click(move |_, window, cx| {
+                    view_for_new.update(cx, |v, cx| v.new_card(window, cx));
+                })
+        });
+
         div()
             .h(px(widgets::SLIM_BAND))
             .px_3()
@@ -2960,7 +3040,7 @@ impl Pane {
             .border_color(c.border)
             .bg(c.bg)
             .child(left)
-            .child(div().flex().items_center().gap_1().child(open_other).child(slider))
+            .child(div().flex().items_center().gap_1().children(new_card).child(open_other).child(slider))
     }
 }
 
@@ -3064,51 +3144,7 @@ impl Render for Pane {
                     .child(view_switch)
                     .child(menu),
             );
-            let (card_count, total_chars, selected_count) = view.update(cx, |v, cx| v.footer_stats(cx));
-            let single = view.read(cx).is_single_container();
-            let cards_label = lang.t_args("cards.n_cards", &[("n", &i18n::format_int(card_count))]);
-            let chars_label = lang.format_chars(total_chars);
-            let sel_label = (selected_count > 1)
-                .then(|| lang.t_args("cards.n_selected", &[("n", &i18n::format_int(selected_count))]));
-            let view_for_new = view.clone();
-            let footer = div()
-                .h(px(widgets::FOOTER_BAND))
-                .px_3()
-                .flex()
-                .items_center()
-                .justify_between()
-                .border_t_1()
-                .border_color(c.border)
-                .bg(c.bg)
-                .text_xs()
-                .text_color(c.muted)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .min_w_0()
-                        .child(cards_label)
-                        .child(chars_label)
-                        .when_some(sel_label, |d, s| d.child(s)),
-                )
-                .when(single, |d| {
-                    d.child(
-                        Button::new("cards-new")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .label(lang.t("cards.new_card"))
-                            .on_click(move |_, window, cx| {
-                                view_for_new.update(cx, |v, cx| v.new_card(window, cx));
-                            }),
-                    )
-                });
-            return root
-                .child(header)
-                .child(controls)
-                .child(div().flex_1().min_h_0().child(view))
-                .child(footer);
+            return root.child(header).child(controls).child(div().flex_1().min_h_0().child(view));
         }
 
         if let PaneContent::Outline { view, .. } = &self.content {
@@ -3161,19 +3197,6 @@ impl Render for Pane {
             let header = header
                 .child(title)
                 .child(div().flex_none().flex().items_center().gap_2().children(controls).child(menu));
-            let summary = view.summary(cx);
-            let footer = div()
-                .h(px(widgets::FOOTER_BAND))
-                .px_3()
-                .flex()
-                .items_center()
-                .gap_4()
-                .border_t_1()
-                .border_color(c.border)
-                .bg(c.bg)
-                .text_xs()
-                .text_color(c.muted)
-                .children(summary);
             return root
                 .child(header)
                 .child(
@@ -3186,8 +3209,7 @@ impl Render for Pane {
                         }))
                         .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
                         .child(view.into_any_element()),
-                )
-                .child(footer);
+                );
         }
 
         let Some(editor) = self.editor().cloned() else {
@@ -3227,9 +3249,9 @@ impl Render for Pane {
                         .child(message),
                 );
         };
-        let (mode, zoom, read_only) = {
+        let (mode, read_only) = {
             let e = editor.read(cx);
-            (e.mode(), e.zoom(), e.caret_source().read(cx).buffer().is_read_only())
+            (e.mode(), e.caret_source().read(cx).buffer().is_read_only())
         };
         let find = self.render_find(cx);
         let view_switch = self.view_switch(cx);
@@ -3248,61 +3270,6 @@ impl Render for Pane {
                 .child(view_switch)
                 .child(menu),
         );
-        let where_ = self.is_continuous().then(|| {
-            let n = editor.read(cx).source_count();
-            let p = self.project.read(cx).project();
-            let title = self.item().and_then(|id| p.item(id)).map(|it| display_title(it, lang)).unwrap_or_default();
-            format!(
-                "{}　{}",
-                lang.t_args("pane.n_documents", &[("n", &i18n::format_int(n))]),
-                lang.t_args("pane.in_document", &[("title", &title)])
-            )
-        });
-        let zoom_label = format!("{}%", (zoom * 100.0).round() as i32);
-        // The footer sits on the editor's paper, so the page runs down to the
-        // status bar instead of ending in a second bar above it.
-        let paper = {
-            let cfg = cx.global::<ruqoku_editor::EditorConfig>();
-            let s = cfg.settings();
-            (if cfg.dark() { s.palette_dark } else { s.palette_light }).colors().0
-        };
-        let footer = div()
-            .h(px(28.0))
-            .px_4()
-            .flex()
-            .items_center()
-            .justify_between()
-            .bg(gpui_kit::rgb(paper))
-            .text_xs()
-            .text_color(c.muted)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .min_w_0()
-                    .child(self.render_footer_count(&c, cx))
-                    .when_some(where_, |d, w| d.child(div().truncate().child(w))),
-            )
-            .child(
-                div()
-                    .id("pane-zoom")
-                    .role(Role::Button)
-                    .aria_label(zoom_label.clone())
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .hover(|d| d.text_color(c.fg))
-                    .child(Icon::from(AssetIcon::ZoomIn).xsmall())
-                    .child(zoom_label)
-                    .aria_description(cx.t("cmd.zoom_reset"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(e) = this.editor() {
-                            e.update(cx, |e, cx| e.set_zoom(1.0, cx));
-                        }
-                    })),
-            );
         root.child(header)
             .children(find)
             .child(
@@ -3316,7 +3283,6 @@ impl Render for Pane {
                     .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
                     .child(editor),
             )
-            .child(footer)
     }
 }
 

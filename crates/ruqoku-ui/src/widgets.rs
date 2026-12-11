@@ -39,8 +39,7 @@ pub const BAND: f32 = 35.0;
 /// The height of a pane's toolbar under its header, odd as [`BAND`] is.
 pub const SLIM_BAND: f32 = 29.0;
 
-/// The height of a footer above a hairline and of the status bar, odd as
-/// [`BAND`] is.
+/// The height of the status bar above its hairline, odd as [`BAND`] is.
 pub const FOOTER_BAND: f32 = 27.0;
 
 pub fn text_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {

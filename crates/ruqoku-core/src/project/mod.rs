@@ -33,7 +33,7 @@ pub use images::{ImageSource, NewImage};
 pub use item::{
     AssetName, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, TrashInfo, WebPageRef, display_title,
 };
-pub use manifest::{Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS};
+pub use manifest::{KEYWORD_COLORS, Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS, value_colors};
 pub use rescan::{Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
 pub use webpages::WebPageSource;

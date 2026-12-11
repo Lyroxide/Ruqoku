@@ -136,6 +136,10 @@ pub struct CardsView {
     subject: Subject,
     cards: Vec<ItemId>,
     container: Option<ItemId>,
+    /// The runs a multi-selection's cards fall into under headings in the
+    /// grid, each with the folder its cards come from (CD-9); empty when
+    /// the grid has no headings.
+    runs: Vec<(Option<ItemId>, usize)>,
     cards_at: Option<u64>,
     layout: CardsLayout,
     board: CardsBoardState,
@@ -194,6 +198,7 @@ impl CardsView {
             subject,
             cards: Vec::new(),
             container: None,
+            runs: Vec::new(),
             cards_at: None,
             layout: layout.clamped(),
             board,
@@ -339,7 +344,7 @@ impl CardsView {
         }
     }
 
-    /// Returns `(card_count, total_chars, selected_count)` for the pane footer.
+    /// Returns `(card_count, total_chars, selected_count)` for the status bar.
     pub fn footer_stats(&self, cx: &mut App) -> (usize, usize, usize) {
         let is_collection = matches!(self.subject, Subject::Collection(_));
         let total = self.project.update(cx, |m, cx| {
@@ -394,6 +399,11 @@ impl CardsView {
         if fb > 0.0 { fb } else { FALLBACK_VIEWPORT_HEIGHT }
     }
 
+    /// The number of cards in each of the grid's runs (CD-9).
+    fn run_sizes(&self) -> Vec<usize> {
+        self.runs.iter().map(|(_, n)| *n).collect()
+    }
+
     fn current_cols(&self) -> usize {
         let (card_w, _) = self.layout.card_size();
         let gap = self.layout.spacing.px();
@@ -437,6 +447,10 @@ impl CardsView {
                 }
             }
             docs
+        };
+        self.runs = match &self.subject {
+            Subject::Items(ids) => cards::parent_runs(self.project.read(cx).project(), ids, &cards),
+            Subject::Collection(_) => Vec::new(),
         };
         self.cards_at = Some(rev);
         self.cards = cards;
@@ -724,7 +738,7 @@ impl CardsView {
                 let rtl = Self::is_rtl(cx);
                 let cur = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
                 let next_idx = match cur {
-                    Some(i) => cards::step_index(i, self.cards.len(), cols, dir, rtl),
+                    Some(i) => cards::step_index(&self.run_sizes(), i, self.cards.len(), cols, dir, rtl),
                     None => 0,
                 };
                 let id = self.cards[next_idx].clone();
@@ -747,7 +761,17 @@ impl CardsView {
         }
         let (card_w, card_h) = self.grid_layout().card_size();
         let gap = self.layout.spacing.px();
-        let (_, y, _, h) = cards::card_rect(index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+        let sizes = self.run_sizes();
+        let (_, y, _, h) = cards::grid_rect(&sizes, index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+        // A run's first row brings its heading into view with it.
+        let mut start = 0;
+        let first_row = sizes.len() > 1
+            && sizes.iter().any(|&n| {
+                let hit = (start..start + n.min(cols)).contains(&index);
+                start += n;
+                hit
+            });
+        let (y, h) = if first_row { (y - cards::RUN_HEADING, h + cards::RUN_HEADING) } else { (y, h) };
         self.scroll_vertical_range_into_view(y, h, viewport_h);
     }
 
@@ -1102,6 +1126,7 @@ impl CardsView {
         let cols = self.current_cols();
         let rtl = Self::is_rtl(cx);
         if cards::card_at_point(
+            &self.run_sizes(),
             self.cards.len(),
             cols,
             self.grid_layout(),
@@ -1140,6 +1165,7 @@ impl CardsView {
         let cols = self.current_cols();
         let rtl = Self::is_rtl(cx);
         let indices = cards::cards_in_rect(
+            &self.run_sizes(),
             self.cards.len(),
             cols,
             self.grid_layout(),
@@ -1256,6 +1282,61 @@ impl CardsView {
                     .rounded(px(2.0))
             })
         })
+    }
+
+    /// Each run's heading in a grid whose cards come from several folders
+    /// (CD-9): the folder's title, with the number of its cards shown and
+    /// their characters, over a hairline that spans the run's columns.
+    fn render_run_headings(
+        &self,
+        cols: usize,
+        card_w: f32,
+        card_h: f32,
+        gap: f32,
+        c: &Chrome,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if self.runs.len() < 2 {
+            return Vec::new();
+        }
+        let lang = cx.lang();
+        let width = cols as f32 * card_w + cols.saturating_sub(1) as f32 * gap;
+        let tops = cards::run_tops(&self.run_sizes(), cols, card_h, gap, BOARD_PAD);
+        let basis = self.project.read(cx).project().manifest().primary_count;
+        let mut start = 0;
+        let mut out = Vec::with_capacity(self.runs.len());
+        for ((parent, n), top) in self.runs.clone().into_iter().zip(tops) {
+            let chars: usize = self.cards[start..start + n]
+                .iter()
+                .map(|id| self.project.update(cx, |m, cx| m.counts(id, cx)).unwrap_or_default().primary(basis))
+                .sum();
+            start += n;
+            let p = self.project.read(cx).project();
+            let title = parent.as_ref().and_then(|id| p.item(id)).map(|it| display_title(it, lang)).unwrap_or_default();
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(BOARD_PAD))
+                    .top(px(top))
+                    .w(px(width))
+                    .h(px(cards::RUN_HEADING - 8.0))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(c.border)
+                    .child(widgets::strong(div().text_sm().text_color(c.fg).child(title)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted)
+                            .child(lang.t_args("cards.n_cards", &[("n", &i18n::format_int(n))])),
+                    )
+                    .child(div().text_xs().text_color(c.muted).child(lang.format_chars(chars)))
+                    .into_any_element(),
+            );
+        }
+        out
     }
 
     fn render_empty_hint(lang: i18n::Lang, c: &Chrome) -> Div {
@@ -1524,7 +1605,7 @@ impl CardsView {
         // card too narrow for the names keeps the chips alone.
         // 12 px at the default size: kanji smaller than that lose strokes.
         let chip_size = body_size * (12.0 / 13.0);
-        let dot = px((6.0 * scale).max(3.0));
+        let dot = px((8.0 * scale).max(4.0));
         let (named_gap, dot_gap) = (px((6.0 * scale).max(2.0)), px((3.0 * scale).max(1.0)));
         let est = |s: &str, size: Pixels| size * s.chars().map(|ch| if ch.is_ascii() { 0.52 } else { 1.0 }).sum::<f32>();
         let n = keywords.len() as f32;
@@ -1683,7 +1764,7 @@ impl CardsView {
     ) -> Option<(AnyElement, Option<AnyElement>)> {
         let (card_w, card_h) = self.grid_layout().card_size();
         let gap = self.layout.spacing.px();
-        let (x, y, w, h) = cards::card_rect(index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+        let (x, y, w, h) = cards::grid_rect(&self.run_sizes(), index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
         let dragging = cx.has_active_drag();
         let drop_at = match &self.drop {
             Some(CardDrop::GridCard(target, at)) if dragging && target == id => Some(*at),
@@ -1711,12 +1792,8 @@ impl CardsView {
         let gap = self.layout.spacing.px();
         let cols = self.current_cols();
         let count = self.cards.len();
-        let rows = if count == 0 { 0 } else { count.div_ceil(cols) };
-        let rows_h = if rows == 0 {
-            BOARD_PAD * 2.0
-        } else {
-            BOARD_PAD * 2.0 + rows as f32 * card_h + (rows - 1) as f32 * gap
-        };
+        let runs = self.run_sizes();
+        let rows_h = cards::grid_height(&runs, count, cols, card_h, gap, BOARD_PAD);
         let min_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
         let content_h = rows_h.max(min_h);
 
@@ -1735,7 +1812,7 @@ impl CardsView {
         let can_reorder = self.can_reorder(cx);
         let board_end_indicator = if dragging && self.drop == Some(CardDrop::GridEnd) && can_reorder {
             if count > 0 {
-                let (lx, ly, lw, lh) = cards::card_rect(count - 1, cols, card_w, card_h, gap, BOARD_PAD, rtl);
+                let (lx, ly, lw, lh) = cards::grid_rect(&runs, count - 1, cols, card_w, card_h, gap, BOARD_PAD, rtl);
                 let bx = if rtl { lx - gap * 0.5 - 1.5 } else { lx + lw + gap * 0.5 - 1.5 };
                 Some(div().absolute().left(px(bx)).top(px(ly)).w(px(3.0)).h(px(lh)).rounded_full().bg(c.accent))
             } else {
@@ -1757,6 +1834,7 @@ impl CardsView {
 
         let empty_hint = (count == 0).then(|| Self::render_empty_hint(lang, c));
         let rubber_band_overlay = self.render_rubber_band(c);
+        let headings = self.render_run_headings(cols, card_w, card_h, gap, c, cx);
 
         // The columns are centred in the pane, so the space they leave is
         // shared by both sides rather than pooled on one. Cards, and the
@@ -1770,6 +1848,7 @@ impl CardsView {
             .w(px(grid_w))
             .h(px(content_h))
             .child(board_probe)
+            .children(headings)
             .children(rendered_cards)
             .children(board_end_indicator)
             .children(rubber_band_overlay);
