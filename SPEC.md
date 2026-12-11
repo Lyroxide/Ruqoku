@@ -309,7 +309,7 @@ Items in the trash are never members. Each view then narrows the list: Continuou
 
 The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§8.2).
 
-**Row anatomy.** Disclosure arrow, kind icon, title, and an optional trailing badge. The label colour appears in the kind icon or as a tint over the whole row (setting). What the active pane lays out (its container or each item of a multi-selection, and the cards or rows chosen in it) has its title in bold. Among several selected rows, the one the inspector shows takes a deeper selection wash. The trailing badge shows one of: nothing, character count, target progress, or status (setting).
+**Row anatomy.** Disclosure arrow, kind icon, title, and an optional trailing badge. The label colour appears in the kind icon or as a tint over the whole row (setting). What the active pane lays out (its container or each item of a multi-selection, and the cards or rows chosen in it) has its title in bold. Among several selected rows, the one the inspector shows is ringed in the accent, as its card or row is in the pane. The trailing badge shows one of: nothing, character count, target progress, or status (setting).
 
 - **TR-1** Single click selects an item and opens it in the active pane. `Alt`-click opens it in the next pane, creating a split if only one pane exists. Middle click does the same.
 - **TR-2** Double click, or `F2`, starts inline renaming. `Enter` commits, `Esc` cancels. An empty title falls back to a placeholder ("Untitled" / "無題") without being stored.
@@ -332,7 +332,7 @@ The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§
 - **PN-1** The pane area holds one to four panes. A pane is split to the right (`Mod+\`) or downward (`Mod+Shift+\`). Any nesting that yields at most four panes is allowed, including a 2 × 2 grid.
 - **PN-2** Splitting duplicates the current subject and view into the new pane. A fifth split is refused; the command is disabled when four panes exist.
 - **PN-3** Dividers between panes are draggable. Double-clicking a divider equalises the two sides.
-- **PN-4** Exactly one pane is **active**. It is marked by an accent line on its header. The other panes' headers sit back: on the sidebar's tone, with their title and controls dimmed until the pointer is over them. Clicking inside a pane, or moving focus into it with `Mod+Alt+Arrow`, makes it active. Tree clicks and menu commands act on the active pane.
+- **PN-4** Exactly one pane is **active**. It is marked by an accent line on its header. The other panes' headers sit back: on the sidebar's tone, with their title and controls dimmed until the pointer is over them, and their chosen segments in the text's colour, as only the active pane's take the accent. Clicking inside a pane, or moving focus into it with `Mod+Alt+Arrow`, makes it active. Tree clicks and menu commands act on the active pane.
 - **PN-5** A pane can be **locked** from its header menu. A locked pane ignores "open here" requests from the tree; the request goes to the next unlocked pane.
 - **PN-6** Each pane has a navigation history. `Alt+Left`/`Alt+Right` (`Mod+[`/`Mod+]` on macOS) go back and forward. History entries remember subject, view, writing mode, caret and scroll position. Depth is 50 entries.
 - **PN-7** `Mod+W` closes the active pane. The last remaining pane cannot be closed. Closing a pane never discards text because all buffers are saved automatically.

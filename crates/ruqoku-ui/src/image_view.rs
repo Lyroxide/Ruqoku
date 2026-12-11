@@ -379,7 +379,9 @@ impl ImageView {
     /// The picture's controls, which sit in the pane's header with the
     /// other views' controls rather than in a bar of their own; `None`
     /// until there is a picture. The zoom itself is in the status bar.
-    pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The zoom pair and rotation for the pane header; `active` inks the
+    /// chosen zoom in the accent, as only the active pane's controls are.
+    pub fn header_controls(&self, active: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.is_shown() {
             return None;
         }
@@ -398,7 +400,7 @@ impl ImageView {
                     .role(Role::RadioGroup)
                     .mr_1()
                     .child(
-                        widgets::segment(Button::new("image-fit").small().px_2(), fit, cx)
+                        widgets::segment_inked(Button::new("image-fit").small().px_2(), fit, active, cx)
                             .label(lang.t("image.fit"))
                             .role(Role::RadioButton)
                             .toggled(fit)
@@ -409,7 +411,7 @@ impl ImageView {
                             })),
                     )
                     .child(
-                        widgets::segment(Button::new("image-actual").small().px_2(), actual && !fit, cx)
+                        widgets::segment_inked(Button::new("image-actual").small().px_2(), actual && !fit, active, cx)
                             .label(lang.t("image.actual_size"))
                             .role(Role::RadioButton)
                             .toggled(actual && !fit)

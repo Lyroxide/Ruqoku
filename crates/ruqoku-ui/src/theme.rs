@@ -82,7 +82,7 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
 fn washi(t: &mut Theme, dark: bool) {
     let c = |v: u32| -> Hsla { rgb(v).into() };
     let (frame, side, page, surround, border, hover, fg, muted, popover) = if dark {
-        (0x131110, 0x191714, 0x24221E, 0x1E1C18, 0x38342E, 0x2E2B26, 0xE9E3D8, 0xBDB5A6, 0x2B2823)
+        (0x131110, 0x191714, 0x24221E, 0x1E1C18, 0x38342E, 0x2E2B26, 0xE9E3D8, 0xC9C1B3, 0x2B2823)
     } else {
         (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x58514A, 0xFFFDF9)
     };

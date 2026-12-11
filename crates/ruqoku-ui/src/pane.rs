@@ -2421,13 +2421,15 @@ impl Pane {
         let lang = cx.lang();
         let tip = widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode");
         let mut group = widgets::segment_track(&chrome(cx)).id("pane-mode").role(Role::RadioGroup);
+        // Inked only in the active pane, so the accent marks which that is.
+        let inked = !(self.can_close && !self.marked);
         for (m, id, label, name) in [
             (WritingMode::Vertical, "pane-mode-v", "mode.toggle_v", "mode.vertical"),
             (WritingMode::Horizontal, "pane-mode-h", "mode.toggle_h", "mode.horizontal"),
         ] {
             let chosen = m == mode;
             group = group.child(
-                widgets::segment(Button::new(id).small().px_2(), chosen, cx)
+                widgets::segment_inked(Button::new(id).small().px_2(), chosen, inked, cx)
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))
                     .tooltip(tip.clone())
@@ -2529,12 +2531,8 @@ impl Pane {
         }
     }
 
-    fn outline_controls(
-        &self,
-        view: Entity<OutlineView>,
-        c: &crate::theme::Chrome,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// The outline's tools, set in the pane header before the view switch.
+    fn outline_controls(&self, view: Entity<OutlineView>, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let manifest = self.project.read(cx).project().manifest().clone();
         let config = self.outline_config.sanitized_for(&manifest.custom_fields);
@@ -2625,8 +2623,7 @@ impl Pane {
         let expand_all = Button::new("outline-expand-all")
             .ghost()
             .xsmall()
-            .icon(AssetIcon::ChevronsUpDown)
-            .label(lang.t("outline.expand_all"))
+            .icon_tip(AssetIcon::ChevronsUpDown, lang.t("outline.expand_all"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_exp.update(cx, |v, cx| v.expand_all(cx));
                 this.focus(window, cx);
@@ -2634,8 +2631,7 @@ impl Pane {
         let collapse_all = Button::new("outline-collapse-all")
             .ghost()
             .xsmall()
-            .icon(AssetIcon::ChevronsDownUp)
-            .label(lang.t("outline.collapse_all"))
+            .icon_tip(AssetIcon::ChevronsDownUp, lang.t("outline.collapse_all"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_col.update(cx, |v, cx| v.collapse_all(cx));
                 this.focus(window, cx);
@@ -2643,25 +2639,19 @@ impl Pane {
 
         let flat = self.collection().is_some();
         div()
-            .h(px(widgets::SLIM_BAND))
-            .px_3()
             .flex()
+            .flex_none()
             .items_center()
-            .justify_between()
-            .gap_2()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            .child(div().flex().items_center().gap_1().when(!flat, |d| d.child(expand_all).child(collapse_all)))
-            .child(div().flex().items_center().gap_1().child(open_other).child(columns_menu))
+            .gap_1()
+            .when(!flat, |d| d.child(expand_all).child(collapse_all))
+            .child(open_other)
+            .child(columns_menu)
     }
 
-    fn cards_controls(
-        &self,
-        view: Entity<CardsView>,
-        c: &crate::theme::Chrome,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// The cards' tools, set in the pane header before the view switch:
+    /// the arrangement and its own tools, then the new card, the other pane
+    /// and the card width.
+    fn cards_controls(&self, view: Entity<CardsView>, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let view_for_new = view.clone();
         let layout = self.cards_layout.clamped();
@@ -3046,18 +3036,7 @@ impl Pane {
                 })
         });
 
-        div()
-            .h(px(widgets::SLIM_BAND))
-            .px_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            .child(left)
-            .child(div().flex().items_center().gap_1().children(new_card).child(open_other).child(slider))
+        left.flex_none().children(new_card).child(open_other).child(slider)
     }
 }
 
@@ -3163,36 +3142,39 @@ impl Render for Pane {
             let title = self.render_title(false, cx);
             let view_switch = self.view_switch(cx);
             let controls = self.cards_controls(view.clone(), &c, cx);
+            // The view's tools share the header, parted from the view switch,
+            // so the cards start under one band instead of two.
             let header = header.child(title).child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
+                    .child(controls)
+                    .child(widgets::group_rule(&c))
                     .child(view_switch)
                     .child(menu),
             );
-            return root.child(band(header)).child(controls).child(div().flex_1().min_h_0().child(view));
+            return root.child(band(header)).child(div().flex_1().min_h_0().child(view));
         }
 
         if let PaneContent::Outline { view, .. } = &self.content {
             let view = view.clone();
             let title = self.render_title(false, cx);
             let view_switch = self.view_switch(cx);
-            let controls = self.outline_controls(view.clone(), &c, cx);
+            let controls = self.outline_controls(view.clone(), cx);
             let header = header.child(title).child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
+                    .child(controls)
+                    .child(widgets::group_rule(&c))
                     .child(view_switch)
                     .child(menu),
             );
-            return root
-                .child(band(header))
-                .child(controls)
-                .child(div().flex_1().min_h_0().child(view));
+            return root.child(band(header)).child(div().flex_1().min_h_0().child(view));
         }
 
         if let PaneContent::Compare { view, .. } = &self.content {
@@ -3219,7 +3201,7 @@ impl Render for Pane {
             let view = view.clone();
             let title = self.render_title(false, cx);
             let controls = match &view {
-                Viewer::Image(v) => v.update(cx, |v, cx| v.header_controls(cx)),
+                Viewer::Image(v) => v.update(cx, |v, cx| v.header_controls(!behind, cx)),
                 Viewer::Page(_) => None,
             };
             let header = header

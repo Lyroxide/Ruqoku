@@ -788,9 +788,16 @@ pub fn panel_tab(b: Button, chosen: bool, cx: &App) -> Div {
 /// the dark browns the accent sinks into the raised fill, so it's the text's
 /// own light there.
 pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
+    segment_inked(b, chosen, true, cx)
+}
+
+/// A [`segment`] whose chosen half takes the accent only when `inked`: a
+/// pane's controls are inked while it is the active pane, so the accent
+/// says which pane that is, and sit in the text's own colour behind it.
+pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     let c = crate::theme::chrome(cx);
     let clear = c.track.opacity(0.0);
-    let ink = if c.dark { c.fg } else { c.accent };
+    let ink = if c.dark || !inked { c.fg } else { c.accent };
     // On the dark browns the raised fill is a step lighter again, so the
     // chosen half stands out of the track rather than barely above it.
     let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.12) } else { c.raised };

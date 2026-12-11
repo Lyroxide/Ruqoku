@@ -1301,7 +1301,8 @@ impl TreeView {
             let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
             let selected = self.selection.contains(&id);
             // Among several chosen rows, the one the inspector shows takes
-            // a deeper wash, as its card or row in the pane takes the ring.
+            // the accent ring its card or row takes in the pane: a mark of
+            // another kind than the wash, not a shade of it.
             let focal = self.focal() == Some(&id);
             let shown = self.shown.contains(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
@@ -1391,7 +1392,17 @@ impl TreeView {
                 .gap_1()
                 .text_sm()
                 .cursor_pointer()
-                .when(selected, |d| d.bg(if focal { c.accent.opacity(if c.dark { 0.44 } else { 0.26 }) } else { c.selected }))
+                .when(selected, |d| d.bg(c.selected))
+                .when(focal, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(c.accent.opacity(if c.dark { 0.9 } else { 0.75 })),
+                    )
+                })
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
