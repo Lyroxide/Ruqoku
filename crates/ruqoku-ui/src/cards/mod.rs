@@ -1740,9 +1740,10 @@ impl CardsView {
             });
         }
 
-        // Selection is a ring standing just off the card, clear of the
-        // label's stripe on its edge, as a focus ring stands off a control.
-        let off = px(4.0);
+        // Selection is a ring standing off the card, clear of the label's
+        // stripe on its edge by a gap wider than the ring, as a focus ring
+        // stands off a control, so the two never read as one thick edge.
+        let off = px(6.0);
         let ring = (drop_at == Some(DropAt::Into) || selected).then(|| {
             div()
                 .absolute()

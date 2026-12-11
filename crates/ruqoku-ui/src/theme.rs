@@ -53,9 +53,13 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     let mut a: Hsla = rgb(accent).into();
     if dark {
         // Lifted on dark surfaces, where the same shade sinks into them, and
-        // quieter, so a filled checkbox or button doesn't glare off the browns.
+        // a cool accent quieter, so a filled checkbox or button doesn't glare
+        // off the browns. A warm accent shares their hue and keeps nearly
+        // all of its colour, as a seal's ink on dark wood, or it dulls to a
+        // salmon that reads as neither chosen nor plain.
+        let warm = a.h < 0.15 || a.h > 0.9;
         a.l = (a.l + 0.1).min(0.7);
-        a.s *= 0.72;
+        a.s *= if warm { 0.92 } else { 0.72 };
     }
     Theme::update(cx, |t| {
         washi(t, dark);
@@ -175,7 +179,7 @@ pub fn chrome(cx: &App) -> Chrome {
     // or the wash turns pink.
     let warm = accent.h < 0.15 || accent.h > 0.9;
     let selected = if dark {
-        accent.opacity(if warm { 0.24 } else { 0.28 })
+        accent.opacity(0.28)
     } else if warm {
         accent.opacity(0.13)
     } else {
