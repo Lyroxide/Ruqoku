@@ -2449,7 +2449,7 @@ impl Pane {
         ] {
             let chosen = m == mode;
             group = group.child(
-                widgets::segment_inked(Button::new(id).small().px_2(), chosen, inked, cx)
+                widgets::segment_inked(Button::new(id).xsmall().px_2(), chosen, inked, cx)
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))
                     .tooltip(tip.clone())
@@ -2504,7 +2504,7 @@ impl Pane {
         let weak = cx.entity().downgrade();
         Button::new("pane-view")
             .ghost()
-            .small()
+            .xsmall()
             .icon(icon)
             .label(name)
             .tooltip(lang.t("pane.view"))
@@ -2797,7 +2797,15 @@ impl Pane {
                 menu
             });
 
-        let mut left = div().flex().items_center().gap_1().child(options);
+        // Named by what it picks, as the slider is, so the arrangement's
+        // value doesn't read as one more view beside the view switch.
+        let arrangement = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().text_xs().text_color(c.muted).child(lang.t("cards.arrangement_short")))
+            .child(options);
+        let mut left = div().flex().items_center().gap_3().child(arrangement);
 
         match current_arr {
             CardArrangement::Grid => {}

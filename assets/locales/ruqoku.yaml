@@ -335,7 +335,7 @@ export.summary: {en: "{n} files, {chars}", ja: "{n}個のファイル、{chars}"
 export.problems: {en: "{n} problems", ja: "{n}件の問題"}
 export.confirm: {en: "Export…", ja: "書き出す…"}
 export.preview: {en: "Files to write", ja: "書き出されるファイル"}
-export.opening: {en: "Opening of the file", ja: "ファイルの冒頭"}
+export.opening_of: {en: "Opening of {name}", ja: "{name} の冒頭"}
 export.group.text: {en: "Text", ja: "本文"}
 export.group.files: {en: "Files", ja: "ファイル"}
 export.pick: {en: "Export here", ja: "ここに書き出す"}
@@ -775,6 +775,7 @@ cards.n_selected: {en: "{n} selected", ja: "{n}枚を選択中"}
 cards.open_in_other: {en: "Open selection in other pane", ja: "選択したカードを別のペインで開く"}
 cards.width: {en: "Card width", ja: "カードの幅"}
 cards.width_short: {en: "Width", ja: "幅"}
+cards.arrangement_short: {en: "Layout", ja: "配置"}
 cards.options: {en: "Cards options", ja: "カード表示の設定"}
 cards.arrangement_grid: {en: "Grid", ja: "グリッド"}
 cards.arrangement_lanes: {en: "Lanes", ja: "レーン"}

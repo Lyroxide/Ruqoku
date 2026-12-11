@@ -314,7 +314,7 @@ impl Render for ImportDialog {
             .h(px(280.0))
             .py_1();
         let label = |key: &str| div().w(px(150.0)).flex_none().text_sm().text_color(c.muted).child(lang.t(key));
-        let source = widgets::choices(
+        let source = widgets::form_choices(
             "import-source",
             Source::ALL.map(|s| (s, lang.t(s.key()), true)),
             self.choice.source,
@@ -322,7 +322,7 @@ impl Render for ImportDialog {
             |this, v, _, cx| this.set_source(v, cx),
         )
         .aria_label(lang.t("import.source"));
-        let split = widgets::choices(
+        let split = widgets::form_choices(
             "import-split",
             Split::ALL.map(|s| (s, lang.t(s.key()), true)),
             self.choice.split,

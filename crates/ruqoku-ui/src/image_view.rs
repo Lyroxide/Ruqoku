@@ -400,7 +400,7 @@ impl ImageView {
                     .role(Role::RadioGroup)
                     .mr_1()
                     .child(
-                        widgets::segment_inked(Button::new("image-fit").small().px_2(), fit, active, cx)
+                        widgets::segment_inked(Button::new("image-fit").xsmall().px_2(), fit, active, cx)
                             .label(lang.t("image.fit"))
                             .role(Role::RadioButton)
                             .toggled(fit)
@@ -411,7 +411,7 @@ impl ImageView {
                             })),
                     )
                     .child(
-                        widgets::segment_inked(Button::new("image-actual").small().px_2(), actual && !fit, active, cx)
+                        widgets::segment_inked(Button::new("image-actual").xsmall().px_2(), actual && !fit, active, cx)
                             .label(lang.t("image.actual_size"))
                             .role(Role::RadioButton)
                             .toggled(actual && !fit)
@@ -424,7 +424,7 @@ impl ImageView {
             .child(
                 Button::new("image-rotate-left")
                     .ghost()
-                    .small()
+                    .xsmall()
                     .icon_tip(
                         gpui_kit::assets::IconName::RotateCcw,
                         widgets::tip_with_key(cx, "cmd.rotate_image_left", "ruqoku::RotateImageLeft"),
@@ -437,7 +437,7 @@ impl ImageView {
             .child(
                 Button::new("image-rotate-right")
                     .ghost()
-                    .small()
+                    .xsmall()
                     .icon_tip(
                         IconName::RotateCw,
                         widgets::tip_with_key(cx, "cmd.rotate_image_right", "ruqoku::RotateImageRight"),
@@ -562,7 +562,7 @@ impl Render for ImageView {
                         .border_color(c.border)
                         // Lifted off the surround like a print on a table,
                         // so it reads as the item, not as a hole in the pane.
-                        .shadow_md()
+                        .shadow_sm()
                         .into_any_element()
                 }
             },

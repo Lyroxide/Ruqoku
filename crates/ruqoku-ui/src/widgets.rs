@@ -202,6 +202,32 @@ pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm:
         .child(div().flex().gap_2().child(cancel).child(confirm))
 }
 
+/// [`choices`] in body-size type, for a form or dialog whose labels and
+/// fields are set at that size, so the control isn't a step under them.
+pub fn form_choices<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &str,
+    options: impl IntoIterator<Item = (T, String, bool)>,
+    current: T,
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> Stateful<Div> {
+    let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
+    segmented(id, options, current, Span::Form, cx, on)
+}
+
+/// [`named_choices`] in body-size type, as [`form_choices`] is.
+pub fn form_named_choices<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &str,
+    options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
+    current: T,
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> Stateful<Div> {
+    segmented(id, options, current, Span::Form, cx, on)
+}
+
+/// Segments in the chrome's control size, as wide as their labels: for a
+/// header, a toolbar or a sidebar.
 pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
     id: &str,
     options: impl IntoIterator<Item = (T, String, bool)>,
@@ -225,7 +251,7 @@ pub fn wide_choices<V: 'static, T: Copy + PartialEq + 'static>(
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
     let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
-    segmented(id, options, current, true, cx, on)
+    segmented(id, options, current, Span::Wide, cx, on)
 }
 
 pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
@@ -235,17 +261,27 @@ pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
     cx: &Context<V>,
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
-    segmented(id, options, current, false, cx, on)
+    segmented(id, options, current, Span::Chrome, cx, on)
+}
+
+/// How a segmented control sits: in the chrome's control size, in a form's
+/// body size, or in that size spanning the width it is given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Span {
+    Chrome,
+    Form,
+    Wide,
 }
 
 fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
     id: &str,
     options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
     current: T,
-    wide: bool,
+    span: Span,
     cx: &Context<V>,
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
+    let wide = span == Span::Wide;
     let c = crate::theme::chrome(cx);
     let mut d = segment_track(&c)
         .id(SharedString::from(id.to_string()))
@@ -267,7 +303,11 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         d = d.child(
             segment(
                 Button::new(SharedString::from(format!("{id}-{i}")))
-                    .map(|b| if wide { b.small().flex_auto() } else { b.xsmall() })
+                    .map(|b| match span {
+                        Span::Wide => b.small().flex_auto(),
+                        Span::Form => b.small(),
+                        Span::Chrome => b.xsmall(),
+                    })
                     .px_2()
                     .min_w(px(30.0)),
                 sel,

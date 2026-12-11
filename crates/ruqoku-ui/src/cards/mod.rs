@@ -1638,7 +1638,17 @@ impl CardsView {
             // The count and the status keep a common width, so the bars
             // between them start and end together down a run of cards and
             // their lengths compare.
-            .child(div().flex_none().min_w(body_size * 5.8).text_color(count_tone).child(count_label))
+            // The count leads; the target after it steps back, as it's the
+            // same on every card of a run.
+            .child({
+                let count = div().flex_none().min_w(body_size * 5.8).flex().gap_1().text_color(count_tone);
+                match count_label.split_once(" / ") {
+                    Some((n, target)) => count
+                        .child(n.to_string())
+                        .child(div().text_color(count_tone.opacity(0.7)).child(format!("/ {target}"))),
+                    None => count.child(count_label),
+                }
+            })
             .children(progress_bar)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(

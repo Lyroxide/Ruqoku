@@ -1263,7 +1263,7 @@ impl Inspector {
         // block at the end.
         let info = |key: &'static str, name: String, s: String| {
             let value =
-                div().id("value").role(Role::Label).aria_value(s.clone()).text_xs().text_color(c.fg).child(s);
+                div().id("value").role(Role::Label).aria_value(s.clone()).text_sm().text_color(c.fg).child(s);
             div()
                 .id(key)
                 .role(Role::Group)
@@ -1290,7 +1290,7 @@ impl Inspector {
                 .items_center()
                 .gap_2()
                 .child(div().w(px(112.0)).flex_none().child(Input::new(input).small().aria_label(name)))
-                .when(filled, |d| d.child(div().text_xs().text_color(c.muted).child(lang.t("unit.chars_suffix"))))
+                .when(filled, |d| d.child(div().text_sm().text_color(c.muted).child(lang.t("unit.chars_suffix"))))
                 .into_any_element()
         };
         let target_section = (self.one().is_some() && all_have_text).then(|| {
@@ -1529,7 +1529,7 @@ impl Inspector {
             .flex_col()
             .gap_2()
             .child(
-                div().flex().gap_1().child(div().flex_1().child(Input::new(&self.snapshot_title).xsmall())).child(
+                div().flex().gap_1().child(div().flex_1().child(Input::new(&self.snapshot_title).small())).child(
                     Button::new("snap-take")
                         .small()
                         .label(lang.t("cmd.take_snapshot"))

@@ -1690,6 +1690,8 @@ impl OutlineView {
         let accent = c.accent;
         // Bold through the CJK face, the one weight the system UI font
         // can't draw, so the column titles read as a header over the rows.
+        // On the page's own tone over its rule: the sidebar's tone marks
+        // the chapter rows, and a header in it would read as one more.
         let mut row = widgets::strong(
             div()
                 .id("outline-header")
@@ -1700,7 +1702,7 @@ impl OutlineView {
                 .items_center()
                 .border_b_1()
                 .border_color(c.border)
-                .bg(c.sidebar)
+                .bg(c.bg)
                 .text_xs()
                 .text_color(c.muted),
         );
@@ -1849,7 +1851,7 @@ impl OutlineView {
                         let (pct, tone) = target_percent_and_tone(status, c);
                         cell = cell
                             .gap_1p5()
-                            .child(widgets::target_bar(status, Some(64.0), 5.0, c))
+                            .child(div().flex_1().min_w(px(16.0)).max_w(px(64.0)).child(widgets::target_bar(status, None, 5.0, c)))
                             .child(share_slot().text_color(tone).child(format!("{pct}%")));
                     }
                 }
@@ -2435,8 +2437,10 @@ impl OutlineView {
                     let (pct, tone) = target_percent_and_tone(status, c);
                     // A chapter's share is set in weight like its counts.
                     let share = share_slot().text_xs().text_color(tone).child(format!("{pct}%"));
+                    // The bar gives way in a narrow column, so the figure
+                    // after it always shows whole.
                     base.gap_1p5()
-                        .child(widgets::target_bar(status, Some(64.0), 5.0, c))
+                        .child(div().flex_1().min_w(px(16.0)).max_w(px(64.0)).child(widgets::target_bar(status, None, 5.0, c)))
                         .child(if rolled { widgets::strong(share) } else { share })
                         .into_any_element()
                 } else {

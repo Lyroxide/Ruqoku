@@ -165,8 +165,17 @@ pub fn chrome(cx: &App) -> Chrome {
     let dark = t.mode.is_dark();
     let raised: Hsla = if dark { rgb(0x3B3730).into() } else { rgb(0xFFFEFB).into() };
     // A wash of the accent, stronger on the dark browns, where a step of
-    // brown alone reads as disabled rather than chosen.
-    let selected = accent.opacity(if dark { 0.28 } else { 0.14 });
+    // brown alone reads as disabled rather than chosen. On the light paper
+    // a thin wash of the accent itself greys out against the warm ground,
+    // so it's a brighter, purer shade of its hue, which stays blue there.
+    let selected = if dark {
+        accent.opacity(0.28)
+    } else {
+        let mut pure = accent;
+        pure.s = (pure.s * 1.4).min(0.75);
+        pure.l = 0.55;
+        pure.opacity(0.17)
+    };
     Chrome {
         bg: t.colors.background,
         surround: t.colors.muted,

@@ -7,7 +7,7 @@ use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
@@ -24,7 +24,7 @@ use crate::actions::*;
 use crate::notices::Jump;
 use crate::posting::{problem_line, problem_text};
 use crate::project::ExportText;
-use crate::theme::chrome;
+use crate::theme::{Chrome, chrome};
 use crate::widgets;
 
 /// The separator lines offered beside the free-text field, none first.
@@ -219,9 +219,47 @@ impl ExportDialog {
     /// The first lines of the file the preview shows, as they will be
     /// written, once the files are made.
     pub fn opening(&self) -> Option<Vec<String>> {
+        Some(opening_lines(&self.peeked()?.text))
+    }
+
+    /// The file the preview shows the opening of, once the files are made.
+    fn peeked(&self) -> Option<&OutFile> {
         let files = self.preview.as_ref()?.files.as_ref().ok()?;
-        let file = files.get(self.peek).or_else(|| files.first())?;
-        Some(opening_lines(&file.text))
+        files.get(self.peek).or_else(|| files.first())
+    }
+
+    /// The opening's box: its lines as they will be written, fading out at
+    /// the foot.
+    fn render_opening(&self, lines: Vec<String>, c: &Chrome) -> Div {
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(c.border)
+            .bg(c.bg)
+            .text_sm()
+            .text_color(c.fg)
+            // Lines wrap as they would on a page, so a paragraph's
+            // breaks and ruby past the box's width can be checked; the
+            // box shows as many whole lines as fit.
+            .child(
+                div()
+                    .relative()
+                    .h(px(21.0 * OPENING_LINES as f32))
+                    .overflow_hidden()
+                    .line_height(px(21.0))
+                    .children(lines.into_iter().map(|l| div().min_h(px(21.0)).child(l)))
+                    // The last line fades into the box, so the text reads
+                    // as going on past it rather than cut off.
+                    .child(div().absolute().left_0().right_0().bottom_0().h(px(21.0)).bg(
+                        gpui_kit::linear_gradient(
+                            180.0,
+                            gpui_kit::linear_color_stop(c.bg.opacity(0.0), 0.0),
+                            gpui_kit::linear_color_stop(c.bg, 1.0),
+                        ),
+                    )),
+            )
     }
 
     pub fn choose(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Choice)) {
@@ -421,41 +459,22 @@ impl Render for ExportDialog {
             .px_2();
         // EX-7: the chosen file's opening as it will be written, so the
         // title, separator and notation chosen above show in the text.
+        // Captioned with the file's name, so it's plain which file's text
+        // this is, and the caption parts it from the list above.
+        let caption = self.peeked().map(|f| lang.t_args("export.opening_of", &[("name", &f.name)]));
         let opening = self.opening().filter(|l| !l.is_empty()).map(|lines| {
+            let caption = caption.unwrap_or_default();
             div()
                 .id("export-opening")
                 .role(Role::Group)
-                .aria_label(lang.t("export.opening"))
+                .aria_label(caption.clone())
                 .mx_2()
-                .mt_1()
-                .px_3()
-                .py_2()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(c.border)
-                .bg(c.bg)
-                .text_sm()
-                .text_color(c.fg)
-                // Lines wrap as they would on a page, so a paragraph's
-                // breaks and ruby past the box's width can be checked; the
-                // box shows as many whole lines as fit.
-                .child(
-                    div()
-                        .relative()
-                        .h(px(21.0 * OPENING_LINES as f32))
-                        .overflow_hidden()
-                        .line_height(px(21.0))
-                        .children(lines.into_iter().map(|l| div().min_h(px(21.0)).child(l)))
-                        // The last line fades into the box, so the text reads
-                        // as going on past it rather than cut off.
-                        .child(div().absolute().left_0().right_0().bottom_0().h(px(21.0)).bg(
-                            gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(c.bg.opacity(0.0), 0.0),
-                                gpui_kit::linear_color_stop(c.bg, 1.0),
-                            ),
-                        )),
-                )
+                .mt_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().px_1().text_xs().text_color(widgets::label_ink(&c)).truncate().child(caption))
+                .child(self.render_opening(lines, &c))
         });
         // A label is as tall as its row's control, so the two share a
         // centre line: the fields and menus are small controls, the scope's
@@ -665,7 +684,7 @@ impl Render for ExportDialog {
             .child(
                 Button::new("export-more")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(if more { IconName::ChevronDown } else { IconName::ChevronRight })
                     .label(lang.t("export.more"))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -673,7 +692,7 @@ impl Render for ExportDialog {
                         cx.notify();
                     })),
             )
-            .when(!more, |d| d.child(div().text_xs().text_color(c.muted).child(written_as)));
+            .when(!more, |d| d.child(div().text_sm().text_color(c.muted).child(written_as)));
         // What to export, then how its text is written, then how it's put
         // into files: three groups under hairlines rather than one long stack.
         let group = |heading: &str| {

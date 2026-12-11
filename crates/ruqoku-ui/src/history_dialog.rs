@@ -228,7 +228,7 @@ impl HistoryDialog {
         let axis = |b: Option<&Bucket>| {
             div().text_xs().text_color(c.muted).children(b.map(|b| short_label(self.period, b.start, lang)))
         };
-        let period = widgets::choices(
+        let period = widgets::form_choices(
             "history-period",
             Period::ALL.map(|p| (p, lang.t(p.key()), true)),
             self.period,

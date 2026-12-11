@@ -740,7 +740,7 @@ impl SettingsPage {
         let pid = p.id.clone();
         let (a, b, picker) = (pid.clone(), pid.clone(), colour_state.clone());
         let kinds = [(false, lang.t("focus.backdrop_colour"), true), (true, lang.t("focus.backdrop_image"), true)];
-        let kind = widgets::choices("pbackdrop", kinds, image, cx, move |this, to_image, window, cx| {
+        let kind = widgets::form_choices("pbackdrop", kinds, image, cx, move |this, to_image, window, cx| {
             if to_image {
                 this.choose_backdrop_image(a.clone(), window, cx);
             } else {

@@ -899,7 +899,7 @@ impl SettingsPage {
         on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         let options = options.into_iter().map(|(v, label)| (v, label, true));
-        widgets::choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
+        widgets::form_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
             .justify_end()
             .into_any_element()
     }
@@ -912,7 +912,7 @@ impl SettingsPage {
         on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         let options = options.into_iter().map(|(v, mark, name)| (v, mark.to_string(), Some(name), true));
-        widgets::named_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
+        widgets::form_named_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
             .justify_end()
             .into_any_element()
     }
@@ -2149,7 +2149,7 @@ impl SettingsPage {
             (SessionTargetMode::Daily, lang.t("target.session_daily"), true),
         ];
         let sf_for_mode = self.session_fixed.clone();
-        let mode_control = widgets::choices("tg-session-mode", mode_options, session_mode, cx, move |this, m, window, cx| {
+        let mode_control = widgets::form_choices("tg-session-mode", mode_options, session_mode, cx, move |this, m, window, cx| {
             match m {
                 SessionTargetMode::None => this.update_project_targets(cx, |t| t.session = None),
                 SessionTargetMode::Fixed => {
