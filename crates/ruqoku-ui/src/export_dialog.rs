@@ -34,7 +34,7 @@ const SEPARATOR_PRESETS: [&str; 5] = ["", "＊　＊　＊", "◇　◇　◇", 
 const LABEL_W: gpui_kit::Pixels = px(128.0);
 const ROW: f32 = 24.0;
 /// How many lines of the chosen file the preview shows of its opening.
-const OPENING_LINES: usize = 7;
+const OPENING_LINES: usize = 40;
 
 #[derive(Clone, Debug)]
 pub struct ScopeMember {
@@ -228,10 +228,14 @@ impl ExportDialog {
         files.get(self.peek).or_else(|| files.first())
     }
 
-    /// The opening's box: its lines as they will be written, fading out at
-    /// the foot.
+    /// The opening's box: its lines as they will be written, as many as
+    /// the preview's column has room for, fading out at the foot.
     fn render_opening(&self, lines: Vec<String>, c: &Chrome) -> Div {
         div()
+            .flex_1()
+            .min_h(px(21.0 * 4.0))
+            .flex()
+            .flex_col()
             .px_3()
             .py_2()
             .rounded(px(6.0))
@@ -241,12 +245,12 @@ impl ExportDialog {
             .text_sm()
             .text_color(c.fg)
             // Lines wrap as they would on a page, so a paragraph's
-            // breaks and ruby past the box's width can be checked; the
-            // box shows as many whole lines as fit.
+            // breaks and ruby past the box's width can be checked.
             .child(
                 div()
                     .relative()
-                    .h(px(21.0 * OPENING_LINES as f32))
+                    .flex_1()
+                    .min_h_0()
                     .overflow_hidden()
                     .line_height(px(21.0))
                     .children(lines.into_iter().map(|l| div().min_h(px(21.0)).child(l)))
@@ -470,6 +474,8 @@ impl Render for ExportDialog {
                 .aria_label(caption.clone())
                 .mx_2()
                 .mt_2()
+                .flex_1()
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -569,6 +575,7 @@ impl Render for ExportDialog {
         });
         let scope = div()
             .flex_1()
+            .min_w_0()
             .flex()
             .flex_wrap()
             .items_center()
@@ -577,10 +584,10 @@ impl Render for ExportDialog {
             .children(collection_picker);
         // Long names, and profiles a project may add to, go in menus rather
         // than in segments that would wrap.
-        let menu = |b: AnyElement| div().flex_1().child(b).into_any_element();
+        let menu = |b: AnyElement| div().flex_1().min_w_0().child(b).into_any_element();
         // Every control runs to the same right edge, short values too, so
         // the form keeps one column.
-        let short = |b: AnyElement| div().flex_1().child(b).into_any_element();
+        let short = |b: AnyElement| div().flex_1().min_w_0().child(b).into_any_element();
         let profiles: Vec<(Profile, String)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()))).collect();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
             this.choose(cx, |choice| choice.profile = v)
@@ -635,6 +642,7 @@ impl Render for ExportDialog {
         );
         let names = div()
             .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_1()
@@ -706,6 +714,8 @@ impl Render for ExportDialog {
                 .child(widgets::strong(div().text_sm()).child(lang.t(heading)))
         };
         let options = div()
+            .w(px(560.0))
+            .flex_none()
             .px_4()
             .py_3()
             .flex()
@@ -738,7 +748,7 @@ impl Render for ExportDialog {
             // The fields pass Enter on once they have taken it; nothing below may act on it.
             .on_action(|_: &Enter, _, _| {})
             .occlude()
-            .w(px(640.0))
+            .w(px(1000.0))
             .max_w(gpui_kit::relative(0.9))
             .flex()
             .flex_col()
@@ -752,18 +762,27 @@ impl Render for ExportDialog {
                 lang.t("cmd.export"),
                 widgets::close_button("export-close", cx).on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
             ))
-            .child(options)
+            // The settings, and beside them what they make: the files and
+            // the chosen one's opening, as tall as the settings, so the text
+            // can be read as it will be written rather than glimpsed.
+            // The column is laid over the room the settings leave, so its
+            // text never makes the dialog taller than they do.
             .child(
-                div()
-                    .border_t_1()
-                    .border_color(c.border)
-                    .bg(c.sidebar)
-                    .px_2()
-                    .pt_2()
-                    .pb_1()
-                    .child(widgets::section_label(lang.t("export.preview"), &c).px_2().pb_1())
-                    .child(list)
-                    .children(opening),
+                div().flex().child(options).child(
+                    div().flex_1().min_w_0().relative().border_l_1().border_color(c.border).bg(c.sidebar).child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .flex_col()
+                            .px_2()
+                            .pt_3()
+                            .pb_3()
+                            .child(widgets::section_label(lang.t("export.preview"), &c).px_2().pb_1())
+                            .child(list)
+                            .children(opening),
+                    ),
+                ),
             )
             .child(widgets::footer(
                 &c,

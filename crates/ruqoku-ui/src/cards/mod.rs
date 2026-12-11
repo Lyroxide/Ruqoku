@@ -1652,9 +1652,11 @@ impl CardsView {
             .children(progress_bar)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
+                    // Room for a figure and a three-character name, so the
+                    // bars of a row end together whatever each card's stage.
                     widgets::status_pill_at(c, st, rank, count, chip_size * 1.05)
                         .flex_none()
-                        .min_w(chip_size * 4.0)
+                        .min_w(chip_size * 5.0)
                         .justify_end()
                         .text_size(chip_size),
                 )

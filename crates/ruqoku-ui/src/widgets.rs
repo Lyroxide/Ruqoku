@@ -895,11 +895,12 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     b.custom(
         ButtonCustomVariant::new(cx)
             .color(if chosen { lifted } else { clear })
-            // The other half in the text's colour, a little lighter, so it
-            // reads as on offer and not as disabled. On the dark browns light
+            // The other half in the text's colour, lighter, so it reads as
+            // on offer and not as disabled, and a step behind the chosen
+            // half's even where that isn't inked. On the dark browns light
             // text pulls forward, so there it steps further back, or it would
             // outshine the chosen half on its grey.
-            .foreground(if chosen { ink } else { c.fg.opacity(if c.dark { 0.62 } else { 0.86 }) })
+            .foreground(if chosen { ink } else { c.fg.opacity(if c.dark { 0.62 } else { 0.72 }) })
             .hover_foreground(if chosen { ink } else { c.fg })
             .hover(if chosen { lifted } else { c.raised.opacity(0.55) })
             .active(lifted)
