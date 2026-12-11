@@ -540,6 +540,8 @@ impl Workspace {
             // What the page is, parted from how far it has come.
             .child(widgets::group_rule(&c))
             .child(count)
+            // The document's own progress, parted from the sitting's.
+            .child(widgets::group_rule(&c))
             .child(session)
             .child(controls)
             .child(exit);
