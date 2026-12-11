@@ -451,11 +451,6 @@ impl Inspector {
         self.sync_target_inputs(window, cx);
     }
 
-    fn clear_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_meta(MetaChange::Target(None), cx);
-        self.sync_target_inputs(window, cx);
-    }
-
     fn one(&self) -> Option<&ItemId> {
         match self.items.as_slice() {
             [one] => Some(one),
@@ -1281,13 +1276,23 @@ impl Inspector {
                 .child(div().flex_1().min_w_0().child(value))
         };
         let all_have_text = items.iter().all(|it| it.kind.has_text());
-        let any_target = items.iter().any(|it| it.target.is_some());
         let single_target_progress = self.one().and_then(|_| {
             let t = items[0].target?;
             Some(TargetStatus::progress(own?, t.chars(), t.max_chars()))
         });
-        // The unit after a count; an empty field says 'none' instead.
-        let unit = || div().text_xs().text_color(c.muted).child(lang.t("unit.chars_suffix"));
+        // A count's field is as wide as a count, holding the number alone,
+        // with its unit after it outside the field, so the value reads as
+        // typed. An empty field says 'none' instead, with no unit.
+        let counted = |input: &Entity<InputState>, name: String| {
+            let filled = !input.read(cx).value().is_empty();
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(112.0)).flex_none().child(Input::new(input).small().aria_label(name)))
+                .when(filled, |d| d.child(div().text_xs().text_color(c.muted).child(lang.t("unit.chars_suffix"))))
+                .into_any_element()
+        };
         let target_section = (self.one().is_some() && all_have_text).then(|| {
             // TG-5 draws the bar in the status bar, on the card and in the
             // outline; here the target only says when it runs over its limit.
@@ -1307,39 +1312,12 @@ impl Inspector {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(row(
-                    "row-target",
-                    lang.t("inspector.target"),
-                    Input::new(&self.target_chars)
-                        .small()
-                        .aria_label(lang.t("inspector.target"))
-                        .suffix(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .when(!self.target_chars.read(cx).value().is_empty(), |d| d.child(unit()))
-                                .when(any_target, |d| {
-                                d.child(
-                                    Button::new("insp-target-clear")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon_tip(IconName::Close, lang.t("target.clear"))
-                                        .on_click(cx.listener(|this, _, window, cx| this.clear_target(window, cx))),
-                                )
-                            }),
-                        )
-                        .into_any_element(),
-                ))
+                .child(row("row-target", lang.t("inspector.target"), counted(&self.target_chars, lang.t("inspector.target"))))
                 .children(over)
                 .child(row(
                     "row-target-max",
                     lang.t("inspector.target_max"),
-                    Input::new(&self.target_max)
-                        .small()
-                        .aria_label(lang.t("inspector.target_max"))
-                        .when(!self.target_max.read(cx).value().is_empty(), |i| i.suffix(unit()))
-                        .into_any_element(),
+                    counted(&self.target_max, lang.t("inspector.target_max")),
                 ))
         });
         let rule = || div().my_2().h(px(1.0)).bg(c.border);

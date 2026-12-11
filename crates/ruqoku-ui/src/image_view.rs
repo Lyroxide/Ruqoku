@@ -560,6 +560,9 @@ impl Render for ImageView {
                         .h(px(g.shown.1))
                         .border_1()
                         .border_color(c.border)
+                        // Lifted off the surround like a print on a table,
+                        // so it reads as the item, not as a hole in the pane.
+                        .shadow_md()
                         .into_any_element()
                 }
             },

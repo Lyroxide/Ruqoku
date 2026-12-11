@@ -1017,7 +1017,6 @@ target.session_daily: {en: "Daily", ja: "日割"}
 target.document: {en: "Document target", ja: "文書目標"}
 target.set_document: {en: "Set document target", ja: "文書の目標を設定"}
 target.chars_placeholder: {en: "Characters", ja: "文字数"}
-target.clear: {en: "Clear target", ja: "目標を解除"}
 target.no_max: {en: "None", ja: "なし"}
 target.deadline: {en: "Deadline", ja: "締切"}
 target.deadline_invalid: {en: "Use YYYY-MM-DD", ja: "YYYY-MM-DD の形式で入力してください"}

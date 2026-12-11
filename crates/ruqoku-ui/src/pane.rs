@@ -3047,9 +3047,16 @@ impl Pane {
     }
 }
 
-/// The strip over a pane's header, in the accent on the active pane (PN-4):
-/// thick enough to find at a glance beside its neighbours.
-const MARK: f32 = 3.0;
+/// The strip over a pane's header, in the accent on the active pane (PN-4).
+/// It takes this much room above the header, which keeps the header's
+/// height odd as [`widgets::BAND`] is, so its middle falls on a whole pixel
+/// and text sits level with the icons beside it.
+const MARK: f32 = 2.0;
+
+/// How far the active pane's strip reaches over the top of its header,
+/// so it is thick enough to find at a glance beside its neighbours without
+/// moving the header's middle.
+const MARK_OVER: f32 = 1.0;
 
 fn is_container(p: &Project, id: &ItemId) -> bool {
     p.item(id).is_some_and(|it| it.kind != ItemKind::Text || !p.children(id).is_empty())
@@ -3127,9 +3134,10 @@ impl Render for Pane {
             this.focus(window, cx);
             cx.emit(PaneEvent::Dropped(d.items.clone()));
         });
-        let (edge, band_bg) = (c.border, if behind { c.sidebar } else { c.bg });
+        let (edge, band_bg, marked) = (c.border, if behind { c.sidebar } else { c.bg }, self.marked);
         let band = move |header: Div| {
             div()
+                .relative()
                 .h(px(widgets::BAND - MARK))
                 .flex_none()
                 .px_3()
@@ -3139,6 +3147,7 @@ impl Render for Pane {
                 .on_drop(drop)
                 .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
                 .child(header)
+                .when(marked, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(MARK_OVER)).bg(accent)))
         };
         let root = root.child(div().h(px(MARK)).flex_none().bg(if self.marked {
             c.accent

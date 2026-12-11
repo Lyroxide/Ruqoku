@@ -2141,7 +2141,7 @@ impl OutlineView {
                         .line_height(px(SYNOPSIS_LINE))
                         // Content, a shade under the title, as on a card: not
                         // the muted grey of headings and hints.
-                        .text_color(c.fg.opacity(0.72))
+                        .text_color(c.fg.opacity(0.8))
                         .child(syn)
                 });
                 // The chevron and the icon sit on the title's line, not

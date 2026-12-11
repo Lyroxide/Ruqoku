@@ -837,8 +837,8 @@ pub fn panel_tab(b: Button, chosen: bool, cx: &App) -> Div {
 /// Styles `b` as one segment of a segmented control: muted in the track,
 /// raised and inked when chosen, so the choice reads at a glance even where
 /// two controls stand side by side. The ink is the accent on light paper; on
-/// the dark browns the accent sinks into the raised fill, so it's the text's
-/// own light there.
+/// the dark browns accent text sinks into the raised fill, so there the fill
+/// takes the accent and the text keeps its own light.
 pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
     segment_inked(b, chosen, true, cx)
 }
@@ -851,8 +851,13 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     let clear = c.track.opacity(0.0);
     let ink = if c.dark || !inked { c.fg } else { c.accent };
     // On the dark browns the raised fill is a step lighter again, so the
-    // chosen half stands out of the track rather than barely above it.
-    let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.2) } else { c.raised };
+    // chosen half stands out of the track rather than barely above it, and
+    // turns to the accent's slate when inked.
+    let lifted = match (c.dark, inked) {
+        (true, true) => blend_hsla(blend_hsla(c.raised, c.fg, 0.2), c.accent, 0.5),
+        (true, false) => blend_hsla(c.raised, c.fg, 0.2),
+        (false, _) => c.raised,
+    };
     b.custom(
         ButtonCustomVariant::new(cx)
             .color(if chosen { lifted } else { clear })
