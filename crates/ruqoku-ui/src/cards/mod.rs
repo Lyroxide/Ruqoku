@@ -1364,11 +1364,12 @@ impl CardsView {
         let label_mode = settings.cards_label;
         let freeform_mode = self.board.arrangement == CardArrangement::Freeform;
 
-        let (title_text, title_empty, kind, label_color, keywords, drag_label) = {
+        let (title_text, title_empty, kind, label_color, label_name, keywords, drag_label) = {
             let p = self.project.read(cx).project();
             let it = p.item(id)?;
-            let label_color =
-                it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
+            let label = it.label.as_deref().and_then(|l| p.manifest().label(l));
+            let label_color = label.and_then(|l| parse_hex(&l.color));
+            let label_name = label.map(|l| SharedString::from(l.name.clone())).filter(|n| !n.trim().is_empty());
             let keywords: Vec<String> = it
                 .keywords
                 .iter()
@@ -1380,7 +1381,7 @@ impl CardsView {
                 [one] => p.item(one).map(|i| display_title(i, lang)).unwrap_or_default(),
                 many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
             };
-            (display_title(it, lang), it.title.trim().is_empty(), it.kind, label_color, keywords, drag_label)
+            (display_title(it, lang), it.title.trim().is_empty(), it.kind, label_color, label_name, keywords, drag_label)
         };
 
         let (count_label, count_tone, status_name, progress) = self.card_footer_info(id, c, cx);
@@ -1412,10 +1413,11 @@ impl CardsView {
         let body_size = px((13.0 * scale).max(6.0));
         let body_lh_f = (19.0 * scale).max(9.0);
         let body_lh = px(body_lh_f);
-        // Keywords get a row of their own above the footer, taking the
-        // synopsis's bottom padding and a few pixels more.
+        // The label's name and the keywords get a row of their own above the
+        // footer, taking the synopsis's bottom padding and a few pixels more.
         let keyword_h = (13.0 * scale).max(7.0);
-        let keyword_extra = if keywords.is_empty() { 0.0 } else { keyword_h - (6.0 * scale).max(2.0) };
+        let has_meta = label_name.is_some() || !keywords.is_empty();
+        let keyword_extra = if has_meta { keyword_h - (6.0 * scale).max(2.0) } else { 0.0 };
         // As many whole lines of synopsis as the card holds under a one-line
         // title and above the footer, so none is cut through.
         let body_lines = (((h - 86.0 * scale - keyword_extra) / body_lh_f).floor() as usize).max(1);
@@ -1560,7 +1562,7 @@ impl CardsView {
                     .min_h_0()
                     .px(pad_x)
                     .pt(pad_y)
-                    .when(keywords.is_empty(), |d| d.pb(pad_y))
+                    .when(!has_meta, |d| d.pb(pad_y))
                     .child(
                         div()
                             .size_full()
@@ -1595,27 +1597,52 @@ impl CardsView {
         let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
 
-        // §6.2: the keywords on a row of their own above the count, aligned
-        // with the text so the card reads down one edge: a tag, then their
-        // names, muted, cut short with an ellipsis when the card is too
-        // narrow. Their colours belong to the inspector and the lanes.
+        // §6.2: the label's name and the keywords on a row of their own
+        // above the count, aligned with the text so the card reads down one
+        // edge, muted. The label leads, after a dot of its colour as in the
+        // inspector and the outline, so the stripe can be read without a
+        // legend; then a tag and the keywords' names, cut short with an
+        // ellipsis when the card is too narrow. The keywords' colours belong
+        // to the inspector and the lanes.
         // 12 px at the default size: kanji smaller than that lose strokes.
         let chip_size = body_size * (12.0 / 13.0);
-        let keyword_row = (!keywords.is_empty()).then(|| {
+        let gap = px((4.0 * scale).max(2.0));
+        let label_el = label_name.map(|name| {
+            div()
+                .flex_none()
+                .max_w(gpui_kit::relative(0.5))
+                .flex()
+                .items_center()
+                .gap(gap)
+                .when_some(label_color, |d, col| {
+                    d.child(div().flex_none().size(chip_size * (7.0 / 12.0)).rounded_full().bg(col))
+                })
+                .child(div().min_w_0().truncate().child(name))
+        });
+        let keyword_el = (!keywords.is_empty()).then(|| {
             let names: SharedString = keywords.join(&lang.t("common.list_sep")).into();
             div()
                 .id(SharedString::from(format!("card-kw-{id}")))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(gap)
+                .child(Icon::from(gpui_kit::assets::IconName::Tag).size(chip_size).flex_none().text_color(c.muted.opacity(0.8)))
+                .child(div().min_w_0().truncate().child(names.clone()))
+                .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx))
+        });
+        let keyword_row = has_meta.then(|| {
+            div()
                 .flex_none()
                 .h(px(keyword_h))
                 .px(pad_x)
                 .flex()
                 .items_center()
-                .gap(px((4.0 * scale).max(2.0)))
+                .gap(px((10.0 * scale).max(3.0)))
                 .text_size(chip_size)
                 .text_color(c.muted)
-                .child(Icon::from(gpui_kit::assets::IconName::Tag).size(chip_size).flex_none().text_color(c.muted.opacity(0.8)))
-                .child(div().min_w_0().truncate().child(names.clone()))
-                .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx))
+                .children(label_el)
+                .children(keyword_el)
         });
 
         // TG-5: the target's progress as a bar between the count and the

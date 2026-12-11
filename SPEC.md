@@ -883,7 +883,7 @@ Every child of the subject is a **card**. Moving a card moves the manuscript sec
 +--------------------------------------------------------------------------+
 ```
 
-**Card anatomy.** Kind icon and title; the synopsis; a footer with character count (and target when set) and status. The label colours a stripe on the card's leading edge, or tints the whole card (setting). Up to five keywords are named in a muted line above the footer; their colours are shown in the inspector and in lanes, not on the card. An image item shows its picture instead of a synopsis. When the synopsis is empty, the first lines of the document's text are shown greyed as a stand-in; they are not stored as the synopsis.
+**Card anatomy.** Kind icon and title; the synopsis; a footer with character count (and target when set) and status. The label colours a stripe on the card's leading edge, or tints the whole card (setting). The label's name, after a dot of its colour, and up to five keywords are named in a muted line above the footer; the keywords' colours are shown in the inspector and in lanes, not on the card. An image item shows its picture instead of a synopsis. When the synopsis is empty, the first lines of the document's text are shown greyed as a stand-in; they are not stored as the synopsis.
 
 - **CD-1** Card width (slider), aspect ratio (3:2, 4:3, 1:1, 5:3) and spacing are settings per project. Synopsis text is horizontal in v1.
 - **CD-2** Selection: click, `Mod`-click, `Shift`-click, rubber-band drag on empty space, arrow keys. The inspector follows the selection.
