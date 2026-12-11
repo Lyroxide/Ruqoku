@@ -1378,7 +1378,7 @@ impl Inspector {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .when(!self.target_chars.read(cx).value().is_empty(), |d| d.child(unit()))
                                 .when(any_target, |d| {
                                 d.child(

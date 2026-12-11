@@ -725,7 +725,7 @@ cmd.tree_select_up: {en: "Extend selection up", ja: "選択を上に広げる"}
 cmd.tree_select_down: {en: "Extend selection down", ja: "選択を下に広げる"}
 
 # Continuous view (§6.1)
-pane.n_items: {en: "{n} items", ja: "{n}項目"}
+pane.n_items: {en: "{n} selected items", ja: "選択した{n}項目"}
 pane.view_editor: {en: "Editor", ja: "エディタ"}
 pane.view_continuous: {en: "Continuous", ja: "連続"}
 pane.view_cards: {en: "Cards", ja: "カード"}

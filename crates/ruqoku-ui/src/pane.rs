@@ -2277,9 +2277,12 @@ impl Pane {
                         (dot, Some(icon.into()))
                     }
                 },
+                // A selection of several items is no one kind of thing, so
+                // it goes without the folder icon a container has.
                 Subject::Items(items) => match items.as_slice() {
                     [one] if text_kind(one) => (None, Some(IconName::FileText.into())),
-                    _ => (None, Some(IconName::Folder.into())),
+                    [_] => (None, Some(IconName::Folder.into())),
+                    _ => (None, None),
                 },
             },
         };

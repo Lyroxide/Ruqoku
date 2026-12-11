@@ -388,10 +388,11 @@ impl Workspace {
         });
         // Both directions, the current one raised, so the pair reads as a
         // choice and not as a label of the page.
-        let chosen_style =
-            ButtonCustomVariant::new(cx).color(ink.opacity(0.14)).foreground(ink).hover(ink.opacity(0.18)).active(ink.opacity(0.22));
+        // The button paints a custom fill too faintly to see on paper, so
+        // the chosen one's fill is drawn by the box it sits in.
+        let chosen_style = ButtonCustomVariant::new(cx).foreground(ink).hover(ink.opacity(0.06)).active(ink.opacity(0.1));
         let other_style = ButtonCustomVariant::new(cx)
-            .foreground(ink.opacity(0.45))
+            .foreground(ink.opacity(0.6))
             .hover_foreground(ink)
             .hover(ink.opacity(0.1))
             .active(ink.opacity(0.18));
@@ -403,7 +404,7 @@ impl Workspace {
         ] {
             let chosen = m == mode;
             let pane = pane.clone();
-            mode_pair = mode_pair.child(
+            mode_pair = mode_pair.child(div().rounded_md().when(chosen, |d| d.bg(ink.opacity(0.12))).child(
                 Button::new(id)
                     .custom(if chosen { chosen_style } else { other_style })
                     .small()
@@ -417,7 +418,7 @@ impl Workspace {
                             pane.update(cx, |p, cx| p.toggle_mode(cx));
                         }
                     }),
-            );
+            ));
         }
         let zoom_by = |step: f32| {
             let editor = editor.clone();

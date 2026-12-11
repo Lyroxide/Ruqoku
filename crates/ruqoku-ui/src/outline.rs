@@ -1683,19 +1683,22 @@ impl OutlineView {
         let manifest = self.project.read(cx).project().manifest().clone();
         let view_id = cx.entity_id();
         let accent = c.accent;
-        let mut row = div()
-            .id("outline-header")
-            .h(px(HEADER_HEIGHT))
-            .flex_none()
-            .w_full()
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.sidebar)
-            .text_xs()
-            .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .text_color(c.muted);
+        // Bold through the CJK face, the one weight the system UI font
+        // can't draw, so the column titles read as a header over the rows.
+        let mut row = widgets::strong(
+            div()
+                .id("outline-header")
+                .h(px(HEADER_HEIGHT))
+                .flex_none()
+                .w_full()
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(c.border)
+                .bg(c.sidebar)
+                .text_xs()
+                .text_color(c.muted),
+        );
 
         for (i, spec) in visible.iter().enumerate() {
             let col = &spec.column;
