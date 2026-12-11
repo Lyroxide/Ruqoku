@@ -259,7 +259,7 @@ impl ModeAppearance {
             WritingMode::Horizontal => ModeAppearance {
                 font: FamilyId::default_for(mode),
                 size: 16.0,
-                line_spacing: 1.8,
+                line_spacing: 2.0,
                 letter_spacing: 0.0,
                 fit: true,
                 line_length: 40,

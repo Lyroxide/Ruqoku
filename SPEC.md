@@ -158,6 +158,7 @@ Mobile targets are disabled. No WebAssembly build is produced.
 | D12 | Emphasis marks | Each emphasis span has its own mark; marks are converted to what a site accepts only at export or copy (TY-27, EX-15) | Project owner, 2026-11-12 |
 | D13 | Posting profile | No default. A project lists the sites it is posted to — both, one or none — and the profile is chosen at each copy or export (EX-16) | Project owner, 2026-11-12 |
 | D14 | Ruby longer than its base | **Overhangs neighbouring kana, brackets, commas and full stops** by up to one ruby character, as in JLREQ, instead of spreading the base; never kanji, another ruby or a line edge (TY-15) | Project owner, 2026-12-11 |
+| D15 | Horizontal line spacing | **2.0** by default, where vertical writing keeps 1.8, so ruby over a horizontal line keeps clear of the line above (TY-3) | Project owner, 2026-12-11 |
 
 ---
 
@@ -521,7 +522,7 @@ Each text pane is in one of two modes, switched with the 縦 / 横 toggle in the
 
 - **TY-1** The line length is measured in full-width characters (字詰め). It is either **fixed** at *N* characters or **fit to pane** with an upper limit of *N*. Defaults: vertical — fit to pane, limit 40; horizontal — fit to pane, limit 40. Range 10–80.
 - **TY-2** The text block is centred in the pane across the line direction (horizontally for horizontal writing). In vertical writing lines start a fixed margin below the pane header and the block begins at the right edge with a margin.
-- **TY-3** The line pitch (行送り) is the font size multiplied by the line-spacing setting (default 1.8, range 1.5–3.0). The pitch is constant: lines do not move apart when ruby or emphasis marks appear.
+- **TY-3** The line pitch (行送り) is the font size multiplied by the line-spacing setting (default 1.8 in vertical writing and 2.0 in horizontal, range 1.5–3.0). Horizontal lines stand a little further apart, so ruby over a line keeps clear of the line above it. The pitch is constant: lines do not move apart when ruby or emphasis marks appear.
 - **TY-30** Ruby and emphasis marks live in the gap between lines, whose size is the pitch minus one em. They are set at 50% of the base size (TY-14, TY-17) and, for every font, are confined to that gap: if a font's ruby glyphs would extend past the gap (unusual metrics in an imported or fallback font), they are scaled down until they fit. Annotations therefore never touch the neighbouring line, whatever the font.
 - **TY-4** Paragraph spacing is zero. Blank lines are real empty paragraphs.
 - **TY-5** Text is set solid (ベタ組み) with no justification. Line ends are ragged where proportional or half-width characters occur. Letter spacing is a setting (default 0, range 0–0.2 em).
@@ -782,7 +783,7 @@ Settings in this section affect the editor only. They never alter the stored tex
 |---|---|---|---|
 | Font family | Yes | Noto Serif JP / Noto Serif JP | Bundled and imported fonts (§18) |
 | Font size | Yes | 18 px / 16 px | 10–48 px |
-| Line spacing | Yes | 1.8 / 1.8 | 1.5–3.0 |
+| Line spacing | Yes | 1.8 / 2.0 | 1.5–3.0 |
 | Letter spacing | Yes | 0 / 0 | 0–0.2 em |
 | Line length | Yes | fit, max 40 / fit, max 40 | 10–80 characters |
 | Editor palette | No | Paper (light theme), Dark (dark theme) | §4.11 |
