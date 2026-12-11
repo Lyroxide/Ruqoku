@@ -2631,7 +2631,7 @@ impl Pane {
         let expand_all = Button::new("outline-expand-all")
             .ghost()
             .xsmall()
-            .icon(AssetIcon::ChevronsUpDown)
+            .icon(AssetIcon::ListChevronsUpDown)
             .label(lang.t("outline.expand_all"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_exp.update(cx, |v, cx| v.expand_all(cx));
@@ -2640,7 +2640,7 @@ impl Pane {
         let collapse_all = Button::new("outline-collapse-all")
             .ghost()
             .xsmall()
-            .icon(AssetIcon::ChevronsDownUp)
+            .icon(AssetIcon::ListChevronsDownUp)
             .label(lang.t("outline.collapse_all"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_col.update(cx, |v, cx| v.collapse_all(cx));

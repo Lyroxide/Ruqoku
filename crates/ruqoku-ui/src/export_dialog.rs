@@ -254,9 +254,9 @@ impl ExportDialog {
                     .overflow_hidden()
                     .line_height(px(21.0))
                     .children(lines.into_iter().map(|l| div().min_h(px(21.0)).child(l)))
-                    // The last line fades into the box, so the text reads
+                    // The last lines fade into the box, so the text reads
                     // as going on past it rather than cut off.
-                    .child(div().absolute().left_0().right_0().bottom_0().h(px(21.0)).bg(
+                    .child(div().absolute().left_0().right_0().bottom_0().h(px(42.0)).bg(
                         gpui_kit::linear_gradient(
                             180.0,
                             gpui_kit::linear_color_stop(c.bg.opacity(0.0), 0.0),
@@ -585,9 +585,10 @@ impl Render for ExportDialog {
         // Long names, and profiles a project may add to, go in menus rather
         // than in segments that would wrap.
         let menu = |b: AnyElement| div().flex_1().min_w_0().child(b).into_any_element();
-        // Every control runs to the same right edge, short values too, so
-        // the form keeps one column.
-        let short = |b: AnyElement| div().flex_1().min_w_0().child(b).into_any_element();
+        // A count, an encoding or a short line is set in a control sized
+        // to such values, so the long menus above read as the choices with
+        // names to them.
+        let short = |b: AnyElement| div().w(px(176.0)).flex_none().child(b).into_any_element();
         let profiles: Vec<(Profile, String)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()))).collect();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
             this.choose(cx, |choice| choice.profile = v)

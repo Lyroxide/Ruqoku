@@ -883,15 +883,17 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
 pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     let c = crate::theme::chrome(cx);
     let clear = c.track.opacity(0.0);
-    let ink = if c.dark || !inked { c.fg } else { c.accent };
-    // On the dark browns the raised fill is a step lighter again, so the
-    // chosen half stands out of the track rather than barely above it, and
-    // turns to the accent's slate when inked.
-    let lifted = match (c.dark, inked) {
-        (true, true) => blend_hsla(blend_hsla(c.raised, c.fg, 0.2), c.accent, 0.35),
-        (true, false) => blend_hsla(c.raised, c.fg, 0.2),
-        (false, _) => c.raised,
+    // Inked, the chosen half's text takes the accent in both themes, as a
+    // chip of paper with blue on it; on the dark browns the accent is
+    // lightened toward the text, or it would sink into the chip.
+    let ink = match (c.dark, inked) {
+        (_, false) => c.fg,
+        (false, true) => c.accent,
+        (true, true) => blend_hsla(c.accent, c.fg, 0.45),
     };
+    // On the dark browns the raised fill is a step lighter again, so the
+    // chosen half stands out of the track rather than barely above it.
+    let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.2) } else { c.raised };
     b.custom(
         ButtonCustomVariant::new(cx)
             .color(if chosen { lifted } else { clear })

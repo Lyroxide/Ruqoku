@@ -316,7 +316,7 @@ export.split.top_level: {en: "One per top-level item", ja: "最上位の項目�
 export.split.second_level: {en: "One per item at depth 2", ja: "2階層目の項目ごと"}
 export.split.document: {en: "One per document", ja: "文書ごと"}
 export.names: {en: "File names", ja: "ファイル名"}
-export.names_hint: {en: "{n} is the file’s number, {title} its title, {parent} the title above it", ja: "{n}は番号、{title}はタイトル、{parent}は一つ上の項目のタイトルになります"}
+export.names_hint: {en: "{n} is the file’s number, {title} its title, {parent} the title above it", ja: "{n}は番号、{title}はタイトル、{parent}は親項目のタイトル"}
 export.names_empty: {en: "Type a file name", ja: "ファイル名を入力してください"}
 export.titles: {en: "Titles", ja: "タイトル"}
 export.titles.omit: {en: "Omit", ja: "書かない"}
