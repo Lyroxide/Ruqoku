@@ -157,6 +157,7 @@ Mobile targets are disabled. No WebAssembly build is produced.
 | D11 | Fonts in the manuscript editor | Bundled, user-imported and system-installed fonts. In every case the text engine works from the font file itself (§18) | Project owner, 2026-11-12 (system fonts); design (the engine needs the font bytes) |
 | D12 | Emphasis marks | Each emphasis span has its own mark; marks are converted to what a site accepts only at export or copy (TY-27, EX-15) | Project owner, 2026-11-12 |
 | D13 | Posting profile | No default. A project lists the sites it is posted to — both, one or none — and the profile is chosen at each copy or export (EX-16) | Project owner, 2026-11-12 |
+| D14 | Ruby longer than its base | **Overhangs neighbouring kana, brackets, commas and full stops** by up to one ruby character, as in JLREQ, instead of spreading the base; never kanji, another ruby or a line edge (TY-15) | Project owner, 2026-12-11 |
 
 ---
 
@@ -540,8 +541,8 @@ Each text pane is in one of two modes, switched with the 縦 / 横 toggle in the
 **Ruby**
 
 - **TY-14** Ruby text is set at 50% of the base font size in the same family, on the ruby side of the line (above in horizontal writing, right in vertical writing), touching the base.
-- **TY-15** Version 0.1 lays out every ruby span as **group ruby**: the ruby text is centred over its base as one unit. If the ruby is longer than the base, the base's advance grows to the ruby's length and the base text is centred in it, so neighbouring characters move apart. If the ruby is shorter, it is centred.
-- **TY-16** Distributing short ruby with 1-2-1 spacing, letting ruby overhang neighbouring kana, and per-character (mono) ruby layout are `[Later]`. Mono ruby can already be expressed by giving each base character its own span.
+- **TY-15** Version 0.1 lays out every ruby span as **group ruby**: the ruby text is centred over its base as one unit. If the ruby is shorter, it is centred. If the ruby is longer, it may overhang each neighbouring character by up to one ruby character (half an em of the base), following JLREQ; the base's advance grows only by what the neighbours do not take, and the base text is centred under the ruby, so neighbouring characters move apart only by that remainder. A neighbour takes overhang if it is kana (hiragana, katakana, small kana or `ー`), or a full-width bracket, comma or full stop (`、` `。` `，` `．`) on either side. It takes none if it is kanji (Appendix A, so `ヶ` too), another span's base, any other character, or a character carrying an emphasis mark. A character between two long rubies is shared between them so that their texts stay at least half a ruby character apart. Ruby therefore never meets another ruby or a mark. Overhang never crosses a line edge: at the start of a line the ruby starts flush with the line, at the end it ends flush with it, and only the other side may overhang.
+- **TY-16** Distributing short ruby with 1-2-1 spacing and per-character (mono) ruby layout are `[Later]`. Mono ruby can already be expressed by giving each base character its own span.
 
 **Emphasis dots**
 
@@ -1855,7 +1856,7 @@ All logic for line breaking, ruby, hit testing and selection is therefore writte
 
 **2. Shape.** Upright runs in vertical mode are shaped top-to-bottom with vertical alternates enabled, giving vertical advances and origins from the font's vertical metrics (or synthesised: advance of one em, glyph centred, when the font has none). Sideways runs and horizontal-in-vertical runs are shaped left-to-right like horizontal text. Horizontal mode shapes everything left-to-right. Ruby text is shaped as its own run at half size in the paragraph's mode.
 
-**3. Measure.** Every cluster gets an inline advance. A ruby span becomes one unbreakable unit whose advance is the larger of its base and its ruby (TY-15). A horizontal-in-vertical run becomes one unit of one em; if its natural width exceeds one em it is set at a proportionally smaller size.
+**3. Measure.** Every cluster gets an inline advance. A ruby span becomes one unbreakable unit whose advance is the larger of its base and its ruby, less whatever overhang its neighbours take (TY-15). A horizontal-in-vertical run becomes one unit of one em; if its natural width exceeds one em it is set at a proportionally smaller size.
 
 **4. Break.** Break opportunities come from the line segmenter at the configured strictness. The engine fills lines greedily to the line length, then applies TY-7 to TY-12. The result is a list of lines, each a range of the paragraph.
 

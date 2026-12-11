@@ -546,8 +546,19 @@ enum UKind {
 #[derive(Clone, Debug)]
 struct Unit {
     clusters: Range<usize>,
+    /// The advance inside a line, where any ruby overhang applies.
     adv: f32,
+    /// How far a ruby overhangs the unit before and the unit after it (TY-15).
+    /// Each is given back to the advance where that side is a line edge.
+    before: f32,
+    after: f32,
     kind: UKind,
+}
+
+impl Unit {
+    fn new(clusters: Range<usize>, adv: f32, kind: UKind) -> Self {
+        Unit { clusters, adv, before: 0.0, after: 0.0, kind }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -588,10 +599,10 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
             // TY-11: a reading too long for the line is squeezed or cut, never the base.
             if base_adv <= style.line_length || end - i < 2 {
                 let fit = fit_ruby(&rs.adv, 0..rs.n(), style.line_length);
-                units.push(Unit {
-                    clusters: i..end,
-                    adv: base_adv.max(fit.advance),
-                    kind: UKind::Ruby {
+                units.push(Unit::new(
+                    i..end,
+                    base_adv.max(fit.advance),
+                    UKind::Ruby {
                         span,
                         ruby: ri,
                         part: fit.part,
@@ -600,7 +611,7 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
                         compress: fit.compress,
                         truncated: fit.truncated,
                     },
-                });
+                ));
             } else {
                 let parts = ((unit / style.line_length).ceil() as usize).clamp(2, end - i);
                 let nb = end - i;
@@ -612,10 +623,10 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
                     let r1 = if p + 1 == parts { nr } else { (nr * (b1 - i) / nb).max(r0) };
                     let badv: f32 = (b0..b1).map(cadv).sum();
                     let fit = fit_ruby(&rs.adv, r0..r1, style.line_length);
-                    units.push(Unit {
-                        clusters: b0..b1,
-                        adv: badv.max(fit.advance),
-                        kind: UKind::Ruby {
+                    units.push(Unit::new(
+                        b0..b1,
+                        badv.max(fit.advance),
+                        UKind::Ruby {
                             span,
                             ruby: ri,
                             part: fit.part,
@@ -624,7 +635,7 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
                             compress: fit.compress,
                             truncated: fit.truncated,
                         },
-                    });
+                    ));
                     r0 = r1;
                 }
             }
@@ -632,18 +643,91 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
             continue;
         }
         match base.kinds[i] {
-            CK::Tab => units.push(Unit { clusters: i..i + 1, adv: 0.0, kind: UKind::Tab }),
+            CK::Tab => units.push(Unit::new(i..i + 1, 0.0, UKind::Tab)),
             CK::Tcy { group } => {
                 let r = base.tcy_groups[group as usize].clone();
-                units.push(Unit { clusters: r.clone(), adv: style.size + ls, kind: UKind::Tcy });
+                units.push(Unit::new(r.clone(), style.size + ls, UKind::Tcy));
                 i = r.end;
                 continue;
             }
-            _ => units.push(Unit { clusters: i..i + 1, adv: cadv(i), kind: UKind::Plain }),
+            _ => units.push(Unit::new(i..i + 1, cadv(i), UKind::Plain)),
         }
         i += 1;
     }
+    overhang(&mut units, para, base, style);
     units
+}
+
+/// Whether ruby may overhang this character (TY-15, JLREQ §3.3): kana,
+/// small kana and the prolonged sound mark, whose reading can't be taken for
+/// the neighbour's own; and full-width brackets, commas and full stops, on
+/// either side of the base: inside a pair the reading crosses the bracket's
+/// ink, outside it the half em of space the bracket or stop leaves beside
+/// the base. Kanji, ヶ and everything else take none.
+fn takes_overhang(c: char) -> bool {
+    let kana = matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | 'ー' | '\u{31F0}'..='\u{31FF}');
+    if kana {
+        return !text::is_kanji(c);
+    }
+    let full_width = !c.is_ascii() && !matches!(c, '‘' | '’' | '“' | '”' | '«' | '»');
+    full_width && (text::is_opening_bracket(c) || text::is_closing_bracket(c) || text::is_hanging(c))
+}
+
+/// Whether a cluster carries its emphasis span's mark (TY-17).
+fn carries_mark(g: &str) -> bool {
+    !text::is_whitespace_cluster(g) && !g.chars().next().is_some_and(text::is_punctuation)
+}
+
+/// TY-15: a ruby longer than its base overhangs each neighbour that takes it
+/// by up to one ruby character, centred on the base as before; only what the
+/// neighbours can't take widens the base. A neighbour that is another ruby's
+/// base or carries an emphasis mark takes none, and one between two rubies is
+/// shared so that their readings stay half a ruby character apart.
+fn overhang(units: &mut [Unit], para: &Paragraph, base: &Shaped, style: &Style) {
+    let mut marked = vec![false; base.n()];
+    for sp in &para.spans {
+        if !matches!(sp.kind, SpanKind::Emphasis(_)) {
+            continue;
+        }
+        let a = base.bounds.partition_point(|&b| b < sp.start);
+        let b = base.bounds.partition_point(|&b| b < sp.end).min(base.n());
+        for (c, m) in marked.iter_mut().enumerate().take(b).skip(a) {
+            *m = carries_mark(&para.text[base.bounds[c]..base.bounds[c + 1]]);
+        }
+    }
+    let takes = |u: &Unit| -> bool {
+        let c = u.clusters.start;
+        matches!(u.kind, UKind::Plain)
+            && !marked[c]
+            && para.text[base.bounds[c]..].chars().next().is_some_and(takes_overhang)
+    };
+    let most = style.ruby_size();
+    let apart = most / 2.0;
+    let wants = |u: &Unit| match u.kind {
+        UKind::Ruby { base_adv, ruby_adv, .. } => ((ruby_adv - base_adv) / 2.0).min(most),
+        _ => 0.0,
+    };
+    // How much of each unit the reading before it already covers.
+    let mut covered = vec![0f32; units.len()];
+    for u in 0..units.len() {
+        let side = wants(&units[u]);
+        if side <= 0.0 {
+            continue;
+        }
+        if u > 0 && takes(&units[u - 1]) {
+            let prev = &units[u - 1];
+            let room = if covered[u - 1] > 0.0 { prev.adv - covered[u - 1] - apart } else { prev.adv };
+            units[u].before = side.min(room).max(0.0);
+        }
+        if u + 1 < units.len() && takes(&units[u + 1]) {
+            let next = &units[u + 1];
+            let shared = units.get(u + 2).is_some_and(|w| wants(w) > 0.0);
+            let room = if shared { (next.adv - apart) / 2.0 } else { next.adv };
+            units[u].after = side.min(room).max(0.0);
+            covered[u + 1] = units[u].after;
+        }
+        units[u].adv -= units[u].before + units[u].after;
+    }
 }
 
 fn fit_ruby(adv: &[f32], part: Range<usize>, line_length: f32) -> FittedRuby {
@@ -739,8 +823,12 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
         let mut pen = 0.0;
         let mut i = start;
         while i < n {
-            let w = width(i, pen);
-            if i > start && (pen + w > limit || opens_divided(i)) {
+            // A ruby overhangs nothing across a line edge (TY-15), so the first
+            // unit has its start side back, and each unit must fit with its end
+            // side back in case it is the last.
+            let lead = if i == start { units[i].before } else { 0.0 };
+            let w = lead + width(i, pen);
+            if i > start && (pen + w + units[i].after > limit || opens_divided(i)) {
                 break;
             }
             pen += w;
@@ -794,7 +882,7 @@ fn position(
         let em_start = li as f32 * style.pitch + gap;
         let first_cluster = boxes.len();
         let mut pen = 0.0f32;
-        for u in &units[ustart..uend] {
+        for (k, u) in units[ustart..uend].iter().enumerate() {
             match &u.kind {
                 UKind::Plain => {
                     let c = u.clusters.start;
@@ -813,13 +901,20 @@ fn position(
                     pen += u.adv;
                 }
                 UKind::Ruby { span: si, ruby, part, base_adv, ruby_adv, compress, truncated } => {
-                    let mut cur = pen + (u.adv - base_adv) / 2.0;
+                    // TY-15: the reading is centred on its base and reaches
+                    // over the neighbours by `before` and `after`, except
+                    // across a line edge, where it is flush with the line.
+                    let full = u.adv + u.before + u.after;
+                    let before = if k == 0 { 0.0 } else { u.before };
+                    let after = if ustart + k + 1 == uend { 0.0 } else { u.after };
+                    let origin = pen - before;
+                    let mut cur = origin + (full - base_adv) / 2.0;
                     for c in u.clusters.clone() {
                         boxes.push(cbox(base, c, li, cur, cur + base.adv[c] + ls));
                         cur += base.adv[c] + ls;
                     }
                     let rs = &rubies[*ruby].1;
-                    let r0 = pen + (u.adv - ruby_adv) / 2.0;
+                    let r0 = origin + (full - ruby_adv) / 2.0;
                     let ruby_em = em_start - ruby_size;
                     let mut rpen = 0.0;
                     let mut starts = vec![0f32; rs.n() + 1];
@@ -855,7 +950,7 @@ fn position(
                         block1: em_start,
                         truncated: *truncated,
                     });
-                    pen += u.adv;
+                    pen += full - before - after;
                 }
             }
         }
@@ -911,9 +1006,7 @@ fn position(
         let b = base.bounds.partition_point(|&b| b < sp.end).min(n);
         #[allow(clippy::needless_range_loop, reason = "`c` indexes the cluster bounds as well as the boxes")]
         for c in a..b {
-            let g = &para.text[base.bounds[c]..base.bounds[c + 1]];
-            let gc = g.chars().next().unwrap_or(' ');
-            if text::is_whitespace_cluster(g) || text::is_punctuation(gc) {
+            if !carries_mark(&para.text[base.bounds[c]..base.bounds[c + 1]]) {
                 continue;
             }
             let bx = &boxes[c];
@@ -1168,12 +1261,179 @@ mod tests {
         assert_eq!(l.rubies.len(), 1);
         let r = &l.rubies[0];
         assert!(r.block1 <= st.pitch - st.size + 0.01 && r.block0 >= 0.0, "ruby in the gap");
-        let p = notation::read_paragraph("｜字《ながいよみ》あ");
+        let p = notation::read_paragraph("｜字《ながいよみ》漢");
         let l = e.layout(&p, &st);
         let c0 = l.clusters[0];
         let c1 = l.clusters[1];
-        assert!(c1.inline0 >= 40.0 - 0.01, "base advance grows to ruby length: {c1:?}");
-        assert!(c0.inline0 > 0.0, "base centred");
+        assert!(close(c1.inline0, 50.0), "beside kanji the base advance grows to ruby length: {c1:?}");
+        assert!(close(c0.inline0, 15.0), "base centred: {c0:?}");
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    /// The inline extents of a ruby span's base and of its reading.
+    fn ruby_extents(l: &ParagraphLayout, p: &Paragraph, span: usize) -> Extents {
+        let sp = &p.spans[span];
+        let cs: Vec<&ClusterBox> =
+            l.clusters.iter().filter(|c| c.start as usize >= sp.start && c.end as usize <= sp.end).collect();
+        let r = l.rubies.iter().find(|r| r.span == span).unwrap();
+        ((cs[0].inline0, cs[cs.len() - 1].inline1), (r.inline0, r.inline1))
+    }
+
+    type Extents = ((f32, f32), (f32, f32));
+
+    fn assert_extents(mode: WritingMode, got: Extents, want: Extents, what: &str) {
+        let ((b0, b1), (r0, r1)) = got;
+        let ((w0, w1), (v0, v1)) = want;
+        let ok = close(b0, w0) && close(b1, w1) && close(r0, v0) && close(r1, v1);
+        assert!(ok, "{mode:?}, {what}: base and ruby {got:?}, want {want:?}");
+    }
+
+    const MODES: [WritingMode; 2] = [WritingMode::Horizontal, WritingMode::Vertical];
+
+    #[test]
+    fn ruby_overhangs_neighbouring_kana() {
+        let e = engine();
+        for mode in MODES {
+            let st = style(&e, mode, 40.0);
+            // しんちゅう is 50 over a 40 base: 5 over each kana, so 真鍮 doesn't spread.
+            let p = notation::read_paragraph("あ｜真鍮《しんちゅう》が");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((20.0, 60.0), (15.0, 65.0)), "between kana");
+            assert!(close(l.clusters[3].inline0, 60.0), "{mode:?}: no gap before が: {:?}", l.clusters);
+            assert!(close(l.lines[0].extent, 80.0));
+            let xs: Vec<f32> = l.glyphs.iter().filter(|g| g.layer == Layer::Ruby).map(|g| g.inline).collect();
+            assert!(xs.iter().all(|&x| (15.0 - 0.01..65.0).contains(&x)), "{mode:?}: ruby glyphs in the box: {xs:?}");
+        }
+    }
+
+    #[test]
+    fn ruby_never_overhangs_kanji() {
+        let e = engine();
+        for mode in MODES {
+            let st = style(&e, mode, 40.0);
+            let p = notation::read_paragraph("漢｜真鍮《しんちゅう》字");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((25.0, 65.0), (20.0, 70.0)), "between kanji");
+            assert!(close(l.clusters[3].inline0, 70.0));
+            // One side kanji, the other kana: the base widens on the kanji side only.
+            let p = notation::read_paragraph("漢｜真鍮《しんちゅう》が");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((25.0, 65.0), (20.0, 70.0)), "kanji, then kana");
+            assert!(close(l.clusters[3].inline0, 65.0), "{mode:?}: が sits under the overhang: {:?}", l.clusters);
+            // ヶ counts as kanji (Appendix A).
+            let p = notation::read_paragraph("一ヶ｜月《つきつき》");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((50.0, 70.0), (40.0, 80.0)), "after ヶ");
+        }
+    }
+
+    #[test]
+    fn ruby_overhang_stops_at_one_ruby_character() {
+        let e = engine();
+        for mode in MODES {
+            let st = style(&e, mode, 40.0);
+            // ながいよみ is 50 over a 20 base: 15 a side, of which the kana take 10.
+            let p = notation::read_paragraph("あ｜字《ながいよみ》い");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((25.0, 45.0), (10.0, 60.0)), "long ruby");
+            assert!(close(l.clusters[2].inline0, 50.0), "{mode:?}: the base widens by the rest: {:?}", l.clusters);
+        }
+    }
+
+    #[test]
+    fn ruby_overhangs_brackets_and_stops_but_no_other_symbol() {
+        let e = engine();
+        for mode in MODES {
+            let st = style(&e, mode, 40.0);
+            let p = notation::read_paragraph("「｜真鍮《しんちゅう》」");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((20.0, 60.0), (15.0, 65.0)), "inside brackets");
+            let p = notation::read_paragraph("あ｜真鍮《しんちゅう》、");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((20.0, 60.0), (15.0, 65.0)), "before a comma");
+            let p = notation::read_paragraph("」｜真鍮《しんちゅう》「");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((20.0, 60.0), (15.0, 65.0)), "outside brackets");
+            let p = notation::read_paragraph("、｜真鍮《しんちゅう》。");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((20.0, 60.0), (15.0, 65.0)), "after a comma");
+            let p = notation::read_paragraph("・｜真鍮《しんちゅう》…");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((25.0, 65.0), (20.0, 70.0)), "middle dot and ellipsis");
+        }
+    }
+
+    #[test]
+    fn ruby_overhang_never_meets_other_annotations() {
+        let e = engine();
+        for mode in MODES {
+            let st = style(&e, mode, 40.0);
+            // Another ruby's base takes no overhang.
+            let p = notation::read_paragraph("｜真鍮《しんちゅう》｜金《きん》");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((5.0, 45.0), (0.0, 50.0)), "before another ruby");
+            assert_extents(mode, ruby_extents(&l, &p, 1), ((50.0, 70.0), (50.0, 70.0)), "the other ruby");
+            // Two readings over one kana share it and stay half a ruby character apart.
+            let p = notation::read_paragraph("｜字《ながいよみ》の｜字《ながいよみ》");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((15.0, 35.0), (0.0, 50.0)), "first of two");
+            assert!(close(l.clusters[1].inline0, 42.5), "{mode:?}: {:?}", l.clusters);
+            assert_extents(mode, ruby_extents(&l, &p, 1), ((70.0, 90.0), (55.0, 105.0)), "second of two");
+            // A kana with an emphasis mark takes none; marked punctuation has no mark and does.
+            let p = notation::read_paragraph("《《あ》》｜真鍮《しんちゅう》《《、》》");
+            let l = e.layout(&p, &st);
+            assert_extents(mode, ruby_extents(&l, &p, 1), ((25.0, 65.0), (20.0, 70.0)), "beside marks");
+            let mark = l.glyphs.iter().find(|g| g.layer == Layer::Mark).unwrap();
+            assert_eq!(mark.cluster, 0);
+            assert!(l.glyphs.iter().filter(|g| g.layer == Layer::Mark).count() == 1);
+        }
+    }
+
+    #[test]
+    fn ruby_sits_flush_with_line_edges() {
+        let e = engine();
+        for mode in MODES {
+            // At a line head the reading starts at the head and overhangs only forward.
+            let st = style(&e, mode, 4.0);
+            let p = notation::read_paragraph("あいう｜真鍮《しんちゅう》え");
+            let l = e.layout(&p, &st);
+            assert_eq!(lines(&l, &p.text), vec!["あいう", "真鍮え"]);
+            assert_eq!(l.rubies[0].line, 1);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((5.0, 45.0), (0.0, 50.0)), "line head");
+            assert!(close(l.clusters[5].inline0, 45.0));
+            // At a line end it ends with the line and overhangs only backward.
+            let st = style(&e, mode, 4.5);
+            let p = notation::read_paragraph("あい｜真鍮《しんちゅう》うえ");
+            let l = e.layout(&p, &st);
+            assert_eq!(lines(&l, &p.text), vec!["あい真鍮", "うえ"]);
+            assert_extents(mode, ruby_extents(&l, &p, 0), ((40.0, 80.0), (35.0, 85.0)), "line end");
+            assert!(close(l.lines[0].extent, 85.0), "{mode:?}: {:?}", l.lines);
+            assert!(l.lines.iter().all(|x| x.extent <= st.line_length + 0.01), "{:?}", l.lines);
+        }
+    }
+
+    #[test]
+    fn carets_and_hits_follow_overhanging_ruby() {
+        let e = engine();
+        for mode in MODES {
+            let st = style(&e, mode, 40.0);
+            let p = notation::read_paragraph("あ｜字《ながいよみ》い");
+            let l = e.layout(&p, &st);
+            let (zi, i) = (p.text.find('字').unwrap(), p.text.find('い').unwrap());
+            assert!(l.clusters.windows(2).all(|w| w[1].inline0 >= w[0].inline1 - 0.01), "{:?}", l.clusters);
+            assert!(close(l.caret(zi, Affinity::Downstream).inline, 25.0));
+            assert!(close(l.caret(i, Affinity::Downstream).inline, 50.0));
+            let em = st.pitch - 4.0;
+            assert_eq!(l.hit(22.0, em).0, zi, "the space before the base belongs to it");
+            assert_eq!(l.hit(47.0, em).0, i, "the space after it to い");
+            assert_eq!(l.hit(5.0, em).0, 0);
+            assert_eq!(l.ruby_at(12.0, st.gap() - 2.0), Some(0), "the overhang over あ hits the reading");
+            let r = l.range_rects(zi..i);
+            assert!(r.len() == 1 && r[0].0 == 0 && close(r[0].1, 25.0) && close(r[0].2, 45.0), "{r:?}");
+        }
     }
 
     #[test]

@@ -214,21 +214,21 @@ ruby span 0 line 0 inline 0.00..60.00 block 6.00..16.00
 
 ## ruby longer than its base
 あ｜字《ながいよみがな》あ
-line 0 0..9 "あ字あ" extent 110.00
+line 0 0..9 "あ字あ" extent 90.00
 cluster 0..3 line 0 inline 0.00..20.00
-cluster 3..6 line 0 inline 45.00..65.00
-cluster 6..9 line 0 inline 90.00..110.00
+cluster 3..6 line 0 inline 35.00..55.00
+cluster 6..9 line 0 inline 70.00..90.00
 glyph base upright face 0 #17596 size 20.00 at 17.60 36.00
-glyph base upright face 0 #4602 size 20.00 at 62.60 36.00
-glyph base upright face 0 #17596 size 20.00 at 107.60 36.00
-glyph ruby upright face 0 #17636 size 10.00 at 28.80 16.00
-glyph ruby upright face 0 #17606 size 10.00 at 38.80 16.00
-glyph ruby upright face 0 #17598 size 10.00 at 48.80 16.00
-glyph ruby upright face 0 #17666 size 10.00 at 58.80 16.00
-glyph ruby upright face 0 #17657 size 10.00 at 68.80 16.00
-glyph ruby upright face 0 #17606 size 10.00 at 78.80 16.00
-glyph ruby upright face 0 #17636 size 10.00 at 88.80 16.00
-ruby span 0 line 0 inline 20.00..90.00 block 6.00..16.00
+glyph base upright face 0 #4602 size 20.00 at 52.60 36.00
+glyph base upright face 0 #17596 size 20.00 at 87.60 36.00
+glyph ruby upright face 0 #17636 size 10.00 at 18.80 16.00
+glyph ruby upright face 0 #17606 size 10.00 at 28.80 16.00
+glyph ruby upright face 0 #17598 size 10.00 at 38.80 16.00
+glyph ruby upright face 0 #17666 size 10.00 at 48.80 16.00
+glyph ruby upright face 0 #17657 size 10.00 at 58.80 16.00
+glyph ruby upright face 0 #17606 size 10.00 at 68.80 16.00
+glyph ruby upright face 0 #17636 size 10.00 at 78.80 16.00
+ruby span 0 line 0 inline 10.00..80.00 block 6.00..16.00
 
 ## ruby divided across lines
 あいう｜一二三四五六七八九十《いちにさんしごろくしちはちきゅうじゅう》え
