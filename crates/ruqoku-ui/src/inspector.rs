@@ -900,7 +900,7 @@ impl Inspector {
         let image = self.one().filter(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Image)).cloned();
         // §4.6: an image item's picture above its synopsis.
         let picture = image.and_then(|id| self.project.update(cx, |m, cx| m.thumb(&id, cx))).map(|thumb| {
-            let frame = div().h(px(160.0)).mx_2().flex_none().relative().flex().items_center().justify_center();
+            let frame = div().h(px(160.0)).flex_none().relative().flex().items_center().justify_center();
             match thumb {
                 Thumb::Ready(path) => frame.child(
                     img(path)
@@ -917,11 +917,10 @@ impl Inspector {
         // §4.6: each text sits on a sheet of the page's tone with a soft
         // edge, as tall as what it holds, so it reads as a field to write in
         // and not as quoted text; the edge firms under the pointer, and the
-        // sheet takes a raised frame while it is edited. The
-        // sheets reach nearly to the panel's edges, so their text, inside a
-        // small field's padding, starts level with the title and the
-        // headings above.
-        let label = |s: String| widgets::section_label(s, &c).pl(px(8.0)).pb_0p5();
+        // sheet takes a raised frame while it is edited. The sheets keep
+        // the panel's margin, as the metadata's fields do, their edges level
+        // with the title and the headings above.
+        let label = |s: String| widgets::section_label(s, &c).pb_0p5();
         let field = |state: &Entity<TextareaState>, name: String| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
             let clear = gpui_kit::transparent_black();
@@ -949,7 +948,7 @@ impl Inspector {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .px_1()
+            .px_3()
             .pt_2()
             .pb_3()
             .gap_1()

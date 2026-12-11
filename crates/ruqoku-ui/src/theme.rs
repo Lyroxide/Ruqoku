@@ -112,9 +112,10 @@ fn washi(t: &mut Theme, dark: bool) {
     k.table_row_border = c(border);
     k.popover = c(popover);
     k.popover_foreground = c(fg);
-    // A field's edge a step darker than a divider, so an empty or plain
-    // value still reads as a field.
-    k.input = c(if dark { 0x6B645A } else { 0xD3CDC1 });
+    // A field's edge a step past a divider, so an empty or plain value
+    // still reads as a field, and no brighter than that on the dark browns,
+    // where it would outshine the text it holds.
+    k.input = c(if dark { 0x5A544B } else { 0xD3CDC1 });
     k.accent = c(hover);
     // Muted, as §4.11 asks of the semantic colours: done work and a met
     // target read as settled, not as an alert.
@@ -125,7 +126,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.secondary_active = c(if dark { 0x3D3832 } else { 0xDAD4C9 });
     k.secondary_foreground = c(fg);
     k.tab_bar = c(side);
-    k.tab_bar_segmented = c(if dark { 0x110F0D } else { 0xD3CBBD });
+    k.tab_bar_segmented = c(if dark { 0x110F0D } else { 0xDCD5C9 });
     k.tab = c(side);
     k.tab_active = c(page);
     k.tab_foreground = c(muted);

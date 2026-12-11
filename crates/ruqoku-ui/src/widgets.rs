@@ -715,18 +715,12 @@ pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
     .into()
 }
 
-/// The tray holding a sidebar band's actions after its tabs: icon buttons
-/// on a faint fill of their own, so they read as tools and never as more
-/// tabs, as a hairline alone between the two did not.
+/// The group holding a sidebar band's actions after its tabs: plain icon
+/// buttons behind a short rule, words on one side and figures on the other,
+/// so they read as tools and never as more tabs, nor, on a fill of their
+/// own, as a toggle held down.
 pub fn band_actions(c: &Chrome) -> Div {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap_0p5()
-        .p_0p5()
-        .rounded_md()
-        .bg(c.fg.opacity(if c.dark { 0.07 } else { 0.05 }))
+    div().flex_none().flex().items_center().gap_0p5().child(group_rule(c).mr_1())
 }
 
 /// The short upright hairline that parts neighbouring groups of controls in
@@ -973,17 +967,18 @@ fn field_select_showing(
     shown: impl IntoElement,
     cx: &App,
 ) -> Button {
-    let c = crate::theme::chrome(cx);
+    let t = gpui_kit::component::ActiveTheme::theme(cx);
     Button::new(id)
         .ghost()
         .small()
         .w_full()
         .dropdown_caret(true)
         .accessibility_label(text.into())
-        // The fill and edge of the text inputs beside it.
-        .bg(c.bg)
+        // The fill and edge of the text inputs beside it, so one form has
+        // one kind of field.
+        .bg(t.input_background())
         .border_1()
-        .border_color(gpui_kit::component::ActiveTheme::theme(cx).input)
+        .border_color(t.input)
         .child(shown)
 }
 
