@@ -1802,6 +1802,7 @@ impl OutlineView {
         let manifest = self.project.read(cx).project().manifest().clone();
         let totals = &self.projection.totals;
         let selected_count = self.selection().len();
+        let total = |figure: String| widgets::strong(div().text_color(c.fg)).child(figure);
 
         let mut row = div()
             .id("outline-footer")
@@ -1842,12 +1843,15 @@ impl OutlineView {
                         cell = cell.child(div().min_w_0().truncate().child(sel_str));
                     }
                 }
+                // The whole's figures as the chapters' sums are set, bold in
+                // the text's ink, so the total never reads as weaker than
+                // its parts above it.
                 OutlineColumn::Chars | OutlineColumn::TotalChars => {
-                    cell = cell.child(i18n::format_int(totals.total_chars));
+                    cell = cell.child(total(i18n::format_int(totals.total_chars)));
                 }
                 OutlineColumn::Target => {
                     if totals.total_target > 0 {
-                        cell = cell.child(i18n::format_int(totals.total_target));
+                        cell = cell.child(total(i18n::format_int(totals.total_target)));
                     }
                 }
                 OutlineColumn::Progress => {
@@ -1857,12 +1861,12 @@ impl OutlineView {
                         cell = cell
                             .gap_1p5()
                             .child(div().flex_1().min_w(px(16.0)).max_w(px(64.0)).child(widgets::target_bar(status, None, 5.0, c)))
-                            .child(share_slot().text_color(tone).child(format!("{pct}%")));
+                            .child(widgets::strong(share_slot().text_color(tone)).child(format!("{pct}%")));
                     }
                 }
                 OutlineColumn::Custom(id) => {
                     if let Some(sum) = totals.custom_sums.get(id.as_ref()) {
-                        cell = cell.child(sum.format_grouped());
+                        cell = cell.child(total(sum.format_grouped()));
                     }
                 }
                 _ => {}
