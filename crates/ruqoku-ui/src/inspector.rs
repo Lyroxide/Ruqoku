@@ -1259,10 +1259,10 @@ impl Inspector {
             }
         }
         // Facts about the item rather than settings of it: a quieter, tighter
-        // block at the end.
+        // block at the end, its values a step behind the fields above.
         let info = |key: &'static str, name: String, s: String| {
             let value =
-                div().id("value").role(Role::Label).aria_value(s.clone()).text_sm().text_color(c.fg).child(s);
+                div().id("value").role(Role::Label).aria_value(s.clone()).text_sm().text_color(c.muted).child(s);
             div()
                 .id(key)
                 .role(Role::Group)

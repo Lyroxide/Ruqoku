@@ -704,13 +704,14 @@ impl Render for ExportDialog {
         // Line endings and encoding are for the odd site or tool that needs
         // them: folded under the file fields with what they are set to.
         let more = self.more;
-        // In the controls' column, where the rows it opens put their fields.
+        // In the labels' column, as a heading over the rows it opens: its
+        // chevron on the labels' edge, the button's own inset drawn back.
         let disclosure = div()
             .flex()
             .items_center()
             .gap_2()
             .h(px(28.0))
-            .pl(LABEL_W + px(8.0))
+            .ml(px(-11.0))
             .child(
                 Button::new("export-more")
                     .ghost()

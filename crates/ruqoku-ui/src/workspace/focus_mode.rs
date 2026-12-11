@@ -365,7 +365,7 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .child(text)
-                    .child(widgets::target_bar(status, Some(48.0), 4.0, &c))
+                    .child(widgets::target_bar(status, Some(64.0), 4.0, &c))
             }
             None => {
                 let text = lang.format_chars(count);
