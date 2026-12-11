@@ -578,8 +578,8 @@ impl Render for ImageView {
                         .h(px(g.shown.1))
                         .border_1()
                         .border_color(c.border)
-                        // Lifted off the surround like a print on a table,
-                        // so it reads as the item, not as a hole in the pane.
+                        // Lifted off the page like a print laid on it, so
+                        // it reads as the item, not as a hole in the pane.
                         .shadow_sm()
                         .into_any_element()
                 }
@@ -598,7 +598,9 @@ impl Render for ImageView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(c.surround)
+            // The page's tone, as an editor's: a pane of another shade
+            // beside it would read as the active one, or the inactive one.
+            .bg(c.bg)
             .when(pannable, |d| d.cursor_grab())
             .child(probe)
             .child(body)

@@ -131,7 +131,7 @@ fn overlay(
             let tone = if crate::theme::chrome(cx).dark {
                 gpui_kit::hsla(30.0 / 360.0, 0.2, 0.05, 0.66)
             } else {
-                gpui_kit::hsla(30.0 / 360.0, 0.06, 0.46, 0.9)
+                gpui_kit::hsla(30.0 / 360.0, 0.06, 0.46, 0.94)
             };
             window.paint_quad(gpui_kit::fill(bounds, tone));
         },
@@ -885,11 +885,11 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     let clear = c.track.opacity(0.0);
     // Inked, the chosen half's text takes the accent in both themes, as a
     // chip of paper with blue on it; on the dark browns the accent is
-    // lightened well toward the text, or it would sink into the chip.
+    // lightened toward the text, or it would sink into the chip.
     let ink = match (c.dark, inked) {
         (_, false) => c.fg,
         (false, true) => c.accent,
-        (true, true) => blend_hsla(c.accent, c.fg, 0.6),
+        (true, true) => blend_hsla(c.accent, c.fg, 0.45),
     };
     // On the dark browns the raised fill is a step lighter, so the chosen
     // half stands out of the track, and no more, so its text stands out of it.

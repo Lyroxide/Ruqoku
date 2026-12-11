@@ -618,8 +618,9 @@ struct AppAssets;
 pub const SEAL_MARK: &str = "ruqoku/seal-mark.svg";
 
 /// The sidebar's and the inspector's switches, each a window with its panel
-/// marked, filled while the panel is shown: the state is in the figure, and
-/// the two read as left and right at a glance.
+/// marked, tinted while the panel is shown: the state is in the figure, the
+/// two read as left and right at a glance, and neither outweighs the line
+/// icons beside them.
 pub const PANEL_LEFT: &str = "ruqoku/panel-left.svg";
 pub const PANEL_LEFT_SHOWN: &str = "ruqoku/panel-left-shown.svg";
 pub const PANEL_RIGHT: &str = "ruqoku/panel-right.svg";

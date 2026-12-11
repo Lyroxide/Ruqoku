@@ -1904,8 +1904,9 @@ impl Render for TreeView {
                 this.leave_filter(window, cx)
             }))
             .child(
+                // The size of the panels' other fields, its text the rows' size.
                 Input::new(&self.filter)
-                    .xsmall()
+                    .small()
                     .cleanable(true)
                     .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
             );

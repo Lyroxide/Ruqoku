@@ -1294,7 +1294,7 @@ impl SettingsPage {
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&search)
-                        .xsmall()
+                        .small()
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
                 ),
@@ -2824,7 +2824,7 @@ impl Render for SettingsPage {
             }))
             .child(
                 Input::new(&self.search)
-                    .xsmall()
+                    .small()
                     .cleanable(true)
                     .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
             );
