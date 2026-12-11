@@ -604,14 +604,18 @@ gpui_kit::assets::icon_assets!(
         Globe,
         Tag,
         CircleDashed,
-        Contrast
+        Contrast,
+        FilePlus,
+        FolderPlus,
+        LogOut
     ]
 );
 
 /// The components' icons, with the Lucide icons Ruqoku adds for image items
 /// and bookmarks (§12.2, §12.3), the pane's views, the trash, zoom and the
 /// outline's expand and collapse, the status bar's language, the cards'
-/// keywords and the stages of a status.
+/// keywords, the stages of a status, the tree's new items and leaving the
+/// project.
 struct AppAssets;
 
 /// Ruqoku's seal, 刻 cut as lines, drawn in the interface (docs/logo.svg).
@@ -740,4 +744,39 @@ pub fn run() {
         .detach();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::assets::IconName;
+
+    /// An icon the kit doesn't bundle and the app doesn't add is drawn as
+    /// nothing, with no error, so every one the app names must load.
+    #[test]
+    fn every_icon_the_app_names_is_bundled() {
+        use IconName::*;
+        let named = [
+            ArrowDown,
+            ArrowUp,
+            Bookmark,
+            Copy,
+            ExternalLink,
+            FilePlus,
+            FolderPlus,
+            Globe,
+            Image,
+            ImageOff,
+            LogOut,
+            RefreshCw,
+            RotateCcw,
+            Tag,
+            Trash,
+            TriangleAlert,
+        ];
+        for icon in named {
+            let path = icon.path();
+            assert!(AppAssets.load(&path).unwrap().is_some(), "{path} is not bundled");
+        }
+    }
 }

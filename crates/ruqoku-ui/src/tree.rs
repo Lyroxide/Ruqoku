@@ -1864,6 +1864,8 @@ impl Render for TreeView {
                 |_, tab, _, cx: &mut Context<Self>| cx.emit(TreeEvent::ShowSidebar(tab)),
                 cx,
             ))
+            // Each new item's figure is a page or a folder with a plus, so the
+            // two read as making one and the folder not as another tab.
             .child(
                 widgets::band_actions(&c)
                     .child(
@@ -1871,7 +1873,7 @@ impl Render for TreeView {
                             .ghost()
                             .xsmall()
                             .icon_tip(
-                                IconName::Plus,
+                                Icon::from(gpui_kit::assets::IconName::FilePlus),
                                 widgets::tip_with_key(cx, "item.new_document", "ruqoku::NewDocument"),
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx))),
@@ -1881,7 +1883,7 @@ impl Render for TreeView {
                             .ghost()
                             .xsmall()
                             .icon_tip(
-                                IconName::Folder,
+                                Icon::from(gpui_kit::assets::IconName::FolderPlus),
                                 widgets::tip_with_key(cx, "item.new_folder", "ruqoku::NewFolder"),
                             )
                             .on_click(

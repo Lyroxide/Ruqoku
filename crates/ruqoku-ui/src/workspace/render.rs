@@ -130,11 +130,13 @@ impl Workspace {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings))),
                     )
                     .child(
+                        // Leaving the project, drawn as a way out: a folder
+                        // would read as opening one.
                         Button::new("tb-close")
                             .ghost()
                             .small()
                             .icon_tip(
-                                IconName::FolderClosed,
+                                Icon::from(gpui_kit::assets::IconName::LogOut),
                                 widgets::tip_with_key(cx, "project.close", "ruqoku::CloseProject"),
                             )
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close))),
@@ -366,8 +368,11 @@ impl Workspace {
         // parted from it by a rule; the project's counts close the bar.
         // Its first figure is the one being written to, so it alone is set
         // in the body colour.
+        // On the frame's grey the panels' hairline all but vanishes, so the
+        // bar's rules take a step more ink.
+        let rule = || widgets::group_rule(c).h(px(12.0)).bg(c.muted.opacity(0.35));
         if !readout.is_empty() {
-            left = left.child(widgets::group_rule(c).h(px(12.0)));
+            left = left.child(rule());
             for (i, piece) in readout.into_iter().enumerate() {
                 left = left.child(div().when(i == 0, |d| d.text_color(c.fg)).child(piece));
             }
@@ -419,7 +424,7 @@ impl Workspace {
             );
         // The counts are read while writing; the zoom and language are
         // set now and then, so a rule parts them.
-        right = right.child(widgets::group_rule(c).h(px(12.0)));
+        right = right.child(rule());
         if let Some(zoom) = zoom {
             right = right.child(zoom);
         }
