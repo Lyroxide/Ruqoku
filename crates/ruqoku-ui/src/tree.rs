@@ -1286,6 +1286,12 @@ impl TreeView {
         // While the writer works elsewhere the selection stays in view, a
         // shade lighter, so the pane they work in carries the stronger mark.
         let fill = if self.focus.contains_focused(window, cx) { c.selected } else { c.selected.opacity(0.6) };
+        // Among several chosen rows the accent goes only to the one the
+        // inspector shows, with its ring; the others join it in a neutral
+        // band, so a pane of several items doesn't paint the tree in the
+        // accent from end to end (§4.3).
+        let band = c.fg.opacity(if c.dark { 0.1 } else { 0.065 });
+        let several = self.focal().is_some();
         let dragging = cx.has_active_drag();
         // Whether the rows just above and below the range are chosen, so a
         // run of chosen rows joins into one band across the range's edges.
@@ -1410,7 +1416,7 @@ impl TreeView {
                 .gap_1()
                 .text_sm()
                 .cursor_pointer()
-                .when(selected, |d| d.bg(fill))
+                .when(selected, |d| d.bg(if several && !focal { band } else { fill }))
                 .when(focal, |d| {
                     d.child(
                         div()
