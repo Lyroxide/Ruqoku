@@ -485,6 +485,10 @@ impl EditorView {
             lines: Vec::new(),
             caret: None,
             vertical: self.mode == WritingMode::Vertical,
+            // No deeper than the lead, the room text at rest keeps from the
+            // edge it starts at, so only scrolled text ever fades; a look
+            // sets its text on paper of its own.
+            edge_fade: if look.is_some() { 0.0 } else { g.lead.min(24.0) },
             pending_layout: pending,
         };
         let cull = Bounds::from_corners(

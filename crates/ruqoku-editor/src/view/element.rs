@@ -67,6 +67,9 @@ pub(super) struct Frame {
     pub lines: Vec<Stroke>,
     pub caret: Option<(Bounds<Pixels>, Hsla)>,
     pub vertical: bool,
+    /// How deep text scrolled past an edge fades into the background, at
+    /// the two edges the text scrolls through; 0 for none.
+    pub edge_fade: f32,
     pub pending_layout: bool,
 }
 
@@ -277,11 +280,43 @@ impl Element for EditorElement {
             for s in &f.lines {
                 paint_line(window, s, f.vertical);
             }
+            if let Some((b, c)) = f.bg
+                && f.edge_fade > 0.0
+                && b == bounds
+            {
+                paint_edge_fades(window, bounds, c, f.edge_fade, f.vertical);
+            }
             if let Some((r, c)) = f.caret {
                 window.paint_quad(fill(r, c));
             }
         });
     }
+}
+
+/// Text scrolled to an edge of the editor fades into the background there,
+/// rather than ending in a line sliced by the pane's header or the status
+/// bar: at the top and bottom of horizontal lines, at the two sides of
+/// vertical columns. The caret is painted over it.
+fn paint_edge_fades(window: &mut Window, bounds: Bounds<Pixels>, c: Hsla, depth: f32, vertical: bool) {
+    let d = px(depth);
+    let (start, end, angle) = if vertical {
+        (
+            Bounds::new(bounds.origin, gpui_kit::size(d, bounds.size.height)),
+            Bounds::new(point(bounds.right() - d, bounds.top()), gpui_kit::size(d, bounds.size.height)),
+            90.0,
+        )
+    } else {
+        (
+            Bounds::new(bounds.origin, gpui_kit::size(bounds.size.width, d)),
+            Bounds::new(point(bounds.left(), bounds.bottom() - d), gpui_kit::size(bounds.size.width, d)),
+            180.0,
+        )
+    };
+    let fade = |from: Hsla, to: Hsla| {
+        gpui_kit::linear_gradient(angle, gpui_kit::linear_color_stop(from, 0.0), gpui_kit::linear_color_stop(to, 1.0))
+    };
+    window.paint_quad(fill(start, fade(c, c.opacity(0.0))));
+    window.paint_quad(fill(end, fade(c.opacity(0.0), c)));
 }
 
 fn paint_invisible(window: &mut Window, inv: &InvisibleDraw) {

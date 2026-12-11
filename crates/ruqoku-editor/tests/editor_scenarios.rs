@@ -217,12 +217,15 @@ impl Ed {
         })
     }
 
+    /// Solid strips across the editor, short of the whole of it: the
+    /// current line's band, not the edges' fades.
     fn bands(&self, cx: &mut TestAppContext) -> Vec<(f32, f32, f32, f32)> {
         self.with(cx, |w, cx| {
             frame(w, cx);
             let k = w.scale_factor();
             w.painted_quads()
                 .iter()
+                .filter(|q| q.background.as_solid().is_some())
                 .map(|q| {
                     let b = q.bounds;
                     (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k)
@@ -798,6 +801,47 @@ fn typewriter_scrolling_waits_for_typing_after_a_click(cx: &mut TestAppContext) 
     ed.type_text(cx, "x");
     let at = ed.caret_line_at(cx, WritingMode::Horizontal);
     assert!((at - SIZE.1 / 2.0).abs() < 1.0, "typing brings the line to the centre: {at}");
+}
+
+#[gpui::test]
+fn text_fades_at_the_edges_it_scrolls_through(cx: &mut TestAppContext) {
+    setup(cx);
+    let body: Vec<String> = (0..200).map(|i| format!("{i}行目")).collect();
+    let m = model(cx, &body.join("\n"), plain_assists());
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.press(cx, "ctrl-home");
+        let fades: Vec<(f32, f32, f32, f32)> = ed.with(cx, |w, cx| {
+            frame(w, cx);
+            let k = w.scale_factor();
+            w.painted_quads()
+                .iter()
+                .filter(|q| q.background.as_solid().is_none())
+                .map(|q| {
+                    let b = q.bounds;
+                    (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k)
+                })
+                .collect()
+        });
+        // Each as (start across, width across, start along, depth along),
+        // "along" being the way the text scrolls.
+        let (edges, across, along): (Vec<_>, _, _) = match mode {
+            WritingMode::Horizontal => (fades.iter().map(|&(x, y, w, h)| (x, w, y, h)).collect(), SIZE.0, SIZE.1),
+            WritingMode::Vertical => (fades.iter().map(|&(x, y, w, h)| (y, h, x, w)).collect(), SIZE.1, SIZE.0),
+        };
+        assert_eq!(edges.len(), 2, "{mode:?}: a fade at each edge the text scrolls through: {fades:?}");
+        let c = ed.caret_rect(cx);
+        // The first line's distance from the edge it starts at.
+        let clear = match mode {
+            WritingMode::Horizontal => c.top().as_f32(),
+            WritingMode::Vertical => SIZE.0 - c.right().as_f32(),
+        };
+        for &(start, width, from, depth) in &edges {
+            assert!(start.abs() < 0.5 && (width - across).abs() < 0.5, "{mode:?}: the fade spans the editor: {fades:?}");
+            assert!(from.abs() < 0.5 || (from + depth - along).abs() < 0.5, "{mode:?}: the fade lies on an edge: {fades:?}");
+            assert!(depth > 0.0 && depth <= clear, "{mode:?}: text at rest is clear of the fade ({clear}): {fades:?}");
+        }
+    }
 }
 
 #[gpui::test]
