@@ -2280,11 +2280,13 @@ impl Pane {
                     }
                 },
                 // A selection of several items is no one kind of thing, so
-                // it goes without the folder icon a container has.
+                // it goes without the folder icon a container has; a list of
+                // chosen items marks it, so its count reads as the items
+                // gathered and not as a folder's name.
                 Subject::Items(items) => match items.as_slice() {
                     [one] if text_kind(one) => (None, Some(IconName::FileText.into())),
                     [_] => (None, Some(IconName::Folder.into())),
-                    _ => (None, None),
+                    _ => (None, Some(gpui_kit::assets::IconName::ListChecks.into())),
                 },
             },
         };

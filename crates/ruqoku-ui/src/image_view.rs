@@ -576,10 +576,12 @@ impl Render for ImageView {
                         .top(px(top))
                         .w(px(g.shown.0))
                         .h(px(g.shown.1))
-                        .border_1()
-                        .border_color(c.border)
                         // Lifted off the page like a print laid on it, so
-                        // it reads as the item, not as a hole in the pane.
+                        // it reads as the item, not as a hole in the pane;
+                        // its edge a shade firmer than the panels' hairline,
+                        // so a picture as pale as the paper keeps its edge.
+                        .border_1()
+                        .border_color(c.fg.opacity(0.14))
                         .shadow_sm()
                         .into_any_element()
                 }
