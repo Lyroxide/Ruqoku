@@ -2030,9 +2030,16 @@ impl Pane {
                     .into_any_element(),
             );
         }
-        let zoom_label = format!("{}%", (editor.read(cx).zoom() * 100.0).round() as i32);
+        // §4.7: only a zoom away from 100% is news, and the click that
+        // resets it is wanted only then.
+        let percent = (editor.read(cx).zoom() * 100.0).round() as i32;
+        if percent == 100 {
+            return (out, None);
+        }
+        let zoom_label = format!("{percent}%");
         let zoom = div()
             .id("pane-zoom")
+            .debug_selector(|| "pane-zoom".into())
             .role(Role::Button)
             .aria_label(zoom_label.clone())
             .cursor_pointer()

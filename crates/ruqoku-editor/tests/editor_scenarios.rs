@@ -1482,10 +1482,12 @@ impl Ed {
         let quads: Vec<(gpui_kit::Hsla, (f32, f32, f32, f32))> = self.with(cx, |w, cx| {
             frame(w, cx);
             let k = w.scale_factor();
+            // The caret is in the accent, which may be a red of its own.
+            let caret: gpui_kit::Hsla = gpui_kit::rgb(cx.global::<EditorConfig>().settings().accent.rgb()).into();
             w.painted_quads()
                 .iter()
                 .filter_map(|q| {
-                    let (b, color) = (q.bounds, q.background.as_solid()?);
+                    let (b, color) = (q.bounds, q.background.as_solid().filter(|c| *c != caret)?);
                     let (left, top) = (b.origin.x.0 / k, b.origin.y.0 / k);
                     Some((color, (left, top, left + b.size.width.0 / k, top + b.size.height.0 / k)))
                 })

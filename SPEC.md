@@ -160,6 +160,10 @@ Mobile targets are disabled. No WebAssembly build is produced.
 | D14 | Ruby longer than its base | **Overhangs neighbouring kana, brackets, commas and full stops** by up to one ruby character, as in JLREQ, instead of spreading the base; never kanji, another ruby or a line edge (TY-15) | Project owner, 2026-12-11 |
 | D15 | Horizontal line spacing | **2.0** by default, where vertical writing keeps 1.8, so ruby over a horizontal line keeps clear of the line above (TY-3) | Project owner, 2026-12-11 |
 | D16 | Size of sesame emphasis marks | **40%** of the base size, where other marks and ruby take 50%, so a sesame mark reads as emphasis and not as a stroke beside the text (TY-17) | Project owner, 2026-12-11 |
+| D17 | Default text size and ruby size | **20 px** vertical, **18 px** horizontal; ruby and marks at 50% of the base, raised toward **10 px** over smaller text but never past 60% of it, so readings stay legible on screen (§5.13, TY-30) | Project owner, 2026-12-11 |
+| D18 | Default accent | **Vermilion (朱)**, which sits with the warm neutrals, in place of blue (§4.11) | Project owner, 2026-12-11 |
+| D19 | Inspector notes | The notes **fill the rest of the Synopsis tab** below the synopsis, which stays as tall as its text (§4.6) | Project owner, 2026-12-11 |
+| D20 | Text zoom in the status bar | Shown **only while it is not 100%** (§4.7) | Project owner, 2026-12-11 |
 
 ---
 
@@ -356,7 +360,7 @@ The inspector shows the **inspected item**: the document being edited in the act
 
 | Tab | Content |
 |---|---|
-| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor, each under its own heading. Each sits on a sheet of the page's tone with a soft edge, as tall as its text (a few lines when empty, scrolling past a cap), and takes a raised frame while it is being edited. For image items the image thumbnail appears above the synopsis. |
+| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor, each under its own heading. Each sits on a sheet of the page's tone with a soft edge and takes a raised frame while it is being edited. The synopsis is as tall as its text (a few lines when empty, scrolling past a cap); the notes fill the rest of the panel below it, never shorter than a few lines, and scroll within it. For image items the image thumbnail appears above the synopsis. |
 | **Metadata** | Label, status, keywords, custom fields, "Include in export", document target, created and modified times, character counts (own and including descendants). |
 | **Snapshots** | The snapshot list for the document with Take, Compare, Restore and Delete (§9). |
 
@@ -370,7 +374,7 @@ One bar at the foot of the window. Left to right:
 - save state ("Saved", "Saving…", or an error with a "Details" link);
 - the active pane's readout: in a text view, the character count of the subject, or of the selection when one exists, with the document target and a progress bar when a target is set (click to set the target), and in Continuous view the number of documents and the title of the one containing the caret; in Cards, the number of cards, their characters and how many are selected; for an image or web page, its summary;
 - the number of active convention warnings in the current document (click to jump to the next);
-- at the trailing end, the session count against the session target, the manuscript count against the manuscript target, the active pane's text zoom (click to reset) and the interface language.
+- at the trailing end, the session count against the session target, the manuscript count against the manuscript target, the active pane's text zoom while it is not 100% (click to reset) and the interface language.
 
 The writing mode isn't repeated here: the pane header's 縦 / 横 toggle shows it.
 
@@ -403,7 +407,7 @@ The application menu contains: **File** (New project, Open project, Open recent,
 ### 4.11 Visual design
 
 - **Tone.** Calm, flat, low contrast in the chrome and high contrast in the text. The editor reads as a sheet of paper on a neutral surround; everything else recedes.
-- **Colour.** One accent colour (user-selectable from eight presets). Label colours are the only other saturated colours in the interface. Semantic colours for success, warning and error are muted.
+- **Colour.** One accent colour (user-selectable from eight presets; vermilion, 朱, by default, which sits with the warm neutrals where a blue would stand apart from them). Label colours are the only other saturated colours in the interface. Semantic colours for success, warning and error are muted.
 - **Shape and spacing.** 6 px corner radius on controls, 8 px on cards and popovers; a 4 px spacing grid; hairline dividers instead of boxes.
 - **Typography.** The interface uses the system UI font with a bundled Japanese sans-serif as the preferred CJK face (§18.5). Interface text is 13–14 px; the editor's typography is independent (§5.13).
 - **Icons.** One outline icon family at 16 px, taken from the component library's default set.
@@ -524,7 +528,7 @@ Each text pane is in one of two modes, switched with the 縦 / 横 toggle in the
 - **TY-1** The line length is measured in full-width characters (字詰め). It is either **fixed** at *N* characters or **fit to pane** with an upper limit of *N*. Defaults: vertical — fit to pane, limit 40; horizontal — fit to pane, limit 40. Range 10–80.
 - **TY-2** The text block is centred in the pane across the line direction (horizontally for horizontal writing). In vertical writing lines start a fixed margin below the pane header and the block begins at the right edge with a margin.
 - **TY-3** The line pitch (行送り) is the font size multiplied by the line-spacing setting (default 1.8 in vertical writing and 2.0 in horizontal, range 1.5–3.0). Horizontal lines stand a little further apart, so ruby over a line keeps clear of the line above it. The pitch is constant: lines do not move apart when ruby or emphasis marks appear.
-- **TY-30** Ruby and emphasis marks live in the gap between lines, whose size is the pitch minus one em. They are set at 50% of the base size, sesame marks at 40% (TY-14, TY-17), and, for every font, are confined to that gap: if a font's ruby glyphs would extend past the gap (unusual metrics in an imported or fallback font), they are scaled down until they fit. Annotations therefore never touch the neighbouring line, whatever the font.
+- **TY-30** Ruby and emphasis marks live in the gap between lines, whose size is the pitch minus one em. They are set at 50% of the base size, raised toward 10 px over smaller text but never past 60% of it, so a reading stays legible on screen; sesame marks take 80% of that (TY-14, TY-17). Whatever the font, they are confined to that gap: if a font's ruby glyphs would extend past the gap (unusual metrics in an imported or fallback font), they are scaled down until they fit. Annotations therefore never touch the neighbouring line, whatever the font.
 - **TY-4** Paragraph spacing is zero. Blank lines are real empty paragraphs.
 - **TY-5** Text is set solid (ベタ組み) with no justification. Line ends are ragged where proportional or half-width characters occur. Letter spacing is a setting (default 0, range 0–0.2 em).
 
@@ -542,13 +546,13 @@ Each text pane is in one of two modes, switched with the 縦 / 横 toggle in the
 
 **Ruby**
 
-- **TY-14** Ruby text is set at 50% of the base font size in the same family, on the ruby side of the line (above in horizontal writing, right in vertical writing), touching the base.
-- **TY-15** Version 0.1 lays out every ruby span as **group ruby**: the ruby text is centred over its base as one unit. If the ruby is shorter, it is centred. If the ruby is longer, it may overhang each neighbouring character by up to one ruby character (half an em of the base), following JLREQ; the base's advance grows only by what the neighbours do not take, and the base text is centred under the ruby, so neighbouring characters move apart only by that remainder. A neighbour takes overhang if it is kana (hiragana, katakana, small kana or `ー`), or a full-width bracket, comma or full stop (`、` `。` `，` `．`) on either side. It takes none if it is kanji (Appendix A, so `ヶ` too), another span's base, any other character, or a character carrying an emphasis mark. A character between two long rubies is shared between them so that their texts stay at least half a ruby character apart. Ruby therefore never meets another ruby or a mark. Overhang never crosses a line edge: at the start of a line the ruby starts flush with the line, at the end it ends flush with it, and only the other side may overhang.
+- **TY-14** Ruby text is set at the ruby size of TY-30 (50% of the base font size, raised over small text) in the same family, on the ruby side of the line (above in horizontal writing, right in vertical writing), touching the base.
+- **TY-15** Version 0.1 lays out every ruby span as **group ruby**: the ruby text is centred over its base as one unit. If the ruby is shorter, it is centred. If the ruby is longer, it may overhang each neighbouring character by up to one ruby character (half an em of the base, or the raised ruby size of TY-30), following JLREQ; the base's advance grows only by what the neighbours do not take, and the base text is centred under the ruby, so neighbouring characters move apart only by that remainder. A neighbour takes overhang if it is kana (hiragana, katakana, small kana or `ー`), or a full-width bracket, comma or full stop (`、` `。` `，` `．`) on either side. It takes none if it is kanji (Appendix A, so `ヶ` too), another span's base, any other character, or a character carrying an emphasis mark. A character between two long rubies is shared between them so that their texts stay at least half a ruby character apart. Ruby therefore never meets another ruby or a mark. Overhang never crosses a line edge: at the start of a line the ruby starts flush with the line, at the end it ends flush with it, and only the other side may overhang.
 - **TY-16** Distributing short ruby with 1-2-1 spacing and per-character (mono) ruby layout are `[Later]`. Mono ruby can already be expressed by giving each base character its own span.
 
 **Emphasis dots**
 
-- **TY-17** Each character of an emphasis span carries one mark, centred on the character on the ruby side, at 50% of the base font size. A sesame mark (`﹅` `﹆`) is set smaller, at 40%, centred on the same point: its teardrop is as heavy as a stroke of the text at 50% and would read as a character rather than as emphasis. Whitespace and punctuation inside the span carry no mark.
+- **TY-17** Each character of an emphasis span carries one mark, centred on the character on the ruby side, at the ruby size (TY-30). A sesame mark (`﹅` `﹆`) is set smaller, at 80% of it (40% of the base), centred on the same point: its teardrop is as heavy as a stroke of the text at the full size and would read as a character rather than as emphasis. Whitespace and punctuation inside the span carry no mark.
 - **TY-18** Ten marks are available — five shapes, each in a filled and an open form:
 
 | Shape | Filled | Open | 日本語 (filled / open) |
@@ -783,7 +787,7 @@ Settings in this section affect the editor only. They never alter the stored tex
 | Setting | Per writing mode | Default (vertical / horizontal) | Range |
 |---|---|---|---|
 | Font family | Yes | Noto Serif JP / Noto Serif JP | Bundled and imported fonts (§18) |
-| Font size | Yes | 18 px / 16 px | 10–48 px |
+| Font size | Yes | 20 px / 18 px | 10–48 px |
 | Line spacing | Yes | 1.8 / 2.0 | 1.5–3.0 |
 | Letter spacing | Yes | 0 / 0 | 0–0.2 em |
 | Line length | Yes | fit, max 40 / fit, max 40 | 10–80 characters |

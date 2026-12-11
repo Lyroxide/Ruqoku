@@ -169,10 +169,15 @@ pub fn chrome(cx: &App) -> Chrome {
     let raised: Hsla = if dark { rgb(0x3B3730).into() } else { rgb(0xFFFEFB).into() };
     // A wash of the accent, stronger on the dark browns, where a step of
     // brown alone reads as disabled rather than chosen. On the light paper
-    // a thin wash of the accent itself greys out against the warm ground,
-    // so it's a brighter, purer shade of its hue, which stays blue there.
+    // a thin wash of a cool accent greys out against the warm ground, so it
+    // takes a brighter, purer shade of its hue, which stays blue there. A
+    // warm accent shares the ground's hue and keeps its own shade, thinner,
+    // or the wash turns pink.
+    let warm = accent.h < 0.15 || accent.h > 0.9;
     let selected = if dark {
-        accent.opacity(0.28)
+        accent.opacity(if warm { 0.24 } else { 0.28 })
+    } else if warm {
+        accent.opacity(0.13)
     } else {
         let mut pure = accent;
         pure.s = (pure.s * 1.4).min(0.75);

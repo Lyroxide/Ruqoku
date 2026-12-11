@@ -93,10 +93,11 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Each text is as tall as what it holds (§4.6), from a few lines for
-        // an empty one to a cap past which it scrolls.
+        // §4.6: the synopsis is as tall as what it holds, from a few lines
+        // for an empty one to a cap past which it scrolls; the notes take
+        // the height they are given, the rest of the panel.
         let synopsis = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12));
-        let notes = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 24));
+        let notes = cx.new(|cx| TextareaState::new(window, cx).rows(3));
         let keyword = cx.new(|cx| InputState::new(window, cx));
         let target_chars = cx.new(|cx| InputState::new(window, cx));
         let target_max = cx.new(|cx| InputState::new(window, cx));
@@ -915,13 +916,15 @@ impl Inspector {
             }
         });
         // §4.6: each text sits on a sheet of the page's tone with the
-        // panels' hairline for an edge, as tall as what it holds, so it reads
-        // as a field to write in and not as quoted text; the edge firms under
-        // the pointer, and the sheet takes a raised frame while it is edited.
+        // panels' hairline for an edge, so it reads as a field to write in
+        // and not as quoted text; the edge firms under the pointer, and the
+        // sheet takes a raised frame while it is edited. The synopsis is as
+        // tall as what it holds; the notes fill the panel below it, a page
+        // to keep writing on rather than a box ending halfway down.
         // The sheets keep the panel's margin, as the metadata's fields do,
         // their edges level with the title and the headings above.
         let label = |s: String| widgets::section_label(s, &c).pb_0p5();
-        let field = |state: &Entity<TextareaState>, name: String| {
+        let field = |state: &Entity<TextareaState>, name: String, fill: bool| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
             let clear = gpui_kit::transparent_black();
             let (sheet, bg, edge) = if focused { (clear, c.raised, c.border) } else { (c.bg, clear, clear) };
@@ -931,16 +934,18 @@ impl Inspector {
                 .border_1()
                 .border_color(if focused { clear } else { c.border })
                 .when(!focused && ready, |d| d.hover(|d| d.border_color(c.muted.opacity(0.45))))
+                .when(fill, |d| d.flex_1().min_h(px(NOTES_LEAST)).flex().flex_col())
                 .child(
-                Textarea::new(state)
-                    .small()
-                    .py(px(6.0))
-                    .aria_label(name)
-                    .bg(bg)
-                    .border_color(edge)
-                    .rounded(px(8.0))
-                    .readonly(!ready),
-            )
+                    Textarea::new(state)
+                        .small()
+                        .py(px(6.0))
+                        .aria_label(name)
+                        .bg(bg)
+                        .border_color(edge)
+                        .rounded(px(8.0))
+                        .when(fill, |t| t.flex_1().h_full())
+                        .readonly(!ready),
+                )
         };
         div()
             .id("inspector-synopsis")
@@ -955,9 +960,9 @@ impl Inspector {
             .children(picture)
             // Each text under a heading of its own, so the two read as a pair.
             .child(label(lang.t("inspector.synopsis")))
-            .child(field(&self.synopsis, lang.t("inspector.synopsis")))
+            .child(field(&self.synopsis, lang.t("inspector.synopsis"), false))
             .child(label(lang.t("inspector.notes")).pt_3())
-            .child(field(&self.notes, lang.t("inspector.notes")))
+            .child(field(&self.notes, lang.t("inspector.notes"), true))
             .into_any_element()
     }
 
@@ -1604,6 +1609,10 @@ fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &
 /// labels at the interface's single weight otherwise read as faint.
 /// The width of a metadata row's label column.
 const LABEL_W: gpui_kit::Pixels = px(104.0);
+
+/// The notes' least height, about five lines, kept when the panel is short
+/// or the synopsis above them long; the panel scrolls past it.
+const NOTES_LEAST: f32 = 120.0;
 
 fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
     div()

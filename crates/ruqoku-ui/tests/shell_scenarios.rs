@@ -340,6 +340,18 @@ fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_status_bar_shows_the_zoom_only_away_from_100(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    assert!(!win.shown(cx, "pane-zoom"), "§4.7: nothing to say at 100%");
+    win.press(cx, "ctrl-=");
+    assert!(win.shown(cx, "pane-zoom"), "a zoomed pane says so");
+    win.press(cx, "ctrl-0");
+    assert!(!win.shown(cx, "pane-zoom"), "and stops once reset");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn split_and_close_panes(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -3423,6 +3435,19 @@ fn comparing_long_versions(cx: &mut TestAppContext) -> (Fixture, Win, Entity<Com
     (f, win, view)
 }
 
+/// Sets the text sizes a test's distances were measured at, so they stay
+/// true whatever the defaults become.
+fn text_sizes(cx: &mut TestAppContext, win: &Win, vertical: f32, horizontal: f32) {
+    cx.update(|cx| {
+        cx.global_mut::<EditorConfig>().update_settings(|s| {
+            s.vertical.size = vertical;
+            s.horizontal.size = horizontal;
+        })
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+}
+
 fn wheel(cx: &mut TestAppContext, win: &Win, (x, y): (f32, f32), forward: f32) {
     win.with(cx, |w, cx| {
         let ev = gpui_kit::ScrollEvent {
@@ -3440,6 +3465,7 @@ fn wheel(cx: &mut TestAppContext, win: &Win, (x, y): (f32, f32), forward: f32) {
 #[gpui::test]
 fn side_by_side_versions_scroll_together(cx: &mut TestAppContext) {
     let (_f, win, view) = comparing_long_versions(cx);
+    text_sizes(cx, &win, 18.0, 16.0);
     let edge = |cx: &mut TestAppContext, side| version(cx, &view, side).read_with(cx, |e, _| e.scroll_pos());
     let put = |cx: &mut TestAppContext, side, para, into| {
         version(cx, &view, side).update(cx, |e, cx| e.scroll_to(ScrollPos { src: 0, para, into }, cx));
@@ -3824,6 +3850,9 @@ fn marks_painted(cx: &mut TestAppContext, win: &Win) -> (usize, usize) {
 #[gpui::test]
 fn the_comparison_follows_typing_in_another_pane_once_it_stops(cx: &mut TestAppContext) {
     let (_f, win, view) = comparing_beside(cx, OLDER, NEWER);
+    // Small enough that each paragraph is one line in half a pane, so each
+    // change is one tint.
+    text_sizes(cx, &win, 18.0, 16.0);
     let header = |cx: &mut TestAppContext| view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars()));
     assert_eq!(header(cx), (Some(3), Some(2)));
     assert_eq!(marks_painted(cx, &win), (1, 2));

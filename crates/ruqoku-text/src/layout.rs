@@ -44,6 +44,9 @@ pub struct Style {
     pub standard_mark: ExplicitMark,
 }
 
+/// The size below which ruby over small text is raised (TY-30).
+pub const RUBY_LEAST: f32 = 10.0;
+
 impl Style {
     pub fn vertical(&self) -> bool {
         self.mode == WritingMode::Vertical
@@ -52,9 +55,12 @@ impl Style {
     pub fn gap(&self) -> f32 {
         (self.pitch - self.size).max(0.0)
     }
-    /// Ruby and emphasis size: half the base, confined to the gap (TY-14, TY-30).
+    /// Ruby and emphasis size: half the base, confined to the gap (TY-14,
+    /// TY-30). Over small text it is raised toward [`RUBY_LEAST`], but never
+    /// past 60% of the base, so a reading stays legible on screen and still
+    /// reads as a reading.
     pub fn ruby_size(&self) -> f32 {
-        (self.size * 0.5).min(self.gap()).max(1.0)
+        (self.size * 0.5).max(RUBY_LEAST.min(self.size * 0.6)).min(self.gap()).max(1.0)
     }
     /// A hash for layout caches.
     pub fn key(&self) -> u64 {

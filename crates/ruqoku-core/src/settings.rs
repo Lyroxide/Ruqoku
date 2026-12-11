@@ -109,11 +109,13 @@ impl Palette {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Accent {
-    #[default]
     Blue,
     Indigo,
     Purple,
     Pink,
+    /// 朱, the default: a vermilion that sits with the paper's warm greys
+    /// as a seal's ink does, where a blue stands apart from them.
+    #[default]
     Red,
     Orange,
     Green,
@@ -137,7 +139,7 @@ impl Accent {
             Accent::Indigo => 0x5B5FC7,
             Accent::Purple => 0x8B5CC6,
             Accent::Pink => 0xC8558F,
-            Accent::Red => 0xC9503F,
+            Accent::Red => 0xB54A32,
             Accent::Orange => 0xD07A2C,
             Accent::Green => 0x3E9A5A,
             Accent::Teal => 0x2C9A97,
@@ -250,7 +252,7 @@ impl ModeAppearance {
         match mode {
             WritingMode::Vertical => ModeAppearance {
                 font: FamilyId::default_for(mode),
-                size: 18.0,
+                size: 20.0,
                 line_spacing: 1.8,
                 letter_spacing: 0.0,
                 fit: true,
@@ -258,7 +260,7 @@ impl ModeAppearance {
             },
             WritingMode::Horizontal => ModeAppearance {
                 font: FamilyId::default_for(mode),
-                size: 16.0,
+                size: 18.0,
                 line_spacing: 2.0,
                 letter_spacing: 0.0,
                 fit: true,
@@ -422,7 +424,7 @@ impl Default for AppSettings {
         AppSettings {
             language: None,
             reopen_last: true,
-            accent: Accent::Blue,
+            accent: Accent::Red,
             theme: ThemeChoice::System,
             vertical: ModeAppearance::default_for(WritingMode::Vertical),
             horizontal: ModeAppearance::default_for(WritingMode::Horizontal),
