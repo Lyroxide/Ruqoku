@@ -345,8 +345,8 @@ glyph base upright face 0 #15272 size 20.00 at 37.60 36.00
 glyph base upright face 0 #12214 size 20.00 at 57.60 36.00
 glyph base upright face 0 #17619 size 20.00 at 77.60 36.00
 glyph base upright face 0 #17669 size 20.00 at 97.60 36.00
-glyph mark upright face 0 #15302 size 10.00 at 13.24 15.98
-glyph mark upright face 0 #15302 size 10.00 at 53.24 15.98
+glyph mark upright face 0 #15302 size 8.00 at 12.60 14.99
+glyph mark upright face 0 #15302 size 8.00 at 52.60 14.99
 
 ## mixed Latin
 日本語とEnglish textの混在。Word
@@ -542,8 +542,8 @@ glyph base upright face 0 #5245 size 20.00 at 17.60 36.00
 glyph base upright face 0 #12214 size 20.00 at 37.60 36.00
 glyph base upright face 0 #17619 size 20.00 at 57.60 36.00
 glyph base upright face 0 #17669 size 20.00 at 77.60 36.00
-glyph mark upright face 0 #15302 size 10.00 at 13.24 15.98
-glyph mark upright face 0 #15302 size 10.00 at 33.24 15.98
+glyph mark upright face 0 #15302 size 8.00 at 12.60 14.99
+glyph mark upright face 0 #15302 size 8.00 at 32.60 14.99
 
 ## emphasis mark ﹆
 ｜強調《﹆》する
@@ -556,8 +556,8 @@ glyph base upright face 0 #5245 size 20.00 at 17.60 36.00
 glyph base upright face 0 #12214 size 20.00 at 37.60 36.00
 glyph base upright face 0 #17619 size 20.00 at 57.60 36.00
 glyph base upright face 0 #17669 size 20.00 at 77.60 36.00
-glyph mark upright face 0 #15303 size 10.00 at 13.66 16.07
-glyph mark upright face 0 #15303 size 10.00 at 33.66 16.07
+glyph mark upright face 0 #15303 size 8.00 at 12.93 15.05
+glyph mark upright face 0 #15303 size 8.00 at 32.93 15.05
 
 ## emphasis mark •
 ｜強調《•》する

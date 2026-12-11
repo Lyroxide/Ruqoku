@@ -997,7 +997,14 @@ fn position(
         let ch = m.char();
         let Some((face, gid)) = faces.iter().find_map(|f| f.glyph_for(ch).map(|g| (f, g))) else { continue };
         let ext = face.font.glyph_metrics().extents(read_fonts::types::GlyphId::new(gid));
-        let s = ruby_size / face.upem;
+        // TY-17: a sesame's teardrop is as heavy as a stroke of the text at
+        // the ruby's size, so it is set a fifth smaller, about the same centre.
+        let mark_size = if matches!(m, ExplicitMark::SesameFilled | ExplicitMark::SesameOpen) {
+            ruby_size * 0.8
+        } else {
+            ruby_size
+        };
+        let s = mark_size / face.upem;
         let (icx, icy) = match ext {
             Some(e) => (e.x_bearing + e.width / 2.0, e.y_bearing - e.height / 2.0),
             None => (face.h_advance(gid) / 2.0, face.upem * 0.38),
@@ -1023,7 +1030,7 @@ fn position(
                 layer: Layer::Mark,
                 face: face.id,
                 glyph: gid,
-                size: ruby_size,
+                size: mark_size,
                 inline,
                 block,
                 cluster: c as u32,
