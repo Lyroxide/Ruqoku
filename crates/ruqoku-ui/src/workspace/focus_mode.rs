@@ -435,41 +435,55 @@ impl Workspace {
                     }),
             ));
         }
-        let zoom_by = |step: f32| {
-            let editor = editor.clone();
-            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                if let Some(e) = &editor {
-                    e.update(cx, |e, cx| {
-                        let z = if step == 0.0 { 1.0 } else { e.zoom() + step };
-                        e.set_zoom(z, cx);
-                    });
-                }
-            }
-        };
+        // The text's size and the page's look live in one menu, so the bar
+        // keeps to what the page is, its direction and the way out; the size
+        // heads the menu as it stands now.
         let current = preset.id.clone();
         let presets: Vec<(String, String)> =
             focus::presets(cx).all().map(|p| (p.id.clone(), p.display_name(lang))).collect();
         let ws = cx.entity().downgrade();
-        let edit = lang.t("focus.edit_presets");
+        let (edit, presets_label) = (lang.t("focus.edit_presets"), lang.t("focus.presets"));
+        let size = lang.t_args("focus.text_size", &[("percent", &format!("{}%", (zoom * 100.0).round() as i32))]);
+        let zooms = [
+            (lang.t("cmd.zoom_in"), 0.1_f32, true),
+            (lang.t("cmd.zoom_out"), -0.1, true),
+            (lang.t("cmd.zoom_reset"), 0.0, (zoom - 1.0).abs() > f32::EPSILON),
+        ];
         let appearance = button("focus-appearance")
             .debug_selector(|| "focus-appearance".into())
             .label(lang.t("focus.appearance"))
+            .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
-                let menu = presets.iter().fold(menu, |menu, (id, name)| {
-                    let (ws, id) = (ws.clone(), id.clone());
-                    menu.item(PopupMenuItem::new(name.clone()).checked(id == current).on_click(move |_, window, cx| {
-                        let _ = ws.update(cx, |ws, cx| ws.choose_preset(id.clone(), window, cx));
+                let menu = zooms.iter().fold(menu.item(PopupMenuItem::label(size.clone())), |menu, (name, step, on)| {
+                    let (editor, step) = (editor.clone(), *step);
+                    menu.item(PopupMenuItem::new(name.clone()).disabled(!on).on_click(move |_, _, cx| {
+                        if let Some(e) = &editor {
+                            e.update(cx, |e, cx| {
+                                let z = if step == 0.0 { 1.0 } else { e.zoom() + step };
+                                e.set_zoom(z, cx);
+                            });
+                        }
                     }))
                 });
+                let menu = presets.iter().fold(
+                    menu.separator().item(PopupMenuItem::label(presets_label.clone())),
+                    |menu, (id, name)| {
+                        let (ws, id) = (ws.clone(), id.clone());
+                        menu.item(PopupMenuItem::new(name.clone()).checked(id == current).on_click(
+                            move |_, window, cx| {
+                                let _ = ws.update(cx, |ws, cx| ws.choose_preset(id.clone(), window, cx));
+                            },
+                        ))
+                    },
+                );
                 let ws = ws.clone();
                 menu.separator().item(PopupMenuItem::new(edit.clone()).on_click(move |_, _, cx| {
                     let _ = ws.update(cx, |_, cx| cx.emit(super::WorkspaceEvent::OpenFocusPresets));
                 }))
             });
         // FM-3: what the page is and how far it has come on the left; the
-        // view's controls gathered on a tray of their own, parted by rules
-        // into mode, zoom and look; and leaving apart from them, at the end.
-        let rule = || widgets::group_rule(&c).mx_1();
+        // view's controls gathered on a tray of their own, parted by a rule
+        // into direction and look; and leaving apart from them, at the end.
         let controls = div()
             .flex()
             .flex_none()
@@ -479,26 +493,7 @@ impl Workspace {
             .rounded_lg()
             .bg(ink.opacity(0.05))
             .child(mode_pair)
-            .child(rule())
-            .child(
-                button("focus-zoom-out")
-                    .icon(IconName::Minus)
-                    .accessibility_label(lang.t("cmd.zoom_out"))
-                    .on_click(zoom_by(-0.1)),
-            )
-            .child(
-                button("focus-zoom")
-                    .label(format!("{}%", (zoom * 100.0).round() as i32))
-                    .accessibility_label(lang.t("cmd.zoom_reset"))
-                    .on_click(zoom_by(0.0)),
-            )
-            .child(
-                button("focus-zoom-in")
-                    .icon(IconName::Plus)
-                    .accessibility_label(lang.t("cmd.zoom_in"))
-                    .on_click(zoom_by(0.1)),
-            )
-            .child(rule())
+            .child(widgets::group_rule(&c).mx_1())
             .child(appearance);
         let exit = button("focus-exit")
             .icon_tip(IconName::Close, widgets::tip_with_key(cx, "focus.exit", "ruqoku::ToggleFocusMode"))

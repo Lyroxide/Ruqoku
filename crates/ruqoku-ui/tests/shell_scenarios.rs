@@ -1873,6 +1873,11 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
         dialog(cx).expect("the dialog is open").read_with(cx, |d, _| d.names()).expect("the files are made")
     };
     assert_eq!(names(cx), ["01_A.txt", "02_B.txt"], "the whole manuscript, a file per top-level item");
+    let opening = |cx: &mut TestAppContext| dialog(cx).unwrap().read_with(cx, |d, _| d.opening()).unwrap();
+    assert_eq!(opening(cx), ["一二三四"], "the first file's opening as it will be written");
+    dialog(cx).unwrap().update(cx, |d, cx| d.peek(1, cx));
+    assert_eq!(opening(cx), ["四五"], "the file chosen in the list");
+    dialog(cx).unwrap().update(cx, |d, cx| d.peek(0, cx));
     dialog(cx).unwrap().update(cx, |d, cx| {
         d.choose(cx, |c| c.files.split = Split::One);
         d.choose(cx, |c| c.files.titles = Titles::Every);

@@ -73,7 +73,7 @@ fn create_and_open_web_novel() {
     assert_eq!(m.label_title, "ラベル");
     assert_eq!(m.labels.len(), 6);
     assert_eq!(m.label("lbl-01").unwrap().name, "赤");
-    assert_eq!(m.label("lbl-01").unwrap().color, "#C0595E");
+    assert_eq!(m.label("lbl-01").unwrap().color, "#B8464E");
     assert_eq!(m.statuses.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["未着手", "下書き", "推敲中", "完成"]);
     assert!(m.keywords.is_empty());
 }

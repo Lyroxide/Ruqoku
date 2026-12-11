@@ -309,7 +309,7 @@ Items in the trash are never members. Each view then narrows the list: Continuou
 
 The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§8.2).
 
-**Row anatomy.** Disclosure arrow, kind icon, title, and an optional trailing badge. The label colour appears in the kind icon or as a tint over the whole row (setting). What the active pane lays out (its container or each item of a multi-selection, and the cards or rows chosen in it) has its title in bold. Among several selected rows, the one the inspector shows is ringed in the accent, as its card or row is in the pane. The trailing badge shows one of: nothing, character count, target progress, or status (setting).
+**Row anatomy.** Disclosure arrow, kind icon, title, and an optional trailing badge. The label colour appears in the kind icon or as a tint over the whole row (setting). What the active pane lays out (its container or each item of a multi-selection, and the cards or rows chosen in it) has its title in bold, unless the row is selected, as the selection's fill already marks it. Selected rows next to each other join into one band. Among several selected rows, the one the inspector shows is ringed in the accent, as its card or row is in the pane. The trailing badge shows one of: nothing, character count, target progress, or status (setting).
 
 - **TR-1** Single click selects an item and opens it in the active pane. `Alt`-click opens it in the next pane, creating a split if only one pane exists. Middle click does the same.
 - **TR-2** Double click, or `F2`, starts inline renaming. `Enter` commits, `Esc` cancels. An empty title falls back to a placeholder ("Untitled" / "無題") without being stored.
@@ -336,7 +336,7 @@ The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§
 - **PN-5** A pane can be **locked** from its header menu. A locked pane ignores "open here" requests from the tree; the request goes to the next unlocked pane.
 - **PN-6** Each pane has a navigation history. `Alt+Left`/`Alt+Right` (`Mod+[`/`Mod+]` on macOS) go back and forward. History entries remember subject, view, writing mode, caret and scroll position. Depth is 50 entries.
 - **PN-7** `Mod+W` closes the active pane. The last remaining pane cannot be closed. Closing a pane never discards text because all buffers are saved automatically.
-- **PN-8** A Cards or Outline pane has a toggle **"Open selection in other pane"**. When on, selecting a card or row opens that item in the neighbouring pane, so one pane can drive another.
+- **PN-8** A Cards or Outline pane has a toggle **"Open selection in other pane"** in its pane menu. When on, selecting a card or row opens that item in the neighbouring pane, so one pane can drive another.
 - **PN-9** Tab strips inside panes are not provided in v1 (D10).
 
 ### 4.5 Pane header
@@ -353,7 +353,7 @@ The inspector shows the **inspected item**: the document being edited in the act
 
 | Tab | Content |
 |---|---|
-| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor. Each sits unframed on the panel, as tall as its text (a few lines when empty, scrolling past a cap), and takes a frame only while it is being edited. For image items the image thumbnail appears above the synopsis. |
+| **Synopsis** | The synopsis editor (the text of the item's card) above the notes editor. Each sits on an edgeless sheet of the page's tone, as tall as its text (a few lines when empty, scrolling past a cap), and takes a raised frame while it is being edited. For image items the image thumbnail appears above the synopsis. |
 | **Metadata** | Label, status, keywords, custom fields, "Include in export", document target, created and modified times, character counts (own and including descendants). |
 | **Snapshots** | The snapshot list for the document with Take, Compare, Restore and Delete (§9). |
 
@@ -1116,7 +1116,7 @@ Focus mode shows only the text.
 
 - **FM-1** `Mod+Shift+Enter` (also `F11` on Windows and Linux) enters focus mode for the active pane's document or continuous subject: the window goes full screen, all chrome disappears, and the text column is centred on a plain backdrop. `Esc` or the same shortcut leaves it and restores the previous window state, with the caret unchanged.
 - **FM-2** Focus mode uses the pane's writing mode and can be toggled between vertical and horizontal without leaving.
-- **FM-3** Moving the pointer to the screen's bottom edge reveals a slim bar with: document title, character count and targets, writing-mode toggle, text zoom, appearance button and exit button. It fades after two seconds without pointer movement. The pointer itself hides while typing.
+- **FM-3** Moving the pointer to the screen's bottom edge reveals a slim bar with: document title, character count and targets, writing-mode toggle, an appearance menu that holds the text zoom and the presets, and exit button. It fades after two seconds without pointer movement. The pointer itself hides while typing.
 - **FM-4** Appearance is configured separately from the normal editor and saved as named **presets**:
 
 | Property | Options |
@@ -1221,7 +1221,7 @@ The fastest path for a web-novel author: finish an episode, copy, paste into the
   The top level of a scope is the manuscript's children, or the selected items or the current document themselves; a root selected in the tree is like the whole manuscript, its children the top level. An item above the level files are cut at makes a file of its own text only, so a chapter's own text comes before its episodes'. A file's title is that of the item it is cut at (for one file of the whole manuscript, the project title), and `{parent}` is the title above it. `{n}` has as many digits as the number of files, and at least two; files that would have the same name get a number after it, and a name too long for file systems is shortened. A title is a line of its own, followed by a blank line. Export does not write into the project's folder. Collections join the scopes with M4.
 
 - **EX-6** Items with "Include in export" off are skipped. Empty documents are skipped. Research is never exported.
-- **EX-7** The dialog shows a summary before writing (number of files, total characters, problems found by the profile check) and, after writing, offers to open the destination folder. Existing files are overwritten only after confirmation.
+- **EX-7** The dialog lists the files it will write, shows the opening lines of the chosen one as they will be written, and shows a summary before writing (number of files, total characters, problems found by the profile check) and, after writing, offers to open the destination folder. Existing files are overwritten only after confirmation.
 - **EX-8** The **stitch separator** placed between consecutive documents within one output is a project setting: *N* blank lines (default 1), or a custom line such as `＊＊＊` surrounded by blank lines.
 - **EX-9** Export never changes the project. Editor fonts, sizes, writing mode and all display aids have no effect on output.
 
@@ -1617,7 +1617,7 @@ status_title = "ステータス"
 [[labels]]
 id = "lbl-01"
 name = "アキラ視点"
-color = "#C0595E"
+color = "#B8464E"
 
 [[statuses]]
 id = "st-01"

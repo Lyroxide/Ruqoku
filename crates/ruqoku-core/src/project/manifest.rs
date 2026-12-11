@@ -47,7 +47,7 @@ pub struct Status {
 /// turn (MD-1): muted mid tones, so a mark in one reads as a category
 /// rather than an alarm, and holds on both the light and the dark theme.
 pub const VALUE_COLORS: [&str; 8] =
-    ["#577FB7", "#589367", "#C0595E", "#CA7544", "#8F73B0", "#C3A537", "#49919C", "#B36B91"];
+    ["#577FB7", "#589367", "#B8464E", "#D9813F", "#8F73B0", "#C3A537", "#49919C", "#B36B91"];
 
 /// The colours new keywords are given in turn (MD-4): greyer tones than
 /// the labels', and none a default label uses, so a keyword never reads as
@@ -108,8 +108,8 @@ pub struct Manifest {
 impl Manifest {
     pub(super) fn new(title: &str, mode: WritingMode, roots: [ItemId; 3], lang: Lang) -> Manifest {
         const LABELS: [(&str, &str); 6] = [
-            ("label.red", "#C0595E"),
-            ("label.orange", "#CA7544"),
+            ("label.red", "#B8464E"),
+            ("label.orange", "#D9813F"),
             ("label.yellow", "#C3A537"),
             ("label.green", "#589367"),
             ("label.blue", "#577FB7"),

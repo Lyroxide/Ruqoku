@@ -33,6 +33,8 @@ const SEPARATOR_PRESETS: [&str; 5] = ["", "＊　＊　＊", "◇　◇　◇", 
 /// The width of a row's label, room for 「ファイルの分け方」 and a gap.
 const LABEL_W: gpui_kit::Pixels = px(128.0);
 const ROW: f32 = 24.0;
+/// How many lines of the chosen file the preview shows of its opening.
+const OPENING_LINES: usize = 7;
 
 #[derive(Clone, Debug)]
 pub struct ScopeMember {
@@ -105,6 +107,8 @@ pub struct ExportDialog {
     scroll: UniformListScrollHandle,
     /// Whether the line endings and encoding are shown rather than summed up.
     more: bool,
+    /// The file whose opening the preview shows.
+    peek: usize,
     _subs: Vec<Subscription>,
 }
 
@@ -189,6 +193,7 @@ impl ExportDialog {
             making,
             scroll: UniformListScrollHandle::new(),
             more: false,
+            peek: 0,
             _subs: subs,
         }
     }
@@ -201,6 +206,22 @@ impl ExportDialog {
     pub fn names(&self) -> Option<Vec<String>> {
         let files = self.current()?.files.as_ref().ok()?;
         Some(files.iter().map(|f| f.name.clone()).collect())
+    }
+
+    /// Shows the opening of file `i` in the preview.
+    pub fn peek(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.peek != i {
+            self.peek = i;
+            cx.notify();
+        }
+    }
+
+    /// The first lines of the file the preview shows, as they will be
+    /// written, once the files are made.
+    pub fn opening(&self) -> Option<Vec<String>> {
+        let files = self.preview.as_ref()?.files.as_ref().ok()?;
+        let file = files.get(self.peek).or_else(|| files.first())?;
+        Some(opening_lines(&file.text))
     }
 
     pub fn choose(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Choice)) {
@@ -281,21 +302,30 @@ impl ExportDialog {
         let lang = cx.lang();
         let c = chrome(cx);
         let Some(Preview { files: Ok(files), rows, .. }) = self.preview.as_ref() else { return Vec::new() };
+        let peek = self.peek.min(files.len().saturating_sub(1));
+        let many = files.len() > 1;
         let mut out = Vec::with_capacity(range.len());
         for j in range {
             let Some(&row) = rows.get(j) else { break };
             let el = match row {
+                // With several files, choosing one shows its opening below.
                 Row::File(i) => div()
+                    .id(("export-file", i))
                     .w_full()
                     .h(px(ROW))
                     .px_2()
+                    .rounded(px(5.0))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .text_sm()
+                    .when(many && i == peek, |d| d.bg(c.selected))
+                    .when(many && i != peek, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.peek(i, cx)))
                     .child(div().min_w_0().truncate().child(files[i].name.clone()))
-                    .child(div().flex_none().text_xs().text_color(c.muted).child(lang.format_chars(files[i].chars))),
+                    .child(div().flex_none().text_xs().text_color(c.muted).child(lang.format_chars(files[i].chars)))
+                    .into_any_element(),
                 Row::Problem(i, k) => div()
                     .h(px(ROW))
                     .pl(px(24.0))
@@ -304,9 +334,10 @@ impl ExportDialog {
                     .items_center()
                     .text_xs()
                     .text_color(c.danger)
-                    .child(div().min_w_0().truncate().child(problem_text(&files[i].problems[k].kind, lang))),
+                    .child(div().min_w_0().truncate().child(problem_text(&files[i].problems[k].kind, lang)))
+                    .into_any_element(),
             };
-            out.push(el.into_any_element());
+            out.push(el);
         }
         out
     }
@@ -326,6 +357,11 @@ impl Preview {
         }
         Preview { generation, files: files.map(Arc::new), rows, chars, problems }
     }
+}
+
+/// The first lines of `text`, blank ones kept, as the preview shows them.
+fn opening_lines(text: &str) -> Vec<String> {
+    text.lines().take(OPENING_LINES).map(|l| l.trim_end_matches('\r').to_string()).collect()
 }
 
 fn make_files(
@@ -381,8 +417,27 @@ impl Render for ExportDialog {
         let rows = self.preview.as_ref().map_or(0, |p| p.rows.len());
         let list = uniform_list("export-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)))
             .track_scroll(&self.scroll)
-            .h(px((rows as f32 * ROW).clamp(ROW * 3.0, 220.0)))
+            .h(px((rows as f32 * ROW).clamp(ROW * 2.0, ROW * 5.0)))
             .px_2();
+        // EX-7: the chosen file's opening as it will be written, so the
+        // title, separator and notation chosen above show in the text.
+        let opening = self.opening().filter(|l| !l.is_empty()).map(|lines| {
+            div()
+                .id("export-opening")
+                .role(Role::Group)
+                .aria_label(lang.t("export.opening"))
+                .mx_2()
+                .mt_1()
+                .px_3()
+                .py_2()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(c.border)
+                .bg(c.bg)
+                .text_sm()
+                .text_color(c.fg)
+                .children(lines.into_iter().map(|l| div().h(px(21.0)).truncate().child(l)))
+        });
         // A label is as tall as its row's control, so the two share a
         // centre line: the fields and menus are small controls, the scope's
         // segments sit in a taller track.
@@ -669,7 +724,8 @@ impl Render for ExportDialog {
                     .pt_2()
                     .pb_1()
                     .child(widgets::section_label(lang.t("export.preview"), &c).px_2().pb_1())
-                    .child(list),
+                    .child(list)
+                    .children(opening),
             )
             .child(widgets::footer(
                 &c,

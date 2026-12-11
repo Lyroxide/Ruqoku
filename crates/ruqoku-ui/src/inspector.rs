@@ -919,16 +919,24 @@ impl Inspector {
                 Thumb::Failed(_) => frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted)),
             }
         });
-        // §4.6: each text sits on the panel unframed, as tall as what it holds,
-        // and takes a frame only while it is edited. The fields reach nearly
-        // to the panel's edges, so their text, inside a small field's edge
-        // and padding, starts level with the title and the headings above.
+        // §4.6: each text sits on a sheet of the page's tone, edgeless, as
+        // tall as what it holds, so it reads as a place to write; it takes an
+        // edge under the pointer and a raised frame while it is edited. The
+        // sheets reach nearly to the panel's edges, so their text, inside a
+        // small field's padding, starts level with the title and the
+        // headings above.
         let label = |s: String| widgets::section_label(s, &c).pl(px(8.0)).pb_0p5();
         let field = |state: &Entity<TextareaState>, name: String| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
             let clear = gpui_kit::transparent_black();
-            let (bg, edge) = if focused { (c.raised, c.border) } else { (clear, clear) };
-            div().rounded(px(8.0)).when(!focused && ready, |d| d.hover(|d| d.bg(c.hover.opacity(0.6)))).child(
+            let (sheet, bg, edge) = if focused { (clear, c.raised, c.border) } else { (c.bg, clear, clear) };
+            div()
+                .rounded(px(8.0))
+                .bg(sheet)
+                .border_1()
+                .border_color(clear)
+                .when(!focused && ready, |d| d.hover(|d| d.border_color(c.border)))
+                .child(
                 Textarea::new(state)
                     .small()
                     .py(px(6.0))

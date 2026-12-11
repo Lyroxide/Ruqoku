@@ -1284,7 +1284,16 @@ impl TreeView {
         let lang = cx.lang();
         let c = chrome(cx);
         let dragging = cx.has_active_drag();
-        let rows: Vec<(ItemId, usize)> = self.rows(cx).get(range).unwrap_or_default().to_vec();
+        // Whether the rows just above and below the range are chosen, so a
+        // run of chosen rows joins into one band across the range's edges.
+        let (edges, rows) = {
+            let all = self.rows(cx);
+            let id_at = |i: Option<usize>| i.and_then(|i| all.get(i)).map(|(id, _)| id.clone());
+            let edges = [id_at(range.start.checked_sub(1)), id_at(Some(range.end))];
+            (edges, all.get(range).unwrap_or_default().to_vec())
+        };
+        let [above, below] = edges.map(|id| id.is_some_and(|id| self.selection.contains(&id)));
+        let chosen_at: Vec<bool> = rows.iter().map(|(id, _)| self.selection.contains(id)).collect();
         let badges = self.badges(&rows, cx);
         let tint = cx.global::<EditorConfig>().settings().tree_label == TreeLabel::Tint;
         let (filtering, query) = (self.filtering(), self.filter_text.trim().to_string());
@@ -1295,11 +1304,14 @@ impl TreeView {
         let p = m.project();
         let trash = p.manifest().trash.clone();
         let mut out = Vec::with_capacity(rows.len());
-        for ((id, depth), badge) in rows.into_iter().zip(badges) {
+        for (k, ((id, depth), badge)) in rows.into_iter().zip(badges).enumerate() {
             let Some(it) = p.item(&id) else { continue };
             let expanded = self.open_rows.contains(&id);
             let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
-            let selected = self.selection.contains(&id);
+            let selected = chosen_at[k];
+            // A run of chosen rows is one band: only its ends are rounded.
+            let joins_above = selected && if k == 0 { above } else { chosen_at[k - 1] };
+            let joins_below = selected && chosen_at.get(k + 1).copied().unwrap_or(below);
             // Among several chosen rows, the one the inspector shows takes
             // the accent ring its card or row takes in the pane: a mark of
             // another kind than the wash, not a shade of it.
@@ -1353,8 +1365,9 @@ impl TreeView {
                         // What the active pane lays out has its title in
                         // bold: a mark in a different form from the
                         // selection's wash, so the two never read as two
-                        // selections.
-                        .when(shown, widgets::strong)
+                        // selections. A chosen row has the wash already, so
+                        // only rows outside the selection take it.
+                        .when(shown && !selected, widgets::strong)
                         .child(display_title(it, lang))
                         .into_any_element()
                 }
@@ -1387,6 +1400,8 @@ impl TreeView {
                 .pl(px(indent))
                 .pr_1()
                 .rounded(px(6.0))
+                .when(joins_above, |d| d.rounded_t_none())
+                .when(joins_below, |d| d.rounded_b_none())
                 .flex()
                 .items_center()
                 .gap_1()

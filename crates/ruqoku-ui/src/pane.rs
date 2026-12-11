@@ -9,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
@@ -2377,6 +2377,13 @@ impl Pane {
         let (can_split, can_close, locked) = (self.can_split, self.can_close, self.locked);
         let labels =
             [lang.t("pane.split_right"), lang.t("pane.split_down"), lang.t("pane.lock"), lang.t("pane.close")];
+        // PN-8's toggle, for the views whose selection can drive another pane.
+        let open_other = match &self.content {
+            PaneContent::Cards { .. } => Some(lang.t("cards.open_in_other")),
+            PaneContent::Outline { .. } => Some(lang.t("outline.open_in_other")),
+            _ => None,
+        }
+        .map(|label| (label, self.open_in_other));
         Button::new("pane-menu").ghost().xsmall().icon_tip(IconName::Ellipsis, lang.t("pane.menu")).dropdown_menu(
             move |menu, _, cx| {
                 let emit = |ev: PaneEvent| {
@@ -2386,6 +2393,19 @@ impl Pane {
                     }
                 };
                 let w = weak.clone();
+                let menu = match &open_other {
+                    Some((label, on)) => {
+                        let (w, on) = (weak.clone(), *on);
+                        menu.item(PopupMenuItem::new(label.clone()).checked(on).on_click(move |_, window, cx| {
+                            let _ = w.update(cx, |p, cx| {
+                                p.set_open_in_other(!on, cx);
+                                p.focus(window, cx);
+                            });
+                        }))
+                        .separator()
+                    }
+                    None => menu,
+                };
                 menu.item(
                     widgets::menu_item(labels[0].clone(), "ruqoku::SplitRight", cx)
                         .disabled(!can_split)
@@ -2606,24 +2626,13 @@ impl Pane {
                     }))
             });
 
-        let open_other = Button::new("pane-open-other")
-            .ghost()
-            .xsmall()
-            .icon_tip(IconName::PanelRightOpen, lang.t("outline.open_in_other"))
-            .selected(self.open_in_other)
-            .toggled(self.open_in_other)
-            .on_click(cx.listener(|this, _, window, cx| {
-                let next = !this.open_in_other;
-                this.set_open_in_other(next, cx);
-                this.focus(window, cx);
-            }));
-
         let view_exp = view.clone();
         let view_col = view;
         let expand_all = Button::new("outline-expand-all")
             .ghost()
             .xsmall()
-            .icon_tip(AssetIcon::ChevronsUpDown, lang.t("outline.expand_all"))
+            .icon(AssetIcon::ChevronsUpDown)
+            .label(lang.t("outline.expand_all"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_exp.update(cx, |v, cx| v.expand_all(cx));
                 this.focus(window, cx);
@@ -2631,7 +2640,8 @@ impl Pane {
         let collapse_all = Button::new("outline-collapse-all")
             .ghost()
             .xsmall()
-            .icon_tip(AssetIcon::ChevronsDownUp, lang.t("outline.collapse_all"))
+            .icon(AssetIcon::ChevronsDownUp)
+            .label(lang.t("outline.collapse_all"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_col.update(cx, |v, cx| v.collapse_all(cx));
                 this.focus(window, cx);
@@ -2644,7 +2654,6 @@ impl Pane {
             .items_center()
             .gap_1()
             .when(!flat, |d| d.child(expand_all).child(collapse_all))
-            .child(open_other)
             .child(columns_menu)
     }
 
@@ -3013,18 +3022,6 @@ impl Pane {
             }
         }
 
-        let open_other = Button::new("pane-open-other")
-            .ghost()
-            .xsmall()
-            .icon_tip(IconName::PanelRightOpen, lang.t("cards.open_in_other"))
-            .selected(self.open_in_other)
-            .toggled(self.open_in_other)
-            .on_click(cx.listener(|this, _, window, cx| {
-                let next = !this.open_in_other;
-                this.set_open_in_other(next, cx);
-                this.focus(window, cx);
-            }));
-
         let new_card = view_for_new.read(cx).is_single_container().then(|| {
             Button::new("cards-new")
                 .ghost()
@@ -3036,7 +3033,14 @@ impl Pane {
                 })
         });
 
-        left.flex_none().children(new_card).child(open_other).child(slider)
+        // The slider named by what it sizes, as a bare track reads as nothing.
+        let slider = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().text_xs().text_color(c.muted).child(lang.t("cards.width_short")))
+            .child(slider);
+        left.flex_none().children(new_card).child(slider)
     }
 }
 
