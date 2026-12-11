@@ -914,12 +914,12 @@ impl Inspector {
                 Thumb::Failed(_) => frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted)),
             }
         });
-        // §4.6: each text sits on a sheet of the page's tone with a soft
-        // edge, as tall as what it holds, so it reads as a field to write in
-        // and not as quoted text; the edge firms under the pointer, and the
-        // sheet takes a raised frame while it is edited. The sheets keep
-        // the panel's margin, as the metadata's fields do, their edges level
-        // with the title and the headings above.
+        // §4.6: each text sits on a sheet of the page's tone with the
+        // panels' hairline for an edge, as tall as what it holds, so it reads
+        // as a field to write in and not as quoted text; the edge firms under
+        // the pointer, and the sheet takes a raised frame while it is edited.
+        // The sheets keep the panel's margin, as the metadata's fields do,
+        // their edges level with the title and the headings above.
         let label = |s: String| widgets::section_label(s, &c).pb_0p5();
         let field = |state: &Entity<TextareaState>, name: String| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
@@ -929,8 +929,8 @@ impl Inspector {
                 .rounded(px(8.0))
                 .bg(sheet)
                 .border_1()
-                .border_color(if focused { clear } else { c.border.opacity(0.75) })
-                .when(!focused && ready, |d| d.hover(|d| d.border_color(c.border)))
+                .border_color(if focused { clear } else { c.border })
+                .when(!focused && ready, |d| d.hover(|d| d.border_color(c.muted.opacity(0.45))))
                 .child(
                 Textarea::new(state)
                     .small()
