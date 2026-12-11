@@ -443,7 +443,9 @@ impl Workspace {
             .border_t_1()
             .border_color(c.border)
             .bg(c.sidebar)
-            .text_xs()
+            // A step over the panels' 12 px labels: the bar is read in
+            // passing, from the corner of the eye.
+            .text_size(px(13.0))
             .text_color(c.muted)
             .gap_4()
             .child(left.min_w_0().overflow_hidden())

@@ -1386,7 +1386,10 @@ impl TreeView {
                     // §4.3: the kind icon carries the label's colour. One
                     // without a label stays a step under the muted text, so a
                     // row leads with its title rather than its kind.
-                    icon.small().text_color(icon_color.unwrap_or(c.muted.opacity(0.75))).into_any_element()
+                    // On the dark browns a muted label colour sinks, so it is
+                    // lifted toward the text.
+                    let lifted = icon_color.map(|col| if c.dark { widgets::blend_hsla(col, c.fg, 0.3) } else { col });
+                    icon.small().text_color(lifted.unwrap_or(c.muted.opacity(0.75))).into_any_element()
                 })
                 .child(title)
                 .when_some(badge, |d, b| match b {

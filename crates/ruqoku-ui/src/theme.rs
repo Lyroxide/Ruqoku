@@ -82,7 +82,7 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
 fn washi(t: &mut Theme, dark: bool) {
     let c = |v: u32| -> Hsla { rgb(v).into() };
     let (frame, side, page, surround, border, hover, fg, muted, popover) = if dark {
-        (0x151310, 0x1B1916, 0x22201C, 0x1E1C18, 0x37332D, 0x2C2924, 0xE9E3D8, 0xBDB5A6, 0x282520)
+        (0x131110, 0x191714, 0x24221E, 0x1E1C18, 0x38342E, 0x2E2B26, 0xE9E3D8, 0xBDB5A6, 0x2B2823)
     } else {
         (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x58514A, 0xFFFDF9)
     };
@@ -114,7 +114,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.popover_foreground = c(fg);
     // A field's edge a step darker than a divider, so an empty or plain
     // value still reads as a field.
-    k.input = c(if dark { 0x5A544B } else { 0xD3CDC1 });
+    k.input = c(if dark { 0x6B645A } else { 0xD3CDC1 });
     k.accent = c(hover);
     // Muted, as §4.11 asks of the semantic colours: done work and a met
     // target read as settled, not as an alert.
