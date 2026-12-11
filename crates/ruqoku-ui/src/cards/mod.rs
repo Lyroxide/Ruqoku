@@ -1453,7 +1453,9 @@ impl CardsView {
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
                 .child(Input::new(&input).xsmall().aria_label(lang.t("cmd.cards_rename")))
                 .into_any_element(),
-            None => div()
+            // In the bold that shows (widgets::strong), so a title leads its
+            // card over the synopsis set in the same size.
+            None => widgets::strong(div())
                 .id(SharedString::from(format!("card-title-{id}")))
                 .flex_1()
                 .min_w_0()
@@ -1462,7 +1464,6 @@ impl CardsView {
                 .line_clamp(2)
                 .text_size(title_size)
                 .line_height(title_lh)
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(if title_empty { c.muted } else { c.fg })
                 .child(title_text.clone())
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -1596,9 +1597,9 @@ impl CardsView {
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
 
         // §6.2: the keywords on a row of their own above the count, aligned
-        // with the text so the card reads down one edge: their names alone,
-        // muted, cut short with an ellipsis when the card is too narrow.
-        // Their colours belong to the inspector and the lanes.
+        // with the text so the card reads down one edge: a tag, then their
+        // names, muted, cut short with an ellipsis when the card is too
+        // narrow. Their colours belong to the inspector and the lanes.
         // 12 px at the default size: kanji smaller than that lose strokes.
         let chip_size = body_size * (12.0 / 13.0);
         let keyword_row = (!keywords.is_empty()).then(|| {
@@ -1610,8 +1611,10 @@ impl CardsView {
                 .px(pad_x)
                 .flex()
                 .items_center()
+                .gap(px((4.0 * scale).max(2.0)))
                 .text_size(chip_size)
                 .text_color(c.muted)
+                .child(Icon::from(gpui_kit::assets::IconName::Tag).size(chip_size).flex_none().text_color(c.muted.opacity(0.8)))
                 .child(div().min_w_0().truncate().child(names.clone()))
                 .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx))
         });

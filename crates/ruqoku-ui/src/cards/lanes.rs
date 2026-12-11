@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use gpui_kit::{
-    AnyElement, Bounds, Context, DragMoveEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, Bounds, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
     StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::*, px,
 };
@@ -13,6 +13,7 @@ use ruqoku_core::project::{ItemId, Place};
 use ruqoku_editor::Translate;
 
 use crate::theme::{Chrome, parse_hex};
+use crate::widgets;
 use crate::tree::DraggedItems;
 
 use super::{BOARD_PAD, CardDraw, CardDrop, CardsView, RubberBand};
@@ -330,10 +331,9 @@ impl CardsView {
                             .flex_col()
                             .gap_1()
                             .child(
-                                div()
+                                widgets::strong(div())
                                     .truncate()
                                     .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(if is_unassigned { c.muted } else { c.fg })
                                     .child(lane.name.clone()),
                             )

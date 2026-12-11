@@ -309,7 +309,7 @@ Items in the trash are never members. Each view then narrows the list: Continuou
 
 The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§8.2).
 
-**Row anatomy.** Disclosure arrow, kind icon, title, and an optional trailing badge. The label colour appears in the kind icon or as a tint over the whole row (setting). What the active pane lays out (its container, and the cards or rows chosen in it) has its title in bold. The trailing badge shows one of: nothing, character count, target progress, or status (setting).
+**Row anatomy.** Disclosure arrow, kind icon, title, and an optional trailing badge. The label colour appears in the kind icon or as a tint over the whole row (setting). What the active pane lays out (its container or each item of a multi-selection, and the cards or rows chosen in it) has its title in bold. The trailing badge shows one of: nothing, character count, target progress, or status (setting).
 
 - **TR-1** Single click selects an item and opens it in the active pane. `Alt`-click opens it in the next pane, creating a split if only one pane exists. Middle click does the same.
 - **TR-2** Double click, or `F2`, starts inline renaming. `Enter` commits, `Esc` cancels. An empty title falls back to a placeholder ("Untitled" / "無題") without being stored.

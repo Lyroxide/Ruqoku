@@ -387,7 +387,8 @@ impl Workspace {
             (e.mode(), e.zoom())
         });
         // Both directions, the current one raised, so the pair reads as a
-        // choice and not as a label of the page.
+        // choice and not as a label of the page: a pill of the paper on a
+        // track a shade under it, as the window's segmented controls are.
         // The button paints a custom fill too faintly to see on paper, so
         // the chosen one's fill is drawn by the box it sits in.
         let chosen_style = ButtonCustomVariant::new(cx).foreground(ink).hover(ink.opacity(0.06)).active(ink.opacity(0.1));
@@ -397,14 +398,22 @@ impl Workspace {
             .hover(ink.opacity(0.1))
             .active(ink.opacity(0.18));
         let mode_tip = widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode");
-        let mut mode_pair = div().id("focus-mode").role(Role::RadioGroup).flex().items_center().gap_0p5();
+        let mut mode_pair = div()
+            .id("focus-mode")
+            .role(Role::RadioGroup)
+            .flex()
+            .items_center()
+            .gap(px(1.0))
+            .p(px(2.0))
+            .rounded(px(7.0))
+            .bg(ink.opacity(0.07));
         for (m, id, label, name) in [
             (WritingMode::Vertical, "focus-mode-v", "mode.toggle_v", "mode.vertical"),
             (WritingMode::Horizontal, "focus-mode-h", "mode.toggle_h", "mode.horizontal"),
         ] {
             let chosen = m == mode;
             let pane = pane.clone();
-            mode_pair = mode_pair.child(div().rounded_md().when(chosen, |d| d.bg(ink.opacity(0.12))).child(
+            mode_pair = mode_pair.child(div().rounded_md().when(chosen, |d| d.bg(paper).shadow_sm()).child(
                 Button::new(id)
                     .custom(if chosen { chosen_style } else { other_style })
                     .label(lang.t(label))

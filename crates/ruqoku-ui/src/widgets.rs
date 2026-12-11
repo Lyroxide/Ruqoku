@@ -599,12 +599,11 @@ pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, co
         .when(done, |d| d.pl_1().child(Icon::new(IconName::Check).size(glyph).flex_none()))
         .child(name.into());
     if rank == 0 && last > 0 {
-        // Dashed, as a page not yet written on, so it never passes for the
-        // pale wash of the first stage in hand.
-        return pill.border_dashed().border_color(c.fg.opacity(0.32)).text_color(tone);
+        // The same chip as every stage, in a neutral wash with muted text:
+        // untouched, where the stages in hand take a tint.
+        let bg = c.fg.opacity(if c.dark { 0.1 } else { 0.07 });
+        return pill.bg(bg).border_color(bg).text_color(tone);
     }
-    // Even the first wash is a clear fill, so it never reads as the
-    // empty outline of not started.
     let wash = if rank >= last { 0.16 } else { 0.14 + 0.06 * status_step(rank, last) };
     let bg = tone.opacity(wash);
     // On the dark browns the tone alone sinks into its wash.
@@ -655,12 +654,13 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
         None => track.w_full(),
     };
     let fill = div().h_full().rounded_full().bg(fill_color);
-    // Any start shows as a round mark, not a sliver too thin to see, as the
-    // figure beside it says 1% at least (TargetStatus::progress).
+    // Any start shows as a round dot, not a sliver too thin to see, as the
+    // figure beside it says 1% at least (TargetStatus::progress), and no
+    // wider, so a start never passes for a tenth.
     let fill = if fill_ratio >= 1.0 {
         fill.w_full()
     } else if fill_ratio > 0.0 {
-        fill.w(relative(fill_ratio)).min_w(px(height * 2.0))
+        fill.w(relative(fill_ratio)).min_w(px(height))
     } else {
         fill.w(px(0.0))
     };

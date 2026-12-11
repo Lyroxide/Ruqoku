@@ -601,13 +601,15 @@ gpui_kit::assets::icon_assets!(
         ZoomIn,
         ChevronsUpDown,
         ChevronsDownUp,
-        Globe
+        Globe,
+        Tag
     ]
 );
 
 /// The components' icons, with the Lucide icons Ruqoku adds for image items
 /// and bookmarks (§12.2, §12.3), the pane's views, the trash, zoom and the
-/// outline's expand and collapse, and the status bar's language.
+/// outline's expand and collapse, the status bar's language and the cards'
+/// keywords.
 struct AppAssets;
 
 /// Ruqoku's seal, 刻 cut as lines, drawn in the interface (docs/logo.svg).

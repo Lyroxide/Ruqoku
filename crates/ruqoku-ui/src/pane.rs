@@ -295,9 +295,9 @@ impl Pane {
         }
     }
 
-    /// What the tree marks for this pane beside its item: the one container
-    /// a Continuous, Cards or Outline view shows, and the cards or rows
-    /// chosen in it.
+    /// What the tree marks for this pane beside its item: what a Continuous,
+    /// Cards or Outline view lays out (its container, or each item of a
+    /// multi-selection), and the cards or rows chosen in it.
     pub fn marked(&self, cx: &App) -> Vec<ItemId> {
         let (subject, picked) = match &self.content {
             PaneContent::Cards { subject, view } => (subject, view.read(cx).selection()),
@@ -306,8 +306,8 @@ impl Pane {
             _ => return Vec::new(),
         };
         let mut out = match subject {
-            Subject::Items(items) if items.len() == 1 => items.clone(),
-            _ => Vec::new(),
+            Subject::Items(items) => items.clone(),
+            Subject::Collection(_) => Vec::new(),
         };
         out.extend(picked);
         out
@@ -2319,7 +2319,9 @@ impl Pane {
             None => {
                 let editable = self.titled_item(cx).is_some();
                 let name = last.clone();
-                div()
+                // In bold, so what the pane shows stands out of its path
+                // and the view's controls beside it.
+                widgets::strong(div())
                     .id("pane-title")
                     .flex_shrink_0()
                     .min_w(px(40.0))
