@@ -556,6 +556,8 @@ impl Workspace {
                 .with_animation("focus-bar-in", Animation::new(FADE).with_easing(ease_in_out), |b, t| b.opacity(t))
                 .into_any_element(),
         };
-        Some(div().absolute().left_0().right_0().bottom(px(40.0)).flex().justify_center().child(bar).into_any_element())
+        // Low on the page, so it sits clear of the text's lower edge as the
+        // page's top margin sits clear of its upper one.
+        Some(div().absolute().left_0().right_0().bottom(px(24.0)).flex().justify_center().child(bar).into_any_element())
     }
 }
