@@ -8,7 +8,7 @@ Ruqoku is a desktop editor for novels written in Japanese. It sets your text ver
 
 A project is a folder of plain UTF-8 text files, written in the notation that カクヨム and 小説家になろう use. Your story stays readable without Ruqoku, and nothing leaves your computer.
 
-![A sample story in vertical writing, with the project tree on the left and the scene's synopsis and notes on the right](docs/screenshot.png)
+![The sample story in vertical writing, in the Japanese interface, with the project tree on the left and the scene's synopsis and notes on the right](docs/screenshot.png)
 
 ## What it does
 
