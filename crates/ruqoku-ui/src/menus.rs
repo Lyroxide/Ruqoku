@@ -1,22 +1,19 @@
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{IconName, Sizable};
-use gpui_kit::{
-    Action, AnyElement, App, Context, Global, InteractiveElement, IntoElement, Menu, MenuItem, MouseButton,
-    OsAction, ParentElement, Window, div,
-};
+use gpui_kit::{Action, AnyElement, App, Global, Menu, MenuItem, OsAction};
 
 use ruqoku_core::recent::{RecentList, RecentProject};
 use ruqoku_editor::actions as ed;
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
-use crate::widgets::{self, IconButton};
 
 #[derive(Clone)]
 enum Entry {
     Command {
         label_key: &'static str,
+        #[cfg_attr(
+            target_os = "macos",
+            allow(dead_code, reason = "macOS's menu bar shows shortcuts itself; only the in-window menu reads it")
+        )]
         cmd_id: &'static str,
         action: fn() -> Box<dyn Action>,
         os_action: Option<OsAction>,
@@ -287,54 +284,6 @@ fn recent_native_items(cx: &App) -> Vec<MenuItem> {
     out
 }
 
-fn build_popup_entries(
-    mut menu: PopupMenu,
-    entries: &'static [Entry],
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    let lang = cx.lang();
-    for entry in entries {
-        match entry {
-            Entry::Command { label_key, cmd_id, action, checked, .. } => {
-                let mut item = widgets::menu_item(lang.t(label_key), cmd_id, cx).action((action)());
-                if let Some(f) = checked {
-                    item = item.checked(f(cx));
-                }
-                menu = menu.item(item);
-            }
-            Entry::Submenu { label_key, items } => {
-                let items = *items;
-                menu = menu.submenu(lang.t(label_key), window, cx, move |sub, window, cx| {
-                    build_popup_entries(sub, items, window, cx)
-                });
-            }
-            Entry::Recent => {
-                menu = menu.submenu(lang.t("menu.open_recent"), window, cx, |mut sub, _, cx| {
-                    let recent = RecentList::load();
-                    let mut count = 0;
-                    for p in recent.projects {
-                        if RecentList::exists(&p) {
-                            sub = sub.item(
-                                PopupMenuItem::new(p.title).action(Box::new(OpenRecentProject { path: p.path })),
-                            );
-                            count += 1;
-                        }
-                    }
-                    if count == 0 {
-                        sub = sub.item(PopupMenuItem::new(cx.t("start.none")).disabled(true));
-                    }
-                    sub
-                });
-            }
-            Entry::Separator => {
-                menu = menu.separator();
-            }
-        }
-    }
-    menu
-}
-
 /// The leading `[=]` application menu button for `TitleBar` on non-macOS
 /// platforms (§4.9, SH-13, SH-6). On macOS the native menu bar holds the same
 /// menus, so this returns an empty element.
@@ -342,10 +291,30 @@ pub fn title_bar_menu_button(cx: &App) -> AnyElement {
     #[cfg(target_os = "macos")]
     {
         let _ = cx;
-        gpui_kit::Empty.into_any_element()
+        gpui_kit::IntoElement::into_any_element(gpui_kit::Empty)
     }
     #[cfg(not(target_os = "macos"))]
-    {
+    popup::menu_button(cx)
+}
+
+/// The menus as a popup from the title bar, where there is no menu bar.
+#[cfg(not(target_os = "macos"))]
+mod popup {
+    use gpui_kit::component::button::{Button, ButtonVariants};
+    use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+    use gpui_kit::component::{IconName, Sizable};
+    use gpui_kit::{
+        AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Window, div,
+    };
+
+    use ruqoku_core::recent::RecentList;
+    use ruqoku_editor::Translate;
+
+    use super::{Entry, TOP_MENUS};
+    use crate::actions::OpenRecentProject;
+    use crate::widgets::{self, IconButton};
+
+    pub(super) fn menu_button(cx: &App) -> AnyElement {
         let tip = cx.t("menu.app");
         div()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -365,5 +334,53 @@ pub fn title_bar_menu_button(cx: &App) -> AnyElement {
                 },
             ))
             .into_any_element()
+    }
+
+    fn build_popup_entries(
+        mut menu: PopupMenu,
+        entries: &'static [Entry],
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let lang = cx.lang();
+        for entry in entries {
+            match entry {
+                Entry::Command { label_key, cmd_id, action, checked, .. } => {
+                    let mut item = widgets::menu_item(lang.t(label_key), cmd_id, cx).action((action)());
+                    if let Some(f) = checked {
+                        item = item.checked(f(cx));
+                    }
+                    menu = menu.item(item);
+                }
+                Entry::Submenu { label_key, items } => {
+                    let items = *items;
+                    menu = menu.submenu(lang.t(label_key), window, cx, move |sub, window, cx| {
+                        build_popup_entries(sub, items, window, cx)
+                    });
+                }
+                Entry::Recent => {
+                    menu = menu.submenu(lang.t("menu.open_recent"), window, cx, |mut sub, _, cx| {
+                        let recent = RecentList::load();
+                        let mut count = 0;
+                        for p in recent.projects {
+                            if RecentList::exists(&p) {
+                                sub = sub.item(
+                                    PopupMenuItem::new(p.title).action(Box::new(OpenRecentProject { path: p.path })),
+                                );
+                                count += 1;
+                            }
+                        }
+                        if count == 0 {
+                            sub = sub.item(PopupMenuItem::new(cx.t("start.none")).disabled(true));
+                        }
+                        sub
+                    });
+                }
+                Entry::Separator => {
+                    menu = menu.separator();
+                }
+            }
+        }
+        menu
     }
 }

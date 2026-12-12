@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    App, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyContext, MouseButton, Render, Role, Subscription, Window, div, prelude::*, rgb,
 };
 
@@ -29,7 +29,6 @@ use ruqoku_core::assists;
 use ruqoku_core::buffer::Delta;
 use ruqoku_core::doc::{Document, ExplicitMark, Mark, Pos};
 use ruqoku_core::history::Selection;
-use ruqoku_core::notation;
 use ruqoku_core::project::WritingMode;
 use ruqoku_text::Affinity;
 use ruqoku_text::layout::ParagraphLayout;
@@ -581,7 +580,7 @@ impl EditorView {
         #[cfg(target_os = "linux")]
         if !self.sel.is_empty() {
             let frag = self.selected_fragment(cx);
-            cx.write_to_primary(ClipboardItem::new_string(notation::write_fragment(&frag)));
+            cx.write_to_primary(gpui_kit::ClipboardItem::new_string(ruqoku_core::notation::write_fragment(&frag)));
         }
     }
 
