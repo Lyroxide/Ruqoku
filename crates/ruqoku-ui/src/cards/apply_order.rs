@@ -128,7 +128,7 @@ impl CardsView {
                                 .flex_none()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(c.accent)
+                                .text_color(c.accent_text)
                                 .child(b),
                         )
                     })

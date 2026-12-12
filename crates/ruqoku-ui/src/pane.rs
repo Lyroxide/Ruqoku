@@ -2380,7 +2380,7 @@ impl Pane {
                         .on_click(cx.listener(|this, _, window, cx| this.confirm_rewrite_utf8(window, cx))),
                 )
             })
-            .when(self.locked, |d| d.child(div().text_xs().text_color(c.accent).child(lang.t("pane.locked"))))
+            .when(self.locked, |d| d.child(div().text_xs().text_color(c.accent_text).child(lang.t("pane.locked"))))
     }
 
     fn pane_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3270,6 +3270,8 @@ impl Render for Pane {
         }
 
         let Some(editor) = self.editor().cloned() else {
+            let p = self.project.read(cx).project();
+            let blank = self.pending.is_empty() && !self.is_continuous() && p.children(&p.manifest().manuscript).is_empty();
             let message = if !self.pending.is_empty() {
                 lang.t("pane.loading")
             } else if self.is_continuous() {
@@ -3303,7 +3305,12 @@ impl Render for Pane {
                             cx.emit(PaneEvent::Dropped(d.items.clone()));
                         }))
                         .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
-                        .child(message),
+                        .when(!blank, |d| d.child(message))
+                        .when(blank, |d| d.child(
+                            Button::new("first-document").outline().icon(IconName::Plus)
+                                .label(lang.t("cmd.new_document"))
+                                .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::NewDocument), cx)),
+                        )),
                 );
         };
         let (mode, read_only) = {

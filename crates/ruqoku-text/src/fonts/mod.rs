@@ -200,6 +200,10 @@ pub const BUNDLED: &[BundledFamily] = &[
 const SERIF_FALLBACK: &str = "noto-serif-jp";
 const SANS_FALLBACK: &str = "noto-sans-jp";
 
+/// A bitmap face for the platform renderer, not a manuscript outline face.
+#[cfg(target_os = "linux")]
+pub const EMOJI_FILE: &str = "fonts/noto-color-emoji/NotoColorEmoji.ttf";
+
 /// Sets a face's OS/2 `USE_TYPO_METRICS` flag, so text engines take its
 /// line box from the typographic metrics instead of `hhea`. In the bundled
 /// Japanese faces the typographic box is the ideographic em box (880 above
@@ -223,21 +227,23 @@ pub fn with_typo_line_metrics(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 pub fn assets_dir() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("RUQOKU_ASSETS") {
-        candidates.push(PathBuf::from(p));
+        let path = PathBuf::from(p);
+        return path.join("fonts").is_dir().then_some(path);
     }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("assets"));
-        candidates.push(dir.join("../Resources/assets"));
-        candidates.push(dir.join("../share/ruqoku/assets"));
-        candidates.push(dir.join("../../assets"));
-        candidates.push(dir.join("../../../assets"));
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    for rel in ["assets", "../Resources/assets", "../share/ruqoku/assets"] {
+        let path = dir.join(rel);
+        if path.join("fonts").is_dir() {
+            return Some(path);
+        }
     }
-    candidates.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")));
-    candidates.into_iter().find(|p| p.join("fonts").is_dir())
+    // Cargo's app, test and benchmark binaries live at different depths.
+    // An installed binary must never go looking in the builder's home.
+    let target = dir.ancestors().find(|p| p.file_name().is_some_and(|f| f == "target"))?;
+    let path = target.parent()?.join("assets");
+    path.join("fonts").is_dir().then_some(path)
 }
 
 #[derive(Default)]
@@ -274,7 +280,9 @@ impl FontRegistry {
 
     /// The registry over the bundled fonts in the asset folder, if the folder can be found.
     pub fn bundled() -> Option<Self> {
-        assets_dir().map(|d| Self::new(d.join("fonts")))
+        let dir = assets_dir()?.join("fonts");
+        BUNDLED.iter().all(|f| f.files.iter().all(|(_, name)| dir.join(f.id).join(name).is_file()))
+            .then(|| Self::new(dir))
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Inner> {

@@ -1773,7 +1773,7 @@ impl OutlineView {
                 .cursor_pointer()
                 .hover(|d| d.bg(c.hover).text_color(c.fg))
                 .child(div().min_w_0().truncate().child(title))
-                .when_some(sort_icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(c.accent)))
+                .when_some(sort_icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(c.accent_text)))
                 .child(resize_handle)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus.focus(window, cx);
@@ -2763,7 +2763,7 @@ impl OutlineView {
                 let color = parse_hex(&kw.color).unwrap_or(c.accent);
                 let kw_id = kw.id.clone();
                 let mark = if all_have {
-                    Some(Icon::new(IconName::Check).xsmall().text_color(c.accent))
+                    Some(Icon::new(IconName::Check).xsmall().text_color(c.accent_text))
                 } else if mixed {
                     Some(Icon::new(IconName::Minus).xsmall().text_color(c.muted))
                 } else {

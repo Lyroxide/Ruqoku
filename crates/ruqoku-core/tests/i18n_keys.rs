@@ -30,8 +30,9 @@ fn every_catalogue_key_is_named() {
         .filter(|(_, files)| files.iter().any(|f| f.components().any(|c| c.as_os_str() == "src")))
         .map(|(k, _)| k.as_str())
         .collect();
-    let unused: Vec<&str> =
-        catalogue().into_iter().filter(|k| !used.contains(k) && !RESERVED.contains(k)).collect();
+    // A singular is named with its plural: `t_args` adds the `.one`.
+    let named = |k: &str| used.contains(k) || k.strip_suffix(".one").is_some_and(|plural| used.contains(plural));
+    let unused: Vec<&str> = catalogue().into_iter().filter(|k| !named(k) && !RESERVED.contains(k)).collect();
     assert!(unused.is_empty(), "catalogue keys no code names: {unused:?}");
     let stale: Vec<&&str> = RESERVED.iter().filter(|k| used.contains(**k) || !catalogue().contains(**k)).collect();
     assert!(stale.is_empty(), "reserved keys now used or gone; take them off RESERVED: {stale:?}");

@@ -166,7 +166,7 @@ impl Finder {
             let mut label = div().flex().min_w_0().truncate();
             for (k, ch) in e.label.chars().enumerate() {
                 let s = div().child(ch.to_string());
-                label = label.child(if hits.contains(&k) { s.text_color(c.accent) } else { s });
+                label = label.child(if hits.contains(&k) { s.text_color(c.accent_text) } else { s });
             }
             out.push(
                 div()

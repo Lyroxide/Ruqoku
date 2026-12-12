@@ -1453,7 +1453,7 @@ impl Inspector {
                         div()
                             .flex_none()
                             .w(px(14.0))
-                            .when(selected, |d| d.child(Icon::new(IconName::Check).small().text_color(c.accent))),
+                            .when(selected, |d| d.child(Icon::new(IconName::Check).small().text_color(c.accent_text))),
                     )
                     .child(
                         div()

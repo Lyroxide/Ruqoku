@@ -1,0 +1,25 @@
+pkgbase = ruqoku-bin
+	pkgdesc = A quiet place to write Japanese stories: a novel editor with vertical text, ruby and emphasis marks (release build)
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/Lyroxide/Ruqoku
+	arch = x86_64
+	license = GPL-3.0-or-later
+	license = OFL-1.1
+	depends = gcc-libs
+	depends = glibc
+	depends = libxcb
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = wayland
+	depends = vulkan-icd-loader
+	depends = vulkan-driver
+	depends = hicolor-icon-theme
+	provides = ruqoku=0.1.0
+	conflicts = ruqoku
+	options = !strip
+	options = !debug
+	source = https://github.com/Lyroxide/Ruqoku/releases/download/v0.1.0/ruqoku-0.1.0-linux-x86_64.tar.gz
+	sha256sums = SKIP
+
+pkgname = ruqoku-bin

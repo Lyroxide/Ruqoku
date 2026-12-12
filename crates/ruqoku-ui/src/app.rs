@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::{WindowExt, button::{Button, ButtonVariants}};
 use gpui_kit::{
     App, AppContext, AssetSource, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
     PromptLevel, Render, Styled, Subscription, Window, WindowOptions, div, prelude::*, px, size,
@@ -39,6 +40,7 @@ type Then = Box<dyn FnOnce(&mut RuqokuApp, &mut Window, &mut Context<RuqokuApp>)
 pub struct RuqokuApp {
     screen: Screen,
     settings: Option<Entity<SettingsPage>>,
+    guide: Option<Entity<crate::guide::Guide>>,
     focus: FocusHandle,
     discard_ok: bool,
     after_flush: Option<Then>,
@@ -70,6 +72,7 @@ impl RuqokuApp {
         let mut app = RuqokuApp {
             screen: Screen::Start(start.clone()),
             settings: None,
+            guide: None,
             focus: cx.focus_handle(),
             discard_ok: false,
             after_flush: None,
@@ -120,12 +123,24 @@ impl RuqokuApp {
     }
 
     fn watch_start(&mut self, start: &Entity<StartScreen>, window: &mut Window, cx: &mut Context<Self>) {
+        start.update(cx, |s, cx| s.restore_focus(window, cx));
         self.screen_subs.clear();
         self.screen_subs.push(cx.subscribe_in(
             start,
             window,
             |this: &mut Self, _, ev: &StartEvent, window, cx| match ev {
-                StartEvent::Open(p) => this.open_path(&p.clone(), false, window, cx),
+                StartEvent::Created(p) => {
+                    this.open_path(p, false, window, cx);
+                    // Only the first open of a template selects its first
+                    // page. Reopening a project must preserve empty panes.
+                    if let Some(ws) = this.workspace() {
+                        let project = ws.read(cx).project().read(cx).project();
+                        if let Some(id) = project.manuscript_documents().first() {
+                            ws.update(cx, |w, cx| w.open_in(0, id, true, window, cx));
+                        }
+                    }
+                }
+                StartEvent::Open(p) => this.open_path(p, false, window, cx),
                 StartEvent::OpenDialog => this.open_project(&OpenProject, window, cx),
             },
         ));
@@ -197,6 +212,7 @@ impl RuqokuApp {
                     },
                 ));
                 self.screen = Screen::Project(ws);
+                self.guide = None;
                 self.settings = None;
                 self.set_title(window, cx);
                 self.flush_font_notices(cx);
@@ -306,6 +322,7 @@ impl RuqokuApp {
             Ok(()) => match ws.read(cx).queue(cx).status() {
                 SaveStatus::Saved => then(self, window, cx),
                 SaveStatus::Conflict(path) => {
+                    self.guide = None;
                     self.settings = None;
                     let notices = ws.update(cx, |w, cx| {
                         w.open_compare(path, window, cx);
@@ -367,6 +384,7 @@ impl RuqokuApp {
         let start = cx.new(StartScreen::new);
         self.watch_start(&start, window, cx);
         self.screen = Screen::Start(start);
+        self.guide = None;
         self.settings = None;
         self.set_title(window, cx);
         cx.notify();
@@ -395,7 +413,7 @@ impl RuqokuApp {
     fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_then(
             |app, window, cx| {
-                if app.workspace().is_some() {
+                if app.workspace().is_some() || app.settings.is_some() || app.guide.is_some() {
                     app.show_start(window, cx);
                 }
                 if let Screen::Start(s) = &app.screen {
@@ -408,6 +426,7 @@ impl RuqokuApp {
     }
 
     fn open_settings_at(&mut self, category: Option<Category>, window: &mut Window, cx: &mut Context<Self>) {
+        self.guide = None;
         if let Some(page) = self.settings.clone() {
             if let Some(cat) = category {
                 page.update(cx, |p, cx| p.set_category(cat, window, cx));
@@ -481,27 +500,79 @@ impl RuqokuApp {
         self.open_path(&a.path, false, window, cx);
     }
 
+    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings {
+            page.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            match &self.screen {
+                Screen::Start(s) => s.update(cx, |s, cx| s.restore_focus(window, cx)),
+                Screen::Project(ws) => ws.update(cx, |w, cx| w.restore_focus(window, cx)),
+            }
+        }
+    }
+
+    fn user_guide(&mut self, _: &UserGuide, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guide.take().is_some() {
+            self.restore_focus(window, cx);
+        } else {
+            if let Some(ws) = self.workspace() {
+                let notices = ws.read(cx).notices().clone();
+                notices.update(cx, |n, cx| n.hover(false, cx));
+            }
+            self.guide = Some(cx.new(|cx| crate::guide::Guide::new(window, cx)));
+        }
+        cx.notify();
+    }
+
     fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         let name = lang.t("app.name_full");
         let tagline = lang.t("app.tagline");
         let msg = lang.t_args("app.about_title", &[("name", &name), ("version", env!("CARGO_PKG_VERSION"))]);
+        let mut names: Vec<_> = ruqoku_text::fonts::BUNDLED.iter().map(|f| f.name).collect();
+        if cfg!(target_os = "linux") {
+            names.push("Noto Color Emoji");
+        }
+        let fonts = names.join(&lang.t("common.list_sep"));
         let detail = lang.t_args(
             "app.about_detail",
             &[
                 ("tagline", &tagline),
                 ("license", env!("CARGO_PKG_LICENSE")),
-                ("repo", env!("CARGO_PKG_REPOSITORY")),
+                ("fonts", &fonts),
             ],
         );
-        self.show_message(PromptLevel::Info, msg, Some(detail), window, cx);
+        // A platform prompt can truncate the list of bundled fonts.
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .width(px(500.0))
+                .title(msg.clone())
+                .close_button(false)
+                .child(div().w_full().text_sm().child(detail.clone()))
+                .footer(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(Button::new("about-releases").outline().label(lang.t("app.releases"))
+                            .on_click(|_, _, cx| {
+                                crate::web_view::follow_link(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases"), cx);
+                            }))
+                        .child(Button::new("about-source").ghost().label(lang.t("app.source"))
+                            .on_click(|_, _, cx| {
+                                crate::web_view::follow_link(env!("CARGO_PKG_REPOSITORY"), cx);
+                            }))
+                        .child(div().flex_1())
+                        .child(Button::new("about-close").primary().label(lang.t("common.close"))
+                            .on_click(|_, window, cx| window.close_dialog(cx))),
+                )
+        });
     }
 
     fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
-            if let Some(ws) = self.workspace().cloned() {
-                ws.update(cx, |w, cx| w.restore_focus(window, cx));
-            }
+            self.restore_focus(window, cx);
             cx.notify();
         }
     }
@@ -515,10 +586,11 @@ impl Focusable for RuqokuApp {
 
 impl Render for RuqokuApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match (&self.settings, &self.screen) {
-            (Some(s), _) => s.clone().into_any_element(),
-            (None, Screen::Start(s)) => s.clone().into_any_element(),
-            (None, Screen::Project(w)) => w.clone().into_any_element(),
+        let content = match (&self.guide, &self.settings, &self.screen) {
+            (Some(g), _, _) => g.clone().into_any_element(),
+            (_, Some(s), _) => s.clone().into_any_element(),
+            (_, _, Screen::Start(s)) => s.clone().into_any_element(),
+            (_, _, Screen::Project(w)) => w.clone().into_any_element(),
         };
         div()
             .track_focus(&self.focus)
@@ -531,6 +603,7 @@ impl Render for RuqokuApp {
             .on_action(cx.listener(Self::open_keyboard_shortcuts))
             .on_action(cx.listener(Self::open_project_settings))
             .on_action(cx.listener(Self::open_targets))
+            .on_action(cx.listener(Self::user_guide))
             .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_settings))
             .size_full()
@@ -572,6 +645,18 @@ fn register_interface_cjk(cx: &mut App) {
         .collect();
     if let Err(e) = cx.text_system().add_fonts(data) {
         tracing::error!(error = %e, "the interface's Japanese face was not registered");
+    }
+    #[cfg(target_os = "linux")]
+    if !cx.text_system().all_font_names().iter().any(|name| name == "Noto Color Emoji") {
+        let path = dir.join("..").join(ruqoku_text::fonts::EMOJI_FILE);
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                if let Err(e) = cx.text_system().add_fonts(vec![bytes.into()]) {
+                    tracing::warn!(error = %e, "could not register the fallback emoji font");
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "could not read the fallback emoji font"),
+        }
     }
 }
 
@@ -665,9 +750,25 @@ pub struct EmergencyWriter(pub ruqoku_core::recovery::Emergency);
 
 impl gpui_kit::Global for EmergencyWriter {}
 
-pub fn run() {
+fn local_file_url(s: &str) -> Option<PathBuf> {
+    let url = url::Url::parse(s).ok()?;
+    if url.scheme() != "file" || url.host().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    url.to_file_path().ok()
+}
+
+pub fn run(project: Option<PathBuf>) {
     let app = gpui_kit::application().with_assets(AppAssets);
-    app.run(|cx: &mut App| {
+    // Finder can send the document before the window exists, or to an
+    // already running app. Use the same lock and save path as File > Open.
+    let (send, opens) = async_channel::unbounded();
+    app.on_open_urls(move |urls| {
+        if let Some(path) = urls.iter().find_map(|s| local_file_url(s)) {
+            let _ = send.try_send(path);
+        }
+    });
+    app.run(move |cx: &mut App| {
         gpui_kit::init(cx);
         // Grayscale edges. GPUI's subpixel default fringes each stroke in
         // colour, and dense kanji at the interface's small sizes smear into
@@ -712,8 +813,8 @@ pub fn run() {
         #[cfg(target_os = "linux")]
         theme::ask_system(cx);
         theme::apply(None, cx);
-        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-        let reopen = project_to_reopen(cx);
+        crate::motion::follow_system(cx);
+        let reopen = project.or_else(|| opens.try_recv().ok()).or_else(|| project_to_reopen(cx));
         let saved = reopen
             .as_deref()
             .and_then(Project::resolve)
@@ -731,9 +832,36 @@ pub fn run() {
             view
         });
         cx.spawn(async move |cx| {
-            if let Err(e) = opening.await {
-                tracing::error!(error = %e, "could not open the window");
-                cx.update(|cx| cx.quit());
+            match opening.await {
+                Ok((handle, view)) => {
+                    // A modal lives outside the app's focus subtree. Quitting
+                    // from it must still resolve conflicts and flush edits.
+                    let weak = view.downgrade();
+                    cx.update(|cx| {
+                        cx.on_action(move |_: &Quit, cx| {
+                            let weak = weak.clone();
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, |_, window, cx| {
+                                    window.close_all_dialogs(cx);
+                                    let _ = weak.update(cx, |app, cx| app.quit(&Quit, window, cx));
+                                });
+                            });
+                        });
+                    });
+                    while let Ok(path) = opens.recv().await {
+                        let opened = handle.update(cx, |_, window, cx| {
+                            window.activate_window();
+                            view.update(cx, |app, cx| app.open_path(&path, false, window, cx));
+                        });
+                        if opened.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "could not open the window");
+                    cx.update(|cx| cx.quit());
+                }
             }
         })
         .detach();
@@ -751,6 +879,16 @@ pub fn run() {
 mod tests {
     use super::*;
     use gpui_kit::assets::IconName;
+
+    #[test]
+    fn desktop_open_only_accepts_local_files_and_decodes_the_name() {
+        let path = std::env::temp_dir().join("原稿 #1").join("project.ruqoku");
+        let url = url::Url::from_file_path(&path).unwrap();
+        assert_eq!(local_file_url(url.as_str()), Some(path));
+        for input in ["https://example.org/project.ruqoku", "file://remote/share/project.ruqoku", "file:///a#b"] {
+            assert_eq!(local_file_url(input), None);
+        }
+    }
 
     /// An icon the kit doesn't bundle and the app doesn't add is drawn as
     /// nothing, with no error, so every one the app names must load.

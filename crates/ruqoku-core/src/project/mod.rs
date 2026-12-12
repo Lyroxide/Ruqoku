@@ -12,6 +12,7 @@ mod images;
 mod item;
 mod manifest;
 mod rescan;
+mod sample;
 mod snapshots;
 mod webpages;
 #[cfg(test)]
@@ -170,6 +171,14 @@ impl RepairKind {
 pub enum Template {
     Blank,
     WebNovel,
+    Sample,
+}
+
+fn write_new_item(root: &Path, item: &Item) -> io::Result<PathBuf> {
+    let dir = root.join("items").join(&item.id);
+    fsx::create_dir_durable(&dir)?;
+    fsx::write_atomic(&dir.join("item.toml"), item.to_toml().as_bytes())?;
+    Ok(dir)
 }
 
 #[derive(Clone, Debug)]
@@ -364,8 +373,10 @@ impl Project {
             items.push(ep);
         }
         let manifest = Manifest::new(title, mode, [manuscript, research, trash], lang);
-        fsx::write_atomic(&dir.join(MANIFEST), manifest.to_toml().as_bytes())?;
-        if template == Template::WebNovel {
+        if template == Template::Sample {
+            sample::write(&dir, &manifest, lang)?;
+        }
+        if template != Template::Blank {
             let unfinished = Collection {
                 id: "col-01".to_string(),
                 name: lang.t("collection.unfinished"),
@@ -383,10 +394,10 @@ impl Project {
         }
         fsx::write_atomic(&dir.join(".gitignore"), b".ruqoku/\n")?;
         for it in &items {
-            let d = dir.join("items").join(&it.id);
-            fsx::create_dir_durable(&d)?;
-            fsx::write_atomic(&d.join("item.toml"), it.to_toml().as_bytes())?;
+            write_new_item(&dir, it)?;
         }
+        // Only a complete project should be recognised by Open or the desktop.
+        fsx::write_atomic(&dir.join(MANIFEST), manifest.to_toml().as_bytes())?;
         Ok(dir)
     }
 

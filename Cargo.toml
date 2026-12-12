@@ -39,6 +39,8 @@ ruqoku-editor = { path = "crates/ruqoku-editor" }
 ruqoku-ui = { path = "crates/ruqoku-ui" }
 
 gpui-kit = "=0.13.0"
+async-channel = "2.5"
+url = "2.5"
 harfrust = "0.16"
 read-fonts = "0.47"
 write-fonts = "0.56"
@@ -63,6 +65,8 @@ fontconfig-parser = { version = "0.5", default-features = false }
 notify = "9.0"
 # GPUI uses the same version with these features and more, so this doesn't rebuild GPUI.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
+# macOS only, with features GPUI already builds but for NSAccessibility (AC-6).
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSWorkspace"] }
 # Image items are probed and decoded (RS-1, RS-5), and focus-mode backdrops are blurred (FM-4). GPUI uses the same
 # version with these formats and more.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
@@ -80,7 +84,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 proptest = "1"
 tempfile = "3"
 libc = "0.2"
-windows-sys = { version = "0.60", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_Globalization"] }
+windows-sys = { version = "0.60", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_Globalization", "Win32_UI_WindowsAndMessaging"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "local-offset"] }
 
 [profile.dev.package."*"]

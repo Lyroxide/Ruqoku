@@ -343,7 +343,7 @@ impl Workspace {
         if failing {
             left = left.child(
                 widgets::text_button("save-copy", lang.t("save.copy_elsewhere"))
-                    .text_color(c.accent)
+                    .text_color(c.accent_text)
                     .on_click(cx.listener(|ws, _, window, cx| ws.save_copy_elsewhere(window, cx))),
             );
         }
@@ -352,17 +352,17 @@ impl Workspace {
             left = left
                 .child(
                     widgets::text_button("conflict-mine", lang.t("save.keep_mine"))
-                        .text_color(c.accent)
+                        .text_color(c.accent_text)
                         .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(path.clone(), true, cx))),
                 )
                 .child(
                     widgets::text_button("conflict-theirs", lang.t("save.use_theirs"))
-                        .text_color(c.accent)
+                        .text_color(c.accent_text)
                         .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(theirs.clone(), false, cx))),
                 )
                 .child(
                     widgets::text_button("conflict-compare", lang.t("save.compare"))
-                        .text_color(c.accent)
+                        .text_color(c.accent_text)
                         .on_click(cx.listener(move |ws, _, window, cx| ws.open_compare(compare.clone(), window, cx))),
                 );
         }

@@ -190,6 +190,7 @@ const WINDOW_ITEMS: &[Entry] = &[
 ];
 
 const HELP_ITEMS: &[Entry] = &[
+    cmd("cmd.guide", "ruqoku::UserGuide", || Box::new(UserGuide)),
     cmd("cmd.open_keyboard_shortcuts", "ruqoku::OpenKeyboardShortcuts", || Box::new(OpenKeyboardShortcuts)),
     cmd("cmd.about", "ruqoku::About", || Box::new(About)),
 ];

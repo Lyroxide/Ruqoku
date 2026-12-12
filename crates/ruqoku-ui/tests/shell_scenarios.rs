@@ -56,6 +56,48 @@ fn install(settings: AppSettings, cx: &mut App) {
     keymap::install_defaults(cx);
 }
 
+/// AC-2: the chrome's text, links, focus rings and status colours, and the
+/// labels on accent-filled buttons, meet WCAG AA in both themes with every
+/// accent.
+#[gpui_kit::test]
+fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme;
+    use ruqoku_core::settings::{Accent, ThemeChoice};
+    use ruqoku_ui::theme::{chrome, contrast};
+    setup(cx);
+    cx.update(|cx| {
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            for accent in Accent::ALL {
+                cx.global_mut::<EditorConfig>().update_settings(|s| {
+                    s.theme = theme;
+                    s.accent = accent;
+                });
+                ruqoku_ui::theme::apply(None, cx);
+                let c = chrome(cx);
+                let t = cx.theme();
+                let grounds = [("page", c.bg), ("sidebar", c.sidebar), ("hover", c.hover), ("popover", t.popover)];
+                let inks = [
+                    ("text", c.fg),
+                    ("muted", c.muted),
+                    ("accent text", c.accent_text),
+                    ("ring", t.ring),
+                    ("success", c.success),
+                    ("danger", c.danger),
+                    ("warning", c.warning),
+                ];
+                for (ground, g) in grounds {
+                    for (ink, i) in inks {
+                        let r = contrast(i, g);
+                        assert!(r >= 4.5, "{theme:?} {accent:?}: {ink} on {ground} is {r:.2}:1");
+                    }
+                }
+                let r = contrast(t.button_primary_foreground, t.button_primary);
+                assert!(r >= 4.5, "{theme:?} {accent:?}: a primary button's label is {r:.2}:1");
+            }
+        }
+    });
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     root: PathBuf,

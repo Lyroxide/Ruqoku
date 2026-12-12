@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-ruqoku-project">
+    <comment>Ruqoku project</comment>
+    <comment xml:lang="ja">鏤刻プロジェクト</comment>
+    <sub-class-of type="application/toml"/>
+    <icon name="ruqoku"/>
+    <glob pattern="project.ruqoku" weight="80"/>
+    <glob pattern="*.ruqoku"/>
+  </mime-type>
+</mime-info>

@@ -14,12 +14,13 @@ use ruqoku_core::recent::RecentList;
 use ruqoku_core::settings::paths;
 use ruqoku_editor::Translate;
 
-use crate::actions::OpenSettings;
+use crate::actions::{OpenSettings, UserGuide};
 use crate::menus;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
 pub enum StartEvent {
+    Created(PathBuf),
     Open(PathBuf),
     OpenDialog,
 }
@@ -52,7 +53,20 @@ impl StartScreen {
     }
 
     pub fn show_new_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = cx.new(|cx| InputState::new(window, cx));
+        self.show_form(Template::WebNovel, window, cx);
+    }
+
+    pub fn restore_focus(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        if let Some(f) = &self.form {
+            f.title.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    fn show_form(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = if template == Template::Sample { cx.t("sample.title") } else { String::new() };
+        let title = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         let subs = vec![
             widgets::placeholder(&title, "new.title_placeholder", window, cx),
             cx.subscribe_in(&title, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
@@ -65,11 +79,17 @@ impl StartScreen {
         self.form = Some(NewForm {
             title,
             parent: paths::documents_dir(),
-            template: Template::WebNovel,
+            template,
             mode: WritingMode::Vertical,
             error: None,
             _subs: subs,
         });
+        cx.notify();
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form = None;
+        self.restore_focus(window, cx);
         cx.notify();
     }
 
@@ -103,7 +123,7 @@ impl StartScreen {
         match Project::create(&f.parent, &title, f.template, f.mode, lang) {
             Ok(path) => {
                 self.form = None;
-                cx.emit(StartEvent::Open(path));
+                cx.emit(StartEvent::Created(path));
             }
             Err(CreateError::NotEmpty) => {
                 f.error = Some(("new.error_exists", String::new()));
@@ -139,6 +159,15 @@ impl StartScreen {
         };
         let parent = f.parent.display().to_string();
         div()
+            .id("new-project")
+            .role(Role::Dialog)
+            .aria_label(lang.t("start.new"))
+            .on_key_down(cx.listener(|s, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    s.cancel(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .w(px(460.0))
             .p_5()
             .flex()
@@ -193,6 +222,9 @@ impl StartScreen {
                     .child(seg("tpl-blank", lang.t("template.blank"), f.template == Template::Blank, |f| {
                         f.template = Template::Blank
                     }))
+                    .child(seg("tpl-sample", lang.t("template.sample"), f.template == Template::Sample, |f| {
+                        f.template = Template::Sample
+                    }))
                     .into_any_element(),
             ))
             .child(field(
@@ -221,10 +253,7 @@ impl StartScreen {
                     .justify_end()
                     .gap_2()
                     .child(Button::new("new-cancel").ghost().label(lang.t("common.cancel")).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.form = None;
-                            cx.notify();
-                        },
+                        |s, _, window, cx| s.cancel(window, cx),
                     )))
                     .child(
                         Button::new("new-create")
@@ -241,10 +270,8 @@ impl Render for StartScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let mut list = div().id("recent").flex().flex_col().gap_1().max_h(px(420.0)).overflow_y_scroll();
-        if self.recent.projects.is_empty() {
-            list = list.child(div().py_4().text_sm().text_color(c.muted).child(lang.t("start.none")));
-        }
+        let first = self.recent.projects.is_empty();
+        let mut list = div().id("recent").flex().flex_col().gap_1().min_h_0().max_h(px(360.0)).overflow_y_scroll();
         for p in self.recent.projects.clone() {
             let exists = RecentList::exists(&p);
             let path = p.path.clone();
@@ -261,7 +288,9 @@ impl Render for StartScreen {
                 .role(if exists { Role::Button } else { Role::Group })
                 .aria_label(p.title.clone())
                 .aria_description(if exists { p.path.display().to_string() } else { lang.t("start.missing") })
-                .when(exists, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
+                .flex_none()
+                .when(exists, |d| d.tab_index(0).focus_visible(|s| s.bg(c.selected).border_color(c.accent))
+                    .border_1().border_color(gpui_kit::transparent_black()).cursor_pointer().hover(|d| d.bg(c.hover)))
                 .when(!exists, |d| d.opacity(0.5))
                 .child(
                     div()
@@ -304,19 +333,25 @@ impl Render for StartScreen {
         }
         let main = div()
             .w(px(560.0))
+            .max_h_full()
+            .py_6()
             .flex()
             .flex_col()
             .gap_5()
             .child(
                 div()
+                    .flex_none()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_2xl().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("app.name_full")))
-                    .child(div().text_sm().text_color(c.muted).child(lang.t("app.tagline"))),
+                    .items_center()
+                    .gap_3()
+                    .child(widgets::seal(52.0))
+                    .child(div().flex().flex_col().gap_1()
+                        .child(div().text_2xl().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(lang.t("app.name_full")))
+                        .child(div().text_sm().text_color(c.muted).child(lang.t("app.tagline")))),
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .gap_2()
                     .child(
@@ -332,16 +367,23 @@ impl Render for StartScreen {
                             .icon(IconName::FolderOpen)
                             .label(lang.t("start.open"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenDialog))),
+                    )
+                    .child(
+                        Button::new("start-guide")
+                            .ghost()
+                            .label(lang.t("cmd.guide"))
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(UserGuide), cx)),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_xs().text_color(c.muted).child(lang.t("start.recent")))
-                    .child(list),
-            );
+            .child(div().flex().min_h_0().flex_col().gap_2().border_t_1().border_color(c.border).pt_4()
+                .child(div().flex().flex_none().items_center().justify_between()
+                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(lang.t(if first { "start.first" } else { "start.recent" })))
+                    .child(Button::new("start-sample").small().outline().label(lang.t("start.sample"))
+                        .on_click(cx.listener(|s, _, window, cx| s.show_form(Template::Sample, window, cx)))))
+                .when(first, |d| d.text_sm().text_color(c.muted)
+                    .child(lang.t("start.intro")).child(lang.t("start.storage")))
+                .when(!first, |d| d.child(list)));
         let form = if self.form.is_some() { Some(self.render_form(cx)) } else { None };
         let title_bar = gpui_kit::component::TitleBar::new()
             .child(
@@ -380,19 +422,7 @@ impl Render for StartScreen {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(main)
-                    .when_some(form, |d, f| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(gpui_kit::hsla(0.0, 0.0, 0.0, 0.25))
-                                .child(f),
-                        )
-                    }),
+                    .child(form.unwrap_or_else(|| main.into_any_element())),
             )
     }
 }

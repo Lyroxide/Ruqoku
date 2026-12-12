@@ -63,16 +63,34 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     }
     Theme::update(cx, |t| {
         washi(t, dark);
-        t.colors.primary = a;
-        t.colors.primary_hover = a.opacity(0.9);
-        t.colors.primary_active = a.opacity(0.8);
-        t.colors.ring = a;
-        t.colors.caret = a;
-        t.colors.button_primary = a;
-        t.colors.button_primary_hover = a.opacity(0.9);
-        t.colors.button_primary_active = a.opacity(0.8);
-        t.colors.list_active_border = a;
-        t.colors.switch = a;
+        // AC-2. Text on an accent fill takes white or near-black, whichever
+        // reads better; text, links and focus rings drawn in the accent on
+        // the chrome take the nearest shade of it that reads at 4.5:1.
+        let on_accent = [rgb(0xFFFFFF).into(), rgb(0x131110).into()]
+            .into_iter()
+            .max_by(|x: &Hsla, y: &Hsla| contrast(*x, a).total_cmp(&contrast(*y, a)))
+            .unwrap_or(t.colors.primary_foreground);
+        let k = &mut t.colors;
+        let grounds = [k.background, k.sidebar, k.list_hover, k.popover];
+        let text = readable(a, &grounds, dark);
+        k.primary = a;
+        k.primary_hover = a.opacity(0.9);
+        k.primary_active = a.opacity(0.8);
+        k.primary_foreground = on_accent;
+        k.ring = text;
+        k.caret = a;
+        k.button_primary = a;
+        k.button_primary_hover = a.opacity(0.9);
+        k.button_primary_active = a.opacity(0.8);
+        k.button_primary_foreground = on_accent;
+        k.list_active_border = a;
+        k.switch = a;
+        k.link = text;
+        k.link_hover = text;
+        k.link_active = text;
+        k.success = readable(k.success, &grounds, dark);
+        k.danger = readable(k.danger, &grounds, dark);
+        k.warning = readable(k.warning, &grounds, dark);
         t.radius = gpui_kit::px(6.0);
     });
     cx.global_mut::<EditorConfig>().set_dark(dark);
@@ -145,6 +163,28 @@ fn washi(t: &mut Theme, dark: bool) {
     k.overlay = gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, if dark { 0.6 } else { 0.5 });
 }
 
+/// The WCAG 2.1 contrast ratio of two opaque colours, from 1 to 21.
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let luminance = |c: Hsla| {
+        let c = c.to_rgb();
+        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    };
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `c` itself where it reads at 4.5:1 on every ground (WCAG AA for text,
+/// AC-2), else the nearest shade of its hue that does: darker on the light
+/// paper, lighter on the dark browns.
+fn readable(mut c: Hsla, grounds: &[Hsla], dark: bool) -> Hsla {
+    let step = if dark { 0.01 } else { -0.01 };
+    while grounds.iter().any(|g| contrast(c, *g) < 4.5) && (0.0..=1.0).contains(&(c.l + step)) {
+        c.l += step;
+    }
+    c
+}
+
 pub struct Chrome {
     pub bg: Hsla,
     pub surround: Hsla,
@@ -154,7 +194,10 @@ pub struct Chrome {
     pub sidebar: Hsla,
     pub hover: Hsla,
     pub selected: Hsla,
+    /// The accent as a fill: a button, a checkbox, a chosen row's wash.
     pub accent: Hsla,
+    /// The accent for text and thin marks on the chrome, at 4.5:1 (AC-2).
+    pub accent_text: Hsla,
     pub success: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
@@ -163,6 +206,25 @@ pub struct Chrome {
     /// A surface raised above the page: the chosen segment, a card.
     pub raised: Hsla,
     pub dark: bool,
+}
+
+impl Chrome {
+    /// Inline code has its own highlight, independent of fenced code blocks.
+    pub fn reading_style(&self) -> gpui_kit::base::TextViewStyle {
+        gpui_kit::base::TextViewStyle::default()
+            .with_foreground(self.fg)
+            .with_muted_foreground(self.muted)
+            .with_link(self.accent_text)
+            .with_selection(self.accent.opacity(0.25))
+            .with_code_background(self.surround)
+            .with_inline_code(gpui_kit::HighlightStyle {
+                color: Some(self.fg),
+                background_color: Some(self.sidebar),
+                ..Default::default()
+            })
+            .with_border(self.border)
+            .with_dark(self.dark)
+    }
 }
 
 pub fn chrome(cx: &App) -> Chrome {
@@ -198,6 +260,7 @@ pub fn chrome(cx: &App) -> Chrome {
         hover: t.colors.list_hover,
         selected,
         accent,
+        accent_text: t.colors.link,
         success: t.colors.success,
         danger: t.colors.danger,
         warning: t.colors.warning,

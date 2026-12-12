@@ -46,9 +46,12 @@ impl Lang {
         }
     }
 
-    /// Looks up `key` and substitutes `{name}` placeholders.
+    /// Looks up `key` and substitutes `{name}` placeholders. When `{n}` is
+    /// 1 and the catalogue has `key.one`, that singular is used instead.
     pub fn t_args(self, key: &str, args: &[(&str, &str)]) -> String {
-        let mut s = self.t(key);
+        let one = format!("{key}.one");
+        let singular = args.iter().any(|&(k, v)| k == "n" && v == "1") && catalogue().contains_key(&one);
+        let mut s = self.t(if singular { &one } else { key });
         for (k, v) in args {
             s = s.replace(&format!("{{{k}}}"), v);
         }
@@ -174,6 +177,17 @@ pub fn format_int(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_of_one_takes_the_singular() {
+        assert_eq!(Lang::En.t_args("status.warnings", &[("n", "1")]), "1 warning");
+        assert_eq!(Lang::En.t_args("status.warnings", &[("n", "12")]), "12 warnings");
+        assert_eq!(Lang::Ja.t_args("status.warnings", &[("n", "1")]), "警告 1件");
+        assert_eq!(Lang::En.format_chars(1), "1 char");
+        for key in keys().filter_map(|k| k.strip_suffix(".one")) {
+            assert!(catalogue().contains_key(key), "{key}.one has no plural");
+        }
+    }
 
     #[test]
     fn every_key_has_both_languages() {

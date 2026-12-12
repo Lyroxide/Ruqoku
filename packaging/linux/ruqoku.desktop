@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Ruqoku
+Name[ja]=鏤刻
+GenericName=Story Editor
+GenericName[ja]=小説エディタ
+Comment=A quiet place to write Japanese stories
+Comment[ja]=日本語の物語を書くための静かな場所
+Exec=ruqoku %f
+Icon=ruqoku
+Terminal=false
+Categories=Office;WordProcessor;
+Keywords=novel;writing;vertical;Japanese;小説;縦書き;執筆;
+MimeType=application/x-ruqoku-project;
+StartupNotify=true
+StartupWMClass=ruqoku

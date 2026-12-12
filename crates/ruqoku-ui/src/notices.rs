@@ -209,7 +209,7 @@ impl Render for Notices {
                     row = row.child(
                         widgets::text_button(SharedString::from(format!("notice-{id}-{k}")), show.clone())
                             .aria_description(text.clone())
-                            .text_color(c.accent)
+                            .text_color(c.accent_text)
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(NoticeEvent::Show(j.clone())))),
                     );
                 }

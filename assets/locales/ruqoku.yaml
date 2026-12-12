@@ -3,8 +3,10 @@
 
 # Units and counts
 unit.chars: {en: "{n} chars", ja: "{n}字"}
+unit.chars.one: {en: "{n} char", ja: "{n}字"}
 unit.chars_suffix: {en: "chars", ja: "字"}
 unit.pages: {en: "{n} pages", ja: "{n}枚"}
+unit.pages.one: {en: "{n} page", ja: "{n}枚"}
 unit.minutes: {en: "{n} min", ja: "{n}分"}
 count.no_whitespace: {en: "Without spaces", ja: "空白を除く"}
 count.all: {en: "All characters", ja: "空白を含む"}
@@ -59,11 +61,35 @@ root.trash: {en: "Trash", ja: "ごみ箱"}
 root.recovered: {en: "Recovered", ja: "復旧"}
 template.blank: {en: "Blank", ja: "白紙"}
 template.web_novel: {en: "Web novel", ja: "Web小説"}
+template.sample: {en: "Sample story", ja: "サンプル"}
 template.chapter1: {en: "Chapter 1", ja: "第一章"}
 template.episode1: {en: "Episode 1", ja: "第一話"}
 template.characters: {en: "Characters", ja: "登場人物"}
 template.world: {en: "World", ja: "世界観"}
 template.plot: {en: "Plot", ja: "プロット"}
+sample.title: {en: "Shiomachi Station", ja: "潮待駅"}
+sample.chapter: {en: "The last train", ja: "終列車"}
+sample.ticket: {en: "Tomorrow’s ticket", ja: "明日の切符"}
+sample.ticket_synopsis: {en: "Mio finds a ticket dated tomorrow at her grandfather’s station. He has vanished.", ja: "駅の窓口に明日の日付の切符が落ちている。駅長の祖父の姿が見えない。"}
+sample.ticket_notes: {en: "The wavering pencil line should give away the writer before the envelope appears. Keep the fan turning in the empty office.", ja: "封筒が出てくる前に、鉛筆の線の癖で書き手を示す。誰もいない駅長室で扇風機だけが回っている。"}
+sample.platform: {en: "At low tide", ja: "引き潮のホーム"}
+sample.platform_synopsis: {en: "A train arrives on the seabed. A boy hands Mio an envelope addressed to the stationmaster.", ja: "海底に現れた線路を列車が走ってくる。少年から駅長宛ての封筒を渡される澪。"}
+sample.platform_notes: {en: "Let the handwriting speak for itself. What happens to the ticket after the boy punches it?", ja: "少年の正体は筆跡で伝える。鋏を入れた切符の行方は？"}
+sample.reply: {en: "The reply", ja: "返事"}
+sample.reply_synopsis: {en: "An old photograph turns up in the envelope. Mio and her grandfather plan a return trip.", ja: "封筒の中には古い写真が一枚。澪と祖父は二人で返事を届けることにする。"}
+sample.reply_notes: {en: "Plant the missing sandal in the previous scene. Leave the departure time to the reader.", ja: "前の場面でサンダルを片方なくす描写を入れる。出発時刻は読者の想像に任せる。"}
+sample.timetable: {en: "Station timetable", ja: "潮待駅の時刻表"}
+sample.timetable_text:
+  en: |-
+    Summer timetable
+    17:54  Last train to the city. Mio locks the gate.
+    18:12  Low tide. The second track appears for seven minutes.
+    18:19  The rails disappear under water.
+  ja: |-
+    夏季ダイヤ
+    17時54分　上り最終列車が発車。澪が改札に鎖を渡す。
+    18時12分　干潮。七分間だけ二本目の線路が現れる。
+    18時19分　線路が水没する。
 collection.unfinished: {en: "Unfinished", ja: "未完成"}
 item.untitled: {en: "Untitled", ja: "無題"}
 item.new_document: {en: "New document", ja: "新規文書"}
@@ -117,13 +143,19 @@ ruby.advisory: {en: "Exceeds the ruby limits of {sites}", ja: "{sites}のルビ�
 emphasis.select_first: {en: "Select text first", ja: "先に文字を選択してください"}
 warning.none_at_caret: {en: "No warning at the caret", ja: "カーソル位置に警告はありません"}
 format.indent_done: {en: "Indented {n} paragraphs", ja: "{n}段落を字下げしました"}
+format.indent_done.one: {en: "Indented {n} paragraph", ja: "{n}段落を字下げしました"}
 
 # Application
 app.name: {en: "Ruqoku", ja: "鏤刻"}
+app.usage: {en: "Usage: ruqoku [PROJECT_FOLDER | project.ruqoku] | --version | --check-assets", ja: "使い方：ruqoku [プロジェクトフォルダ | project.ruqoku] | --version | --check-assets"}
 app.name_full: {en: "Ruqoku 鏤刻", ja: "鏤刻 Ruqoku"}
 app.tagline: {en: "A quiet place to write Japanese stories", ja: "日本語の物語を書くための静かな場所"}
 app.about_title: {en: "{name} {version}", ja: "{name} {version}"}
-app.about_detail: {en: "{tagline}\nLicense: {license}\n{repo}", ja: "{tagline}\nライセンス：{license}\n{repo}"}
+app.about_detail:
+  en: "{tagline}\n\nFree software under {license}.\n\nBundled fonts (SIL OFL 1.1)\n{fonts}\n\nLicense texts and credits are included with Ruqoku."
+  ja: "{tagline}\n\nライセンス：{license}\n\n同梱フォント（SIL OFL 1.1）\n{fonts}\n\nライセンス全文とクレジットはアプリに同梱されています。"
+app.releases: {en: "Releases", ja: "リリース一覧"}
+app.source: {en: "Source code", ja: "ソースコード"}
 common.ok: {en: "OK", ja: "OK"}
 common.cancel: {en: "Cancel", ja: "キャンセル"}
 common.close: {en: "Close", ja: "閉じる"}
@@ -131,9 +163,15 @@ common.list_sep: {en: ", ", ja: "、"}
 
 # Start screen and new project
 start.recent: {en: "Recent projects", ja: "最近のプロジェクト"}
+start.none: {en: "No recent projects", ja: "最近開いたプロジェクトはありません"}
 start.new: {en: "New project", ja: "新規プロジェクト"}
 start.open: {en: "Open project", ja: "プロジェクトを開く"}
-start.none: {en: "No recent projects", ja: "最近開いたプロジェクトはありません"}
+start.sample: {en: "Try the sample", ja: "サンプルを試す"}
+start.first: {en: "Your first project", ja: "はじめてのプロジェクト"}
+start.intro:
+  en: "Start with a blank manuscript or a web novel. For a short story with ruby, emphasis and planning notes, try an editable copy of Shiomachi Station."
+  ja: "白紙から書き始めるほか、章と話を用意したWeb小説のひな形も選べます。短編『潮待駅』のコピーで、ルビや傍点、あらすじの編集を試せます。"
+start.storage: {en: "Changes are saved automatically in the project folder you choose.", ja: "変更は指定したプロジェクトフォルダに自動保存されます。"}
 start.missing: {en: "Folder not found", ja: "フォルダが見つかりません"}
 start.remove: {en: "Remove from list", ja: "一覧から削除"}
 new.title: {en: "Title", ja: "タイトル"}
@@ -205,6 +243,7 @@ count.selection_of: {en: "{n} selected", ja: "選択中 {n}"}
 status.manuscript: {en: "Manuscript {n}", ja: "原稿 {n}"}
 status.counting: {en: "Manuscript: counting…", ja: "原稿：集計中…"}
 status.warnings: {en: "{n} warnings", ja: "警告 {n}件"}
+status.warnings.one: {en: "{n} warning", ja: "警告 {n}件"}
 notice.show: {en: "Show", ja: "表示"}
 notice.dismiss: {en: "Dismiss", ja: "閉じる"}
 tree.title: {en: "Tree", ja: "ツリー"}
@@ -302,6 +341,7 @@ copy.done: {en: "Copied {n} for {profile}", ja: "{profile}用に{n}をコピー�
 copy.nothing: {en: "Open a document first", ja: "先に文書を開いてください"}
 copy.posting_site: {en: "Posting site", ja: "投稿先"}
 export.done: {en: "Exported {n} files to {path} ({profile})", ja: "{path}に{n}個のファイルを書き出しました（{profile}）"}
+export.done.one: {en: "Exported {n} file to {path} ({profile})", ja: "{path}に{n}個のファイルを書き出しました（{profile}）"}
 export.failed: {en: "Could not export: {error}", ja: "書き出せませんでした：{error}"}
 export.read_failed: {en: "“{title}” could not be read, so nothing was copied or exported: {error}", ja: "「{title}」を読み込めなかったため、コピー・書き出しを中止しました：{error}"}
 export.scope: {en: "Scope", ja: "範囲"}
@@ -332,7 +372,9 @@ export.bom: {en: "UTF-8 with BOM", ja: "UTF-8（BOM付き）"}
 export.reading: {en: "Reading documents…", ja: "文書を読み込み中…"}
 export.nothing: {en: "Nothing to export: only documents in the manuscript that have text and are included in export are written", ja: "書き出すものがありません。原稿の中で、本文があり書き出しに含める文書だけが書き出されます"}
 export.summary: {en: "{n} files, {chars}", ja: "{n}個のファイル、{chars}"}
+export.summary.one: {en: "{n} file, {chars}", ja: "{n}個のファイル、{chars}"}
 export.problems: {en: "{n} problems", ja: "{n}件の問題"}
+export.problems.one: {en: "{n} problem", ja: "{n}件の問題"}
 export.confirm: {en: "Export…", ja: "書き出す…"}
 export.preview: {en: "Files to write", ja: "書き出されるファイル"}
 export.opening_of: {en: "Opening of {name}", ja: "{name} の冒頭"}
@@ -340,6 +382,7 @@ export.group.text: {en: "Text", ja: "本文"}
 export.group.files: {en: "Files", ja: "ファイル"}
 export.pick: {en: "Export here", ja: "ここに書き出す"}
 export.overwrite: {en: "{n} of the files already exist in {path}. Replace them?", ja: "{path}にはすでに同じ名前のファイルが{n}個あります。置き換えますか？"}
+export.overwrite.one: {en: "{n} of the files already exists in {path}. Replace it?", ja: "{path}にはすでに同じ名前のファイルが{n}個あります。置き換えますか？"}
 export.overwrite_go: {en: "Replace", ja: "置き換える"}
 export.inside_project: {en: "Choose a folder outside the project: export does not write into it", ja: "プロジェクトの外のフォルダを選んでください。プロジェクトの中には書き出せません"}
 export.open_folder: {en: "Open folder", ja: "フォルダを開く"}
@@ -406,6 +449,7 @@ settings.line_spacing: {en: "Line spacing", ja: "行間"}
 settings.letter_spacing: {en: "Letter spacing", ja: "字間"}
 settings.line_length: {en: "Line length", ja: "1行の文字数"}
 settings.chars_n: {en: "{n} chars", ja: "{n}字"}
+settings.chars_n.one: {en: "{n} char", ja: "{n}字"}
 settings.fit: {en: "Shorten lines to fit the window", ja: "ウィンドウに合わせて行を短くする"}
 settings.palette: {en: "Editor palette", ja: "エディタの配色"}
 settings.palette_light: {en: "With the light theme", ja: "ライトテーマ時"}
@@ -463,10 +507,12 @@ settings.increase: {en: "{name}: increase", ja: "{name}：増やす"}
 settings.no_keywords: {en: "No keywords yet. Typing one in the inspector adds it.", ja: "キーワードはまだありません。インスペクタで入力すると追加されます。"}
 settings.delete_value: {en: "Delete “{name}”?", ja: "「{name}」を削除しますか？"}
 settings.delete_detail: {en: "{n} items have it and will lose it. This cannot be undone.", ja: "付いている{n}項目から外れます。この操作は取り消せません。"}
+settings.delete_detail.one: {en: "{n} item has it and will lose it. This cannot be undone.", ja: "付いている{n}項目から外れます。この操作は取り消せません。"}
 settings.merge: {en: "Merge", ja: "統合"}
 settings.merge_into: {en: "Merge into…", ja: "統合…"}
 settings.merge_confirm: {en: "Merge “{from}” into “{into}”?", ja: "「{from}」を「{into}」に統合しますか？"}
 settings.merge_detail: {en: "The {n} items with “{from}” get “{into}” instead, and “{from}” is deleted. This cannot be undone.", ja: "「{from}」が付いた{n}項目には代わりに「{into}」が付き、「{from}」は削除されます。この操作は取り消せません。"}
+settings.merge_detail.one: {en: "The {n} item with “{from}” gets “{into}” instead, and “{from}” is deleted. This cannot be undone.", ja: "「{from}」が付いた{n}項目には代わりに「{into}」が付き、「{from}」は削除されます。この操作は取り消せません。"}
 settings.search: {en: "Search settings", ja: "設定を検索"}
 settings.search_none: {en: "No matching settings", ja: "一致する設定はありません"}
 settings.reset: {en: "Reset to default", ja: "既定に戻す"}
@@ -628,6 +674,7 @@ cmd.open_writing_history: {en: "Writing history", ja: "執筆履歴"}
 cmd.reset_session: {en: "Reset session", ja: "セッションをリセット"}
 cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
 cmd.about: {en: "About Ruqoku", ja: "Ruqokuについて"}
+cmd.guide: {en: "User guide", ja: "使い方ガイド"}
 
 # Where shortcuts apply (§16.1)
 scope.global: {en: "Everywhere", ja: "全体"}
@@ -663,6 +710,7 @@ recovery.item_kind: {en: "{title} — {kind}", ja: "{title}（{kind}）"}
 
 # Tree selection, drag and drop and context menu (§4.3)
 tree.n_items: {en: "{n} items", ja: "{n}項目"}
+tree.n_items.one: {en: "{n} item", ja: "{n}項目"}
 tree.empty_trash: {en: "Empty trash", ja: "ごみ箱を空にする"}
 tree.convert_folder: {en: "Convert to folder", ja: "フォルダに変換"}
 tree.convert_document: {en: "Convert to document", ja: "文書に変換"}
@@ -678,6 +726,7 @@ tree.include_descendants: {en: "Include in export with descendants", ja: "下位
 tree.filter: {en: "Filter by title", ja: "タイトルで絞り込み"}
 tree.filter_none: {en: "No titles match", ja: "一致するタイトルはありません"}
 tree.imported: {en: "Imported {n} documents", ja: "{n}件の文書を読み込みました"}
+tree.imported.one: {en: "Imported {n} document", ja: "{n}件の文書を読み込みました"}
 import.pick: {en: "Import", ja: "読み込む"}
 import.source: {en: "Text from", ja: "テキストの出所"}
 import.source.canonical: {en: "Ruqoku or カクヨム", ja: "Ruqoku・カクヨム"}
@@ -692,9 +741,11 @@ import.pattern_hint: {en: "Regular expression, such as ^◆", ja: "正規表現�
 import.pattern_empty: {en: "Type the pattern of the lines to split at", ja: "分割する行のパターンを入力してください"}
 import.reading: {en: "Reading files…", ja: "ファイルを読み込み中…"}
 import.documents: {en: "{n} documents", ja: "{n}件の文書"}
+import.documents.one: {en: "{n} document", ja: "{n}件の文書"}
 import.unreadable: {en: "Could not be read: {error}", ja: "読めませんでした：{error}"}
 import.skipped: {en: "Not .txt files, left out: {files}", ja: ".txt ではないため除外：{files}"}
 import.summary: {en: "{n} documents, {chars}", ja: "{n}件の文書、{chars}"}
+import.summary.one: {en: "{n} document, {chars}", ja: "{n}件の文書、{chars}"}
 import.confirm: {en: "Import", ja: "読み込む"}
 import.numbered_title: {en: "{title} {n}", ja: "{title}（{n}）"}
 
@@ -717,8 +768,10 @@ tree.open_cards: {en: "Open in cards view", ja: "カード表示で開く"}
 tree.open_outline: {en: "Open in outline view", ja: "アウトライン表示で開く"}
 tree.reveal: {en: "Show in file manager", ja: "ファイルマネージャで表示"}
 trash.confirm: {en: "Delete {n} items ({chars}) permanently?", ja: "{n}項目（{chars}）を完全に削除しますか？"}
+trash.confirm.one: {en: "Delete {n} item ({chars}) permanently?", ja: "{n}項目（{chars}）を完全に削除しますか？"}
 trash.confirm_detail: {en: "This cannot be undone.", ja: "この操作は取り消せません。"}
 trash.emptied: {en: "Deleted {n} items permanently", ja: "{n}項目を完全に削除しました"}
+trash.emptied.one: {en: "Deleted {n} item permanently", ja: "{n}項目を完全に削除しました"}
 trash.already_empty: {en: "The trash is empty", ja: "ごみ箱は空です"}
 meta.none: {en: "None", ja: "なし"}
 meta.mixed: {en: "Mixed", ja: "混在"}
@@ -727,7 +780,9 @@ cmd.tree_select_down: {en: "Extend selection down", ja: "選択を下に広げ�
 
 # Continuous view (§6.1)
 pane.n_items: {en: "{n} selected items", ja: "選択した{n}項目"}
+pane.n_items.one: {en: "{n} selected item", ja: "選択した{n}項目"}
 pane.n_gathered: {en: "{n} items", ja: "{n}項目"}
+pane.n_gathered.one: {en: "{n} item", ja: "{n}項目"}
 pane.view: {en: "View", ja: "表示"}
 pane.view_editor: {en: "Editor", ja: "エディタ"}
 pane.view_continuous: {en: "Continuous", ja: "連続"}
@@ -735,6 +790,7 @@ pane.view_cards: {en: "Cards", ja: "カード"}
 pane.view_outline: {en: "Outline", ja: "アウトライン"}
 pane.no_text: {en: "Nothing here has text yet", ja: "本文のある項目がまだありません"}
 pane.n_documents: {en: "{n} documents", ja: "{n}文書"}
+pane.n_documents.one: {en: "{n} document", ja: "{n}文書"}
 pane.in_document: {en: "in: {title}", ja: "現在：{title}"}
 pane.menu: {en: "Pane menu", ja: "ペインのメニュー"}
 pane.lock: {en: "Lock pane", ja: "ペインを固定"}
@@ -772,6 +828,7 @@ cards.spacing_wide: {en: "Wide", ja: "広い"}
 cards.empty: {en: "No cards here yet", ja: "カードはまだありません"}
 cards.new_card: {en: "New card", ja: "新しいカード"}
 cards.n_cards: {en: "{n} cards", ja: "{n}枚のカード"}
+cards.n_cards.one: {en: "{n} card", ja: "{n}枚のカード"}
 cards.n_selected: {en: "{n} selected", ja: "{n}枚を選択中"}
 cards.open_in_other: {en: "Open selection in other pane", ja: "選択したカードを別のペインで開く"}
 cards.width: {en: "Card width", ja: "カードの幅"}
@@ -837,6 +894,7 @@ outline.sorted_banner: {en: "Sorted by {col} — drag reordering is disabled", j
 outline.restore_order: {en: "Restore manuscript order", ja: "原稿順に戻す"}
 outline.empty: {en: "No items here yet", ja: "項目はまだありません"}
 outline.n_items: {en: "{n} items", ja: "{n}項目"}
+outline.n_items.one: {en: "{n} item", ja: "{n}項目"}
 outline.n_selected: {en: "{n} selected", ja: "{n}件を選択中"}
 outline.open_in_other: {en: "Open selection in other pane", ja: "選択した項目を別のペインで開く"}
 outline.none: {en: "None", ja: "なし"}
@@ -886,6 +944,7 @@ inspector.compare_too_many: {en: "{n} selected. Compare takes two", ja: "{n}件�
 inspector.compare_two: {en: "Compare the two", ja: "2つを比べる"}
 snapshot.restored: {en: "Snapshot restored", ja: "スナップショットに戻しました"}
 snapshot.taken_n: {en: "Took {n} snapshots", ja: "{n}件のスナップショットを撮りました"}
+snapshot.taken_n.one: {en: "Took {n} snapshot", ja: "{n}件のスナップショットを撮りました"}
 compare.against: {en: "{older} against the current text", ja: "{older}と現在の本文"}
 compare.between: {en: "{older} against {newer}", ja: "{older}と{newer}"}
 compare.comparing: {en: "Comparing…", ja: "比較しています…"}
@@ -936,6 +995,7 @@ search.title: {en: "Search", ja: "検索"}
 search.placeholder: {en: "Search in project", ja: "プロジェクト内を検索"}
 search.title_hint: {en: "Search the project, or > for commands", ja: "プロジェクトを検索（> でコマンド）"}
 search.summary: {en: "{n} results in {items} items", ja: "{items}項目に{n}件"}
+search.summary.one: {en: "{n} result in {items} item", ja: "{items}項目に{n}件"}
 search.hits: {en: "Results: {n}", ja: "{n}件"}
 search.searching: {en: "Searching…", ja: "検索中…"}
 search.truncated: {en: "Too many results; showing the first ones", ja: "結果が多すぎるため、最初の分だけを表示しています"}
@@ -951,10 +1011,12 @@ search.save_manual: {en: "Save results as manual collection", ja: "結果を静�
 search.save_rules: {en: "Save query as rule-based collection", ja: "条件をルールコレクションとして保存"}
 replace.title: {en: "Replace in project", ja: "プロジェクト内で置換"}
 replace.summary: {en: "{n} changes in {items} items", ja: "{items}項目で{n}件を置換"}
+replace.summary.one: {en: "{n} change in {items} item", ja: "{items}項目で{n}件を置換"}
 replace.cancel: {en: "Cancel", ja: "キャンセル"}
 replace.confirm: {en: "Replace", ja: "置換"}
 replace.nothing: {en: "Nothing to replace", ja: "置換するものがありません"}
 replace.done: {en: "Replaced {n} in {items} items", ja: "{items}項目で{n}件を置換しました"}
+replace.done.one: {en: "Replaced {n} in {items} item", ja: "{items}項目で{n}件を置換しました"}
 
 # Fonts (§18)
 settings.fonts: {en: "Fonts", ja: "フォント"}
@@ -1050,6 +1112,7 @@ stats.configure_targets: {en: "Configure targets…", ja: "目標を設定…"}
 history.current_streak: {en: "Current streak", ja: "現在の連続執筆"}
 history.longest_streak: {en: "Longest streak", ja: "最長の連続執筆"}
 history.days: {en: "{n} days", ja: "{n}日"}
+history.days.one: {en: "{n} day", ja: "{n}日"}
 history.one_day: {en: "1 day", ja: "1日"}
 history.average_net: {en: "Average per writing day", ja: "執筆日あたりの平均"}
 history.average_active: {en: "Average active time", ja: "執筆日あたりの執筆時間"}
@@ -1076,6 +1139,7 @@ history.entry_met: {en: "{label}: {net}, target met", ja: "{label}：{net}、目
 history.empty: {en: "Nothing written yet. Each day you write in this project appears here.", ja: "まだ執筆の記録はありません。このプロジェクトで書いた日がここに表示されます。"}
 history.reading: {en: "Reading the history…", ja: "履歴を読み込んでいます…"}
 history.recorded: {en: "{n} days recorded", ja: "{n}日分の記録"}
+history.recorded.one: {en: "{n} day recorded", ja: "{n}日分の記録"}
 history.recorded_one: {en: "1 day recorded", ja: "1日分の記録"}
 history.export_csv: {en: "Export CSV…", ja: "CSV に書き出す…"}
 history.csv_name: {en: "{title} writing history.csv", ja: "{title} 執筆履歴.csv"}
@@ -1148,6 +1212,7 @@ settings.no_options: {en: "No options yet.", ja: "選択肢はまだありませ
 settings.clear_colour: {en: "Clear colour", ja: "色を消す"}
 settings.set_colour: {en: "Set colour", ja: "色を設定"}
 settings.delete_custom_field_detail: {en: "{n} items have a value and will lose it. This cannot be undone.", ja: "値が入っている{n}項目から削除されます。この操作は取り消せません。"}
+settings.delete_custom_field_detail.one: {en: "{n} item has a value and will lose it. This cannot be undone.", ja: "値が入っている{n}項目から削除されます。この操作は取り消せません。"}
 date.placeholder: {en: "YYYY-MM-DD", ja: "YYYY-MM-DD"}
 date.pick: {en: "Pick a date", ja: "日付を選択"}
 date.today: {en: "Today", ja: "今日"}

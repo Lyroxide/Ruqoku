@@ -6267,6 +6267,7 @@ name = "ruqoku"
 version = "0.1.0"
 dependencies = [
  "ruqoku-core",
+ "ruqoku-text",
  "ruqoku-ui",
  "tracing",
  "tracing-subscriber",
@@ -6344,14 +6345,17 @@ name = "ruqoku-ui"
 version = "0.1.0"
 dependencies = [
  "ashpd",
+ "async-channel",
  "gpui-kit",
  "gpui-pre",
  "image",
+ "objc2-app-kit 0.3.2",
  "ruqoku-core",
  "ruqoku-editor",
  "ruqoku-text",
  "tempfile",
  "tracing",
+ "url",
 ]
 
 [[package]]

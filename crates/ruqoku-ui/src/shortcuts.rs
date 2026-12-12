@@ -270,7 +270,7 @@ impl ShortcutEditor {
         }
         let add = if self.recording == Some(Recording::Add(row)) {
             let press = widgets::readout("sc-press", lang.t("shortcuts.press"), false);
-            press.text_xs().text_color(c.accent).into_any_element()
+            press.text_xs().text_color(c.accent_text).into_any_element()
         } else {
             Button::new(SharedString::from(format!("sc-{i}-add")))
                 .ghost()
@@ -383,7 +383,7 @@ impl Render for ShortcutEditor {
             None if self.recording == Some(Recording::Search) => {
                 widgets::readout("sc-press", lang.t("shortcuts.press"), false)
                     .text_xs()
-                    .text_color(c.accent)
+                    .text_color(c.accent_text)
                     .into_any_element()
             }
             None => Button::new("sc-by-keys")

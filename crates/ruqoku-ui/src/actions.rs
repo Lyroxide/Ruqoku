@@ -9,6 +9,7 @@ gpui_kit::actions!(
         Quit,
         OpenSettings,
         OpenKeyboardShortcuts,
+        UserGuide,
         About,
         CloseSettings,
         SaveNow,

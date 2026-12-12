@@ -1,0 +1,247 @@
+# Builds the release packages for Linux, macOS and Windows (SPEC §20.12, AR-33).
+#
+# Pushing a version tag builds every package and attaches them to a draft
+# GitHub release, to be checked and published by hand:
+#
+#     git tag -a v0.1.0 -m "Ruqoku 0.1.0" && git push origin v0.1.0
+#
+# Run by hand (Actions ▸ Release ▸ Run workflow), it builds the same packages
+# as workflow artefacts and publishes nothing, which tries a release out:
+#
+#     gh workflow run release.yml
+#
+# On a private repository every minute is billed, macOS ten times over.
+#
+# macOS packages are signed and notarised only when these repository secrets
+# exist; otherwise they are signed ad hoc (see README.md, "Install"):
+#   MACOS_CERTIFICATE           base64 of a Developer ID Application .p12
+#   MACOS_CERTIFICATE_PASSWORD  its password
+#   MACOS_SIGNING_IDENTITY      "Developer ID Application: Name (TEAMID)"
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarisation
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    # The oldest supported runner, so the binary needs only glibc 2.35.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Install system libraries and tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libfontconfig-dev squashfs-tools
+
+      - name: Restore the bundled fonts
+        uses: actions/cache@v6
+        with:
+          path: |
+            assets/fonts/*/*.otf
+            assets/fonts/*/*.ttf
+          key: fonts-${{ hashFiles('assets/fonts/sources.txt') }}
+
+      - name: Fetch the bundled fonts
+        run: scripts/fetch-fonts.sh
+
+      - name: Check the dependencies' licences (AR-36)
+        run: python3 -I scripts/licenses.py --check --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: scripts/package-linux.sh --appimage
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            target/dist/*.tar.gz
+            target/dist/*.AppImage
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 180
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default stable
+          rustc --version
+
+      # GPUI compiles its Metal shaders at build time. Xcode 26 and later
+      # download the Metal compiler separately.
+      - name: Make sure the Metal compiler is installed
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Restore the bundled fonts
+        uses: actions/cache@v6
+        with:
+          path: |
+            assets/fonts/*/*.otf
+            assets/fonts/*/*.ttf
+          key: fonts-${{ hashFiles('assets/fonts/sources.txt') }}
+
+      - name: Fetch the bundled fonts
+        run: scripts/fetch-fonts.sh
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Build for Apple silicon
+        run: cargo build --release --locked --target aarch64-apple-darwin
+
+      - name: Build for Intel
+        run: cargo build --release --locked --target x86_64-apple-darwin
+
+      - name: Import the signing certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        if: env.MACOS_CERTIFICATE != ''
+        run: |
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(uuidgen)
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+
+      - name: Package
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: scripts/package-macos.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: target/dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Project files are LF (§19.1); Windows would check them out as CRLF.
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Restore the bundled fonts
+        uses: actions/cache@v6
+        with:
+          path: |
+            assets/fonts/*/*.otf
+            assets/fonts/*/*.ttf
+          key: fonts-${{ hashFiles('assets/fonts/sources.txt') }}
+
+      - name: Fetch the bundled fonts
+        run: scripts/fetch-fonts.sh
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Install Inno Setup if the runner lacks it
+        run: |
+          [[ -f "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]] || choco install innosetup -y --no-progress
+
+      - name: Package
+        run: scripts/package-windows.sh
+
+      - name: Check that the installer was made
+        run: ls target/dist/*-setup.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            target/dist/*.zip
+            target/dist/*-setup.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=${TAG#v}
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          [[ $version == "$crate" ]] || { echo "tag $TAG does not match version $crate in Cargo.toml" >&2; exit 1; }
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          # The notes are this version's section of CHANGELOG.md.
+          awk -v v="$version" '$0 ~ "^## " { if (found) exit; if (index($0, v)) { found = 1; next } } found' \
+            CHANGELOG.md > notes.md
+          [[ -s notes.md ]] || { echo "CHANGELOG.md has no section for $version" >&2; exit 1; }
+          gh release create "$TAG" dist/* --draft --verify-tag --title "Ruqoku $version" --notes-file notes.md

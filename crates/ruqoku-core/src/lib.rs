@@ -34,6 +34,7 @@ pub mod recovery;
 pub mod save_queue;
 pub mod search;
 pub mod settings;
+pub mod system;
 pub mod targets;
 pub mod text;
 pub mod timestamp;

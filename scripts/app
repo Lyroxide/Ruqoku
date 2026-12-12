@@ -13,11 +13,13 @@ usage() {
     cat <<EOF
 usage: scripts/app <command>
 
-  start [--fresh] [--stale] [project]
+  start [--fresh] [--stale] [--welcome | project]
                              launch the app on project, or on a sample project
                              (a short episode with ruby and emphasis, and a
                              100,000-character document named 長編). --fresh
                              first deletes the sample, settings and state.
+                             --welcome uses the ordinary launch path, with
+                             no project argument (use --fresh for first run).
   key KEY...                 send keys, each one like ctrl+s, ctrl+shift+t,
                              Return, End, a
   paste TEXT                 paste TEXT through the clipboard, which is
@@ -83,11 +85,12 @@ stale_source() {
 }
 
 start() {
-    local stale=0 fresh=0 project=""
+    local stale=0 fresh=0 welcome=0 project=""
     while (($#)); do
         case $1 in
             --stale) stale=1 ;;
             --fresh) fresh=1 ;;
+            --welcome) welcome=1 ;;
             -*) die "unknown option $1" ;;
             *) project=$(realpath "$1") ;;
         esac
@@ -103,27 +106,15 @@ start() {
     if pid >/dev/null; then stop; fi
     if ((fresh)); then rm -rf "$RUN/config" "$RUN/state" "$SAMPLE"; fi
 
-    mkdir -p "$RUN/config" "$RUN/state"
-    if [[ -z $project ]]; then
+    mkdir -p "$RUN/config" "$RUN/state" "$RUN/projects"
+    if [[ -z $project ]] && ((!welcome)); then
         if [[ ! -d $SAMPLE ]]; then
             (cd "$ROOT" && cargo run -q -p ruqoku-core --example sample_project -- "$RUN/projects" 100000 >/dev/null)
         fi
         project=$SAMPLE
     fi
-    python3 - "$RUN/state/recent.json" "$project" <<'EOF'
-import json, os, sys
-path, project = sys.argv[1], sys.argv[2]
-try:
-    data = json.load(open(path))
-except (OSError, ValueError):
-    data = {"projects": []}
-rest = [p for p in data.get("projects", []) if p.get("path") != project]
-top = {"path": project, "title": os.path.basename(project), "last_opened": "2026-01-01T00:00:00Z", "manuscript_chars": 0}
-json.dump({"projects": [top] + rest}, open(path, "w"), ensure_ascii=False, indent=2)
-EOF
-
     RUQOKU_CONFIG_DIR="$RUN/config" RUQOKU_STATE_DIR="$RUN/state" RUQOKU_LOG=${RUQOKU_LOG:-info} \
-        setsid "$BIN" >"$RUN/app.log" 2>&1 </dev/null &
+        RUQOKU_DOCUMENTS_DIR="$RUN/projects" setsid "$BIN" ${project:+"$project"} >"$RUN/app.log" 2>&1 </dev/null &
     local p=$!
     echo "$p" >"$RUN/pid"
 

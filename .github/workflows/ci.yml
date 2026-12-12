@@ -84,11 +84,22 @@ jobs:
           path: |
             assets/fonts/*/*.otf
             assets/fonts/*/*.ttf
-          key: fonts-${{ runner.os }}-${{ hashFiles('scripts/fetch-fonts.sh') }}
+          key: fonts-${{ hashFiles('assets/fonts/sources.txt') }}
 
       # Downloads only the files the cache did not bring back.
       - name: Fetch the bundled fonts
         run: scripts/fetch-fonts.sh
+
+      # Every crate linked into the app has a licence GPL-3.0 can take (AR-36).
+      - name: Check the dependencies' licences
+        if: matrix.platform == 'linux'
+        run: python3 -I scripts/licenses.py --check --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      # GPUI compiles its Metal shaders at build time. Xcode 26 and later
+      # download the Metal compiler separately.
+      - name: Make sure the Metal compiler is installed
+        if: matrix.platform == 'macos'
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
 
       # Dependencies only (GPUI above all); the workspace's own crates are rebuilt.
       - name: Restore the build cache

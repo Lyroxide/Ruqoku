@@ -57,6 +57,9 @@ pub mod paths {
     /// The folder a new project or a saved copy is offered first: the
     /// documents folder, else the home folder, else the current one.
     pub fn documents_dir() -> PathBuf {
+        if let Some(p) = std::env::var_os("RUQOKU_DOCUMENTS_DIR") {
+            return PathBuf::from(p);
+        }
         dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."))
     }
 }
@@ -91,12 +94,13 @@ impl Palette {
             Palette::Black => "palette.black",
         }
     }
-    /// (background, ink, secondary ink) as 0xRRGGBB.
+    /// (background, ink, secondary ink) as 0xRRGGBB. Both inks read at
+    /// 4.5:1 or more on the background (AC-2).
     pub fn colors(self) -> (u32, u32, u32) {
         match self {
             Palette::White => (0xFFFFFF, 0x1A1A1A, 0x6B6B6B),
-            Palette::Paper => (0xFAF7F0, 0x2A2622, 0x7A7268),
-            Palette::Sepia => (0xEADBC0, 0x3B2F22, 0x7D6A52),
+            Palette::Paper => (0xFAF7F0, 0x2A2622, 0x776F66),
+            Palette::Sepia => (0xEADBC0, 0x3B2F22, 0x6E5D48),
             Palette::Dark => (0x272420, 0xE0DACE, 0xA39B8E),
             Palette::Black => (0x000000, 0xC8C8C8, 0x7A7A7A),
         }
@@ -541,6 +545,27 @@ impl AppSettings {
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests {
     use super::*;
+
+    /// AC-2: both inks of every editor palette meet WCAG AA for text.
+    #[test]
+    fn palette_inks_read_at_aa_contrast() {
+        let luminance = |c: u32| {
+            let lin = |v: u32| {
+                let v = v as f64 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(c >> 16 & 0xFF) + 0.7152 * lin(c >> 8 & 0xFF) + 0.0722 * lin(c & 0xFF)
+        };
+        let contrast = |a: u32, b: u32| {
+            let (x, y) = (luminance(a), luminance(b));
+            (x.max(y) + 0.05) / (x.min(y) + 0.05)
+        };
+        for p in Palette::ALL {
+            let (bg, ink, secondary) = p.colors();
+            assert!(contrast(ink, bg) >= 4.5, "{p:?} ink");
+            assert!(contrast(secondary, bg) >= 4.5, "{p:?} secondary ink: {:.2}", contrast(secondary, bg));
+        }
+    }
 
     #[test]
     fn round_trip_and_defaults() {

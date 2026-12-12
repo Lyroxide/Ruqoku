@@ -4,5 +4,6 @@ references/
 # Bundled fonts are downloaded by scripts/fetch-fonts.sh; their licences stay tracked.
 assets/fonts/*/*.otf
 assets/fonts/*/*.ttf
+assets/fonts/*/*.part
 # Scratch checkouts that agents make and remove.
 .claude/worktrees/

@@ -9,11 +9,11 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
-use gpui_kit::base::{RangeHighlight, RenderedText, TextView, TextViewState, TextViewStyle};
+use gpui_kit::base::{RangeHighlight, RenderedText, TextView, TextViewState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     App, AppContext, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageSource,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderImage, Role, SharedUri, Styled,
@@ -855,17 +855,7 @@ impl WebView {
         let c = chrome(cx);
         let size = READ_SIZE * self.zoom;
         let gutter = ((self.width.get().as_f32() - size * MEASURE) / 2.0).max(MARGIN);
-        let mut selection = c.accent;
-        selection.a = 0.25;
-        let style = TextViewStyle::default()
-            .with_foreground(c.fg)
-            .with_muted_foreground(c.muted)
-            .with_link(c.accent)
-            .with_selection(selection)
-            .with_code_background(c.surround)
-            .with_border(c.border)
-            .with_dark(cx.theme().mode.is_dark())
-            .with_paragraph_gap(rems(1.0));
+        let style = c.reading_style().with_paragraph_gap(rems(1.0));
         let pictures = pictures.clone();
         let measure = self.width.clone();
         let weak = cx.entity().downgrade();
