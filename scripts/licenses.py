@@ -34,7 +34,7 @@ FILE_NAMES = re.compile(r"^(licen[sc]e|copying|copyright|notice|unlicense)([-_.]
 
 
 def host():
-    out = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, encoding="utf-8").stdout
     return next(line.split()[1] for line in out.splitlines() if line.startswith("host:"))
 
 
@@ -42,7 +42,7 @@ def metadata(targets):
     args = ["cargo", "metadata", "--format-version", "1", "--locked"]
     for t in targets or [host()]:
         args += ["--filter-platform", t]
-    return json.loads(subprocess.run(args, cwd=ROOT, check=True, capture_output=True, text=True).stdout)
+    return json.loads(subprocess.run(args, cwd=ROOT, check=True, capture_output=True, encoding="utf-8").stdout)
 
 
 def shipped(meta):

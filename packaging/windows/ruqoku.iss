@@ -1,4 +1,4 @@
-; Per-user installer for Windows (SPEC §20.12): installs into
+; Per-user installer for Windows (SPEC section 20.12): installs into
 ; %LOCALAPPDATA%\Programs\Ruqoku without administrator rights, adds a Start
 ; menu entry and opens project.ruqoku files with Ruqoku.
 ;
