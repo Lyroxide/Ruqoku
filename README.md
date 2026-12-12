@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/icons/ruqoku.svg" width="96" alt=""></p>
+<p align="center"><img src="docs/logo.svg" width="80" alt="The seal of Ruqoku, 鏤刻"></p>
 
 <h1 align="center">Ruqoku 鏤刻</h1>
 
