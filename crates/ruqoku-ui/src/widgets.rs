@@ -4,9 +4,9 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, PromptLevel, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::*, px, relative,
+    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, PromptLevel, Render, Rgba, Role, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div, prelude::*, px, relative,
 };
 
 use ruqoku_core::i18n;
@@ -41,6 +41,16 @@ pub const SLIM_BAND: f32 = 29.0;
 
 /// The height of the status bar above its hairline, odd as [`BAND`] is.
 pub const FOOTER_BAND: f32 = 27.0;
+
+/// GPUI leaves a cached view's nodes out of the accessibility tree whenever it
+/// reuses the cache.
+pub(crate) fn panel<V: Render>(view: &Entity<V>, window: &Window) -> AnyElement {
+    if window.is_a11y_active() {
+        div().size_full().child(view.clone()).into_any_element()
+    } else {
+        view.clone().cached(StyleRefinement::default().size_full()).into_any_element()
+    }
+}
 
 pub fn text_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();

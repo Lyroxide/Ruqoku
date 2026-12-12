@@ -94,9 +94,9 @@ reduced-motion flag:
 - macOS: Reduce motion.
 - Windows: "Animation effects".
 
-The only animation, the focus bar's fade, is then skipped, and so are the
-kit's own transitions. Nothing flashes. The caret blink can be turned off in
-Settings → Editor.
+With reduced motion the start screen shows the finished ink circle and seal
+immediately. The focus bar's fade and the kit's own transitions are skipped.
+Nothing flashes. The caret blink can be turned off in Settings → Editor.
 
 ## AC-7: target size
 

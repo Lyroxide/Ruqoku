@@ -6,8 +6,8 @@ use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::{Icon, IconName, InteractiveElementExt, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnyElement, AppContext, Axis, Context, DragMoveEvent, Entity, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Role, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::*, px,
+    AnyElement, AppContext, Axis, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::export::Profile;
@@ -28,19 +28,9 @@ use crate::finder::FinderKind;
 use crate::menus;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, IconButton, panel};
 
 const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
-
-/// GPUI leaves a cached view's nodes out of the accessibility tree whenever it
-/// reuses the cache.
-fn panel<V: Render>(view: &Entity<V>, window: &Window) -> AnyElement {
-    if window.is_a11y_active() {
-        div().size_full().child(view.clone()).into_any_element()
-    } else {
-        view.clone().cached(StyleRefinement::default().size_full()).into_any_element()
-    }
-}
 
 impl Workspace {
     fn render_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {

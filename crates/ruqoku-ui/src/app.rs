@@ -54,9 +54,12 @@ pub fn toggle_language(cx: &mut App) {
         Lang::En => Lang::Ja,
         Lang::Ja => Lang::En,
     };
-    update_settings(cx, |s| s.language = Some(next));
+    set_language(next, cx);
+}
+
+pub(crate) fn set_language(lang: Lang, cx: &mut App) {
+    update_settings(cx, |s| s.language = Some(lang));
     menus::install(cx);
-    cx.refresh_windows();
 }
 
 fn project_to_reopen(cx: &App) -> Option<PathBuf> {
@@ -585,11 +588,11 @@ impl Focusable for RuqokuApp {
 }
 
 impl Render for RuqokuApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match (&self.guide, &self.settings, &self.screen) {
             (Some(g), _, _) => g.clone().into_any_element(),
             (_, Some(s), _) => s.clone().into_any_element(),
-            (_, _, Screen::Start(s)) => s.clone().into_any_element(),
+            (_, _, Screen::Start(s)) => crate::start::screen(s, window, cx).into_any_element(),
             (_, _, Screen::Project(w)) => w.clone().into_any_element(),
         };
         div()
@@ -704,7 +707,11 @@ gpui_kit::assets::icon_assets!(
 /// leaving the project and a pane of several chosen items.
 struct AppAssets;
 
-/// Ruqoku's seal, 刻 cut as lines, drawn in the interface (docs/logo.svg).
+/// The start screen uses the whole seal (scripts/logo.py) and the brush
+/// and ink flecks from scripts/enso.py. The chrome uses just 刻.
+pub(crate) const SEAL: &str = "ruqoku/logo.svg";
+pub(crate) const ENSO: &str = "ruqoku/enso.svgz";
+pub(crate) const SEAL_SPRAY: &str = "ruqoku/seal-spray.svg";
 pub const SEAL_MARK: &str = "ruqoku/seal-mark.svg";
 
 /// The sidebar's and the inspector's switches, each a window with its panel
@@ -719,6 +726,9 @@ pub const PANEL_RIGHT_SHOWN: &str = "ruqoku/panel-right-shown.svg";
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
         let own: Option<&'static [u8]> = match path {
+            SEAL => Some(include_bytes!("../../../docs/logo.svg")),
+            ENSO => Some(include_bytes!("../../../assets/icons/enso.svgz")),
+            SEAL_SPRAY => Some(include_bytes!("../../../assets/icons/seal-spray.svg")),
             SEAL_MARK => Some(include_bytes!("../../../assets/icons/ruqoku-mark.svg")),
             PANEL_LEFT => Some(include_bytes!("../../../assets/icons/panel-left.svg")),
             PANEL_LEFT_SHOWN => Some(include_bytes!("../../../assets/icons/panel-left-shown.svg")),
@@ -917,6 +927,9 @@ mod tests {
         for icon in named {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path} is not bundled");
+        }
+        for path in [SEAL, ENSO, SEAL_SPRAY] {
+            assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
         }
     }
 }

@@ -95,7 +95,7 @@ After an interruption, compare **Recovered text** with **On disk** before decidi
 
 ## Settings and help
 
-**Ctrl+,** opens Settings. Change **General > Interface language** at any time. Names already stored in projects stay as written. Editor font and size are independent of the interface. **Ctrl++**, **Ctrl+-** and **Ctrl+0** change or reset text zoom.
+Choose **English** or **日本語** on the start screen, or press **Ctrl+,** and change **General > Interface language** at any time. Names already stored in projects stay as written. Editor font and size are independent of the interface. **Ctrl++**, **Ctrl+-** and **Ctrl+0** change or reset text zoom.
 
 For consistent text, choose a bundled Japanese font. Imported fonts are copied to your application settings. System fonts stay on this computer. Neither travels in a project. After changing computers, reselect missing fonts or use a bundled face.
 
