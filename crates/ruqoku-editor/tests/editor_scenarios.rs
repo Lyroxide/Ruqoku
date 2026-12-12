@@ -1810,3 +1810,27 @@ fn marks_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// AC-5: a screen reader finds the editor as a multi-line text field that
+/// holds the base text of every document shown, and has the focus.
+#[gpui::test]
+fn the_editor_is_a_text_field_for_assistive_technology(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "一", "｜漢字《かんじ》の\n二段落目");
+    let b = titled(cx, "二", "三");
+    let ed = open(cx, &[a, b], WritingMode::Vertical);
+    gpui_kit::VisualTestContext::from_window(ed.window, cx).simulate_accessibility_activation();
+    ed.select(cx, (0, 1, 0), (0, 1, "二段".len()));
+    let json = ed.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
+    let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap();
+    let (key, field) =
+        nodes.iter().find(|(_, n)| n["aria"]["role"] == "MultilineTextInput").expect("a multi-line text field");
+    assert_eq!(field["aria"]["label"], "一");
+    assert_eq!(tree["gpui_focus"], key.as_str());
+    let runs: Vec<&serde_json::Value> =
+        field["children"].as_array().unwrap().iter().map(|k| &nodes[k.as_str().unwrap()]).collect();
+    assert!(runs.iter().all(|r| r["aria"]["role"] == "TextRun"));
+    let text: String = runs.iter().map(|r| r["aria"]["value"].as_str().unwrap()).collect();
+    assert_eq!(text, "漢字の\n二段落目\n三");
+}

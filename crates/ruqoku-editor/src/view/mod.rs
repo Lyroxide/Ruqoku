@@ -1,3 +1,4 @@
+mod a11y;
 mod changes;
 mod editing;
 mod element;
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyContext, MouseButton, Render, Subscription, Window, div, prelude::*, rgb,
+    KeyContext, MouseButton, Render, Role, Subscription, Window, div, prelude::*, rgb,
 };
 
 use ruqoku_core::assists;
@@ -130,6 +131,7 @@ pub struct EditorView {
     changes: changes::Changes,
     look: Option<Look>,
     last_invisibles: Vec<InvisibleMark>,
+    a11y: a11y::Cache,
     source_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -195,6 +197,7 @@ impl EditorView {
             changes: changes::Changes::default(),
             look: None,
             last_invisibles: Vec::new(),
+            a11y: a11y::Cache::default(),
             source_subs: Vec::new(),
             _subs: subs,
         };
@@ -601,7 +604,7 @@ impl EditorView {
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vertical = self.mode == WritingMode::Vertical;
         let mut ctx = KeyContext::default();
         ctx.add(context::EDITOR);
@@ -614,8 +617,11 @@ impl Render for EditorView {
         let dark = cx.global::<EditorConfig>().dark();
         let s = cx.global::<EditorConfig>().settings();
         let (bg, _, _) = (if dark { s.palette_dark } else { s.palette_light }).colors();
+        let exposed = if window.is_a11y_active() { self.exposed(cx) } else { None };
         let mut root = div()
             .id("rq-editor")
+            .role(Role::MultilineTextInput)
+            .when_some(exposed, |d, e| d.a11y_synthetic_children(move |b| e.push(b)))
             .key_context(ctx)
             .track_focus(&self.focus)
             .size_full()
