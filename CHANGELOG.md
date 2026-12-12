@@ -14,6 +14,6 @@ The first release. Ruqoku 0.1 is a complete editor for writing a Japanese novel 
 - **Research.** Text notes, imported or linked images, and web pages saved for offline reading.
 - **Import and export.** Plain-text import with episode splitting, copy for posting, and plain-text export.
 - **Safety.** Automatic, atomic saving, a lock against two writers, recovery after a crash, and handling of files changed by other programs.
-- **Accessibility.** Every control is named for screen readers, the manuscript reads as a text field with its caret and selection, colours meet WCAG AA contrast, and motion follows the system's reduced-motion setting. `docs/accessibility.md` lists what isn't covered yet.
+- **Accessibility.** Every control is named for screen readers, the manuscript reads as a text field with its caret and selection, colours meet WCAG AA contrast, and motion follows the system's reduced-motion setting. [Accessibility](https://lyroxide.github.io/Ruqoku/accessibility/) lists what isn't covered yet.
 - **First run.** A sample story, *Shiomachi Station*, and a user guide in English and Japanese (F1).
 - **Packages.** An installer and a portable zip for Windows, a universal app for macOS, and an AppImage, a tarball and AUR packages for Linux, all with the licences of the bundled fonts and crates.

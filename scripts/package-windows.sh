@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packages a release build for Windows (SPEC §20.12) into target/dist:
+# Packages a release build for Windows (§20.12) into target/dist:
 #
 #   ruqoku-<version>-windows-x86_64.zip         portable, runs where it is unpacked
 #   ruqoku-<version>-windows-x86_64-setup.exe   per-user installer, no administrator rights

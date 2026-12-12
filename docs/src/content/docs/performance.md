@@ -1,10 +1,13 @@
-# Performance
+---
+title: Performance
+description: The performance budgets of the design, measured for Ruqoku 0.1.
+---
 
-These are the budgets from `SPEC.md` §20.11, measured for the 0.1 release on
+These are the budgets from the design's §20.11, measured for the 0.1 release on
 a Ryzen 5 3600 desktop with a GTX 1650 Super, on Linux. That machine is faster
 than the spec's reference laptop, so a number well under its budget is the
 only reassurance it gives. The benches are in the repository and run on any
-machine (see `CONTRIBUTING.md`).
+machine (see [CONTRIBUTING.md](https://github.com/Lyroxide/Ruqoku/blob/main/CONTRIBUTING.md)).
 
 | Measure | Budget | 0.1 | How |
 |---|---|---|---|

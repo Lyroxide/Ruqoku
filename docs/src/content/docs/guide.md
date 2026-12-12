@@ -1,4 +1,7 @@
-# Ruqoku 0.1 user guide
+---
+title: User guide
+description: How to write, structure, revise and export a story in Ruqoku 0.1. The app shows this guide when you press F1.
+---
 
 ## Your first page
 

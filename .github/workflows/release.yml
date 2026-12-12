@@ -1,4 +1,4 @@
-# Builds the release packages for Linux, macOS and Windows (SPEC §20.12, AR-33).
+# Builds the release packages for Linux, macOS and Windows (§20.12, AR-33).
 #
 # Pushing a version tag builds every package and attaches them to a draft
 # GitHub release, to be checked and published by hand:

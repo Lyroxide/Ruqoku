@@ -726,7 +726,7 @@ pub const PANEL_RIGHT_SHOWN: &str = "ruqoku/panel-right-shown.svg";
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
         let own: Option<&'static [u8]> = match path {
-            SEAL => Some(include_bytes!("../../../docs/logo.svg")),
+            SEAL => Some(include_bytes!("../../../docs/src/assets/logo.svg")),
             ENSO => Some(include_bytes!("../../../assets/icons/enso.svgz")),
             SEAL_SPRAY => Some(include_bytes!("../../../assets/icons/seal-spray.svg")),
             SEAL_MARK => Some(include_bytes!("../../../assets/icons/ruqoku-mark.svg")),

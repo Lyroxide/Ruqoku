@@ -1,7 +1,10 @@
-# Accessibility
+---
+title: Accessibility
+description: Where Ruqoku 0.1 stands against the accessibility requirements of the design.
+---
 
-This is where Ruqoku 0.1 stands against the accessibility requirements in
-`SPEC.md` §21 (AC-1 to AC-9). The audit was done for the 0.1 release on Linux
+This is where Ruqoku 0.1 stands against the accessibility requirements of the
+design, §21 (AC-1 to AC-9). The audit was done for the 0.1 release on Linux
 (Hyprland, AT-SPI). macOS and Windows use the same code through AccessKit, but
 nobody has tried them with VoiceOver, NVDA or Narrator yet.
 

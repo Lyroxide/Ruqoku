@@ -161,7 +161,9 @@ def logo():
 OUT = {
     "assets/icons/ruqoku-mark.svg": mark,
     "assets/icons/ruqoku.svg": icon,
-    "docs/logo.svg": logo,
+    "docs/public/favicon.svg": icon,
+    "docs/src/assets/icon.svg": icon,
+    "docs/src/assets/logo.svg": logo,
 }
 
 if __name__ == "__main__":

@@ -1,14 +1,14 @@
-<p align="center"><img src="docs/logo.svg" width="80" alt="The seal of Ruqoku, 鏤刻"></p>
+<p align="center"><img src="docs/src/assets/logo.svg" width="80" alt="The seal of Ruqoku, 鏤刻"></p>
 
 <h1 align="center">Ruqoku 鏤刻</h1>
 
-<p align="center">A quiet place to write Japanese stories.<br><a href="README.ja.md">日本語</a></p>
+<p align="center">A quiet place to write Japanese stories.<br><a href="https://lyroxide.github.io/Ruqoku/">Documentation</a> · <a href="README.ja.md">日本語</a></p>
 
 Ruqoku is a desktop editor for novels written in Japanese. It sets your text vertically (縦書き) or horizontally (横書き) with Japanese line-breaking rules, shows ruby and emphasis dots as you write them, and keeps a long manuscript in order: chapters and scenes in a tree, cards, an outline, targets and snapshots.
 
 A project is a folder of plain UTF-8 text files, written in the notation that カクヨム and 小説家になろう use. Your story stays readable without Ruqoku, and nothing leaves your computer.
 
-![The sample story in vertical writing, in the Japanese interface, with the project tree on the left and the scene's synopsis and notes on the right](docs/screenshot.png)
+![The sample story in vertical writing, in the Japanese interface, with the project tree on the left and the scene's synopsis and notes on the right](docs/src/assets/screenshot.png)
 
 ## What it does
 
@@ -42,14 +42,14 @@ Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
 
 ## Getting started
 
-Choose **Try the sample** on the start screen to get your own copy of a short story, *Shiomachi Station*, with ruby, emphasis, synopses and notes to try things on. Press **F1** at any time for the user guide, which is also here in [English](docs/guide.md) and [Japanese](docs/guide.ja.md).
+Choose **Try the sample** on the start screen to get your own copy of a short story, *Shiomachi Station*, with ruby, emphasis, synopses and notes to try things on. Press **F1** at any time for the user guide, which is also online in [English](https://lyroxide.github.io/Ruqoku/guide/) and [Japanese](https://lyroxide.github.io/Ruqoku/ja/guide/).
 
 Changes save automatically into the project folder. To back up or move a project, close it and copy the whole folder.
 
 ## Known limitations of 0.1
 
 - Plain text is the only export format. EPUB, PDF and DOCX are planned.
-- A screen reader can read the interface and the text of a document, but not navigate vertical columns or speak ruby. [Accessibility](docs/accessibility.md) has the details.
+- A screen reader can read the interface and the text of a document, but not navigate vertical columns or speak ruby. [Accessibility](https://lyroxide.github.io/Ruqoku/accessibility/) has the details.
 - macOS and Windows builds come from CI and have had less hands-on use than the Linux build.
 
 Please report problems on the [issue tracker](https://github.com/Lyroxide/Ruqoku/issues). Include your Ruqoku version, operating system and input method, and replace your own text with a short invented example.
@@ -63,7 +63,7 @@ scripts/fetch-fonts.sh          # the bundled fonts, pinned by checksum
 cargo build --release --locked  # target/release/ruqoku
 ```
 
-The first build compiles the GPUI framework and takes a while. `scripts/package-linux.sh`, `scripts/package-macos.sh` and `scripts/package-windows.sh` make the release packages; CI runs them from a version tag (`.github/workflows/release.yml`). [CONTRIBUTING.md](CONTRIBUTING.md) has the rest, and [SPEC.md](SPEC.md) is the design.
+The first build compiles the GPUI framework and takes a while. `scripts/package-linux.sh`, `scripts/package-macos.sh` and `scripts/package-windows.sh` make the release packages; CI runs them from a version tag (`.github/workflows/release.yml`). [CONTRIBUTING.md](CONTRIBUTING.md) has the rest, and the [design](https://lyroxide.github.io/Ruqoku/design/) is on the documentation site.
 
 ## Licence
 

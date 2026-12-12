@@ -1,0 +1,57 @@
+# Builds the documentation site in docs/ and publishes it to GitHub Pages, at
+# https://lyroxide.github.io/Ruqoku/.
+#
+# It runs when a push to main changes docs/ or this file, and by hand:
+# Actions ▸ Docs ▸ Run workflow, or
+#
+#     gh workflow run docs.yml
+#
+# Pages must publish from GitHub Actions, which is set once in the repository:
+# Settings ▸ Pages ▸ Build and deployment ▸ Source ▸ GitHub Actions.
+
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - .github/workflows/docs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push waits for the one going out.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Installs the packages in package-lock.json, builds docs/dist and
+      # uploads it as the Pages artefact. Astro's cache stays off: it keeps
+      # rendered pages, so a page wouldn't pick up a change to the site's own
+      # Markdown plugin.
+      - name: Build the site
+        uses: withastro/action@v6
+        with:
+          path: docs
+          cache: false
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

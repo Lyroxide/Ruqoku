@@ -1,5 +1,6 @@
-//! Help reads the same two Markdown files as the repository, offline. Each
-//! second-level heading starts a topic; changing topics resets the scroll.
+//! Help reads the user guide's two pages from the documentation site, offline.
+//! Each second-level heading starts a topic, and the front matter before the
+//! first one is left out; changing topics resets the scroll.
 
 use gpui_kit::accesskit::Orientation;
 use gpui_kit::base::{TextView, TextViewState};
@@ -18,8 +19,8 @@ use crate::widgets::IconButton;
 
 fn topics(lang: Lang) -> Vec<(&'static str, &'static str)> {
     let source = match lang {
-        Lang::En => include_str!("../../../docs/guide.md"),
-        Lang::Ja => include_str!("../../../docs/guide.ja.md"),
+        Lang::En => include_str!("../../../docs/src/content/docs/guide.md"),
+        Lang::Ja => include_str!("../../../docs/src/content/docs/ja/guide.md"),
     };
     source.split("\n## ").skip(1).filter_map(|s| s.split_once('\n')).map(|(h, body)| (h.trim(), body.trim())).collect()
 }

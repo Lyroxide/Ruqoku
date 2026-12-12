@@ -1,14 +1,14 @@
-<p align="center"><img src="docs/logo.svg" width="80" alt="鏤刻の印"></p>
+<p align="center"><img src="docs/src/assets/logo.svg" width="80" alt="鏤刻の印"></p>
 
 <h1 align="center">鏤刻 Ruqoku</h1>
 
-<p align="center">日本語の物語を書くための静かな場所<br><a href="README.md">English</a></p>
+<p align="center">日本語の物語を書くための静かな場所<br><a href="https://lyroxide.github.io/Ruqoku/ja/">ドキュメント</a> · <a href="README.md">English</a></p>
 
 鏤刻（るこく）は、日本語で小説を書くためのデスクトップエディタです。縦書きと横書きで、禁則処理をした本文を組み、ルビや傍点も書いたその場で表示します。章と場面のツリー、カード、アウトライン、目標文字数、スナップショットで、長い原稿も見通しよく整理できます。
 
 プロジェクトはUTF-8のテキストファイルを収めたフォルダです。本文はカクヨムや小説家になろうと同じ記法で保存されるので、鏤刻がなくても読めます。原稿が外部に送られることはありません。
 
-![縦書きのサンプル作品。左にプロジェクトのツリー、右に場面のあらすじとメモ](docs/screenshot.png)
+![縦書きのサンプル作品。左にプロジェクトのツリー、右に場面のあらすじとメモ](docs/src/assets/screenshot.png)
 
 ## できること
 
@@ -42,14 +42,14 @@
 
 ## はじめかた
 
-最初の画面で「**サンプルを試す**」を選ぶと、短編『潮待駅』のコピーができます。ルビや傍点、あらすじ、メモが入っているので、自由に試せます。**F1** を押すと、いつでも使い方ガイドが開きます。ガイドは[日本語](docs/guide.ja.md)と[英語](docs/guide.md)でここでも読めます。
+最初の画面で「**サンプルを試す**」を選ぶと、短編『潮待駅』のコピーができます。ルビや傍点、あらすじ、メモが入っているので、自由に試せます。**F1** を押すと、いつでも使い方ガイドが開きます。ガイドは[日本語](https://lyroxide.github.io/Ruqoku/ja/guide/)と[英語](https://lyroxide.github.io/Ruqoku/guide/)でWebでも読めます。
 
 変更はプロジェクトフォルダに自動で保存されます。バックアップや移動の際は、プロジェクトを閉じてからフォルダごとコピーしてください。
 
 ## 0.1 の制限
 
 - 書き出せるのはプレーンテキストだけです。EPUB、PDF、DOCX は今後対応予定です。
-- スクリーンリーダーは画面表示と文書の本文を読み上げられますが、縦書きの行単位の移動とルビの読み上げには対応していません。詳しくは[アクセシビリティの資料](docs/accessibility.md)（英語）をご覧ください。
+- スクリーンリーダーは画面表示と文書の本文を読み上げられますが、縦書きの行単位の移動とルビの読み上げには対応していません。詳しくは[アクセシビリティの資料](https://lyroxide.github.io/Ruqoku/ja/accessibility/)（英語）をご覧ください。
 - macOS版とWindows版はCIでビルドしたもので、Linux版ほど実際に使い込まれていません。
 
 不具合は[Issue](https://github.com/Lyroxide/Ruqoku/issues)でお知らせください。鏤刻のバージョン、OS、日本語入力システムを書き添え、ご自身の原稿は短い架空の例文に置き換えてください。
@@ -63,7 +63,7 @@ scripts/fetch-fonts.sh          # 同梱フォントをチェックサム付き�
 cargo build --release --locked  # target/release/ruqoku
 ```
 
-最初のビルドでは GPUI フレームワークもコンパイルするため、時間がかかります。リリース用のパッケージは `scripts/package-linux.sh`、`scripts/package-macos.sh`、`scripts/package-windows.sh` で作ります。バージョンタグを push すると CI がこれらを実行します（`.github/workflows/release.yml`）。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) を、設計は [SPEC.md](SPEC.md) をご覧ください。
+最初のビルドでは GPUI フレームワークもコンパイルするため、時間がかかります。リリース用のパッケージは `scripts/package-linux.sh`、`scripts/package-macos.sh`、`scripts/package-windows.sh` で作ります。バージョンタグを push すると CI がこれらを実行します（`.github/workflows/release.yml`）。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) を、設計は[ドキュメントサイトの設計書](https://lyroxide.github.io/Ruqoku/ja/design/)（英語）をご覧ください。
 
 ## ライセンス
 

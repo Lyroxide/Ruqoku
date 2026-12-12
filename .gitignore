@@ -7,3 +7,7 @@ assets/fonts/*/*.ttf
 assets/fonts/*/*.part
 # Scratch checkouts that agents make and remove.
 .claude/worktrees/
+# The documentation site's packages, caches and build.
+docs/node_modules/
+docs/.astro/
+docs/dist/

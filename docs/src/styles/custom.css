@@ -1,0 +1,33 @@
+/* The seal's vermilion (scripts/logo.py) as Starlight's accent. */
+:root {
+	--sl-color-accent-low: #3d1310;
+	--sl-color-accent: #c8372d;
+	--sl-color-accent-high: #f3c4bd;
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #f6d6d0;
+	--sl-color-accent: #b02f26;
+	--sl-color-accent-high: #4a120e;
+}
+
+/* Japanese faces before the generic fallback, so kana and kanji don't land in a Chinese font. */
+:root {
+	--sl-font: system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP',
+		'Yu Gothic UI', 'Meiryo', sans-serif;
+}
+
+:root:lang(ja) {
+	--sl-line-height: 1.85;
+}
+
+/* The seal is twice as tall as it is wide. */
+.hero > img {
+	max-height: 16rem;
+}
+
+@media (min-width: 50rem) {
+	.hero > img {
+		max-height: 22rem;
+	}
+}

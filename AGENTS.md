@@ -1,6 +1,8 @@
 # Agent notes for Ruqoku
 
-Ruqoku is a desktop editor for writing Japanese stories, written in Rust on GPUI. The design lives in `SPEC.md`. References such as §3.4 or TG-10 point into it.
+Ruqoku is a desktop editor for writing Japanese stories, written in Rust on GPUI. The design lives in `docs/src/content/docs/design/`, one page per section: §3.4 is in `03-core-concepts.md`, and §0 in `index.md`. References such as §3.4 or TG-10 point into it; `grep -rn '\*\*TG-10\*\*' docs/src/content/docs/design` finds a requirement.
+
+The documentation site, the design and the user guide included, is an Astro Starlight project in `docs/`. CONTRIBUTING.md says how to build it; npm is not cargo, so the build rules below don't apply to it. The app embeds `docs/src/content/docs/guide.md` and `ja/guide.md` for F1, and `docs/src/assets/logo.svg` for the start screen.
 
 ## Workspace
 
