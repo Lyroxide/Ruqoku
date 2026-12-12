@@ -602,9 +602,11 @@ pub struct LaneAssignment {
 /// Vertical padding above and below cards inside each lane, in logical pixels.
 pub const LANE_PAD_Y: f32 = 12.0;
 
-/// Total height of one horizontal lane for cards of height `card_h`.
+/// Total height of one horizontal lane for cards of height `card_h`: the
+/// cards, their padding, and the hairline that ends the lane, so the cards
+/// stand as far above that line as below the one over them.
 pub fn lane_height(card_h: f32) -> f32 {
-    card_h + 2.0 * LANE_PAD_Y
+    card_h + 2.0 * LANE_PAD_Y + 1.0
 }
 
 fn non_empty_color(c: &str) -> Option<String> {
@@ -1656,20 +1658,20 @@ mod tests {
     #[test]
     fn lanes_geometry_hit_test_drop_slot_and_navigation() {
         let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
-        assert_eq!(lane_height(150.0), 174.0);
-        assert_eq!(lane_board_size(0, 3, layout, 20.0), (40.0, 522.0));
-        assert_eq!(lane_board_size(3, 2, layout, 20.0), (660.0, 348.0));
+        assert_eq!(lane_height(150.0), 175.0);
+        assert_eq!(lane_board_size(0, 3, layout, 20.0), (40.0, 525.0));
+        assert_eq!(lane_board_size(3, 2, layout, 20.0), (660.0, 350.0));
 
-        assert_eq!(lane_card_rect(0, 3, 1, layout, 20.0, false), (20.0, 186.0, 200.0, 150.0));
+        assert_eq!(lane_card_rect(0, 3, 1, layout, 20.0, false), (20.0, 187.0, 200.0, 150.0));
         assert_eq!(lane_card_rect(2, 3, 0, layout, 20.0, false), (440.0, 12.0, 200.0, 150.0));
-        assert_eq!(lane_card_rect(0, 3, 1, layout, 20.0, true), (440.0, 186.0, 200.0, 150.0));
+        assert_eq!(lane_card_rect(0, 3, 1, layout, 20.0, true), (440.0, 187.0, 200.0, 150.0));
         assert_eq!(lane_card_rect(2, 3, 0, layout, 20.0, true), (20.0, 12.0, 200.0, 150.0));
 
         assert_eq!(lane_at_y(-1.0, 3, 150.0), None);
         assert_eq!(lane_at_y(0.0, 3, 150.0), Some(0));
-        assert_eq!(lane_at_y(173.9, 3, 150.0), Some(0));
-        assert_eq!(lane_at_y(174.0, 3, 150.0), Some(1));
-        assert_eq!(lane_at_y(522.0, 3, 150.0), None);
+        assert_eq!(lane_at_y(174.9, 3, 150.0), Some(0));
+        assert_eq!(lane_at_y(175.0, 3, 150.0), Some(1));
+        assert_eq!(lane_at_y(525.0, 3, 150.0), None);
         assert_eq!(lane_at_y(10.0, 0, 150.0), None);
 
         let card_lanes = [0, 1, 0, 2];

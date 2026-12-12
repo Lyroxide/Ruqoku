@@ -1,3 +1,4 @@
+use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -8,6 +9,7 @@ use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
 
@@ -74,12 +76,12 @@ impl Render for SnapshotPrompt {
             .border_color(c.border)
             .rounded(px(10.0))
             .shadow_lg()
-            .text_sm()
-            .child(div().text_xs().text_color(c.muted).child(cx.t("cmd.take_snapshot_titled")))
-            .child(Input::new(&self.input));
+            .ui_body()
+            .child(div().ui_small().text_color(c.muted).child(cx.t("cmd.take_snapshot_titled")))
+            .child(Input::new(&self.input).small());
         widgets::modal(
             "snapshot-prompt-backdrop",
-            64.0,
+            widgets::MODAL_TOP,
             true,
             false,
             cx.listener(|_, _, _, cx| cx.emit(SnapshotPromptEvent::Dismissed)),

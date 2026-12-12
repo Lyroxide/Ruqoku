@@ -12,13 +12,19 @@ use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, Place};
 use ruqoku_editor::Translate;
 
+use crate::scale::TypeScale;
 use crate::theme::{Chrome, parse_hex};
 use crate::widgets;
 use crate::tree::DraggedItems;
 
-use super::{BOARD_PAD, CardDraw, CardDrop, CardsView, RubberBand};
+use super::{CardDraw, CardDrop, CardsView, RubberBand};
 
 const LANE_HEADER_WIDTH: f32 = 152.0;
+
+/// The space before the first card, after the last and around each lane's
+/// cards, all one: the grid's wider margin would leave a lane's cards further
+/// from its header than from the lines above and below them.
+const PAD: f32 = cards::LANE_PAD_Y;
 
 impl CardsView {
     fn build_lanes_assignment(&self, cx: &gpui_kit::App) -> LaneAssignment {
@@ -48,7 +54,7 @@ impl CardsView {
         let assignment = self.build_lanes_assignment(cx);
         let Some(&lane_idx) = assignment.card_lanes.get(index) else { return };
         let rtl = Self::is_rtl(cx);
-        let (x, y, w, h) = cards::lane_card_rect(index, self.cards.len(), lane_idx, self.layout, BOARD_PAD, rtl);
+        let (x, y, w, h) = cards::lane_card_rect(index, self.cards.len(), lane_idx, self.layout, PAD, rtl);
 
         let viewport_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
         self.scroll_vertical_range_into_view(y, h, viewport_h);
@@ -63,8 +69,8 @@ impl CardsView {
             let off = self.lanes_scroll_x.offset();
             let visible_left = -off.x.as_f32();
             let visible_right = visible_left + avail_w;
-            let left = (x - BOARD_PAD).max(0.0);
-            let right = x + w + BOARD_PAD;
+            let left = (x - PAD).max(0.0);
+            let right = x + w + PAD;
             let new_x = if left < visible_left {
                 -left
             } else if right > visible_right {
@@ -94,7 +100,7 @@ impl CardsView {
             cards::lane_at_y(local.y.as_f32(), assignment.lanes.len(), card_h).map(|lane| {
                 let slot = self
                     .can_reorder(cx)
-                    .then(|| cards::lane_drop_slot(local.x.as_f32(), self.cards.len(), self.layout, BOARD_PAD, rtl));
+                    .then(|| cards::lane_drop_slot(local.x.as_f32(), self.cards.len(), self.layout, PAD, rtl));
                 CardDrop::Lane { lane, slot }
             })
         };
@@ -231,7 +237,7 @@ impl CardsView {
         if cards::lane_card_at_point(
             &assignment.card_lanes,
             self.layout,
-            BOARD_PAD,
+            PAD,
             rtl,
             (local.x.as_f32(), local.y.as_f32()),
         )
@@ -268,7 +274,7 @@ impl CardsView {
         let indices = cards::lane_cards_in_rect(
             &assignment.card_lanes,
             self.layout,
-            BOARD_PAD,
+            PAD,
             rtl,
             (start.x.as_f32(), start.y.as_f32()),
             (current.x.as_f32(), current.y.as_f32()),
@@ -285,7 +291,7 @@ impl CardsView {
         let assignment = self.build_lanes_assignment(cx);
         let count = self.cards.len();
         let lane_count = assignment.lanes.len();
-        let (board_w, board_h) = cards::lane_board_size(count, lane_count, self.layout, BOARD_PAD);
+        let (board_w, board_h) = cards::lane_board_size(count, lane_count, self.layout, PAD);
         let viewport_w = self.effective_viewport_width();
         let viewport_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
         let avail_w = (viewport_w - LANE_HEADER_WIDTH).max(1.0);
@@ -333,11 +339,11 @@ impl CardsView {
                             .child(
                                 widgets::strong(div())
                                     .truncate()
-                                    .text_sm()
+                                    .ui_body()
                                     .text_color(if is_unassigned { c.muted } else { c.fg })
                                     .child(lane.name.clone()),
                             )
-                            .child(div().text_xs().text_color(c.muted).child(i18n::format_int(lane_counts[li]))),
+                            .child(div().ui_small().text_color(c.muted).child(i18n::format_int(lane_counts[li]))),
                     ),
             );
 
@@ -359,7 +365,7 @@ impl CardsView {
         let mut rendered_cards = Vec::with_capacity(card_ids.len());
         for (i, id) in card_ids.iter().enumerate() {
             let li = assignment.card_lanes[i];
-            let rect = cards::lane_card_rect(i, count, li, self.layout, BOARD_PAD, rtl);
+            let rect = cards::lane_card_rect(i, count, li, self.layout, PAD, rtl);
             if let Some(el) = self.render_card_box(id, CardDraw { rect, scale: 1.0, drop_at: None, rtl }, c, cx) {
                 rendered_cards.push(el);
             }
@@ -367,7 +373,7 @@ impl CardsView {
 
         let drop_guides: Vec<AnyElement> = match drop_lane {
             Some((target_lane, Some(slot))) => {
-                let bx = cards::lane_drop_bar_x(slot, count, self.layout, BOARD_PAD, rtl);
+                let bx = cards::lane_drop_bar_x(slot, count, self.layout, PAD, rtl);
                 let guide = div()
                     .absolute()
                     .left(px(bx - 0.5))
@@ -440,7 +446,9 @@ impl CardsView {
                     .id("cards-lane-headers")
                     .w(px(LANE_HEADER_WIDTH))
                     .flex_none()
-                    .h_full()
+                    // As tall as the lanes, so its edge ends with the last
+                    // of them rather than running on into the empty board.
+                    .h(px(board_h))
                     .border_r_1()
                     .border_color(c.border)
                     .bg(c.bg)

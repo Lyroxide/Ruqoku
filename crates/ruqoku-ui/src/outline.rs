@@ -34,14 +34,16 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::actions::*;
 use crate::notices::{NoticeAction, Notices};
 use crate::project::{ProjectEvent, ProjectModel};
+use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets;
 
 // Each of these ends in a hairline, and is odd so the space inside it is
 // even: the middle then falls on a whole pixel, where icons and text snap
-// level (widgets::BAND).
-const ROW_HEIGHT_COMPACT: f32 = 31.0;
+// level (widgets::BAND). A row of one line is a list row and its hairline,
+// as tall as the header over it.
+const ROW_HEIGHT_COMPACT: f32 = widgets::LIST_ROW + 1.0;
 const ROW_HEIGHT_SYNOPSIS: f32 = 49.0;
 const HEADER_HEIGHT: f32 = 29.0;
 const FOOTER_HEIGHT: f32 = 29.0;
@@ -49,7 +51,9 @@ const FOOTER_HEIGHT: f32 = 29.0;
 // together, so centred in a row they start on a whole pixel.
 const TITLE_LINE: f32 = 20.0;
 const SYNOPSIS_LINE: f32 = 16.0;
-const DEPTH_INDENT: f32 = 18.0;
+// The title column's start, as far in as the pane header's tools above it,
+// so the table and its header share one left edge.
+const TITLE_INSET: f32 = 12.0;
 const MAX_KEYWORD_CHIPS: usize = 3;
 const SYNOPSIS_MAX_CHARS: usize = 160;
 
@@ -132,7 +136,7 @@ impl Render for DragOutlineColumn {
             .bg(c.bg)
             .border_1()
             .border_color(c.border)
-            .text_xs()
+            .ui_small()
             .text_color(c.fg)
             .shadow_md()
             .child(self.label.clone())
@@ -441,6 +445,25 @@ impl OutlineView {
 
     pub fn set_show_synopsis(&mut self, show: bool, cx: &mut Context<Self>) {
         self.mutate_config(|c| c.set_show_synopsis(show), cx);
+        self.load_all_synopses(cx);
+    }
+
+    /// Whether the rows make room for a synopsis line: only once one is
+    /// written, so a project with none keeps rows of one line rather than
+    /// a blank line under every title.
+    fn shows_synopses(&self) -> bool {
+        self.config.show_synopsis && self.synopses.values().any(|s| !s.is_empty())
+    }
+
+    fn row_height(&self) -> f32 {
+        if self.shows_synopses() { ROW_HEIGHT_SYNOPSIS } else { ROW_HEIGHT_COMPACT }
+    }
+
+    /// Every row's synopsis, not only those in view, as whether any is
+    /// written sets every row's height.
+    fn load_all_synopses(&mut self, cx: &mut Context<Self>) {
+        let all = self.projection.all_items.clone();
+        self.load_synopses_for(&all, cx);
     }
 
     pub fn reset_columns(&mut self, cx: &mut Context<Self>) {
@@ -699,6 +722,7 @@ impl OutlineView {
         self.loading_synopses.retain(|id| all_set.contains(id));
         self.modified.retain(|id, _| all_set.contains(id));
         self.loading_modified.retain(|id| all_set.contains(id));
+        self.load_all_synopses(cx);
 
         let visible_set: HashSet<&ItemId> = self.projection.rows.iter().map(|r| &r.id).collect();
         let before = self.selection.len();
@@ -753,9 +777,10 @@ impl OutlineView {
             let loaded = read.await;
             let _ = this.update(cx, |this: &mut OutlineView, cx| {
                 let mut changed = false;
+                let known: HashSet<ItemId> = this.projection.all_items.iter().cloned().collect();
                 for (id, syn) in loaded {
                     this.loading_synopses.remove(&id);
-                    if this.projection.all_items.contains(&id) {
+                    if known.contains(&id) {
                         this.synopses.entry(id).or_insert(syn);
                         changed = true;
                     }
@@ -1705,7 +1730,7 @@ impl OutlineView {
                 .border_b_1()
                 .border_color(c.border)
                 .bg(c.bg)
-                .text_xs()
+                .ui_small()
                 .text_color(c.muted),
         );
 
@@ -1763,6 +1788,7 @@ impl OutlineView {
                 .flex_none()
                 .h_full()
                 .px_2()
+                .when(*col == OutlineColumn::Title, |d| d.pl(px(TITLE_INSET)))
                 .when(*col == OutlineColumn::Progress, |d| d.pl_6())
                 .when(!last, |d| d.border_r_1())
                 .border_color(c.border.opacity(0.5))
@@ -1773,7 +1799,7 @@ impl OutlineView {
                 .cursor_pointer()
                 .hover(|d| d.bg(c.hover).text_color(c.fg))
                 .child(div().min_w_0().truncate().child(title))
-                .when_some(sort_icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(c.accent_text)))
+                .when_some(sort_icon, |d, icon| d.child(Icon::new(icon).small().text_color(c.accent_text)))
                 .child(resize_handle)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus.focus(window, cx);
@@ -1817,7 +1843,7 @@ impl OutlineView {
             .border_t_1()
             .border_color(c.muted.opacity(0.45))
             .bg(c.bg)
-            .text_xs()
+            .ui_small()
             .text_color(c.muted);
 
         for spec in visible {
@@ -1828,6 +1854,7 @@ impl OutlineView {
                 .flex_none()
                 .h_full()
                 .px_2()
+                .when(*col == OutlineColumn::Title, |d| d.pl(px(TITLE_INSET)))
                 .when(*col == OutlineColumn::Progress, |d| d.pl_6())
                 .flex()
                 .items_center()
@@ -1883,14 +1910,12 @@ impl OutlineView {
         let c = chrome(cx);
         let manifest = self.project.read(cx).project().manifest().clone();
         let visible = self.laid_out_columns(&manifest);
-        let show_synopsis = self.config.show_synopsis;
-        let row_h = if show_synopsis { ROW_HEIGHT_SYNOPSIS } else { ROW_HEIGHT_COMPACT };
+        let show_synopsis = self.shows_synopses();
+        let row_h = self.row_height();
         let rows: Vec<OutlineRow> = self.projection.rows.get(range).unwrap_or_default().to_vec();
         let visible_ids: Vec<ItemId> = rows.iter().map(|r| r.id.clone()).collect();
 
-        if show_synopsis {
-            self.load_synopses_for(&visible_ids, cx);
-        }
+        self.load_synopses_for(&visible_ids, cx);
         if visible.iter().any(|v| v.column == OutlineColumn::Modified) {
             self.load_modified_for(&visible_ids, cx);
         }
@@ -1985,7 +2010,7 @@ impl OutlineView {
             // the gap a short synopsis leaves before the figures.
             .border_b_1()
             .border_color(ctx.c.border.opacity(0.75))
-            .text_sm()
+            .ui_body()
             .when(selected, |d| d.bg(ctx.c.selected))
             // A folder's row is a heading over the rows it holds, on a band
             // a shade deeper than the sidebar's, so it parts the rows.
@@ -2058,7 +2083,9 @@ impl OutlineView {
         let lang = ctx.lang;
         let manifest = ctx.manifest;
         let weak = ctx.weak;
-        let show_synopsis = ctx.show_synopsis;
+        // A row is two lines where it has a synopsis to show; one without
+        // sets its title alone in the row's middle, with the figures.
+        let show_synopsis = ctx.show_synopsis && self.synopses.get(id).is_some_and(|s| !s.is_empty());
         let title_text = snap.title_text.as_str();
         let title_empty = snap.title_empty;
         let kind = snap.kind;
@@ -2087,11 +2114,21 @@ impl OutlineView {
             .flex()
             .items_center()
             .when(right, |d| d.justify_end())
-            .overflow_hidden();
+            .overflow_hidden()
+            // A row with its synopsis is two lines, centred together: the
+            // figures centre on the title's line, the first, and not between
+            // it and the synopsis under it. Synopses show in rows of that
+            // height only.
+            .when(show_synopsis && *col != OutlineColumn::Title, |d| {
+                d.self_start().h(px(ROW_HEIGHT_SYNOPSIS - 1.0 - SYNOPSIS_LINE))
+            });
+        // A cell that's a menu button gives the button its whole width, so
+        // the button's own inset sets the value on the header's line, where
+        // the cell's would add to it.
 
         match col {
             OutlineColumn::Title => {
-                let indent = row.depth as f32 * DEPTH_INDENT;
+                let indent = row.depth as f32 * widgets::INDENT;
                 let chevron: AnyElement = if row.has_children {
                     let id_tw = id.clone();
                     div()
@@ -2103,7 +2140,7 @@ impl OutlineView {
                         .cursor_pointer()
                         .child(
                             Icon::new(if row.expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                                .xsmall()
+                                .small()
                                 .text_color(c.muted),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2133,7 +2170,7 @@ impl OutlineView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_action(|_: &text_input::Enter, _, _| {})
                         .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                        .child(Input::new(&input).xsmall().aria_label(lang.t("cmd.outline_rename")))
+                        .child(Input::new(&input).small().aria_label(lang.t("cmd.outline_rename")))
                         .into_any_element(),
                     None => div()
                         .flex_1()
@@ -2155,7 +2192,7 @@ impl OutlineView {
                         .w_full()
                         .min_w_0()
                         .truncate()
-                        .text_xs()
+                        .ui_small()
                         .line_height(px(SYNOPSIS_LINE))
                         // Content, a shade under the title, as on a card: not
                         // the muted grey of headings and hints.
@@ -2178,7 +2215,7 @@ impl OutlineView {
                             .child(icon.small().flex_none().text_color(c.muted)),
                     )
                     .when(synopsis_line.is_some(), |d| d.child(div().h(px(SYNOPSIS_LINE))));
-                base.pl(px(8.0 + indent))
+                base.pl(px(TITLE_INSET + indent))
                     .gap_1()
                     .child(marks)
                     .child(
@@ -2205,11 +2242,11 @@ impl OutlineView {
                     .map(|l| (l.id.clone(), l.name.clone(), parse_hex(&l.color)))
                     .collect();
                 let none_text = lang.t("outline.none");
-                base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                base.px_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Button::new(SharedString::from(format!("ol-lbl-{id}")))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .w_full()
                             .child(
                                 div()
@@ -2223,7 +2260,7 @@ impl OutlineView {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .text_xs()
+                                            .ui_small()
                                             .text_color(if label.is_some() { c.fg } else { unset })
                                             .child(text),
                                     ),
@@ -2283,17 +2320,17 @@ impl OutlineView {
                 let statuses: Vec<(String, String)> =
                     manifest.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
                 let none_text = lang.t("outline.none");
-                base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                base.px_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Button::new(SharedString::from(format!("ol-st-{id}")))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .w_full()
                             .child(
                                 // A set status by its stage's figure and name, as on the cards (§6.2).
                                 div().flex_1().min_w_0().flex().child(match rank {
                                     Some(rank) => widgets::status_pill(c, text, rank, count).min_w_0().truncate(),
-                                    None => div().min_w_0().truncate().text_xs().text_color(unset).child(text),
+                                    None => div().min_w_0().truncate().ui_small().text_color(unset).child(text),
                                 }),
                             )
                             .dropdown_menu(move |menu, _, cx| {
@@ -2349,7 +2386,7 @@ impl OutlineView {
                         this.start_keywords_edit(&id_kw, window, cx);
                     }));
                 if kws.is_empty() {
-                    chips = chips.child(div().text_xs().text_color(c.muted).child("—"));
+                    chips = chips.child(div().ui_small().text_color(c.muted).child("—"));
                 } else {
                     for (ki, (name, col)) in kws.into_iter().take(MAX_KEYWORD_CHIPS).enumerate() {
                         let tip = name.clone();
@@ -2364,27 +2401,30 @@ impl OutlineView {
                                 .border_1()
                                 .border_color(col)
                                 .bg(col.opacity(0.14))
-                                .text_xs()
+                                .ui_small()
                                 .text_color(c.fg)
                                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                                 .child(name),
                         );
                     }
                     if extra > 0 {
-                        chips = chips.child(div().flex_none().text_xs().text_color(c.muted).child(format!("+{extra}")));
+                        chips =
+                            chips.child(div().flex_none().ui_small().text_color(c.muted).child(format!("+{extra}")));
                     }
                 }
                 base.child(chips).into_any_element()
             }
             // A folder has no text of its own; it shows what it holds.
             OutlineColumn::Chars if rolled => {
-                widgets::strong(base.text_xs().text_color(c.fg)).child(i18n::format_int(row.total_chars)).into_any_element()
+                widgets::strong(base.ui_small().text_color(c.fg))
+                    .child(i18n::format_int(row.total_chars))
+                    .into_any_element()
             }
             OutlineColumn::Chars => {
-                base.text_xs().text_color(c.fg).child(i18n::format_int(row.own_chars)).into_any_element()
+                base.ui_small().text_color(c.fg).child(i18n::format_int(row.own_chars)).into_any_element()
             }
             OutlineColumn::TotalChars => {
-                base.text_xs().text_color(c.fg).child(i18n::format_int(row.total_chars)).into_any_element()
+                base.ui_small().text_color(c.fg).child(i18n::format_int(row.total_chars)).into_any_element()
             }
             OutlineColumn::Target => {
                 let editing_target = match &self.editing {
@@ -2399,7 +2439,7 @@ impl OutlineView {
                         .child(
                             div()
                                 .w_full()
-                                .child(Input::new(&input).xsmall().aria_label(lang.t("outline.col.target"))),
+                                .child(Input::new(&input).small().aria_label(lang.t("outline.col.target"))),
                         )
                         .into_any_element(),
                     None => {
@@ -2420,14 +2460,21 @@ impl OutlineView {
                                     .role(Role::Button)
                                     .aria_label(label.clone())
                                     .w_full()
-                                    .h(px(22.0))
+                                    // Padded rather than set to a height, so its
+                                    // line sits where the cells' beside it do.
+                                    .py(px(2.0))
                                     .px_1()
+                                    // Moved out by its inset, so the figure
+                                    // ends on its header's edge as the counts
+                                    // beside it do, and the hover reaches past.
+                                    .relative()
+                                    .left(px(3.0))
                                     .rounded(px(4.0))
                                     .flex()
                                     .items_center()
                                     .justify_end()
                                     .cursor_pointer()
-                                    .text_xs()
+                                    .ui_small()
                                     .text_color(if target.is_some() || summed.is_some() { c.fg } else { unset })
                                     .hover(|d| d.bg(c.hover))
                                     .child(label)
@@ -2452,7 +2499,7 @@ impl OutlineView {
                     let status = TargetStatus::progress(chars, goal, max);
                     let (pct, tone) = target_percent_and_tone(status, c);
                     // A chapter's share is set in weight like its counts.
-                    let share = share_slot().text_xs().text_color(tone).child(format!("{pct}%"));
+                    let share = share_slot().ui_small().text_color(tone).child(format!("{pct}%"));
                     // The bar gives way in a narrow column, so the figure
                     // after it always shows whole.
                     base.gap_1p5()
@@ -2460,7 +2507,9 @@ impl OutlineView {
                         .child(if rolled { widgets::strong(share) } else { share })
                         .into_any_element()
                 } else {
-                    base.into_any_element()
+                    // Nothing to measure against: the dash the unset cells
+                    // beside it show, where the bar would start.
+                    base.child(div().ui_small().text_color(unset).child("—")).into_any_element()
                 }
             }
             OutlineColumn::IncludeInExport => {
@@ -2480,12 +2529,12 @@ impl OutlineView {
             }
             OutlineColumn::Created => {
                 let text = created.map(|t| lang.format_timestamp(t)).unwrap_or_default();
-                base.child(div().min_w_0().truncate().text_xs().text_color(c.muted).child(text))
+                base.child(div().min_w_0().truncate().ui_small().text_color(c.muted).child(text))
                     .into_any_element()
             }
             OutlineColumn::Modified => {
                 let text = self.modified.get(id).and_then(|t| *t).map(|t| lang.format_timestamp(t)).unwrap_or_default();
-                base.child(div().min_w_0().truncate().text_xs().text_color(c.muted).child(text))
+                base.child(div().min_w_0().truncate().ui_small().text_color(c.muted).child(text))
                     .into_any_element()
             }
             OutlineColumn::Custom(field_id) => {
@@ -2508,7 +2557,7 @@ impl OutlineView {
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_action(|_: &text_input::Enter, _, _| {})
                                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                                .child(div().w_full().child(Input::new(&input).xsmall().aria_label(field.name.clone())))
+                                .child(div().w_full().child(Input::new(&input).small().aria_label(field.name.clone())))
                                 .into_any_element(),
                             None => {
                                 let (id_c, f_id) = (id.clone(), field.id.clone());
@@ -2534,7 +2583,7 @@ impl OutlineView {
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_xs()
+                                                    .ui_small()
                                                     .text_color(if val.is_some() { c.fg } else { c.muted })
                                                     .child(text),
                                             )
@@ -2561,7 +2610,7 @@ impl OutlineView {
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_action(|_: &text_input::Enter, _, _| {})
                                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                                .child(div().w_full().child(Input::new(&input).xsmall().aria_label(field.name.clone())))
+                                .child(div().w_full().child(Input::new(&input).small().aria_label(field.name.clone())))
                                 .into_any_element(),
                             None => {
                                 let (id_c, f_id) = (id.clone(), field.id.clone());
@@ -2583,7 +2632,7 @@ impl OutlineView {
                                             .items_center()
                                             .justify_end()
                                             .cursor_pointer()
-                                            .text_xs()
+                                            .ui_small()
                                             .text_color(if val.is_some() { c.fg } else { c.muted })
                                             .hover(|d| d.bg(c.hover))
                                             .child(text)
@@ -2615,7 +2664,7 @@ impl OutlineView {
                                     .flex()
                                     .items_center()
                                     .cursor_pointer()
-                                    .text_xs()
+                                    .ui_small()
                                     .text_color(if val.is_some() { c.fg } else { c.muted })
                                     .hover(|d| d.bg(c.hover))
                                     .child(div().min_w_0().truncate().child(text))
@@ -2664,11 +2713,11 @@ impl OutlineView {
                             .map(|o| (o.id.clone(), o.name.clone(), o.color.as_deref().and_then(parse_hex)))
                             .collect();
                         let none_text = lang.t("outline.none");
-                        base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        base.px_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 Button::new(SharedString::from(format!("ol-cf-ch-{}-{id}", field.id)))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .w_full()
                                     .child(
                                         div()
@@ -2684,7 +2733,7 @@ impl OutlineView {
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_xs()
+                                                    .ui_small()
                                                     .text_color(if chosen.is_some() { c.fg } else { c.muted })
                                                     .child(text),
                                             ),
@@ -2751,7 +2800,7 @@ impl OutlineView {
 
         let mut list = div().id("outline-kw-list").flex().flex_col().gap_0p5().max_h(px(220.0)).overflow_y_scroll();
         if manifest.keywords.is_empty() {
-            list = list.child(div().px_2().py_1().text_xs().text_color(c.muted).child(lang.t("outline.none")));
+            list = list.child(div().px_2().py_1().ui_body().text_color(c.muted).child(lang.t("outline.none")));
         } else {
             for kw in &manifest.keywords {
                 let have = targets
@@ -2763,9 +2812,9 @@ impl OutlineView {
                 let color = parse_hex(&kw.color).unwrap_or(c.accent);
                 let kw_id = kw.id.clone();
                 let mark = if all_have {
-                    Some(Icon::new(IconName::Check).xsmall().text_color(c.accent_text))
+                    Some(Icon::new(IconName::Check).small().text_color(c.accent_text))
                 } else if mixed {
-                    Some(Icon::new(IconName::Minus).xsmall().text_color(c.muted))
+                    Some(Icon::new(IconName::Minus).small().text_color(c.muted))
                 } else {
                     None
                 };
@@ -2780,7 +2829,7 @@ impl OutlineView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_sm()
+                        .ui_body()
                         .cursor_pointer()
                         .hover(|d| d.bg(c.hover))
                         .child(
@@ -2825,11 +2874,13 @@ impl OutlineView {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(div().min_w_0().truncate().text_xs().font_weight(gpui_kit::FontWeight::MEDIUM).child(heading))
+                    .child(
+                        div().min_w_0().truncate().ui_small().font_weight(gpui_kit::FontWeight::MEDIUM).child(heading),
+                    )
                     .child(
                         Button::new("ol-kw-close")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Close)
                             .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
                     ),
@@ -2840,7 +2891,7 @@ impl OutlineView {
                     .p_2()
                     .border_t_1()
                     .border_color(c.border)
-                    .child(Input::new(input).xsmall().aria_label(lang.t("outline.add_keyword"))),
+                    .child(Input::new(input).small().aria_label(lang.t("outline.add_keyword"))),
             );
 
         let weak = cx.entity().downgrade();
@@ -2928,17 +2979,17 @@ impl OutlineView {
                     .justify_between()
                     .gap_2()
                     .child(
-                        div().min_w_0().truncate().text_xs().font_weight(gpui_kit::FontWeight::MEDIUM).child(heading),
+                        div().min_w_0().truncate().ui_small().font_weight(gpui_kit::FontWeight::MEDIUM).child(heading),
                     )
                     .child(
                         Button::new("ol-date-close")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Close)
                             .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
                     ),
             )
-            .child(div().p_2().pb_0().child(Input::new(input).xsmall().aria_label(cf.name.clone())))
+            .child(div().p_2().pb_0().child(Input::new(input).small().aria_label(cf.name.clone())))
             .child(div().p_2().child(calendar));
 
         let weak = cx.entity().downgrade();
@@ -3125,13 +3176,13 @@ impl Render for OutlineView {
                 .bg(c.accent.opacity(0.1))
                 .border_b_1()
                 .border_color(c.border)
-                .text_xs()
+                .ui_small()
                 .text_color(c.fg)
                 .child(div().min_w_0().truncate().child(msg))
                 .child(
                     Button::new("outline-restore-order")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(lang.t("outline.restore_order"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.clear_sort(cx);
@@ -3159,7 +3210,7 @@ impl Render for OutlineView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_sm()
+                .ui_body()
                 .text_color(c.muted)
                 .child(lang.t("outline.empty"))
         });
@@ -3173,7 +3224,7 @@ impl Render for OutlineView {
         // The rows take only their own height, so the totals sit under the
         // last of them as the table's foot, and stay in view at the pane's
         // foot once the rows outgrow it (OL-6).
-        let row_h = if self.config.show_synopsis { ROW_HEIGHT_SYNOPSIS } else { ROW_HEIGHT_COMPACT };
+        let row_h = self.row_height();
         let body = div()
             .id("outline-body")
             .relative()
@@ -3197,8 +3248,7 @@ impl Render for OutlineView {
                     if !ev.bounds.contains(&ev.event.position) {
                         return;
                     }
-                    let row_h = if this.config.show_synopsis { ROW_HEIGHT_SYNOPSIS } else { ROW_HEIGHT_COMPACT };
-                    let content_h = this.projection.rows.len() as f32 * row_h;
+                    let content_h = this.projection.rows.len() as f32 * this.row_height();
                     let scroll_y = -this.scroll_y();
                     let rel_y = (ev.event.position.y - ev.bounds.top()).as_f32() + scroll_y;
                     if rel_y >= content_h {

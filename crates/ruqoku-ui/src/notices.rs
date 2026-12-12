@@ -13,6 +13,7 @@ use ruqoku_core::doc::Pos;
 use ruqoku_core::project::ItemId;
 use ruqoku_editor::Translate;
 
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
@@ -175,7 +176,7 @@ impl Render for Notices {
                 .border_color(if n.error { c.danger } else { c.border })
                 .rounded(px(8.0))
                 .shadow_lg()
-                .text_sm()
+                .ui_body()
                 .child(
                     div()
                         .flex()
@@ -185,7 +186,7 @@ impl Render for Notices {
                         .child(
                             Button::new(SharedString::from(format!("notice-x-{id}")))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon_tip(IconName::Close, dismiss.clone())
                                 .on_click(cx.listener(move |n, _, _, cx| n.dismiss(id, cx))),
                         ),
@@ -204,7 +205,7 @@ impl Render for Notices {
                     .aria_value(text.clone())
                     .flex_1()
                     .child(text.clone());
-                let mut row = div().flex().gap_2().text_xs().text_color(c.muted).child(line);
+                let mut row = div().flex().gap_2().ui_small().text_color(c.muted).child(line);
                 if let Some(j) = jump.clone() {
                     row = row.child(
                         widgets::text_button(SharedString::from(format!("notice-{id}-{k}")), show.clone())

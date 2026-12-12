@@ -8,6 +8,7 @@ use ruqoku_core::focus::{BUILT_IN, Backdrop, Dimming, Fit, FocusPreset, IMAGE_EX
 
 use super::*;
 use crate::focus::{self as presets, update_presets};
+use crate::scale::TypeScale;
 
 /// The fields of the user's preset being edited.
 pub(super) struct PresetEditor {
@@ -421,7 +422,7 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> Entry {
         let name = cx.t(key);
-        let picker = ColorPicker::new(state).xsmall().featured_colors(featured()).accessibility_label(name.clone());
+        let picker = ColorPicker::new(state).small().featured_colors(featured()).accessibility_label(name.clone());
         let default = colour.of(paper()).unwrap_or_else(paper_backdrop);
         let changed = colour.of(p).is_some_and(|v| v != default);
         let preset = p.id.clone();
@@ -496,8 +497,8 @@ impl SettingsPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().truncate().child(name))
-                            .children(built_in.map(|b| div().text_xs().text_color(c.muted).child(b))),
+                            .child(div().ui_body().truncate().child(name))
+                            .children(built_in.map(|b| div().ui_small().text_color(c.muted).child(b))),
                     )
                     .when(p.id == default, |d| {
                         d.child(
@@ -507,7 +508,7 @@ impl SettingsPage {
                                 .rounded(px(4.0))
                                 .border_1()
                                 .border_color(c.border)
-                                .text_xs()
+                                .ui_small()
                                 .text_color(c.muted)
                                 .child(lang.t("focus.default")),
                         )
@@ -526,7 +527,7 @@ impl SettingsPage {
             .gap_1()
             .child(
                 Button::new("focus-make-default")
-                    .xsmall()
+                    .small()
                     .outline()
                     .disabled(selected.id == default)
                     .label(lang.t("focus.make_default"))
@@ -536,7 +537,7 @@ impl SettingsPage {
                 r.child(
                     Button::new("focus-default-reset")
                         .debug_selector(|| "focus-default-reset".into())
-                        .xsmall()
+                        .small()
                         .ghost()
                         .icon_tip(IconName::Undo, lang.t("settings.reset"))
                         .on_click(cx.listener(|this, _, _, cx| this.make_default_preset(PAPER.to_string(), cx))),
@@ -544,7 +545,7 @@ impl SettingsPage {
             })
             .child(
                 Button::new("focus-duplicate")
-                    .xsmall()
+                    .small()
                     .outline()
                     .label(lang.t("focus.duplicate"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -554,7 +555,7 @@ impl SettingsPage {
             .when(!selected.is_built_in(), |r| {
                 r.child(
                     Button::new("focus-delete")
-                        .xsmall()
+                        .small()
                         .outline()
                         .label(lang.t("focus.delete"))
                         .on_click(cx.listener(move |this, _, window, cx| this.delete_preset(d.clone(), window, cx))),
@@ -591,7 +592,7 @@ impl SettingsPage {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .text_xs()
+                .ui_small()
                 .child(div().text_color(c.warning).child(heading))
                 .child(div().text_color(c.warning).font_family(mono).child(error.to_string()))
                 .child(div().text_color(c.muted).child(lang.t("focus.unsaved")))
@@ -620,7 +621,7 @@ impl SettingsPage {
             terms.extend(terms_of(&["focus.built_in_hint"]));
             let element = div()
                 .py_2()
-                .text_sm()
+                .ui_body()
                 .text_color(c.muted)
                 .child(lang.t("focus.built_in_hint"))
                 .into_any_element();
@@ -634,7 +635,9 @@ impl SettingsPage {
         };
         let pid = p.id.clone();
         let def = paper();
-        let name_input = div().w(px(240.0)).child(Input::new(&name).xsmall().aria_label(lang.t("focus.name")));
+        let name_input = div()
+            .w(px(SettingsPage::FIELD_W))
+            .child(Input::new(&name).small().aria_label(lang.t("focus.name")));
         out.push(Entry {
             terms: terms_of(&["focus.name"]),
             heading: false,
@@ -755,7 +758,7 @@ impl SettingsPage {
         let detail = match &p.backdrop {
             Backdrop::Color(_) => {
                 let picker = ColorPicker::new(&picker)
-                    .xsmall()
+                    .small()
                     .featured_colors(featured())
                     .accessibility_label(lang.t("focus.backdrop_colour"));
                 framed(c, picker).into_any_element()
@@ -779,7 +782,7 @@ impl SettingsPage {
                     }))
                     .child(
                         Button::new("pbackdrop-choose")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .label(lang.t("focus.choose_image"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -796,7 +799,7 @@ impl SettingsPage {
         });
         let mut terms = terms_of(&["focus.backdrop", "focus.backdrop_colour", "focus.backdrop_image", "focus.choose_image"]);
         terms.extend(terms_of(&["focus.fit", "focus.image_dim", "focus.blur"]));
-        let error = self.preset_error.clone().map(|e| div().pb_2().text_xs().text_color(c.warning).child(e));
+        let error = self.preset_error.clone().map(|e| div().pb_2().ui_small().text_color(c.warning).child(e));
         let mut out = vec![Entry {
             terms,
             heading: false,

@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, IconName, Sizable};
+use gpui_kit::component::{Disableable, IconName, Sizable, Size};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString,
     Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
@@ -15,6 +15,7 @@ use ruqoku_core::project::{StoreError, ValueKind, value_colors};
 use ruqoku_editor::Translate;
 
 use crate::project::ProjectModel;
+use crate::scale::{self, TypeScale};
 use crate::settings_page::SettingsPage;
 use crate::theme::{Chrome, chrome, parse_hex, to_hex};
 use crate::widgets::{self, IconButton};
@@ -329,25 +330,27 @@ impl ValueSettings {
         let mut line = div().py_1().flex().items_center().gap_2();
         if let Some(state) = &row.color {
             line = line.child(
+                // As tall as the field beside it, so the swatch and the
+                // name share a top and a bottom.
                 ColorPicker::new(state)
-                    .xsmall()
+                    .with_size(Size::Size(scale::CONTROL))
                     .featured_colors(featured)
                     .accessibility_label(lang.t("settings.colour")),
             );
         }
-        let name = Input::new(&row.name).xsmall().aria_label(lang.t("settings.value_name"));
+        let name = Input::new(&row.name).small().aria_label(lang.t("settings.value_name"));
         line = line.child(div().flex_1().min_w_0().child(name));
         if kind == ValueKind::Keyword {
             let n = i18n::format_int(usage.get(id).copied().unwrap_or(0));
             let others: Vec<(String, String)> = values.iter().filter(|(o, _)| o != id).cloned().collect();
             line = line.child(
-                div().flex_none().text_xs().text_color(c.muted).child(lang.t_args("tree.n_items", &[("n", &n)])),
+                div().flex_none().ui_small().text_color(c.muted).child(lang.t_args("tree.n_items", &[("n", &n)])),
             );
             let (weak, from) = (cx.entity().downgrade(), id.to_string());
             line = line.child(
                 Button::new(key("merge"))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(lang.t("settings.merge_into"))
                     .disabled(others.is_empty())
                     .dropdown_menu(move |mut menu, _, _| {
@@ -360,13 +363,17 @@ impl ValueSettings {
                         menu
                     }),
             );
-        } else {
+        }
+        // The row's icons a run of their own, at the icon pitch, apart from
+        // the row's wider gaps between its field and its words.
+        let mut icons = widgets::icon_run();
+        if kind != ValueKind::Keyword {
             let (up, down) = (id.to_string(), id.to_string());
-            line = line
+            icons = icons
                 .child(
                     Button::new(key("up"))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
                         .disabled(index == 0)
                         .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &up, -1, cx))),
@@ -374,7 +381,7 @@ impl ValueSettings {
                 .child(
                     Button::new(key("down"))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
                         .disabled(index + 1 == values.len())
                         .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &down, 1, cx))),
@@ -382,11 +389,13 @@ impl ValueSettings {
         }
         let gone = id.to_string();
         line = line.child(
-            Button::new(key("delete"))
-                .ghost()
-                .xsmall()
-                .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
-                .on_click(cx.listener(move |this, _, window, cx| this.delete(kind, gone.clone(), window, cx))),
+            icons.child(
+                Button::new(key("delete"))
+                    .ghost()
+                    .small()
+                    .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.delete(kind, gone.clone(), window, cx))),
+            ),
         );
         let error = self.error.as_ref().filter(|(k, i, _)| *k == kind && i == id).map(|(_, _, key)| lang.t(key));
         div()
@@ -395,7 +404,7 @@ impl ValueSettings {
             .child(line)
             .when_some(error, |d, msg| {
                 let alert = widgets::readout(SharedString::from(format!("error-{id}")), msg, true);
-                d.child(alert.pb_1().text_xs().text_color(c.danger))
+                d.child(alert.pb_1().ui_small().text_color(c.danger))
             })
             .into_any_element()
     }
@@ -415,8 +424,8 @@ impl ValueSettings {
         };
         let mut out = vec![SettingsPage::heading(c, title.clone())];
         if kind != ValueKind::Keyword {
-            let field = Input::new(&self.title_field(kind)).xsmall().aria_label(lang.t("settings.field_title"));
-            let field = div().w(px(200.0)).child(field);
+            let field = Input::new(&self.title_field(kind)).small().aria_label(lang.t("settings.field_title"));
+            let field = div().w(px(SettingsPage::FIELD_W)).child(field);
             out.push(SettingsPage::row(c, "field-title", lang.t("settings.field_title"), field));
         }
         for i in 0..values.len() {
@@ -425,7 +434,7 @@ impl ValueSettings {
         if kind == ValueKind::Keyword {
             if values.is_empty() {
                 out.push(
-                    div().py_2().text_sm().text_color(c.muted).child(lang.t("settings.no_keywords")).into_any_element(),
+                    div().py_2().ui_body().text_color(c.muted).child(lang.t("settings.no_keywords")).into_any_element(),
                 );
             }
         } else {
@@ -436,7 +445,7 @@ impl ValueSettings {
                     .child(
                         Button::new(SharedString::from(format!("add-{kind:?}")))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Plus)
                             .label(label)
                             .on_click(cx.listener(move |this, _, window, cx| {

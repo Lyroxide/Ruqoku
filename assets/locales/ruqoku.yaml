@@ -345,18 +345,18 @@ export.done.one: {en: "Exported {n} file to {path} ({profile})", ja: "{path}に{
 export.failed: {en: "Could not export: {error}", ja: "書き出せませんでした：{error}"}
 export.read_failed: {en: "“{title}” could not be read, so nothing was copied or exported: {error}", ja: "「{title}」を読み込めなかったため、コピー・書き出しを中止しました：{error}"}
 export.scope: {en: "Scope", ja: "範囲"}
-export.scope.manuscript: {en: "Whole manuscript", ja: "原稿全体"}
-export.scope.selection: {en: "Tree selection", ja: "ツリーの選択"}
-export.scope.document: {en: "Current document", ja: "現在の文書"}
+export.scope.manuscript: {en: "Manuscript", ja: "原稿全体"}
+export.scope.selection: {en: "Selection", ja: "ツリーの選択"}
+export.scope.document: {en: "Document", ja: "現在の文書"}
 export.scope.collection: {en: "Collection", ja: "コレクション"}
 export.profile: {en: "Profile", ja: "書式"}
-export.split: {en: "Files", ja: "ファイルの分け方"}
+export.split: {en: "Split", ja: "ファイルの分け方"}
 export.split.one: {en: "One file", ja: "1つのファイル"}
 export.split.top_level: {en: "One per top-level item", ja: "最上位の項目ごと"}
 export.split.second_level: {en: "One per item at depth 2", ja: "2階層目の項目ごと"}
 export.split.document: {en: "One per document", ja: "文書ごと"}
 export.names: {en: "File names", ja: "ファイル名"}
-export.names_hint: {en: "{n} is the file’s number, {title} its title, {parent} the title above it", ja: "{n}は番号、{title}はタイトル、{parent}は親項目のタイトル"}
+export.names_hint: {en: "{n}: the number, {title}: the title, {parent}: the parent’s title", ja: "{n}は番号、{title}はタイトル、{parent}は親項目のタイトル"}
 export.names_empty: {en: "Type a file name", ja: "ファイル名を入力してください"}
 export.titles: {en: "Titles", ja: "タイトル"}
 export.titles.omit: {en: "Omit", ja: "書かない"}
@@ -844,6 +844,7 @@ cards.edit_synopsis: {en: "Edit synopsis", ja: "あらすじを編集"}
 cards.open_other_pane: {en: "Open in other pane", ja: "別のペインで開く"}
 cards.unassigned: {en: "Unassigned", ja: "未設定"}
 cards.lane_field: {en: "Lane field", ja: "レーンの項目"}
+cards.lane_field_short: {en: "By", ja: "項目"}
 cards.lane_keywords: {en: "Keyword lanes", ja: "キーワードレーン"}
 cards.no_keywords: {en: "No keywords defined", ja: "キーワードが未定義です"}
 cards.tidy: {en: "Tidy", ja: "整列"}
@@ -916,7 +917,7 @@ inspector.synopsis_hint: {en: "What happens here", ja: "ここで起こること
 inspector.notes_hint: {en: "Notes on this item", ja: "この項目についてのメモ"}
 inspector.nothing: {en: "Nothing selected", ja: "何も選択されていません"}
 inspector.several: {en: "Several items are selected", ja: "複数の項目が選択されています"}
-inspector.no_metadata: {en: "Top-level folders have no metadata", ja: "最上位のフォルダにはメタデータがありません"}
+inspector.no_metadata: {en: "Top-level folders have no metadata", ja: "最上位のフォルダには\nメタデータがありません"}
 inspector.keywords: {en: "Keywords", ja: "キーワード"}
 inspector.add_keyword: {en: "Add a keyword", ja: "キーワードを追加"}
 inspector.remove_keyword: {en: "Remove keyword", ja: "キーワードを外す"}
@@ -927,6 +928,7 @@ inspector.modified: {en: "Modified", ja: "更新"}
 inspector.chars_own: {en: "Characters", ja: "文字数"}
 inspector.chars_all: {en: "With contents", ja: "中身を含む文字数"}
 inspector.snapshot_title: {en: "Snapshot title (optional)", ja: "スナップショットの題（任意）"}
+inspector.take_snapshot: {en: "Take", ja: "撮る"}
 inspector.no_snapshots: {en: "No snapshots yet", ja: "スナップショットはまだありません"}
 inspector.no_snapshots_here: {en: "Snapshots are kept for documents", ja: "スナップショットは文書ごとに保存されます"}
 inspector.manual_snapshot: {en: "Snapshot", ja: "スナップショット"}

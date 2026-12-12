@@ -13,6 +13,7 @@ use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
 
@@ -82,7 +83,7 @@ impl Render for WebPrompt {
         let lang = cx.lang();
         let c = chrome(cx);
         let error = self.invalid.then(|| {
-            div().text_xs().text_color(c.danger).child(widgets::readout(
+            div().ui_small().text_color(c.danger).child(widgets::readout(
                 "web-prompt-invalid",
                 lang.t("webpage.prompt_invalid"),
                 true,
@@ -109,10 +110,10 @@ impl Render for WebPrompt {
             .border_color(c.border)
             .rounded(px(10.0))
             .shadow_lg()
-            .text_sm()
-            .child(div().text_xs().text_color(c.muted).child(lang.t("webpage.prompt")))
+            .ui_body()
+            .child(div().ui_small().text_color(c.muted).child(lang.t("webpage.prompt")))
             .child(
-                div().flex().gap_2().child(div().flex_1().min_w_0().child(Input::new(&self.input))).child(
+                div().flex().gap_2().child(div().flex_1().min_w_0().child(Input::new(&self.input).small())).child(
                     Button::new("web-prompt-add")
                         .primary()
                         .small()
@@ -123,7 +124,7 @@ impl Render for WebPrompt {
             .children(error);
         widgets::modal(
             "web-prompt-backdrop",
-            64.0,
+            widgets::MODAL_TOP,
             true,
             false,
             cx.listener(|_, _, _, cx| cx.emit(WebPromptEvent::Dismissed)),

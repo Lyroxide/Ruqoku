@@ -14,8 +14,12 @@ use ruqoku_core::search::{Matcher, Query, QueryError, QueryOptions};
 use ruqoku_editor::{DocPos, FindQuery, Translate};
 
 use super::{Pane, PaneEvent};
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
+
+/// The space around each field in the find bar: twice a focus ring's width.
+const FIELD_ROOM: f32 = 6.0;
 
 pub(super) struct FindBar {
     query: Entity<InputState>,
@@ -326,10 +330,16 @@ impl Pane {
             |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
                 Button::new(id)
                     .ghost()
-                    .xsmall()
+                    .small()
+                    // One width for all, the widest's (あア), so they stand
+                    // at an even pitch.
+                    .px_0()
+                    .w(px(36.0))
                     .label(label)
                     .selected(on)
                     .toggled(on)
+                    // Inked when on and a step back when off, as segments are.
+                    .text_color(if on { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
                     .tooltip(lang.t(tip))
                     .accessibility_label(lang.t(tip))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
@@ -353,18 +363,19 @@ impl Pane {
             .child(
                 Button::new("find-within")
                     .ghost()
-                    .xsmall()
+                    .small()
+                    .px_0()
+                    .w(px(36.0))
                     .label("[ ]")
                     .selected(bar.within)
                     .toggled(bar.within)
+                    .text_color(if bar.within { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
                     .tooltip(lang.t("find.within"))
                     .accessibility_label(lang.t("find.within"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_within(cx))),
             );
         let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
+            widgets::bar_icon(id)
                 .icon_tip(icon, widgets::tip_with_key(cx, tip, cmd_id))
                 .disabled(empty)
                 .on_click(cx.listener(move |this, _, window, cx| this.find_step(forward, window, cx)))
@@ -375,9 +386,7 @@ impl Pane {
             .items_center()
             .gap_1()
             .child(
-                Button::new("find-toggle-replace")
-                    .ghost()
-                    .xsmall()
+                crate::widgets::bar_icon("find-toggle-replace")
                     .icon_tip(
                         if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
                         widgets::tip_with_key(cx, "find.show_replace", "ruqoku::Replace"),
@@ -390,17 +399,15 @@ impl Pane {
                         cx.notify();
                     })),
             )
-            .child(div().flex_1().min_w_0().child(Input::new(&bar.query).xsmall()))
+            .child(div().flex_1().min_w_0().child(Input::new(&bar.query).small()))
             .child(options)
-            .child(div().flex_none().min_w(px(64.0)).text_xs().when_some(status, |d, (s, color)| {
+            .child(div().flex_none().min_w(px(64.0)).ui_small().when_some(status, |d, (s, color)| {
                 d.text_color(color).child(widgets::readout("find-status", s, alert))
             }))
             .child(nav("find-prev", IconName::ArrowUp, "find.previous", "ruqoku::FindPrevious", false, cx))
             .child(nav("find-next", IconName::ArrowDown, "find.next", "ruqoku::FindNext", true, cx))
             .child(
-                Button::new("find-close")
-                    .ghost()
-                    .xsmall()
+                crate::widgets::bar_icon("find-close")
                     .icon_tip(IconName::Close, widgets::tip_with_key(cx, "find.close", "ruqoku::CloseFind"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
             );
@@ -410,11 +417,11 @@ impl Pane {
                 .items_center()
                 .gap_1()
                 .pl(px(26.0))
-                .child(div().flex_1().min_w_0().child(Input::new(&bar.with).xsmall()))
+                .child(div().flex_1().min_w_0().child(Input::new(&bar.with).small()))
                 .child(
                     Button::new("find-replace")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(lang.t("find.replace"))
                         .disabled(empty)
                         .on_click(cx.listener(|this, _, _, cx| this.replace_one(cx))),
@@ -422,7 +429,7 @@ impl Pane {
                 .child(
                     Button::new("find-replace-all")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(lang.t("find.replace_all"))
                         .disabled(empty)
                         .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
@@ -434,9 +441,19 @@ impl Pane {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .px_2()
-                .py_1()
+                // Twice a focus ring's width around each field, so a focused
+                // field's ring stands clear of the lines and the other field.
+                .gap(px(FIELD_ROOM))
+                // The header's inset, so the close button stands under its
+                // menu button.
+                .px_3()
+                // Under a header, the active pane's line lies over the top of
+                // the bar (find is mostly open in the active pane): this much
+                // more room above keeps the fields as far from that line as
+                // from the hairline under them. In focus mode the bar floats
+                // on its own.
+                .pt(px(if self.look.is_none() { FIELD_ROOM + super::MARK - 1.0 } else { FIELD_ROOM }))
+                .pb(px(FIELD_ROOM))
                 .border_b_1()
                 .border_color(c.border)
                 .bg(c.bg)

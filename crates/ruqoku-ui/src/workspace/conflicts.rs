@@ -24,6 +24,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 use super::{ConflictCompare, Workspace};
 use crate::actions::ChooserCancel;
 use crate::diff_view::{DiffView, Labels};
+use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets;
 
@@ -185,7 +186,7 @@ impl Workspace {
                             .items_center()
                             .gap_2()
                             .child(div().flex_1().min_w_0().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(heading))
-                            .child(status.flex_none().text_xs().text_color(c.muted)),
+                            .child(status.flex_none().ui_small().text_color(c.muted)),
                     )
                     .child(framed(diff, RECOVERY_HEIGHTS, c, cx))
                     .child(
@@ -213,8 +214,8 @@ impl Workspace {
                     ),
             );
         }
-        let body = div().text_lg().child(lang.t("recovery.title"));
-        let explain = div().text_sm().text_color(c.muted).child(lang.t("recovery.explain"));
+        let body = div().ui_heading().child(lang.t("recovery.title"));
+        let explain = div().ui_body().text_color(c.muted).child(lang.t("recovery.explain"));
         let focus_panel = focus.clone();
         let focus_backdrop = focus.clone();
         let panel = dialog_panel("recovery", c, body, explain, list.into_any_element())
@@ -226,7 +227,7 @@ impl Workspace {
         Some(
             widgets::modal(
                 "recovery-backdrop",
-                40.0,
+                widgets::MODAL_TOP,
                 true,
                 true,
                 move |_, window, cx| keep_keyboard_in(&focus_backdrop, window, cx),
@@ -326,11 +327,11 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_3()
-            .child(status.text_xs().text_color(c.muted))
+            .child(status.ui_small().text_color(c.muted))
             .child(diff_view)
             .child(buttons);
-        let head = div().text_lg().child(lang.t_args("conflict.title", &[("title", &title)]));
-        let explain = div().text_sm().text_color(c.muted).child(lang.t("conflict.explain"));
+        let head = div().ui_heading().child(lang.t_args("conflict.title", &[("title", &title)]));
+        let explain = div().ui_body().text_color(c.muted).child(lang.t("conflict.explain"));
         let focus_panel = focus.clone();
         let panel = dialog_panel("compare", c, head, explain, content.into_any_element())
             .key_context(CHOOSER)
@@ -349,7 +350,7 @@ impl Workspace {
         Some(
             widgets::modal(
                 "compare-backdrop",
-                40.0,
+                widgets::MODAL_TOP,
                 true,
                 true,
                 cx.listener(|ws, _, window, cx| {

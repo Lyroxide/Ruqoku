@@ -300,9 +300,8 @@ pub fn title_bar_menu_button(cx: &App) -> AnyElement {
 /// The menus as a popup from the title bar, where there is no menu bar.
 #[cfg(not(target_os = "macos"))]
 mod popup {
-    use gpui_kit::component::button::{Button, ButtonVariants};
+    use gpui_kit::component::IconName;
     use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-    use gpui_kit::component::{IconName, Sizable};
     use gpui_kit::{
         AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Window, div,
     };
@@ -318,7 +317,7 @@ mod popup {
         let tip = cx.t("menu.app");
         div()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Button::new("tb-menu").ghost().small().icon_tip(IconName::Menu, tip).dropdown_menu(
+            .child(crate::widgets::bar_icon("tb-menu").icon_tip(IconName::Menu, tip).dropdown_menu(
                 |mut menu, window, cx| {
                     if let Some(prev) = window.focused(cx) {
                         menu = menu.action_context(prev);

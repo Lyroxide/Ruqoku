@@ -21,6 +21,7 @@ pub mod outline;
 pub mod pane;
 pub mod placement;
 pub mod posting;
+pub use ruqoku_editor::scale;
 pub mod project;
 pub mod replace_preview;
 pub mod search;

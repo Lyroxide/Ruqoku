@@ -39,6 +39,7 @@ use crate::actions::*;
 use crate::custom_field_settings::CustomFieldSettings;
 use crate::fonts_ui::{self, SystemCatalogue};
 use crate::project::ProjectModel;
+use crate::scale::TypeScale;
 use crate::shortcuts::ShortcutEditor;
 use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
@@ -844,7 +845,23 @@ impl SettingsPage {
         }
     }
 
+    /// The width of every text field in a setting's row, so the fields down
+    /// the page share a left edge as well as a right one.
+    pub(crate) const FIELD_W: f32 = 260.0;
+
+    /// A setting's row: its label, and its control at the right, on the edge
+    /// every control down the page ends on.
     pub(crate) fn row(c: &Chrome, id: &str, label: String, control: impl IntoElement) -> AnyElement {
+        Self::row_with_lead(c, id, label, control, None)
+    }
+
+    fn row_with_lead(
+        c: &Chrome,
+        id: &str,
+        label: String,
+        control: impl IntoElement,
+        lead: Option<AnyElement>,
+    ) -> AnyElement {
         div()
             .id(SharedString::from(format!("row-{id}")))
             .role(Role::Group)
@@ -856,11 +873,16 @@ impl SettingsPage {
             .gap_4()
             .border_b_1()
             .border_color(c.border)
-            .child(div().text_sm().flex_1().child(label))
-            .child(control)
+            .child(div().ui_body().flex_1().child(label))
+            // A control's height at the least, so a row with a switch or the
+            // swatches is as tall as one with a field.
+            .child(div().min_h(crate::scale::CONTROL).flex().items_center().gap_1().children(lead).child(control))
             .into_any_element()
     }
 
+    /// A row whose setting can go back to its default. The reset button
+    /// comes before the control, so the control stays on the page's edge
+    /// whether the button shows or not.
     fn row_with_reset(
         c: &Chrome,
         id: &str,
@@ -871,20 +893,19 @@ impl SettingsPage {
         on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let lang = cx.lang();
-        let reset = div().w(px(24.0)).flex_none().flex().justify_end().when(changed, |d| {
-            d.child(
-                Button::new(SharedString::from(format!("{id}-reset")))
-                    .ghost()
-                    .xsmall()
-                    .icon_tip(IconName::Undo, lang.t("settings.reset"))
-                    .on_click(cx.listener(move |this, _, window, cx| on_reset(this, window, cx))),
-            )
+        let reset = changed.then(|| {
+            Button::new(SharedString::from(format!("{id}-reset")))
+                .ghost()
+                .small()
+                .icon_tip(IconName::Undo, lang.t("settings.reset"))
+                .on_click(cx.listener(move |this, _, window, cx| on_reset(this, window, cx)))
+                .into_any_element()
         });
-        Self::row(c, id, label, div().flex().items_center().gap_1().child(control).child(reset))
+        Self::row_with_lead(c, id, label, control, reset)
     }
 
     pub(crate) fn heading(c: &Chrome, text: String) -> AnyElement {
-        div().pt_4().pb_1().text_xs().text_color(c.muted).child(text).into_any_element()
+        widgets::section_label(text, c).pt_4().pb_1().into_any_element()
     }
 
     fn heading_entry(c: &Chrome, key: &str, cx: &App) -> Entry {
@@ -946,16 +967,17 @@ impl SettingsPage {
     ) -> AnyElement {
         let on2 = on.clone();
         let lang = cx.lang();
+        let c = chrome(cx);
         let (minus, plus) = (format!("{id}-minus"), format!("{id}-plus"));
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
+        // On a segmented control's track, so it reads as one control of the
+        // column's height, as the fields and segments above and below it do.
+        widgets::segment_track(&c)
             .child(
                 Button::new(SharedString::from(minus.clone()))
                     .debug_selector(|| minus)
-                    .xsmall()
+                    .small()
                     .ghost()
+                    .h(crate::scale::SEGMENT)
                     .icon_tip(IconName::Minus, lang.t_args("settings.decrease", &[("name", name)]))
                     .on_click(cx.listener(move |this, _, _, cx| on(this, -1, cx))),
             )
@@ -964,18 +986,23 @@ impl SettingsPage {
                     .id(SharedString::from(format!("{id}-value")))
                     .role(Role::Label)
                     .aria_value(value.clone())
+                    // A segment's height, so the track keeps a control's.
+                    .h(crate::scale::SEGMENT)
                     .min_w(px(56.0))
                     .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .whitespace_nowrap()
-                    .text_center()
-                    .text_sm()
+                    .ui_body()
                     .child(value),
             )
             .child(
                 Button::new(SharedString::from(plus.clone()))
                     .debug_selector(|| plus)
-                    .xsmall()
+                    .small()
                     .ghost()
+                    .h(crate::scale::SEGMENT)
                     .icon_tip(IconName::Plus, lang.t_args("settings.increase", &[("name", name)]))
                     .on_click(cx.listener(move |this, _, _, cx| on2(this, 1, cx))),
             )
@@ -1172,13 +1199,13 @@ impl SettingsPage {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_xs().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(name.to_string()));
+            .child(div().ui_small().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(name.to_string()));
         for (sev, text) in issues {
             let color = match sev {
                 IssueSeverity::Warning => c.warning,
                 IssueSeverity::Note => c.muted,
             };
-            box_el = box_el.child(div().text_xs().text_color(color).child(text.clone()));
+            box_el = box_el.child(div().ui_small().text_color(color).child(text.clone()));
         }
         box_el.into_any_element()
     }
@@ -1256,14 +1283,14 @@ impl SettingsPage {
 
         let changed = current != default;
         let reset_target = target.clone();
-        let reset = div().w(px(24.0)).flex_none().flex().justify_end().when(changed, |d| {
-            d.child(
-                Button::new(SharedString::from(format!("{pre}-reset")))
-                    .ghost()
-                    .xsmall()
-                    .icon_tip(IconName::Undo, lang.t("settings.reset"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_font(&reset_target, default.clone(), cx))),
-            )
+        // Before the font's name, as in every other row, so the name stays on
+        // the page's edge.
+        let reset = changed.then(|| {
+            Button::new(SharedString::from(format!("{pre}-reset")))
+                .ghost()
+                .small()
+                .icon_tip(IconName::Undo, lang.t("settings.reset"))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_font(&reset_target, default.clone(), cx)))
         });
 
         let header = div()
@@ -1271,14 +1298,14 @@ impl SettingsPage {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().text_sm().child(lang.t("settings.font")))
+            .child(div().ui_body().child(lang.t("settings.font")))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_xs().text_color(c.muted).child(current_label))
-                    .child(reset),
+                    .children(reset)
+                    .child(div().ui_small().text_color(c.muted).child(current_label)),
             );
 
         let show_all_label = lang.t("fonts.show_all_system");
@@ -1296,7 +1323,7 @@ impl SettingsPage {
                     Input::new(&search)
                         .small()
                         .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
+                        .prefix(Icon::new(IconName::Search).small().text_color(c.muted)),
                 ),
             )
             .child(
@@ -1305,7 +1332,7 @@ impl SettingsPage {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().text_xs().text_color(c.muted).child(show_all_label))
+                    .child(div().ui_small().text_color(c.muted).child(show_all_label))
                     .child(show_all_switch),
             );
 
@@ -1322,7 +1349,7 @@ impl SettingsPage {
             sections = sections.child(
                 div().flex().child(
                     Button::new(SharedString::from(format!("{pre}-editor")))
-                        .xsmall()
+                        .small()
                         .ghost()
                         .selected(current.is_none())
                         .label(lang.t("focus.same_as_editor"))
@@ -1337,7 +1364,7 @@ impl SettingsPage {
                 let (id, t) = (fam.id.clone(), target.clone());
                 row = row.child(
                     Button::new(SharedString::from(format!("{pre}-bundled-{i}")))
-                        .xsmall()
+                        .small()
                         .ghost()
                         .selected(is(&id))
                         .label(fam.name.clone())
@@ -1349,7 +1376,7 @@ impl SettingsPage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(c.muted).child(lang.t("fonts.section.bundled")))
+                    .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.section.bundled")))
                     .child(row),
             );
         }
@@ -1357,7 +1384,7 @@ impl SettingsPage {
         if !imported.is_empty() || fq.is_empty() {
             let mut body = div().flex().flex_wrap().gap_1();
             if imported.is_empty() {
-                body = body.child(div().text_xs().text_color(c.muted).child(lang.t("fonts.none_imported")));
+                body = body.child(div().ui_body().text_color(c.muted).child(lang.t("fonts.none_imported")));
             } else {
                 let badge = lang.t("fonts.badge.imported");
                 for (i, fam) in imported.iter().enumerate() {
@@ -1369,7 +1396,7 @@ impl SettingsPage {
                             .gap_1()
                             .child(
                                 Button::new(SharedString::from(format!("{pre}-imported-{i}")))
-                                    .xsmall()
+                                    .small()
                                     .ghost()
                                     .selected(is(&id))
                                     .label(fam.name.clone())
@@ -1382,7 +1409,7 @@ impl SettingsPage {
                                     .bg(c.sidebar)
                                     .border_1()
                                     .border_color(c.border)
-                                    .text_xs()
+                                    .ui_small()
                                     .text_color(c.muted)
                                     .child(badge.clone()),
                             ),
@@ -1394,7 +1421,7 @@ impl SettingsPage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(c.muted).child(lang.t("fonts.section.imported")))
+                    .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.section.imported")))
                     .child(body),
             );
         }
@@ -1402,9 +1429,9 @@ impl SettingsPage {
         if !sys_families.is_empty() || fq.is_empty() || (sys_loading && !sys_loaded) {
             let mut sys_body = div().flex().flex_col().gap_1();
             if sys_loading && !sys_loaded {
-                sys_body = sys_body.child(div().text_xs().text_color(c.muted).child(lang.t("fonts.scanning")));
+                sys_body = sys_body.child(div().ui_small().text_color(c.muted).child(lang.t("fonts.scanning")));
             } else if sys_families.is_empty() {
-                sys_body = sys_body.child(div().text_xs().text_color(c.muted).child(lang.t("fonts.none_matching")));
+                sys_body = sys_body.child(div().ui_body().text_color(c.muted).child(lang.t("fonts.none_matching")));
             } else {
                 for (fi, fam) in sys_families.iter().enumerate() {
                     let mut style_row = div().flex().flex_wrap().items_center().gap_1();
@@ -1421,7 +1448,7 @@ impl SettingsPage {
                                 );
                                 let (entry_click, t) = (entry.clone(), target.clone());
                                 Button::new(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
-                                    .xsmall()
+                                    .small()
                                     .ghost()
                                     .selected(sel)
                                     .label(style_label)
@@ -1437,7 +1464,7 @@ impl SettingsPage {
                                     format!("{} ({reason})", entry.style)
                                 };
                                 Button::new(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
-                                    .xsmall()
+                                    .small()
                                     .ghost()
                                     .disabled(true)
                                     .label(label)
@@ -1451,7 +1478,7 @@ impl SettingsPage {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(div().text_xs().child(fam.family.clone()))
+                            .child(div().ui_small().child(fam.family.clone()))
                             .child(style_row),
                     );
                 }
@@ -1461,13 +1488,13 @@ impl SettingsPage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(c.muted).child(lang.t("fonts.section.system")))
+                    .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.section.system")))
                     .child(sys_body),
             );
         }
 
         if !fq.is_empty() && bundled.is_empty() && imported.is_empty() && sys_families.is_empty() {
-            sections = sections.child(div().text_xs().text_color(c.muted).child(lang.t("fonts.none_matching")));
+            sections = sections.child(div().ui_body().text_color(c.muted).child(lang.t("fonts.none_matching")));
         }
 
         let validation =
@@ -1741,7 +1768,9 @@ impl SettingsPage {
                     c,
                     "pairs",
                     lang.t("settings.pairs"),
-                    div().w(px(200.0)).child(Input::new(&self.pairs).xsmall().aria_label(lang.t("settings.pairs"))),
+                    div()
+                        .w(px(Self::FIELD_W))
+                        .child(Input::new(&self.pairs).small().aria_label(lang.t("settings.pairs"))),
                     a.pairs != def.pairs,
                     cx,
                     move |this, window, cx| {
@@ -1807,8 +1836,8 @@ impl SettingsPage {
                     "closing",
                     lang.t("settings.warn_closing"),
                     div()
-                        .w(px(200.0))
-                        .child(Input::new(&self.closing).xsmall().aria_label(lang.t("settings.warn_closing"))),
+                        .w(px(Self::FIELD_W))
+                        .child(Input::new(&self.closing).small().aria_label(lang.t("settings.warn_closing"))),
                     a.warn_closing != def.warn_closing,
                     cx,
                     move |this, window, cx| {
@@ -2014,7 +2043,7 @@ impl SettingsPage {
                 heading: false,
                 element: div()
                     .py_3()
-                    .text_sm()
+                    .ui_body()
                     .text_color(c.muted)
                     .child(lang.t("settings.no_project"))
                     .into_any_element(),
@@ -2039,7 +2068,7 @@ impl SettingsPage {
                     lang.t("target.manuscript"),
                     div()
                         .w(px(160.0))
-                        .child(Input::new(&ms_in).xsmall().aria_label(lang.t("target.manuscript"))),
+                        .child(Input::new(&ms_in).small().aria_label(lang.t("target.manuscript"))),
                     targets.manuscript.is_some(),
                     cx,
                     move |this, window, cx| {
@@ -2086,9 +2115,9 @@ impl SettingsPage {
                 .flex_col()
                 .items_end()
                 .gap_1()
-                .child(div().w(px(160.0)).child(Input::new(&dl_in).xsmall().aria_label(lang.t("target.deadline"))))
+                .child(div().w(px(160.0)).child(Input::new(&dl_in).small().aria_label(lang.t("target.deadline"))))
                 .when_some(hint, |d, (text, warn)| {
-                    d.child(div().text_xs().text_color(if warn { c.warning } else { c.muted }).child(text))
+                    d.child(div().ui_small().text_color(if warn { c.warning } else { c.muted }).child(text))
                 });
             out.push(Entry {
                 terms: terms_of(&["target.deadline", "settings.targets"]),
@@ -2114,7 +2143,7 @@ impl SettingsPage {
             let on = targets.writing_days.contains(day);
             days_row = days_row.child(
                 Button::new(SharedString::from(format!("tg-day-{i}")))
-                    .xsmall()
+                    .small()
                     .label(lang.t(day.key()))
                     .selected(on)
                     .toggled(on)
@@ -2177,7 +2206,7 @@ impl SettingsPage {
                     session_col = session_col.child(
                         div()
                             .w(px(160.0))
-                            .child(Input::new(sf_in).xsmall().aria_label(lang.t("target.session_fixed"))),
+                            .child(Input::new(sf_in).small().aria_label(lang.t("target.session_fixed"))),
                     );
                 }
             }
@@ -2186,7 +2215,7 @@ impl SettingsPage {
                     Some(n) => lang.t_args("target.daily_live", &[("n", &lang.format_chars(n))]),
                     None => lang.t("target.daily_needs_deadline"),
                 };
-                session_col = session_col.child(div().text_xs().text_color(c.muted).child(note));
+                session_col = session_col.child(div().ui_small().text_color(c.muted).child(note));
             }
             SessionTargetMode::None => {}
         }
@@ -2222,10 +2251,10 @@ impl SettingsPage {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().text_sm().text_color(c.muted).child(session_label))
+                    .child(div().ui_body().text_color(c.muted).child(session_label))
                     .child(
                         Button::new("tg-reset-session-btn")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .label(lang.t("cmd.reset_session"))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2250,7 +2279,7 @@ impl SettingsPage {
                 heading: false,
                 element: div()
                     .py_4()
-                    .text_sm()
+                    .ui_body()
                     .text_color(c.muted)
                     .child(lang.t("settings.no_project"))
                     .into_any_element(),
@@ -2266,7 +2295,7 @@ impl SettingsPage {
         let mut out = Vec::new();
         if let Some(t) = &self.title {
             let name = lang.t("settings.project_title");
-            let input = div().w(px(260.0)).child(Input::new(t).xsmall().aria_label(name.clone()));
+            let input = div().w(px(Self::FIELD_W)).child(Input::new(t).small().aria_label(name.clone()));
             out.push(Entry {
                 terms: terms_of(&["settings.project_title"]),
                 heading: false,
@@ -2275,7 +2304,7 @@ impl SettingsPage {
         }
         if let Some(a) = &self.author {
             let name = lang.t("settings.author");
-            let input = div().w(px(260.0)).child(Input::new(a).xsmall().aria_label(name.clone()));
+            let input = div().w(px(Self::FIELD_W)).child(Input::new(a).small().aria_label(name.clone()));
             out.push(Entry {
                 terms: terms_of(&["settings.author"]),
                 heading: false,
@@ -2396,7 +2425,9 @@ impl SettingsPage {
                     c,
                     "sepline",
                     lang.t("settings.separator_line"),
-                    div().w(px(200.0)).child(Input::new(&s).xsmall().aria_label(lang.t("settings.separator_line"))),
+                    div()
+                        .w(px(Self::FIELD_W))
+                        .child(Input::new(&s).small().aria_label(lang.t("settings.separator_line"))),
                     !m.separator_line.is_empty(),
                     cx,
                     move |this, window, cx| {
@@ -2448,7 +2479,7 @@ impl SettingsPage {
                         c,
                         "p-pairs",
                         lang.t("settings.pairs"),
-                        div().w(px(200.0)).child(Input::new(&pp).xsmall().aria_label(lang.t("settings.pairs"))),
+                        div().w(px(Self::FIELD_W)).child(Input::new(&pp).small().aria_label(lang.t("settings.pairs"))),
                         pa.pairs != app_assists.pairs,
                         cx,
                         move |this, window, cx| {
@@ -2523,7 +2554,9 @@ impl SettingsPage {
                         c,
                         "p-closing",
                         lang.t("settings.warn_closing"),
-                        div().w(px(200.0)).child(Input::new(&pc).xsmall().aria_label(lang.t("settings.warn_closing"))),
+                        div()
+                            .w(px(Self::FIELD_W))
+                            .child(Input::new(&pc).small().aria_label(lang.t("settings.warn_closing"))),
                         pa.warn_closing != app_assists.warn_closing,
                         cx,
                         move |this, window, cx| {
@@ -2588,7 +2621,7 @@ impl SettingsPage {
                 .items_center()
                 .justify_between()
                 .gap_4()
-                .child(div().text_xs().text_color(c.muted).flex_1().child(lang.t("fonts.imported_help")))
+                .child(div().ui_small().text_color(c.muted).flex_1().child(lang.t("fonts.imported_help")))
                 .child(
                     Button::new("fonts-add")
                         .small()
@@ -2603,7 +2636,7 @@ impl SettingsPage {
             out.push(Entry {
                 terms: terms_of(&["settings.fonts"]),
                 heading: false,
-                element: div().pt_2().text_xs().text_color(color).child(msg.clone()).into_any_element(),
+                element: div().pt_2().ui_small().text_color(color).child(msg.clone()).into_any_element(),
             });
         }
         if let Some((name, issues)) = &self.font_validation {
@@ -2627,7 +2660,7 @@ impl SettingsPage {
                 .gap_2()
                 .child(
                     div()
-                        .text_sm()
+                        .ui_body()
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .child(lang.t_args("fonts.collection_title", &[("file", &col.file_name)])),
                 );
@@ -2649,14 +2682,14 @@ impl SettingsPage {
                     .gap_2()
                     .child(
                         Button::new("font-col-cancel")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .label(lang.t("common.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_collection_import(cx))),
                     )
                     .child(
                         Button::new("font-col-confirm")
-                            .xsmall()
+                            .small()
                             .primary()
                             .disabled(!any_checked)
                             .label(lang.t("fonts.collection_import"))
@@ -2675,7 +2708,7 @@ impl SettingsPage {
                 heading: false,
                 element: div()
                     .py_4()
-                    .text_sm()
+                    .ui_body()
                     .text_color(c.muted)
                     .child(lang.t("fonts.none_imported"))
                     .into_any_element(),
@@ -2709,7 +2742,7 @@ impl SettingsPage {
                                         .flex()
                                         .items_center()
                                         .gap_2()
-                                        .child(div().text_sm().child(fam.name.clone()))
+                                        .child(div().ui_body().child(fam.name.clone()))
                                         .child(
                                             div()
                                                 .px_1()
@@ -2717,14 +2750,14 @@ impl SettingsPage {
                                                 .bg(c.sidebar)
                                                 .border_1()
                                                 .border_color(c.border)
-                                                .text_xs()
+                                                .ui_small()
                                                 .text_color(c.muted)
                                                 .child(badge.clone()),
                                         ),
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!("font-remove-{i}")))
-                                        .xsmall()
+                                        .small()
                                         .ghost()
                                         .label(remove_label.clone())
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2788,7 +2821,7 @@ impl Render for SettingsPage {
                         div()
                             .pt_3()
                             .pb_1()
-                            .text_xs()
+                            .ui_small()
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(c.muted)
                             .child(lang.t(k.key()))
@@ -2801,7 +2834,7 @@ impl Render for SettingsPage {
                 out.push(
                     div()
                         .py_4()
-                        .text_sm()
+                        .ui_body()
                         .text_color(c.muted)
                         .child(lang.t("settings.search_none"))
                         .into_any_element(),
@@ -2813,8 +2846,9 @@ impl Render for SettingsPage {
             (Category::ALL.to_vec(), rows, self.category.is_app_setting())
         };
 
+        // As far over the first row as under the band, as the tree's filter.
         let search_box = div()
-            .pb_1()
+            .pb(px(6.0))
             .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
                 if this.search.read(cx).value().is_empty() {
                     cx.propagate();
@@ -2826,7 +2860,7 @@ impl Render for SettingsPage {
                 Input::new(&self.search)
                     .small()
                     .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).xsmall().text_color(c.muted)),
+                    .prefix(Icon::new(IconName::Search).small().text_color(c.muted)),
             );
 
         let mut nav = div()
@@ -2834,16 +2868,18 @@ impl Render for SettingsPage {
             .role(Role::TabList)
             .aria_orientation(Orientation::Vertical)
             .aria_label(lang.t("settings.title"))
-            .w(px(200.0))
+            .w(px(widgets::SECTION_LIST_W))
             .flex_none()
-            .p_2()
+            // The tree's measures: rows' highlights 4 px in from the edges,
+            // their text and the field 12 px in, the field 6 px under the band.
+            .px_1()
+            .py_1()
             .flex()
             .flex_col()
-            .gap_1()
             .border_r_1()
             .border_color(c.border)
             .bg(c.sidebar)
-            .child(search_box);
+            .child(div().px_2().pt(px(2.0)).child(search_box));
         for (i, k) in Category::ALL.iter().enumerate() {
             let k = *k;
             if searching && !visible_cats.contains(&k) {
@@ -2856,10 +2892,12 @@ impl Render for SettingsPage {
                     .role(Role::Tab)
                     .aria_label(lang.t(k.key()))
                     .aria_selected(sel)
+                    .h(px(widgets::LIST_ROW))
+                    .flex()
+                    .items_center()
                     .px_2()
-                    .py_1()
                     .rounded(px(6.0))
-                    .text_sm()
+                    .ui_body()
                     .cursor_pointer()
                     .when(sel, |d| d.bg(c.selected))
                     .when(!sel, |d| d.hover(|d| d.bg(c.hover)))
@@ -2879,7 +2917,7 @@ impl Render for SettingsPage {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .text_xs()
+                            .ui_small()
                             .child(div().text_color(c.warning).child(heading))
                             .child(div().text_color(c.warning).font_family(mono).child(error.clone()))
                             .child(div().text_color(c.muted).child(lang.t("settings.unsaved"))),
@@ -2896,7 +2934,9 @@ impl Render for SettingsPage {
             .overflow_y_scroll()
             .px_6()
             .py_4()
-            .child(div().max_w(px(640.0)).flex().flex_col().children(unsaved).children(rows));
+            // Room for the widest control, the emphasis marks' eleven
+            // segments, beside an English label.
+            .child(div().max_w(px(720.0)).flex().flex_col().children(unsaved).children(rows));
         div()
             .key_context(SETTINGS)
             .track_focus(&self.focus)
@@ -2910,7 +2950,7 @@ impl Render for SettingsPage {
             .bg(c.bg)
             .text_color(c.fg)
             .child(
-                gpui_kit::component::TitleBar::new()
+                widgets::title_bar()
                     .child(
                         div()
                             .flex()
@@ -2919,16 +2959,14 @@ impl Render for SettingsPage {
                             .child(crate::menus::title_bar_menu_button(cx))
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .ui_body()
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
                                     .child(lang.t("settings.title")),
                             ),
                     )
                     .child(
                         div().pr_2().child(
-                            Button::new("settings-close")
-                                .ghost()
-                                .small()
+                            crate::widgets::bar_icon("settings-close")
                                 .icon_tip(IconName::Close, lang.t("settings.close"))
                                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                         ),

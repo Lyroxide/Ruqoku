@@ -24,14 +24,16 @@ use crate::actions::*;
 use crate::notices::Jump;
 use crate::posting::{problem_line, problem_text};
 use crate::project::ExportText;
+use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets;
 
 /// The separator lines offered beside the free-text field, none first.
 const SEPARATOR_PRESETS: [&str; 5] = ["", "＊　＊　＊", "◇　◇　◇", "＊＊＊", "――――"];
 
-/// The width of a row's label, room for 「ファイルの分け方」 and a gap.
-const LABEL_W: gpui_kit::Pixels = px(128.0);
+/// The width of a row's label: room for 「ファイルの分け方」 and for
+/// "Blank lines between", with a gap after either.
+const LABEL_W: gpui_kit::Pixels = px(144.0);
 const ROW: f32 = 24.0;
 /// How many lines of the chosen file the preview shows of its opening.
 const OPENING_LINES: usize = 40;
@@ -242,7 +244,7 @@ impl ExportDialog {
             .border_1()
             .border_color(c.border)
             .bg(c.bg)
-            .text_sm()
+            .ui_body()
             .text_color(c.fg)
             // Lines wrap as they would on a page, so a paragraph's
             // breaks and ruby past the box's width can be checked.
@@ -362,12 +364,12 @@ impl ExportDialog {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .text_sm()
+                    .ui_body()
                     .when(many && i == peek, |d| d.bg(c.selected))
                     .when(many && i != peek, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.peek(i, cx)))
                     .child(div().min_w_0().truncate().child(files[i].name.clone()))
-                    .child(div().flex_none().text_xs().text_color(c.muted).child(lang.format_chars(files[i].chars)))
+                    .child(div().flex_none().ui_small().text_color(c.muted).child(lang.format_chars(files[i].chars)))
                     .into_any_element(),
                 Row::Problem(i, k) => div()
                     .h(px(ROW))
@@ -375,7 +377,7 @@ impl ExportDialog {
                     .pr_2()
                     .flex()
                     .items_center()
-                    .text_xs()
+                    .ui_small()
                     .text_color(c.danger)
                     .child(div().min_w_0().truncate().child(problem_text(&files[i].problems[k].kind, lang)))
                     .into_any_element(),
@@ -460,8 +462,9 @@ impl Render for ExportDialog {
         let rows = self.preview.as_ref().map_or(0, |p| p.rows.len());
         let list = uniform_list("export-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)))
             .track_scroll(&self.scroll)
-            .h(px((rows as f32 * ROW).clamp(ROW * 2.0, ROW * 5.0)))
-            .px_2();
+            // As tall as its files, up to five, so one file leaves no hole
+            // between it and the opening under it.
+            .h(px((rows as f32 * ROW).clamp(ROW, ROW * 5.0)));
         // EX-7: the chosen file's opening as it will be written, so the
         // title, separator and notation chosen above show in the text.
         // Captioned with the file's name, so it's plain which file's text
@@ -474,22 +477,32 @@ impl Render for ExportDialog {
                 .role(Role::Group)
                 .aria_label(caption.clone())
                 .mx_2()
-                .mt_2()
+                .mt_1()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().px_1().text_xs().text_color(widgets::label_ink(&c)).truncate().child(caption))
+                // The heading's, the file names' and the box's left edge,
+                // one line down the column; a row's highlight reaches past it.
+                .child(div().ui_small().text_color(widgets::label_ink(&c)).truncate().child(caption))
                 .child(self.render_opening(lines, &c))
         });
         // A label is as tall as its row's control, so the two share a
-        // centre line: the fields and menus are small controls, the scope's
-        // segments sit in a taller track.
-        let label = |key: &str, h: f32| {
-            div().w(LABEL_W).h(px(h)).flex_none().flex().items_center().text_sm().text_color(widgets::label_ink(&c)).child(lang.t(key))
+        // centre line, and stays level with the control's first row where
+        // the control is taller.
+        let label = |key: &str| {
+            div()
+                .w(LABEL_W)
+                .h(scale::CONTROL)
+                .flex_none()
+                .flex()
+                .items_center()
+                .ui_body()
+                .text_color(widgets::label_ink(&c))
+                .child(lang.t(key))
         };
-        let row_at = |key: &str, content: AnyElement, h: f32| {
+        let row = |key: &str, content: AnyElement| {
             div()
                 .id(SharedString::from(key.to_string()))
                 .role(Role::Group)
@@ -497,10 +510,9 @@ impl Render for ExportDialog {
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(label(key, h))
+                .child(label(key))
                 .child(content)
         };
-        let row = |key: &str, content: AnyElement| row_at(key, content, 24.0);
         let current_tab = match &self.choice.scope {
             Scope::Manuscript => ScopeTab::Manuscript,
             Scope::Selection => ScopeTab::Selection,
@@ -556,7 +568,7 @@ impl Render for ExportDialog {
             let cols = self.collections.clone();
             let weak = cx.entity().downgrade();
             Button::new("export-collection-picker")
-                .xsmall()
+                .small()
                 .label(chosen_name)
                 .icon(IconName::ChevronDown)
                 .dropdown_menu(move |mut menu, _, _| {
@@ -648,7 +660,7 @@ impl Render for ExportDialog {
             .flex_col()
             .gap_1()
             .child(Input::new(&self.template).small().aria_label(lang.t("export.names")))
-            .child(div().text_xs().text_color(c.muted).child(lang.t("export.names_hint")));
+            .child(div().ui_small().text_color(c.muted).child(lang.t("export.names_hint")));
         // The blank lines and the line between documents are two decisions,
         // each on its own row, their controls flush with the fields above.
         // Free text (EX-8), with the common lines a chevron away, so the
@@ -658,7 +670,11 @@ impl Render for ExportDialog {
         let weak = cx.entity().downgrade();
         let presets = Button::new("export-line-presets")
             .ghost()
-            .xsmall()
+            .small()
+            // As wide as its chevron, so the chevron stands where the
+            // dropdowns' carets above it do.
+            .px_0()
+            .w(px(14.0))
             .icon(IconName::ChevronDown)
             .accessibility_label(lang.t("export.line_presets"))
             .tooltip(lang.t("export.line_presets"))
@@ -701,7 +717,7 @@ impl Render for ExportDialog {
                         cx.notify();
                     })),
             )
-            .when(!more, |d| d.child(div().text_sm().text_color(c.muted).child(written_as)));
+            .when(!more, |d| d.child(div().ui_body().text_color(c.muted).child(written_as)));
         // What to export, then how its text is written, then how it's put
         // into files: three groups under hairlines rather than one long stack.
         let group = |heading: &str| {
@@ -712,18 +728,18 @@ impl Render for ExportDialog {
                 .pt_3()
                 .border_t_1()
                 .border_color(c.border)
-                // A size above the fields' names, so a group reads as led.
-                .child(widgets::strong(div().text_size(px(15.0))).child(lang.t(heading)))
+                .child(widgets::section_label(lang.t(heading), &c))
         };
         let options = div()
-            .w(px(560.0))
+            // Room for the scope's four segments on one line beside the labels.
+            .w(px(600.0))
             .flex_none()
             .px_4()
             .py_3()
             .flex()
             .flex_col()
             .gap_3()
-            .child(row_at("export.scope", scope.into_any_element(), 28.0))
+            .child(row("export.scope", scope.into_any_element()))
             .child(
                 group("export.group.text")
                     .child(row("export.profile", menu(profile)))

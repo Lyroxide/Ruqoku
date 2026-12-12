@@ -19,6 +19,7 @@ use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
 
@@ -210,12 +211,12 @@ impl ImportDialog {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_sm()
+                        .ui_body()
                         .child(div().min_w_0().truncate().child(f.name.clone()))
                         .child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .ui_small()
                                 .text_color(if p.files[i].is_err() { c.danger } else { c.muted })
                                 .child(about),
                         )
@@ -231,9 +232,9 @@ impl ImportDialog {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .text_sm()
+                        .ui_body()
                         .child(div().min_w_0().truncate().child(d.title.clone()))
-                        .child(div().flex_none().text_xs().text_color(c.muted).child(lang.format_chars(*chars)))
+                        .child(div().flex_none().ui_small().text_color(c.muted).child(lang.format_chars(*chars)))
                 }
             };
             out.push(el.into_any_element());
@@ -313,7 +314,7 @@ impl Render for ImportDialog {
             .track_scroll(&self.scroll)
             .h(px(280.0))
             .py_1();
-        let label = |key: &str| div().w(px(150.0)).flex_none().text_sm().text_color(c.muted).child(lang.t(key));
+        let label = |key: &str| div().w(px(150.0)).flex_none().ui_body().text_color(c.muted).child(lang.t(key));
         let source = widgets::form_choices(
             "import-source",
             Source::ALL.map(|s| (s, lang.t(s.key()), true)),
@@ -361,7 +362,7 @@ impl Render for ImportDialog {
             div()
                 .px_3()
                 .pb_1()
-                .text_xs()
+                .ui_small()
                 .text_color(c.muted)
                 .child(lang.t_args("import.skipped", &[("files", &names)]))
         });

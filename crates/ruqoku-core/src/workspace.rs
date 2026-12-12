@@ -252,8 +252,10 @@ pub enum ComparePresentation {
     SideBySide,
 }
 
-/// The widths the inspector can be dragged to (SH-2).
-pub const INSPECTOR_WIDTHS: (f32, f32) = (220.0, 520.0);
+/// The widths the inspector can be dragged to (SH-2). No narrower than
+/// its three tabs' names in the interface's text size, スナップショット the
+/// longest.
+pub const INSPECTOR_WIDTHS: (f32, f32) = (300.0, 520.0);
 
 fn known_or_none<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
@@ -279,7 +281,7 @@ impl Default for WorkspaceState {
             last_profile: None,
             last_import: None,
             inspector_visible: true,
-            inspector_width: 280.0,
+            inspector_width: INSPECTOR_WIDTHS.0,
             inspector_tab: None,
             compare: None,
             views: HashMap::new(),

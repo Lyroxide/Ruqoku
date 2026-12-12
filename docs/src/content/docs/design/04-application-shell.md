@@ -138,7 +138,8 @@ The application menu contains: **File** (New project, Open project, Open recent,
 - **Tone.** Calm, flat, low contrast in the chrome and high contrast in the text. The editor reads as a sheet of paper on a neutral surround; everything else recedes.
 - **Colour.** One accent colour (user-selectable from eight presets; vermilion, 朱, by default, which sits with the warm neutrals where a blue would stand apart from them). Label colours are the only other saturated colours in the interface. Semantic colours for success, warning and error are muted.
 - **Shape and spacing.** 6 px corner radius on controls, 8 px on cards and popovers; a 4 px spacing grid; hairline dividers instead of boxes.
-- **Typography.** The interface uses the system UI font with a bundled Japanese sans-serif as the preferred CJK face (§18.5). Interface text is 13–14 px; the editor's typography is independent (§5.13).
-- **Icons.** One outline icon family at 16 px, taken from the component library's default set.
+- **Typography.** The interface uses the system UI font with a bundled Japanese sans-serif as the preferred CJK face (§18.5). Interface text keeps to one scale of four sizes: 13 px for secondary text (the status bar, hints, counts, shortcuts and column headers), 14 px for body and control text, 16 px for titles and 18 px for the headings of dialogs and popovers. Nothing in the chrome is smaller than 13 px, and a test holds the chrome to the scale. The editor's typography is independent (§5.13).
+- **Sizes.** Every control (button, field, dropdown, icon button, stepper, segmented track) is 24 px tall, and every list row 28 px. Icon buttons side by side stand 4 px apart.
+- **Icons.** One outline icon family, taken from the component library's default set: 16 px in icon buttons, 14 px in list rows.
 - **Motion.** Short (120–180 ms) fades and slides for sidebars, popovers and focus mode. No motion when the operating system requests reduced motion.
 - **Themes.** Light, Dark and "Follow system". The editor surface has its own palette choice, independent of the interface theme: White, Paper (生成り), Sepia, Dark, Black. Custom themes are `[Later]`.

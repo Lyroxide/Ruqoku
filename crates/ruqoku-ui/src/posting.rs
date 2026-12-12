@@ -14,6 +14,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::notices::Jump;
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 
 pub enum ChooserEvent {
@@ -97,8 +98,8 @@ impl Render for Chooser {
             .border_color(c.border)
             .rounded(px(8.0))
             .shadow_lg()
-            .text_sm()
-            .child(div().px_2().py_1().text_xs().text_color(c.muted).child(title));
+            .ui_body()
+            .child(div().px_2().py_1().ui_small().text_color(c.muted).child(title));
         for (i, p) in self.profiles.iter().enumerate() {
             let is_site = p.site().is_some_and(|s| self.sites.contains(&s));
             list = list.child(
@@ -118,7 +119,7 @@ impl Render for Chooser {
                     .flex()
                     .justify_between()
                     .child(lang.t(p.key()))
-                    .when(is_site, |d| d.child(div().text_xs().text_color(c.muted).child(lang.t("copy.posting_site"))))
+                    .when(is_site, |d| d.child(div().ui_small().text_color(c.muted).child(lang.t("copy.posting_site"))))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx))),
             );
         }

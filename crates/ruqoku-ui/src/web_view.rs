@@ -33,6 +33,7 @@ use crate::actions::CloseFind;
 use crate::image_view::render_image;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
@@ -570,7 +571,7 @@ impl WebView {
             .and_then(|w| w.captured)
             .map(|t| lang.t_args("webpage.captured_at", &[("time", &lang.format_timestamp(t))]));
         let action = |id: &'static str, icon: gpui_kit::assets::IconName, key: &str| {
-            Button::new(id).ghost().xsmall().icon_tip(icon, lang.t(key)).disabled(url.is_none())
+            widgets::bar_icon(id).icon_tip(icon, lang.t(key)).disabled(url.is_none())
         };
         div()
             .id("web-header")
@@ -594,7 +595,7 @@ impl WebView {
                     .child(
                         div()
                             .debug_selector(|| "web-title".into())
-                            .text_sm()
+                            .ui_body()
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .truncate()
                             .child(self.title(cx)),
@@ -603,7 +604,7 @@ impl WebView {
                         div()
                             .flex()
                             .gap_3()
-                            .text_xs()
+                            .ui_small()
                             .text_color(c.muted)
                             .child(div().min_w_0().truncate().debug_selector(|| "web-url".into()).child(address))
                             .children(captured.map(|t| div().flex_none().child(t))),
@@ -662,9 +663,7 @@ impl WebView {
                    cmd: &str,
                    forward: bool,
                    cx: &mut Context<Self>| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
+            widgets::bar_icon(id)
                 .icon_tip(icon, widgets::tip_with_key(cx, tip, cmd))
                 .disabled(n == 0)
                 .on_click(cx.listener(move |this, _, _, cx| this.find_step(forward, cx)))
@@ -686,8 +685,8 @@ impl WebView {
                 // The field reports Enter and passes it on; taken here, so
                 // that it is not typed over a selected query.
                 .on_action(|_: &Enter, _, _| {})
-                .child(div().flex_1().min_w_0().max_w(px(360.0)).child(Input::new(&bar.input).xsmall()))
-                .child(div().flex_none().min_w(px(64.0)).text_xs().when_some(status, |d, (s, color)| {
+                .child(div().flex_1().min_w_0().max_w(px(360.0)).child(Input::new(&bar.input).small()))
+                .child(div().flex_none().min_w(px(64.0)).ui_small().when_some(status, |d, (s, color)| {
                     d.text_color(color).child(widgets::readout("web-find-status", s, n == 0))
                 }))
                 .child(nav(
@@ -708,9 +707,7 @@ impl WebView {
                 ))
                 .child(div().flex_1())
                 .child(
-                    Button::new("web-find-close")
-                        .ghost()
-                        .xsmall()
+                    crate::widgets::bar_icon("web-find-close")
                         .icon_tip(
                             gpui_kit::component::IconName::Close,
                             widgets::tip_with_key(cx, "find.close", "ruqoku::CloseFind"),
@@ -738,14 +735,14 @@ impl WebView {
             .border_b_1()
             .border_color(c.border)
             .bg(c.bg)
-            .text_xs()
+            .ui_small()
             .text_color(c.muted)
-            .child(Spinner::new().xsmall().color(c.muted))
+            .child(Spinner::new().small().color(c.muted))
             .child(div().flex_1().min_w_0().truncate().child(lang.t("webpage.capturing_again")))
             .child(
                 Button::new("web-cancel-capture")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_capture(cx))),
             )
@@ -788,7 +785,7 @@ impl WebView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .text_sm()
+                    .ui_body()
                     .child(
                         div()
                             .flex()
@@ -819,7 +816,7 @@ impl WebView {
                                     .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx))),
                             ),
                     )
-                    .child(div().pt_2().text_xs().text_color(c.muted).child(lang.t("inspector.notes")))
+                    .child(div().pt_2().ui_small().text_color(c.muted).child(lang.t("inspector.notes")))
                     .child(div().debug_selector(|| "web-notes".into()).h(px(220.0)).child(
                         Textarea::new(&self.notes).aria_label(lang.t("inspector.notes")).h_full().readonly(!ready),
                     )),
@@ -909,7 +906,7 @@ fn placard(id: &'static str, icon: gpui_kit::AnyElement, cx: &App) -> gpui_kit::
         .flex_col()
         .items_center()
         .gap_3()
-        .text_sm()
+        .ui_body()
         .text_color(c.muted)
         .child(icon)
 }
@@ -934,7 +931,7 @@ impl Render for WebView {
             }
             _ if capturing => (None, self.render_capturing(cx).into_any_element()),
             Body::Loading => {
-                (None, div().text_sm().text_color(c.muted).child(lang.t("pane.loading")).into_any_element())
+                (None, div().ui_body().text_color(c.muted).child(lang.t("pane.loading")).into_any_element())
             }
             Body::Bookmark => (None, self.render_bookmark(cx).into_any_element()),
             Body::Failed(e) => (None, self.render_failed(*e, cx).into_any_element()),

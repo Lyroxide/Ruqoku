@@ -22,6 +22,7 @@ use ruqoku_core::search::{
 use ruqoku_editor::Translate;
 
 use crate::project::{ProjectEvent, ProjectModel};
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
@@ -29,7 +30,7 @@ use crate::widgets::{self, IconButton};
 /// Past this many matches the search stops, and says so.
 pub const MAX_HITS: usize = 10_000;
 
-const ROW: f32 = 24.0;
+const ROW: f32 = widgets::LIST_ROW;
 
 const LEAD: usize = 8;
 
@@ -50,7 +51,7 @@ pub fn sidebar_tabs<T: 'static>(
     let lang = cx.lang();
     let tab = |id: &'static str, label: String, which: SidebarTab, cx: &mut Context<T>| {
         let button = Button::new(id)
-            .xsmall()
+            .small()
             .label(label)
             .role(Role::RadioButton)
             .toggled(which == current)
@@ -71,12 +72,8 @@ pub fn sidebar_tabs<T: 'static>(
             },
         )
     };
-    // Three tabs and two actions share the sidebar's width, so the tabs
-    // stand closer than the inspector's and the actions' tray keeps its room.
     widgets::panel_tabs()
-        .gap_1()
         .flex_1()
-        .min_w_0()
         .mr_1()
         .id("sidebar-tabs")
         .role(Role::RadioGroup)
@@ -642,7 +639,7 @@ impl SearchPanel {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
-                .text_sm()
+                .ui_body()
                 .hover(|d| d.bg(c.hover));
             let el = match row {
                 Row::Item(i) => {
@@ -655,7 +652,7 @@ impl SearchPanel {
                         .px_2()
                         .justify_between()
                         .child(div().min_w_0().truncate().child(title))
-                        .child(div().flex_none().text_xs().text_color(c.muted).child(hits))
+                        .child(div().flex_none().ui_small().text_color(c.muted).child(hits))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, 0, cx)))
                 }
                 Row::Hit(i, k) => {
@@ -676,7 +673,7 @@ impl SearchPanel {
                         .pr_2()
                         .when(self.current == Some((i, k)), |d| d.bg(c.selected))
                         .when_some(field, |d, field| {
-                            d.child(div().flex_none().text_xs().text_color(c.muted).child(field))
+                            d.child(div().flex_none().ui_small().text_color(c.muted).child(field))
                         })
                         .child(div().min_w_0().truncate().child(StyledText::new(text).with_highlights([(hl, mark)])))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, k, cx)))
@@ -708,7 +705,7 @@ impl Render for SearchPanel {
         let toolbar = div()
             .h(px(widgets::BAND))
             .flex_none()
-            .px_2()
+            .px_3()
             .flex()
             .items_center()
             .justify_between()
@@ -725,10 +722,16 @@ impl Render for SearchPanel {
             |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
                 Button::new(id)
                     .ghost()
-                    .xsmall()
+                    .small()
+                    // One width for all, the widest's (あア), so they stand
+                    // at an even pitch.
+                    .px_0()
+                    .w(px(36.0))
                     .label(label)
                     .selected(on)
                     .toggled(on)
+                    // Inked when on and a step back when off, as segments are.
+                    .text_color(if on { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
                     .tooltip(lang.t(tip))
                     .accessibility_label(lang.t(tip))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
@@ -754,10 +757,15 @@ impl Render for SearchPanel {
             fields = fields.child(
                 Button::new(SharedString::from(format!("search-field-{}", f.key())))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(lang.t(f.key()))
                     .selected(self.fields.contains(&f))
                     .toggled(self.fields.contains(&f))
+                    .text_color(if self.fields.contains(&f) {
+                        widgets::chosen_ink(&c)
+                    } else {
+                        widgets::off_ink(&c)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_field(f, cx))),
             );
         }
@@ -771,21 +779,28 @@ impl Render for SearchPanel {
                 roots = roots.child(
                     Button::new(SharedString::from(format!("search-root-{k}")))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(title)
                         .selected(on)
                         .toggled(on)
+                        .text_color(if on { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_root(r.clone(), cx))),
                 );
             }
         }
         let can_replace = !self.searching && !self.truncated && !self.results.is_empty();
+        // Rows a field's focus ring and more apart, so the ring stands clear
+        // of the row under it.
         let form = div()
             .flex_none()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_2()
+            .gap_2()
+            // The field 6 px under the band, as the tree's filter stands, and
+            // everything 12 px in from the sides, as the other tabs keep.
+            .px_3()
+            .pt_1p5()
+            .pb_2()
             .border_b_1()
             .border_color(c.border)
             .child(
@@ -794,9 +809,7 @@ impl Render for SearchPanel {
                     .items_center()
                     .gap_1()
                     .child(
-                        Button::new("search-toggle-replace")
-                            .ghost()
-                            .xsmall()
+                        crate::widgets::bar_icon("search-toggle-replace")
                             .icon_tip(
                                 if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
                                 lang.t("find.show_replace"),
@@ -807,7 +820,7 @@ impl Render for SearchPanel {
                                 cx.notify();
                             })),
                     )
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.query).xsmall())),
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.query).small())),
             )
             .when(replacing, |d| {
                 d.child(
@@ -816,11 +829,9 @@ impl Render for SearchPanel {
                         .items_center()
                         .gap_1()
                         .pl(px(26.0))
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.with).xsmall()))
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.with).small()))
                         .child(
-                            Button::new("search-replace-all")
-                                .ghost()
-                                .xsmall()
+                            crate::widgets::bar_icon("search-replace-all")
                                 .icon_tip(IconName::Replace, lang.t("search.replace_all"))
                                 .disabled(!can_replace)
                                 .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
@@ -843,12 +854,14 @@ impl Render for SearchPanel {
                         .items_center()
                         .justify_between()
                         .gap_1()
-                        .child(widgets::readout("search-status", s, bad).min_w_0().truncate().text_xs().text_color(tone))
+                        .child(
+                            widgets::readout("search-status", s, bad).min_w_0().truncate().ui_small().text_color(tone),
+                        )
                         .when(can_save, |row| {
                             row.child(
                                 Button::new("search-save-collection")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(lang.t("search.save_as_collection"))
                                     .dropdown_menu(move |menu, _, _| {
                                         let w1 = weak.clone();

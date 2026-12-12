@@ -1203,7 +1203,8 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
     assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_none()));
     ask(cx);
     win.with(cx, |w, cx| {
-        let (position, modifiers, button) = (point(px(640.0), px(116.0)), Modifiers::default(), MouseButton::Left);
+        // On the field, which hangs from widgets::MODAL_TOP.
+        let (position, modifiers, button) = (point(px(640.0), px(92.0)), Modifiers::default(), MouseButton::Left);
         let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
         w.dispatch_event(down.to_platform_input(), cx);
         w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);

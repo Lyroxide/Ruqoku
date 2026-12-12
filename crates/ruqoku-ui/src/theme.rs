@@ -85,7 +85,6 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
         k.button_primary_active = a.opacity(0.8);
         k.button_primary_foreground = on_accent;
         k.list_active_border = a;
-        k.switch = a;
         k.link = text;
         k.link_hover = text;
         k.link_active = text;
@@ -144,9 +143,11 @@ fn washi(t: &mut Theme, dark: bool) {
     k.popover = c(popover);
     k.popover_foreground = c(fg);
     // A field's edge a step past a divider, so an empty or plain value
-    // still reads as a field, and no brighter than that on the dark browns,
-    // where it would outshine the text it holds.
-    k.input = c(if dark { 0x5A544B } else { 0xD3CDC1 });
+    // still reads as a field. On the paper, where a field has no fill of
+    // its own, the edge is all there is of it, so it stands at nearly 3:1;
+    // on the dark browns the field's fill sets it off, and an edge as firm
+    // would outshine the text it holds, so it keeps to about 2:1.
+    k.input = c(if dark { 0x5A544B } else { 0x9E978B });
     k.accent = accent;
     // Muted, as §4.11 asks of the semantic colours: done work and a met
     // target read as settled, not as an alert.
@@ -156,12 +157,26 @@ fn washi(t: &mut Theme, dark: bool) {
     k.secondary_hover = if dark { c(fg).opacity(0.16) } else { c(0xE2DDD3) };
     k.secondary_active = if dark { c(fg).opacity(0.2) } else { c(0xDAD4C9) };
     k.secondary_foreground = c(fg);
+    // A plain button: the text's own warm ink, on one fill wherever it
+    // stands, a step above the page in dark and the paper's white in light,
+    // where the library's default was a cold white film that took a
+    // different shade on each surface.
+    k.button = c(if dark { 0x332F29 } else { 0xFFFDF9 });
+    k.button_hover = c(if dark { 0x3D3832 } else { 0xF2EEE6 });
+    k.button_active = c(if dark { 0x46413A } else { 0xE9E5DC });
+    k.button_foreground = c(fg);
     k.tab_bar = c(side);
     // A segmented control's recess. On the light paper it sinks a shade. On
     // the dark browns a darker hole read as a gap in the bar, and vanished
     // into an inactive pane's header, whose band is the sidebar's near-black;
-    // a film of light sets it a step above any band, as dark controls are.
-    k.tab_bar_segmented = if dark { c(fg).opacity(0.07) } else { c(0xDCD5C9) };
+    // a film of light sets it a step above any band, as dark controls are,
+    // firm enough that the header's tools still read as controls there.
+    k.tab_bar_segmented = if dark { c(fg).opacity(0.1) } else { c(0xDCD5C9) };
+    // A switch that's off: a plain recess, with the knob in the paper's
+    // light, so it reads apart from one that's on, which fills with the
+    // accent under the same knob.
+    k.switch = if dark { c(fg).opacity(0.24) } else { c(0xCAC3B7) };
+    k.switch_thumb = if dark { c(fg) } else { c(0xFFFFFF) };
     k.tab = c(side);
     k.tab_active = c(page);
     k.tab_foreground = c(muted);
@@ -227,6 +242,8 @@ pub struct Chrome {
     pub track: Hsla,
     /// A surface raised above the page: the chosen segment, a card.
     pub raised: Hsla,
+    /// A field's edge, a step firmer than a divider.
+    pub field_edge: Hsla,
     pub dark: bool,
 }
 
@@ -288,6 +305,7 @@ pub fn chrome(cx: &App) -> Chrome {
         warning: t.colors.warning,
         track: t.colors.tab_bar_segmented,
         raised,
+        field_edge: t.colors.input,
         dark,
     }
 }

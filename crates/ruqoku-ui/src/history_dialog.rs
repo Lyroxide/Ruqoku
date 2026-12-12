@@ -23,6 +23,7 @@ use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::ChooserCancel;
 use crate::project::ProjectModel;
+use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets;
 
@@ -158,8 +159,8 @@ impl HistoryDialog {
                 .border_1()
                 .border_color(c.border)
                 .rounded(px(6.0))
-                .child(div().text_xs().text_color(c.muted).truncate().child(label))
-                .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(value))
+                .child(div().ui_small().text_color(c.muted).truncate().child(label))
+                .child(div().ui_heading().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(value))
         };
         div()
             .flex()
@@ -224,9 +225,9 @@ impl HistoryDialog {
                 )
                 .child(div().h(px(below)).child(div().h(px(down)).rounded(px(2.0)).bg(fill)))
         });
-        let scale = |n: i64| div().text_xs().text_color(c.muted).child(widgets::format_signed_int(n));
+        let scale = |n: i64| div().ui_small().text_color(c.muted).child(widgets::format_signed_int(n));
         let axis = |b: Option<&Bucket>| {
-            div().text_xs().text_color(c.muted).children(b.map(|b| short_label(self.period, b.start, lang)))
+            div().ui_small().text_color(c.muted).children(b.map(|b| short_label(self.period, b.start, lang)))
         };
         let period = widgets::form_choices(
             "history-period",
@@ -245,7 +246,7 @@ impl HistoryDialog {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().child(lang.t("history.chart")))
+                    .child(div().ui_body().child(lang.t("history.chart")))
                     .child(period),
             )
             .child(
@@ -318,7 +319,9 @@ impl HistoryDialog {
                 })
             });
         let weekdays = Weekday::ALL.iter().enumerate().map(|(r, wd)| {
-            div().h(px(CELL)).text_size(px(9.0)).line_height(px(CELL)).when(r % 2 == 0, |d| d.child(lang.t(wd.key())))
+            // The small size overhangs its cell's line, into the unlabelled rows
+            // either side of it.
+            div().h(px(CELL)).ui_small().line_height(px(CELL)).when(r % 2 == 0, |d| d.child(lang.t(wd.key())))
         });
         let weeks = calendar.iter().enumerate().map(|(w, week)| {
             let cells = week.iter().enumerate().map(|(r, day)| {
@@ -350,7 +353,7 @@ impl HistoryDialog {
             .flex()
             .items_center()
             .gap_1()
-            .text_xs()
+            .ui_small()
             .text_color(c.muted)
             .child(lang.t("history.less"))
             .children((0..HEAT.len()).map(|l| swatch(l, false)))
@@ -367,7 +370,7 @@ impl HistoryDialog {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().child(lang.t("history.calendar")))
+                    .child(div().ui_body().child(lang.t("history.calendar")))
                     .child(legend),
             )
             .child(
@@ -375,13 +378,13 @@ impl HistoryDialog {
                     .flex()
                     .gap(px(6.0))
                     .text_color(c.muted)
-                    .child(div().w(px(22.0)).flex_none().pt(px(16.0)).flex().flex_col().gap(px(GAP)).children(weekdays))
+                    .child(div().w(px(30.0)).flex_none().pt(px(20.0)).flex().flex_col().gap(px(GAP)).children(weekdays))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().h(px(12.0)).flex().gap(px(GAP)).text_size(px(10.0)).children(months))
+                            .child(div().h(px(16.0)).flex().gap(px(GAP)).ui_small().children(months))
                             .child(
                                 div()
                                     .id("history-calendar")
@@ -466,7 +469,7 @@ fn table_row(c: &Chrome) -> Div {
         .flex()
         .items_center()
         .gap_2()
-        .text_xs()
+        .ui_small()
         .border_b_1()
         .border_color(c.border.opacity(0.5))
 }
@@ -525,7 +528,7 @@ impl Render for HistoryDialog {
                 div()
                     .px_3()
                     .py(px(64.0))
-                    .text_sm()
+                    .ui_body()
                     .text_center()
                     .text_color(c.muted)
                     .child(lang.t(key))

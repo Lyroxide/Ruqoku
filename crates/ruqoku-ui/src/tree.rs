@@ -34,6 +34,7 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::actions::*;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
+use crate::scale::TypeScale;
 use crate::search::{SidebarTab, sidebar_tabs};
 use crate::theme::{chrome, parse_hex};
 use crate::widgets::{self, IconButton};
@@ -136,7 +137,7 @@ impl Render for DraggedItems {
             .bg(c.bg)
             .border_1()
             .border_color(c.border)
-            .text_sm()
+            .ui_body()
             .text_color(c.fg)
             .shadow_md()
             .child(self.label.clone())
@@ -146,7 +147,7 @@ impl Render for DraggedItems {
 const HOVER_EXPAND: Duration = Duration::from_millis(600);
 const SCROLL_BAND: f32 = 24.0;
 const EDGE_SCROLL_EVERY: Duration = Duration::from_millis(50);
-const ROW_HEIGHT: f32 = 26.0;
+const ROW_HEIGHT: f32 = widgets::LIST_ROW;
 
 struct Renaming {
     item: ItemId,
@@ -1349,7 +1350,7 @@ impl TreeView {
                     .when(!filtering, |d| d.cursor_pointer())
                     .child(
                         Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                            .xsmall()
+                            .small()
                             .text_color(c.muted),
                     )
                     .when(!filtering, |d| {
@@ -1366,7 +1367,7 @@ impl TreeView {
                 Some(r) if r.item == id => div()
                     .flex_1()
                     .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
-                    .child(Input::new(&r.input).xsmall().aria_label(lang.t("cmd.tree_rename")))
+                    .child(Input::new(&r.input).small().aria_label(lang.t("cmd.tree_rename")))
                     .into_any_element(),
                 _ => {
                     let dim = it.title.trim().is_empty()
@@ -1393,7 +1394,7 @@ impl TreeView {
                 many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
             };
             let drop_at = self.drop.as_ref().filter(|(d, _)| dragging && *d == id).map(|(_, at)| *at);
-            let indent = 4.0 + depth as f32 * 14.0;
+            let indent = 4.0 + depth as f32 * widgets::INDENT;
             let (id_click, id_middle, id_right, id_move, id_drop, id_menu) =
                 (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
             let (id_file_move, id_file_drop) = (id.clone(), id.clone());
@@ -1418,7 +1419,7 @@ impl TreeView {
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_sm()
+                .ui_body()
                 .cursor_pointer()
                 .when(selected, |d| {
                     d.bg(match (several, focal) {
@@ -1448,7 +1449,7 @@ impl TreeView {
                 .child(title)
                 .when_some(badge, |d, b| match b {
                     RowBadge::Text(text) => {
-                        d.child(div().flex_none().max_w(px(96.0)).truncate().text_xs().text_color(c.muted).child(text))
+                        d.child(div().flex_none().max_w(px(96.0)).truncate().ui_small().text_color(c.muted).child(text))
                     }
                     RowBadge::Target { status, label } => {
                         let tone = match status {
@@ -1463,7 +1464,7 @@ impl TreeView {
                                 .items_center()
                                 .gap_1()
                                 .child(widgets::target_bar(status, Some(34.0), 4.0, &c))
-                                .child(div().text_xs().text_color(tone).child(label)),
+                                .child(div().ui_small().text_color(tone).child(label)),
                         )
                     }
                 })
@@ -1518,7 +1519,7 @@ impl TreeView {
                 row = row.child(
                     Button::new(SharedString::from(format!("restore-{id}")))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon_tip(IconName::Undo2, lang.t("tree.restore"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1832,7 +1833,7 @@ fn with_reason(label: String, cmd_id: &str, reason: Option<String>, cx: &App) ->
                 .flex()
                 .flex_col()
                 .child(label.clone())
-                .child(div().text_xs().text_color(c.muted).child(why.clone()))
+                .child(div().ui_small().text_color(c.muted).child(why.clone()))
         })
         .disabled(true),
     }
@@ -1859,7 +1860,7 @@ impl Render for TreeView {
         .p_1();
         let toolbar = div()
             .h(px(widgets::BAND))
-            .px_2()
+            .px_3()
             .flex()
             .items_center()
             .justify_between()
@@ -1869,43 +1870,38 @@ impl Render for TreeView {
                 SidebarTab::Tree,
                 |_, tab, _, cx: &mut Context<Self>| cx.emit(TreeEvent::ShowSidebar(tab)),
                 cx,
-            ))
-            // A plus for a new document, a folder with a plus for a new
-            // folder: two shapes told apart at a glance, each read as making
-            // something and not as another tab.
+            ));
+        // A plus for a new document, a folder with a plus for a new folder:
+        // two shapes told apart at a glance, each read as making something.
+        // They stand by the field, on the tree's own row, so the three tabs
+        // above keep the sidebar's width to themselves.
+        let actions = widgets::trailing_icons(widgets::icon_run())
             .child(
-                widgets::band_actions(&c)
-                    .child(
-                        Button::new("tree-new-doc")
-                            .ghost()
-                            .xsmall()
-                            .icon_tip(
-                                IconName::Plus,
-                                widgets::tip_with_key(cx, "item.new_document", "ruqoku::NewDocument"),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx))),
+                widgets::bar_icon("tree-new-doc")
+                    .icon_tip(IconName::Plus, widgets::tip_with_key(cx, "item.new_document", "ruqoku::NewDocument"))
+                    .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx))),
+            )
+            .child(
+                widgets::bar_icon("tree-new-folder")
+                    .icon_tip(
+                        Icon::from(gpui_kit::assets::IconName::FolderPlus),
+                        widgets::tip_with_key(cx, "item.new_folder", "ruqoku::NewFolder"),
                     )
-                    .child(
-                        Button::new("tree-new-folder")
-                            .ghost()
-                            .xsmall()
-                            .icon_tip(
-                                Icon::from(gpui_kit::assets::IconName::FolderPlus),
-                                widgets::tip_with_key(cx, "item.new_folder", "ruqoku::NewFolder"),
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)),
-                            ),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx))),
             );
         // TR-9: Enter or Down goes on to the rows, Escape empties the field.
         // The field passes Enter and Escape on; Down it would keep.
         // The field sits on the rows' ground without a rule of its own, so
         // the sidebar's one rule is its tab bar's, in line with the panes'.
+        // 6 px under the band and over the first row, as the other sidebar
+        // tabs' first field and first row stand.
         let filter = div()
-            .px_2()
+            .px_3()
             .pt_1p5()
             .pb_0p5()
+            .flex()
+            .items_center()
+            .gap_1()
             .on_action(cx.listener(|this, _: &text_input::Enter, window, cx| this.leave_filter(window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape_filter(window, cx)))
             .capture_action(cx.listener(|this, _: &text_input::MoveDown, window, cx| {
@@ -1916,13 +1912,16 @@ impl Render for TreeView {
                 // The size of the panels' other fields, its text the rows' size.
                 // A filter's lines and not a magnifier, so it isn't taken for
                 // a third way into the search beside the palette and the tab.
-                Input::new(&self.filter)
-                    .small()
-                    .cleanable(true)
-                    .prefix(Icon::from(gpui_kit::assets::IconName::ListFilter).xsmall().text_color(c.muted)),
-            );
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.filter)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::from(gpui_kit::assets::IconName::ListFilter).small().text_color(c.muted)),
+                ),
+            )
+            .child(actions);
         let nothing = (count == 0 && self.filtering())
-            .then(|| div().px_3().py_2().text_sm().text_color(c.muted).child(lang.t("tree.filter_none")));
+            .then(|| div().px_3().py_2().ui_body().text_color(c.muted).child(lang.t("tree.filter_none")));
         div()
             .id("tree-view")
             .role(Role::Group)

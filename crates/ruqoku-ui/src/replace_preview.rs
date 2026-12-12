@@ -16,6 +16,7 @@ use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
 
@@ -121,9 +122,9 @@ impl ReplacePreview {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_sm()
+                        .ui_body()
                         .when(l.field != Field::Text, |d| {
-                            d.child(div().flex_none().text_xs().text_color(c.muted).child(lang.t(l.field.key())))
+                            d.child(div().flex_none().ui_small().text_color(c.muted).child(lang.t(l.field.key())))
                         })
                         .child(
                             div()
@@ -178,8 +179,8 @@ impl Render for ReplacePreview {
                     .border_color(c.border)
                     .flex()
                     .flex_col()
-                    .child(div().text_sm().child(lang.t("replace.title")))
-                    .child(div().text_xs().text_color(c.muted).child(summary)),
+                    .child(div().ui_body().child(lang.t("replace.title")))
+                    .child(div().ui_small().text_color(c.muted).child(summary)),
             )
             .child(list)
             .child(
@@ -207,7 +208,7 @@ impl Render for ReplacePreview {
             );
         widgets::modal(
             "replace-backdrop",
-            64.0,
+            widgets::MODAL_TOP,
             false,
             true,
             cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Cancel)),

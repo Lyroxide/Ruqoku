@@ -24,6 +24,7 @@ use ruqoku_editor::keymap::context::EDITOR;
 
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
@@ -401,11 +402,8 @@ impl ImageView {
                     .role(Role::RadioGroup)
                     .mr_1()
                     .child(
-                        widgets::tool_label(
-                            widgets::segment_inked(Button::new("image-fit").xsmall().px_2(), fit, active, cx),
-                            lang.t("image.fit"),
-                            cx,
-                        )
+                        widgets::segment_inked(Button::new("image-fit").small().px_2(), fit, active, cx)
+                            .label(lang.t("image.fit"))
                             .role(Role::RadioButton)
                             .toggled(fit)
                             .tooltip(widgets::tip_with_key(cx, "image.fit", "rq_editor::ZoomReset"))
@@ -415,16 +413,12 @@ impl ImageView {
                             })),
                     )
                     .child(
-                        widgets::tool_label(
-                            widgets::segment_inked(
-                                Button::new("image-actual").xsmall().px_2(),
+                        widgets::segment_inked(
+                                Button::new("image-actual").small().px_2(),
                                 actual && !fit,
                                 active,
                                 cx,
-                            ),
-                            lang.t("image.actual_size"),
-                            cx,
-                        )
+                            ).label(lang.t("image.actual_size"))
                             .role(Role::RadioButton)
                             .toggled(actual && !fit)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -446,14 +440,12 @@ impl ImageView {
                     .mr_1()
                     .flex()
                     .justify_end()
-                    .text_xs()
+                    .ui_small()
                     .text_color(c.muted)
                     .child(level)
             }))
             .child(
-                Button::new("image-rotate-left")
-                    .ghost()
-                    .xsmall()
+                crate::widgets::bar_icon("image-rotate-left")
                     .icon_tip(
                         gpui_kit::assets::IconName::RotateCcw,
                         widgets::tip_with_key(cx, "cmd.rotate_image_left", "ruqoku::RotateImageLeft"),
@@ -464,9 +456,7 @@ impl ImageView {
                     })),
             )
             .child(
-                Button::new("image-rotate-right")
-                    .ghost()
-                    .xsmall()
+                crate::widgets::bar_icon("image-rotate-right")
                     .icon_tip(
                         IconName::RotateCw,
                         widgets::tip_with_key(cx, "cmd.rotate_image_right", "ruqoku::RotateImageRight"),
@@ -495,7 +485,7 @@ impl ImageView {
                 .border_b_1()
                 .border_color(c.border)
                 .bg(c.bg)
-                .text_xs()
+                .ui_small()
                 .text_color(c.muted)
                 .child(
                     div().min_w_0().truncate().child(lang.t_args(
@@ -506,7 +496,7 @@ impl ImageView {
                 .child(
                     Button::new("image-open-system")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(lang.t("image.open_system"))
                         .on_click(cx.listener(|this, _, _, cx| this.open_in_system_viewer(cx))),
                 ),
@@ -526,7 +516,7 @@ impl ImageView {
             .flex_col()
             .items_center()
             .gap_2()
-            .text_sm()
+            .ui_body()
             .text_color(c.muted)
             .child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted))
             .child(div().text_center().child(error.message(lang)))
@@ -569,7 +559,7 @@ impl Render for ImageView {
         .inset_0();
         let geometry = self.geometry();
         let body = match &self.load {
-            Load::Loading => div().text_sm().text_color(c.muted).child(lang.t("pane.loading")).into_any_element(),
+            Load::Loading => div().ui_body().text_color(c.muted).child(lang.t("pane.loading")).into_any_element(),
             Load::Failed { error, linked } => {
                 let locate = *linked && *error == ImageError::Missing;
                 self.render_placeholder(*error, locate, cx).into_any_element()

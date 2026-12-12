@@ -29,6 +29,7 @@ use crate::actions::TreeUndo;
 use crate::compare_view::Versions;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel, Thumb};
+use crate::scale::TypeScale;
 use crate::theme::{chrome, parse_hex};
 use crate::widgets::{self, IconButton};
 
@@ -927,12 +928,15 @@ impl Inspector {
         let field = |state: &Entity<TextareaState>, name: String, fill: bool| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
             let clear = gpui_kit::transparent_black();
-            let (sheet, bg, edge) = if focused { (clear, c.raised, c.border) } else { (c.bg, clear, clear) };
+            let (sheet, bg) = if focused { (clear, c.raised) } else { (c.bg, clear) };
             div()
                 .rounded(px(8.0))
                 .bg(sheet)
                 .border_1()
-                .border_color(if focused { clear } else { c.border })
+                // A field's edge, as firm as the one-line fields' around it,
+                // so the sheet reads as a place to write. The frame holds the
+                // only edge, so the text sits as far in as a one-line field's.
+                .border_color(if focused { c.border } else { c.field_edge })
                 .when(!focused && ready, |d| d.hover(|d| d.border_color(c.muted.opacity(0.45))))
                 .when(fill, |d| d.flex_1().min_h(px(NOTES_LEAST)).flex().flex_col())
                 .child(
@@ -941,7 +945,7 @@ impl Inspector {
                         .py(px(6.0))
                         .aria_label(name)
                         .bg(bg)
-                        .border_color(edge)
+                        .border_0()
                         .rounded(px(8.0))
                         .when(fill, |t| t.flex_1().h_full())
                         .readonly(!ready),
@@ -1056,14 +1060,14 @@ impl Inspector {
                     .pl_2()
                     .rounded(px(10.0))
                     .bg(color.opacity(0.14))
-                    .text_xs()
+                    .ui_small()
                     .text_color(c.fg)
                     .child(widgets::keyword_mark(color, px(8.0)))
                     .child(kw.name.clone())
                     .child(
                         Button::new(SharedString::from(format!("kw-x-{k}")))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon_tip(IconName::Close, lang.t("inspector.remove_keyword"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_meta(MetaChange::RemoveKeyword(id.clone()), cx)
@@ -1072,7 +1076,7 @@ impl Inspector {
             );
         }
         if some_differ {
-            chips = chips.child(div().text_xs().text_color(c.muted).child(mixed.clone()));
+            chips = chips.child(div().ui_small().text_color(c.muted).child(mixed.clone()));
         }
         // The chips stand a step clear of the field that adds to them, so
         // they read as the field's values and not as its frame.
@@ -1095,7 +1099,7 @@ impl Inspector {
             suggest = suggest.child(
                 Button::new(SharedString::from(format!("kw-s-{id}")))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(name)
                     .on_click(cx.listener(move |this, _, window, cx| this.add_keyword(id.clone(), window, cx))),
             );
@@ -1160,7 +1164,7 @@ impl Inspector {
                         .child(
                             Button::new(SharedString::from(format!("insp-cf-date-btn-{}", field.id)))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .selected(picker_open)
                                 .icon_tip(IconName::Calendar, lang.t("date.pick"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1272,7 +1276,7 @@ impl Inspector {
         // block at the end, its values a step behind the fields above.
         let info = |key: &'static str, name: String, s: String| {
             let value =
-                div().id("value").role(Role::Label).aria_value(s.clone()).text_xs().text_color(c.muted).child(s);
+                div().id("value").role(Role::Label).aria_value(s.clone()).ui_small().text_color(c.muted).child(s);
             div()
                 .id(key)
                 .role(Role::Group)
@@ -1281,7 +1285,7 @@ impl Inspector {
                 .items_center()
                 .gap_3()
                 .h(px(22.0))
-                .child(div().w(LABEL_W).flex_none().text_xs().text_color(widgets::label_ink(&c)).child(name))
+                .child(div().w(LABEL_W).flex_none().ui_small().text_color(widgets::label_ink(&c)).child(name))
                 .child(div().flex_1().min_w_0().child(value))
         };
         let all_have_text = items.iter().all(|it| it.kind.has_text());
@@ -1297,7 +1301,7 @@ impl Inspector {
             let filled = !input.read(cx).value().is_empty();
             let field = Input::new(input).small().aria_label(name);
             if filled {
-                field.suffix(div().text_sm().text_color(c.muted).child(lang.t("unit.chars_suffix"))).into_any_element()
+                field.suffix(div().ui_body().text_color(c.muted).child(lang.t("unit.chars_suffix"))).into_any_element()
             } else {
                 field.into_any_element()
             }
@@ -1311,7 +1315,7 @@ impl Inspector {
                         .id("row-target-over")
                         .pl(LABEL_W + px(12.0))
                         .pb_1()
-                        .text_xs()
+                        .ui_small()
                         .text_color(c.warning)
                         .child(lang.t_args("target.over_limit", &[("max", &lang.format_chars(max))])),
                 ),
@@ -1399,7 +1403,7 @@ impl Inspector {
         let mut list =
             div().id("snap-list").role(Role::List).aria_label(lang.t("inspector.snapshots")).flex().flex_col().gap_1();
         if self.snapshots_of.as_ref() == Some(&id) && self.snapshots.is_empty() {
-            list = list.child(div().text_xs().text_color(c.muted).child(lang.t("inspector.no_snapshots")));
+            list = list.child(div().ui_body().text_color(c.muted).child(lang.t("inspector.no_snapshots")));
         }
         for (i, s) in self.snapshots.iter().enumerate() {
             let selected = self.selected.contains(&s.id);
@@ -1461,8 +1465,8 @@ impl Inspector {
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .child(div().text_sm().truncate().child(title))
-                            .child(div().text_xs().text_color(c.muted).child(detail)),
+                            .child(div().ui_body().truncate().child(title))
+                            .child(div().ui_small().text_color(c.muted).child(detail)),
                     )
                     .child(
                         div()
@@ -1473,7 +1477,7 @@ impl Inspector {
                                 Button::new(SharedString::from(format!("snap-c-{}", s.id.as_str())))
                                     .debug_selector(move || format!("snap-compare-{i}"))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon_tip(IconName::Eye, lang.t("inspector.compare"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.compare(Versions::against_current(compared.clone()), cx)
@@ -1482,7 +1486,7 @@ impl Inspector {
                             .child(
                                 Button::new(SharedString::from(format!("snap-r-{}", s.id.as_str())))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon_tip(IconName::Undo2, lang.t("inspector.restore"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if let Some(id) = this.one().cloned() {
@@ -1494,7 +1498,7 @@ impl Inspector {
                                 Button::new(SharedString::from(format!("snap-d-{}", s.id.as_str())))
                                     .debug_selector(move || format!("snap-delete-{i}"))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.delete_snapshot(d_id.clone(), window, cx)
@@ -1516,7 +1520,7 @@ impl Inspector {
             .justify_between()
             .gap_2()
             .px_1()
-            .child(widgets::readout("snap-selection", hint, false).flex_1().min_w_0().text_xs().text_color(c.muted))
+            .child(widgets::readout("snap-selection", hint, false).flex_1().min_w_0().ui_small().text_color(c.muted))
             .child(
                 Button::new("snap-compare")
                     .debug_selector(|| "snap-compare".into())
@@ -1533,17 +1537,31 @@ impl Inspector {
             .id("inspector-snapshots")
             .size_full()
             .overflow_y_scroll()
-            .p_2()
+            // The other tabs' margins, so the heading and the fields over
+            // every tab start on one line.
+            .px_3()
+            .pt_2()
+            .pb_3()
             .flex()
             .flex_col()
             .gap_2()
             .child(
-                div().flex().gap_1().child(div().flex_1().child(Input::new(&self.snapshot_title).small())).child(
-                    Button::new("snap-take")
-                        .small()
-                        .label(lang.t("cmd.take_snapshot"))
-                        .on_click(cx.listener(|this, _, window, cx| this.take_snapshot(window, cx))),
-                ),
+                // The verb alone beside the title's field, which names what
+                // is taken, so the field keeps the panel's width.
+                // Controls side by side stand 8 px apart, as in the dialogs'
+                // footers.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.snapshot_title).small()))
+                    .child(
+                        Button::new("snap-take")
+                            .small()
+                            .label(lang.t("inspector.take_snapshot"))
+                            .tooltip(lang.t("cmd.take_snapshot"))
+                            .on_click(cx.listener(|this, _, window, cx| this.take_snapshot(window, cx))),
+                    ),
             )
             .when(can_undo, |d| {
                 d.child(
@@ -1557,11 +1575,11 @@ impl Inspector {
                         .py_1()
                         .rounded(px(6.0))
                         .bg(c.hover)
-                        .child(div().text_xs().text_color(c.muted).child(lang.t("snapshot.restored")))
+                        .child(div().ui_small().text_color(c.muted).child(lang.t("snapshot.restored")))
                         .child(
                             Button::new("snap-undo-restore")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(lang.t("inspector.undo_restore"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.undo_restore(window, cx);
@@ -1603,7 +1621,7 @@ fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &
                 .flex_none()
                 .flex()
                 .items_center()
-                .text_xs()
+                .ui_small()
                 .text_color(widgets::label_ink(c))
                 .child(name),
         )
@@ -1626,10 +1644,11 @@ fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .text_sm()
+        .ui_body()
         .text_center()
         .text_color(c.muted)
-        .child(msg)
+        // In a box of the panel's width, so a long message wraps there.
+        .child(div().w_full().child(msg))
         .into_any_element()
 }
 
@@ -1661,7 +1680,7 @@ impl Render for Inspector {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .text_xs()
+                    .ui_small()
                     .text_color(c.muted)
                     .when_some(label, |d, l| {
                         d.child(
@@ -1685,7 +1704,7 @@ impl Render for Inspector {
         for t in InspectorTab::ALL {
             tabs = tabs.child(widgets::panel_tab(
                 Button::new(SharedString::from(format!("insp-tab-{}", t.key())))
-                    .xsmall()
+                    .small()
                     .label(lang.t(t.key()))
                     .role(Role::RadioButton)
                     .toggled(self.tab == t)
@@ -1715,16 +1734,18 @@ impl Render for Inspector {
             .child(
                 div()
                     .h(px(widgets::BAND))
-                    .px_2()
+                    .px_3()
                     .flex()
                     .items_center()
                     .border_b_1()
                     .border_color(c.border)
                     .child(tabs),
             )
-            .child(
-                widgets::strong(div().px_3().pt_3().pb_1().text_base().truncate()).child(heading),
-            )
+            // With nothing chosen there is no title, and no room kept for one,
+            // so the panel's note centres in the whole of it.
+            .when(!self.items.is_empty(), |d| {
+                d.child(widgets::strong(div().px_3().pt_3().pb_1().ui_title().truncate()).child(heading))
+            })
             .children(summary)
             .child(div().flex_1().min_h_0().child(body))
     }

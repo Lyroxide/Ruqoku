@@ -5,6 +5,7 @@ pub mod keymap;
 pub mod look;
 pub mod model;
 pub mod ruby;
+pub mod scale;
 pub mod view;
 
 pub use config::{EditorConfig, Translate};

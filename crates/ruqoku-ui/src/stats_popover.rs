@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -17,6 +17,7 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::actions::ChooserCancel;
 use crate::pane::Pane;
 use crate::project::ProjectModel;
+use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
 
@@ -151,7 +152,7 @@ impl Render for StatsPopover {
             .pb_1()
             .border_b_1()
             .border_color(c.border)
-            .text_xs()
+            .ui_small()
             .text_color(c.muted)
             .child(div().flex_1().min_w_0())
             .child(col_cell(lang.t("root.manuscript"), true))
@@ -165,7 +166,7 @@ impl Render for StatsPopover {
                 .items_center()
                 .gap_2()
                 .py_0p5()
-                .text_xs()
+                .ui_body()
                 .child(div().flex_1().min_w_0().text_color(c.muted).child(label))
                 .child(col_cell(ms, false))
                 .when(has_doc, |d| d.child(col_cell(doc.unwrap_or_else(|| dash.clone()), false)))
@@ -264,7 +265,7 @@ impl Render for StatsPopover {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .text_xs()
+                            .ui_body()
                             .child(div().text_color(c.fg).child(lang.t("target.manuscript")))
                             .child(
                                 div().text_color(tone).child(format!(
@@ -276,7 +277,7 @@ impl Render for StatsPopover {
                     )
                     .child(widgets::target_bar(status, None, 6.0, &c))
                     .when_some(deadline_note, |d, (note, warn)| {
-                        d.child(div().text_xs().text_color(if warn { c.warning } else { c.muted }).child(note))
+                        d.child(div().ui_small().text_color(if warn { c.warning } else { c.muted }).child(note))
                     })
                     .into_any_element(),
             );
@@ -299,13 +300,13 @@ impl Render for StatsPopover {
                     lang.format_chars(goal)
                 );
                 (
-                    div().text_xs().text_color(tone).child(text).into_any_element(),
+                    div().ui_body().text_color(tone).child(text).into_any_element(),
                     Some(widgets::target_bar(status, None, 6.0, &c).into_any_element()),
                 )
             }
             None => (
                 div()
-                    .text_xs()
+                    .ui_body()
                     .text_color(c.fg)
                     .child(widgets::format_signed_chars(lang, session_net))
                     .into_any_element(),
@@ -332,34 +333,38 @@ impl Render for StatsPopover {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(div().text_xs().text_color(c.fg).child(session_title))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(session_readout)
-                                .child(
-                                    Button::new("stats-reset-session")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(lang.t("cmd.reset_session"))
-                                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::ResetSession))),
-                                ),
-                        ),
+                        .py_0p5()
+                        .child(div().ui_body().text_color(c.fg).child(session_title))
+                        // On the figures' edge, as every count above it.
+                        .child(session_readout),
                 )
                 .children(session_bar)
+                // What the session holds, and beside it the button that
+                // starts it again, under the figure rather than pushing it in.
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
                         .items_center()
-                        .gap_3()
-                        .text_xs()
-                        .text_color(c.muted)
-                        .child(added_deleted)
-                        .child(active_label)
-                        .children(other_label),
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
+                                .ui_small()
+                                .text_color(c.muted)
+                                .child(added_deleted)
+                                .child(active_label)
+                                .children(other_label),
+                        )
+                        .child(
+                            Button::new("stats-reset-session")
+                                .small()
+                                .label(lang.t("cmd.reset_session"))
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::ResetSession))),
+                        ),
                 )
                 .into_any_element(),
         );
@@ -385,7 +390,8 @@ impl Render for StatsPopover {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .text_xs()
+                            .py_0p5()
+                            .ui_body()
                             .child(
                                 div()
                                     .min_w_0()
@@ -402,7 +408,7 @@ impl Render for StatsPopover {
                             ),
                     )
                     .child(widgets::target_bar(status, None, 6.0, &c))
-                    .when_some(over_note, |d, note| d.child(div().text_xs().text_color(c.warning).child(note)))
+                    .when_some(over_note, |d, note| d.child(div().ui_small().text_color(c.warning).child(note)))
                     .into_any_element(),
             );
         }
@@ -435,24 +441,24 @@ impl Render for StatsPopover {
                     .flex()
                     .items_center()
                     .justify_between()
+                    // A dialog's heading, as the history and export dialogs
+                    // it opens have.
+                    .child(widgets::strong(div().ui_heading()).child(lang.t("cmd.open_statistics")))
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(lang.t("cmd.open_statistics")),
-                    )
-                    .child(
-                        Button::new("stats-close")
-                            .ghost()
-                            .xsmall()
+                        crate::widgets::bar_icon("stats-close")
+                            // Its inset drawn back, as a dialog's × stands
+                            // over the edge its content keeps.
+                            .mr(px(-8.0))
                             .icon_tip(IconName::Close, lang.t("find.close"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::Close))),
                     ),
             )
             .child(table)
+            // As far below its rule as the figures' last row stands above it:
+            // the card's gap, and the half-step each row of figures keeps.
             .child(
                 div()
-                    .pt_2()
+                    .pt_3()
                     .border_t_1()
                     .border_color(c.border)
                     .flex()
@@ -460,9 +466,11 @@ impl Render for StatsPopover {
                     .gap_2()
                     .children(target_blocks),
             )
+            // Buttons as a dialog's footer has them, ending on the figures'
+            // edge.
             .child(
                 div()
-                    .pt_2()
+                    .pt_3()
                     .border_t_1()
                     .border_color(c.border)
                     .flex()
@@ -470,15 +478,13 @@ impl Render for StatsPopover {
                     .gap_2()
                     .child(
                         Button::new("stats-writing-history")
-                            .ghost()
-                            .xsmall()
+                            .small()
                             .label(lang.t("cmd.open_writing_history"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::OpenHistory))),
                     )
                     .child(
                         Button::new("stats-configure-targets")
-                            .ghost()
-                            .xsmall()
+                            .small()
                             .label(lang.t("stats.configure_targets"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::ConfigureTargets))),
                     ),

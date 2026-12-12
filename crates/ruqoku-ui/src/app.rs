@@ -24,6 +24,7 @@ use crate::actions::*;
 use crate::fonts_ui;
 use crate::menus;
 use crate::placement;
+use crate::scale::TypeScale;
 use crate::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage, update_settings};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
@@ -551,7 +552,7 @@ impl RuqokuApp {
                 .width(px(500.0))
                 .title(msg.clone())
                 .close_button(false)
-                .child(div().w_full().text_sm().child(detail.clone()))
+                .child(div().w_full().ui_body().child(detail.clone()))
                 .footer(
                     div()
                         .flex()

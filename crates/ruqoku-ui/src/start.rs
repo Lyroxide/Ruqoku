@@ -19,6 +19,7 @@ use ruqoku_core::settings::paths;
 use ruqoku_editor::Translate;
 
 use crate::actions::{OpenSettings, UserGuide};
+use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
 use crate::{app, fonts_ui, menus};
@@ -166,7 +167,7 @@ impl StartScreen {
             (WritingMode::Horizontal, lang.t("mode.horizontal"), true),
         ];
         let field = |label: String, body: AnyElement| {
-            div().flex().flex_col().gap_1().child(div().text_sm().text_color(c.muted).child(label)).child(body)
+            div().flex().flex_col().gap_1().child(div().ui_body().text_color(c.muted).child(label)).child(body)
         };
         let parent = f.parent.display().to_string();
         div()
@@ -179,8 +180,11 @@ impl StartScreen {
             .flex()
             .flex_col()
             .gap_5()
-            .child(widgets::strong(div().text_2xl()).child(lang.t("start.new")))
-            .child(field(lang.t("new.title"), Input::new(&f.title).aria_label(lang.t("new.title")).into_any_element()))
+            .child(widgets::strong(div().ui_heading()).child(lang.t("start.new")))
+            .child(field(
+                lang.t("new.title"),
+                Input::new(&f.title).small().aria_label(lang.t("new.title")).into_any_element(),
+            ))
             .child(field(
                 lang.t("new.parent"),
                 div()
@@ -196,7 +200,7 @@ impl StartScreen {
                             .role(Role::Label)
                             .aria_value(parent.clone())
                             .flex_1()
-                            .text_sm()
+                            .ui_body()
                             .truncate()
                             .child(parent),
                     )
@@ -233,7 +237,7 @@ impl StartScreen {
             ))
             .when_some(f.error.as_ref(), |d, (key, error)| {
                 let text = lang.t_args(key, &[("error", error)]);
-                d.child(widgets::readout("new-error", text, true).text_sm().text_color(c.danger))
+                d.child(widgets::readout("new-error", text, true).ui_body().text_color(c.danger))
             })
             .child(
                 div()
@@ -294,16 +298,16 @@ impl StartScreen {
                         .flex()
                         .flex_col()
                         .child(
-                            div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).truncate().child(p.title.clone()),
+                            div().ui_body().font_weight(gpui_kit::FontWeight::MEDIUM).truncate().child(p.title.clone()),
                         )
-                        .child(div().text_xs().text_color(c.muted).truncate().child(p.path.display().to_string())),
+                        .child(div().ui_small().text_color(c.muted).truncate().child(p.path.display().to_string())),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .items_end()
-                        .text_xs()
+                        .ui_small()
                         .text_color(c.muted)
                         .child(lang.format_chars(p.manuscript_chars))
                         .child(if exists { opened } else { lang.t("start.missing") }),
@@ -313,7 +317,7 @@ impl StartScreen {
             } else {
                 row = row.child(
                     Button::new(SharedString::from(format!("recent-rm-{}", p.path.display())))
-                        .xsmall()
+                        .small()
                         .ghost()
                         .label(lang.t("start.remove"))
                         .on_click(cx.listener(move |s, _, _, cx| {
@@ -345,31 +349,34 @@ impl StartScreen {
                             .when_some(mincho, |d, face| d.font_family(face))
                             .child(lang.t("app.name_full")),
                     )
-                    .child(div().text_size(px(17.)).text_color(c.muted).child(lang.t("app.tagline"))),
+                    .child(div().ui_heading().text_color(c.muted).child(lang.t("app.tagline"))),
             )
+            // Two equal columns: shared out by flex, the outlined button's
+            // edge made it two pixels wider than the filled one.
             .child(
                 div()
                     .flex_none()
-                    .flex()
+                    .grid()
+                    .grid_cols(2)
                     .gap_3()
                     .child(
                         Button::new("start-new")
                             .primary()
                             .large()
-                            .flex_1()
+                            .w_full()
                             .h(px(48.))
-                            .icon(IconName::Plus)
-                            .label(lang.t("start.new"))
+                            .accessibility_label(lang.t("start.new"))
+                            .child(cta(gpui_kit::assets::IconName::FolderPlus.into(), lang.t("start.new")))
                             .on_click(cx.listener(|s, _, window, cx| s.show_new_form(window, cx))),
                     )
                     .child(
                         Button::new("start-open")
                             .outline()
                             .large()
-                            .flex_1()
+                            .w_full()
                             .h(px(48.))
-                            .icon(IconName::FolderOpen)
-                            .label(lang.t("start.open"))
+                            .accessibility_label(lang.t("start.open"))
+                            .child(cta(IconName::FolderOpen.into(), lang.t("start.open")))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenDialog))),
                     ),
             )
@@ -381,17 +388,22 @@ impl StartScreen {
                     .gap_3()
                     .border_t_1()
                     .border_color(c.border)
-                    .pt_6()
+                    // As far under the rule as the buttons stand over it.
+                    .pt_8()
                     .child(
                         div()
+                            // A control's height, so its button stands as far
+                            // under the rule as the footer's controls do.
+                            .h(scale::CONTROL)
                             .flex()
                             .flex_none()
                             .items_center()
                             .justify_between()
-                            .child(widgets::strong(div().text_size(px(17.))).child(heading))
+                            .child(widgets::strong(div().ui_heading()).child(heading))
                             .child(
                                 Button::new("start-sample")
                                     .outline()
+                                    .small()
                                     .icon(IconName::FileText)
                                     .label(lang.t("start.sample"))
                                     .on_click(
@@ -400,7 +412,7 @@ impl StartScreen {
                             ),
                     )
                     .when(first, |d| {
-                        d.text_size(px(15.))
+                        d.ui_body()
                             .line_height(relative(1.7))
                             .text_color(c.muted)
                             .child(lang.t("start.intro"))
@@ -430,7 +442,10 @@ impl Render for StartScreen {
             .flex_col()
             .justify_center()
             .py_6()
-            .gap_6()
+            // 32 px above the footer's rule, as above the recent projects'
+            // and under both: the intro's tall lines leave 4 px under their
+            // last ink.
+            .gap(px(28.0))
             .child(match &self.form {
                 Some(form) => self.render_form(form, cx),
                 None => self.menu(cx),
@@ -443,10 +458,16 @@ impl Render for StartScreen {
                     .justify_between()
                     .border_t_1()
                     .border_color(c.border)
-                    .pt_5()
+                    // As far under the rule as the buttons stand over it.
+                    .pt_8()
                     .child(
                         Button::new("start-guide")
                             .ghost()
+                            // The controls' height, as the language choice
+                            // beside it, its inset drawn back so its icon
+                            // starts on the column's edge.
+                            .small()
+                            .ml(px(-8.0))
                             .icon(IconName::BookOpen)
                             .label(lang.t("cmd.guide"))
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(UserGuide), cx)),
@@ -472,7 +493,8 @@ pub(crate) fn screen(start: &Entity<StartScreen>, window: &Window, cx: &gpui_kit
     let view = window.viewport_size();
     let width = view.width.as_f32();
     let side = (width * 0.48).min(view.height.as_f32() * 0.86).min(1080.).round();
-    let title_bar = gpui_kit::component::TitleBar::new()
+    // The main window's, so the bar holds still as a project opens.
+    let title_bar = widgets::title_bar()
         .child(
             div()
                 .flex_1()
@@ -482,13 +504,11 @@ pub(crate) fn screen(start: &Entity<StartScreen>, window: &Window, cx: &gpui_kit
                 .gap_2()
                 .overflow_hidden()
                 .child(menus::title_bar_menu_button(cx))
-                .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(cx.t("app.name"))),
+                .child(div().ui_body().font_weight(gpui_kit::FontWeight::MEDIUM).child(cx.t("app.name"))),
         )
         .child(
             div().pr_2().child(
-                Button::new("start-settings")
-                    .ghost()
-                    .small()
+                crate::widgets::bar_icon("start-settings")
                     .icon_tip(IconName::Settings, widgets::tip_with_key(cx, "settings.title", "ruqoku::OpenSettings"))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
             ),
@@ -508,6 +528,11 @@ pub(crate) fn screen(start: &Entity<StartScreen>, window: &Window, cx: &gpui_kit
                 div().w(px((width * 0.40).clamp(430., 640.))).h_full().min_w_0().child(widgets::panel(start, window)),
             ),
     )
+}
+
+/// A call to action's content: its icon, and its words in the titles' size.
+fn cta(icon: Icon, label: String) -> gpui_kit::Div {
+    div().flex().items_center().gap_1p5().child(icon.size(px(18.0))).child(div().ui_title().child(label))
 }
 
 fn imprint(side: f32, c: &Chrome) -> impl IntoElement {

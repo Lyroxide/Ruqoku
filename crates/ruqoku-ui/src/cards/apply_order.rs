@@ -13,6 +13,7 @@ use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::{ChooserCancel, ChooserConfirm};
+use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets;
 
@@ -111,13 +112,13 @@ impl CardsView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_sm()
+                    .ui_body()
                     .when(moved, |d| d.bg(c.accent.opacity(0.06)))
                     .child(
                         div()
                             .w(px(28.0))
                             .flex_none()
-                            .text_xs()
+                            .ui_small()
                             .text_color(c.muted)
                             .child(format!("{}.", i18n::format_int(new_idx + 1))),
                     )
@@ -126,7 +127,7 @@ impl CardsView {
                         d.child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .ui_small()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c.accent_text)
                                 .child(b),
@@ -177,8 +178,8 @@ impl CardsView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(lang.t("cards.apply_order_title")))
-                    .child(div().text_xs().text_color(c.muted).child(subtitle)),
+                    .child(div().ui_body().font_weight(FontWeight::MEDIUM).child(lang.t("cards.apply_order_title")))
+                    .child(div().ui_small().text_color(c.muted).child(subtitle)),
             )
             .child(
                 div()

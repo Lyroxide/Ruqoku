@@ -15,6 +15,7 @@ use ruqoku_editor::keymap::context::COMPARE;
 use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorEvent, EditorView, ScrollPos, Translate};
 
 use crate::actions::{NextChange, OtherVersion, PreviousChange};
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,7 +359,7 @@ impl Render for DiffView {
                         .border_b_1()
                         .border_color(c.border)
                         .bg(c.bg)
-                        .text_xs()
+                        .ui_small()
                         .text_color(c.muted)
                         .truncate()
                         .child(label),

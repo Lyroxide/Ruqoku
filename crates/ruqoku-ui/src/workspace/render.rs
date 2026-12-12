@@ -1,6 +1,5 @@
 use std::num::NonZeroUsize;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::{Icon, IconName, InteractiveElementExt, Sizable};
@@ -26,6 +25,7 @@ use crate::actions::*;
 use crate::app;
 use crate::finder::FinderKind;
 use crate::menus;
+use crate::scale::TypeScale;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, HoverPill, IconButton, panel};
@@ -49,8 +49,7 @@ impl Workspace {
             // it is not typed as text over a selection.
             .on_action(|_: &text_input::Enter, _, _| {})
             .child(text_input::Input::new(&self.title_search).small());
-        gpui_kit::component::TitleBar::new()
-            .h(px(widgets::BAND))
+        widgets::title_bar()
             .child(
                 div()
                     .flex_1()
@@ -67,7 +66,7 @@ impl Workspace {
                             .aria_label(lang.t("app.name"))
                             .child(widgets::seal(18.0)),
                     )
-                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).truncate().child(title)),
+                    .child(div().ui_body().font_weight(gpui_kit::FontWeight::MEDIUM).truncate().child(title)),
             )
             .child(search)
             .child(
@@ -80,9 +79,7 @@ impl Workspace {
                     .gap_1()
                     .pr_2()
                     .child(
-                        Button::new("tb-tree")
-                            .ghost()
-                            .small()
+                        crate::widgets::bar_icon("tb-tree")
                             .icon_tip(
                                 Icon::empty().path(if tree_visible { app::PANEL_LEFT_SHOWN } else { app::PANEL_LEFT }),
                                 widgets::tip_with_key(cx, "tree.toggle", "ruqoku::ToggleTree"),
@@ -91,9 +88,7 @@ impl Workspace {
                             .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx))),
                     )
                     .child(
-                        Button::new("tb-inspector")
-                            .ghost()
-                            .small()
+                        crate::widgets::bar_icon("tb-inspector")
                             .icon_tip(
                                 Icon::empty().path(if inspector_visible {
                                     app::PANEL_RIGHT_SHOWN
@@ -111,9 +106,7 @@ impl Workspace {
                     // the way out of the project, each group parted.
                     .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
                     .child(
-                        Button::new("tb-settings")
-                            .ghost()
-                            .small()
+                        crate::widgets::bar_icon("tb-settings")
                             .icon_tip(
                                 IconName::Settings,
                                 widgets::tip_with_key(cx, "settings.title", "ruqoku::OpenSettings"),
@@ -124,9 +117,7 @@ impl Workspace {
                     .child(
                         // Leaving the project, drawn as a way out: a folder
                         // would read as opening one.
-                        Button::new("tb-close")
-                            .ghost()
-                            .small()
+                        crate::widgets::bar_icon("tb-close")
                             .icon_tip(
                                 Icon::from(gpui_kit::assets::IconName::LogOut),
                                 widgets::tip_with_key(cx, "project.close", "ruqoku::CloseProject"),
@@ -432,7 +423,7 @@ impl Workspace {
                 .items_center()
                 .gap_1()
                 .hover_pill(c)
-                .child(Icon::from(gpui_kit::assets::IconName::Globe).xsmall())
+                .child(Icon::from(gpui_kit::assets::IconName::Globe).small())
                 .child(lang.native_name())
                 .on_click(cx.listener(|_, _, _, cx| crate::app::toggle_language(cx))),
         );
@@ -446,9 +437,7 @@ impl Workspace {
             .border_t_1()
             .border_color(c.border)
             .bg(c.sidebar)
-            // A step over the panels' 12 px labels: the bar is read in
-            // passing, from the corner of the eye.
-            .text_size(px(13.0))
+            .ui_small()
             .text_color(c.muted)
             .gap_4()
             .child(left.min_w_0().overflow_hidden())

@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -17,6 +18,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::project::ProjectModel;
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
 
@@ -48,8 +50,9 @@ struct Entry {
     search: String,
 }
 
-const ROW: f32 = 28.0;
-const MAX_LIST_H: f32 = 380.0;
+const ROW: f32 = widgets::LIST_ROW;
+/// Whole rows, so the last one shown isn't cut through by the edge.
+const MAX_ROWS: usize = 13;
 
 pub struct Finder {
     kind: FinderKind,
@@ -176,6 +179,7 @@ impl Finder {
                     .aria_selected(row == self.index)
                     .when(!e.detail.is_empty(), |d| d.aria_description(e.detail.clone()))
                     .h(px(ROW))
+                    .w_full()
                     .px_3()
                     .rounded(px(6.0))
                     .cursor_pointer()
@@ -186,7 +190,7 @@ impl Finder {
                     .justify_between()
                     .gap_3()
                     .child(label)
-                    .child(div().flex_none().text_xs().text_color(c.muted).child(e.detail.clone()))
+                    .child(div().flex_none().ui_small().text_color(c.muted).child(e.detail.clone()))
                     .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
                         this.confirm(row, ev.modifiers().alt, cx)
                     }))
@@ -255,12 +259,12 @@ impl Render for Finder {
                 .aria_label(list_label)
                 .px_3()
                 .py_2()
-                .text_sm()
+                .ui_body()
                 .text_color(c.muted)
                 .child(cx.t("finder.nothing"))
                 .into_any_element()
         } else {
-            let h = (self.shown.len() as f32 * ROW).min(MAX_LIST_H);
+            let h = self.shown.len().min(MAX_ROWS) as f32 * ROW;
             div()
                 .id("finder-list")
                 .role(Role::ListBox)
@@ -296,12 +300,12 @@ impl Render for Finder {
             .border_color(c.border)
             .rounded(px(10.0))
             .shadow_lg()
-            .text_sm()
-            .child(Input::new(&self.input))
+            .ui_body()
+            .child(Input::new(&self.input).small())
             .child(list);
         widgets::modal(
             "finder-backdrop",
-            64.0,
+            widgets::MODAL_TOP,
             false,
             false,
             cx.listener(|_, _, _, cx| cx.emit(FinderEvent::Dismissed)),

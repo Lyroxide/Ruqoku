@@ -20,6 +20,7 @@ use crate::actions::{NextChange, OtherVersion, PreviousChange, ToggleSideBySide}
 use crate::diff_view::{DiffView, Labels, Side};
 use crate::inspector::snapshot_title;
 use crate::project::{ProjectEvent, ProjectModel};
+use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
@@ -344,7 +345,7 @@ impl Render for CompareView {
         };
         let close = Button::new("compare-close")
             .ghost()
-            .xsmall()
+            .small()
             .icon(IconName::Close)
             .label(lang.t("compare.close"))
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
@@ -361,7 +362,7 @@ impl Render for CompareView {
             .border_b_1()
             .border_color(c.border)
             .bg(c.bg)
-            .text_xs()
+            .ui_small()
             .child(div().flex_1().min_w_0().truncate().text_color(c.fg).child(what));
         let root = div()
             .key_context(COMPARE)
@@ -386,7 +387,7 @@ impl Render for CompareView {
                 .items_center()
                 .justify_center()
                 .bg(c.surround)
-                .text_sm()
+                .ui_body()
                 .text_color(if alert { c.danger } else { c.muted })
                 .child(widgets::readout("compare-message", text, alert))
         };
@@ -407,9 +408,7 @@ impl Render for CompareView {
             d => widgets::format_signed_chars(lang, d),
         };
         let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
+            widgets::bar_icon(id)
                 .icon_tip(icon, widgets::tip_with_key(cx, tip, cmd_id))
                 .disabled(n == 0)
                 .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)))
@@ -437,7 +436,7 @@ impl Render for CompareView {
                 Button::new(id)
                     .debug_selector(move || id.into())
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Undo2)
                     .label(label)
                     .tooltip(tip)

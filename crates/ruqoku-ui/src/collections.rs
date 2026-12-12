@@ -25,13 +25,14 @@ use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
+use crate::scale::TypeScale;
 use crate::search::{SidebarTab, sidebar_tabs};
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
 
-const COLLECTION_ROW: f32 = 26.0;
-const MEMBER_ROW: f32 = 26.0;
+const COLLECTION_ROW: f32 = widgets::LIST_ROW;
+const MEMBER_ROW: f32 = widgets::LIST_ROW;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectionsEvent {
@@ -674,7 +675,10 @@ impl CollectionsPanel {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .py_1()
+            // The first row 6 px under the band, where the other sidebar
+            // tabs' first field stands.
+            .pt_1p5()
+            .pb_1()
             .border_b_1()
             .border_color(c.border);
 
@@ -709,14 +713,14 @@ impl CollectionsPanel {
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .gap_1p5()
-                .text_sm()
+                .gap_1()
+                .ui_body()
                 .cursor_pointer()
                 .when(selected, |d| d.bg(c.selected))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
-                .child(Icon::new(icon).xsmall().text_color(c.muted))
+                .child(Icon::new(icon).small().text_color(c.muted))
                 .child(div().flex_1().min_w_0().truncate().child(label))
-                .child(div().flex_none().text_xs().text_color(c.muted).child(i18n::format_int(count)))
+                .child(div().flex_none().ui_small().text_color(c.muted).child(i18n::format_int(count)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus.focus(window, cx);
                     this.select_collection(click_ref.clone(), cx);
@@ -726,7 +730,8 @@ impl CollectionsPanel {
         }
 
         if !user_cols.is_empty() {
-            list = list.child(div().my_1().mx_2().h(px(1.0)).bg(c.border));
+            // Edge to edge, as every other hairline in the sidebar runs.
+            list = list.child(div().my_1().h(px(1.0)).bg(c.border));
         }
 
         for (col, count) in user_cols {
@@ -751,15 +756,15 @@ impl CollectionsPanel {
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .gap_1p5()
-                .text_sm()
+                .gap_1()
+                .ui_body()
                 .cursor_pointer()
                 .when(selected, |d| d.bg(c.selected))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-                .child(Icon::new(icon).xsmall().text_color(c.muted))
+                .child(Icon::new(icon).small().text_color(c.muted))
                 .child(div().flex_1().min_w_0().truncate().child(col.name.clone()))
-                .child(div().flex_none().text_xs().text_color(c.muted).child(i18n::format_int(count)))
+                .child(div().flex_none().ui_small().text_color(c.muted).child(i18n::format_int(count)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus.focus(window, cx);
                     this.select_collection(click_ref.clone(), cx);
@@ -800,7 +805,7 @@ impl CollectionsPanel {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .child(Icon::new(IconName::Close).xsmall().text_color(c.muted))
+                .child(Icon::new(IconName::Close).small().text_color(c.muted))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(ed) = this.editing.as_mut() {
                         ed.color = None;
@@ -843,7 +848,7 @@ impl CollectionsPanel {
             .border_color(c.border)
             .bg(c.bg.opacity(0.6))
             .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit(cx)))
-            .child(Input::new(&name_input).xsmall().aria_label(lang.t("collection.name_placeholder")))
+            .child(Input::new(&name_input).small().aria_label(lang.t("collection.name_placeholder")))
             .child(swatches);
 
         if let CollectionEditorKind::Rules { match_mode, rules } = &ed.kind {
@@ -879,7 +884,7 @@ impl CollectionsPanel {
                 div().child(
                     Button::new("col-add-rule")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::Plus)
                         .label(lang.t("collection.add_rule"))
                         .on_click(cx.listener(|this, _, window, cx| this.add_rule_row(window, cx))),
@@ -888,7 +893,7 @@ impl CollectionsPanel {
         }
 
         if let Some(err) = error {
-            box_el = box_el.child(widgets::readout("col-editor-error", err, true).text_xs().text_color(c.danger));
+            box_el = box_el.child(widgets::readout("col-editor-error", err, true).ui_small().text_color(c.danger));
         }
 
         let actions = div()
@@ -899,14 +904,14 @@ impl CollectionsPanel {
             .child(
                 Button::new("col-edit-cancel")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
             )
             .child(
                 Button::new("col-edit-save")
                     .primary()
-                    .xsmall()
+                    .small()
                     .label(lang.t("collection.save"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save_edit(cx);
@@ -929,9 +934,10 @@ impl CollectionsPanel {
         let col_cont = self.selected.clone();
         let col_cards = self.selected.clone();
         let col_outline = self.selected.clone();
+        // On the rows' margin, its name in the sections' heading style.
         div()
             .flex_none()
-            .px_2()
+            .px_3()
             .py_1()
             .border_b_1()
             .border_color(c.border)
@@ -947,20 +953,15 @@ impl CollectionsPanel {
                     .items_center()
                     .gap_1p5()
                     .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-                    .child(div().min_w_0().truncate().text_xs().font_weight(gpui_kit::FontWeight::MEDIUM).child(title))
-                    .child(div().flex_none().text_xs().text_color(c.muted).child(i18n::format_int(count))),
+                    .child(widgets::section_label(title, c).min_w_0().truncate())
+                    .child(div().flex_none().ui_small().text_color(c.muted).child(i18n::format_int(count))),
             )
+            // The views' own icons, as the pane's view switch draws them.
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
+                widgets::trailing_icons(widgets::icon_run())
                     .child(
-                        Button::new("col-open-continuous")
-                            .ghost()
-                            .xsmall()
-                            .icon_tip(IconName::FileText, lang.t("tree.open_continuous"))
+                        crate::widgets::bar_icon("col-open-continuous")
+                            .icon_tip(gpui_kit::assets::IconName::Files, lang.t("tree.open_continuous"))
                             .disabled(count == 0)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(CollectionsEvent::OpenCollection {
@@ -970,10 +971,8 @@ impl CollectionsPanel {
                             })),
                     )
                     .child(
-                        Button::new("col-open-cards")
-                            .ghost()
-                            .xsmall()
-                            .icon_tip(IconName::LayoutDashboard, lang.t("tree.open_cards"))
+                        crate::widgets::bar_icon("col-open-cards")
+                            .icon_tip(gpui_kit::assets::IconName::LayoutGrid, lang.t("tree.open_cards"))
                             .disabled(count == 0)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(CollectionsEvent::OpenCollection {
@@ -983,10 +982,8 @@ impl CollectionsPanel {
                             })),
                     )
                     .child(
-                        Button::new("col-open-outline")
-                            .ghost()
-                            .xsmall()
-                            .icon_tip(IconName::Menu, lang.t("tree.open_outline"))
+                        crate::widgets::bar_icon("col-open-outline")
+                            .icon_tip(gpui_kit::assets::IconName::ListTree, lang.t("tree.open_outline"))
                             .disabled(count == 0)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(CollectionsEvent::OpenCollection {
@@ -997,9 +994,7 @@ impl CollectionsPanel {
                     )
                     .when_some(edit_id, |d, id| {
                         d.child(
-                            Button::new("col-edit-current")
-                                .ghost()
-                                .xsmall()
+                            crate::widgets::bar_icon("col-edit-current")
                                 .icon_tip(IconName::Settings, lang.t("collection.edit"))
                                 .on_click(cx.listener(move |this, _, window, cx| this.start_edit(&id, window, cx))),
                         )
@@ -1069,17 +1064,18 @@ impl CollectionsPanel {
                 .aria_selected(selected)
                 .relative()
                 .h(px(MEMBER_ROW))
-                .mx_1()
+                // The list's width, so the counts stand in a column at its end.
+                .w_full()
                 .px_2()
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .gap_1p5()
-                .text_sm()
+                .gap_1()
+                .ui_body()
                 .cursor_pointer()
                 .when(selected, |d| d.bg(c.selected))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
-                .child(icon.xsmall().text_color(c.muted))
+                .child(icon.small().text_color(c.muted))
                 .when_some(dot, |d, color| d.child(div().size(px(7.0)).flex_none().rounded_full().bg(color)))
                 .child(
                     div()
@@ -1090,7 +1086,7 @@ impl CollectionsPanel {
                         .child(title),
                 )
                 .when_some(chars, |d, n| {
-                    d.child(div().flex_none().text_xs().text_color(c.muted).child(i18n::format_int(n)))
+                    d.child(div().flex_none().ui_small().text_color(c.muted).child(i18n::format_int(n)))
                 })
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     this.click_member(&id_click, ev, window, cx);
@@ -1215,7 +1211,7 @@ impl Render for CollectionsPanel {
         let toolbar = div()
             .h(px(widgets::BAND))
             .flex_none()
-            .px_2()
+            .px_3()
             .flex()
             .items_center()
             .justify_between()
@@ -1227,9 +1223,7 @@ impl Render for CollectionsPanel {
                 cx,
             ))
             .child(widgets::band_actions(&c).child(
-                Button::new("col-new")
-                    .ghost()
-                    .xsmall()
+                crate::widgets::bar_icon("col-new")
                     .icon_tip(IconName::Plus, lang.t("collection.new"))
                     .dropdown_menu(move |menu, _, _| {
                         let w1 = weak.clone();
@@ -1256,10 +1250,10 @@ impl Render for CollectionsPanel {
         )
         .track_scroll(&self.scroll)
         .size_full()
-        .py_1();
+        .p_1();
 
         let empty_hint = (count == 0)
-            .then(|| div().px_3().py_3().text_xs().text_color(c.muted).child(lang.t("collection.empty")));
+            .then(|| div().px_3().py_3().ui_body().text_color(c.muted).child(lang.t("collection.empty")));
 
         div()
             .id("collections-view")
@@ -1806,7 +1800,7 @@ fn render_rule_row(
     let cur_f = current_field.clone();
     let field_btn = Button::new(SharedString::from(format!("col-rule-field-{idx}")))
         .ghost()
-        .xsmall()
+        .small()
         .label(f_label)
         .dropdown_menu(move |mut menu, _, _| {
             for (f, label) in &field_entries {
@@ -1840,7 +1834,7 @@ fn render_rule_row(
     let w_op = weak.clone();
     let op_btn = Button::new(SharedString::from(format!("col-rule-op-{idx}")))
         .ghost()
-        .xsmall()
+        .small()
         .label(o_label)
         .dropdown_menu(move |mut menu, _, _| {
             for &(o, ref label) in &ops {
@@ -1858,20 +1852,20 @@ fn render_rule_row(
 
     let remove_btn = Button::new(SharedString::from(format!("col-rule-del-{idx}")))
         .ghost()
-        .xsmall()
+        .small()
         .icon_tip(IconName::Close, lang.t("collection.remove_rule"))
         .on_click(cx.listener(move |this, _, _, cx| this.remove_rule_row(idx, cx)));
 
     let value_el: Option<AnyElement> = match value_control_kind(&current_field, current_op, manifest) {
         ValueKindControl::None => None,
         ValueKindControl::Text | ValueKindControl::Number => Some(
-            div().flex_1().min_w_0().child(Input::new(&row.input).xsmall()).into_any_element(),
+            div().flex_1().min_w_0().child(Input::new(&row.input).small()).into_any_element(),
         ),
         ValueKindControl::Date => Some(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(&row.input).xsmall().aria_label(lang.t("date.placeholder")))
+                .child(Input::new(&row.input).small().aria_label(lang.t("date.placeholder")))
                 .into_any_element(),
         ),
         ValueKindControl::Days => Some(
@@ -1881,8 +1875,8 @@ fn render_rule_row(
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(div().w(px(64.0)).child(Input::new(&row.input).xsmall()))
-                .child(div().text_xs().text_color(c.muted).child(lang.t("collection.days_unit")))
+                .child(div().w(px(64.0)).child(Input::new(&row.input).small()))
+                .child(div().ui_small().text_color(c.muted).child(lang.t("collection.days_unit")))
                 .into_any_element(),
         ),
         ValueKindControl::Label => {
@@ -1967,7 +1961,7 @@ fn render_choice_dropdown(
     let w_val = weak.clone();
     Button::new(SharedString::from(format!("col-rule-val-{idx}")))
         .ghost()
-        .xsmall()
+        .small()
         .label(label)
         .dropdown_menu(move |mut menu, _, _| {
             for (id, name, color) in &options {

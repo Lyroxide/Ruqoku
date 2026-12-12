@@ -17,6 +17,7 @@ use ruqoku_text::{
     scan_imported_fonts, validate_file_face,
 };
 
+use crate::scale::TypeScale;
 use crate::theme::Chrome;
 
 /// Application-wide state for the background OS system-font catalogue and
@@ -227,8 +228,8 @@ pub fn ensure_gpui_family(id: &FamilyId, cx: &mut App) -> Option<String> {
 pub fn render_dual_preview(c: &Chrome, family_override: Option<String>, lang: Lang) -> impl IntoElement {
     let sample = lang.t("fonts.preview_sample");
     let v_chars: Vec<String> = sample.chars().take(6).map(|ch| ch.to_string()).collect();
-    let mut horiz = div().text_sm().text_color(c.fg).child(sample);
-    let mut vert = div().flex().flex_col().items_center().text_xs().text_color(c.fg);
+    let mut horiz = div().ui_body().text_color(c.fg).child(sample);
+    let mut vert = div().flex().flex_col().items_center().ui_small().text_color(c.fg);
     for ch in v_chars {
         vert = vert.child(div().child(ch));
     }
@@ -254,7 +255,7 @@ pub fn render_dual_preview(c: &Chrome, family_override: Option<String>, lang: La
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(div().text_xs().text_color(c.muted).child(lang.t("fonts.preview_horizontal")))
+                .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.preview_horizontal")))
                 .child(horiz),
         )
         .child(
@@ -266,7 +267,7 @@ pub fn render_dual_preview(c: &Chrome, family_override: Option<String>, lang: La
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(div().text_xs().text_color(c.muted).child(lang.t("fonts.preview_vertical")))
+                .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.preview_vertical")))
                 .child(vert),
         )
 }

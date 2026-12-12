@@ -10,6 +10,7 @@ use ruqoku_core::export::{self, Site};
 use crate::actions::CancelPopover;
 use crate::config::{EditorConfig, Translate};
 use crate::keymap::context;
+use crate::scale::TypeScale;
 
 pub enum RubyPopoverEvent {
     /// Apply this ruby text to the target; empty removes the ruby (RB-2).
@@ -114,28 +115,28 @@ impl Render for RubyPopover {
             .border_color(rgb(border))
             .rounded_md()
             .shadow_lg()
-            .child(div().text_xs().text_color(rgb(muted)).child(cx.t("ruby.title")))
+            .child(div().ui_small().text_color(rgb(muted)).child(cx.t("ruby.title")))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
                     .py_1()
-                    .child(div().text_xs().min_h(px(14.0)).child(ruby.clone()))
-                    .child(div().text_lg().child(self.base.clone())),
+                    .child(div().ui_small().min_h(px(14.0)).child(ruby.clone()))
+                    .child(div().ui_heading().child(self.base.clone())),
             )
             .child(Input::new(&self.input));
         if !advisory.is_empty() {
             let names: Vec<String> = advisory.iter().map(|s| cx.t(s.key())).collect();
             panel = panel.child(
                 div()
-                    .text_xs()
+                    .ui_small()
                     .text_color(rgb(warn))
                     .child(cx.t_args("ruby.advisory", &[("sites", &names.join("、"))])),
             );
         }
         if self.target.existing.is_some() {
-            panel = panel.child(div().text_xs().text_color(rgb(muted)).child(cx.t("ruby.remove")));
+            panel = panel.child(div().ui_small().text_color(rgb(muted)).child(cx.t("ruby.remove")));
         }
         deferred(anchored().position(self.anchor).snap_to_window_with_margin(px(8.0)).child(panel)).with_priority(1)
     }

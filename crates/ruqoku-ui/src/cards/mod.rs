@@ -29,6 +29,7 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::actions::*;
 use crate::notices::{NoticeAction, Notices};
 use crate::project::{ProjectEvent, ProjectModel, Thumb};
+use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets;
@@ -1325,14 +1326,14 @@ impl CardsView {
                     .gap_3()
                     .border_b_1()
                     .border_color(c.border)
-                    .child(widgets::strong(div().text_sm().text_color(c.fg).child(title)))
+                    .child(widgets::strong(div().ui_body().text_color(c.fg).child(title)))
                     .child(
                         div()
-                            .text_xs()
+                            .ui_small()
                             .text_color(c.muted)
                             .child(lang.t_args("cards.n_cards", &[("n", &i18n::format_int(n))])),
                     )
-                    .child(div().text_xs().text_color(c.muted).child(lang.format_chars(chars)))
+                    .child(div().ui_small().text_color(c.muted).child(lang.format_chars(chars)))
                     .into_any_element(),
             );
         }
@@ -1346,7 +1347,7 @@ impl CardsView {
             .flex()
             .items_center()
             .justify_center()
-            .text_sm()
+            .ui_body()
             .text_color(c.muted)
             .child(lang.t("cards.empty"))
     }
@@ -1407,33 +1408,37 @@ impl CardsView {
 
         let pad_x = px((12.0 * scale).max(3.0));
         let pad_y = px((6.0 * scale).max(2.0));
-        let title_size = px((15.0 * scale).max(7.0));
+        let title_size = px((16.0 * scale).max(7.0));
         // Whole pixels, so the icon centred on the first line lands on one.
-        let title_lh = px((20.0 * scale).max(10.0).round());
+        let title_lh = px((22.0 * scale).max(10.0).round());
         let body_size = px((13.0 * scale).max(6.0));
-        let body_lh_f = (19.0 * scale).max(9.0);
+        let body_lh_f = (20.0 * scale).max(9.0);
         let body_lh = px(body_lh_f);
         // The label's name and the keywords get a row of their own above the
         // footer, taking the synopsis's bottom padding and a few pixels more.
-        let keyword_h = (13.0 * scale).max(7.0);
+        let keyword_h = (15.0 * scale).max(7.0);
         let has_meta = label_name.is_some() || !keywords.is_empty();
         let keyword_extra = if has_meta { keyword_h - (6.0 * scale).max(2.0) } else { 0.0 };
         // As many whole lines of synopsis as the card holds under a one-line
         // title and above the footer, so none is cut through.
-        let body_lines = (((h - 86.0 * scale - keyword_extra) / body_lh_f).floor() as usize).max(1);
+        let body_lines = (((h - 92.0 * scale - keyword_extra) / body_lh_f).floor() as usize).max(1);
         let radius = px((8.0 * scale).max(3.0));
         let stripe_w = px((4.0 * scale).max(2.0));
         let stripe_room = stripe_w;
 
         let id_icon = id.clone();
+        let icon_pad = px((2.0 * scale).max(1.0));
         let icon_el = div()
             .id(SharedString::from(format!("card-icon-{id}")))
             .flex_none()
-            .p(px((2.0 * scale).max(1.0)))
+            .p(icon_pad)
+            // Its hover's inset drawn back, so the icon starts on the text's
+            // edge under it.
+            .ml(-icon_pad)
             .rounded(px((4.0 * scale).max(2.0)))
             .cursor_pointer()
             .hover(|d| d.bg(c.hover))
-            .child(icon.small().text_color(c.muted))
+            .child(icon.size(px((14.0 * scale).max(7.0))).text_color(c.muted))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 if ev.click_count() >= 2 && !ev.modifiers().modified() {
                     cx.stop_propagation();
@@ -1452,7 +1457,7 @@ impl CardsView {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(|_: &text_input::Enter, _, _| {})
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                .child(Input::new(&input).xsmall().aria_label(lang.t("cmd.cards_rename")))
+                .child(Input::new(&input).small().aria_label(lang.t("cmd.cards_rename")))
                 .into_any_element(),
             // In the bold that shows (widgets::strong), so a title leads its
             // card over the synopsis set in the same size.
@@ -1477,10 +1482,12 @@ impl CardsView {
                 .into_any_element(),
         };
 
+        // The interface's gap between an icon and its word, the hover's
+        // inset counted in.
         let header = div()
             .flex()
             .items_start()
-            .gap(px((6.0 * scale).max(2.0)))
+            .gap(px((4.0 * scale).max(2.0)) - icon_pad)
             .px(pad_x)
             .pt(pad_y * 1.5)
             .pb(pad_y * 0.5)
@@ -1541,7 +1548,7 @@ impl CardsView {
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
                 .child(
                     Textarea::new(&input)
-                        .xsmall()
+                        .small()
                         .appearance(false)
                         .bordered(false)
                         .h_full()
@@ -1606,8 +1613,9 @@ impl CardsView {
         // legend; then a tag and the keywords' names, cut short with an
         // ellipsis when the card is too narrow. The keywords' colours belong
         // to the inspector and the lanes.
-        // 12 px at the default size: kanji smaller than that lose strokes.
-        let chip_size = body_size * (12.0 / 13.0);
+        // The interface's small size at the default zoom, as the synopsis
+        // is: the floor below which kanji lose strokes.
+        let chip_size = body_size;
         let gap = px((4.0 * scale).max(2.0));
         let label_el = label_name.map(|name| {
             div()
@@ -1662,8 +1670,12 @@ impl CardsView {
             .gap(px((10.0 * scale).max(3.0)))
             .px(pad_x)
             .pt(px((4.0 * scale).max(2.0)))
-            .pb(px((10.0 * scale).max(3.0)))
-            .text_size(body_size)
+            // The figures' ink as far above the card's edge as the title's
+            // is under the top and the text is in from the side: their line
+            // leaves room of its own under figures, which have no descenders.
+            .pb(px((6.0 * scale).max(2.0)))
+            // The interface's small size, as counts are everywhere else.
+            .text_size(chip_size)
             // The count and the status keep a common width, so the bars
             // between them start and end together down a run of cards and
             // their lengths compare.

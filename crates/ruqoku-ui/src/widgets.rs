@@ -16,6 +16,7 @@ pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
 use ruqoku_editor::keymap::ActiveKeymap;
 use ruqoku_editor::{EditorConfig, Translate};
 
+use crate::scale::{self, TypeScale};
 use crate::theme::Chrome;
 
 pub trait IconButton {
@@ -41,6 +42,20 @@ pub const SLIM_BAND: f32 = 29.0;
 
 /// The height of the status bar above its hairline, odd as [`BAND`] is.
 pub const FOOTER_BAND: f32 = 27.0;
+
+/// The width of a window's list of sections, the settings' and the
+/// guide's: the main window's sidebar's own, so a list's rows sit in from
+/// the edge as the tree's do.
+pub const SECTION_LIST_W: f32 = 240.0;
+
+/// How far each level of a hierarchy steps in, in the tree and the outline
+/// alike, so an item sits as deep in one as in the other.
+pub const INDENT: f32 = 14.0;
+
+/// The height of a row in every list: the tree, the collections, search
+/// results, the palette and the settings' and guide's sections, so a
+/// highlight is one size wherever it lands.
+pub const LIST_ROW: f32 = 28.0;
 
 /// GPUI leaves a cached view's nodes out of the accessibility tree whenever it
 /// reuses the cache.
@@ -98,9 +113,13 @@ pub fn menu_item(label: String, cmd_id: &str, cx: &App) -> PopupMenuItem {
             .justify_between()
             .gap_4()
             .child(gpui_kit::Text::new("label".into(), label.clone().into()))
-            .child(div().flex_none().text_xs().text_color(c.muted).child(keys.clone()))
+            .child(div().flex_none().ui_small().text_color(c.muted).child(keys.clone()))
     })
 }
+
+/// How far below the window's top a dialog hangs from: just under the title
+/// bar, as the palette drops from the title bar's search field.
+pub const MODAL_TOP: f32 = 40.0;
 
 pub fn modal(
     id: &'static str,
@@ -188,13 +207,20 @@ pub fn header(c: &Chrome, title: String, close: Button) -> Div {
         .border_b_1()
         .border_color(c.border)
         // A size above the sections inside, so the dialog's name leads them.
-        .child(strong(div().py_1().text_size(px(17.0))).child(title))
+        .child(strong(div().py_1().ui_heading()).child(title))
         .child(close)
+}
+
+/// A window's title bar, a band as tall as the panels' headers. Its first
+/// icon's glyph stands over the sidebar's text, as far in from the edge as
+/// the last icon's is from the other.
+pub fn title_bar() -> gpui_kit::component::TitleBar {
+    gpui_kit::component::TitleBar::new().h(px(BAND)).pl(px(7.0))
 }
 
 /// The × in a dialog's title bar; give it the dialog's cancel action.
 pub fn close_button(id: &'static str, cx: &App) -> Button {
-    Button::new(id).ghost().small().icon_tip(IconName::Close, cx.lang().t("common.close"))
+    bar_icon(id).icon_tip(IconName::Close, cx.lang().t("common.close"))
 }
 
 pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm: Button) -> Div {
@@ -208,8 +234,9 @@ pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm:
         .items_center()
         .justify_between()
         .gap_2()
-        .child(readout("summary", summary, error).min_w_0().truncate().text_xs().text_color(tone))
-        .child(div().flex().gap_2().child(cancel).child(confirm))
+        .child(readout("summary", summary, error).min_w_0().truncate().ui_small().text_color(tone))
+        // The controls' height, as every other button and field is.
+        .child(div().flex().gap_2().child(cancel.small()).child(confirm.small()))
 }
 
 /// [`choices`] in body-size type, for a form or dialog whose labels and
@@ -298,28 +325,30 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         .role(Role::RadioGroup)
         .flex_wrap()
         .when(wide, |d| d.w_full());
+    let options: Vec<_> = options.into_iter().collect();
+    // Choices of one character each, as the emphasis marks are, in equal
+    // cells, so the row reads as a set of like choices whatever each
+    // glyph's own width.
+    let cells = !wide && options.iter().all(|(_, label, ..)| label.chars().count() == 1);
     let mut prev_sel: Option<bool> = None;
     for (i, (v, label, name, enabled)) in options.into_iter().enumerate() {
         let on = on.clone();
         let sel = v == current;
         // A hairline between two unchosen segments, so short labels read as
-        // separate choices rather than one run of text. Wide segments are
-        // spaced apart already, and go without, like the toolbar's.
+        // separate choices rather than one run of text, in every track alike.
         if let Some(prev) = prev_sel {
-            let shown = !wide && !prev && !sel;
+            let shown = !prev && !sel;
             d = d.child(div().w(px(1.0)).h(px(12.0)).flex_none().when(shown, |d| d.bg(c.fg.opacity(0.14))));
         }
         prev_sel = Some(sel);
         d = d.child(
             segment(
                 Button::new(SharedString::from(format!("{id}-{i}")))
-                    .map(|b| match span {
-                        Span::Wide => b.small().flex_auto(),
-                        Span::Form => b.small(),
-                        Span::Chrome => b.xsmall(),
-                    })
+                    .small()
+                    .when(wide, |b| b.flex_auto())
                     .px_2()
-                    .min_w(px(30.0)),
+                    .min_w(px(30.0))
+                    .when(cells, |b| b.px_0().w(px(32.0))),
                 sel,
                 cx,
             )
@@ -441,7 +470,7 @@ pub fn date_picker_panel(
         .child(
             Button::new(SharedString::from(format!("{prefix}-prev")))
                 .ghost()
-                .xsmall()
+                .small()
                 .icon_tip(IconName::ChevronLeft, lang.t("date.prev_month"))
                 .on_click(move |_, window, cx| on_prev(-1, window, cx)),
         )
@@ -449,14 +478,14 @@ pub fn date_picker_panel(
             div()
                 .flex_1()
                 .text_center()
-                .text_xs()
+                .ui_small()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(lang.format_year_month(year, u8::from(month))),
         )
         .child(
             Button::new(SharedString::from(format!("{prefix}-next")))
                 .ghost()
-                .xsmall()
+                .small()
                 .icon_tip(IconName::ChevronRight, lang.t("date.next_month"))
                 .on_click(move |_, window, cx| on_next(1, window, cx)),
         );
@@ -464,7 +493,7 @@ pub fn date_picker_panel(
     let mut weekdays = div().flex().items_center().gap_0p5();
     for w in Weekday::ALL {
         weekdays = weekdays.child(
-            div().flex_1().text_center().text_xs().text_color(c.muted).child(lang.t(w.key())),
+            div().flex_1().text_center().ui_small().text_color(c.muted).child(lang.t(w.key())),
         );
     }
 
@@ -493,7 +522,7 @@ pub fn date_picker_panel(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
+                            .ui_small()
                             .cursor_pointer()
                             .when(is_selected, |d| d.bg(c.accent).text_color(gpui_kit::white()))
                             .when(!is_selected, |d| d.text_color(c.fg).hover(|d| d.bg(c.hover)))
@@ -518,14 +547,14 @@ pub fn date_picker_panel(
         .child(
             Button::new(SharedString::from(format!("{prefix}-today")))
                 .ghost()
-                .xsmall()
+                .small()
                 .label(lang.t("date.today"))
                 .on_click(move |_, window, cx| on_today(today, window, cx)),
         )
         .child(
             Button::new(SharedString::from(format!("{prefix}-clear")))
                 .ghost()
-                .xsmall()
+                .small()
                 .label(lang.t("date.clear"))
                 .on_click(move |_, window, cx| on_clear(window, cx)),
         );
@@ -637,7 +666,7 @@ pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, co
         .flex()
         .items_center()
         .gap_1()
-        .text_xs()
+        .ui_small()
         .text_color(if untouched { c.muted } else { c.fg })
         .when(count > 1, |d| d.child(status_mark(c, rank, count, glyph)))
         .child(name.into())
@@ -729,7 +758,29 @@ pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
 /// so they read as tools and never as more tabs, nor, on a fill of their
 /// own, as a toggle held down.
 pub fn band_actions(c: &Chrome) -> Div {
-    div().flex_none().flex().items_center().gap_0p5().child(group_rule(c).mr_1())
+    // The rule keeps the run's own gap to the first icon, as one more of
+    // the run; whatever room the sidebar's width leaves lies before it.
+    trailing_icons(icon_run().child(group_rule(c)))
+}
+
+/// How far an icon button's glyph sits in from its box's edge.
+pub const ICON_INSET: f32 = 4.0;
+
+/// The space between icon buttons side by side, one pitch everywhere: in
+/// the title bar, the bands, the pane's arrows, the find bar and the rows
+/// of a settings list alike.
+pub const ICON_GAP: f32 = 4.0;
+
+/// A row for a run of icon buttons, [`ICON_GAP`] apart.
+pub fn icon_run() -> Div {
+    div().flex_none().flex().items_center().gap(px(ICON_GAP))
+}
+
+/// A run of icon buttons at the end of a sidebar's row, drawn out by the
+/// inset each keeps around its glyph, so the last glyph ends on the edge
+/// the rows' counts end on rather than short of it.
+pub fn trailing_icons(group: Div) -> Div {
+    group.mr(px(-ICON_INSET))
 }
 
 /// The short upright hairline that parts neighbouring groups of controls in
@@ -841,31 +892,19 @@ pub fn seal(size: f32) -> Div {
         )
 }
 
-/// The height of a pane header's controls: a segmented control's track
-/// around its xsmall segments, so a menu button beside it is as tall.
-pub const CONTROL: f32 = 24.0;
-
 /// The corner of a [`segment_track`], and of a control set beside one.
 pub const CONTROL_RADIUS: f32 = 7.0;
 
-/// The size of a pane header's labels. 縦 and 横 fill their em, and a Latin
-/// word at the same 12 px reads a size smaller beside them, so an English
-/// label takes a pixel more and the two scripts read level.
-pub fn tool_text(cx: &App) -> Pixels {
-    if cx.lang() == i18n::Lang::En { px(13.0) } else { px(12.0) }
-}
-
-/// A pane header's tool: a ghost button as tall as the controls beside it,
-/// so every hover in the header is one size.
+/// A bar's tool: a ghost button as tall as the controls beside it, so every
+/// hover in a bar is one size, its label at the interface's text size.
 pub fn tool(id: impl Into<ElementId>) -> Button {
-    Button::new(id).ghost().xsmall().h(px(CONTROL)).px_1p5()
+    Button::new(id).ghost().small().h(scale::CONTROL).px_2()
 }
 
-/// `b` named and labelled `text` at [`tool_text`]'s size. A button sets
-/// its label's size itself, so the size goes on a label of its own.
-pub fn tool_label(b: Button, text: impl Into<SharedString>, cx: &App) -> Button {
-    let text = text.into();
-    b.accessibility_label(text.clone()).child(div().text_size(tool_text(cx)).whitespace_nowrap().child(text))
+/// A bar's icon button: its icon at the size an icon takes alone, in a
+/// square as tall as the bar's other controls.
+pub fn bar_icon(id: impl Into<ElementId>) -> Button {
+    Button::new(id).ghost().with_size(gpui_kit::component::Size::Medium).size(scale::CONTROL)
 }
 
 pub trait HoverPill {
@@ -899,7 +938,9 @@ pub fn segment_hover(c: &Chrome) -> Hsla {
 /// the panel shows, so they are plain labels with an underline, unlike the
 /// segmented controls that pick how a view shows its content.
 pub fn panel_tabs() -> Div {
-    div().flex().h_full().gap_2()
+    // Cut at the panel's edge when it's narrowed past the labels, rather than
+    // drawn over what stands beside it.
+    div().flex().h_full().gap_3().min_w_0().overflow_hidden()
 }
 
 /// One tab of [`panel_tabs`]: `b` as a plain label, muted until chosen,
@@ -917,7 +958,9 @@ pub fn panel_tab(b: Button, chosen: bool, cx: &App) -> Div {
                 .active(clear),
         )
         .selected(chosen)
-        .px_1();
+        // The label alone, so it starts on the panel's margin and the
+        // underline is as wide as the word.
+        .px_0();
     div()
         .relative()
         .h_full()
@@ -939,23 +982,38 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
 /// A [`segment`] whose chosen half takes the accent only when `inked`: a
 /// pane's controls are inked while it is the active pane, so the accent
 /// says which pane that is, and sit in the text's own colour behind it.
+/// The text of an unchosen segment or a toggle that is off: the text's
+/// colour, lighter, so it reads as on offer and not as disabled, and a step
+/// behind the chosen one's even where that isn't inked, though still at
+/// 4.5:1 on a track. On the dark track a little further, where the chosen
+/// segment's chip takes some of its text's contrast.
+pub fn offered_ink(c: &Chrome) -> Hsla {
+    c.fg.opacity(if c.dark { 0.66 } else { 0.8 })
+}
+
+/// The text of a toggle or chip that is off. It stands on the panel, not
+/// on a track, so the paper doesn't take its contrast as a track does: it
+/// sits a step lighter than an unchosen segment's, at about 5:1, and so
+/// behind an on toggle's ink in both themes.
+pub fn off_ink(c: &Chrome) -> Hsla {
+    c.fg.opacity(0.66)
+}
+
+/// The text of a chosen segment or a toggle that is on: a tone of the
+/// accent that keeps more than 5:1 on the chip or fill behind it, deeper on
+/// the paper and lighter on the dark browns, so the chosen half never reads
+/// dimmer than the offered ones beside it.
+pub fn chosen_ink(c: &Chrome) -> Hsla {
+    Hsla { l: if c.dark { 0.9 } else { 0.32 }, ..c.accent }
+}
+
 pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     let c = crate::theme::chrome(cx);
     let clear = c.track.opacity(0.0);
-    // Inked, the chosen half's text takes the accent in both themes, as a
-    // chip of paper with blue on it; on the dark browns it takes a light
-    // tone of the accent, as bright as the text, or the chosen half would
-    // read dimmer than the one beside it.
-    let ink = match (c.dark, inked) {
-        (_, false) => c.fg,
-        (false, true) => c.accent,
-        (true, true) => Hsla { l: 0.84, ..c.accent },
-    };
-    // The other half in the text's colour, lighter, so it reads as on offer
-    // and not as disabled, and a step behind the chosen half's even where
-    // that isn't inked. On the dark track a little further, where the
-    // chosen half's chip takes some of its text's contrast.
-    let offered = c.fg.opacity(if c.dark { 0.66 } else { 0.72 });
+    // Inked, the chosen half's text takes a tone of the accent in both
+    // themes, as a chip of paper with colour on it (see chosen_ink).
+    let ink = if inked { chosen_ink(&c) } else { c.fg };
+    let offered = offered_ink(&c);
     // On the dark browns the raised fill is lighter, so the chosen half
     // stands well out of the track, and no more, so its text stands out of it.
     let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.2) } else { c.raised };
@@ -968,6 +1026,9 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
             .active(lifted)
             .shadow(chosen),
     )
+    // Every segmented control is one size, in a pane's header or a form,
+    // its track as tall as the controls beside it.
+    .h(scale::SEGMENT)
     .selected(chosen)
     // Every segment has the edge, so choosing one doesn't shift the others.
     // On a dark track the raised fill alone lifts the chosen one; a light
@@ -1074,8 +1135,10 @@ pub fn label_ink(c: &Chrome) -> Hsla {
     blend_hsla(c.muted, c.fg, 0.35)
 }
 
-/// A small heading over a group of fields in a side panel.
+/// The heading over a group of fields: in a side panel, a dialog or the
+/// settings.
 pub fn section_label(text: impl Into<SharedString>, c: &Chrome) -> Div {
-    // In bold and near the text's own colour, so a heading leads what it heads.
-    strong(div().text_xs().text_color(blend_hsla(c.muted, c.fg, 0.5))).child(text.into())
+    // In bold and near the text's own colour, so a heading leads what it
+    // heads; at the text's own size, as one style heads every section.
+    strong(div().ui_body().text_color(blend_hsla(c.muted, c.fg, 0.5))).child(text.into())
 }
