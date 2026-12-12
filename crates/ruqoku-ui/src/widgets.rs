@@ -841,9 +841,58 @@ pub fn seal(size: f32) -> Div {
         )
 }
 
+/// The height of a pane header's controls: a segmented control's track
+/// around its xsmall segments, so a menu button beside it is as tall.
+pub const CONTROL: f32 = 24.0;
+
+/// The corner of a [`segment_track`], and of a control set beside one.
+pub const CONTROL_RADIUS: f32 = 7.0;
+
+/// The size of a pane header's labels. 縦 and 横 fill their em, and a Latin
+/// word at the same 12 px reads a size smaller beside them, so an English
+/// label takes a pixel more and the two scripts read level.
+pub fn tool_text(cx: &App) -> Pixels {
+    if cx.lang() == i18n::Lang::En { px(13.0) } else { px(12.0) }
+}
+
+/// A pane header's tool: a ghost button as tall as the controls beside it,
+/// so every hover in the header is one size.
+pub fn tool(id: impl Into<ElementId>) -> Button {
+    Button::new(id).ghost().xsmall().h(px(CONTROL)).px_1p5()
+}
+
+/// `b` named and labelled `text` at [`tool_text`]'s size. A button sets
+/// its label's size itself, so the size goes on a label of its own.
+pub fn tool_label(b: Button, text: impl Into<SharedString>, cx: &App) -> Button {
+    let text = text.into();
+    b.accessibility_label(text.clone()).child(div().text_size(tool_text(cx)).whitespace_nowrap().child(text))
+}
+
+pub trait HoverPill {
+    /// A word that acts as a button, given a fill under the pointer that
+    /// reaches past it on both sides without moving it. Its ink coming up
+    /// to the text's alone hardly shows on the dark browns, where the muted
+    /// ink is already light.
+    fn hover_pill(self, c: &Chrome) -> Self;
+}
+
+impl<E: Styled + InteractiveElement> HoverPill for E {
+    fn hover_pill(self, c: &Chrome) -> Self {
+        let (fill, ink) = (c.hover, c.fg);
+        self.px_1().mx(px(-4.0)).rounded(px(4.0)).hover(move |d| d.bg(fill).text_color(ink))
+    }
+}
+
 /// The recess a segmented control's segments sit in (§4.11).
 pub fn segment_track(c: &Chrome) -> Div {
-    div().flex().items_center().gap(px(1.0)).p(px(2.0)).rounded(px(7.0)).bg(c.track)
+    div().flex().items_center().gap(px(1.0)).p(px(2.0)).rounded(px(CONTROL_RADIUS)).bg(c.track)
+}
+
+/// The fill an unchosen segment takes under the pointer, over its track: a
+/// paler chip on the light paper, the hover's film on the dark browns,
+/// where the raised fill is as dark as the track and hardly showed.
+pub fn segment_hover(c: &Chrome) -> Hsla {
+    if c.dark { c.hover } else { c.raised.opacity(0.55) }
 }
 
 /// A panel's tab strip, the full height of its band. Its tabs pick what
@@ -915,7 +964,7 @@ pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
             .color(if chosen { lifted } else { clear })
             .foreground(if chosen { ink } else { offered })
             .hover_foreground(if chosen { ink } else { c.fg })
-            .hover(if chosen { lifted } else { c.raised.opacity(0.55) })
+            .hover(if chosen { lifted } else { segment_hover(&c) })
             .active(lifted)
             .shadow(chosen),
     )

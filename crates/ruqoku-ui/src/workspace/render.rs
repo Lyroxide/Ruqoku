@@ -28,7 +28,7 @@ use crate::finder::FinderKind;
 use crate::menus;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
-use crate::widgets::{self, IconButton, panel};
+use crate::widgets::{self, HoverPill, IconButton, panel};
 
 const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
 
@@ -395,7 +395,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .hover(|d| d.text_color(c.fg))
+                    .hover_pill(c)
                     .child(session_text)
                     .children(session_bar)
                     .on_click(cx.listener(|ws, _, window, cx| ws.toggle_statistics(window, cx))),
@@ -410,7 +410,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .hover(|d| d.text_color(c.fg))
+                    .hover_pill(c)
                     .child(manuscript)
                     .on_click(cx.listener(|ws, _, window, cx| ws.toggle_statistics(window, cx))),
             );
@@ -431,7 +431,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap_1()
-                .hover(|d| d.text_color(c.fg))
+                .hover_pill(c)
                 .child(Icon::from(gpui_kit::assets::IconName::Globe).xsmall())
                 .child(lang.native_name())
                 .on_click(cx.listener(|_, _, _, cx| crate::app::toggle_language(cx))),

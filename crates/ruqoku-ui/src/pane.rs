@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -42,7 +42,7 @@ use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
 use crate::tree::DraggedItems;
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, HoverPill, IconButton};
 use gpui_kit::assets::IconName as AssetIcon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2046,7 +2046,7 @@ impl Pane {
             .flex()
             .items_center()
             .gap_1()
-            .hover(|d| d.text_color(c.fg))
+            .hover_pill(c)
             .child(Icon::from(AssetIcon::ZoomIn).xsmall())
             .child(zoom_label)
             .aria_description(cx.t("cmd.zoom_reset"))
@@ -2113,7 +2113,7 @@ impl Pane {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .hover(|d| d.text_color(c.fg))
+                    .hover_pill(c)
                     .child(counts_label)
                     .child(widgets::target_bar(status, Some(96.0), 4.0, c))
                     .child(div().text_color(tone).child(pct_label))
@@ -2122,7 +2122,7 @@ impl Pane {
             }
             None => widgets::text_button("pane-target", lang.format_chars(total))
                 .aria_description(lang.t("target.set_document"))
-                .hover(|d| d.text_color(c.fg))
+                .hover_pill(c)
                 .on_click(cx.listener(|this, _, window, cx| this.edit_target(window, cx)))
                 .into_any_element(),
         }
@@ -2301,17 +2301,15 @@ impl Pane {
         let mut crumb_els: Vec<AnyElement> = Vec::with_capacity(ancestors.len() * 2);
         for (anc_id, anc_title) in ancestors {
             let id_click = anc_id.clone();
-            crumb_els.push(
-                // Ancestors give way first, each ending in an ellipsis rather
-                // than being cut through a glyph, so the item itself stays whole.
-                widgets::text_button(SharedString::from(format!("crumb-{anc_id}")), anc_title)
-                    .min_w(px(24.0))
-                    .truncate()
-                    .text_color(c.muted)
-                    .hover(|d| d.text_color(c.fg))
-                    .on_click(cx.listener(move |this, _, window, cx| this.click_crumb(&id_click, window, cx)))
-                    .into_any_element(),
-            );
+            // Ancestors give way first, each ending in an ellipsis rather
+            // than being cut through a glyph, so the item itself stays whole.
+            // The pill keeps clear of the chevrons by their own margin.
+            let crumb = widgets::text_button(SharedString::from(format!("crumb-{anc_id}")), anc_title)
+                .min_w(px(24.0))
+                .truncate()
+                .text_color(c.muted)
+                .on_click(cx.listener(move |this, _, window, cx| this.click_crumb(&id_click, window, cx)));
+            crumb_els.push(crumb.hover_pill(&c).mx_0().into_any_element());
             // A chevron, not a slash: a title's own ideographic space is as wide
             // as a slash and its gaps, and the path would run together.
             crumb_els.push(
@@ -2353,24 +2351,37 @@ impl Pane {
                     .into_any_element()
             }
         };
+        // Three groups, each spaced to its kind: the two arrows as one pair,
+        // the path, and the subject, whose mark sits close by its title so
+        // the two read as one name. The groups stand as far apart as the
+        // arrows' glyphs do, so a lone folder's mark is as far from the
+        // arrows as they are from each other, and nearest its own title.
         div()
             .flex_1()
             .flex()
             .items_center()
-            .gap_1()
+            .gap_1p5()
             .min_w_0()
             .overflow_hidden()
             .text_sm()
-            .child(back)
-            .child(forward)
+            .child(div().flex().flex_none().items_center().child(back).child(forward))
             .when(!crumb_els.is_empty(), |d| {
-                d.child(div().flex().items_center().gap_1p5().pr_0p5().min_w_0().overflow_hidden().children(crumb_els))
+                // The first crumb's pill reaches back into the gap, so its
+                // word stands as far from the arrows as a lone subject's mark.
+                d.child(div().flex().items_center().min_w_0().overflow_hidden().ml(px(-4.0)).children(crumb_els))
             })
             // The subject's mark sits with its title at the path's end, so
             // it never reads as the kind of the outermost folder.
-            .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-            .when_some(icon, |d, icon| d.child(icon.xsmall().flex_none().text_color(c.muted)))
-            .child(title)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1p5()
+                    .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
+                    .when_some(icon, |d, icon| d.child(icon.xsmall().flex_none().text_color(c.muted)))
+                    .child(title),
+            )
             .when(read_only, |d| {
                 d.child(
                     widgets::text_button("doc-read-only", lang.t("doc.read_only"))
@@ -2396,7 +2407,9 @@ impl Pane {
             _ => None,
         }
         .map(|label| (label, self.open_in_other));
-        Button::new("pane-menu").ghost().xsmall().icon_tip(IconName::Ellipsis, lang.t("pane.menu")).dropdown_menu(
+        // As tall as the view switch beside it, so their hovers match.
+        let button = Button::new("pane-menu").ghost().xsmall().size(px(widgets::CONTROL));
+        button.icon_tip(IconName::Ellipsis, lang.t("pane.menu")).dropdown_menu(
             move |menu, _, cx| {
                 let emit = |ev: PaneEvent| {
                     let w = weak.clone();
@@ -2517,33 +2530,43 @@ impl Pane {
         let c = chrome(cx);
         // The pane's main switch, so it sits on the segmented control's
         // track in the text's colour, as weighty as 縦 / 横 beside it rather
-        // than one more quiet text button.
-        Button::new("pane-view")
-            .ghost()
-            .xsmall()
-            .bg(c.track.opacity(if c.dark { 0.9 } else { 0.7 }))
-            .text_color(c.fg)
-            .icon(icon)
-            .label(name)
-            .tooltip(lang.t("pane.view"))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.check_side(gpui_kit::component::Side::Right);
-                for (kind, icon, name) in &views {
-                    let (kind, w, target) = (*kind, weak.clone(), editor_target.clone());
-                    let enabled = target.is_some() || kind != ViewKind::Editor;
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .icon(icon.clone())
-                            .checked(Some(kind) == current)
-                            .disabled(!enabled)
-                            .on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |this, cx| this.choose_view(kind, target.as_ref(), window, cx));
-                            }),
-                    );
-                }
-                menu
-            })
+        // than one more quiet text button, and as tall and as round. Under
+        // the pointer the track lightens as an unchosen segment does: a
+        // ghost's hover would take the track away and leave the band.
+        let fill = if c.dark { c.track } else { c.track.opacity(0.7) };
+        let lit = crate::theme::over(widgets::segment_hover(&c), fill);
+        let look = ButtonCustomVariant::new(cx).foreground(c.fg).hover_foreground(c.fg).hover(lit).active(lit);
+        widgets::tool_label(
+            Button::new("pane-view")
+                .custom(look)
+                .xsmall()
+                .h(px(widgets::CONTROL))
+                .px_2()
+                .rounded(px(widgets::CONTROL_RADIUS))
+                .bg(fill)
+                .icon(icon),
+            name,
+            cx,
+        )
+        .tooltip(lang.t("pane.view"))
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            menu = menu.check_side(gpui_kit::component::Side::Right);
+            for (kind, icon, name) in &views {
+                let (kind, w, target) = (*kind, weak.clone(), editor_target.clone());
+                let enabled = target.is_some() || kind != ViewKind::Editor;
+                menu = menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .icon(icon.clone())
+                        .checked(Some(kind) == current)
+                        .disabled(!enabled)
+                        .on_click(move |_, window, cx| {
+                            let _ = w.update(cx, |this, cx| this.choose_view(kind, target.as_ref(), window, cx));
+                        }),
+                );
+            }
+            menu
+        })
     }
 
     /// What picking `kind` in the view switch does from the current view;
@@ -2591,11 +2614,8 @@ impl Pane {
         let show_syn_label = lang.t("outline.show_synopsis");
         let reset_label = lang.t("outline.reset_columns");
 
-        let columns_menu = Button::new("outline-columns")
-            .ghost()
-            .xsmall()
+        let columns_menu = widgets::tool_label(widgets::tool("outline-columns"), lang.t("outline.columns"), cx)
             .dropdown_caret(true)
-            .label(lang.t("outline.columns"))
             .dropdown_menu(move |mut menu, _, _| {
                 for (col, label, visible) in &builtin_cols {
                     let col = col.clone();
@@ -2646,20 +2666,14 @@ impl Pane {
 
         let view_exp = view.clone();
         let view_col = view;
-        let expand_all = Button::new("outline-expand-all")
-            .ghost()
-            .xsmall()
-            .icon(AssetIcon::ListChevronsUpDown)
-            .label(lang.t("outline.expand_all"))
+        let expand_all = widgets::tool("outline-expand-all").icon(AssetIcon::ListChevronsUpDown);
+        let expand_all = widgets::tool_label(expand_all, lang.t("outline.expand_all"), cx)
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_exp.update(cx, |v, cx| v.expand_all(cx));
                 this.focus(window, cx);
             }));
-        let collapse_all = Button::new("outline-collapse-all")
-            .ghost()
-            .xsmall()
-            .icon(AssetIcon::ListChevronsDownUp)
-            .label(lang.t("outline.collapse_all"))
+        let collapse_all = widgets::tool("outline-collapse-all").icon(AssetIcon::ListChevronsDownUp);
+        let collapse_all = widgets::tool_label(collapse_all, lang.t("outline.collapse_all"), cx)
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_col.update(cx, |v, cx| v.collapse_all(cx));
                 this.focus(window, cx);
@@ -2676,8 +2690,8 @@ impl Pane {
     }
 
     /// The cards' tools, set in the pane header before the view switch:
-    /// the arrangement and its own tools, then the new card, the other pane
-    /// and the card width.
+    /// the new card, then what sets how the cards lie, the arrangement with
+    /// its own tools and the card width, beside the view switch they go with.
     fn cards_controls(&self, view: Entity<CardsView>, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let view_for_new = view.clone();
@@ -2704,6 +2718,7 @@ impl Pane {
             (min_w + f * (max_w - min_w)).round()
         };
 
+        let filled = c.fg.opacity(if c.dark { 0.55 } else { 0.45 });
         let slider = div()
             .id("cards-width-slider")
             .role(Role::Slider)
@@ -2712,22 +2727,24 @@ impl Pane {
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .relative()
             .w(px(84.0))
-            .h(px(20.0))
-            .mx_1()
+            .h(px(widgets::CONTROL))
             .flex()
             .items_center()
             .cursor_pointer()
             .child(slider_probe)
             // In the header's ink, as its other tools are: the accent is for
-            // what is chosen, and a width is a setting, not a choice.
+            // what is chosen, and a width is a setting, not a choice. On the
+            // dark browns the rest of the track is a film of that ink, as a
+            // hairline's brown sank into the page, and the knob is light,
+            // where a raised brown read as a hole in the track.
             .child(
                 div()
                     .relative()
                     .w_full()
                     .h(px(4.0))
                     .rounded_full()
-                    .bg(c.border)
-                    .child(div().h_full().rounded_full().bg(c.fg.opacity(0.45)).w(relative(frac))),
+                    .bg(if c.dark { c.fg.opacity(0.16) } else { c.border })
+                    .child(div().h_full().rounded_full().bg(filled).w(relative(frac))),
             )
             .child(
                 div()
@@ -2736,9 +2753,9 @@ impl Pane {
                     .ml(px(-6.0))
                     .size(px(12.0))
                     .rounded_full()
-                    .bg(c.raised)
+                    .bg(if c.dark { widgets::blend_hsla(c.raised, c.fg, 0.7) } else { c.raised })
                     .border_1()
-                    .border_color(c.fg.opacity(0.3))
+                    .border_color(c.fg.opacity(if c.dark { 0.0 } else { 0.3 }))
                     .shadow_sm(),
             )
             .on_mouse_down(
@@ -2770,11 +2787,21 @@ impl Pane {
         let spacing_labels: Vec<(CardSpacing, String)> =
             CardSpacing::ALL.into_iter().map(|s| (s, lang.t(s.key()))).collect();
 
-        let options = Button::new("cards-options")
-            .ghost()
-            .xsmall()
+        // Named by what it picks, as the slider is, so the arrangement's
+        // value doesn't read as one more view beside the view switch. The
+        // name sits inside the button, so the pair is one control under the
+        // pointer and lines up with the tools beside it.
+        let options = widgets::tool("cards-options")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(widgets::tool_text(cx))
+                    .child(div().text_color(c.muted).child(lang.t("cards.arrangement_short")))
+                    .child(lang.t(current_arr.key())),
+            )
             .dropdown_caret(true)
-            .label(lang.t(current_arr.key()))
             .tooltip(lang.t("cards.options"))
             .accessibility_label(lang.t("cards.options"))
             .dropdown_menu(move |mut menu, _, _| {
@@ -2815,15 +2842,7 @@ impl Pane {
                 menu
             });
 
-        // Named by what it picks, as the slider is, so the arrangement's
-        // value doesn't read as one more view beside the view switch.
-        let arrangement = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(div().text_xs().text_color(c.muted).child(lang.t("cards.arrangement_short")))
-            .child(options);
-        let mut left = div().flex().items_center().gap_3().child(arrangement);
+        let mut left = div().flex().items_center().gap_2().child(options);
 
         match current_arr {
             CardArrangement::Grid => {}
@@ -2852,11 +2871,8 @@ impl Pane {
                 let active_field = sanitized.field.clone();
                 let weak_field = cx.entity().downgrade();
 
-                let field_menu = Button::new("cards-lane-field")
-                    .ghost()
-                    .xsmall()
+                let field_menu = widgets::tool_label(widgets::tool("cards-lane-field"), active_field_title, cx)
                     .dropdown_caret(true)
-                    .label(active_field_title)
                     .tooltip(lang.t("cards.lane_field"))
                     .accessibility_label(lang.t("cards.lane_field"))
                     .dropdown_menu(move |mut menu, _, _| {
@@ -2929,10 +2945,8 @@ impl Pane {
                         .collect();
                     let no_kw_label = lang.t("cards.no_keywords");
                     let weak_kw = cx.entity().downgrade();
-                    let kw_menu = Button::new("cards-lane-keywords")
-                        .ghost()
-                        .xsmall()
-                        .label(lang.t("cards.lane_keywords"))
+                    let kw_menu =
+                        widgets::tool_label(widgets::tool("cards-lane-keywords"), lang.t("cards.lane_keywords"), cx)
                         .dropdown_menu(move |mut menu, _, _| {
                             if kw_list.is_empty() {
                                 menu = menu.item(PopupMenuItem::new(no_kw_label.clone()).disabled(true));
@@ -2982,10 +2996,7 @@ impl Pane {
 
                 left = left
                     .child(
-                        Button::new("cards-tidy")
-                            .ghost()
-                            .xsmall()
-                            .label(lang.t("cards.tidy"))
+                        widgets::tool_label(widgets::tool("cards-tidy"), lang.t("cards.tidy"), cx)
                             .disabled(cards_empty)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 v_tidy.update(cx, |v, cx| v.tidy_freeform(cx));
@@ -2993,20 +3004,14 @@ impl Pane {
                             })),
                     )
                     .child(
-                        Button::new("cards-apply-order")
-                            .ghost()
-                            .xsmall()
-                            .label(lang.t("cards.apply_order"))
+                        widgets::tool_label(widgets::tool("cards-apply-order"), lang.t("cards.apply_order"), cx)
                             .disabled(!can_apply)
                             .on_click(move |_, window, cx| {
                                 v_apply.update(cx, |v, cx| v.open_apply_order_preview(window, cx));
                             }),
                     )
                     .child(
-                        Button::new("cards-zoom-out")
-                            .ghost()
-                            .xsmall()
-                            .label("−")
+                        widgets::tool_label(widgets::tool("cards-zoom-out"), "−", cx)
                             .tooltip(lang.t("cards.zoom_out"))
                             .accessibility_label(lang.t("cards.zoom_out"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -3015,10 +3020,7 @@ impl Pane {
                             })),
                     )
                     .child(
-                        Button::new("cards-zoom-reset")
-                            .ghost()
-                            .xsmall()
-                            .label(format!("{pct}%"))
+                        widgets::tool_label(widgets::tool("cards-zoom-reset"), format!("{pct}%"), cx)
                             .tooltip(lang.t("cards.zoom_reset"))
                             .accessibility_label(lang.t("cards.zoom_reset"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -3027,10 +3029,7 @@ impl Pane {
                             })),
                     )
                     .child(
-                        Button::new("cards-zoom-in")
-                            .ghost()
-                            .xsmall()
-                            .label("+")
+                        widgets::tool_label(widgets::tool("cards-zoom-in"), "+", cx)
                             .tooltip(lang.t("cards.zoom_in"))
                             .accessibility_label(lang.t("cards.zoom_in"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -3039,10 +3038,7 @@ impl Pane {
                             })),
                     )
                     .child(
-                        Button::new("cards-zoom-fit")
-                            .ghost()
-                            .xsmall()
-                            .label(lang.t("cards.zoom_fit"))
+                        widgets::tool_label(widgets::tool("cards-zoom-fit"), lang.t("cards.zoom_fit"), cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 v_fit.update(cx, |v, cx| v.fit_freeform(cx));
                                 this.focus(window, cx);
@@ -3052,24 +3048,24 @@ impl Pane {
         }
 
         let new_card = view_for_new.read(cx).is_single_container().then(|| {
-            Button::new("cards-new")
-                .ghost()
-                .xsmall()
-                .icon(IconName::Plus)
-                .label(lang.t("cards.new_card"))
+            widgets::tool_label(widgets::tool("cards-new").icon(IconName::Plus), lang.t("cards.new_card"), cx)
                 .on_click(move |_, window, cx| {
                     view_for_new.update(cx, |v, cx| v.new_card(window, cx));
                 })
         });
 
-        // The slider named by what it sizes, as a bare track reads as nothing.
+        // The slider named by what it sizes, as a bare track reads as
+        // nothing, and padded as a tool is, so the tools stand evenly apart.
+        // Its name is the only word it has, so it takes the text's ink, as
+        // the new card's does: muted, a 12 px 幅 thinned to a grey smudge.
         let slider = div()
             .flex()
             .items_center()
-            .gap_1()
-            .child(div().text_xs().text_color(c.muted).child(lang.t("cards.width_short")))
+            .gap_1p5()
+            .px_1p5()
+            .child(div().text_size(widgets::tool_text(cx)).text_color(c.fg).child(lang.t("cards.width_short")))
             .child(slider);
-        left.flex_none().children(new_card).child(slider)
+        div().flex().flex_none().items_center().gap_2().children(new_card).child(left.flex_none()).child(slider)
     }
 }
 
@@ -3236,7 +3232,7 @@ impl Render for Pane {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .when_some(mode_button, |d, b| d.child(b).child(widgets::group_rule(&c)))
                     .child(view_switch)
                     .child(menu),
@@ -3289,7 +3285,7 @@ impl Render for Pane {
                 .child(band(
                     header
                         .child(title)
-                        .child(div().flex_none().flex().items_center().gap_3().children(view_switch).child(menu)),
+                        .child(div().flex_none().flex().items_center().gap_2().children(view_switch).child(menu)),
                 ))
                 .child(
                     div()
@@ -3328,7 +3324,7 @@ impl Render for Pane {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap_2()
                 .child(self.mode_button(mode, cx))
                 .child(widgets::group_rule(&chrome(cx)))
                 .child(view_switch)

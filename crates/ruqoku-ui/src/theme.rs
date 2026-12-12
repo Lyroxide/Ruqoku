@@ -71,7 +71,8 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
             .max_by(|x: &Hsla, y: &Hsla| contrast(*x, a).total_cmp(&contrast(*y, a)))
             .unwrap_or(t.colors.primary_foreground);
         let k = &mut t.colors;
-        let grounds = [k.background, k.sidebar, k.list_hover, k.popover];
+        let grounds =
+            [k.background, k.sidebar, over(k.list_hover, k.background), over(k.list_hover, k.popover), k.popover];
         let text = readable(a, &grounds, dark);
         k.primary = a;
         k.primary_hover = a.opacity(0.9);
@@ -105,11 +106,17 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
 /// does, or the three panels would read as one near-black.
 fn washi(t: &mut Theme, dark: bool) {
     let c = |v: u32| -> Hsla { rgb(v).into() };
-    let (frame, side, page, surround, border, hover, fg, muted, popover) = if dark {
-        (0x131110, 0x171512, 0x272420, 0x1E1C18, 0x38342E, 0x2E2B26, 0xE9E3D8, 0xC9C1B3, 0x2B2823)
+    let (frame, side, page, surround, border, fg, muted, popover) = if dark {
+        (0x131110, 0x171512, 0x272420, 0x1E1C18, 0x38342E, 0xE9E3D8, 0xC9C1B3, 0x2B2823)
     } else {
-        (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0xE9E5DC, 0x2A2722, 0x58514A, 0xFFFDF9)
+        (0xEDEAE3, 0xF4F1EB, 0xFBF9F4, 0xEFECE5, 0xE1DCD2, 0x2A2722, 0x58514A, 0xFFFDF9)
     };
+    // On the dark browns a hover is a film of the text's light, so it lifts
+    // the frame, a sidebar, the page and a menu by one clear step alike. A
+    // fixed brown stood well above the sidebars but barely above the page.
+    // Ghost buttons draw the accent token at half strength in dark, so it
+    // takes the film twice over, and a menu's item takes it whole.
+    let (hover, accent) = if dark { (c(fg).opacity(0.13), c(fg).opacity(0.26)) } else { (c(0xE9E5DC), c(0xE9E5DC)) };
     let k = &mut t.colors;
     k.background = c(page);
     k.foreground = c(fg);
@@ -119,7 +126,7 @@ fn washi(t: &mut Theme, dark: bool) {
     k.sidebar = c(side);
     k.sidebar_border = c(border);
     k.sidebar_foreground = c(fg);
-    k.sidebar_accent = c(hover);
+    k.sidebar_accent = hover;
     k.sidebar_accent_foreground = c(fg);
     k.title_bar = c(frame);
     k.title_bar_border = c(border);
@@ -127,12 +134,12 @@ fn washi(t: &mut Theme, dark: bool) {
     k.status_bar_border = c(border);
     k.window_border = c(border);
     k.list = c(page);
-    k.list_hover = c(hover);
+    k.list_hover = hover;
     k.list_even = c(side);
     k.list_head = c(side);
     k.table = c(page);
     k.table_head = c(side);
-    k.table_hover = c(hover);
+    k.table_hover = hover;
     k.table_row_border = c(border);
     k.popover = c(popover);
     k.popover_foreground = c(fg);
@@ -140,27 +147,42 @@ fn washi(t: &mut Theme, dark: bool) {
     // still reads as a field, and no brighter than that on the dark browns,
     // where it would outshine the text it holds.
     k.input = c(if dark { 0x5A544B } else { 0xD3CDC1 });
-    k.accent = c(hover);
+    k.accent = accent;
     // Muted, as §4.11 asks of the semantic colours: done work and a met
     // target read as settled, not as an alert.
     k.success = c(if dark { 0x89BD96 } else { 0x4E7E5A });
     k.accent_foreground = c(fg);
-    k.secondary = c(hover);
-    k.secondary_hover = c(if dark { 0x35312B } else { 0xE2DDD3 });
-    k.secondary_active = c(if dark { 0x3D3832 } else { 0xDAD4C9 });
+    k.secondary = hover;
+    k.secondary_hover = if dark { c(fg).opacity(0.16) } else { c(0xE2DDD3) };
+    k.secondary_active = if dark { c(fg).opacity(0.2) } else { c(0xDAD4C9) };
     k.secondary_foreground = c(fg);
     k.tab_bar = c(side);
-    k.tab_bar_segmented = c(if dark { 0x181613 } else { 0xDCD5C9 });
+    // A segmented control's recess. On the light paper it sinks a shade. On
+    // the dark browns a darker hole read as a gap in the bar, and vanished
+    // into an inactive pane's header, whose band is the sidebar's near-black;
+    // a film of light sets it a step above any band, as dark controls are.
+    k.tab_bar_segmented = if dark { c(fg).opacity(0.07) } else { c(0xDCD5C9) };
     k.tab = c(side);
     k.tab_active = c(page);
     k.tab_foreground = c(muted);
     k.tab_active_foreground = c(fg);
     k.group_box = c(side);
     k.group_box_foreground = c(fg);
-    k.skeleton = c(hover);
+    k.skeleton = hover;
     k.scrollbar_thumb = c(muted).opacity(0.45);
     k.scrollbar_thumb_hover = c(muted).opacity(0.7);
     k.overlay = gpui_kit::hsla(30.0 / 360.0, 0.2, 0.08, if dark { 0.6 } else { 0.5 });
+}
+
+/// `top` painted over `under`, as one colour: opaque where `under` is.
+pub fn over(top: Hsla, under: Hsla) -> Hsla {
+    let (t, u) = (top.to_rgb(), under.to_rgb());
+    let a = t.a + u.a * (1.0 - t.a);
+    if a <= 0.0 {
+        return top;
+    }
+    let mix = |x: f32, y: f32| (x * t.a + y * u.a * (1.0 - t.a)) / a;
+    gpui_kit::Rgba { r: mix(t.r, u.r), g: mix(t.g, u.g), b: mix(t.b, u.b), a }.into()
 }
 
 /// The WCAG 2.1 contrast ratio of two opaque colours, from 1 to 21.

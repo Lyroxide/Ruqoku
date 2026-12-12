@@ -401,8 +401,11 @@ impl ImageView {
                     .role(Role::RadioGroup)
                     .mr_1()
                     .child(
-                        widgets::segment_inked(Button::new("image-fit").xsmall().px_2(), fit, active, cx)
-                            .label(lang.t("image.fit"))
+                        widgets::tool_label(
+                            widgets::segment_inked(Button::new("image-fit").xsmall().px_2(), fit, active, cx),
+                            lang.t("image.fit"),
+                            cx,
+                        )
                             .role(Role::RadioButton)
                             .toggled(fit)
                             .tooltip(widgets::tip_with_key(cx, "image.fit", "rq_editor::ZoomReset"))
@@ -412,8 +415,16 @@ impl ImageView {
                             })),
                     )
                     .child(
-                        widgets::segment_inked(Button::new("image-actual").xsmall().px_2(), actual && !fit, active, cx)
-                            .label(lang.t("image.actual_size"))
+                        widgets::tool_label(
+                            widgets::segment_inked(
+                                Button::new("image-actual").xsmall().px_2(),
+                                actual && !fit,
+                                active,
+                                cx,
+                            ),
+                            lang.t("image.actual_size"),
+                            cx,
+                        )
                             .role(Role::RadioButton)
                             .toggled(actual && !fit)
                             .on_click(cx.listener(|this, _, window, cx| {

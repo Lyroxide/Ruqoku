@@ -63,7 +63,7 @@ fn install(settings: AppSettings, cx: &mut App) {
 fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
     use gpui_kit::component::ActiveTheme;
     use ruqoku_core::settings::{Accent, ThemeChoice};
-    use ruqoku_ui::theme::{chrome, contrast};
+    use ruqoku_ui::theme::{chrome, contrast, over};
     setup(cx);
     cx.update(|cx| {
         for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
@@ -75,7 +75,15 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                 ruqoku_ui::theme::apply(None, cx);
                 let c = chrome(cx);
                 let t = cx.theme();
-                let grounds = [("page", c.bg), ("sidebar", c.sidebar), ("hover", c.hover), ("popover", t.popover)];
+                // A hover is a film in the dark theme, so it is judged as
+                // it is seen: over the page and over a menu.
+                let grounds = [
+                    ("page", c.bg),
+                    ("sidebar", c.sidebar),
+                    ("hover", over(c.hover, c.bg)),
+                    ("hover in a menu", over(c.hover, t.popover)),
+                    ("popover", t.popover),
+                ];
                 let inks = [
                     ("text", c.fg),
                     ("muted", c.muted),
