@@ -2807,6 +2807,9 @@ impl Render for SettingsPage {
         let c = chrome(cx);
         let query = self.search.read(cx).value().to_string();
         let searching = !query.trim().is_empty();
+        let remaining = crate::motion::change(
+            "settings-section", (!searching).then_some(self.category), crate::motion::PANEL, window, cx,
+        );
 
         let (visible_cats, rows, show_unsaved): (Vec<Category>, Vec<AnyElement>, bool) = if searching {
             let mut cats = Vec::new();
@@ -2863,7 +2866,7 @@ impl Render for SettingsPage {
                     .prefix(Icon::new(IconName::Search).small().text_color(c.muted)),
             );
 
-        let mut nav = div()
+        let nav = div()
             .id("settings-nav")
             .role(Role::TabList)
             .aria_orientation(Orientation::Vertical)
@@ -2879,14 +2882,17 @@ impl Render for SettingsPage {
             .border_r_1()
             .border_color(c.border)
             .bg(c.sidebar)
+            .overflow_y_scroll()
             .child(div().px_2().pt(px(2.0)).child(search_box));
+        let selected = Category::ALL.iter().position(|&k| !searching && self.category == k);
+        let mut sections = widgets::section_list(selected, &c);
         for (i, k) in Category::ALL.iter().enumerate() {
             let k = *k;
             if searching && !visible_cats.contains(&k) {
                 continue;
             }
-            let sel = !searching && self.category == k;
-            nav = nav.child(
+            let sel = selected == Some(i);
+            sections = sections.child(
                 div()
                     .id(SharedString::from(format!("cat-{i}")))
                     .role(Role::Tab)
@@ -2899,7 +2905,6 @@ impl Render for SettingsPage {
                     .rounded(px(6.0))
                     .ui_body()
                     .cursor_pointer()
-                    .when(sel, |d| d.bg(c.selected))
                     .when(!sel, |d| d.hover(|d| d.bg(c.hover)))
                     .child(lang.t(k.key()))
                     .on_click(cx.listener(move |this, _, window, cx| this.show(k, window, cx))),
@@ -2936,7 +2941,10 @@ impl Render for SettingsPage {
             .py_4()
             // Room for the widest control, the emphasis marks' eleven
             // segments, beside an English label.
-            .child(div().max_w(px(720.0)).flex().flex_col().children(unsaved).children(rows));
+            .child(crate::motion::rise(
+                div().max_w(px(720.0)).flex().flex_col().children(unsaved).children(rows),
+                remaining,
+            ));
         div()
             .key_context(SETTINGS)
             .track_focus(&self.focus)
@@ -2972,6 +2980,6 @@ impl Render for SettingsPage {
                         ),
                     ),
             )
-            .child(div().flex_1().min_h_0().flex().child(nav).child(body))
+            .child(div().flex_1().min_h_0().flex().child(nav.child(sections)).child(body))
     }
 }

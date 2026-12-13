@@ -4,8 +4,8 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, PromptButton, PromptLevel, Render, Rgba, Role, SharedString, Stateful,
+    AnimationExt, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton, PromptLevel, Render, Rgba, Role, SharedString, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div, prelude::*, px, relative,
 };
 
@@ -68,6 +68,23 @@ pub const INDENT: f32 = 14.0;
 /// results, the palette and the settings' and guide's sections, so a
 /// highlight is one size wherever it lands.
 pub const LIST_ROW: f32 = 28.0;
+
+/// Settings and the guide share one moving highlight behind their tabs.
+pub fn section_list(selected: Option<usize>, c: &Chrome) -> Div {
+    div().relative().flex_none().flex().flex_col().when_some(selected, |list, index| {
+        list.child(
+            div()
+                .absolute()
+                .w_full()
+                .h(px(LIST_ROW))
+                .rounded(px(6.0))
+                .bg(c.selected)
+                .with_spring("section-highlight", crate::motion::selection(index as f32), |d, row| {
+                    d.top(px(row * LIST_ROW))
+                }),
+        )
+    })
+}
 
 /// GPUI leaves a cached view's nodes out of the accessibility tree whenever it
 /// reuses the cache.
@@ -141,8 +158,13 @@ pub fn modal(
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     panel: impl IntoElement,
 ) -> Div {
-    overlay(id, occlude, dim, on_cancel)
-        .child(div().absolute().top(px(top)).bottom_0().left_0().right_0().flex().justify_center().items_start().child(panel))
+    let sheet = div().absolute().inset_0().flex().justify_center().items_start().child(panel);
+    overlay(id, occlude, dim, on_cancel).child(
+        sheet.with_animation((ElementId::from(id), "sheet"), crate::motion::popover(), move |d, t| {
+            let offset = px(8.0 * (1.0 - t));
+            d.top(px(top) - offset).bottom(offset).opacity(t)
+        }),
+    )
 }
 
 /// A dialog in the middle of the window, for one tall enough that hanging
@@ -152,8 +174,13 @@ pub fn centred_modal(
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     panel: impl IntoElement,
 ) -> Div {
-    overlay(id, true, true, on_cancel)
-        .child(div().absolute().inset_0().py(px(40.0)).flex().justify_center().items_center().child(panel))
+    let sheet = div().absolute().inset_0().py(px(40.0)).flex().justify_center().items_center().child(panel);
+    overlay(id, true, true, on_cancel).child(
+        sheet.with_animation((ElementId::from(id), "sheet"), crate::motion::popover(), |d, t| {
+            let offset = px(10.0 * (1.0 - t));
+            d.top(offset).bottom(-offset).opacity(t)
+        }),
+    )
 }
 
 fn overlay(
@@ -182,7 +209,11 @@ fn overlay(
         .absolute()
         .inset_0()
         .when(occlude, |d| d.occlude())
-        .when(dim, |d| d.child(veil.absolute().inset_0().size_full()))
+        .when(dim, |d| {
+            d.child(veil.absolute().inset_0().size_full().with_animation("dim", crate::motion::popover(), |v, t| {
+                v.opacity(t)
+            }))
+        })
         .on_mouse_down(MouseButton::Left, on_cancel);
     div().absolute().inset_0().child(backdrop)
 }

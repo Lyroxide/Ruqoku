@@ -25,6 +25,7 @@ use crate::actions::*;
 use crate::app;
 use crate::finder::FinderKind;
 use crate::menus;
+use crate::motion;
 use crate::scale::TypeScale;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
@@ -204,6 +205,12 @@ impl Workspace {
     fn render_body(&mut self, c: &Chrome, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let title_bar = self.render_title_bar(cx);
         let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
+        let sidebar = self.state.tree_visible.then_some(self.sidebar);
+        let left = motion::change("sidebar", sidebar, motion::PANEL, window, cx);
+        let right = motion::change("inspector", self.state.inspector_visible.then_some(()), motion::PANEL, window, cx);
+        let slide = |amount: f32, content: AnyElement| {
+            div().size_full().relative().left(px(16.0 * amount)).opacity(1.0 - amount.abs()).child(content)
+        };
         let inspector = self.state.inspector_visible.then(|| {
             div()
                 .debug_selector(|| "inspector".into())
@@ -212,7 +219,7 @@ impl Workspace {
                 .h_full()
                 .when(overlay, |d| d.absolute().top_0().right_0().shadow_lg().occlude())
                 .when(!overlay, |d| d.relative())
-                .child(panel(&self.inspector, window))
+                .child(slide(right, panel(&self.inspector, window)))
                 .child(
                     resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
                         .inside(HandleEdge::Leading)
@@ -224,7 +231,12 @@ impl Workspace {
                         })),
                 )
         });
-        let tree = self.state.tree_visible.then(|| {
+        let tree = sidebar.map(|tab| {
+            let content = match tab {
+                SidebarTab::Tree => panel(&self.tree, window),
+                SidebarTab::Collections => panel(&self.collections, window),
+                SidebarTab::Search => panel(&self.search, window),
+            };
             div()
                 .debug_selector(|| "tree".into())
                 .relative()
@@ -232,11 +244,7 @@ impl Workspace {
                 .flex_none()
                 .h_full()
                 .on_drag_move(cx.listener(Self::drag_tree_edge))
-                .child(match self.sidebar {
-                    SidebarTab::Tree => panel(&self.tree, window),
-                    SidebarTab::Collections => panel(&self.collections, window),
-                    SidebarTab::Search => panel(&self.search, window),
-                })
+                .child(slide(-left, content))
                 .child(
                     resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
                         .inside(HandleEdge::Trailing)
@@ -449,7 +457,9 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
-        let body = if self.focus_mode.is_some() {
+        let focused = self.focus_mode.is_some();
+        let remaining = motion::change("focus-transition", Some(focused), motion::PANEL, window, cx);
+        let body = if focused {
             vec![self.render_focus_mode(window, cx)]
         } else {
             self.render_body(&c, window, cx)
@@ -576,6 +586,10 @@ impl Render for Workspace {
             .bg(c.bg)
             .text_color(c.fg)
             .children(body)
+            .when(remaining > 0.0, |d| {
+                let from = if focused { c.bg } else { gpui_kit::rgb(crate::focus::preset(cx).paper).into() };
+                d.child(div().absolute().inset_0().bg(from.opacity(remaining)))
+            })
             .child(self.notices.clone())
             .when_some(stats, |d, s| d.child(s))
             .when_some(chooser, |d, ch| d.child(ch))

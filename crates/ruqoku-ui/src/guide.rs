@@ -84,7 +84,8 @@ impl Guide {
 }
 
 impl Render for Guide {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let remaining = crate::motion::change("guide-section", Some(self.active), crate::motion::PANEL, window, cx);
         let c = chrome(cx);
         let title = cx.t("cmd.guide");
         let bar = crate::widgets::title_bar()
@@ -93,13 +94,14 @@ impl Render for Guide {
             .child(div().pr_2().child(crate::widgets::bar_icon("guide-close")
                 .icon_tip(IconName::Close, cx.t("common.close"))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(UserGuide), cx))));
-        let mut nav = div().id("guide-topics").role(Role::TabList).aria_label(title)
+        let nav = div().id("guide-topics").role(Role::TabList).aria_label(title)
             .aria_orientation(Orientation::Vertical).w(px(crate::widgets::SECTION_LIST_W)).flex_none().p_1().flex()
             .flex_col()
             .bg(c.sidebar).border_r_1().border_color(c.border).overflow_y_scroll();
+        let mut sections = crate::widgets::section_list(Some(self.active), &c);
         for (i, &(heading, _)) in self.sections.iter().enumerate() {
             let selected = i == self.active;
-            nav = nav.child(div().id(("topic", i)).role(Role::Tab).aria_selected(selected).aria_label(heading)
+            sections = sections.child(div().id(("topic", i)).role(Role::Tab).aria_selected(selected).aria_label(heading)
                 .track_focus(&self.tabs[i]).tab_index(0).tab_stop(selected)
                 // The settings' list of sections, row for row: their padding,
                 // less the edge that rings a focused topic.
@@ -107,23 +109,24 @@ impl Render for Guide {
                 .cursor_pointer()
                 .border_1().border_color(gpui_kit::transparent_black())
                 .focus_visible(|s| s.border_color(c.accent))
-                .when(selected, |d| d.bg(c.selected))
                 .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
                 .child(heading)
                 .on_click(cx.listener(move |this, _, window, cx| this.show(i, window, cx))));
         }
         let heading = self.sections[self.active].0;
         let style = c.reading_style().with_paragraph_gap(rems(0.85));
+        let article = div().max_w(px(720.)).py_6().text_size(crate::scale::TITLE).line_height(relative(1.75))
+            .child(crate::widgets::strong(div().ui_heading().pb_4()).child(heading))
+            .child(TextView::new(&self.text).selectable(true).scrollable(false).style(style)
+                .on_link_click(|url, _, _, cx| { crate::web_view::follow_link(url, cx); }));
         let body = div().id("guide-body").role(Role::TabPanel).aria_label(heading)
             .tab_index(0).border_1().border_color(gpui_kit::transparent_black())
             .focus_visible(|s| s.border_color(c.accent))
             .flex_1().min_w_0().px_6().overflow_y_scroll().track_scroll(&self.scroll)
-            .child(div().max_w(px(720.)).py_6().text_size(crate::scale::TITLE).line_height(relative(1.75))
-                .child(crate::widgets::strong(div().ui_heading().pb_4()).child(heading))
-                .child(TextView::new(&self.text).selectable(true).scrollable(false).style(style)
-                    .on_link_click(|url, _, _, cx| { crate::web_view::follow_link(url, cx); })));
+            .child(crate::motion::rise(article, remaining));
         div().size_full().flex().flex_col().bg(c.bg).text_color(c.fg)
-            .on_key_down(cx.listener(Self::key)).child(bar).child(div().flex_1().min_h_0().flex().child(nav).child(body))
+            .on_key_down(cx.listener(Self::key)).child(bar)
+            .child(div().flex_1().min_h_0().flex().child(nav.child(sections)).child(body))
     }
 }
 

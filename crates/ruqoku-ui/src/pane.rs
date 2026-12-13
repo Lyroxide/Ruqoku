@@ -11,9 +11,10 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
+    AnimationExt, AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, prelude::*, px, relative,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
+    canvas, div, prelude::*, px, relative,
 };
 
 use ruqoku_core::cards::{
@@ -36,6 +37,7 @@ use crate::actions::CloseFind;
 use crate::cards::{CardsEvent, CardsView};
 use crate::compare_view::{CompareEvent, CompareView, Versions};
 use crate::image_view::ImageView;
+use crate::motion;
 use crate::scale::{self, TypeScale};
 use crate::web_view::WebView;
 use crate::notices::Notices;
@@ -3114,17 +3116,39 @@ fn is_container(p: &Project, id: &ItemId) -> bool {
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let marked = self.marked && self.look.is_none();
         let accent = chrome(cx).accent;
-        // Last, so it lies over the view under the header.
-        self.render_pane(window, cx).when(marked, |d| {
-            d.child(div().absolute().top(px(widgets::BAND - 1.0)).left_0().right_0().h(px(MARK)).bg(accent))
+        let marked = self.marked;
+        // Focus travels in the header, never by moving text under the caret.
+        self.render_pane(window, cx).when(self.can_close && self.look.is_none(), |d| {
+            let spring = motion::selection(if marked { 1.0 } else { 0.0 });
+            d.child(
+                div().absolute().top(px(widgets::BAND - 1.0)).h(px(MARK)).bg(accent)
+                    .with_spring("active-pane", spring, |line, t| {
+                        let inset = relative(0.5 * (1.0 - t));
+                        line.left(inset).right(inset).opacity(t)
+                    }),
+            )
         })
     }
 }
 
 impl Pane {
-    fn render_pane(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        // A continuous editor stays the same view as its caret crosses
+        // documents. An asynchronously loaded editor enters when ready.
+        let view = match &self.content {
+            PaneContent::Empty => None,
+            PaneContent::Editor { editor, .. } | PaneContent::Continuous { editor, .. } => {
+                editor.as_ref().map(Entity::entity_id)
+            }
+            PaneContent::Cards { view, .. } => Some(view.entity_id()),
+            PaneContent::Outline { view, .. } => Some(view.entity_id()),
+            PaneContent::Compare { view, .. } => Some(view.entity_id()),
+            PaneContent::Viewer { view: Viewer::Image(view), .. } => Some(view.entity_id()),
+            PaneContent::Viewer { view: Viewer::Page(view), .. } => Some(view.entity_id()),
+        };
+        let remaining = motion::change("pane-view", view, motion::PAGE, window, cx);
+        let body = || motion::rise(div().flex_1().min_h_0(), remaining);
         let lang = cx.lang();
         let c = chrome(cx);
         let accent = c.accent;
@@ -3144,6 +3168,7 @@ impl Pane {
             .flex()
             .flex_col()
             .relative()
+            .when(remaining > 0.0, |d| d.overflow_hidden())
             .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
                 if this.find_open() {
                     this.close_find(window, cx);
@@ -3174,7 +3199,7 @@ impl Pane {
                         .child(bar),
                 )
             });
-            return root.child(div().flex_1().min_h_0().child(editor)).children(find);
+            return root.child(body().child(editor)).children(find);
         }
         let menu = self.pane_menu(cx);
         // Beside the active pane, the others' headers sit back (PN-4).
@@ -3228,7 +3253,7 @@ impl Pane {
                     .child(view_switch)
                     .child(menu),
             );
-            return root.child(band(header)).child(div().flex_1().min_h_0().child(view));
+            return root.child(band(header)).child(body().child(view));
         }
 
         if let PaneContent::Outline { view, .. } = &self.content {
@@ -3247,7 +3272,7 @@ impl Pane {
                     .child(view_switch)
                     .child(menu),
             );
-            return root.child(band(header)).child(div().flex_1().min_h_0().child(view));
+            return root.child(band(header)).child(body().child(view));
         }
 
         if let PaneContent::Compare { view, .. } = &self.content {
@@ -3267,7 +3292,7 @@ impl Pane {
                     .child(view_switch)
                     .child(menu),
             );
-            return root.child(band(header)).child(div().flex_1().min_h_0().child(view));
+            return root.child(band(header)).child(body().child(view));
         }
 
         if let PaneContent::Viewer { view, .. } = &self.content {
@@ -3283,9 +3308,7 @@ impl Pane {
             return root
                 .child(band(header))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
+                    body()
                         .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
                             this.focus(window, cx);
                             cx.emit(PaneEvent::Dropped(d.items.clone()));
@@ -3363,9 +3386,7 @@ impl Pane {
         root.child(band(header))
             .children(find)
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
+                body()
                     .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
                         this.focus(window, cx);
                         cx.emit(PaneEvent::Dropped(d.items.clone()));

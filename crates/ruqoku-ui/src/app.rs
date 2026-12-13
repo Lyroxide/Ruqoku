@@ -23,6 +23,7 @@ use ruqoku_text::FontRegistry;
 use crate::actions::*;
 use crate::fonts_ui;
 use crate::menus;
+use crate::motion;
 use crate::placement;
 use crate::scale::TypeScale;
 use crate::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage, update_settings};
@@ -593,12 +594,13 @@ impl Focusable for RuqokuApp {
 
 impl Render for RuqokuApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match (&self.guide, &self.settings, &self.screen) {
-            (Some(g), _, _) => g.clone().into_any_element(),
-            (_, Some(s), _) => s.clone().into_any_element(),
-            (_, _, Screen::Start(s)) => crate::start::screen(s, window, cx).into_any_element(),
-            (_, _, Screen::Project(w)) => w.clone().into_any_element(),
+        let (screen, content) = match (&self.guide, &self.settings, &self.screen) {
+            (Some(g), _, _) => (g.entity_id(), g.clone().into_any_element()),
+            (_, Some(s), _) => (s.entity_id(), s.clone().into_any_element()),
+            (_, _, Screen::Start(s)) => (s.entity_id(), crate::start::screen(s, window, cx).into_any_element()),
+            (_, _, Screen::Project(w)) => (w.entity_id(), w.clone().into_any_element()),
         };
+        let remaining = motion::change("screen", Some(screen), motion::PAGE, window, cx);
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_project))
@@ -614,10 +616,11 @@ impl Render for RuqokuApp {
             .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_settings))
             .size_full()
+            .bg(theme::chrome(cx).bg)
             .font(interface_font(cx))
             // Text in a saved web page is selected through it (RS-7).
             .child(gpui_kit::base::TextSelectionLayer)
-            .child(content)
+            .child(motion::rise(div().size_full().child(content), remaining))
     }
 }
 

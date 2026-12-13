@@ -3465,6 +3465,7 @@ fn side_by_side_shows_each_version_at_the_current_change(cx: &mut TestAppContext
 type Tint = (MarkKind, [f32; 4], f32);
 
 fn change_tints(cx: &mut TestAppContext, win: &Win) -> Vec<Tint> {
+    cx.executor().advance_clock(Duration::from_millis(300));
     win.with(cx, |w, cx| {
         frame(w, cx);
         let k = w.scale_factor();

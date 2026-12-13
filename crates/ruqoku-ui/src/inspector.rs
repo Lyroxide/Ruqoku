@@ -1718,6 +1718,7 @@ impl Render for Inspector {
             InspectorTab::Metadata => self.render_metadata(cx),
             InspectorTab::Snapshots => self.render_snapshots(cx),
         };
+        let remaining = crate::motion::change("inspector-tab", Some(self.tab), crate::motion::PANEL, window, cx);
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &TreeUndo, window, cx| {
@@ -1747,6 +1748,6 @@ impl Render for Inspector {
                 d.child(widgets::strong(div().px_3().pt_3().pb_1().ui_title().truncate()).child(heading))
             })
             .children(summary)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(crate::motion::rise(div().flex_1().min_h_0().child(body), remaining))
     }
 }
