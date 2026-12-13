@@ -106,6 +106,37 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
     });
 }
 
+/// A switch that's off sits in a plain grey recess and one that's on fills
+/// with the accent, so the two never share a colour, in either theme and
+/// with any accent.
+#[gpui_kit::test]
+fn a_switch_that_is_off_is_grey_and_one_that_is_on_takes_the_accent(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme;
+    use ruqoku_core::settings::{Accent, ThemeChoice};
+    use ruqoku_ui::theme::{chrome, over};
+    let chroma = |c: gpui_kit::Hsla| {
+        let c = c.to_rgb();
+        c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)
+    };
+    setup(cx);
+    cx.update(|cx| {
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            for accent in Accent::ALL {
+                cx.global_mut::<EditorConfig>().update_settings(|s| {
+                    s.theme = theme;
+                    s.accent = accent;
+                });
+                ruqoku_ui::theme::apply(None, cx);
+                let page = chrome(cx).bg;
+                let tokens = cx.theme().tokens;
+                let (off, on) = (over(tokens.switch.color, page), over(tokens.primary.color, page));
+                assert!(chroma(off) < 0.1, "{theme:?} {accent:?}: an off switch is grey, not {off:?}");
+                assert!(chroma(on) > 0.2, "{theme:?} {accent:?}: an on switch takes the accent, not {on:?}");
+            }
+        }
+    });
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     root: PathBuf,
