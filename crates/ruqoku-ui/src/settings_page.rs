@@ -13,9 +13,7 @@ use gpui_kit::{
     Subscription, Toggled, WeakEntity, Window, div, prelude::*, px, rgb,
 };
 
-use ruqoku_core::count::CountBasis;
 use ruqoku_core::doc::ExplicitMark;
-use ruqoku_core::export::Site;
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::{self, Lang};
@@ -28,7 +26,6 @@ use ruqoku_core::settings::{
 use ruqoku_core::targets::{ProjectTargets, SessionTarget, Weekday, WeekdaySet};
 use ruqoku_core::text::Strictness;
 use ruqoku_core::timestamp;
-use ruqoku_core::util;
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::context::SETTINGS;
 use ruqoku_text::{
@@ -2288,8 +2285,6 @@ impl SettingsPage {
         let m = p.read(cx).project().manifest().clone();
         let app_assists = cx.global::<EditorConfig>().settings().assists.clone();
         let pa = p.read(cx).effective_assists(cx);
-        let bases =
-            vec![(CountBasis::NoWhitespace, lang.t("count.no_whitespace")), (CountBasis::All, lang.t("count.all"))];
         let mut narou: Vec<(char, char, String)> = vec![('・', '・', lang.t("mark.middle_dot"))];
         narou.extend(ExplicitMark::ALL.iter().map(|x| (x.char(), x.char(), lang.t(x.key()))));
         let mut out = Vec::new();
@@ -2323,50 +2318,6 @@ impl SettingsPage {
                 }),
             ),
         });
-        out.push(Entry {
-            terms: terms_of(&["settings.primary_count", "count.no_whitespace", "count.all"]),
-            heading: false,
-            element: Self::row_with_reset(
-                c,
-                "pcount",
-                lang.t("settings.primary_count"),
-                Self::choice("pcount", bases, m.primary_count, cx, |this, v, cx| {
-                    this.update_project(cx, |m| m.primary_count = v)
-                }),
-                m.primary_count != CountBasis::NoWhitespace,
-                cx,
-                |this, _, cx| this.update_project(cx, |m| m.primary_count = CountBasis::NoWhitespace),
-            ),
-        });
-        for site in [Site::Kakuyomu, Site::Narou] {
-            let on = m.sites.contains(&site);
-            let name = lang.t_args("settings.posting_site", &[("site", &lang.t(site.key()))]);
-            let id = format!("site-{}", util::name_of(&site));
-            let mut terms = terms_of(&[site.key()]);
-            for l in Lang::ALL {
-                terms.push(l.t_args("settings.posting_site", &[("site", &l.t(site.key()))]));
-            }
-            out.push(Entry {
-                terms,
-                heading: false,
-                element: Self::row_with_reset(
-                    c,
-                    &id,
-                    name.clone(),
-                    Self::toggle(&id, &name, on, cx, move |this, v, cx| {
-                        this.update_project(cx, |m| {
-                            m.sites.retain(|s| *s != site);
-                            if v {
-                                m.sites.push(site);
-                            }
-                        })
-                    }),
-                    on,
-                    cx,
-                    move |this, _, cx| this.update_project(cx, |m| m.sites.retain(|s| *s != site)),
-                ),
-            });
-        }
         let name = lang.t("settings.keep_marks");
         out.push(Entry {
             terms: terms_of(&["settings.keep_marks"]),

@@ -5,7 +5,6 @@ use gpui_kit::{Context, EventEmitter};
 use ruqoku_core::assists::AssistConfig;
 use ruqoku_core::buffer::{Buffer, Delta};
 use ruqoku_core::doc::Document;
-use ruqoku_core::export::Site;
 use ruqoku_core::history::Sequence;
 use ruqoku_core::project::ItemId;
 use ruqoku_core::settings::TabInserts;
@@ -17,7 +16,6 @@ pub struct DocConfig {
     pub warn_closing: Vec<char>,
     pub indent_pasted: bool,
     pub tab_inserts: TabInserts,
-    pub sites: Vec<Site>,
 }
 
 impl Default for DocConfig {
@@ -27,7 +25,6 @@ impl Default for DocConfig {
             warn_closing: vec!['」', '』'],
             indent_pasted: false,
             tab_inserts: TabInserts::FullWidthSpace,
-            sites: Vec::new(),
         }
     }
 }

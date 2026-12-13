@@ -5,7 +5,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::edit::RubyTarget;
-use ruqoku_core::export::{self, Site};
+use ruqoku_core::export;
 
 use crate::actions::CancelPopover;
 use crate::config::{EditorConfig, Translate};
@@ -21,7 +21,6 @@ pub enum RubyPopoverEvent {
 pub struct RubyPopover {
     target: RubyTarget,
     base: String,
-    sites: Vec<Site>,
     input: Entity<InputState>,
     anchor: Point<Pixels>,
     done: bool,
@@ -40,7 +39,6 @@ impl RubyPopover {
     pub fn new(
         target: RubyTarget,
         base: String,
-        sites: Vec<Site>,
         anchor: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -61,7 +59,7 @@ impl RubyPopover {
             InputEvent::Blur => this.cancel(cx),
             InputEvent::Focus => {}
         }));
-        RubyPopover { target, base, sites, input, anchor, done: false, _subs: subs }
+        RubyPopover { target, base, input, anchor, done: false, _subs: subs }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -99,7 +97,7 @@ impl Render for RubyPopover {
         } else {
             (0xFFFFFF, 0x1E1E22, 0xD0D0D6, 0x6A6A72, 0xA05A10)
         };
-        let advisory = if ruby.is_empty() { Vec::new() } else { export::ruby_advisory(&self.sites, &self.base, &ruby) };
+        let advisory = if ruby.is_empty() { Vec::new() } else { export::ruby_advisory(&self.base, &ruby) };
         let mut panel = div()
             .key_context(context::RUBY_POPOVER)
             .on_action(cx.listener(|this, _: &CancelPopover, _, cx| this.cancel(cx)))

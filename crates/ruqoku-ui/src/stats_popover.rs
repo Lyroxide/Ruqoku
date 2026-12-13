@@ -98,15 +98,14 @@ impl Render for StatsPopover {
         let reading_speed = cx.global::<EditorConfig>().settings().reading_speed;
 
         let snap = self.snapshot(cx);
-        let basis = self.project.read(cx).project().manifest().primary_count;
         let targets = self.project.read(cx).project().manifest().targets.clone();
         let session_net = self.project.read(cx).session_count(cx);
         let (other_net, added, deleted, active_secs) = {
             let s = self.project.read(cx).session();
             (
-                s.other_net().primary(basis),
-                s.added().primary(basis),
-                s.deleted().primary(basis),
+                s.other_net().no_whitespace,
+                s.added().no_whitespace,
+                s.deleted().no_whitespace,
                 s.active_secs(),
             )
         };
@@ -125,7 +124,7 @@ impl Render for StatsPopover {
                     .item(&id)
                     .map(|it| display_title(it, lang))
                     .unwrap_or_default();
-                let current = self.project.update(cx, |p, cx| p.counts(&id, cx)).map(|c| c.primary(basis))?;
+                let current = self.project.update(cx, |p, cx| p.counts(&id, cx)).map(|c| c.no_whitespace)?;
                 Some((title, current, target))
             })
         };
@@ -188,12 +187,6 @@ impl Render for StatsPopover {
                 snap.selection.map(|s| i18n::format_int(s.counts.no_whitespace)),
             ))
             .child(metric_row(
-                lang.t("count.all"),
-                fmt_opt(snap.manuscript, |s| i18n::format_int(s.counts.all)),
-                snap.document.map(|s| i18n::format_int(s.counts.all)),
-                snap.selection.map(|s| i18n::format_int(s.counts.all)),
-            ))
-            .child(metric_row(
                 lang.t("count.paragraphs"),
                 fmt_opt(snap.manuscript, |s| i18n::format_int(s.counts.paragraphs)),
                 snap.document.map(|s| i18n::format_int(s.counts.paragraphs)),
@@ -213,8 +206,8 @@ impl Render for StatsPopover {
             ))
             .child(metric_row(
                 lang.t("stats.avg_doc_length"),
-                snap.manuscript.map(|s| i18n::format_int(s.avg_doc_length(basis))).unwrap_or_else(|| "—".into()),
-                snap.document.filter(|s| s.documents > 1).map(|s| i18n::format_int(s.avg_doc_length(basis))),
+                snap.manuscript.map(|s| i18n::format_int(s.avg_doc_length())).unwrap_or_else(|| "—".into()),
+                snap.document.filter(|s| s.documents > 1).map(|s| i18n::format_int(s.avg_doc_length())),
                 None,
             ))
             .child(metric_row(
@@ -227,7 +220,7 @@ impl Render for StatsPopover {
         let mut target_blocks: Vec<AnyElement> = Vec::new();
 
         if let Some(goal) = targets.manuscript.map(NonZeroUsize::get) {
-            let cur = snap.manuscript.map_or(0, |s| s.counts.primary(basis));
+            let cur = snap.manuscript.map_or(0, |s| s.counts.no_whitespace);
             let status = TargetStatus::progress(cur, goal, None);
             let percent = status_percent(status);
             let tone = status_tone(status, &c);

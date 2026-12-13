@@ -1024,7 +1024,6 @@ impl CollectionsPanel {
         let slice = members.get(range).unwrap_or_default();
 
         let counts: Vec<Option<usize>> = self.project.update(cx, |m, cx| {
-            let basis = m.project().manifest().primary_count;
             let mut out = Vec::with_capacity(slice.len());
             let mut unknown = Vec::new();
             for id in slice {
@@ -1033,7 +1032,7 @@ impl CollectionsPanel {
                     continue;
                 }
                 match m.counts(id, cx) {
-                    Some(cnt) => out.push(Some(cnt.primary(basis))),
+                    Some(cnt) => out.push(Some(cnt.no_whitespace)),
                     None => {
                         unknown.push(id.clone());
                         out.push(None);

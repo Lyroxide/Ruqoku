@@ -97,7 +97,7 @@ pub struct SnapshotInfo {
     pub kind: SnapshotKind,
     pub title: String,
     pub reason: Option<Reason>,
-    /// The character count when it was taken, on the project's primary basis.
+    /// The character count when it was taken.
     pub chars: usize,
 }
 

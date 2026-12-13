@@ -6,7 +6,7 @@ use gpui_kit::{
 
 use ruqoku_core::collections::Subject;
 use ruqoku_core::doc::{Document, Pos};
-use ruqoku_core::export::{self, Problem, ProblemKind, Profile, Site};
+use ruqoku_core::export::{self, Problem, ProblemKind, Profile};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, Manifest};
 use ruqoku_editor::Translate;
@@ -24,8 +24,6 @@ pub enum ChooserEvent {
 
 pub struct Chooser {
     subject: Subject,
-    profiles: Vec<Profile>,
-    sites: Vec<Site>,
     index: usize,
     focus: FocusHandle,
     anchor: Option<Point<Pixels>>,
@@ -40,38 +38,21 @@ impl Focusable for Chooser {
 }
 
 impl Chooser {
-    pub fn new(
-        subject: Subject,
-        manifest: &Manifest,
-        last: Option<Profile>,
-        anchor: Option<Point<Pixels>>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let profiles = ordered_profiles(manifest);
-        let index = last.and_then(|l| profiles.iter().position(|p| *p == l)).unwrap_or(0);
-        Chooser { subject, profiles, sites: manifest.sites.clone(), index, focus: cx.focus_handle(), anchor }
+    pub fn new(subject: Subject, last: Option<Profile>, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) -> Self {
+        let index = last.and_then(|l| Profile::ALL.iter().position(|p| *p == l)).unwrap_or(0);
+        Chooser { subject, index, focus: cx.focus_handle(), anchor }
     }
 
     fn step(&mut self, d: isize, cx: &mut Context<Self>) {
-        let n = self.profiles.len() as isize;
+        let n = Profile::ALL.len() as isize;
         self.index = (self.index as isize + d).rem_euclid(n) as usize;
         cx.notify();
     }
 
     fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
-        let profile = self.profiles[index];
+        let profile = Profile::ALL[index];
         cx.emit(ChooserEvent::Picked { profile, subject: self.subject.clone() });
     }
-}
-
-pub(crate) fn ordered_profiles(manifest: &Manifest) -> Vec<Profile> {
-    let mut v: Vec<Profile> = manifest.sites.iter().map(|s| s.profile()).collect();
-    for p in Profile::ALL {
-        if !v.contains(&p) {
-            v.push(p);
-        }
-    }
-    v
 }
 
 impl Render for Chooser {
@@ -100,15 +81,13 @@ impl Render for Chooser {
             .shadow_lg()
             .ui_body()
             .child(div().px_2().py_1().ui_small().text_color(c.muted).child(title));
-        for (i, p) in self.profiles.iter().enumerate() {
-            let is_site = p.site().is_some_and(|s| self.sites.contains(&s));
+        for (i, p) in Profile::ALL.iter().enumerate() {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("chooser-{i}")))
                     .role(Role::ListBoxOption)
                     .aria_label(lang.t(p.key()))
                     .aria_selected(i == self.index)
-                    .when(is_site, |d| d.aria_description(lang.t("copy.posting_site")))
                     .when(i == self.index, |d| d.aria_active_descendant())
                     .px_2()
                     .py_1()
@@ -116,10 +95,7 @@ impl Render for Chooser {
                     .cursor_pointer()
                     .when(i == self.index, |d| d.bg(c.selected))
                     .hover(|d| d.bg(c.hover))
-                    .flex()
-                    .justify_between()
                     .child(lang.t(p.key()))
-                    .when(is_site, |d| d.child(div().ui_small().text_color(c.muted).child(lang.t("copy.posting_site"))))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx))),
             );
         }
@@ -148,7 +124,7 @@ pub struct Converted {
 pub fn convert(docs: &[(ItemId, Document)], profile: Profile, manifest: &Manifest, lang: Lang) -> Converted {
     let opts = manifest.export_options();
     let refs: Vec<&Document> = docs.iter().map(|(_, d)| d).collect();
-    let (text, problems, chars) = export::convert_documents(&refs, profile, &opts, manifest.primary_count);
+    let (text, problems, chars) = export::convert_documents(&refs, profile, &opts);
     let detail = problems
         .iter()
         .take(20)

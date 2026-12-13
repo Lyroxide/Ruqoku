@@ -447,8 +447,7 @@ impl ProjectModel {
     }
 
     pub fn session_count(&self, _cx: &App) -> i64 {
-        let basis = self.project.manifest().primary_count;
-        self.session.manuscript_net().primary(basis)
+        self.session.manuscript_net().no_whitespace
     }
 
     pub fn remaining_writing_days(&self, cx: &App) -> Option<usize> {
@@ -468,8 +467,7 @@ impl ProjectModel {
     /// The daily amount for the session's current history day `day`.
     fn daily_needed_on(&mut self, day: Day, cx: &App) -> Option<usize> {
         let current = self.manuscript_count(cx)?;
-        let basis = self.project.manifest().primary_count;
-        let day_begun = (current as i64 - self.session.day_net().primary(basis)).max(0) as usize;
+        let day_begun = (current as i64 - self.session.day_net().no_whitespace).max(0) as usize;
         self.project.manifest().targets.daily_needed(day_begun, day)
     }
 
@@ -618,10 +616,9 @@ impl ProjectModel {
     }
 
     fn reseed_doc_target(&mut self, id: &ItemId, cx: &App) {
-        let basis = self.project.manifest().primary_count;
         let target = self.project.item(id).and_then(|it| it.target).map(DocumentTarget::chars);
         if let Some(c) = self.counts(id, cx) {
-            self.notice_tracker.seed_doc(id, c.primary(basis), target);
+            self.notice_tracker.seed_doc(id, c.no_whitespace, target);
         }
     }
 
@@ -729,11 +726,10 @@ impl ProjectModel {
         }
 
         let notify = cx.global::<EditorConfig>().settings().notify_target;
-        let basis = self.project.manifest().primary_count;
 
         let doc_target = self.project.item(item).and_then(|it| it.target).map(DocumentTarget::chars);
         if let Some(c) = self.counts(item, cx)
-            && self.notice_tracker.check_doc(item, c.primary(basis), doc_target)
+            && self.notice_tracker.check_doc(item, c.no_whitespace, doc_target)
             && notify
             && let Some(target) = doc_target
         {
@@ -1236,7 +1232,6 @@ impl ProjectModel {
     }
 
     fn config_for(&self, id: &ItemId, cx: &App) -> DocConfig {
-        let m = self.project.manifest();
         let s = self.effective_assists(cx);
         let indent = self.project.indent_enabled(id, s.indent_manuscript, s.indent_elsewhere);
         DocConfig {
@@ -1244,7 +1239,6 @@ impl ProjectModel {
             warn_closing: if s.warn_period { s.closing_watched() } else { Vec::new() },
             indent_pasted: s.indent_pasted,
             tab_inserts: s.tab_inserts,
-            sites: m.sites.clone(),
         }
     }
 
@@ -1395,19 +1389,17 @@ impl ProjectModel {
             self.counts.last_manuscript_stats = Some(stats);
             if !self.manuscript_seeded {
                 self.manuscript_seeded = true;
-                let basis = self.project.manifest().primary_count;
                 let target = self.project.manifest().targets.manuscript.map(NonZeroUsize::get);
-                self.notice_tracker.seed_manuscript(stats.counts.primary(basis), target);
+                self.notice_tracker.seed_manuscript(stats.counts.no_whitespace, target);
             }
             return Some(stats);
         }
         self.counts.last_manuscript_stats
     }
 
-    /// The manuscript's count on the project's primary basis.
+    /// The manuscript's character count.
     pub fn manuscript_count(&mut self, cx: &App) -> Option<usize> {
-        let basis = self.project.manifest().primary_count;
-        self.manuscript_stats(cx).map(|s| s.counts.primary(basis))
+        self.manuscript_stats(cx).map(|s| s.counts.no_whitespace)
     }
 
     /// The texts of a native [`Subject`] to convert:
@@ -1611,7 +1603,6 @@ impl ProjectModel {
             return None;
         }
 
-        let basis = self.project.manifest().primary_count;
         let all_ids = non_trash_items(&self.project);
         let mut data = EvalData::default();
         let mut missing_body: Vec<(ItemId, BodyFile)> = Vec::new();
@@ -1630,7 +1621,7 @@ impl ProjectModel {
             }
             if needs.chars && is_doc {
                 if let Some(c) = self.counts(item_id, cx) {
-                    data.chars.insert(item_id.clone(), c.primary(basis));
+                    data.chars.insert(item_id.clone(), c.no_whitespace);
                 } else if !missing_body.iter().any(|(x, _)| x == item_id) {
                     missing_body.push((item_id.clone(), self.project.body_file(item_id)));
                 }
@@ -1727,7 +1718,6 @@ impl ProjectModel {
                     return;
                 };
                 let needs = EvalNeeds::for_rules(rules);
-                let basis = m.project.manifest().primary_count;
                 let mut eval_data = EvalData {
                     texts,
                     synopses,
@@ -1745,7 +1735,7 @@ impl ProjectModel {
                         if m.project.is_document(&item_id)
                             && let Some(c) = m.counts(&item_id, cx).or_else(|| counts.get(&item_id).copied())
                         {
-                            eval_data.chars.insert(item_id, c.primary(basis));
+                            eval_data.chars.insert(item_id, c.no_whitespace);
                         }
                     }
                 }

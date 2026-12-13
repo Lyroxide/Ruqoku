@@ -1106,7 +1106,6 @@ impl Inspector {
         }
         let include = widgets::common_value(&items, |it| it.include_in_export);
         let include_on = include == Some(true);
-        let basis = m.primary_count;
         let ids: Vec<ItemId> = self.items.clone();
         let members = p.members(&ids);
         // The count including descendants says something only when there are some.
@@ -1118,12 +1117,12 @@ impl Inspector {
         self.project.update(cx, |model, cx| {
             for id in &ids {
                 if model.project().is_document(id) {
-                    own = own.zip(model.counts(id, cx)).map(|(a, c)| a + c.primary(basis));
+                    own = own.zip(model.counts(id, cx)).map(|(a, c)| a + c.no_whitespace);
                 }
             }
             for id in &members {
                 if model.project().is_document(id) {
-                    all = all.zip(model.counts(id, cx)).map(|(a, c)| a + c.primary(basis));
+                    all = all.zip(model.counts(id, cx)).map(|(a, c)| a + c.no_whitespace);
                 }
             }
         });
@@ -1398,8 +1397,7 @@ impl Inspector {
             let msg = if self.items.len() > 1 { lang.t("inspector.several") } else { lang.t("inspector.no_snapshots_here") };
             return note(msg, &c);
         };
-        let basis = self.project.read(cx).project().manifest().primary_count;
-        let now = self.project.update(cx, |m, cx| m.counts(&id, cx)).map(|c| c.primary(basis));
+        let now = self.project.update(cx, |m, cx| m.counts(&id, cx)).map(|c| c.no_whitespace);
         let mut list =
             div().id("snap-list").role(Role::List).aria_label(lang.t("inspector.snapshots")).flex().flex_col().gap_1();
         if self.snapshots_of.as_ref() == Some(&id) && self.snapshots.is_empty() {

@@ -13,7 +13,6 @@ use std::sync::Mutex;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-use crate::count::CountBasis;
 use crate::fsx;
 use crate::save_queue::WriteError;
 use crate::targets::{DualCount, DualUnsigned, Weekday, WeekdaySet};
@@ -185,14 +184,14 @@ pub struct DayTotals {
 impl DayTotals {
     /// Whether the writer wrote anything that day: a writing day for streaks
     /// and averages.
-    pub fn wrote(&self, basis: CountBasis) -> bool {
-        self.added.primary(basis) > 0
+    pub fn wrote(&self) -> bool {
+        self.added.no_whitespace > 0
     }
 
     /// Whether the day's manuscript net reached its target, when it had one.
-    pub fn target_met(&self, basis: CountBasis) -> Option<bool> {
+    pub fn target_met(&self) -> Option<bool> {
         let target = self.target.filter(|&t| t > 0)?;
-        Some(self.manuscript_net.primary(basis) >= target as i64)
+        Some(self.manuscript_net.no_whitespace >= target as i64)
     }
 }
 
@@ -330,14 +329,14 @@ impl WritingHistory {
     /// Runs of writing days up to `today`. A day outside `writing_days`
     /// neither breaks a run nor counts toward it unless the writer wrote on
     /// it, and today does not break the current run before anything is written.
-    pub fn streaks(&self, basis: CountBasis, writing_days: WeekdaySet, today: Day) -> Streaks {
+    pub fn streaks(&self, writing_days: WeekdaySet, today: Day) -> Streaks {
         let mut s = Streaks::default();
         let Some((&first, _)) = self.days.first_key_value() else { return s };
         let mut day = Some(first);
         while let Some(d) = day
             && d <= today
         {
-            if self.days.get(&d).is_some_and(|t| t.wrote(basis)) {
+            if self.days.get(&d).is_some_and(|t| t.wrote()) {
                 s.current += 1;
                 s.longest = s.longest.max(s.current);
             } else if d != today && writing_days.contains(Weekday::from_time(d.weekday())) {
@@ -349,13 +348,13 @@ impl WritingHistory {
     }
 
     /// The manuscript net and active time per writing day, if there was one.
-    pub fn averages(&self, basis: CountBasis) -> Option<Averages> {
-        let written: Vec<&DayTotals> = self.days.values().filter(|t| t.wrote(basis)).collect();
+    pub fn averages(&self) -> Option<Averages> {
+        let written: Vec<&DayTotals> = self.days.values().filter(|t| t.wrote()).collect();
         if written.is_empty() {
             return None;
         }
         let n = written.len() as f64;
-        let net: i64 = written.iter().map(|t| t.manuscript_net.primary(basis)).sum();
+        let net: i64 = written.iter().map(|t| t.manuscript_net.no_whitespace).sum();
         let active: u64 = written.iter().map(|t| t.active_secs).sum();
         Some(Averages {
             manuscript_net: (net as f64 / n).round() as i64,
@@ -364,7 +363,7 @@ impl WritingHistory {
     }
 
     /// The chart's bars for `period`, oldest first, the last one holding `end`.
-    pub fn buckets(&self, period: Period, end: Day, basis: CountBasis) -> Vec<Bucket> {
+    pub fn buckets(&self, period: Period, end: Day) -> Vec<Bucket> {
         let mut starts = Vec::with_capacity(period.span());
         let mut start = Some(period.start_of(end));
         while let Some(s) = start
@@ -381,8 +380,8 @@ impl WritingHistory {
             .map(|(&start, last)| {
                 let mut b = Bucket { start, manuscript_net: 0, targeted: 0, met: 0 };
                 for t in self.days.range(start..=last).map(|(_, t)| t) {
-                    b.manuscript_net += t.manuscript_net.primary(basis);
-                    if let Some(met) = t.target_met(basis) {
+                    b.manuscript_net += t.manuscript_net.no_whitespace;
+                    if let Some(met) = t.target_met() {
                         b.targeted += 1;
                         b.met += usize::from(met);
                     }
@@ -392,21 +391,21 @@ impl WritingHistory {
             .collect()
     }
 
-    /// One row per day, oldest first, in `basis`.
-    pub fn csv(&self, basis: CountBasis) -> String {
+    /// One row per day, oldest first.
+    pub fn csv(&self) -> String {
         let mut out =
             String::from("date,manuscript_net,outside_net,added,deleted,active_minutes,day_target,target_met\n");
         for (day, t) in &self.days {
             let target = t.target.filter(|&n| n > 0).map(|n| n.to_string()).unwrap_or_default();
-            let met = t.target_met(basis).map(|m| m.to_string()).unwrap_or_default();
+            let met = t.target_met().map(|m| m.to_string()).unwrap_or_default();
             let _ = writeln!(
                 out,
                 "{},{},{},{},{},{},{target},{met}",
                 timestamp::format_day(*day),
-                t.manuscript_net.primary(basis),
-                t.other_net.primary(basis),
-                t.added.primary(basis),
-                t.deleted.primary(basis),
+                t.manuscript_net.no_whitespace,
+                t.other_net.no_whitespace,
+                t.added.no_whitespace,
+                t.deleted.no_whitespace,
                 t.active_secs / 60,
             );
         }
@@ -619,35 +618,32 @@ mod tests {
     #[test]
     fn streaks_count_writing_days_and_skip_days_off() {
         let mon_to_sat = WeekdaySet::ALL.with(Weekday::Sun, false);
-        let basis = CountBasis::NoWhitespace;
         let h = fixture(false);
         assert_eq!(
-            h.streaks(basis, mon_to_sat, day("2026-11-06")),
+            h.streaks(mon_to_sat, day("2026-11-06")),
             Streaks { current: 1, longest: 4 },
             "Sunday off joins Saturday to Monday; a day of deleting only ends a run; today is not over yet"
         );
-        assert_eq!(h.streaks(basis, mon_to_sat, day("2026-11-07")), Streaks { current: 0, longest: 4 });
-        assert_eq!(h.streaks(basis, WeekdaySet::ALL, day("2026-11-06")), Streaks { current: 1, longest: 2 });
+        assert_eq!(h.streaks(mon_to_sat, day("2026-11-07")), Streaks { current: 0, longest: 4 });
+        assert_eq!(h.streaks(WeekdaySet::ALL, day("2026-11-06")), Streaks { current: 1, longest: 2 });
         assert_eq!(
-            fixture(true).streaks(basis, mon_to_sat, day("2026-11-06")).longest,
+            fixture(true).streaks(mon_to_sat, day("2026-11-06")).longest,
             5,
             "a day off written on counts"
         );
-        assert_eq!(WritingHistory::default().streaks(basis, WeekdaySet::ALL, day("2026-11-06")), Streaks::default());
+        assert_eq!(WritingHistory::default().streaks(WeekdaySet::ALL, day("2026-11-06")), Streaks::default());
 
-        let avg = h.averages(basis).unwrap();
-        assert_eq!(avg, Averages { manuscript_net: 40, active_secs: 600 }, "(20+30+80+60+9)/5");
-        assert_eq!(h.averages(CountBasis::All).unwrap().manuscript_net, 41);
-        assert_eq!(WritingHistory::default().averages(basis), None);
+        let avg = h.averages().unwrap();
+        assert_eq!(avg, Averages { manuscript_net: 40, active_secs: 600 }, "(20+30+80+60+9)/5, without whitespace");
+        assert_eq!(WritingHistory::default().averages(), None);
     }
 
     #[test]
     fn buckets_add_up_days_weeks_and_months() {
         let h = fixture(false);
-        let basis = CountBasis::NoWhitespace;
         let end = day("2026-11-07");
 
-        let days = h.buckets(Period::Day, end, basis);
+        let days = h.buckets(Period::Day, end);
         assert_eq!(days.len(), 30);
         assert_eq!((days[0].start, days[29].start), (day("2026-10-09"), end));
         let nov2 = days.iter().find(|b| b.start == day("2026-11-02")).unwrap();
@@ -655,22 +651,19 @@ mod tests {
         let nov4 = days.iter().find(|b| b.start == day("2026-11-04")).unwrap();
         assert_eq!((nov4.manuscript_net, nov4.met_all()), (-15, false));
 
-        let weeks = h.buckets(Period::Week, end, basis);
+        let weeks = h.buckets(Period::Week, end);
         assert_eq!(weeks.len(), 26);
         let [.., prev, last] = weeks.as_slice() else { unreachable!() };
         assert_eq!((last.start, last.manuscript_net, last.targeted, last.met), (day("2026-11-02"), 134, 3, 1));
         assert_eq!((prev.start, prev.manuscript_net, prev.met_all()), (day("2026-10-26"), 50, true));
         assert_eq!(weeks[0].start, day("2026-05-11"));
 
-        let months = h.buckets(Period::Month, end, basis);
+        let months = h.buckets(Period::Month, end);
         assert_eq!(months.len(), 12);
         let [.., oct, nov] = months.as_slice() else { unreachable!() };
         assert_eq!((oct.start, oct.manuscript_net), (day("2026-10-01"), 50));
         assert_eq!((nov.start, nov.manuscript_net), (day("2026-11-01"), 134));
         assert_eq!(months[0].start, day("2025-12-01"));
-
-        let all = h.buckets(Period::Week, end, CountBasis::All);
-        assert_eq!(all[25].manuscript_net, 134 + 4, "each day reads its figures in the basis asked for");
     }
 
     #[test]
@@ -685,18 +678,17 @@ mod tests {
     }
 
     #[test]
-    fn csv_lists_days_oldest_first_in_the_primary_count() {
+    fn csv_lists_days_oldest_first_without_whitespace() {
         let mut met_in_all_only = seg("a", "2026-11-02", 100, 80, Some(81));
         met_in_all_only.active_s = 5820;
         met_in_all_only.other_net = DualCount { no_whitespace: -3, all: -4 };
         let h = WritingHistory::new([seg("b", "2026-11-03", 5, 5, None), met_in_all_only]);
         assert_eq!(
-            h.csv(CountBasis::NoWhitespace),
+            h.csv(),
             "date,manuscript_net,outside_net,added,deleted,active_minutes,day_target,target_met\n\
              2026-11-02,80,-3,100,20,97,81,false\n\
              2026-11-03,5,0,5,0,10,,\n"
         );
-        assert!(h.csv(CountBasis::All).contains("2026-11-02,81,-4,101,20,97,81,true\n"));
-        assert_eq!(WritingHistory::default().csv(CountBasis::All).lines().count(), 1);
+        assert_eq!(WritingHistory::default().csv().lines().count(), 1);
     }
 }

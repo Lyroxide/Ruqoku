@@ -12,7 +12,6 @@ use gpui_kit::{
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
-use ruqoku_core::count::CountBasis;
 use ruqoku_core::doc::Document;
 use ruqoku_core::export::{self, ExportOptions, Files, Member, OutFile, Profile, Scope, Split, Titles};
 use ruqoku_core::i18n::{self, Lang};
@@ -98,11 +97,9 @@ pub struct ExportDialog {
     last_collection: Option<String>,
     texts: Option<Arc<Texts>>,
     choice: Choice,
-    profiles: Vec<Profile>,
     blank_lines: Vec<usize>,
     template: Entity<InputState>,
     separator: Entity<InputState>,
-    basis: CountBasis,
     generation: u64,
     preview: Option<Preview>,
     making: Task<()>,
@@ -128,8 +125,6 @@ impl ExportDialog {
         collections: Vec<(String, String)>,
         texts: Vec<(ItemId, ExportText)>,
         choice: Choice,
-        profiles: Vec<Profile>,
-        basis: CountBasis,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -185,11 +180,9 @@ impl ExportDialog {
             last_collection,
             texts: None,
             choice,
-            profiles,
             blank_lines,
             template,
             separator,
-            basis,
             generation: 0,
             preview: None,
             making,
@@ -311,8 +304,8 @@ impl ExportDialog {
         if self.invalid().is_some() {
             return;
         }
-        let (generation, basis, choice, lang) = (self.generation, self.basis, self.choice.clone(), cx.lang());
-        let make = cx.background_spawn(async move { make_files(&members, &texts, &choice, basis, lang) });
+        let (generation, choice, lang) = (self.generation, self.choice.clone(), cx.lang());
+        let make = cx.background_spawn(async move { make_files(&members, &texts, &choice, lang) });
         self.making = cx.spawn(async move |this, cx| {
             let files = make.await;
             let _ = this.update(cx, |d: &mut Self, cx| {
@@ -409,13 +402,7 @@ fn opening_lines(text: &str) -> Vec<String> {
     text.lines().take(OPENING_LINES).map(|l| l.trim_end_matches('\r').to_string()).collect()
 }
 
-fn make_files(
-    members: &[ScopeMember],
-    texts: &Texts,
-    choice: &Choice,
-    basis: CountBasis,
-    lang: Lang,
-) -> Result<Vec<OutFile>, String> {
+fn make_files(members: &[ScopeMember], texts: &Texts, choice: &Choice, lang: Lang) -> Result<Vec<OutFile>, String> {
     let mut docs = Vec::with_capacity(members.len());
     for m in members {
         docs.push(match texts.get(&m.id).filter(|_| m.exportable_text) {
@@ -431,7 +418,7 @@ fn make_files(
         .zip(docs)
         .map(|(m, doc)| Member { title: &m.title, parent: &m.parent, depth: m.depth, doc })
         .collect();
-    Ok(export::export_files(&members, choice.profile, &choice.opts, &choice.files, basis))
+    Ok(export::export_files(&members, choice.profile, &choice.opts, &choice.files))
 }
 
 impl Render for ExportDialog {
@@ -601,7 +588,7 @@ impl Render for ExportDialog {
         // The line endings and the encoding, in the disclosure, are set in
         // controls sized to their short values.
         let short = |b: AnyElement| div().w(px(176.0)).flex_none().child(b).into_any_element();
-        let profiles: Vec<(Profile, String)> = self.profiles.iter().map(|p| (*p, lang.t(p.key()))).collect();
+        let profiles = Profile::ALL.map(|p| (p, lang.t(p.key()))).to_vec();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
             this.choose(cx, |choice| choice.profile = v)
         });

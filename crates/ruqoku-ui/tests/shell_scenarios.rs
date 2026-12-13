@@ -14,7 +14,7 @@ use gpui_kit::{
 use gpui_kit::component::input::InputState;
 use ruqoku_core::compare::MarkKind;
 use ruqoku_core::doc::{Pos, SpanKind};
-use ruqoku_core::export::{Profile, Site};
+use ruqoku_core::export::Profile;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Keys, Overrides, Scope, command};
 use ruqoku_core::layout::MAX_PANES;
@@ -694,9 +694,6 @@ fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
 
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.assists.bracket_pairing = false));
     assert!(!assist(cx).bracket_pairing);
-
-    project.update(cx, |p, cx| p.update_manifest(cx, |m| m.sites = vec![Site::Kakuyomu]));
-    assert_eq!(doc.read_with(cx, |m, _| m.config().sites.clone()), [Site::Kakuyomu]);
     win.close(cx);
 }
 
@@ -4770,7 +4767,6 @@ fn a_short_document_shows_beside_the_inspector_in_a_narrow_window(cx: &mut TestA
 
 #[gpui::test]
 fn session_ledger_tracks_edits_undo_redo_non_writing_and_reset(cx: &mut TestAppContext) {
-    use ruqoku_core::count::CountBasis;
     use ruqoku_editor::actions::{FormatIndentation, Redo, Undo};
     use ruqoku_ui::actions::ResetSession;
 
@@ -4786,11 +4782,11 @@ fn session_ledger_tracks_edits_undo_redo_non_writing_and_reset(cx: &mut TestAppC
 
     win.type_text(cx, "abcd");
     assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 4);
-    assert_eq!(project.read_with(cx, |p, _| p.session().added().primary(CountBasis::NoWhitespace)), 4);
+    assert_eq!(project.read_with(cx, |p, _| p.session().added().no_whitespace), 4);
 
     win.press(cx, "backspace");
     assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
-    assert_eq!(project.read_with(cx, |p, _| p.session().deleted().primary(CountBasis::NoWhitespace)), 1);
+    assert_eq!(project.read_with(cx, |p, _| p.session().deleted().no_whitespace), 1);
 
     win.with(cx, |w, cx| {
         w.dispatch_action(Box::new(Undo), cx);
@@ -4812,7 +4808,7 @@ fn session_ledger_tracks_edits_undo_redo_non_writing_and_reset(cx: &mut TestAppC
     win.open_item(cx, &research_doc);
     win.type_text(cx, "xy");
     assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
-    assert_eq!(project.read_with(cx, |p, _| p.session().other_net().primary(CountBasis::NoWhitespace)), 2);
+    assert_eq!(project.read_with(cx, |p, _| p.session().other_net().no_whitespace), 2);
 
     win.with(cx, |w, cx| {
         w.dispatch_action(Box::new(ResetSession), cx);

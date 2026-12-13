@@ -42,8 +42,7 @@ impl Workspace {
             return;
         }
         let choice = self.state.last_import.clone().unwrap_or_default();
-        let basis = self.project.read(cx).project().manifest().primary_count;
-        let dialog = cx.new(|cx| ImportDialog::new(paths, choice, basis, window, cx));
+        let dialog = cx.new(|cx| ImportDialog::new(paths, choice, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, _, ev: &ImportEvent, window, cx| match ev {
             ImportEvent::Import { files, choice } => {
                 let Some(pending) = ws.import.take() else { return };
@@ -257,9 +256,8 @@ impl Workspace {
             return;
         }
         let anchor = self.active_pane().update(cx, |p, cx| p.caret_anchor(cx));
-        let manifest = self.project.read(cx).project().manifest().clone();
         let last = self.state.last_profile;
-        let chooser = cx.new(|cx| Chooser::new(subject, &manifest, last, anchor, cx));
+        let chooser = cx.new(|cx| Chooser::new(subject, last, anchor, cx));
         let sub = cx.subscribe_in(&chooser, window, |ws: &mut Self, _, ev: &ChooserEvent, window, cx| match ev {
             ChooserEvent::Picked { profile, subject } => {
                 let (profile, subject) = (*profile, subject.clone());
@@ -432,15 +430,13 @@ impl Workspace {
             scopes.push((export::Scope::Collection(col_id.clone()), members));
             collection_labels.push((col_id, col_name));
         }
-        let profiles = posting::ordered_profiles(m);
-        let profile = self.state.last_profile.filter(|p| profiles.contains(p)).unwrap_or(profiles[0]);
+        let profile = self.state.last_profile.unwrap_or(Profile::ALL[0]);
         let mut opts = m.export_options();
         opts.crlf = cfg!(target_os = "windows");
         let files = Files { split: Split::TopLevel, template: export::DEFAULT_TEMPLATE.into(), titles: Titles::Omit };
         let choice = export_dialog::Choice { scope: initial, profile, files, opts };
-        let basis = m.primary_count;
         let texts: Vec<_> = texts.into_iter().collect();
-        let dialog = cx.new(|cx| ExportDialog::new(scopes, collection_labels, texts, choice, profiles, basis, window, cx));
+        let dialog = cx.new(|cx| ExportDialog::new(scopes, collection_labels, texts, choice, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, dialog, ev: &ExportEvent, window, cx| match ev {
             ExportEvent::Choose(pending) => ws.choose_export_folder(dialog.clone(), pending.clone(), window, cx),
             ExportEvent::Cancel => ws.close_export(window, cx),

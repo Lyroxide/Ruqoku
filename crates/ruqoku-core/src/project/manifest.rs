@@ -6,8 +6,7 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item as TItem, Table, value};
 use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType};
 use super::item::ItemId;
 use super::{APP_VERSION, FORMAT, ValueKind, WritingMode};
-use crate::count::CountBasis;
-use crate::export::{ExportOptions, Site};
+use crate::export::ExportOptions;
 use crate::i18n::Lang;
 use crate::settings::AssistSettings;
 use crate::targets::{ProjectTargets, SessionTarget, WeekdaySet};
@@ -81,8 +80,6 @@ pub struct Manifest {
     /// None when the file names no moment; what it holds is kept.
     pub created: Option<Timestamp>,
     pub default_mode: WritingMode,
-    pub primary_count: CountBasis,
-    pub sites: Vec<Site>,
     pub keep_explicit_marks: bool,
     pub narou_emphasis: char,
     pub separator_blank_lines: usize,
@@ -124,8 +121,6 @@ impl Manifest {
             author: String::new(),
             created: Some(Timestamp::now()),
             default_mode: mode,
-            primary_count: CountBasis::NoWhitespace,
-            sites: Vec::new(),
             keep_explicit_marks: false,
             narou_emphasis: '・',
             separator_blank_lines: 1,
@@ -279,10 +274,15 @@ impl Manifest {
             }
         };
         tbl(&mut d, "writing");
-        d["writing"]["default_mode"] = value(util::name_of(&self.default_mode));
-        d["writing"]["primary_count"] = value(util::name_of(&self.primary_count));
         tbl(&mut d, "posting");
-        d["posting"]["sites"] = value(self.sites.iter().map(util::name_of).collect::<toml_edit::Array>());
+        // Every count leaves out whitespace and every posting site is
+        // checked, so the keys older files chose them with are dropped.
+        for (t, k) in [("writing", "primary_count"), ("posting", "sites")] {
+            if let Some(t) = d[t].as_table_like_mut() {
+                t.remove(k);
+            }
+        }
+        d["writing"]["default_mode"] = value(util::name_of(&self.default_mode));
         d["posting"]["keep_explicit_marks"] = value(self.keep_explicit_marks);
         d["posting"]["narou_emphasis"] = value(self.narou_emphasis.to_string());
         tbl(&mut d, "export");
@@ -332,11 +332,6 @@ impl Manifest {
             author: s_of(d.get("author")).unwrap_or_default(),
             created: Timestamp::from_toml(d.get("created")),
             default_mode: named(get("writing", "default_mode")).unwrap_or_default(),
-            primary_count: named(get("writing", "primary_count")).unwrap_or_default(),
-            sites: get("posting", "sites")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|v| v.as_str().and_then(util::from_name)).collect())
-                .unwrap_or_default(),
             keep_explicit_marks: get("posting", "keep_explicit_marks").and_then(|v| v.as_bool()).unwrap_or(false),
             narou_emphasis: s_of(get("posting", "narou_emphasis")).and_then(|s| s.chars().next()).unwrap_or('・'),
             separator_blank_lines: get("export", "separator_blank_lines")
@@ -698,6 +693,20 @@ mod tests {
         assert!(!back.use_app_assists);
         assert_eq!(back.assists, m.assists);
         assert_eq!(back.effective_assists(&app), m.assists.clone().unwrap());
+    }
+
+    #[test]
+    fn an_old_file_reads_and_saving_drops_the_count_basis_and_site_choices() {
+        let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
+        let new = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja).to_toml();
+        let old = new
+            .replace("default_mode = \"vertical\"", "default_mode = \"vertical\"\nprimary_count = \"all\"")
+            .replace("keep_explicit_marks = false", "sites = [\"kakuyomu\"]\nkeep_explicit_marks = true\nfuture = 1");
+        assert!(old.contains("primary_count") && old.contains("sites"), "{old}");
+        let m = Manifest::from_toml(&old, Lang::Ja).unwrap();
+        assert!(m.keep_explicit_marks, "the rest of [posting] still reads");
+        let kept = new.replace("keep_explicit_marks = false", "keep_explicit_marks = true\nfuture = 1");
+        assert_eq!(m.to_toml(), kept, "the two keys go and everything else stays");
     }
 
     #[test]

@@ -10,7 +10,6 @@ use gpui_kit::{
     Window, div, prelude::*, px, uniform_list,
 };
 
-use ruqoku_core::count::CountBasis;
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::settings::paths;
@@ -49,12 +48,10 @@ pub enum HistoryEvent {
 }
 
 /// The Writing history window: streaks, averages, a chart by day,
-/// week or month, a calendar heat map and a table of days, in the project's
-/// primary count.
+/// week or month, a calendar heat map and a table of days.
 pub struct HistoryDialog {
     focus: FocusHandle,
     title: String,
-    basis: CountBasis,
     writing_days: targets::WeekdaySet,
     today: Day,
     history: Option<WritingHistory>,
@@ -77,9 +74,9 @@ impl Focusable for HistoryDialog {
 impl HistoryDialog {
     pub fn new(project: &Entity<ProjectModel>, cx: &mut Context<Self>) -> Self {
         let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
-        let (title, basis, writing_days) = {
+        let (title, writing_days) = {
             let m = project.read(cx).project().manifest();
-            (m.title.clone(), m.primary_count, m.targets.writing_days)
+            (m.title.clone(), m.targets.writing_days)
         };
         let read = project.update(cx, |p, cx| p.writing_history(cx));
         let reading = cx.spawn(async move |this, cx| {
@@ -93,7 +90,6 @@ impl HistoryDialog {
         HistoryDialog {
             focus: cx.focus_handle(),
             title,
-            basis,
             writing_days,
             today: targets::history_day(Timestamp::now(), day_start),
             history: None,
@@ -121,7 +117,7 @@ impl HistoryDialog {
 
     fn export_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(history) = &self.history else { return };
-        let csv = history.csv(self.basis);
+        let csv = history.csv();
         let lang = cx.lang();
         let name = lang.t_args("history.csv_name", &[("title", &util::sanitize_folder_name(&self.title))]);
         let rx = cx.prompt_for_new_path(&paths::documents_dir(), Some(&name));
@@ -141,11 +137,11 @@ impl HistoryDialog {
     }
 
     fn tiles(&self, history: &WritingHistory, lang: Lang, c: &Chrome) -> Div {
-        let streaks = history.streaks(self.basis, self.writing_days, self.today);
+        let streaks = history.streaks(self.writing_days, self.today);
         let days = |n: usize| {
             if n == 1 { lang.t("history.one_day") } else { lang.t_args("history.days", &[("n", &i18n::format_int(n))]) }
         };
-        let averages = history.averages(self.basis);
+        let averages = history.averages();
         let dash = || "—".to_string();
         let tile = |id: &'static str, label: String, value: String| {
             div()
@@ -180,7 +176,7 @@ impl HistoryDialog {
     }
 
     fn chart(&self, history: &WritingHistory, lang: Lang, c: &Chrome, cx: &Context<Self>) -> Div {
-        let buckets = history.buckets(self.period, self.today, self.basis);
+        let buckets = history.buckets(self.period, self.today);
         let top = buckets.iter().map(|b| b.manuscript_net).max().unwrap_or(0).max(0);
         let bottom = -buckets.iter().map(|b| b.manuscript_net).min().unwrap_or(0).min(0);
         let above = if top + bottom == 0 { CHART } else { CHART * top as f32 / (top + bottom) as f32 };
@@ -301,7 +297,7 @@ impl HistoryDialog {
     fn heat_map(&self, history: &WritingHistory, lang: Lang, c: &Chrome) -> Div {
         let calendar = writing_history::calendar(self.today);
         let first = calendar[0][0].unwrap_or(self.today);
-        let max = history.days().range(first..=self.today).map(|(_, t)| t.manuscript_net.primary(self.basis)).max();
+        let max = history.days().range(first..=self.today).map(|(_, t)| t.manuscript_net.no_whitespace).max();
         let max = max.unwrap_or(0);
         let swatch = |level: usize, met: bool| {
             let fill = match level {
@@ -327,8 +323,8 @@ impl HistoryDialog {
             let cells = week.iter().enumerate().map(|(r, day)| {
                 let Some(day) = *day else { return div().size(px(CELL)).into_any_element() };
                 let totals = history.days().get(&day).copied().unwrap_or_default();
-                let net = totals.manuscript_net.primary(self.basis);
-                let met = totals.target_met(self.basis) == Some(true);
+                let net = totals.manuscript_net.no_whitespace;
+                let met = totals.target_met() == Some(true);
                 let key = if met { "history.entry_met" } else { "history.entry" };
                 let name: SharedString = lang
                     .t_args(
@@ -404,17 +400,17 @@ impl HistoryDialog {
         let mut out = Vec::with_capacity(range.len());
         for i in range {
             let Some(&(day, t)) = self.days.get(i) else { break };
-            let (target, met) = match (t.target.filter(|&n| n > 0), t.target_met(self.basis)) {
+            let (target, met) = match (t.target.filter(|&n| n > 0), t.target_met()) {
                 (Some(n), Some(true)) => (lang.t_args("history.target_met", &[("n", &i18n::format_int(n))]), true),
                 (Some(n), _) => (lang.t_args("history.target_missed", &[("n", &i18n::format_int(n))]), false),
                 (None, _) => (lang.t("history.no_target"), false),
             };
             let values = [
                 timestamp::format_day(day),
-                widgets::format_signed_int(t.manuscript_net.primary(self.basis)),
-                widgets::format_signed_int(t.other_net.primary(self.basis)),
-                i18n::format_int(t.added.primary(self.basis)),
-                i18n::format_int(t.deleted.primary(self.basis)),
+                widgets::format_signed_int(t.manuscript_net.no_whitespace),
+                widgets::format_signed_int(t.other_net.no_whitespace),
+                i18n::format_int(t.added.no_whitespace),
+                i18n::format_int(t.deleted.no_whitespace),
                 widgets::format_active_time(t.active_secs, lang),
                 target,
             ];

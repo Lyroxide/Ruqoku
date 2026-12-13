@@ -1,6 +1,6 @@
 //! Export profiles and copy for posting.
 
-use crate::count::{self, CountBasis};
+use crate::count;
 use crate::doc::{Document, Mark, Paragraph, SpanKind};
 use crate::text::{self, BAR, OPEN_RUBY};
 use crate::util;
@@ -35,15 +35,16 @@ impl Profile {
     }
 }
 
-/// A posting site the project lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// A posting site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Site {
     Kakuyomu,
     Narou,
 }
 
 impl Site {
+    pub const ALL: [Site; 2] = [Site::Kakuyomu, Site::Narou];
+
     pub fn profile(self) -> Profile {
         match self {
             Site::Kakuyomu => Profile::Kakuyomu,
@@ -140,10 +141,10 @@ fn ruby_problems(site: Site, base: &str, ruby: &str) -> Vec<ProblemKind> {
     out
 }
 
-/// Sites among `sites` whose limits a ruby exceeds, for the ruby popover's
-/// advisory, which never blocks.
-pub fn ruby_advisory(sites: &[Site], base: &str, ruby: &str) -> Vec<Site> {
-    sites.iter().copied().filter(|s| !ruby_problems(*s, base, ruby).is_empty()).collect()
+/// Sites whose limits a ruby exceeds, for the ruby popover's advisory,
+/// which never blocks.
+pub fn ruby_advisory(base: &str, ruby: &str) -> Vec<Site> {
+    Site::ALL.into_iter().filter(|s| !ruby_problems(*s, base, ruby).is_empty()).collect()
 }
 
 fn write_kakuyomu_or_narou(p: &Paragraph, profile: Profile, opts: &ExportOptions, out: &mut String) {
@@ -272,13 +273,8 @@ pub fn check_document(doc_index: usize, d: &Document, profile: Profile, opts: &E
 
 /// Converts a subject (documents in its own order) to one text, joined by the
 /// stitch separator, with what the site's rules find
-/// and the subject's count on `basis`.
-pub fn convert_documents(
-    docs: &[&Document],
-    profile: Profile,
-    opts: &ExportOptions,
-    basis: CountBasis,
-) -> (String, Vec<Problem>, usize) {
+/// and the subject's count.
+pub fn convert_documents(docs: &[&Document], profile: Profile, opts: &ExportOptions) -> (String, Vec<Problem>, usize) {
     let mut lines: Vec<String> = Vec::new();
     let mut problems = Vec::new();
     for (i, d) in docs.iter().enumerate() {
@@ -291,7 +287,7 @@ pub fn convert_documents(
         lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
         problems.extend(check_document(i, d, profile, opts));
     }
-    let chars = docs.iter().map(|d| count::count_document(d).primary(basis)).sum();
+    let chars = docs.iter().map(|d| count::count_document(d).no_whitespace).sum();
     if let Some(site) = profile.site()
         && let Some(kind) = length_problems(site, chars)
     {
@@ -436,7 +432,7 @@ pub struct Member<'a> {
 pub struct OutFile {
     pub name: String,
     pub text: String,
-    /// Its documents' count on the basis asked for.
+    /// Its documents' count.
     pub chars: usize,
     /// What the profile check found. Each problem's `doc` is the
     /// index of a member.
@@ -446,13 +442,7 @@ pub struct OutFile {
 /// The files an export writes: the members cut where the
 /// split says, and each file named by the template. Empty documents are
 /// skipped, and so is a file left with no text.
-pub fn export_files(
-    members: &[Member],
-    profile: Profile,
-    opts: &ExportOptions,
-    files: &Files,
-    basis: CountBasis,
-) -> Vec<OutFile> {
+pub fn export_files(members: &[Member], profile: Profile, opts: &ExportOptions, files: &Files) -> Vec<OutFile> {
     let text = |i: usize| members[i].doc.filter(|d| !d.is_empty());
     let level = files.split.level();
     let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -485,7 +475,7 @@ pub fn export_files(
             }
             lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
             problems.extend(check_document(i, d, profile, opts));
-            chars += count::count_document(d).primary(basis);
+            chars += count::count_document(d).no_whitespace;
         }
         if let Some(site) = profile.site()
             && let Some(kind) = length_problems(site, chars)
@@ -562,7 +552,7 @@ mod tests {
 
     fn conv(s: &str, p: Profile, o: &ExportOptions) -> String {
         let d = read_document(s);
-        convert_documents(&[&d], p, o, CountBasis::All).0
+        convert_documents(&[&d], p, o).0
     }
 
     #[test]
@@ -647,7 +637,7 @@ mod tests {
         let members = manuscript(&docs);
         let o = ExportOptions::default();
         let names = |split| -> Vec<(String, String)> {
-            export_files(&members, Profile::PlainText, &o, &files(split, DEFAULT_TEMPLATE, Titles::Omit), CountBasis::All)
+            export_files(&members, Profile::PlainText, &o, &files(split, DEFAULT_TEMPLATE, Titles::Omit))
                 .into_iter()
                 .map(|f| (f.name, f.text))
                 .collect()
@@ -674,7 +664,7 @@ mod tests {
         let mut members = manuscript(&docs);
         members[4].doc = None;
         let o = ExportOptions::default();
-        let f = export_files(&members, Profile::PlainText, &o, &files(Split::TopLevel, "{n}.txt", Titles::Omit), CountBasis::All);
+        let f = export_files(&members, Profile::PlainText, &o, &files(Split::TopLevel, "{n}.txt", Titles::Omit));
         let got: Vec<(&str, &str)> = f.iter().map(|f| (f.name.as_str(), f.text.as_str())).collect();
         assert_eq!(got, [("01.txt", "あ"), ("02.txt", "い")], "the second chapter has no text left");
     }
@@ -685,16 +675,16 @@ mod tests {
         let members = manuscript(&docs);
         let o = ExportOptions { separator_line: "＊".into(), ..Default::default() };
         let first = |titles| {
-            export_files(&members, Profile::PlainText, &o, &files(Split::TopLevel, "{n}", titles), CountBasis::All)
+            export_files(&members, Profile::PlainText, &o, &files(Split::TopLevel, "{n}", titles))
                 .swap_remove(1)
                 .text
         };
         assert_eq!(first(Titles::File), "第二章\n\nえ");
-        let f = export_files(&members[1..5], Profile::PlainText, &o, &files(Split::One, "{n}", Titles::Every), CountBasis::All);
+        let f = export_files(&members[1..5], Profile::PlainText, &o, &files(Split::One, "{n}", Titles::Every));
         assert_eq!(f[0].text, "第一章\n\n序\n\n＊\n\n第一話\n\nあ\n\n＊\n\n場面\n\nい\n\n＊\n\n第二話\n\nう");
         let doc = read_document("本文");
         let m = [Member { title: "《序》", parent: "", depth: 0, doc: Some(&doc) }];
-        let f = export_files(&m, Profile::Kakuyomu, &o, &files(Split::One, "{n}", Titles::File), CountBasis::All);
+        let f = export_files(&m, Profile::Kakuyomu, &o, &files(Split::One, "{n}", Titles::File));
         assert_eq!(f[0].text, "｜《序》\n\n本文");
     }
 
@@ -710,9 +700,9 @@ mod tests {
         let docs: Vec<Document> = (0..100).map(|i| read_document(&format!("本文{i}"))).collect();
         let m: Vec<Member> = docs.iter().map(|d| Member { title: "同じ", parent: "", depth: 1, doc: Some(d) }).collect();
         let o = ExportOptions::default();
-        let f = export_files(&m, Profile::PlainText, &o, &files(Split::PerDocument, "{title}.txt", Titles::Omit), CountBasis::All);
+        let f = export_files(&m, Profile::PlainText, &o, &files(Split::PerDocument, "{title}.txt", Titles::Omit));
         assert_eq!((f[0].name.as_str(), f[1].name.as_str(), f[99].name.as_str()), ("同じ.txt", "同じ (2).txt", "同じ (100).txt"));
-        let f = export_files(&m, Profile::PlainText, &o, &files(Split::PerDocument, "{n}", Titles::Omit), CountBasis::All);
+        let f = export_files(&m, Profile::PlainText, &o, &files(Split::PerDocument, "{n}", Titles::Omit));
         assert_eq!((f[0].name.as_str(), f[99].name.as_str()), ("001", "100"), "numbers are as wide as the last");
     }
 
@@ -721,7 +711,7 @@ mod tests {
         let docs: Vec<Document> = ["序", "｜一二三四五六七八九十一《じゅういち》", "い", "う", "え", "お"].map(read_document).into();
         let members = manuscript(&docs);
         let o = ExportOptions { crlf: true, bom: true, ..Default::default() };
-        let f = export_files(&members, Profile::Narou, &o, &files(Split::TopLevel, "{n}", Titles::Omit), CountBasis::All);
+        let f = export_files(&members, Profile::Narou, &o, &files(Split::TopLevel, "{n}", Titles::Omit));
         let kinds: Vec<(usize, &ProblemKind)> = f[0].problems.iter().map(|p| (p.doc, &p.kind)).collect();
         assert_eq!(kinds, [(2, &ProblemKind::RubyBaseTooLong { len: 11, max: 10 }), (1, &ProblemKind::TooShort { len: 14, min: 200 })]);
         assert_eq!(f[0].chars, 14, "readings are not counted");
@@ -730,13 +720,21 @@ mod tests {
     }
 
     #[test]
+    fn the_ruby_advisory_names_every_site_whose_limits_a_ruby_exceeds() {
+        assert_eq!(ruby_advisory("一二三四五六七八九十一", "じゅういち"), [Site::Narou]);
+        assert_eq!(ruby_advisory("鏤刻", &"る".repeat(11)), [Site::Narou]);
+        assert_eq!(ruby_advisory(&"字".repeat(21), "じ"), Site::ALL);
+        assert!(ruby_advisory("鏤刻", "るこく").is_empty());
+    }
+
+    #[test]
     fn stitching() {
         let a = read_document("あ");
         let b = read_document("い");
         let e = read_document("");
         let o = ExportOptions::default();
-        assert_eq!(convert_documents(&[&a, &e, &b], Profile::PlainText, &o, CountBasis::All).0, "あ\n\nい");
+        assert_eq!(convert_documents(&[&a, &e, &b], Profile::PlainText, &o).0, "あ\n\nい");
         let o = ExportOptions { separator_line: "＊＊＊".into(), crlf: true, ..Default::default() };
-        assert_eq!(convert_documents(&[&a, &b], Profile::PlainText, &o, CountBasis::All).0, "あ\r\n\r\n＊＊＊\r\n\r\nい");
+        assert_eq!(convert_documents(&[&a, &b], Profile::PlainText, &o).0, "あ\r\n\r\n＊＊＊\r\n\r\nい");
     }
 }

@@ -203,7 +203,7 @@ impl Workspace {
     }
 
     pub(super) fn delete_for_good(&mut self, items: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
-        let (all, open, files, basis) = {
+        let (all, open, files) = {
             let m = self.project.read(cx);
             let p = m.project();
             let trash = p.manifest().trash.clone();
@@ -216,11 +216,11 @@ impl Workspace {
             let (open, closed): (Vec<ItemId>, Vec<ItemId>) =
                 all.iter().filter(|id| p.is_document(id)).cloned().partition(|id| m.open_doc(id).is_some());
             let files: Vec<_> = closed.iter().map(|id| p.body_file(id)).collect();
-            (all, open, files, p.manifest().primary_count)
+            (all, open, files)
         };
         let open_chars: usize = self
             .project
-            .update(cx, |m, cx| open.iter().map(|id| m.counts(id, cx).map_or(0, |c| c.primary(basis))).sum());
+            .update(cx, |m, cx| open.iter().map(|id| m.counts(id, cx).map_or(0, |c| c.no_whitespace)).sum());
         if all.is_empty() {
             self.notices.update(cx, |n, cx| n.text(cx.t("trash.already_empty"), cx));
             return;
@@ -228,7 +228,7 @@ impl Workspace {
         let read = cx.background_spawn(async move {
             files
                 .iter()
-                .filter_map(|f| Some(ruqoku_core::count::count_document(&f.read().ok()?.doc).primary(basis)))
+                .filter_map(|f| Some(ruqoku_core::count::count_document(&f.read().ok()?.doc).no_whitespace))
                 .sum::<usize>()
         });
         cx.spawn_in(window, async move |ws, cx| {

@@ -9,7 +9,6 @@ unit.pages: {en: "{n} pages", ja: "{n}枚"}
 unit.pages.one: {en: "{n} page", ja: "{n}枚"}
 unit.minutes: {en: "{n} min", ja: "{n}分"}
 count.no_whitespace: {en: "Without spaces", ja: "空白を除く"}
-count.all: {en: "All characters", ja: "空白を含む"}
 count.paragraphs: {en: "Paragraphs", ja: "段落"}
 count.paper: {en: "400-character pages", ja: "原稿用紙換算"}
 count.reading: {en: "Reading time", ja: "読了時間"}
@@ -352,7 +351,6 @@ snapshot.reason.recovery: {en: "Before using recovered text", ja: "復旧テキ�
 copy.title: {en: "Copy for posting", ja: "投稿用にコピー"}
 copy.done: {en: "Copied {n} for {profile}", ja: "{profile}用に{n}をコピーしました"}
 copy.nothing: {en: "Open a document first", ja: "先に文書を開いてください"}
-copy.posting_site: {en: "Posting site", ja: "投稿先"}
 export.done: {en: "Exported {n} files to {path} ({profile})", ja: "{path}に{n}個のファイルを書き出しました（{profile}）"}
 export.done.one: {en: "Exported {n} file to {path} ({profile})", ja: "{path}に{n}個のファイルを書き出しました（{profile}）"}
 export.failed: {en: "Could not export: {error}", ja: "書き出せませんでした：{error}"}
@@ -500,8 +498,6 @@ settings.tab_nothing: {en: "Nothing", ja: "なし"}
 settings.project_title: {en: "Title", ja: "タイトル"}
 settings.author: {en: "Author", ja: "著者"}
 settings.default_mode: {en: "Default writing mode", ja: "標準の書字方向"}
-settings.primary_count: {en: "Primary count", ja: "文字数の数え方"}
-settings.posting_site: {en: "Post to {site}", ja: "{site}に投稿する"}
 settings.keep_marks: {en: "Keep explicit marks when posting", ja: "投稿時に傍点の種類を保つ"}
 settings.narou_emphasis: {en: "小説家になろう emphasis character", ja: "小説家になろうの傍点文字"}
 settings.separator_blank: {en: "Blank lines between documents", ja: "文書間の空行"}

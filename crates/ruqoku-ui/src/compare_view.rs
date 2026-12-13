@@ -178,7 +178,6 @@ impl CompareView {
         let p = m.project();
         let open = m.open_doc(&self.item).map(|d| d.read(cx).doc().clone());
         let (file, snaps) = (p.body_file(&self.item), p.snapshots(&self.item));
-        let basis = p.manifest().primary_count;
         let last = self.diff().map(|d| d.read(cx).comparison().clone());
         let older = self.versions.older.id.clone();
         let newer = self.versions.newer.clone();
@@ -194,7 +193,7 @@ impl CompareView {
                         Some(d) => d,
                         None => file.read()?.doc,
                     };
-                    let chars = count::count_document(&current).primary(basis);
+                    let chars = count::count_document(&current).no_whitespace;
                     (current, chars)
                 }
             };

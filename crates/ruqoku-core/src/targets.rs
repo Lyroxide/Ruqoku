@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::buffer::{Cause, Delta};
-use crate::count::{CountBasis, Counts};
+use crate::count::Counts;
 use crate::edit::Change;
 use crate::project::ItemId;
 use crate::text;
@@ -278,7 +278,7 @@ impl TargetStatus {
     }
 }
 
-/// Signed count in both count bases, stored as
+/// Signed count excluding and including whitespace, stored as
 /// `[excluding whitespace, including whitespace]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "[i64; 2]", into = "[i64; 2]")]
@@ -289,13 +289,6 @@ pub struct DualCount {
 
 impl DualCount {
     pub const ZERO: Self = DualCount { no_whitespace: 0, all: 0 };
-
-    pub fn primary(self, basis: CountBasis) -> i64 {
-        match basis {
-            CountBasis::NoWhitespace => self.no_whitespace,
-            CountBasis::All => self.all,
-        }
-    }
 
     pub fn add(&mut self, other: DualCount) {
         self.no_whitespace += other.no_whitespace;
@@ -313,7 +306,7 @@ impl DualCount {
     }
 }
 
-/// Unsigned count in both count bases, stored as
+/// Unsigned count excluding and including whitespace, stored as
 /// `[excluding whitespace, including whitespace]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "[usize; 2]", into = "[usize; 2]")]
@@ -324,13 +317,6 @@ pub struct DualUnsigned {
 
 impl DualUnsigned {
     pub const ZERO: Self = DualUnsigned { no_whitespace: 0, all: 0 };
-
-    pub fn primary(self, basis: CountBasis) -> usize {
-        match basis {
-            CountBasis::NoWhitespace => self.no_whitespace,
-            CountBasis::All => self.all,
-        }
-    }
 
     pub fn add(&mut self, other: DualUnsigned) {
         self.no_whitespace += other.no_whitespace;
@@ -377,7 +363,7 @@ fn count_clusters(clusters: &[&str]) -> DualUnsigned {
     DualUnsigned { no_whitespace, all }
 }
 
-/// Counts of characters inserted and removed by one or more changes in both count bases.
+/// Counts of characters inserted and removed by one or more changes, excluding and including whitespace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DiffCounts {
     pub inserted: DualUnsigned,
@@ -393,7 +379,7 @@ impl DiffCounts {
     }
 }
 
-/// Counts characters inserted and removed for one [`Change`] in both count bases,
+/// Counts characters inserted and removed for one [`Change`], excluding and including whitespace,
 /// ignoring line breaks and span-only changes.
 pub fn change_diff_counts(change: &Change) -> DiffCounts {
     let mut start = 0;
@@ -698,8 +684,8 @@ pub struct Stats {
 }
 
 impl Stats {
-    pub fn avg_doc_length(&self, basis: CountBasis) -> usize {
-        if self.documents == 0 { 0 } else { self.counts.primary(basis) / self.documents }
+    pub fn avg_doc_length(&self) -> usize {
+        if self.documents == 0 { 0 } else { self.counts.no_whitespace / self.documents }
     }
 
     /// Estimated reading time in minutes, rounded up.
@@ -1247,15 +1233,14 @@ mod tests {
     #[test]
     fn stats_averages_and_reading_time() {
         let empty = Stats::default();
-        assert_eq!(empty.avg_doc_length(CountBasis::NoWhitespace), 0);
+        assert_eq!(empty.avg_doc_length(), 0);
         assert_eq!(empty.reading_minutes(500), 0);
 
         let stats = Stats {
             counts: Counts { no_whitespace: 1001, all: 1200, paragraphs: 10, paper_lines: 60 },
             documents: 4,
         };
-        assert_eq!(stats.avg_doc_length(CountBasis::NoWhitespace), 250);
-        assert_eq!(stats.avg_doc_length(CountBasis::All), 300);
+        assert_eq!(stats.avg_doc_length(), 250, "whitespace is not counted");
         assert_eq!(stats.reading_minutes(500), 3);
         assert_eq!(stats.reading_minutes(1001), 1);
         assert_eq!(stats.reading_minutes(0), 1001);

@@ -1992,10 +1992,9 @@ impl Pane {
         if !self.is_continuous() {
             return self.item_count(cx);
         }
-        let basis = self.project.read(cx).project().manifest().primary_count;
         let mut total = 0;
         for id in self.source_items(cx) {
-            total += self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().primary(basis);
+            total += self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().no_whitespace;
         }
         (total, None)
     }
@@ -2003,8 +2002,7 @@ impl Pane {
     /// The count and target of the document at the caret, in either view.
     pub fn item_count(&self, cx: &mut App) -> (usize, Option<DocumentTarget>) {
         let Some(id) = self.item().cloned() else { return (0, None) };
-        let basis = self.project.read(cx).project().manifest().primary_count;
-        let count = self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().primary(basis);
+        let count = self.project.update(cx, |p, cx| p.counts(&id, cx)).unwrap_or_default().no_whitespace;
         (count, self.project.read(cx).project().item(&id).and_then(|it| it.target))
     }
 
@@ -2095,13 +2093,12 @@ impl Pane {
                 .into_any_element();
         }
         if !editor.read(cx).selection().is_empty() {
-            let basis = self.project.read(cx).project().manifest().primary_count;
             let e = editor.read(cx);
             let mut counts = Counts::default();
             for (src, r) in e.selected_ranges(cx) {
                 counts.add(&count::count_range(e.source(src).read(cx).doc(), r.start, r.end));
             }
-            let text = lang.t_args("count.selection_of", &[("n", &lang.format_chars(counts.primary(basis)))]);
+            let text = lang.t_args("count.selection_of", &[("n", &lang.format_chars(counts.no_whitespace))]);
             return div().child(text).into_any_element();
         }
         let (total, doc_target) = self.count(cx);
