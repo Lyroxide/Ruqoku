@@ -7397,7 +7397,7 @@ fn focus_page(cx: &mut TestAppContext, win: &Win, config: &Path) -> (gpui_kit::W
         cx.set_global(files);
         cx.set_global(ruqoku_ui::focus::Presets::load(config.join("focus")));
     });
-    let page = cx.open_window(size(px(900.0), px(2400.0)), |w, cx| SettingsPage::new(None, w, cx));
+    let page = cx.open_window(size(px(900.0), px(3200.0)), |w, cx| SettingsPage::new(None, w, cx));
     page.update(cx, |p, w, cx| p.set_category(Category::Focus, w, cx)).unwrap();
     let sw = Win { window: page.into(), ws: win.ws.clone() };
     cx.run_until_parked();
@@ -7459,23 +7459,90 @@ fn a_copy_of_a_built_in_preset_is_saved_and_worn_by_focus_mode(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_built_in_preset_cannot_be_changed(cx: &mut TestAppContext) {
+fn a_built_in_preset_shows_its_settings_but_cannot_change_them(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
     let config = tempfile::TempDir::new().unwrap();
     let (page, sw) = focus_page(cx, &win, config.path());
+    gpui_kit::VisualTestContext::from_window(sw.window, cx).simulate_accessibility_activation();
     page.update(cx, |p, _, cx| p.select_preset("mist", cx)).unwrap();
     sw.with(cx, frame);
-    assert!(page.read_with(cx, |p, _| p.preset_name_field().is_none()).unwrap());
-    assert!(!sw.shown(cx, "pwidth-plus"), "nothing to change it with");
+    assert!(page.read_with(cx, |p, _| p.preset_name_field().is_none()).unwrap(), "no field to type a name in");
+    let rows = ["pname", "ptext", "ppaper", "pbackdrop", "pfit", "pimgdim", "pblur", "pwidth", "popacity", "pmargin"];
+    for row in rows.into_iter().chain(["pfont", "psize", "plsp", "ptypewriter", "pdim"]) {
+        let selector: &'static str = Box::leak(format!("row-{row}").into_boxed_str());
+        assert!(sw.shown(cx, selector), "{row} shows the preset's value");
+    }
+    let json = sw.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
+    for value in ["#23272E", "#F5F7FA", "72%", "Same as editor"] {
+        assert!(json.contains(value), "Mist's {value} is shown");
+    }
+    // A control's properties in the tree, which offer Click while it can be used.
+    let clickable = |json: &str, label: &str| {
+        let at = json.find(&format!("\"label\": \"{label}\"")).unwrap_or_else(|| panic!("{label} is in the tree"));
+        let aria = &json[json[..at].rfind('{').unwrap()..];
+        aria[..aria.find('}').unwrap()].contains("\"Click\"")
+    };
+    let typewriter = cx.update(|cx| cx.t("settings.typewriter"));
+    for control in ["Width: increase", "Margins: decrease", "Contain", "Line", typewriter.as_str()] {
+        assert!(!clickable(&json, control), "{control} is disabled");
+    }
+    assert!(clickable(&json, "Duplicate to edit"));
+    sw.click_on(cx, "pwidth-plus");
+    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve("mist").paper_width), 40);
+    assert!(!sw.shown(cx, "pbackdrop-choose") && !sw.shown(cx, "pwidth-reset"));
     let changed = cx.update(|cx| ruqoku_ui::focus::update_presets(cx, |p| p.update("mist", |p| p.paper_width = 60)));
     assert!(!changed);
     flush_app_files(cx);
     assert!(!config.path().join("focus").join("presets.toml").exists());
 
-    page.update(cx, |p, _, cx| p.duplicate_preset("mist", cx)).unwrap();
-    sw.with(cx, frame);
+    sw.click_on(cx, "focus-duplicate-edit");
+    let copy = page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap();
+    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve(&copy).name.clone()), "Mist copy");
     assert!(page.read_with(cx, |p, _| p.preset_name_field().is_some()).unwrap());
-    assert!(sw.shown(cx, "pwidth-plus"), "a copy can be changed");
+    sw.click_on(cx, "pwidth-plus");
+    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve(&copy).paper_width), 41, "a copy can be changed");
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_new_preset_starts_as_paper_and_can_be_changed(cx: &mut TestAppContext) {
+    use ruqoku_core::focus::FocusPresets;
+    let (_f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (page, sw) = focus_page(cx, &win, config.path());
+    let selected = |cx: &mut TestAppContext| page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap();
+    let preset = |cx: &mut TestAppContext, id: &str| cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve(id).clone());
+    let preview = |cx: &mut TestAppContext| {
+        page.read_with(cx, |p, cx| p.preset_preview().read(cx).look().cloned()).unwrap().expect("a look")
+    };
+    assert!(!sw.shown(cx, "focus-delete"), "a built-in preset can't be deleted");
+    sw.click_on(cx, "focus-new");
+    let new = selected(cx);
+    let p = preset(cx, &new);
+    assert_eq!((p.name.as_str(), p.is_built_in()), ("New preset", false), "shown to edit");
+    let field = page.read_with(cx, |p, _| p.preset_name_field().cloned()).unwrap().expect("a name to type");
+    assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "New preset");
+    assert!(sw.shown(cx, "focus-preset-4") && sw.shown(cx, "focus-delete"), "after the built-in ones");
+    assert_eq!(preview(cx).ink, ruqoku_editor::Look::from(&p).ink, "the preview wears it");
+    sw.click_on(cx, "pwidth-plus");
+    assert_eq!(preset(cx, &new).paper_width, 41);
+    assert_eq!(preview(cx).line_length, 41, "and shows a change at once");
+    sw.click_on(cx, "focus-new");
+    let second = selected(cx);
+    assert_eq!(preset(cx, &second).name, "New preset 2");
+
+    sw.click_on(cx, "focus-preset-1");
+    assert_eq!(selected(cx), "night");
+    assert_eq!(preview(cx).paper, ruqoku_editor::Look::from(&preset(cx, "night")).paper);
+    sw.click_on(cx, "focus-duplicate");
+    let copy = selected(cx);
+    assert_eq!(preset(cx, &copy).name, "Night copy", "Duplicate still copies the one shown");
+    flush_app_files(cx);
+    let (saved, problem) = FocusPresets::load_from(&config.path().join("focus").join("presets.toml"));
+    assert!(problem.is_none(), "{problem:?}");
+    let names: Vec<&str> = saved.user().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["New preset", "New preset 2", "Night copy"]);
     sw.with(cx, |w, _| w.remove_window());
     win.close(cx);
 }
@@ -7634,14 +7701,30 @@ fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext
     let selected = |cx: &mut TestAppContext| page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap();
     let default = |cx: &mut TestAppContext| cx.update(|cx| ruqoku_ui::focus::preset(cx).id.clone());
     assert!(!sw.shown(cx, "focus-default-reset"), "Paper is the default to begin with");
+    let new = page.update(cx, |p, _, cx| p.new_preset(cx)).unwrap();
+    sw.with(cx, frame);
     sw.click_on(cx, "focus-preset-0");
-    for (keys, want) in [("down", "night"), ("end", "mist"), ("down", "mist"), ("home", "paper"), ("down down", "terminal")]
-    {
+    // Four presets to a row: the built-in ones, then the new one alone.
+    let keys = [
+        ("right", "night"),
+        ("end", new.as_str()),
+        ("right", new.as_str()),
+        ("up", "paper"),
+        ("down", new.as_str()),
+        ("left", "mist"),
+        ("up", "mist"),
+        ("home", "paper"),
+        ("right", "night"),
+        ("down", new.as_str()),
+        ("home right right", "terminal"),
+    ];
+    for (keys, want) in keys {
         sw.press(cx, keys);
         assert_eq!(selected(cx), want, "{keys}");
     }
     sw.with(cx, |w, cx| {
-        w.focus_next(cx);
+        // Make default stands before the presets.
+        w.focus_prev(cx);
         let enter = Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap();
         let down = gpui_kit::KeyDownEvent { keystroke: enter.clone(), is_held: false, prefer_character_input: false };
         w.dispatch_event(down.to_platform_input(), cx);

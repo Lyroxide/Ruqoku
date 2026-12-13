@@ -310,6 +310,19 @@ impl FocusPresets {
         Some(id)
     }
 
+    /// Adds a preset of the user's with Paper's look, named "New preset" in
+    /// `lang`, or "New preset 2" and on when that name is taken. Returns its id.
+    pub fn create(&mut self, lang: Lang) -> String {
+        let base = lang.t("focus.new_preset");
+        let name = (1..)
+            .map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") })
+            .find(|name| self.all().all(|p| p.display_name(lang) != *name))
+            .expect("some number is free");
+        let id = if self.get("preset").is_none() { "preset".to_string() } else { self.fresh_id("preset") };
+        self.user.push(FocusPreset { id: id.clone(), name, ..FocusPreset::default() });
+        id
+    }
+
     /// An id no preset has: `base` without a number of its own, then one.
     fn fresh_id(&self, base: &str) -> String {
         let stem = base.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-');
@@ -569,6 +582,26 @@ mod tests {
         assert_eq!(ps.resolve(&again).name, "夜 のコピー copy");
         assert_eq!(ps.duplicate("gone", Lang::En), None);
         assert_eq!(ps.user().len(), 3);
+    }
+
+    #[test]
+    fn a_new_preset_looks_like_paper_under_a_free_name() {
+        let mut ps = FocusPresets::default();
+        let id = ps.create(Lang::En);
+        let new = ps.resolve(&id).clone();
+        assert_eq!((id.as_str(), new.name.as_str()), ("preset", "New preset"));
+        assert!(!new.is_built_in());
+        assert_eq!(FocusPreset { id: "paper".into(), name: String::new(), ..new }, BUILT_IN[0], "Paper's look");
+        assert!(ps.update(&id, |p| p.paper_width = 30), "it can be changed");
+
+        let second = ps.create(Lang::En);
+        assert_eq!((second.as_str(), ps.resolve(&second).name.as_str()), ("preset-2", "New preset 2"));
+        let ja = ps.create(Lang::Ja);
+        assert_eq!((ja.as_str(), ps.resolve(&ja).name.as_str()), ("preset-3", "新しいプリセット"));
+        ps.update(&id, |p| p.name = "Mine".into());
+        let fourth = ps.create(Lang::En);
+        assert_eq!(ps.resolve(&fourth).name, "New preset", "a name given back is used again");
+        assert_eq!(ps.user().len(), 4);
     }
 
     #[test]

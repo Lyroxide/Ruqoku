@@ -1224,10 +1224,12 @@ focus.text_size: {en: "Text size: {percent}", ja: "文字の大きさ：{percent
 focus.default: {en: "Default", ja: "既定"}
 focus.make_default: {en: "Make default", ja: "既定にする"}
 focus.duplicate: {en: "Duplicate", ja: "複製"}
+focus.new_preset: {en: "New preset", ja: "新しいプリセット"}
+focus.duplicate_to_edit: {en: "Duplicate to edit", ja: "複製して編集"}
 focus.delete: {en: "Delete", ja: "削除"}
 focus.delete_confirm: {en: "Delete the preset “{name}”?", ja: "プリセット「{name}」を削除しますか？"}
 focus.built_in: {en: "Built in", ja: "組み込み"}
-focus.built_in_hint: {en: "Built-in presets can't be changed. Duplicate one to make your own.", ja: "組み込みのプリセットは変更できません。複製して自分のプリセットを作ってください。"}
+focus.built_in_hint: {en: "Built-in presets can't be changed.", ja: "組み込みのプリセットは変更できません。"}
 focus.name: {en: "Name", ja: "名前"}
 focus.text_colour: {en: "Text colour", ja: "文字の色"}
 focus.paper_colour: {en: "Paper colour", ja: "用紙の色"}

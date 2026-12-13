@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// own text and the start screen's display title. Each is a file and the
 /// text of its line.
 const ALLOWED: &[(&str, &str)] = &[
-    ("settings_page/presets.rs", ".text_size(px(11.0))"),
+    ("settings_page/presets.rs", ".text_size(px(14.0))"),
     ("web_view.rs", ".text_size(px(size))"),
     ("start.rs", ".text_size(px(56.))"),
 ];

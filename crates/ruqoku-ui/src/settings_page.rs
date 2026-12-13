@@ -243,6 +243,8 @@ pub struct SettingsPage {
     preset_editor: Option<presets::PresetEditor>,
     preset_error: Option<String>,
     preset_list: FocusHandle,
+    /// A sample of writing in the shown preset's look.
+    preset_preview: Entity<EditorView>,
     /// The writing mode of the active pane, which a preset's "Same as
     /// editor" follows.
     pane_mode: Option<WritingMode>,
@@ -470,6 +472,7 @@ impl SettingsPage {
             preset_editor: None,
             preset_error: None,
             preset_list: cx.focus_handle().tab_stop(true),
+            preset_preview: fonts::sample_view(WritingMode::Vertical, window, cx),
             pane_mode: None,
             show_all_system_fonts: false,
             font_validation: None,
@@ -1156,6 +1159,19 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, i32, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
+        Self::stepper_in(id, name, value, false, cx, on)
+    }
+
+    /// A [`stepper`](Self::stepper) that shows its value, and, `disabled`,
+    /// takes no steps.
+    fn stepper_in(
+        id: &str,
+        name: &str,
+        value: String,
+        disabled: bool,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, i32, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
         let on2 = on.clone();
         let lang = cx.lang();
         let c = chrome(cx);
@@ -1170,6 +1186,7 @@ impl SettingsPage {
                     .ghost()
                     .size(scale::PAGE_SEGMENT)
                     .icon_tip(IconName::Minus, lang.t_args("settings.decrease", &[("name", name)]))
+                    .disabled(disabled)
                     .on_click(cx.listener(move |this, _, _, cx| on(this, -1, cx))),
             )
             .child(
@@ -1187,6 +1204,7 @@ impl SettingsPage {
                     .justify_center()
                     .whitespace_nowrap()
                     .ui_page()
+                    .when(disabled, |d| d.text_color(c.muted))
                     .child(value),
             )
             .child(
@@ -1196,6 +1214,7 @@ impl SettingsPage {
                     .ghost()
                     .size(scale::PAGE_SEGMENT)
                     .icon_tip(IconName::Plus, lang.t_args("settings.increase", &[("name", name)]))
+                    .disabled(disabled)
                     .on_click(cx.listener(move |this, _, _, cx| on2(this, 1, cx))),
             )
             .into_any_element()
