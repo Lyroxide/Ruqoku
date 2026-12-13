@@ -13,7 +13,7 @@ Other keys that help you move around:
 
 - **Ctrl+P** opens **Quick open**, which finds a document by its title.
 - **Tab** and **Shift+Tab** move between the controls of the start screen, Settings, the inspector and dialogs.
-- In the editor, **Tab** types instead of moving the focus. What it types is set in **Settings > Typing assists > Tab inserts**. **Nothing** makes it type nothing.
+- In the editor, **Tab** types instead of moving the focus. What it types is set in **Settings > Writing > Tab inserts**. **Nothing** makes it type nothing.
 - In the project tree and the outline, the arrow keys move between items. **Enter** opens one, **F2** renames it and **Delete** moves it to the trash.
 - In the cards view, the arrow keys move between cards and **Ctrl+Enter** opens one. **Enter** adds a new card after the selected one.
 - To move from the editor to the project tree, run a tree command such as **Next item** from the command palette. The keyboard goes to the tree, and the tree appears if it was hidden.
@@ -72,7 +72,7 @@ Ruqoku reads the setting when it starts. If you change it while Ruqoku is open, 
 
 ## Stop the caret blinking
 
-To keep the caret solid, turn off **Settings > Editor > Caret blink**. This setting is separate from reduced motion. When the caret blinks, it stays solid while you type. In the same section, **Caret width** makes the caret up to 4 px wide, and **Highlight the current line** marks the line that holds the caret.
+To keep the caret solid, turn off **Settings > Editor > Caret blink**. This setting is separate from reduced motion. When the caret blinks, it stays solid while you type. In the same group, **Caret width** makes the caret up to 4 px wide, and **Highlight the current line** marks the line that holds the caret.
 
 ## Contrast and colour
 
@@ -94,7 +94,7 @@ Colour is never the only sign of something:
 
 The interface follows the display scale of your system. Its text sizes have no setting of their own.
 
-To change the editor's text for good, set **Settings > Editor > Size**, from 10 to 48 px. Vertical and horizontal writing each keep their own size. **Line spacing**, **Letter spacing** and **Line length** are in the same section.
+To change the editor's text for good, set **Settings > Editor > Size**, from 10 to 48 px. Vertical and horizontal writing each keep their own size. **Line spacing**, **Letter spacing** and **Line length** are beside it, under **Size and spacing**.
 
 To zoom one pane's text:
 

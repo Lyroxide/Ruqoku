@@ -272,11 +272,14 @@ macOSでは、エディタの次のショートカットが、CommandとOption�
 
 ## 設定
 
-設定画面で働きます。検索欄に入力している間は、最初の **Esc** で検索が消えます。
+設定画面で働きます。検索欄に文字があるときは、最初の **Esc** で検索が消えます。[設定](../settings/)を参照してください。
 
-| コマンド | ショートカット |
-|---|---|
-| 設定を閉じる | **Esc** |
+| コマンド | ショートカット | macOS |
+|---|---|---|
+| 設定を検索 | **Ctrl+F** |  |
+| 次の設定タブ | **Ctrl+Page Down**、**Ctrl+Tab** | **Control+Page Down**、**Control+Tab** |
+| 前の設定タブ | **Ctrl+Page Up**、**Ctrl+Shift+Tab** | **Control+Page Up**、**Control+Shift+Tab** |
+| 設定を閉じる | **Esc** |  |
 
 ## ルビ入力欄
 

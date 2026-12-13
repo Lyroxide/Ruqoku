@@ -272,11 +272,14 @@ These work in the command palette, quick open and the other lists you choose fro
 
 ## Settings
 
-This works on the Settings page. While you type in the search field, the first **Esc** clears the search.
+These work on the Settings page. While the search field holds text, the first **Esc** clears the search. See [Settings](../settings/).
 
-| Command | Shortcut |
-|---|---|
-| Close settings | **Esc** |
+| Command | Shortcut | macOS |
+|---|---|---|
+| Search settings | **Ctrl+F** |  |
+| Next settings tab | **Ctrl+Page Down**, **Ctrl+Tab** | **Control+Page Down**, **Control+Tab** |
+| Previous settings tab | **Ctrl+Page Up**, **Ctrl+Shift+Tab** | **Control+Page Up**, **Control+Shift+Tab** |
+| Close settings | **Esc** |  |
 
 ## Ruby box
 

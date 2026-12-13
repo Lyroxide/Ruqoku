@@ -28,7 +28,7 @@ This is the folder of the sample project, *Shiomachi Station*, with one item sho
 
 | File or folder | What it holds |
 |---|---|
-| `project.ruqoku` | The project settings: title, author, default writing mode, primary count, posting and export choices, targets, labels, statuses, keywords and custom fields. It also names the items that are **Manuscript**, **Research** and **Trash**. A folder is a Ruqoku project when it holds this file. |
+| `project.ruqoku` | The project settings: title, author, default writing mode, posting and export choices, targets, labels, statuses, keywords and custom fields. It also names the items that are **Manuscript**, **Research** and **Trash**. A folder is a Ruqoku project when it holds this file. |
 | `collections.toml` | Your collections. |
 | `.gitignore` | One line, `.ruqoku/`, so that git leaves out the hidden folder. |
 | `items/` | One folder for each item in the tree. |

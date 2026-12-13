@@ -42,7 +42,7 @@ Ruqoku takes a snapshot by itself before an operation that changes a lot of text
 | **Before using recovered text** | Using text recovered after Ruqoku stopped unexpectedly. See [Saving and recovery](../saving/). |
 | **First edit of the day** | Your first change to a document each day, when the setting below is on |
 
-**Settings > Snapshots** has two settings:
+**Settings > General** has two settings under **Snapshots**:
 
 - **Take an automatic snapshot at the first edit of each day** is off at first.
 - **Automatic snapshots kept per document** is 20 at first, and can be from 1 to 999. When a document has more automatic snapshots than this, the oldest automatic ones are deleted.

@@ -3,11 +3,15 @@ title: Privacy
 description: What Ruqoku sends over the network and when, what it never does, what stays on your computer, and what its log records.
 ---
 
-Ruqoku works on your computer. It has no account and collects nothing about you or your writing. It goes on the network only when you ask it to fetch a web page. This page lists every case, and what the log records.
+Ruqoku works on your computer. It has no account and collects nothing about you or your writing. It goes on the network only when you ask it to fetch a web page or to check for updates. This page lists every case, and what the log records.
 
 ## When Ruqoku uses the network
 
-Ruqoku makes a request only to save a web page for reading offline, in these cases:
+Ruqoku makes a request only to save a web page for reading offline, or to check for updates when you ask.
+
+### Save a web page
+
+Ruqoku saves a web page in these cases:
 
 - You add a page with **File > Add web page…** or from the tree's menu.
 - You paste one or more web addresses into the tree with **Ctrl+V**.
@@ -26,6 +30,17 @@ As with any visit, the site sees your network address and the time of the reques
 
 Reading a saved page makes no request. Its pictures come only from the copy in the project folder.
 
+### Check for updates
+
+Ruqoku checks for a new version only when you choose **Check for updates** in **Settings > General**, under **About**. It then makes one request to GitHub, for `https://api.github.com/repos/Lyroxide/Ruqoku/releases/latest`. GitHub answers with the number of the latest release and the address of its page.
+
+- Nothing from your projects or settings goes with the request.
+- Like a capture, it names Ruqoku and its version as the program asking, and nothing else. It sends no cookies and keeps none.
+- It follows at most five redirects. It stops after 15 seconds and reads at most 1 MB of the answer.
+- Ruqoku compares the number with its own version and shows the result under **Updates**. It downloads nothing.
+
+GitHub sees your network address and the time of the request.
+
 ## Links that open in your browser
 
 Some links open in your web browser:
@@ -33,7 +48,8 @@ Some links open in your web browser:
 - **Open original in browser** for a saved web page
 - A link that you click in a saved web page
 - A link to a website in this guide
-- **Releases** and **Source code** in **Help > About Ruqoku**
+- **Download**, and the **Open** buttons of **Release notes** and **Source code**, under **About** in **Settings > General**
+- **Profile** and **All contributors** under **Team** in **Settings > General**
 
 Ruqoku hands the address to the browser you use, and the browser makes the request with its own settings. Only `http` and `https` addresses open.
 
@@ -41,7 +57,7 @@ Ruqoku hands the address to the browser you use, and the browser makes the reque
 
 - It has no account, sign-in or licence check.
 - It sends no usage statistics and no crash reports.
-- It doesn't check for updates or update itself. To get a new version, choose **Help > About Ruqoku > Releases**, which opens the download page in your browser.
+- It doesn't check for updates by itself, and it never updates itself. To look for a new version, choose **Check for updates** in **Settings > General**. When one is out, **Download** opens its page in your browser.
 - It never goes on the network by itself, when it starts or at any time after.
 - It doesn't sync or upload your projects. A project stays where you put it.
 

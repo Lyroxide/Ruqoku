@@ -205,7 +205,7 @@ Undo for text works per document in the editor. See [Writing Japanese](../writin
 
 ## Change what each row shows
 
-In [Settings](../settings/), under **Structure views**:
+In [Settings](../settings/), on the **Views** tab under **Tree**:
 
 - **Label colour** shows a label's colour on the **Icon** or as a **Row tint**.
 - **Badge at the end of each row** shows **None**, the status, the **Character count** of the item and everything under it, or **Target progress**. For targets, see [Targets and statistics](../targets/).

@@ -18,7 +18,7 @@ On Linux, Ruqoku reaches the input method in one of two ways:
 
 Fonts belong to Ruqoku on each computer, not to a project. When the font you chose isn't on this computer, a notice says **System font “…” is not installed; using the default font**, and Ruqoku uses its default font.
 
-- Install the font on this computer, or import its file in **Settings > Fonts**. An imported font is copied into Ruqoku's font folder.
+- Install the font on this computer, or import its file in **Settings > Editor**, under **Imported fonts**. An imported font is copied into Ruqoku's font folder.
 - Or choose one of the bundled fonts, which every copy of Ruqoku has.
 
 If a notice says **Skipped unreadable font file:** and a file name, a file in Ruqoku's font folder can't be read. Delete that file from the `fonts` folder in Ruqoku's settings folder, then import the original font again. See [Fonts](../fonts/).
@@ -88,7 +88,7 @@ The current log is `ruqoku.log`. Older ones are `ruqoku.log.1` to `ruqoku.log.4`
 
 Report a problem on the [issue page](https://github.com/Lyroxide/Ruqoku/issues). Include these details:
 
-- Your Ruqoku version, from **Help > About Ruqoku**
+- Your Ruqoku version, which **Help > About Ruqoku** shows under **About** in **Settings > General**
 - Your system and its version
 - For a typing problem, your input method
 - The steps that show the problem, what you expected and what happened

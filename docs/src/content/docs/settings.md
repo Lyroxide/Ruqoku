@@ -1,22 +1,27 @@
 ---
 title: Settings
-description: Every setting in Ruqoku, section by section, with what it does and its default.
+description: Every setting in Ruqoku, tab by tab, with what it does and its default.
 ---
 
-Settings holds the choices that shape how Ruqoku looks and behaves. Most of them belong to the application and apply to every project on this computer. The **Project** section and the project targets belong to the open project and are saved with it. This page goes through the sections in the order Settings lists them.
+Settings holds the choices that shape how Ruqoku looks and behaves. Most of them belong to the application and apply to every project on this computer. The **Project** tab and the project targets belong to the open project and are saved with it. This page goes through the tabs in the order Settings shows them.
 
 ## Open Settings
 
 - Choose **File > Settings** or press **Ctrl+,**. This works on the start screen too. On macOS, **Ruqoku > Settings** also opens it.
-- Choose **Project > Project settings** to open the **Project** section.
-- Choose **Project > Targets** to open the **Targets** section.
-- Choose **Help > Keyboard shortcuts** to open the **Keyboard** section.
+- Choose **Project > Project settings** to open the **Project** tab.
+- Choose **Project > Targets** to open the **Targets** tab.
+- Choose **Help > Keyboard shortcuts** to open the **Keyboard** tab.
+- Choose **Help > About Ruqoku** to open the **General** tab at **About**. On macOS, **Ruqoku > About Ruqoku** does the same.
 
-Settings takes the place of the project or the start screen in the window. The sections are listed on the left. To find a setting, type in **Search settings** above the list. The search matches English and Japanese names and shows every section that has a match.
+Settings takes the place of the project or the start screen in the window. At the top are **Back**, the search field and the tabs: **General**, **Editor**, **Writing**, **Views**, **Targets**, **Focus mode**, **Keyboard** and **Project**. The chosen tab shows its settings below, in titled groups. When the window is too narrow for the names of the tabs, the tabs show only their icons. Point at an icon to see its name.
+
+To change tabs from the keyboard, press **Ctrl+Page Down** or **Ctrl+Tab** for the next tab, and **Ctrl+Page Up** or **Ctrl+Shift+Tab** for the previous one. After the last tab comes the first. On macOS, these keys use Control, not Command.
+
+To find a setting, press **Ctrl+F** or click **Search settings**, and type. The search looks in every tab and matches English and Japanese names. It lists what it finds under the name of each tab. When the title of a group matches, the whole group is shown.
 
 A change applies and is saved as soon as you make it. A setting you changed shows **Reset to default**, an arrow before its control. Choose it to go back to the default.
 
-To close Settings, press **Esc** or choose **Close settings** in the title bar. While you type in the search field, the first **Esc** clears the search instead.
+To close Settings, choose **Back** or press **Esc**. While the search field holds text, the first **Esc** clears the search instead.
 
 ## Where settings are kept
 
@@ -32,20 +37,69 @@ The project settings are in the project's `project.ruqoku` file. See [The projec
 
 ## General
 
+### Interface
+
 | Setting | What it does | Default |
 |---|---|---|
 | **Interface language** | Shows menus, dialogs and this guide in **English** or **日本語**. The start screen has the same choice. Names a project already holds, such as **Manuscript**, stay as written. | The system's language: Japanese if the system uses Japanese, otherwise English |
-| **Reopen last project on launch** | Opens the most recent project when Ruqoku starts, if its folder still exists. Off, Ruqoku starts on the start screen. | On |
-| **Accent colour** | Colours buttons, selections, switches, focus rings and links. The choices are **Blue**, **Indigo**, **Purple**, **Pink**, **Vermilion**, **Orange**, **Green** and **Teal**. | **Vermilion** |
 | **Theme** | **Follow system**, **Light** or **Dark**, for the whole interface. | **Follow system** |
+| **Accent colour** | Colours buttons, selections, switches, focus rings and links. The choices are **Blue**, **Indigo**, **Purple**, **Pink**, **Vermilion**, **Orange**, **Green** and **Teal**. | **Vermilion** |
 
-## Editor
-
-The first row, **Settings for**, chooses **Vertical** or **Horizontal**. The font and the rows below it down to **Shorten lines to fit the window** apply to that writing mode only, so each mode keeps its own values.
+### Startup
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Font** | The typeface of the text. See [Fonts](../fonts/). | Noto Serif JP |
+| **Reopen last project on launch** | Opens the most recent project when Ruqoku starts, if its folder still exists. Off, Ruqoku starts on the start screen. | On |
+
+### Snapshots
+
+See [Snapshots and compare](../snapshots/).
+
+| Setting | What it does | Default |
+|---|---|---|
+| **Take an automatic snapshot at the first edit of each day** | Saves a snapshot of a document before you first change it each day. | Off |
+| **Automatic snapshots kept per document** | How many automatic snapshots each document keeps, from 1 to 999. | 20 |
+
+### About
+
+The group starts with Ruqoku's seal, its name and its version, such as **Version 0.1.0**. The rows below it are these:
+
+| Row | What it does |
+|---|---|
+| **Updates** | **Check for updates** asks GitHub for the latest release. The line under **Updates** gives the answer, such as **Up to date, checked just now**. When a newer release is out, the line reads **Ruqoku 0.2.0 is available**, for example, and **Download** opens that release's page in your browser. |
+| **Release notes** | **Open** shows what changed in each release, in your browser. |
+| **Source code** | **Open** shows Ruqoku's source code on GitHub, in your browser. |
+| **Licence** | Ruqoku is free software under GPL-3.0-or-later. The licence texts and credits come with Ruqoku. |
+| **Bundled fonts** | The fonts that come with Ruqoku, all under SIL OFL 1.1. See [Fonts](../fonts/). |
+
+Ruqoku checks for updates only when you choose **Check for updates**. It never checks by itself and never updates itself. [Privacy](../privacy/) says what the check sends.
+
+If the check fails, the line starts with **Couldn't check:** and gives the reason, such as **GitHub can't be reached**. **No release found** means GitHub has no published release to name.
+
+### Team
+
+**Team** lists the people who make Ruqoku. **Profile** opens a person's GitHub profile in your browser. **All contributors** opens the list of everyone who has worked on Ruqoku's code.
+
+## Editor
+
+The first row, **Settings for**, chooses **Vertical** or **Horizontal**. Under it, a preview shows a few paragraphs of sample text, with ruby and dialogue. The editor draws the preview in that writing mode, with the font, size and spacing of that mode and the editor palette of the current theme. A change below shows in the preview at once.
+
+The **Font** and **Size and spacing** groups apply to the chosen writing mode only, so each mode keeps its own values.
+
+### Font
+
+**In use** names the font of the chosen writing mode. Under it are **Search fonts** and the font list. The list has one row for each family, and each name is drawn in its own typeface. The rows are in three sections: **Bundled**, **Imported** and **System**. Choose a row to use that font.
+
+| Setting | What it does | Default |
+|---|---|---|
+| **In use** | The typeface of the text. See [Fonts](../fonts/). | Noto Serif JP |
+| **Show all families** | Off, the **System** section lists only the families that hold every hiragana, katakana and JIS level-1 kanji. On, it lists every family. | Off each time Settings opens |
+| **Weight** | Shown when the chosen system family has more than one weight. Chooses the weight to use. | The weight nearest to Regular |
+
+### Size and spacing
+
+| Setting | What it does | Default |
+|---|---|---|
 | **Size** | The text size, from 10 to 48 px. | 20 px vertical, 18 px horizontal |
 | **Line spacing** | The distance from one line to the next, as a multiple of the text size, from 1.5 to 3.0. | 1.8 vertical, 2.0 horizontal |
 | **Letter spacing** | Extra space between characters, as a share of the text size, from 0 to 0.20. | 0.00 |
@@ -73,7 +127,13 @@ The palette is the page and ink colours of the editor. You choose one for each t
 | **Show invisible characters** | Draws faint marks for spaces, tabs and paragraph ends. **View > Show or hide invisible characters** switches it too. | Off |
 | **Show full-width spaces only** | Draws faint boxes for full-width spaces and nothing else. | Off |
 
-## Typesetting
+### Imported fonts
+
+**Add font…** imports a font file. Each font you imported is listed in its own typeface, with **Remove**. [Fonts](../fonts/) explains importing.
+
+## Writing
+
+### Typesetting
 
 | Setting | What it does | Default |
 |---|---|---|
@@ -83,9 +143,9 @@ The palette is the page and ink colours of the editor. You choose one for each t
 | **Standard emphasis mark (vertical)** | The mark that standard emphasis shows in vertical writing, out of ten marks. | **Filled sesame** ﹅ |
 | **Standard emphasis mark (horizontal)** | The mark that standard emphasis shows in horizontal writing. | **Filled dot** • |
 
-## Typing assists
+### Typing assists
 
-These settings change what happens as you type. [Writing Japanese](../writing/) explains each assist. A project can use its own copy of them, set in the **Project** section.
+These settings change what happens as you type. [Writing Japanese](../writing/) explains each assist. A project can use its own copy of them, set in the **Project** tab.
 
 | Setting | Default |
 |---|---|
@@ -100,32 +160,35 @@ These settings change what happens as you type. [Writing Japanese](../writing/) 
 | **Closing brackets to watch** | 」』 |
 | **Tab inserts** | **Full-width space** |
 
-## Structure views
+## Views
 
 These settings change the Continuous view, the Cards view and the tree. See [Views](../views/) and [The project tree](../project-tree/).
 
+### Continuous
+
 | Setting | What it does | Default |
 |---|---|---|
-| **Show document titles between documents** | In the Continuous view, shows each document's title where it starts. | On |
-| **Boundary between documents** | In the Continuous view, a **Line** between documents, or **Extra space only**. | **Line** |
+| **Show document titles between documents** | Shows each document's title where it starts. | On |
+| **Boundary between documents** | A **Line** between documents, or **Extra space only**. | **Line** |
 | **Clicking a document in the tree scrolls to it in the continuous view** | When the active pane shows that document in the Continuous view, a click in the tree scrolls to it instead of opening it alone. | On |
+
+### Cards
+
+| Setting | What it does | Default |
+|---|---|---|
 | **Card label colour** | Shows a card's label colour as a **Stripe** along one edge, or as a **Card tint** over the whole card. | **Stripe** |
 | **Row direction** | Fills the Cards grid **Left to right** or **Right to left**. | **Left to right** |
-| **Label colour** | In the tree, shows an item's label colour on its **Icon**, or as a **Row tint**. | **Icon** |
-| **Badge at the end of each row** | What the tree shows at the end of each row: **None**, the **Character count**, the status, or **Target progress**. The status choice takes the name the project gives that field. | **None** |
 
-## Snapshots
-
-See [Snapshots and compare](../snapshots/).
+### Tree
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Take an automatic snapshot at the first edit of each day** | Saves a snapshot of a document before you first change it each day. | Off |
-| **Automatic snapshots kept per document** | How many automatic snapshots each document keeps, from 1 to 999. | 20 |
+| **Label colour** | Shows an item's label colour on its **Icon**, or as a **Row tint**. | **Icon** |
+| **Badge at the end of each row** | What the tree shows at the end of each row: **None**, the **Character count**, the status, or **Target progress**. The status choice takes the name the project gives that field. | **None** |
 
 ## Targets
 
-The first four settings belong to the application. **Project targets** belong to the open project and need one to be open. [Targets and statistics](../targets/) explains them.
+The first group belongs to the application. **Project targets** belong to the open project and need one to be open. [Targets and statistics](../targets/) explains them.
 
 | Setting | Default |
 |---|---|
@@ -141,27 +204,32 @@ The first four settings belong to the application. **Project targets** belong to
 
 ## Focus mode
 
-This section lists the focus-mode presets and edits the one you select. **Paper**, **Night**, **Terminal** and **Mist** are built in and can't be changed. **Duplicate** one to make your own, **Make default** to use it in focus mode, and **Delete** to remove one you made. A preset sets the text and paper colours, the paper's width, opacity and margins, the font, size and line spacing, typewriter scrolling, dimming, and the backdrop. [Focus mode](../focus-mode/) explains each one.
+This tab shows the focus-mode presets as cards. Each card has a picture of the preset's page and its name, and marks a built-in preset **Built in** and your default preset **Default**. Click a card to select that preset.
 
-## Fonts
+Above the cards are **New preset**, **Duplicate**, **Make default** and, for a preset you made, **Delete**. **Preview** shows sample text in the selected preset's look, on its backdrop. Below it are the preset's settings, in the groups **Appearance**, **Paper** and **Text**. A preset sets the text and paper colours, the backdrop, the paper's width, opacity and margins, the font, size and line spacing, typewriter scrolling, and dimming.
 
-This section imports fonts and lists the ones you imported. [Fonts](../fonts/) explains it.
+**Paper**, **Night**, **Terminal** and **Mist** are built in. They show every setting with its value, but the settings can't be changed. **Duplicate to edit** makes a copy that you can change. [Focus mode](../focus-mode/) explains each setting.
 
 ## Keyboard
 
-This section is the shortcut editor. [Keyboard shortcuts](../shortcuts/) explains it.
+This tab is the shortcut editor. [Keyboard shortcuts](../shortcuts/) explains it.
 
 ## Project
 
-These settings belong to the open project and are saved in its `project.ruqoku`. Without an open project the section says **Open a project to change its settings**.
+These settings belong to the open project and are saved in its `project.ruqoku`. Without an open project the tab says **Open a project to change its settings**.
+
+### Details
 
 | Setting | What it does | Default |
 |---|---|---|
 | **Title** | The project's name. It appears in the search field at the top of the window and in the list of recent projects. It can't be empty. | The title you gave the project |
 | **Author** | Your name, kept with the project. | Empty |
 | **Default writing mode** | The writing mode documents open in. **Ctrl+Shift+T** switches a pane to the other one. | The mode you chose when you created the project |
-| **Primary count** | Whether counts and targets count **Without spaces** or **All characters**. | **Without spaces** |
-| **Post to カクヨム**, **Post to 小説家になろう** | Puts that site first when you copy for posting. The ruby box then warns when a reading breaks that site's ruby rules. | Off |
+
+### Export and posting
+
+| Setting | What it does | Default |
+|---|---|---|
 | **Keep explicit marks when posting** | When you copy for posting, writes an emphasis mark other than the standard one, such as ●, as that mark instead of the site's usual emphasis. | Off |
 | **小説家になろう emphasis character** | The character that stands for an emphasis mark in text for 小説家になろう. | **Middle dot** ・ |
 | **Blank lines between documents** | Blank lines between documents when you copy or export several, from 0 to 5. | 1 |
@@ -169,6 +237,10 @@ These settings belong to the open project and are saved in its `project.ruqoku`.
 
 [Copying and exporting](../export/) explains the posting and export settings.
 
-Under **Typing assists**, **Use application defaults** is on at first. Turn it off to give this project its own copy of the typing assists. Changes to the copy affect only this project.
+### Typing assists
 
-The section ends with the lists of labels, statuses and keywords, and with **Custom fields**. [Planning](../planning/) explains them.
+**Use application defaults** is on at first. Turn it off to give this project its own copy of the typing assists. Changes to the copy affect only this project.
+
+### Labels, statuses, keywords and custom fields
+
+The tab ends with the lists of labels, statuses and keywords, and with **Custom fields**. [Planning](../planning/) explains them.

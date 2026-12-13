@@ -42,7 +42,7 @@ The Continuous view shows every document in a folder or a selection as one text,
 - Press **Alt+Page Down** or **Alt+Page Up** to move the caret to the start of the next or previous document.
 - The status bar shows how many documents the view holds and which one the caret is in.
 
-In [Settings](../settings/), under **Structure views**, **Show document titles between documents** turns the titles on or off, and **Boundary between documents** draws a **Line** or leaves **Extra space only**.
+In [Settings](../settings/), on the **Views** tab under **Continuous**, **Show document titles between documents** turns the titles on or off, and **Boundary between documents** draws a **Line** or leaves **Extra space only**.
 
 ## Plan scenes in Cards
 
@@ -88,7 +88,7 @@ Choose the arrangement from the **Layout** button in the pane's header, or from 
 
 The same menu sets the **Aspect ratio** (3:2, 4:3, 1:1 or 5:3) and the **Spacing** (**Compact**, **Normal** or **Wide**). Drag the **Width** slider to make cards wider or narrower. Size and spacing apply to every pane in the project. Each pane keeps its own arrangement.
 
-In [Settings](../settings/), under **Structure views**, **Card label colour** shows a label as a **Stripe** or a **Card tint**. **Row direction** sets whether cards run **Left to right** or **Right to left**.
+In [Settings](../settings/), on the **Views** tab under **Cards**, **Card label colour** shows a label as a **Stripe** or a **Card tint**. **Row direction** sets whether cards run **Left to right** or **Right to left**.
 
 ### Reorder cards in the grid
 

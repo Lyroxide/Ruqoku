@@ -64,14 +64,20 @@ Your default preset is the one focus mode opens with. Set it from the bar's **Ap
 ## Make your own preset
 
 1. Open **Settings > Focus mode**, or choose **Edit presets…** in the bar's **Appearance** menu.
-2. Select a preset in the list and click **Duplicate**. The copy is called, for example, "Paper copy".
-3. Change the copy's settings below the list. Each change takes effect at once.
+2. Click **New preset**. The new preset looks like Paper and is called **New preset**. To start from another preset instead, select its card and click **Duplicate**. The copy is called, for example, "Paper copy".
+3. Change the preset's settings below **Preview**. Each change takes effect at once, and **Preview** shows it.
 
-Click **Make default** to open focus mode with the selected preset. Click **Delete** to remove one of your presets, and confirm. If it was your default, Paper becomes the default.
+The presets are cards, four to a row. Each card has a picture of the preset's page and its name. It also says **Built in** for a built-in preset, and **Default** for your default. To select a preset, click its card. When the cards have the focus, the arrow keys, **Home** and **End** select a preset too.
+
+**Preview** shows sample text with ruby and dialogue, in the selected preset's colours, font and backdrop. It uses the writing mode of the active pane, or the project's default writing mode.
+
+A built-in preset shows every setting with its value, but you can't change them. Click **Duplicate to edit** to make a copy that you can change.
+
+Click **Make default** to open focus mode with the selected preset. While your default isn't Paper, **Reset to default** beside **Make default** makes Paper the default again. Click **Delete** to remove one of your presets, and confirm. If it was your default, Paper becomes the default.
 
 Each setting has a reset button that returns it to Paper's value.
 
-### Colours and backdrop
+### Appearance
 
 | Setting | What it does |
 |---|---|

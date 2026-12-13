@@ -99,7 +99,7 @@ Every item with the first keyword gets the second one instead, and the first key
 
 ## Define custom fields
 
-Custom fields are your own metadata, such as a scene's date in the story or its location. They are in the **Custom fields** section at the end of **Settings > Project**.
+Custom fields are your own metadata, such as a scene's date in the story or its location. They are under **Custom fields**, at the end of **Settings > Project**.
 
 1. Click **Add custom field** and choose a type: **Text**, **Number**, **Date**, **Checkbox** or **Choice**.
 2. A field called **New field** appears. Type its name in **Field name**.

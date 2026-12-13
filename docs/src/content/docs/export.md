@@ -53,7 +53,7 @@ Two settings in **Settings > Project** change how emphasis is written:
 3. Choose a profile in the list with **Up** and **Down**, then press **Enter**. Press **Esc** to cancel.
 4. Paste the text into the site's editor, and check it in the site's own preview before you publish.
 
-The list shows the sites you post to first, marked **Posting site**. The profile you used last is selected.
+The list shows the profiles in the order of the table above, and the profile you used last is selected.
 
 A notice confirms the copy, such as **Copied 3,200 chars for カクヨム**. When the checks below find problems, the notice lists up to 20 of them and stays until you close it. Click a problem to go to its place in the text.
 
@@ -76,11 +76,9 @@ Ruqoku checks the text against the rules of the site the profile is for. A probl
 
 Each problem is reported in words, such as **Ruby base longer than 10 characters**.
 
-The length checks count the whole copy, or each exported file, on the project's primary count. See [Targets and statistics](../targets/). The plain-text profiles have no checks.
+The length checks count the characters of the whole copy, or of each exported file, without spaces. See [Targets and statistics](../targets/). The plain-text profiles have no checks.
 
-### Choose the sites you post to
-
-Turn on **Post to カクヨム** or **Post to 小説家になろう** in **Settings > Project**. The site then comes first in the copy list and in the export dialog. When a ruby passes the site's limits, the ruby box warns you, for example **Exceeds the ruby limits of 小説家になろう**. See [Writing Japanese](../writing/).
+The ruby box checks a reading against the ruby limits of both sites as you type it. When the base or the reading goes over a site's limits, the box says so, for example **Exceeds the ruby limits of 小説家になろう**. See [Writing Japanese](../writing/).
 
 ## Export text files
 

@@ -12,18 +12,7 @@ Every character you see counts once, even one made of several code points, such 
 - Line breaks between paragraphs never count.
 - Ruby counts its base text only. In `｜潮待《しおまち》` the count is 2, for 潮待. The reading and the notation marks don't count.
 - Emphasis doesn't change the count. 明日 with emphasis dots is 2 characters.
-- Spaces, including the full-width space that indents a paragraph, count only when the primary count includes them.
-
-### Choose the primary count
-
-**Settings > Project > Primary count** decides which figure the app uses for targets, the status bar, the tree, the session and the writing history. It applies to the open project.
-
-| Primary count | What it counts |
-|---|---|
-| **Without spaces** | Every character except spaces, full-width spaces and tabs. This is the default. |
-| **All characters** | Every character, spaces included. |
-
-The statistics always show both figures.
+- Spaces, full-width spaces and tabs never count. Neither does the full-width space that indents a paragraph.
 
 ### What the manuscript count includes
 
@@ -44,7 +33,7 @@ The inspector's **Metadata** tab has the same **Target** field, and an **Upper l
 ### Where a document's progress shows
 
 - The status bar shows the count, the target, a bar and a percentage.
-- The tree can end each row with the percentage. Choose **Target progress** in **Settings > Structure views > Badge at the end of each row**. **Character count** shows each item's characters there instead, its contents included.
+- The tree can end each row with the percentage. Choose **Target progress** in **Settings > Views > Badge at the end of each row**. **Character count** shows each item's characters there instead, its contents included.
 - Cards and the outline show a bar for each document with a target. See [Views](../views/).
 - The bar of [focus mode](../focus-mode/) shows the count and the target.
 
@@ -109,13 +98,12 @@ The table has a column for the **Manuscript**, for the **Document** the active p
 
 | Row | What it shows |
 |---|---|
-| **Without spaces** | Characters, spaces left out. |
-| **All characters** | Characters, spaces included. |
+| **Characters** | Characters, spaces left out. |
 | **Paragraphs** | Paragraphs that are not empty. |
 | **400-character pages** | Pages of Japanese manuscript paper, 20 lines of 20 characters. Each paragraph starts a new line, and an empty paragraph takes one line. |
 | **Documents** | Documents and folders with text. |
-| **Average length** | The primary count divided by the number of documents. |
-| **Reading time** | The characters without spaces divided by your reading speed, rounded up to a minute. |
+| **Average length** | The characters divided by the number of documents. |
+| **Reading time** | The characters divided by your reading speed, rounded up to a minute. |
 
 Set the reading speed in **Settings > Targets > Reading speed (chars/min)**. It is 500 at first and goes from 100 to 5,000.
 
@@ -125,7 +113,7 @@ The buttons at the bottom open the **Writing history** and **Configure targets�
 
 ## Look back at the writing history
 
-Choose **Project > Writing history** to see every day you wrote in this project. All figures use the primary count.
+Choose **Project > Writing history** to see every day you wrote in this project. Its figures leave out spaces, like every count in Ruqoku.
 
 - **Current streak** and **Longest streak** count writing days in a row. A day counts when you added at least one character. A day that is not one of your writing days doesn't break a streak, and today doesn't break it before you start.
 - **Average per writing day** and **Average active time** are taken over the days you wrote.
