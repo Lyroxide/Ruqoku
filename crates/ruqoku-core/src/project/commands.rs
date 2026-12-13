@@ -91,7 +91,7 @@ pub enum Place {
     LastIn(ItemId),
 }
 
-/// The keyboard moves of TR-6.
+/// The keyboard moves of an item among its siblings and levels in the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nudge {
     /// Before the previous sibling.
@@ -104,27 +104,27 @@ pub enum Nudge {
     Outdent,
 }
 
-/// A change to item properties (§7), applied to every item given.
+/// A change to item properties, applied to every item given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MetaChange {
     Title(String),
     Label(Option<String>),
     Status(Option<String>),
     Keywords(Vec<String>),
-    /// Adds one keyword to each item, keeping the others it has (SH-9).
+    /// Adds one keyword to each item, keeping the others it has.
     AddKeyword(String),
-    /// Takes one keyword off each item that has it (SH-9).
+    /// Takes one keyword off each item that has it.
     RemoveKeyword(String),
     IncludeInExport(bool),
     IndentAssist(IndentAssist),
     Target(Option<DocumentTarget>),
     /// Gives each item a target of this many characters, keeping its upper
-    /// limit where that is at or above the target. 0 clears the target (OL-5).
+    /// limit where that is at or above the target. 0 clears the target.
     TargetChars(usize),
-    /// Converts a folder to a document or back (§3.2). Only those two kinds
+    /// Converts a folder to a document or back. Only those two kinds
     /// convert, and nothing else about the item changes.
     Kind(ItemKind),
-    /// Sets or clears a project-defined custom field (§7.4, MD-6).
+    /// Sets or clears a project-defined custom field.
     Custom { field: String, value: Option<CustomValue> },
 }
 
@@ -178,7 +178,7 @@ pub struct Outcome {
     /// Every item that changed.
     pub items: Vec<ItemId>,
     /// The texts it wrote. A document open in a pane takes its new text from
-    /// here and starts a fresh history (ED-54); the files hold them already.
+    /// here and starts a fresh history; the files hold them already.
     pub texts: Vec<(ItemId, TextKind, Text)>,
 }
 
@@ -190,7 +190,7 @@ pub enum ValueKind {
 }
 
 /// The current texts of the documents to merge, in the order of
-/// [`Project::merge_plan`] (ED-45).
+/// [`Project::merge_plan`].
 #[derive(Clone, Debug, Default)]
 pub struct MergeInput {
     pub bodies: Vec<Document>,
@@ -198,7 +198,7 @@ pub struct MergeInput {
     pub notes: Vec<String>,
 }
 
-/// One item's part in a replace in project (SR-5): its new title, and each
+/// One item's part in a replace in project: its new title, and each
 /// text it changes, as (kind, text now, text after).
 #[derive(Clone, Debug)]
 pub struct Replacement {
@@ -286,7 +286,7 @@ impl Project {
     }
 
     /// The raw member list of manual collection `id`, trashed members
-    /// included (CL-6), for a transaction to change.
+    /// included, for a transaction to change.
     pub(super) fn manual_members_mut(&mut self, id: &str) -> Result<&mut Vec<ItemId>, StoreError> {
         let col = self.collections.collections.iter_mut().find(|c| c.id == id).ok_or(StoreError::UnknownValue)?;
         let CollectionKind::Manual { items } = &mut col.kind else {
@@ -636,7 +636,7 @@ impl Project {
         Ok(out)
     }
 
-    /// Items in tree order, each once, leaving out any that do not exist (TR-5).
+    /// Items in tree order, each once, leaving out any that do not exist.
     pub fn in_tree_order(&self, ids: &[ItemId]) -> Vec<ItemId> {
         let mut v: Vec<ItemId> = Vec::new();
         for id in ids {
@@ -679,13 +679,13 @@ impl Project {
         Ok(())
     }
 
-    /// Whether an item of `kind` can go at `place`, and why not (§3.3).
+    /// Whether an item of `kind` can go at `place`, and why not.
     pub fn check_place(&self, kind: ItemKind, place: &Place) -> Result<(), StoreError> {
         let (parent, _) = self.locate(place, &[])?;
         self.check_container(&parent, [kind])
     }
 
-    /// Creates an item at `place` (TR-3). It starts empty: its text file is
+    /// Creates an item at `place`. It starts empty: its text file is
     /// written with its first text.
     pub fn create_item(&mut self, kind: ItemKind, title: &str, place: Place) -> Result<ItemId, StoreError> {
         let (id, changed) = self.run(|p| p.create_in(kind, title, &place))?;
@@ -707,12 +707,12 @@ impl Project {
         Ok(id)
     }
 
-    /// Renames an item (TR-2). The fixed roots keep their names (§3.3).
+    /// Renames an item. The fixed roots keep their names.
     pub fn rename(&mut self, id: &ItemId, title: &str) -> Result<(), StoreError> {
         self.set_meta(std::slice::from_ref(id), MetaChange::Title(title.to_string()))
     }
 
-    /// Applies one property change to every item in `ids` as one command (SH-9, MD-9).
+    /// Applies one property change to every item in `ids` as one command.
     pub fn set_meta(&mut self, ids: &[ItemId], change: MetaChange) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| p.set_meta_in(ids, &change))?;
         self.record(ids.first().cloned(), changed);
@@ -817,7 +817,7 @@ impl Project {
         Ok(())
     }
 
-    /// Moves items, with their descendants, to `place` (TR-4, TR-5). Items
+    /// Moves items, with their descendants, to `place`. Items
     /// inside another moved item move with it; the rest keep their tree order.
     /// An item moved out of the trash is restored there.
     pub fn move_items(&mut self, ids: &[ItemId], place: Place) -> Result<(), StoreError> {
@@ -826,7 +826,7 @@ impl Project {
         Ok(())
     }
 
-    /// Stores freeform card positions for `container` on each item (CD-7, §19.5).
+    /// Stores freeform card positions for `container` on each item.
     pub fn set_card_positions(&mut self, container: &str, positions: &[(ItemId, CardPos)]) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| {
             for (id, _) in positions {
@@ -845,7 +845,7 @@ impl Project {
         Ok(())
     }
 
-    /// Reorders every direct child of `parent` to match `order` (CD-7).
+    /// Reorders every direct child of `parent` to match `order`.
     pub fn reorder_children(&mut self, parent: &ItemId, order: &[ItemId]) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| {
             if !p.items.contains_key(parent) {
@@ -882,7 +882,7 @@ impl Project {
     }
 
     /// Moves `ids` (when `place` is given) and applies `changes` in one atomic,
-    /// single-undo transaction (CD-8).
+    /// single-undo transaction.
     pub fn move_and_set_meta(
         &mut self,
         ids: &[ItemId],
@@ -935,7 +935,7 @@ impl Project {
         Ok(())
     }
 
-    /// The place items dropped on `target` go (TR-4): beside it, or into it
+    /// The place items dropped on `target` go: beside it, or into it
     /// at the end. Dropped after an expanded item with children, they go
     /// first among those children, which is where the line is drawn.
     pub fn drop_place(&self, target: &ItemId, at: DropAt, expanded: bool) -> Option<Place> {
@@ -951,7 +951,7 @@ impl Project {
         })
     }
 
-    /// The place a keyboard move takes an item to, if it can move (TR-6).
+    /// The place a keyboard move takes an item to, if it can move.
     pub fn nudge_place(&self, id: &ItemId, nudge: Nudge) -> Option<Place> {
         let parent = self.items.get(id)?.parent.clone()?;
         let sibs = self.children(&parent);
@@ -964,7 +964,7 @@ impl Project {
         }
     }
 
-    /// Moves items to the trash with their descendants (TR-10). The trash
+    /// Moves items to the trash with their descendants. The trash
     /// remembers where each came from.
     pub fn move_to_trash(&mut self, ids: &[ItemId]) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| p.trash_in(ids))?;
@@ -1030,11 +1030,11 @@ impl Project {
         Ok(())
     }
 
-    /// Splits a document at `at` (ED-43, ED-44): the text from `at` on moves
+    /// Splits a document at `at`: the text from `at` on moves
     /// into a new document placed directly after it, at the same level,
     /// titled `title`. `current` is the document's text now. An automatic
-    /// snapshot is taken first (ED-46); the new document's text is written
-    /// before the original is shortened (AS-15). The outcome's subject is
+    /// snapshot is taken first; the new document's text is written
+    /// before the original is shortened. The outcome's subject is
     /// the new document.
     pub fn split(&mut self, id: &ItemId, current: &Document, at: Pos, title: &str) -> Result<Outcome, StoreError> {
         let it = self.items.get(id).ok_or(StoreError::NoSuchItem)?;
@@ -1059,7 +1059,7 @@ impl Project {
     }
 
     /// The documents a merge of `ids` joins, in tree order, the survivor
-    /// first (ED-45). One document merges with its next sibling.
+    /// first. One document merges with its next sibling.
     pub fn merge_plan(&self, ids: &[ItemId]) -> Result<Vec<ItemId>, StoreError> {
         let mut plan = self.top_level(ids)?;
         if plan.len() != ids.iter().collect::<std::collections::HashSet<_>>().len() {
@@ -1090,11 +1090,11 @@ impl Project {
         Ok(plan)
     }
 
-    /// Merges the documents of `plan` into the first (ED-45). Texts are
+    /// Merges the documents of `plan` into the first. Texts are
     /// joined with one blank line between them, keywords are united, and the
     /// others' children move to the end of the survivor's; the others, now
     /// empty of children, go to the trash with their texts unchanged. An
-    /// automatic snapshot of every document is taken first (ED-46).
+    /// automatic snapshot of every document is taken first.
     pub fn merge(&mut self, plan: &[ItemId], input: MergeInput) -> Result<Outcome, StoreError> {
         if self.merge_plan(plan)? != plan
             || [input.bodies.len(), input.synopses.len(), input.notes.len()] != [plan.len(); 3]
@@ -1137,8 +1137,7 @@ impl Project {
         Ok(self.finish(op, changed, undo, Outcome { subject: Some(survivor), items, texts }))
     }
 
-    /// Adds a label, status or keyword with a fresh ID and returns the ID
-    /// (MD-1, MD-3, MD-4).
+    /// Adds a label, status or keyword with a fresh ID and returns the ID.
     pub fn add_value(&mut self, kind: ValueKind, name: &str, color: &str) -> String {
         let id = crate::util::new_ulid().to_lowercase();
         let (name, color, id2) = (name.to_string(), color.to_string(), id.clone());
@@ -1150,8 +1149,8 @@ impl Project {
         id
     }
 
-    /// How many items have each label, status or keyword of `kind`, by ID
-    /// (MD-5). Items in the trash count: deleting or merging the value
+    /// How many items have each label, status or keyword of `kind`, by ID.
+    /// Items in the trash count: deleting or merging the value
     /// changes them too.
     pub fn value_usage(&self, kind: ValueKind) -> HashMap<String, usize> {
         let mut usage = HashMap::new();
@@ -1170,7 +1169,7 @@ impl Project {
         usage
     }
 
-    /// Renames a label, status or keyword (MD-1, MD-3, MD-5). Items name it
+    /// Renames a label, status or keyword. Items name it
     /// by ID, so every item that has it shows the new name and only the
     /// manifest is written. A name another of its kind has is refused.
     pub fn rename_value(&mut self, kind: ValueKind, id: &str, name: &str) -> Result<(), StoreError> {
@@ -1199,7 +1198,7 @@ impl Project {
         }
     }
 
-    /// Recolours a label or keyword (MD-1, MD-4) to `color`, `#RRGGBB`.
+    /// Recolours a label or keyword to `color`, `#RRGGBB`.
     /// Statuses have no colour.
     pub fn recolor_value(&mut self, kind: ValueKind, id: &str, color: &str) -> Result<(), StoreError> {
         match self.manifest.values(kind).iter().find(|(v, _, _)| *v == id) {
@@ -1215,8 +1214,8 @@ impl Project {
         Ok(())
     }
 
-    /// Moves a label, status or keyword to place `to` in its list (MD-1,
-    /// MD-3); past the end is the end.
+    /// Moves a label, status or keyword to place `to` in its list; past the
+    /// end is the end.
     pub fn move_value(&mut self, kind: ValueKind, id: &str, to: usize) -> Result<(), StoreError> {
         let values = self.manifest.values(kind);
         let from = values.iter().position(|(v, _, _)| *v == id).ok_or(StoreError::UnknownValue)?;
@@ -1236,7 +1235,7 @@ impl Project {
         Ok(())
     }
 
-    /// Deletes a label, status or keyword (MD-1, MD-5): every item that has
+    /// Deletes a label, status or keyword: every item that has
     /// it loses it.
     pub fn remove_value(&mut self, kind: ValueKind, id: &str) -> Result<(), StoreError> {
         self.value_exists(kind, id)?;
@@ -1257,7 +1256,7 @@ impl Project {
         )
     }
 
-    /// Merges keyword `from` into keyword `into` (MD-5): each item that has
+    /// Merges keyword `from` into keyword `into`: each item that has
     /// `from` has `into` in its place, once, and `from` is deleted.
     pub fn merge_keywords(&mut self, from: &str, into: &str) -> Result<(), StoreError> {
         self.value_exists(ValueKind::Keyword, from)?;
@@ -1336,7 +1335,7 @@ impl Project {
         Ok(())
     }
 
-    /// Adds a custom field with a fresh ID and returns its ID (MD-6).
+    /// Adds a custom field with a fresh ID and returns its ID.
     pub fn add_custom_field(&mut self, name: &str, kind: CustomFieldType) -> Result<String, StoreError> {
         let name = name.trim();
         if name.is_empty() {
@@ -1353,7 +1352,7 @@ impl Project {
         Ok(id)
     }
 
-    /// Renames a custom field (MD-8). Items reference it by ID, so only the
+    /// Renames a custom field. Items reference it by ID, so only the
     /// manifest is written and item values stay intact.
     pub fn rename_custom_field(&mut self, id: &str, name: &str) -> Result<(), StoreError> {
         let name = name.trim();
@@ -1402,7 +1401,7 @@ impl Project {
     }
 
     /// Deletes a custom field and removes its values from all items in one
-    /// journaled operation (MD-8, AS-15, AS-16). Clears tree undo/redo history.
+    /// journaled operation. Clears tree undo/redo history.
     pub fn remove_custom_field(&mut self, id: &str) -> Result<(), StoreError> {
         if self.manifest.custom_field(id).is_none() {
             return Err(StoreError::UnknownValue);
@@ -1429,7 +1428,7 @@ impl Project {
         )
     }
 
-    /// Adds an option to a `Choice` custom field and returns its ID (MD-6).
+    /// Adds an option to a `Choice` custom field and returns its ID.
     pub fn add_choice_option(
         &mut self,
         field_id: &str,
@@ -1558,7 +1557,7 @@ impl Project {
     }
 
     /// Deletes an option from a `Choice` custom field and clears it from every
-    /// item that holds it in one journaled operation (AS-15, AS-16).
+    /// item that holds it in one journaled operation.
     pub fn remove_choice_option(&mut self, field_id: &str, opt_id: &str) -> Result<(), StoreError> {
         match self.manifest.custom_field(field_id) {
             Some(CustomField { kind: CustomFieldKind::Choice(opts), .. })
@@ -1587,7 +1586,7 @@ impl Project {
         )
     }
 
-    /// Deletes everything in the trash for good (§3.3), after the writer
+    /// Deletes everything in the trash for good, after the writer
     /// confirmed. Each item's folder goes, snapshots included, as one
     /// operation. The tree's undo history is cleared, since it may name
     /// them. Returns how many items went.
@@ -1598,7 +1597,7 @@ impl Project {
     }
 
     /// Deletes items in the trash for good, each with its descendants,
-    /// after the writer confirmed (§4.3 "Delete permanently"). It is written
+    /// after the writer confirmed ("Delete permanently"). It is written
     /// and clears the undo history as [`Self::empty_trash`] does. Returns how
     /// many items went.
     pub fn delete_from_trash(&mut self, ids: &[ItemId]) -> Result<usize, StoreError> {
@@ -1639,8 +1638,8 @@ impl Project {
         gone.len()
     }
 
-    /// Creates one text document per imported part at `place`, in order
-    /// (EX-10), as one command written as one operation. Undo moves them to
+    /// Creates one text document per imported part at `place`, in order,
+    /// as one command written as one operation. Undo moves them to
     /// the trash. The outcome lists the new documents.
     pub fn import_documents(&mut self, docs: Vec<(String, Document)>, place: Place) -> Result<Outcome, StoreError> {
         if docs.is_empty() {
@@ -1663,7 +1662,7 @@ impl Project {
         Ok(self.finish(Operation::journaled(&self.root, "import"), changed, Vec::new(), done))
     }
 
-    /// Replaces a document's text with a snapshot's (SN-5), after taking an
+    /// Replaces a document's text with a snapshot's, after taking an
     /// automatic snapshot of `current`, its text now. Undoable.
     pub fn restore_snapshot(&mut self, id: &ItemId, current: &Document, snapshot: Document) -> Result<Outcome, StoreError> {
         let it = self.items.get(id).ok_or(StoreError::NoSuchItem)?;
@@ -1681,7 +1680,7 @@ impl Project {
 
 impl Project {
     /// The items a duplicate of `ids` copies, in tree order: each item with
-    /// its descendants, an item inside another given one once (§4.3). The
+    /// its descendants, an item inside another given one once. The
     /// caller reads their texts for [`Self::duplicate`]. Roots, items in the
     /// trash, and images and web pages, whose files are not copied yet, are
     /// refused.
@@ -1704,7 +1703,7 @@ impl Project {
         Ok(plan)
     }
 
-    /// Duplicates items with their descendants (§4.3). Each copy goes
+    /// Duplicates items with their descendants. Each copy goes
     /// directly after its original and is titled by `copy_title`; the
     /// copies of its descendants keep their titles. A copy keeps its
     /// original's label, status, keywords and other properties, and takes
@@ -1765,10 +1764,10 @@ impl Project {
         Ok(id)
     }
 
-    /// Replace in project (SR-5): the titles and texts of several items
+    /// Replace in project: the titles and texts of several items
     /// change at once. An automatic snapshot of every body that changes is
-    /// taken first (SN-3); the whole is one journaled operation (AS-15,
-    /// AS-16) and one step on the tree's undo stack, which puts back every
+    /// taken first; the whole is one journaled operation
+    /// and one step on the tree's undo stack, which puts back every
     /// title and text. Nothing changes when one item cannot take its part.
     pub fn replace_in_project(&mut self, items: &[Replacement]) -> Result<Outcome, StoreError> {
         for r in items {
@@ -1847,7 +1846,7 @@ fn join_plain(parts: &[String]) -> String {
     parts.join("\n\n")
 }
 
-/// The title a split takes from the selected text (ED-44): trimmed, on one
+/// The title a split takes from the selected text: trimmed, on one
 /// line, at most 60 characters.
 pub fn title_from_selection(s: &str) -> String {
     let one_line = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");

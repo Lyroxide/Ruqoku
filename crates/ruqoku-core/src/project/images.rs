@@ -1,5 +1,5 @@
-//! Image items' pictures in the store (§12.2, §19.5): adding them, where
-//! each is read from, and the thumbnails cached for cards (RS-5).
+//! Image items' pictures in the store: adding them, where
+//! each is read from, and the thumbnails cached for cards.
 
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
@@ -17,7 +17,7 @@ use crate::save_queue::{Content, Folder, SaveQueue};
 /// How much of a linked file is read at first to tell its format.
 const HEAD: usize = 64 * 1024;
 
-/// A picture to add (RS-2), checked when made (RS-5): bytes to copy into the
+/// A picture to add, checked when made: bytes to copy into the
 /// project, or a file to link.
 pub struct NewImage {
     title: String,
@@ -82,12 +82,12 @@ fn read_capped(file: File) -> Result<Vec<u8>, ImageError> {
 }
 
 /// Where an image item's picture is read from, resolved so that any thread
-/// can read it (AR-22).
+/// can read it.
 #[derive(Clone, Debug)]
 pub struct ImageSource {
     /// The picture's file: the copy in the item's folder, or the linked file.
     pub path: PathBuf,
-    /// The picture is a file outside the project (RS-2).
+    /// The picture is a file outside the project.
     pub linked: bool,
     dir: PathBuf,
     thumbnails: PathBuf,
@@ -97,9 +97,9 @@ pub struct ImageSource {
 
 impl ImageSource {
     /// The picture's bytes. A copy is never read through a link, its own or
-    /// its folder's (SP-6, PF-17); a linked file is followed, as the one
+    /// its folder's; a linked file is followed, as the one
     /// file outside the project that is read. A copy still being written is
-    /// read as it will be (AR-22).
+    /// read as it will be.
     pub fn read(&self) -> Result<Vec<u8>, ImageError> {
         if let Some(bytes) = self.pending() {
             return Ok(bytes);
@@ -109,8 +109,8 @@ impl ImageSource {
     }
 
     /// A PNG thumbnail of the picture whose longer side is at most `max_side`
-    /// pixels, for cards (RS-4). It is made once and kept in
-    /// `.ruqoku/cache/thumbnails/` (RS-5) under a name that changes with the
+    /// pixels, for cards. It is made once and kept in
+    /// `.ruqoku/cache/thumbnails/` under a name that changes with the
     /// picture's size and modification time; thumbnails of an earlier version
     /// of the picture are removed.
     pub fn thumbnail(&self, max_side: u32) -> Result<PathBuf, ImageError> {
@@ -182,8 +182,8 @@ fn version_key(len: u64, modified: Option<std::time::SystemTime>) -> String {
 
 /// Whether `path` is a file of its own, no longer than an uncompressed
 /// picture of `max_side` × `max_side` pixels, whose header is a PNG no larger
-/// than `max_side` each way. The cache is shown without the limits of RS-5
-/// and SP-8, so anything else found there is made again.
+/// than `max_side` each way. A cached thumbnail is shown without the checks
+/// a picture passes, so anything else found there is made again.
 fn is_thumbnail(path: &Path, max_side: u32) -> bool {
     let most = u64::from(max_side).pow(2) * 4 + 64 * 1024;
     if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= most) {
@@ -210,13 +210,13 @@ fn thumbnail_version<'a>(name: &'a str, id: &ItemId) -> Option<&'a str> {
 }
 
 impl Project {
-    /// Adds pictures as image items at `place`, in order (RS-2), as one
+    /// Adds pictures as image items at `place`, in order, as one
     /// command written as one operation: each copied picture is written to
     /// its item's folder in the same operation as its `item.toml`, so that a
-    /// crash leaves both or neither (AS-16). A linked picture writes no file
+    /// crash leaves both or neither. A linked picture writes no file
     /// of its own. Undo moves the new items to the trash. The outcome lists
     /// them; its subject is the first. Pictures do not belong in the
-    /// Manuscript (§3.3).
+    /// Manuscript.
     pub fn add_images(&mut self, images: Vec<NewImage>, place: Place) -> Result<Outcome, StoreError> {
         let (ids, changed) = self.transact(|p| {
             let mut ids: Vec<ItemId> = Vec::new();
@@ -247,8 +247,9 @@ impl Project {
         Ok(Outcome { subject, items: ids, texts: Vec::new() })
     }
 
-    /// Points an image item at a file outside the project ("Locate…",
-    /// RS-2). A relative path is taken from the current folder. Undoable.
+    /// Points an image item at a file outside the project ("Locate…" for a
+    /// missing linked file). A relative path is taken from the current
+    /// folder. Undoable.
     pub fn relink_image(&mut self, id: &ItemId, path: &Path) -> Result<(), StoreError> {
         if self.items.get(id).ok_or(StoreError::NoSuchItem)?.kind != ItemKind::Image {
             return Err(StoreError::NotImage);

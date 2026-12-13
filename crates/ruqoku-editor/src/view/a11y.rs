@@ -1,4 +1,4 @@
-//! The manuscript as text for assistive technology (AC-5).
+//! The manuscript as text for assistive technology.
 //!
 //! The editor is one multi-line text field. Its text is the base text of
 //! every paragraph shown, in order, with a line break after each but the
@@ -8,8 +8,7 @@
 //! read the text and follow the caret and the selection. A character is a
 //! grapheme cluster, as the caret moves, and a word starts where the
 //! editor's word motion stops. Ruby readings, emphasis, the titles of the
-//! Continuous view and the order of vertical lines are not given: AC-5
-//! leaves them for later.
+//! Continuous view and the order of vertical lines are not given yet.
 
 use std::collections::HashMap;
 use std::ops::Range;

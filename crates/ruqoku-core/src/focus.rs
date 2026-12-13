@@ -1,4 +1,4 @@
-//! Focus-mode appearance presets (§11, FM-4, FM-5, FM-7).
+//! Focus-mode appearance presets.
 //!
 //! Four presets are built in. The user's own are kept in `focus/presets.toml`
 //! in the configuration folder, beside the backdrop images copied there:
@@ -33,10 +33,10 @@ use crate::journal::Operation;
 use crate::save_queue::{Content, Folder};
 use crate::settings::paths;
 
-/// The id of the preset used when the chosen one is unknown (§15).
+/// The id of the preset used when the chosen one is unknown.
 pub const PAPER: &str = "paper";
 
-/// What stays at full ink around the caret; the rest is dimmed (FM-4).
+/// What stays at full ink around the caret; the rest is dimmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dimming {
@@ -47,7 +47,7 @@ pub enum Dimming {
     Line,
 }
 
-/// How a backdrop image fills the screen (FM-4).
+/// How a backdrop image fills the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fit {
@@ -57,12 +57,12 @@ pub enum Fit {
     Tile,
 }
 
-/// What surrounds the paper (FM-4).
+/// What surrounds the paper.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backdrop {
     Color(#[serde(with = "hex")] u32),
-    /// A file in the `focus` folder (FM-7), darkened by `dim` (0–1) and
+    /// A file in the `focus` folder, darkened by `dim` (0–1) and
     /// blurred by `blur` pixels.
     Image {
         file: String,
@@ -75,14 +75,14 @@ pub enum Backdrop {
     },
 }
 
-/// The range of the paper's width in characters per line (FM-4).
+/// The range of the paper's width in characters per line.
 pub const PAPER_WIDTH: (u16, u16) = (10, 80);
 /// The range of the margin beside the text, in characters.
 pub const MARGIN: (f32, f32) = (0.0, 10.0);
 /// The range of a backdrop's blur in pixels.
 pub const BLUR: (f32, f32) = (0.0, 100.0);
 
-/// A named focus-mode appearance (FM-4).
+/// A named focus-mode appearance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FocusPreset {
@@ -100,11 +100,11 @@ pub struct FocusPreset {
     pub paper_opacity: u8,
     /// Paper beside the text on either side, in characters.
     pub margin: f32,
-    /// `None`: the editor's (§5.13).
+    /// `None`: the editor's.
     pub font: Option<FamilyId>,
     pub size: Option<f32>,
     pub line_spacing: Option<f32>,
-    /// ED-21, on by default in focus mode.
+    /// Typewriter scrolling, on by default in focus mode.
     pub typewriter: bool,
     pub dimming: Dimming,
 }
@@ -120,7 +120,7 @@ fn finite_in(v: f32, (lo, hi): (f32, f32), d: f32) -> f32 {
 }
 
 impl FocusPreset {
-    /// Kept within the ranges of FM-4 and §5.13.
+    /// Kept within the ranges the settings offer.
     pub fn sanitized(mut self) -> Self {
         self.paper_width = self.paper_width.clamp(PAPER_WIDTH.0, PAPER_WIDTH.1);
         self.paper_opacity = self.paper_opacity.min(100);
@@ -138,7 +138,7 @@ impl FocusPreset {
         BUILT_IN.iter().any(|b| b.id == self.id)
     }
 
-    /// The name to show: a built-in preset's in the interface language (FM-5).
+    /// The name to show: a built-in preset's in the interface language.
     pub fn display_name(&self, lang: Lang) -> String {
         let key = match self.id.as_str() {
             "paper" => "focus.paper",
@@ -169,8 +169,8 @@ fn built_in(id: &str, text: u32, paper: u32, backdrop: Backdrop) -> FocusPreset 
     }
 }
 
-/// FM-5: 紙 Paper, 夜 Night, 端末 Terminal and 霞 Mist, whose backdrop ships
-/// with the application.
+/// The built-in presets: 紙 Paper, 夜 Night, 端末 Terminal and 霞 Mist,
+/// whose backdrop ships with the application.
 pub static BUILT_IN: LazyLock<[FocusPreset; 4]> = LazyLock::new(|| {
     [
         // Paper is cream from edge to edge: the column floats on it unframed.
@@ -192,7 +192,7 @@ pub static BUILT_IN: LazyLock<[FocusPreset; 4]> = LazyLock::new(|| {
     ]
 });
 
-/// The folder holding the user's presets and backdrop images (§19.9, FM-7).
+/// The folder holding the user's presets and backdrop images.
 pub fn focus_dir() -> PathBuf {
     paths::config_dir().join("focus")
 }
@@ -215,7 +215,7 @@ struct File<'a> {
     preset: &'a [FocusPreset],
 }
 
-/// The built-in presets, then the user's (FM-5).
+/// The built-in presets, then the user's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FocusPresets {
     user: Vec<FocusPreset>,
@@ -277,7 +277,7 @@ impl FocusPresets {
         (out, problem)
     }
 
-    /// The text of `presets.toml`, for writing through the save queue (AR-21).
+    /// The text of `presets.toml`, for writing through the save queue.
     pub fn to_toml(&self) -> Result<String, PresetsError> {
         Ok(toml::to_string_pretty(&File { preset: &self.user })?)
     }
@@ -294,13 +294,13 @@ impl FocusPresets {
         self.all().find(|p| p.id == id)
     }
 
-    /// The preset `id`, or Paper when there is none (§15).
+    /// The preset `id`, or Paper when there is none.
     pub fn resolve(&self, id: &str) -> &FocusPreset {
         self.get(id).unwrap_or(&BUILT_IN[0])
     }
 
     /// Copies the preset `id` as one of the user's, named "<name> copy" in
-    /// `lang` (FM-5). Returns the copy's id.
+    /// `lang`. Returns the copy's id.
     pub fn duplicate(&mut self, id: &str, lang: Lang) -> Option<String> {
         let source = self.get(id)?;
         let name = lang.t_args("focus.copy_of", &[("name", &source.display_name(lang))]);
@@ -322,7 +322,7 @@ impl FocusPresets {
     }
 
     /// Changes the user's preset `id`, kept within range and under its id.
-    /// A built-in preset cannot be changed (FM-5): false then, or when
+    /// A built-in preset cannot be changed: false then, or when
     /// there is no such preset.
     pub fn update(&mut self, id: &str, f: impl FnOnce(&mut FocusPreset)) -> bool {
         let Some(p) = self.user.iter_mut().find(|p| p.id == id) else { return false };
@@ -349,7 +349,7 @@ impl FocusPresets {
 
     /// The images Ruqoku kept that `before` showed and these presets do
     /// not: with no preset left to show them, they can go from the focus
-    /// folder (FM-7). A name [`keep_image`] did not give is never one.
+    /// folder. A name [`keep_image`] did not give is never one.
     pub fn unused_images(&self, before: &FocusPresets) -> Vec<String> {
         let now = self.images();
         let mut gone: Vec<String> = before
@@ -364,7 +364,7 @@ impl FocusPresets {
 
     /// Writes these presets to `path`, then removes from `dir` the images
     /// that `before` showed and they do not: only once `path` no longer
-    /// names them (FM-7).
+    /// names them.
     pub fn save(&self, before: &FocusPresets, path: &Path, dir: &Path) -> Result<Operation, PresetsError> {
         let mut op = Operation::ordered("focus_presets");
         op.write(path.to_path_buf(), Folder::Create, Content::Bytes(Arc::new(self.to_toml()?.into_bytes())));
@@ -380,7 +380,7 @@ impl FocusPresets {
     }
 }
 
-/// The extensions of the backdrop images focus mode reads (FM-4).
+/// The extensions of the backdrop images focus mode reads.
 pub const IMAGE_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
 
 /// The file in `dir` that a backdrop names: only a bare file name names one.
@@ -406,7 +406,7 @@ fn is_kept_name(file: &str) -> bool {
     })
 }
 
-/// Keeps an image in `dir` under [`image_name`] (FM-7), unless it is
+/// Keeps an image in `dir` under [`image_name`], unless it is
 /// there already. Returns the name.
 pub fn keep_image(dir: &Path, bytes: &[u8], ext: &str) -> std::io::Result<String> {
     let name = image_name(bytes, ext);
@@ -595,7 +595,7 @@ mod tests {
         assert_eq!(back, ps, "the change is what is written");
 
         assert!(ps.remove(&id));
-        assert_eq!(ps.resolve(&id).id, PAPER, "the default gone, Paper is used (§15)");
+        assert_eq!(ps.resolve(&id).id, PAPER, "the default gone, Paper is used");
     }
 
     #[test]
@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(FocusPresets::load_from(&path).0, before);
         crate::journal::run(&mut op, &fsx::Real, &mut Vec::new()).unwrap();
         assert_eq!(FocusPresets::load_from(&path).0, after);
-        assert!(!dir.join(&kept).exists(), "written, the image goes (FM-7)");
+        assert!(!dir.join(&kept).exists(), "written, the image goes");
     }
 
     #[test]

@@ -1,8 +1,8 @@
-//! Convention warnings (§5.8.3).
+//! Convention warnings.
 
 use crate::doc::{Document, Pos};
 
-/// A warning range: the `。` before a closing bracket (TA-13).
+/// A warning range: the `。` before a closing bracket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Warning {
     pub para: usize,

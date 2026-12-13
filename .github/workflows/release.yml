@@ -1,4 +1,4 @@
-# Builds the release packages for Linux, macOS and Windows (§20.12, AR-33).
+# Builds the release packages for Linux, macOS and Windows.
 #
 # Pushing a version tag builds every package and attaches them to a draft
 # GitHub release, to be checked and published by hand:
@@ -69,7 +69,7 @@ jobs:
       - name: Fetch the bundled fonts
         run: scripts/fetch-fonts.sh
 
-      - name: Check the dependencies' licences (AR-36)
+      - name: Check the dependencies' licences
         run: python3 -I scripts/licenses.py --check --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc --target aarch64-apple-darwin --target x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
@@ -169,7 +169,7 @@ jobs:
       run:
         shell: bash
     steps:
-      # Project files are LF (§19.1); Windows would check them out as CRLF.
+      # Project files are LF; Windows would check them out as CRLF.
       - name: Keep line endings
         run: git config --global core.autocrlf false
 

@@ -17,7 +17,7 @@ pub mod context {
     /// Set beside [`EDITOR`] in vertical writing, where the arrow keys turn.
     pub const VERTICAL: &str = "vertical";
     /// Set beside [`EDITOR`] while a composition is active; no editor
-    /// shortcut is dispatched then (IM-5).
+    /// shortcut is dispatched then.
     pub const COMPOSING: &str = "composing";
 }
 
@@ -41,7 +41,7 @@ pub fn predicate(scope: Scope) -> Option<String> {
 }
 
 /// The installed keymap, for the command palette, menus, tooltips and the
-/// shortcut editor, and the problems to show in Settings (AR-18).
+/// shortcut editor, and the problems to show in Settings.
 /// Only [`install`] sets it, so it always matches the bindings.
 pub struct ActiveKeymap(Keymap);
 
@@ -65,7 +65,7 @@ pub fn install_defaults(cx: &mut App) {
 
 /// Makes `keymap` the application's key bindings. The bindings installed
 /// before are replaced, so a changed shortcut reaches menus, tooltips and the
-/// palette at once (SH-24); the component library's own bindings stay.
+/// palette at once; the component library's own bindings stay.
 pub fn install(mut keymap: Keymap, cx: &mut App) {
     for c in COMMANDS {
         if cx.build_action(c.id, None).is_err() {

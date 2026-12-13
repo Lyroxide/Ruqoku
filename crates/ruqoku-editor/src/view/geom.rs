@@ -20,8 +20,8 @@ pub(super) struct Geom {
 }
 
 impl Geom {
-    /// The space before document `src`'s boundary title in Continuous view
-    /// (CV-2): a line's pitch before the first, and two before each one
+    /// The space before document `src`'s boundary title in Continuous view:
+    /// a line's pitch before the first, and two before each one
     /// after, so the hairline stands a full line clear of the text above
     /// and the title a full line under it.
     pub fn band_before(&self, src: usize) -> f32 {

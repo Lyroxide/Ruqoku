@@ -56,7 +56,7 @@ fn install(settings: AppSettings, cx: &mut App) {
     keymap::install_defaults(cx);
 }
 
-/// AC-2: the chrome's text, links, focus rings and status colours, and the
+/// The chrome's text, links, focus rings and status colours, and the
 /// labels on accent-filled buttons, meet WCAG AA in both themes with every
 /// accent.
 #[gpui_kit::test]
@@ -393,7 +393,7 @@ fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
 fn the_status_bar_shows_the_zoom_only_away_from_100(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    assert!(!win.shown(cx, "pane-zoom"), "§4.7: nothing to say at 100%");
+    assert!(!win.shown(cx, "pane-zoom"), "nothing to say at 100%");
     win.press(cx, "ctrl-=");
     assert!(win.shown(cx, "pane-zoom"), "a zoomed pane says so");
     win.press(cx, "ctrl-0");
@@ -1587,7 +1587,7 @@ fn replacing_one_match_is_writing_and_replace_all_is_not(cx: &mut TestAppContext
     cx.run_until_parked();
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "犬犬と狐と狐");
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 1, "replace all is left out (TG-16)");
+    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 1, "replace all is left out");
     win.close(cx);
 }
 
@@ -2456,7 +2456,7 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "前置き\n一二三四");
     assert_eq!(win.caret(cx, 0), (1, "一二三四".len()), "the caret stays on its text");
-    assert!(!doc.read_with(cx, |m, _| m.buffer().history().can_undo()), "ED-54");
+    assert!(!doc.read_with(cx, |m, _| m.buffer().history().can_undo()), "a reload from outside clears the undo history");
     let project = win.project(cx);
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.b).unwrap().title.clone()), "B from git");
     flush(cx, &win);
@@ -2983,7 +2983,7 @@ fn m2_exit_criterion_200_document_manuscript(cx: &mut TestAppContext) {
     let pane1_first = win.pane(cx, 1).read_with(cx, |p, cx| p.editor().unwrap().read(cx).source(0).clone());
     assert!(text(cx, &pane1_first).contains("追記"), "Continuous view reflects live edits from split pane");
 
-    // Take a manual snapshot, edit, restore the snapshot, and undo the restore (SN-1, SN-5).
+    // Take a manual snapshot, edit, restore the snapshot, and undo the restore.
     win.press(cx, "ctrl-shift-s");
     flush(cx, &win);
     let doc0 = win.doc(cx, 0);
@@ -3038,7 +3038,7 @@ fn conflict_compare_dismisses_on_escape_and_close_flush_does_not_loop(cx: &mut T
     flush(cx, &win);
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Conflict(path.clone()));
 
-    // prepare_close completes without hanging even while SaveStatus::Conflict is active (AS-12).
+    // prepare_close completes without hanging even while SaveStatus::Conflict is active.
     let close_flush = win.ws(cx, |ws, w, cx| ws.prepare_close(w, cx));
     assert!(cx.foreground_executor().block_test(close_flush).is_ok());
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Conflict(path.clone()));
@@ -3082,15 +3082,15 @@ fn clicking_empty_pane_activates_it(cx: &mut TestAppContext) {
     let pane0_x = tw + 100.0;
     let pane1_x = 1280.0 - iw - 100.0;
     click(cx, pane0_x, 400.0);
-    assert_eq!(win.active(cx), 0, "PN-4: clicking empty pane body activates pane 0");
+    assert_eq!(win.active(cx), 0, "clicking empty pane body activates pane 0");
 
     // Click inside empty pane 1's body.
     click(cx, pane1_x, 400.0);
-    assert_eq!(win.active(cx), 1, "PN-4: clicking empty pane body activates pane 1");
+    assert_eq!(win.active(cx), 1, "clicking empty pane body activates pane 1");
 
     // Click inside empty pane 0's header.
     click(cx, pane0_x, 52.0);
-    assert_eq!(win.active(cx), 0, "PN-4: clicking pane header activates pane 0");
+    assert_eq!(win.active(cx), 0, "clicking pane header activates pane 0");
     win.close(cx);
 }
 
@@ -3104,7 +3104,7 @@ fn invalid_utf8_opens_read_only_and_rewrite_makes_it_editable(cx: &mut TestAppCo
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
-    assert!(doc.read_with(cx, |m, _| m.buffer().is_read_only()), "PF-14: invalid UTF-8 opens read-only");
+    assert!(doc.read_with(cx, |m, _| m.buffer().is_read_only()), "invalid UTF-8 opens read-only");
     assert_eq!(text(cx, &doc), "abc\u{FFFD}def");
 
     // Typing while read-only changes nothing and leaves the raw bytes intact on disk.
@@ -3163,7 +3163,7 @@ fn copy_for_posting_respects_include_in_export_and_tree_order(cx: &mut TestAppCo
             .map(|(id, _)| id)
             .collect()
     });
-    assert_eq!(ids, [f.a.clone(), f.b.clone(), c2.clone()], "MD-9 & EX-4: §3.4 order, deduplicated, excluded omitted");
+    assert_eq!(ids, [f.a.clone(), f.b.clone(), c2.clone()], "tree order, deduplicated, excluded omitted");
 
     // Copying a selection whose items are all excluded posts copy.nothing and does not overwrite the clipboard.
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".into())));
@@ -3224,7 +3224,7 @@ fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
         assert!(actions.contains(&required), "menu missing action {required}");
     }
 
-    // SH-24: live shortcut text updates as soon as ActiveKeymap changes.
+    // Live shortcut text updates as soon as ActiveKeymap changes.
     // Shown as a person reads it, never in the framework's syntax.
     let before = cx.update(|cx| widgets::shortcut_label(cx, "ruqoku::SplitRight")).expect("default binding");
     assert_eq!(before, "Ctrl+\\");
@@ -3288,7 +3288,7 @@ fn settings_search_invisibles_and_project_assist_overrides(cx: &mut TestAppConte
     sw.with(cx, frame);
     assert!(search.read_with(cx, |s, _| s.value().is_empty()));
 
-    // ED-40 ToggleInvisibleCharacters action & persistence.
+    // ToggleInvisibleCharacters action & persistence.
     assert!(!cx.read_global::<EditorConfig, _>(|c, _| c.settings().show_invisibles));
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleInvisibleCharacters), cx));
     cx.run_until_parked();
@@ -3298,7 +3298,7 @@ fn settings_search_invisibles_and_project_assist_overrides(cx: &mut TestAppConte
     let reloaded = AppSettings::load_from(&settings_path).0;
     assert!(reloaded.show_invisibles && reloaded.show_fullwidth_spaces);
 
-    // §15 Project typing-assist overrides propagate via effective_assists into DocConfig.
+    // Project typing-assist overrides propagate via effective_assists into DocConfig.
     let doc = win.doc(cx, 0);
     assert!(doc.read_with(cx, |m, _| m.config().assist.bracket_pairing));
     assert_eq!(doc.read_with(cx, |m, _| m.config().tab_inserts), TabInserts::FullWidthSpace);
@@ -3346,7 +3346,7 @@ fn palette_dispatches_tree_commands_while_editing(cx: &mut TestAppContext) {
     }
 
     assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()));
-    assert_eq!(tree_titles(cx, &win), ["B", "A"], "SH-11: Tree-scoped command ran from palette while editing");
+    assert_eq!(tree_titles(cx, &win), ["B", "A"], "Tree-scoped command ran from palette while editing");
     assert!(
         win.with(cx, |w, cx| tree.read(cx).focus_handle(cx).contains_focused(w, cx)),
         "tree is visible and focused"
@@ -3397,8 +3397,8 @@ fn compared_text(cx: &mut TestAppContext, view: &Entity<CompareView>) -> String 
 fn compare_view_steps_through_the_changes(cx: &mut TestAppContext) {
     let (f, win) = start_comparing(cx);
     let view = compare_with(cx, &win, &f.a, OLDER);
-    assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars())), (Some(3), Some(2)), "SN-9");
-    assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n辛壬癸丑寅", "both versions in one text (SN-8)");
+    assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars())), (Some(3), Some(2)), "three changes, net two characters");
+    assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n辛壬癸丑寅", "both versions in one text");
     let at = |cx: &mut TestAppContext| {
         let caret_para = |v: &CompareView, cx: &App| v.keyboard_editor(cx).unwrap().read(cx).selection().head.pos.para;
         view.read_with(cx, |v, cx| (current_change(v, cx), caret_para(v, cx)))
@@ -3433,7 +3433,7 @@ fn compare_view_copies_but_takes_no_typing(cx: &mut TestAppContext) {
     let shown = compared_text(cx, &view);
     win.type_text(cx, "あ");
     win.press(cx, "backspace enter ctrl-v");
-    assert_eq!(compared_text(cx, &view), shown, "SN-10");
+    assert_eq!(compared_text(cx, &view), shown, "typing and pasting leave the comparison as it was");
     win.press(cx, "ctrl-a ctrl-c");
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some(shown));
     flush(cx, &win);
@@ -3453,7 +3453,7 @@ fn restoring_from_the_compare_view_keeps_the_current_text_first(cx: &mut TestApp
     assert!(win.pane(cx, 0).read_with(cx, |p, _| p.compare().is_none()), "the pane shows the document again");
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), OLDER);
-    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Restore), NEWER.to_string())], "SN-5");
+    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Restore), NEWER.to_string())], "the text restored over is kept as a snapshot");
     win.close(cx);
 }
 
@@ -3746,7 +3746,7 @@ fn either_version_is_copied_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(copied(cx).as_deref(), Some(NEWER), "and back");
     win.type_text(cx, "あ");
     win.press(cx, "backspace enter ctrl-v");
-    assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [OLDER, NEWER], "SN-10");
+    assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [OLDER, NEWER], "typing and pasting change neither version");
     win.close(cx);
 }
 
@@ -3926,7 +3926,7 @@ fn the_snapshot_taken_earlier_is_the_older_version(cx: &mut TestAppContext) {
         win.ctrl_click_on(cx, b);
         let view = compare_selected(cx, &win);
         assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [OLDER, NEWER], "{a} first");
-        assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars())), (Some(3), Some(2)), "SN-9");
+        assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars())), (Some(3), Some(2)), "three changes, net two characters");
         close_compare(cx, &win, &view);
     }
     win.click_on(cx, "snap-row-0");
@@ -3952,7 +3952,7 @@ fn either_snapshot_compared_is_restored_from_the_header(cx: &mut TestAppContext)
     assert!(shown_compare(cx, &win).is_none(), "the pane shows the document again");
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), OLDER);
-    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Restore), NOW.to_string())], "SN-5");
+    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Restore), NOW.to_string())], "the text restored over is kept as a snapshot");
 
     compare_selected(cx, &win);
     win.click_on(cx, "compare-restore-newer");
@@ -4056,7 +4056,7 @@ fn the_comparison_follows_typing_in_another_pane_once_it_stops(cx: &mut TestAppC
     assert_eq!(header(cx), (Some(3), Some(2)), "nothing while the writer types, and each key starts the wait again");
     assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n辛壬癸丑寅");
     wait(cx, &win, still() / 2);
-    assert_eq!(header(cx), (Some(4), Some(4)), "once the text is still (SN-9)");
+    assert_eq!(header(cx), (Some(4), Some(4)), "once the text is still");
     assert_eq!(compared_text(cx, &view), "甲乙丙丁\n戊己庚子\n終章辛壬癸丑寅");
     assert_eq!(marks_painted(cx, &win), (1, 3));
     win.focus_pane(cx, 0);
@@ -4440,7 +4440,7 @@ fn the_conflict_dialog_marks_a_change_of_ruby(cx: &mut TestAppContext) {
     assert_eq!(sides, ["一二三四"; 2], "mine, then theirs, both read as the body they are");
     let ruby = side_doc(cx, &diff, Side::Newer).para(0).spans.clone();
     assert!(matches!(ruby.as_slice(), [s] if s.kind == SpanKind::Ruby("いちに".into())), "{ruby:?}");
-    assert_eq!(diff.read_with(cx, |d, _| d.changes()), 1, "SN-11");
+    assert_eq!(diff.read_with(cx, |d, _| d.changes()), 1, "a change of ruby counts as a change");
     let tints = change_tints(cx, &win);
     let kinds: Vec<MarkKind> = tints.iter().map(|t| t.0).collect();
     assert!(kinds.contains(&MarkKind::Deleted) && kinds.contains(&MarkKind::Inserted), "{tints:?}");
@@ -4615,7 +4615,7 @@ fn open_recent_lists_the_projects_that_exist(cx: &mut TestAppContext) {
     }
     let menus = cx.update(|cx| menus::build_native_menus(cx));
     let titles = menus.iter().find_map(|m| recent_titles(&m.items));
-    assert_eq!(titles, Some(vec!["here".to_string()]), "a project whose folder is gone is left out (SH-17)");
+    assert_eq!(titles, Some(vec!["here".to_string()]), "a project whose folder is gone is left out");
 }
 
 #[gpui::test]
@@ -4654,7 +4654,7 @@ fn a_short_document_shows_beside_the_inspector_in_a_narrow_window(cx: &mut TestA
         for b in carets {
             assert!(
                 b.left() >= px(left) && b.right() <= px(right),
-                "{mode:?}: text at {b:?} lies outside {left}..{right}, the part of the pane the inspector leaves (SH-3)"
+                "{mode:?}: text at {b:?} lies outside {left}..{right}, the part of the pane the inspector leaves"
             );
         }
     }
@@ -5011,7 +5011,7 @@ fn a_history_line_that_could_not_be_written_is_shown_and_written_later(cx: &mut 
 }
 
 /// A close that is called off has taken the appends under way, yet a later
-/// append still follows them, so the newest line is the one kept (§19.6).
+/// append still follows them, so the newest line is the one kept.
 #[gpui::test(iterations = 20)]
 fn an_append_after_a_close_request_follows_its_appends(cx: &mut TestAppContext) {
     use ruqoku_core::writing_history;
@@ -5334,7 +5334,7 @@ fn cards_back_returns_to_the_card_and_scroll_it_left(cx: &mut TestAppContext) {
     win.with(cx, frame);
     let back = pane.read_with(cx, |p, _| p.cards().cloned()).expect("back on the board");
     assert_eq!(back.read_with(cx, |v, _| v.selection()), vec![scenes[20].clone()]);
-    assert_eq!(back.read_with(cx, |v, _| v.scroll_y()), -300.0, "PN-6: the board is where it was left");
+    assert_eq!(back.read_with(cx, |v, _| v.scroll_y()), -300.0, "the board is where it was left");
 
     win.close(cx);
 }
@@ -5371,7 +5371,7 @@ fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
     assert_eq!(
         cards.read_with(cx, |v, _| v.selection()),
         vec![scenes[2].clone()],
-        "two cards fit beside the inspector, so the third wraps below the first (SH-3)"
+        "two cards fit beside the inspector, so the third wraps below the first"
     );
     win.close(cx);
 }
@@ -5832,7 +5832,7 @@ fn outline_open_switch_remembered_view_and_history(cx: &mut TestAppContext) {
     });
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Outline), vec![ms.clone()]));
 
-    // Scroll and select a row, open it with Enter, then GoBack restores selection and scroll (PN-6).
+    // Scroll and select a row, open it with Enter, then GoBack restores selection and scroll.
     let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
     win.with(cx, |w, cx| {
         outline.update(cx, |v, cx| {
@@ -5924,7 +5924,7 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     let ch1_row = outline.read_with(cx, |v, _| v.rows().iter().find(|r| r.id == ch1).cloned()).unwrap();
     assert_eq!((ch1_row.own_chars, ch1_row.total_chars), (2, 12));
 
-    // Collapse ch1 via Left arrow: descendants hidden, OL-6 totals identical.
+    // Collapse ch1 via Left arrow: descendants hidden, footer totals identical.
     outline.update(cx, |v, cx| v.select_only(&ch1, cx));
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| p.focus(w, cx));
@@ -5955,7 +5955,7 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     });
     assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![ch1.clone()]);
 
-    // Collapse all & Expand all actions (OL-2) keep OL-6 totals unchanged.
+    // Collapse all & Expand all actions keep the footer totals unchanged.
     win.with(cx, |w, cx| {
         w.dispatch_action(Box::new(OutlineCollapseAll), cx);
         frame(w, cx);
@@ -5973,7 +5973,7 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
 
     // Opened on ch1, the footer counts ch1's own text and target as well as
-    // its descendants', as Continuous does for the same subject (§3.4).
+    // its descendants', as Continuous does for the same subject.
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| p.open_outline(vec![ch1.clone()], w, cx));
         frame(w, cx);
@@ -6033,7 +6033,7 @@ fn outline_column_config_persists_across_reopen(cx: &mut TestAppContext) {
     let pane1 = win.pane(cx, 1);
     let outline0 = pane0.read_with(cx, |p, _| p.outline().cloned()).unwrap();
 
-    // Mutate columns via OutlineView: toggle, resize, reorder, synopsis off (OL-1).
+    // Mutate columns via OutlineView: toggle, resize, reorder, synopsis off.
     outline0.update(cx, |v, cx| {
         v.toggle_column(OutlineColumn::Keywords, cx);
         v.toggle_column(OutlineColumn::Label, cx);
@@ -6109,7 +6109,7 @@ fn outline_sort_cycles_disables_drag_and_keeps_manuscript_order(cx: &mut TestApp
     assert_eq!(row_ids(cx), vec![f.b.clone(), c.clone(), f.a.clone()]);
     assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), manuscript_order);
 
-    // Drag reordering is rejected while sorted (OL-4).
+    // Drag reordering is rejected while sorted.
     outline.update(cx, |v, cx| v.drop_items(Some((&f.b, DropAt::Before)), std::slice::from_ref(&f.a), cx));
     assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), manuscript_order);
 
@@ -6162,7 +6162,7 @@ fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
     });
     assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.a.clone(), f.b.clone()]);
 
-    // Batch Label + single-step Undo (OL-5).
+    // Batch Label + single-step Undo.
     outline.update(cx, |v, cx| v.apply_meta(&f.a, MetaChange::Label(Some(lbl.clone())), cx));
     project.read_with(cx, |m, _| {
         let p = m.project();
@@ -6289,7 +6289,7 @@ fn outline_batch_edit_applies_only_when_changed_or_entered(cx: &mut TestAppConte
     };
 
     // Opening the title and target editors on rows that differ, then
-    // clicking away, keeps each row's own value (OL-5).
+    // clicking away, keeps each row's own value.
     win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_title_edit(&f.a, w, cx)));
     win.with(cx, frame);
     win.focus_pane(cx, 0);
@@ -6376,7 +6376,7 @@ fn outline_scrolls_rows_only_up_and_down_and_reveals_a_renamed_row(cx: &mut Test
     wheel(cx, 0.0, -120.0);
     assert!(outline.read_with(cx, |v, _| v.scroll_y()) < 0.0);
 
-    // F2 on a selected row scrolled out of view brings it back with its title input (OL-7).
+    // F2 on a selected row scrolled out of view brings it back with its title input.
     win.with(cx, |w, cx| {
         outline.update(cx, |v, cx| {
             v.restore_scroll(0.0, cx);
@@ -6420,7 +6420,7 @@ fn outline_drag_reorder_reparent_trash_and_undo(cx: &mut TestAppContext) {
     });
     let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
 
-    // Reorder before a (OL-3).
+    // Reorder before a.
     outline.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&c), cx));
     assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), vec![c.clone(), f.a.clone(), f.b.clone(), ch.clone()]);
 
@@ -6491,7 +6491,7 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
     });
     let outline = pane0.read_with(cx, |p, _| p.outline().cloned()).unwrap();
 
-    // F2 edits title inline (OL-7).
+    // F2 edits title inline.
     outline.update(cx, |v, cx| v.select_only(&f.a, cx));
     win.with(cx, |w, cx| {
         pane0.update(cx, |p, cx| p.focus(w, cx));
@@ -6504,7 +6504,7 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
     win.press(cx, "enter");
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone()), "Renamed A");
 
-    // PN-8: turning on open_in_other shows selected row in another pane while keeping focus.
+    // Turning on open_in_other shows selected row in another pane while keeping focus.
     pane0.update(cx, |p, cx| p.set_open_in_other(true, cx));
     cx.run_until_parked();
     win.with(cx, frame);
@@ -6525,7 +6525,7 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
     assert_eq!(pane1.read_with(cx, |p, _| p.item().cloned()), Some(f.b.clone()));
     assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
 
-    // Enter with PN-8 on opens in the other pane and keeps pane0 in Outline (OL-7).
+    // Enter with "open in other pane" on opens in the other pane and keeps pane0 in Outline.
     win.with(cx, |w, cx| {
         w.dispatch_action(Box::new(OutlineOpen), cx);
         frame(w, cx);
@@ -6535,7 +6535,7 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
     assert_eq!(pane1.read_with(cx, |p, _| p.item().cloned()), Some(f.b));
     assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
 
-    // Turning off PN-8: Enter on folder drills into it in Outline; Enter on leaf opens in Editor (OL-7).
+    // Turning off "open in other pane": Enter on folder drills into it in Outline; Enter on leaf opens in Editor.
     pane0.update(cx, |p, cx| p.set_open_in_other(false, cx));
     outline.update(cx, |v, cx| v.select_only(&ch, cx));
     win.with(cx, |w, cx| {
@@ -6664,7 +6664,7 @@ fn focus_mode_shows_the_text_alone_and_leaves_it_as_it_was(cx: &mut TestAppConte
     for (enter, leave) in [("ctrl-shift-enter", "escape"), ("f11", "ctrl-shift-enter"), ("ctrl-shift-enter", "f11")] {
         win.press(cx, enter);
         assert!(win.in_focus_mode(cx), "{enter} enters");
-        assert!(win.fullscreen(cx), "{enter}: full screen (FM-1)");
+        assert!(win.fullscreen(cx), "{enter}: full screen");
         assert!(win.shown(cx, "focus-mode"));
         for s in ["status-bar", "tree", "inspector"] {
             assert!(!win.shown(cx, s), "{enter}: {s} is hidden");
@@ -6702,7 +6702,7 @@ fn typing_in_focus_mode_edits_and_counts(cx: &mut TestAppContext) {
     assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 2, "the session counts it");
 
     win.press(cx, "ctrl-f");
-    assert!(win.in_focus_mode(cx), "find opens in focus mode (FM-6)");
+    assert!(win.in_focus_mode(cx), "find opens in focus mode");
     win.press(cx, "escape");
     assert!(win.in_focus_mode(cx), "Esc closes the find bar first");
     assert!(win.editor_focused(cx, 0));
@@ -6720,7 +6720,7 @@ fn splitting_stays_in_focus_mode_and_the_sidebar_leaves_it(cx: &mut TestAppConte
     win.press(cx, "end left ctrl-shift-enter ctrl-k");
     let new = project.read_with(cx, |p, _| p.project().children(&ms)[1].clone());
     assert_eq!(win.items(cx), [Some(new)], "the new document is open");
-    assert!(win.in_focus_mode(cx) && win.has_look(cx, 0), "splitting works in focus mode (FM-6)");
+    assert!(win.in_focus_mode(cx) && win.has_look(cx, 0), "splitting works in focus mode");
     assert!(win.editor_focused(cx, 0), "the keyboard stays in the text, not in the hidden tree");
     win.type_text(cx, "x");
     let doc = win.doc(cx, 0);
@@ -6813,7 +6813,7 @@ fn the_focus_bar_comes_out_of_the_bottom_edge(cx: &mut TestAppContext) {
     point_at(cx, 400.0);
     assert!(!win.shown(cx, "focus-bar"), "not for the pointer in the middle");
     point_at(cx, 819.0);
-    assert!(win.shown(cx, "focus-bar"), "the bottom edge brings it out (FM-3)");
+    assert!(win.shown(cx, "focus-bar"), "the bottom edge brings it out");
     cx.executor().advance_clock(Duration::from_millis(1500));
     point_at(cx, 400.0);
     cx.executor().advance_clock(Duration::from_millis(1500));
@@ -6866,7 +6866,7 @@ fn focus_mode_needs_text_to_show(cx: &mut TestAppContext) {
     assert_eq!(win.sources(cx, 0), 0);
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-shift-enter");
-    assert!(!win.in_focus_mode(cx), "an empty subject has no text to show, nor anything to take Esc (FM-1)");
+    assert!(!win.in_focus_mode(cx), "an empty subject has no text to show, nor anything to take Esc");
 
     let doc = project.update(cx, |p, cx| {
         p.command(cx, |s| s.create_item(ItemKind::Text, "D", Place::LastIn(research.clone()))).unwrap()
@@ -6892,7 +6892,7 @@ fn a_pointer_resting_on_the_focus_bar_lets_it_fade(cx: &mut TestAppContext) {
     let bar = win.bounds_of(cx, "focus-bar").center();
     win.point_at(cx, bar.x.as_f32(), bar.y.as_f32());
     win.wait(cx, 2600);
-    assert!(!win.shown(cx, "focus-bar"), "two seconds without moving, even over the bar (FM-3)");
+    assert!(!win.shown(cx, "focus-bar"), "two seconds without moving, even over the bar");
 
     win.point_at(cx, 10.0, 819.0);
     let button = win.bounds_of(cx, "focus-appearance").center();
@@ -6922,7 +6922,7 @@ fn a_document_opened_in_focus_mode_starts_with_its_line_in_the_middle(cx: &mut T
         editor.update(cx, |e, cx| e.caret_anchor(cx)).unwrap()
     });
     let middle = 820.0 / 2.0;
-    assert!((at.y.as_f32() - middle).abs() < 40.0, "typewriter scrolling centres it (ED-21): {at:?}");
+    assert!((at.y.as_f32() - middle).abs() < 40.0, "typewriter scrolling centres it: {at:?}");
     win.close(cx);
 }
 
@@ -6944,7 +6944,7 @@ fn the_focus_bar_counts_the_document_at_the_caret(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-end");
     win.point_at(cx, 10.0, 819.0);
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
-    assert!(win.shown(cx, "focus-target"), "B's target, as its title (FM-3)");
+    assert!(win.shown(cx, "focus-target"), "B's target, as its title");
     let pane = win.pane(cx, 0);
     assert_eq!(pane.update(cx, |p, cx| p.item_count(cx)), (2, DocumentTarget::new(10, None)));
     win.close(cx);
@@ -6997,7 +6997,7 @@ fn a_copy_of_a_built_in_preset_is_saved_and_worn_by_focus_mode(cx: &mut TestAppC
     let (page, sw) = focus_page(cx, &win, config.path());
     let copy = page.update(cx, |p, _, cx| p.duplicate_preset("night", cx)).unwrap().expect("a copy");
     sw.with(cx, frame);
-    assert_eq!(page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap(), copy, "shown to edit (FM-5)");
+    assert_eq!(page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap(), copy, "shown to edit");
     sw.click_on(cx, "pwidth-plus");
     sw.click_on(cx, "pwidth-plus");
     page.update(cx, |p, _, cx| p.make_default_preset(copy.clone(), cx)).unwrap();
@@ -7028,7 +7028,7 @@ fn a_built_in_preset_cannot_be_changed(cx: &mut TestAppContext) {
     page.update(cx, |p, _, cx| p.select_preset("mist", cx)).unwrap();
     sw.with(cx, frame);
     assert!(page.read_with(cx, |p, _| p.preset_name_field().is_none()).unwrap());
-    assert!(!sw.shown(cx, "pwidth-plus"), "nothing to change it with (FM-5)");
+    assert!(!sw.shown(cx, "pwidth-plus"), "nothing to change it with");
     let changed = cx.update(|cx| ruqoku_ui::focus::update_presets(cx, |p| p.update("mist", |p| p.paper_width = 60)));
     assert!(!changed);
     flush_app_files(cx);
@@ -7058,7 +7058,7 @@ fn deleting_the_default_preset_falls_back_to_paper(cx: &mut TestAppContext) {
     let backdrop = cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).unwrap().backdrop.clone());
     assert!(matches!(&backdrop, Backdrop::Image { file, .. } if *file == kept), "{backdrop:?}");
     let image = config.path().join("focus").join(&kept);
-    assert!(image.is_file(), "copied into the focus folder (FM-7)");
+    assert!(image.is_file(), "copied into the focus folder");
     let notes = config.path().join("notes.png");
     fs::write(&notes, "not a picture").unwrap();
     page.update(cx, |p, _, cx| p.set_backdrop_image(copy.clone(), notes, cx)).unwrap();
@@ -7119,7 +7119,7 @@ fn focus_mode_asked_for_while_the_text_is_read_waits_for_it(cx: &mut TestAppCont
         w.dispatch_action(cx.build_action("ruqoku::ToggleFocusMode", None).unwrap(), cx);
     });
     assert!(pane.read_with(cx, |p, _| p.editor().is_none()));
-    assert!(!win.in_focus_mode(cx), "not without the text to show and to take Esc (FM-1)");
+    assert!(!win.in_focus_mode(cx), "not without the text to show and to take Esc");
     cx.run_until_parked();
     win.with(cx, frame);
     assert!(win.in_focus_mode(cx) && win.has_look(cx, 0), "entered once the text shows");
@@ -7138,7 +7138,7 @@ fn focus_mode_leaves_when_the_text_on_its_way_cannot_be_read(cx: &mut TestAppCon
     fs::create_dir(text_path(&f, &f.b)).unwrap();
     let pane = win.pane(cx, 0);
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_continuous(vec![f.b.clone()], w, cx)));
-    assert!(win.in_focus_mode(cx), "text on its way keeps focus mode (FM-6)");
+    assert!(win.in_focus_mode(cx), "text on its way keeps focus mode");
     cx.run_until_parked();
     win.with(cx, frame);
     assert!(pane.read_with(cx, |p, _| p.editor().is_none()), "B cannot be read");
@@ -7211,10 +7211,10 @@ fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext
     });
     cx.run_until_parked();
     sw.with(cx, frame);
-    assert_eq!(default(cx), "terminal", "Make default, from the keyboard (AC-1)");
+    assert_eq!(default(cx), "terminal", "Make default, from the keyboard");
     assert!(sw.shown(cx, "focus-default-reset"));
     sw.click_on(cx, "focus-default-reset");
-    assert_eq!(default(cx), "paper", "reset to Paper (§15)");
+    assert_eq!(default(cx), "paper", "reset to Paper");
     sw.with(cx, |w, _| w.remove_window());
     win.close(cx);
 }
@@ -7251,7 +7251,7 @@ fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
         sw.press(cx, "enter");
     };
 
-    // Add all 5 field types (MD-6).
+    // Add all 5 field types.
     let f_text = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Text, w, cx))).unwrap();
     let f_num = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Number, w, cx))).unwrap();
     let f_date = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Date, w, cx))).unwrap();
@@ -7607,7 +7607,7 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     });
     let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
 
-    // Toggle all 5 custom columns visible and interleave col_num before OutlineColumn::Label (MD-7).
+    // Toggle all 5 custom columns visible and interleave col_num before OutlineColumn::Label.
     outline.update(cx, |v, cx| {
         v.toggle_column(col_text.clone(), cx);
         v.toggle_column(col_num.clone(), cx);
@@ -7626,7 +7626,7 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     let lbl_pos = vis.iter().position(|s| s.column == OutlineColumn::Label).expect("Label visible");
     assert!(num_pos < lbl_pos, "custom column interleaved before built-in column");
 
-    // Verify Number footer sum across expanded and collapsed rows without double-counting (MD-6, OL-6).
+    // Verify Number footer sum across expanded and collapsed rows without double-counting.
     let expected_sum = CustomNumber::new(118.0).unwrap();
     assert_eq!(outline.read_with(cx, |v, _| v.totals().custom_sums.get(&f_num).copied()), Some(expected_sum));
     win.with(cx, |w, cx| {
@@ -7663,7 +7663,7 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     assert_eq!(top_order(cx)[2], f.a, "Checkbox ascending puts true last");
     outline.update(cx, |v, cx| v.clear_sort(cx));
 
-    // Inline + batch editing across [a, b] (OL-5) with single-step Undo.
+    // Inline + batch editing across [a, b] with single-step Undo.
     outline.update(cx, |v, cx| {
         v.select_only(&f.a, cx);
         v.toggle_selected(&f.b, cx);
@@ -8359,7 +8359,7 @@ fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContex
     cards.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&f.b), cx));
     cx.run_until_parked();
     win.with(cx, frame);
-    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone()], "CD-9: rule Cards read-only");
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone()], "rule Cards read-only");
 
     project.update(cx, |m, cx| {
         m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::Status(Some(done_id.clone())))).unwrap()
@@ -8556,7 +8556,7 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
     assert_eq!(
         cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
         Some("四五\n\n序\n\n一二三"),
-        "EX-4: manual order, skips descendants, research, and excluded items"
+        "manual order, skips descendants, research, and excluded items"
     );
 
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
@@ -8589,7 +8589,7 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
     assert_eq!(
         names(cx),
         vec!["01_B.txt", "02_Ch.txt", "03_A.txt"],
-        "EX-5/EX-6: manual order, skips research, excluded, and descendants"
+        "manual order, skips research, excluded, and descendants"
     );
 
     dialog(cx).unwrap().update(cx, |d, cx| d.set_scope(Scope::Collection(col2_id.clone()), cx));
@@ -8775,12 +8775,12 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
     assert_eq!(
         cards.read_with(cx, |v, _| v.cards().to_vec()),
         vec![f.b.clone(), f.a.clone(), c.clone()],
-        "CD-8: single undo restores sequence"
+        "single undo restores sequence"
     );
     assert_eq!(
         project.read_with(cx, |m, _| m.project().item(&c).unwrap().label.clone()),
         None,
-        "CD-8: single undo restores field value too"
+        "single undo restores field value too"
     );
 
     win.with(cx, |w, cx| {
@@ -8806,12 +8806,12 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
     let kw_lanes = project.read_with(cx, |m, _| {
         cards::build_lanes(m.project(), &[c.clone(), f.b.clone(), f.a.clone()], &kw_cfg, "Unassigned")
     });
-    assert_eq!(kw_lanes.card_lanes, vec![2, 1, 0], "CD-6: c unassigned, b in kw2, a in first-match kw1");
+    assert_eq!(kw_lanes.card_lanes, vec![2, 1, 0], "c unassigned, b in kw2, a in first-match kw1");
     cards.update(cx, |v, cx| v.drop_in_lanes(1, None, std::slice::from_ref(&f.a), cx));
     assert_eq!(
         project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().keywords.clone()),
         vec![kw2.clone()],
-        "CD-6: moving from kw1 lane to kw2 lane drops kw1 and keeps kw2"
+        "moving from kw1 lane to kw2 lane drops kw1 and keeps kw2"
     );
 
     let cf_cfg = LanesConfig { field: LaneField::Custom { id: cf_pov.clone() }, keywords: Vec::new() };
@@ -8903,7 +8903,7 @@ fn cards_lanes_multi_selection_and_collections_cd9(cx: &mut TestAppContext) {
     assert_eq!(
         project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
         vec![f.a.clone(), f.b.clone(), c.clone()],
-        "CD-9: multi-selection never reorders manuscript"
+        "multi-selection never reorders manuscript"
     );
     multi.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&f.b), cx));
     assert_eq!(
@@ -9033,7 +9033,7 @@ fn cards_freeform_move_persist_reload_and_new_card_cd7(cx: &mut TestAppContext) 
     assert_eq!(
         project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
         vec![f.a.clone(), f.b.clone()],
-        "CD-7: freeform move leaves manuscript order untouched"
+        "freeform move leaves manuscript order untouched"
     );
     assert_eq!(cards.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), pos_a), (f.b.clone(), pos_b)]);
 
@@ -9071,7 +9071,7 @@ fn cards_freeform_move_persist_reload_and_new_card_cd7(cx: &mut TestAppContext) 
         .find(|(id, _)| *id == created)
         .map(|(_, p)| p)
         .unwrap();
-    assert_eq!(created_pos, expected_spot, "CD-7: new card placed at next free spot near selected card");
+    assert_eq!(created_pos, expected_spot, "new card placed at next free spot near selected card");
 
     win2.close(cx);
 }
@@ -9100,7 +9100,7 @@ fn cards_freeform_first_move_leaves_other_cards_in_place_cd7(cx: &mut TestAppCon
     assert_eq!(
         cards.read_with(cx, |v, cx| v.freeform_positions(cx)),
         vec![(f.a.clone(), far), before[1].clone()],
-        "CD-7: moving one card on a fresh board leaves the others where they were"
+        "moving one card on a fresh board leaves the others where they were"
     );
 
     win.close(cx);
@@ -9152,7 +9152,7 @@ fn cards_freeform_tidy_apply_order_ltr_rtl_and_undo_cd7(cx: &mut TestAppContext)
                 && pi.x() + f64::from(cw) > pj.x()
                 && pi.y() < pj.y() + f64::from(ch)
                 && pi.y() + f64::from(ch) > pj.y();
-            assert!(!overlap, "CD-7: tidied cards must not overlap: {pi:?} vs {pj:?}");
+            assert!(!overlap, "tidied cards must not overlap: {pi:?} vs {pj:?}");
         }
     }
 
@@ -9265,7 +9265,7 @@ fn cards_freeform_multi_selection_manual_collection_and_zoom_fit(cx: &mut TestAp
     assert_eq!(multi.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), eph_a), (c.clone(), eph_c)]);
     assert!(
         project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().card_positions.is_empty()),
-        "CD-9: ephemeral board does not persist positions to item.toml"
+        "ephemeral board does not persist positions to item.toml"
     );
     multi.update(cx, |v, cx| v.tidy_freeform(cx));
     assert_ne!(multi.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), eph_a), (c.clone(), eph_c)]);
@@ -9620,8 +9620,8 @@ fn pictures_dropped_on_a_pane_are_added(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-// Web pages (§12.3). Captures go through a fake web set as the `Network`
-// global, so that no test touches the network (RS-13).
+// Web pages. Captures go through a fake web set as the `Network`
+// global, so that no test touches the network.
 
 const PAGE: &str = "https://blog.example.jp/2024/rashomon.html";
 const GATE: &str = "https://blog.example.jp/img/gate.png";
@@ -9723,7 +9723,7 @@ fn a_web_page_added_through_its_prompt_is_captured_and_read(cx: &mut TestAppCont
     win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Add web page", w, cx)));
     win.press(cx, "enter");
     win.settle(cx);
-    let prompt = win.ws.read_with(cx, |ws, _| ws.web_prompt().cloned()).expect("RS-6: the command asks for an address");
+    let prompt = win.ws.read_with(cx, |ws, _| ws.web_prompt().cloned()).expect("the command asks for an address");
     let input = prompt.read_with(cx, |p, _| p.input().clone());
 
     win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value("javascript:alert(1)", w, cx)));
@@ -9744,7 +9744,7 @@ fn a_web_page_added_through_its_prompt_is_captured_and_read(cx: &mut TestAppCont
     assert!(!page.bookmark_only && page.captured.is_some(), "{page:?}");
     assert_eq!(win.children(cx, &research), [("羅生門".to_string(), ItemKind::Webpage)], "titled by the page");
 
-    // RS-7: the copy is read in the viewer, picture and all.
+    // The copy is read in the viewer, picture and all.
     let view = win.web_view(cx, 0);
     let text = win.page_text(cx, 0);
     assert!(text.contains("一人の下人が、羅生門の下で雨やみを待っていた"), "{text}");
@@ -9756,7 +9756,7 @@ fn a_web_page_added_through_its_prompt_is_captured_and_read(cx: &mut TestAppCont
     let saved = Lang::En.t_args("webpage.captured", &[("title", "羅生門")]);
     assert!(win.notice_texts(cx).contains(&saved), "{:?}", win.notice_texts(cx));
 
-    // RS-8: the original opens in the browser, and its address is copied.
+    // The original opens in the browser, and its address is copied.
     win.click_on(cx, "web-open-original");
     assert_eq!(cx.opened_url().as_deref(), Some(PAGE));
     win.click_on(cx, "web-copy-url");
@@ -9783,7 +9783,7 @@ fn web_addresses_pasted_in_the_tree_become_pages_that_are_captured(cx: &mut Test
     win.press(cx, "ctrl-v");
     win.settle(cx);
     let ids = win.project(cx).read_with(cx, |m, _| m.project().children(&research).to_vec());
-    assert_eq!(ids.len(), 2, "RS-11: one page for each address");
+    assert_eq!(ids.len(), 2, "one page for each address");
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), ids, "both are selected");
     let mut asked = web.asked();
     asked.sort();
@@ -9845,7 +9845,7 @@ fn capture_again_replaces_the_copy_once_confirmed(cx: &mut TestAppContext) {
     web.serve(PAGE, "text/html", story_page("<p>老婆の行方は、誰も知らない。</p>"));
 
     win.click_on(cx, "web-capture-again");
-    assert!(cx.has_pending_prompt(), "RS-8: the copy is replaced only once confirmed");
+    assert!(cx.has_pending_prompt(), "the copy is replaced only once confirmed");
     let (again, cancel) = cx.update(|cx| (cx.t("webpage.capture_again"), cx.t("common.cancel")));
     cx.simulate_prompt_answer(&cancel);
     win.settle(cx);
@@ -9880,7 +9880,7 @@ fn a_copy_changed_on_disk_is_read_again(cx: &mut TestAppContext) {
     win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
     win.settle(cx);
     let text = win.page_text(cx, 0);
-    assert_eq!(text.trim(), "書き換えた下書き。", "read again, and sanitised again (SP-8)");
+    assert_eq!(text.trim(), "書き換えた下書き。", "read again, and sanitised again");
     let view = win.web_view(cx, 0);
     assert_eq!(view.read_with(cx, |v, _| v.pictures().map(Pictures::len)), Some(0));
     win.close(cx);
@@ -9931,7 +9931,7 @@ fn a_page_with_too_little_to_keep_stays_a_bookmark_with_its_notes(cx: &mut TestA
     assert!(win.notice_texts(cx).contains(&kept), "{:?}", win.notice_texts(cx));
     win.open_item(cx, &id);
     let view = win.web_view(cx, 0);
-    assert!(view.read_with(cx, |v, _| v.is_bookmark()), "RS-9");
+    assert!(view.read_with(cx, |v, _| v.is_bookmark()), "shown as a bookmark");
     assert!(win.shown(cx, "web-bookmark") && win.shown(cx, "web-notes"));
 
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
@@ -9986,7 +9986,7 @@ fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
     win.focus_pane(cx, 0);
     let view = win.web_view(cx, 0);
     win.press(cx, "ctrl-f");
-    assert!(view.read_with(cx, |v, _| v.find_open()), "RS-7: Mod+F opens the find bar");
+    assert!(view.read_with(cx, |v, _| v.find_open()), "Mod+F opens the find bar");
     assert!(win.shown(cx, "web-find"));
     win.type_text(cx, "下人");
     win.settle(cx);
@@ -10008,7 +10008,7 @@ fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
     win.press(cx, "escape");
     assert!(!view.read_with(cx, |v, _| v.find_open()), "Escape closes the bar");
 
-    // RS-7: the viewer's own text zoom.
+    // The viewer's own text zoom.
     win.press(cx, "ctrl-= ctrl-=");
     let zoomed = view.read_with(cx, |v, _| v.zoom());
     assert!(zoomed > 1.2, "{zoomed}");
@@ -10021,7 +10021,7 @@ fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
 fn links_in_a_saved_page_open_only_web_addresses(cx: &mut TestAppContext) {
     setup(cx);
     for refused in ["javascript:alert(1)", "file:///etc/passwd", "mailto:a@example.jp", "data:text/html,x", "/a/b", "page.html"] {
-        assert!(!cx.update(|cx| follow_link(refused, cx)), "SP-7: {refused}");
+        assert!(!cx.update(|cx| follow_link(refused, cx)), "a link that is not a web address is refused: {refused}");
     }
     assert_eq!(cx.opened_url(), None);
     assert!(cx.update(|cx| follow_link("https://www.aozora.gr.jp/cards/000879/", cx)));
@@ -10096,7 +10096,7 @@ fn a_saved_page_shows_only_pictures_from_its_own_assets(cx: &mut TestAppContext)
     fs::write(&outside, png(2, 2)).unwrap();
     let source = p.web_page_source(&id).unwrap();
 
-    // SP-8: what the page names is read only from the item's own assets/.
+    // What the page names is read only from the item's own assets/.
     let srcs = [
         "assets/001.png".to_string(),
         "assets/../secret.png".to_string(),
@@ -10116,7 +10116,7 @@ fn a_saved_page_shows_only_pictures_from_its_own_assets(cx: &mut TestAppContext)
     // With the sanitiser bypassed, as for a page.html edited by hand, the
     // viewer still asks the network for nothing.
     let markdown = "![](https://tracker.example/pixel.png)\n\n![](//tracker.example/b.png)\n\n![](assets/001.png)\n\n![x](http://tracker.example/c.gif)";
-    assert_eq!(requests_for(cx, markdown, Some(pictures)), Vec::<String>::new(), "SP-8: no request");
+    assert_eq!(requests_for(cx, markdown, Some(pictures)), Vec::<String>::new(), "no request");
     // Without the viewer's resolver, GPUI would fetch it: the probe works.
     let control = requests_for(cx, "![](https://tracker.example/pixel.png)", None);
     assert!(control.iter().any(|u| u.contains("tracker.example")), "{control:?}");
@@ -10134,7 +10134,7 @@ fn a_web_page_cannot_be_dragged_into_the_manuscript(cx: &mut TestAppContext) {
     cx.run_until_parked();
     tree.update(cx, |t, cx| t.drop_on(&ms, DropAt::Into, std::slice::from_ref(&id), cx));
     cx.run_until_parked();
-    assert_eq!(tree_titles(cx, &win), ["A", "B"], "§3.3: a web page does not go in the Manuscript");
+    assert_eq!(tree_titles(cx, &win), ["A", "B"], "a web page does not go in the Manuscript");
     let parent = win.project(cx).read_with(cx, |m, _| m.project().item(&id).and_then(|it| it.parent.clone()));
     assert_eq!(parent, Some(research));
     let why = Lang::En.t(ruqoku_core::project::StoreError::NotForManuscript.key());

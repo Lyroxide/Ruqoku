@@ -1,4 +1,4 @@
-//! AC-6: animations rest when the system asks for reduced motion. GPUI keeps
+//! Animations rest when the system asks for reduced motion. GPUI keeps
 //! the flag ([`App::reduce_motion`], which its own spinners and Ruqoku's
 //! fades obey) but never reads the system's setting, so this does, at launch.
 

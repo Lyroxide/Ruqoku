@@ -111,7 +111,7 @@ impl CardsView {
     }
 
     /// Drops `items` into `lane_idx` (and optionally manuscript/collection insertion `slot`)
-    /// in Lanes view (CD-6, CD-8, CD-9, MD-7).
+    /// in Lanes view.
     pub fn drop_in_lanes(&mut self, lane_idx: usize, slot: Option<usize>, items: &[ItemId], cx: &mut Context<Self>) {
         self.drop = None;
         if items.is_empty() {

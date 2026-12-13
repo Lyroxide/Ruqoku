@@ -1,4 +1,4 @@
-//! Fractional order keys (PF-5, PF-19).
+//! Fractional order keys.
 //!
 //! A key is a non-empty string over `0-9A-Za-z`, compared in byte order, that
 //! does not end in `0`; it is read as a base-62 fraction, so a key always
@@ -6,7 +6,7 @@
 
 const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const BASE: u32 = 62;
-/// Keys longer than this trigger a rebalance (PF-19).
+/// Keys longer than this trigger a rebalance.
 pub const MAX_KEY_LEN: usize = 32;
 
 fn val(b: u8) -> u32 {
@@ -53,7 +53,7 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
 }
 
 /// A key strictly between `a` and `b` (either may be absent). Returns `None`
-/// when no key exists (equal or misordered neighbours, PF-13) or the key would
+/// when no key exists (equal or misordered neighbours) or the key would
 /// exceed [`MAX_KEY_LEN`] — the caller then rebalances.
 pub fn between(a: Option<&str>, b: Option<&str>) -> Option<String> {
     if let (Some(a), Some(b)) = (a, b)
@@ -70,7 +70,7 @@ pub fn between(a: Option<&str>, b: Option<&str>) -> Option<String> {
     Some(k)
 }
 
-/// `n` fresh, evenly spaced keys in increasing order (PF-19).
+/// `n` fresh, evenly spaced keys in increasing order.
 pub fn spread(n: usize) -> Vec<String> {
     let mut len = 1;
     while (BASE as u128).pow(len as u32) <= (n as u128 + 1) {

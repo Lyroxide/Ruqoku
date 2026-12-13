@@ -1,4 +1,4 @@
-//! Focus mode's presets and backdrop images (§11, FM-4, FM-7).
+//! Focus mode's presets and backdrop images.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -10,7 +10,7 @@ use ruqoku_editor::EditorConfig;
 
 use crate::settings_page::AppFiles;
 
-/// The presets, and the folder they are kept in with their images (FM-7).
+/// The presets, and the folder they are kept in with their images.
 pub struct Presets {
     presets: FocusPresets,
     dir: PathBuf,
@@ -45,14 +45,14 @@ pub fn presets(cx: &App) -> &FocusPresets {
     cx.try_global::<Presets>().map_or(&BUILT_IN, |p| &p.presets)
 }
 
-/// The default preset (§15), or Paper when it is gone (FM-5).
+/// The default preset, or Paper when it is gone.
 pub fn preset(cx: &App) -> &FocusPreset {
     presets(cx).resolve(&cx.global::<EditorConfig>().settings().focus_preset)
 }
 
 /// Changes the user's presets. A change applies at once, is written to
 /// `presets.toml` through the application files' queue, and once written
-/// takes with it the images no preset shows any more (FM-7); while the file
+/// takes with it the images no preset shows any more; while the file
 /// could not be read, it applies until Ruqoku quits and nothing is written
 /// or removed.
 pub fn update_presets<R>(cx: &mut App, f: impl FnOnce(&mut FocusPresets) -> R) -> R {
@@ -72,7 +72,7 @@ pub fn update_presets<R>(cx: &mut App, f: impl FnOnce(&mut FocusPresets) -> R) -
     r
 }
 
-/// The folder backdrop images are copied into (FM-7).
+/// The folder backdrop images are copied into.
 pub fn images_dir(cx: &App) -> Option<PathBuf> {
     cx.try_global::<Presets>().map(|p| p.dir.clone())
 }

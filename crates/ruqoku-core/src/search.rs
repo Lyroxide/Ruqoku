@@ -1,10 +1,10 @@
-//! Find, replace and project search (§5.12, §8.2, AR-26 to AR-28).
+//! Find, replace and project search.
 //!
 //! Search runs over each paragraph's base text, so a word matches even where
-//! part of it carries ruby (ED-35). Width and kana folding search a
-//! normalised shadow of the text and map matches back through an offset map
-//! (AR-27). Every query, literal or not, is compiled for the `regex` crate,
-//! whose engine runs in linear time (AR-28).
+//! part of it carries ruby. Width and kana folding search a
+//! normalised shadow of the text and map matches back through an offset map.
+//! Every query, literal or not, is compiled for the `regex` crate,
+//! whose engine runs in linear time.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -24,7 +24,7 @@ pub struct QueryOptions {
     /// Hiragana and katakana match each other.
     pub fold_kana: bool,
     pub regex: bool,
-    /// Ruby text is searched too; such matches are never replaced (ED-35).
+    /// Ruby text is searched too; such matches are never replaced.
     pub include_ruby: bool,
 }
 
@@ -63,7 +63,7 @@ pub struct Query {
     /// Hiragana and katakana match each other.
     pub fold_kana: bool,
     pub regex: bool,
-    /// Ruby text is searched too; such matches are never replaced (ED-35).
+    /// Ruby text is searched too; such matches are never replaced.
     pub include_ruby: bool,
 }
 
@@ -278,7 +278,7 @@ impl Matcher {
         out
     }
 
-    /// The replacement for the match at `range` of `s` (ED-33). For a
+    /// The replacement for the match at `range` of `s`. For a
     /// regular expression, `$1`, `${name}` and `$$` in `template` stand for
     /// groups of the match, taken from the original text.
     pub fn replacement(&self, s: &str, range: Range<usize>, template: &str) -> String {
@@ -327,7 +327,7 @@ impl Matcher {
     }
 }
 
-/// Replaces every match in `d` (ED-33, ED-36) and returns the changes, to
+/// Replaces every match in `d` and returns the changes, to
 /// record as one undo step. Within `within`, when given, only.
 pub fn replace_all(d: &mut Document, m: &Matcher, template: &str, within: Option<Range<Pos>>) -> Vec<Change> {
     let mut edits: Vec<(Range<Pos>, String)> = Vec::new();
@@ -351,7 +351,7 @@ pub fn replace_all(d: &mut Document, m: &Matcher, template: &str, within: Option
     changes
 }
 
-/// The match to go to from `from` (ED-32), in `items` sorted by where they
+/// The match to go to from `from`, in `items` sorted by where they
 /// start: forward, the first that starts at or after it; back, the last that
 /// starts before it. Past either end the search wraps round, and says so.
 pub fn step<T, P: Ord>(items: &[T], start: impl Fn(&T) -> P, from: P, forward: bool) -> Option<(usize, bool)> {
@@ -368,7 +368,7 @@ pub fn step<T, P: Ord>(items: &[T], start: impl Fn(&T) -> P, from: P, forward: b
     })
 }
 
-/// A line around a match, for a result list (SR-1): at most `context`
+/// A line around a match, for a result list: at most `context`
 /// characters either side, with the match's range in it.
 pub fn excerpt(s: &str, r: Range<usize>, context: usize) -> (String, Range<usize>) {
     let start = s[..r.start].char_indices().rev().nth(context.saturating_sub(1)).map_or(0, |(i, _)| i);
@@ -418,7 +418,7 @@ pub struct Hit {
     /// Where the match is in the excerpt.
     pub highlight: Range<usize>,
     /// The match is in the reading of the ruby over `range`; the excerpt
-    /// shows the reading after its base (ED-35).
+    /// shows the reading after its base.
     pub ruby: bool,
 }
 
@@ -442,8 +442,8 @@ fn field_lines<'a>(t: &ItemTexts<'a>, f: Field) -> Vec<&'a str> {
     }
 }
 
-/// The matches in one item, in the fields given (SR-1, SR-2), and in ruby
-/// text when the query includes it (SR-3).
+/// The matches in one item, in the fields given, and in ruby
+/// text when the query includes it.
 pub fn search_item(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field]) -> Vec<Hit> {
     let mut out = Vec::new();
     for &field in fields {
@@ -483,7 +483,7 @@ fn ruby_hits(m: &Matcher, d: &Document) -> Vec<Hit> {
     out
 }
 
-/// One change of a replace in project, as its preview lists it (SR-5): the
+/// One change of a replace in project, as its preview lists it: the
 /// excerpt with the text replaced at `highlight`, and what replaces it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplaceLine {
@@ -494,7 +494,7 @@ pub struct ReplaceLine {
     pub with: String,
 }
 
-/// What replacing every match in one item would change (SR-5): the new text
+/// What replacing every match in one item would change: the new text
 /// of each field that has a match, and the changes one by one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ItemReplace {
@@ -505,9 +505,9 @@ pub struct ItemReplace {
     pub lines: Vec<ReplaceLine>,
 }
 
-/// Plans replacing the matches in the fields given (SR-5). Keywords and ruby
-/// text are searched but never replaced (ED-35); the body follows the span
-/// rules of §5.1 (ED-36).
+/// Plans replacing the matches in the fields given. Keywords and ruby
+/// text are searched but never replaced; in the body, a replacement keeps
+/// the spans valid as any edit does.
 pub fn plan_replace(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: &str) -> ItemReplace {
     let mut out = ItemReplace::default();
     for &field in fields {
@@ -545,7 +545,7 @@ pub fn plan_replace(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: 
     out
 }
 
-/// Replaces the matches in plain text, a synopsis or notes (SR-5).
+/// Replaces the matches in plain text, a synopsis or notes.
 pub fn replace_plain(s: &str, m: &Matcher, template: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (i, line) in s.split('\n').enumerate() {
@@ -566,7 +566,7 @@ pub fn replace_plain(s: &str, m: &Matcher, template: &str) -> String {
 /// Items searched in one background batch.
 pub const BATCH: usize = 32;
 
-/// Batches searched at once, at most (SR-7). The results still arrive in
+/// Batches searched at once, at most. The results still arrive in
 /// tree order. `cargo bench -p ruqoku-core --bench search` measures the same.
 pub const PARALLEL: usize = 4;
 
@@ -578,7 +578,7 @@ enum Body {
 
 /// The texts of an item that a search or a replace needs: open documents
 /// as they are now, the rest to be read from their files, or from what the
-/// save queue is about to write there, on a background thread (AR-21).
+/// save queue is about to write there, on a background thread.
 pub struct TextSource {
     id: ItemId,
     title: String,
@@ -697,8 +697,7 @@ pub fn search_batch(batch: Vec<TextSource>, m: &Matcher, fields: &[Field]) -> (V
     (out, failed)
 }
 
-/// The items searched, in tree order: those under the roots not left out
-/// (SR-2).
+/// The items searched, in tree order: those under the roots not left out.
 pub fn candidates(p: &Project, skip: &HashSet<ItemId>) -> Vec<ItemId> {
     p.roots().into_iter().filter(|r| !skip.contains(r)).flat_map(|r| p.subtree(&r).into_iter().skip(1)).collect()
 }

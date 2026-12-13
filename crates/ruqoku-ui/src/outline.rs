@@ -1581,7 +1581,7 @@ impl OutlineView {
 
     /// Reorders or reparents `items` when the view is in manuscript order, or
     /// reorders/adds them inside a manual collection without changing the
-    /// manuscript (OL-3, OL-4, CL-5).
+    /// manuscript.
     pub fn drop_items(&mut self, target: Option<(&ItemId, DropAt)>, items: &[ItemId], cx: &mut Context<Self>) {
         self.drop = None;
         if self.sort.is_some() || items.is_empty() {
@@ -2327,7 +2327,7 @@ impl OutlineView {
                             .small()
                             .w_full()
                             .child(
-                                // A set status by its stage's figure and name, as on the cards (§6.2).
+                                // A set status by its stage's figure and name, as on the cards.
                                 div().flex_1().min_w_0().flex().child(match rank {
                                     Some(rank) => widgets::status_pill(c, text, rank, count).min_w_0().truncate(),
                                     None => div().min_w_0().truncate().ui_small().text_color(unset).child(text),
@@ -3223,7 +3223,7 @@ impl Render for OutlineView {
 
         // The rows take only their own height, so the totals sit under the
         // last of them as the table's foot, and stay in view at the pane's
-        // foot once the rows outgrow it (OL-6).
+        // foot once the rows outgrow it.
         let row_h = self.row_height();
         let body = div()
             .id("outline-body")

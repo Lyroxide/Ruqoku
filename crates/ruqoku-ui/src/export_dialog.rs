@@ -465,7 +465,7 @@ impl Render for ExportDialog {
             // As tall as its files, up to five, so one file leaves no hole
             // between it and the opening under it.
             .h(px((rows as f32 * ROW).clamp(ROW, ROW * 5.0)));
-        // EX-7: the chosen file's opening as it will be written, so the
+        // The chosen file's opening as it will be written, so the
         // title, separator and notation chosen above show in the text.
         // Captioned with the file's name, so it's plain which file's text
         // this is, and the caption parts it from the list above.
@@ -663,7 +663,7 @@ impl Render for ExportDialog {
             .child(div().ui_small().text_color(c.muted).child(lang.t("export.names_hint")));
         // The blank lines and the line between documents are two decisions,
         // each on its own row, their controls flush with the fields above.
-        // Free text (EX-8), with the common lines a chevron away, so the
+        // Free text, with the common lines a chevron away, so the
         // row offers choices as the dropdowns around it do.
         let current_line = self.choice.opts.separator_line.clone();
         let none_label = lang.t("meta.none");

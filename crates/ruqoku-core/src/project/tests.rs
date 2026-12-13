@@ -758,7 +758,7 @@ fn merge_and_its_undo() {
     let q = reopen(&p);
     assert_eq!(body(&q, &a), "あ");
     assert_eq!(q.plain_file(&a, TextKind::Synopsis).read().unwrap(), "");
-    assert!(!q.item_dir(&a).join("synopsis.txt").exists(), "an empty synopsis has no file (PF-2)");
+    assert!(!q.item_dir(&a).join("synopsis.txt").exists(), "an empty synopsis has no file");
 }
 
 #[test]
@@ -935,7 +935,7 @@ fn assert_no_journal_leftovers(root: &Path) {
 
 /// Stops a multi-file operation before every step (`CrashAt::new(n)`),
 /// reopens the project, and asserts that recovery yields either the exact
-/// state before or the exact state after, with no text lost (AS-15, AS-16).
+/// state before or the exact state after, with no text lost.
 fn crash_at_every_step<S, R>(
     setup: impl Fn() -> (Dir, S),
     run: impl Fn(&mut Project, &S) -> R,
@@ -1193,7 +1193,7 @@ fn interrupted_rebalance_recovers() {
             let a = written(&mut p, "A", "一");
             let b = written(&mut p, "B", "二");
             let c = written(&mut p, "C", "三");
-            // Give A and B identical order keys so inserting C between them forces a rebalance (PF-19).
+            // Give A and B identical order keys so inserting C between them forces a rebalance.
             let set_order = |p: &Project, id: &ItemId, key: &str| {
                 let path = p.item_dir(id).join("item.toml");
                 let mut d: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
@@ -1275,7 +1275,7 @@ fn split_keeps_children_on_original() {
     let o = p.split(&a, &doc("一\n二\n三"), Pos::new(1, 0), "A 2").unwrap();
     let b = o.subject.unwrap();
 
-    // ED-50: the new part is a sibling after A, while A keeps its children.
+    // The new part is a sibling after A, while A keeps its children.
     assert_eq!(titles(&p, &ms), ["A", "A 2"]);
     assert_eq!(titles(&p, &a), ["Child 1", "Child 2"]);
     assert!(p.children(&b).is_empty());
@@ -2011,7 +2011,7 @@ future_table = { nested = \"keep\" }
     };
     assert_eq!(it.custom_value(&bad_opt), None);
 
-    // Removing a parsed scalar deletes it from [custom] while preserving non-scalar keys (PF-8).
+    // Removing a parsed scalar deletes it from [custom] while preserving non-scalar keys.
     it.custom.remove("cf-text");
     let out = it.to_toml();
     assert!(!out.contains("cf-text"), "{out}");
@@ -2137,7 +2137,7 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     let dup_id = dup_out.subject.unwrap();
     assert_eq!(p.item(&dup_id).unwrap().custom, p.item(&a).unwrap().custom);
 
-    // Merge keeps survivor's custom values (ED-45).
+    // Merge keeps survivor's custom values.
     let plan = p.merge_plan(&[a.clone(), dup_id.clone()]).unwrap();
     p.set_meta(
         std::slice::from_ref(&dup_id),
@@ -2160,7 +2160,7 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     assert_eq!(opt_usage.get(&opt2).copied(), Some(1)); // b
     assert!(p.choice_option_usage(&f_text).is_empty());
 
-    // Rename keeps item values intact without rewriting item files (MD-8).
+    // Rename keeps item values intact without rewriting item files.
     flush(&p);
     let a_bytes_before = fs::read(p.item_dir(&a).join("item.toml")).unwrap();
     p.rename_custom_field(&f_text, "あらすじメモ").unwrap();
@@ -3046,7 +3046,7 @@ fn a_new_copy_the_writer_asked_for_replaces_one_changed_outside() {
     assert_eq!(fs::read(dir.join(web::ASSETS).join("001.png")).unwrap(), png_bytes(4, 4));
 
     p.apply_capture(&not_asked, saved_page("二", &[])).unwrap();
-    assert!(p.queue().flush(Duration::from_secs(5)).is_err(), "a change the writer has not seen is held (AS-12)");
+    assert!(p.queue().flush(Duration::from_secs(5)).is_err(), "a change the writer has not seen is held");
     assert!(!p.item_dir(&not_asked).join(web::PAGE).exists());
 }
 
@@ -3060,7 +3060,7 @@ fn a_copy_changed_outside_after_the_writer_asked_for_a_new_one_is_kept() {
     let page = p.item_dir(&id).join(web::PAGE);
     fs::write(&page, "<p>mine</p>").unwrap();
     p.apply_capture(&id, saved_page("二", &[])).unwrap();
-    assert!(p.queue().flush(Duration::from_secs(5)).is_err(), "held (AS-12)");
+    assert!(p.queue().flush(Duration::from_secs(5)).is_err(), "held as a conflict");
     assert_eq!(fs::read_to_string(&page).unwrap(), "<p>mine</p>");
 }
 

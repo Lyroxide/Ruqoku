@@ -1,7 +1,8 @@
-//! The pictures of image items (§12.2): what format a file holds, the size
+//! The pictures of image items: what format a file holds, the size
 //! its header gives, and its pixels decoded for display, within the limits
-//! of RS-5. Every picture is untrusted input (SP-5), and an SVG is drawn
-//! with nothing outside it loaded (SP-8). Nothing here knows about projects.
+//! of [`MAX_FILE_BYTES`] and [`MAX_PIXELS`]. Every picture is untrusted
+//! input, and an SVG is drawn
+//! with nothing outside it loaded. Nothing here knows about projects.
 
 use std::io::{BufRead, Cursor, Read, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -13,21 +14,21 @@ use resvg::{tiny_skia, usvg};
 
 use crate::i18n::{Lang, format_int};
 
-/// The largest file an image item takes (RS-5).
+/// The largest file an image item takes.
 pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
-/// The most pixels a raster picture may have (RS-5). An SVG has no pixels
+/// The most pixels a raster picture may have. An SVG has no pixels
 /// of its own, so this does not refuse one.
 pub const MAX_PIXELS: u64 = 100_000_000;
-/// The most pixels a picture is shown with; a larger one is reduced (RS-5).
+/// The most pixels a picture is shown with; a larger one is reduced.
 pub const DISPLAY_PIXELS: u64 = 24_000_000;
 
 /// Room for a decoder's working buffers beside the picture itself.
 const DECODE_SLACK: u64 = 64 * 1024 * 1024;
 /// An SVG is drawn at least this many pixels along its longer side, so that
-/// a small drawing stays sharp at any zoom the viewer offers (RS-3).
+/// a small drawing stays sharp at any zoom the viewer offers.
 const SVG_SIDE: f64 = 2048.0;
 
-/// The formats an image item can hold (RS-1), told by content, never by file name.
+/// The formats an image item can hold, told by content, never by file name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ImageFormat {
     Png,
@@ -39,7 +40,7 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
-    /// The extension a copied picture is kept under (§19.2).
+    /// The extension a copied picture is kept under.
     pub fn extension(self) -> &'static str {
         match self {
             ImageFormat::Png => "png",
@@ -121,7 +122,7 @@ fn after_doctype(s: &[u8]) -> Option<&[u8]> {
     after(after(&s[i + 1..], b"]")?, b">")
 }
 
-/// What the header says, read before any decoding (RS-5).
+/// What the header says, read before any decoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Probe {
     pub format: ImageFormat,
@@ -129,7 +130,7 @@ pub struct Probe {
     pub height: u32,
 }
 
-/// Why a picture is refused or cannot be shown (RS-5, SP-5).
+/// Why a picture is refused or cannot be shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ImageError {
     #[error("the picture's file is missing or cannot be read")]
@@ -175,7 +176,7 @@ impl ImageError {
     }
 }
 
-/// Reads the format and size of a picture from its header (RS-5): a raster
+/// Reads the format and size of a picture from its header: a raster
 /// picture is not decoded, and one of more than [`MAX_PIXELS`] is refused
 /// here. An SVG is parsed for its size, with nothing it refers to loaded.
 pub fn probe(bytes: &[u8]) -> Result<Probe, ImageError> {
@@ -221,7 +222,7 @@ pub struct Picture {
     pub height: u32,
     pub rgba: Vec<u8>,
     /// The size of the original, when it had more pixels than the picture
-    /// was decoded for and is shown reduced (RS-5).
+    /// was decoded for and is shown reduced.
     pub reduced_from: Option<(u32, u32)>,
 }
 
@@ -237,7 +238,7 @@ impl std::fmt::Debug for Picture {
 
 impl Picture {
     /// The picture turned clockwise by `quarter_turns` quarter turns, for the
-    /// viewer's rotation, which changes nothing on disk (RS-3).
+    /// viewer's rotation, which changes nothing on disk.
     /// [`Self::reduced_from`] turns with it.
     pub fn rotated(&self, quarter_turns: u8) -> Picture {
         let turns = quarter_turns % 4;
@@ -264,7 +265,7 @@ impl Picture {
 }
 
 /// Decodes a picture for display, with no more than `max_pixels` pixels
-/// ([`DISPLAY_PIXELS`] for the viewer, RS-5). The header is read first, so
+/// ([`DISPLAY_PIXELS`] for the viewer). The header is read first, so
 /// a picture over the limits is refused before anything is allocated for
 /// it. A raster picture with more pixels than `max_pixels` is decoded in
 /// full and then reduced: no decoder here reads at a reduced scale, so the
@@ -283,7 +284,7 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture, ImageError> {
 }
 
 /// A thumbnail of a picture as PNG bytes, whose longer side is at most
-/// `max_side` pixels (RS-4, RS-5).
+/// `max_side` pixels.
 pub fn thumbnail_png(bytes: &[u8], max_side: u32) -> Result<Vec<u8>, ImageError> {
     let side = max_side.max(1);
     let picture = decode(bytes, u64::from(side) * u64::from(side))?;
@@ -301,7 +302,7 @@ pub fn thumbnail_png(bytes: &[u8], max_side: u32) -> Result<Vec<u8>, ImageError>
 }
 
 /// Runs a parser of untrusted input; one that panics has met a damaged
-/// picture (SP-5).
+/// picture.
 fn guarded<T>(f: impl FnOnce() -> Result<T, ImageError>) -> Result<T, ImageError> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(Err(ImageError::Damaged))
 }
@@ -309,7 +310,7 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, ImageError>) -> Result<T, ImageError
 mod decoder {
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    /// The one decoder of the process (RS-5). Decoding a picture needs it,
+    /// The one decoder of the process. Decoding a picture needs it,
     /// and nothing but [`take`] gives it, so one picture is decoded at a time.
     pub(super) struct Decoder(());
 
@@ -378,7 +379,7 @@ impl decoder::Decoder {
     }
 }
 
-/// What a decoder may allocate (SP-5), reading a header or a whole picture:
+/// What a decoder may allocate, reading a header or a whole picture:
 /// the largest picture taken, and room for its working buffers.
 fn decode_limits() -> Limits {
     let mut limits = Limits::default();
@@ -409,7 +410,7 @@ static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     Arc::new(db)
 });
 
-/// How an SVG is read (SP-8): no file or URL it names is loaded. Drawing
+/// How an SVG is read: no file or URL it names is loaded. Drawing
 /// takes the pictures embedded in it that are within [`MAX_PIXELS`], and
 /// system fonts; measuring takes neither.
 fn svg_options(draw: bool) -> usvg::Options<'static> {

@@ -1,4 +1,4 @@
-//! Writing history (TG-11–TG-14, TG-17, §19.6): the segments a project keeps
+//! Writing history: the segments a project keeps
 //! in `history/YYYY-MM.jsonl`, and the days, streaks and chart the Writing
 //! history window shows from them.
 
@@ -19,11 +19,11 @@ use crate::save_queue::WriteError;
 use crate::targets::{DualCount, DualUnsigned, Weekday, WeekdaySet};
 use crate::timestamp::{self, Day, Timestamp};
 
-/// The project folder holding one history file per month (§19.2).
+/// The project folder holding one history file per month.
 pub const DIR: &str = "history";
 
 /// One line of a history file: the part of one session within one history
-/// day (TG-12). Figures are `[excluding, including whitespace]` (TG-17).
+/// day. Figures are `[excluding, including whitespace]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub session: String,
@@ -62,9 +62,9 @@ pub fn file_name(day: Day) -> String {
     format!("{:04}-{:02}.jsonl", day.year(), u8::from(day.month()))
 }
 
-/// Appends `segment` to its month's file with one write call, flushed
-/// (§19.6). A final line a crash left incomplete or not valid JSON is cut off
-/// first. A history folder or file that is a link is not written through (SP-6).
+/// Appends `segment` to its month's file with one write call, flushed.
+/// A final line a crash left incomplete or not valid JSON is cut off
+/// first. A history folder or file that is a link is not written through.
 /// Appends run one at a time, so two never write at the same end of a file.
 pub fn append(root: &Path, segment: &Segment) -> Result<(), WriteError> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -106,9 +106,9 @@ fn complete_len(file: &mut File) -> io::Result<u64> {
 }
 
 /// Every segment in the project's history files, keeping the latest line of
-/// each session and day (§19.6). A final line without its line break is a
+/// each session and day. A final line without its line break is a
 /// crashed append and is ignored; other lines that cannot be read are skipped
-/// and logged. A history folder or file that is a link is not read (SP-6).
+/// and logged. A history folder or file that is a link is not read.
 pub fn read(root: &Path) -> Vec<Segment> {
     let dir = root.join(DIR);
     if fsx::is_redirection(&dir) {
@@ -154,7 +154,7 @@ pub fn read(root: &Path) -> Vec<Segment> {
 }
 
 /// Keeps the last of the segments sharing a session and day, which
-/// supersedes the earlier ones (§19.6), in the order each first appeared.
+/// supersedes the earlier ones, in the order each first appeared.
 pub fn latest(segments: impl IntoIterator<Item = Segment>) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut at: HashMap<(String, Day), usize> = HashMap::new();
@@ -170,7 +170,7 @@ pub fn latest(segments: impl IntoIterator<Item = Segment>) -> Vec<Segment> {
     out
 }
 
-/// One day of the history (TG-13).
+/// One day of the history.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DayTotals {
     pub manuscript_net: DualCount,
@@ -209,7 +209,7 @@ pub struct Averages {
     pub active_secs: u64,
 }
 
-/// What the chart adds up per bar (TG-13).
+/// What the chart adds up per bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Period {
     Day,
@@ -262,7 +262,7 @@ impl Period {
 pub const CALENDAR_WEEKS: usize = 53;
 
 /// The calendar heat map's weeks, oldest first, each Monday to Sunday,
-/// ending with the week of `today`. Days after `today` are `None` (TG-13).
+/// ending with the week of `today`. Days after `today` are `None`.
 pub fn calendar(today: Day) -> Vec<[Option<Day>; 7]> {
     let back = time::Duration::weeks(CALENDAR_WEEKS as i64 - 1);
     let mut day = Some(Period::Week.start_of(today).checked_sub(back).unwrap_or(today));
@@ -294,7 +294,7 @@ impl Bucket {
     }
 }
 
-/// The history by day, built from segments (TG-13).
+/// The history by day, built from segments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WritingHistory {
     days: BTreeMap<Day, DayTotals>,
@@ -392,7 +392,7 @@ impl WritingHistory {
             .collect()
     }
 
-    /// One row per day, oldest first, in `basis` (TG-13).
+    /// One row per day, oldest first, in `basis`.
     pub fn csv(&self, basis: CountBasis) -> String {
         let mut out =
             String::from("date,manuscript_net,outside_net,added,deleted,active_minutes,day_target,target_met\n");

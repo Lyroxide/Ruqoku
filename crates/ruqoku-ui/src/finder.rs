@@ -48,7 +48,7 @@ struct Entry {
     label: String,
     /// What is read out after the label: an item's folder, a command's keys.
     detail: String,
-    /// A command's live shortcut, drawn as key caps (SH-11).
+    /// A command's live shortcut, drawn as key caps.
     keys: Option<Keys>,
     search: String,
 }

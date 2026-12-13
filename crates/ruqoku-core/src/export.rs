@@ -1,4 +1,4 @@
-//! Export profiles and copy for posting (§13, Appendix C).
+//! Export profiles and copy for posting.
 
 use crate::count::{self, CountBasis};
 use crate::doc::{Document, Mark, Paragraph, SpanKind};
@@ -35,7 +35,7 @@ impl Profile {
     }
 }
 
-/// A posting site the project lists (EX-16).
+/// A posting site the project lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Site {
@@ -55,7 +55,7 @@ impl Site {
     }
 }
 
-/// Project options that affect conversion (EX-13, EX-15, EX-8).
+/// Project options that affect conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportOptions {
     pub keep_explicit_marks: bool,
@@ -79,7 +79,7 @@ impl Default for ExportOptions {
     }
 }
 
-/// A problem found by the profile check (EX-3).
+/// A problem found by the profile check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
     /// Index of the document within the subject.
@@ -140,7 +140,8 @@ fn ruby_problems(site: Site, base: &str, ruby: &str) -> Vec<ProblemKind> {
     out
 }
 
-/// Sites among `sites` whose limits a ruby exceeds (RB-5 advisory).
+/// Sites among `sites` whose limits a ruby exceeds, for the ruby popover's
+/// advisory, which never blocks.
 pub fn ruby_advisory(sites: &[Site], base: &str, ruby: &str) -> Vec<Site> {
     sites.iter().copied().filter(|s| !ruby_problems(*s, base, ruby).is_empty()).collect()
 }
@@ -157,7 +158,7 @@ fn write_kakuyomu_or_narou(p: &Paragraph, profile: Profile, opts: &ExportOptions
             }
             if narou && (c == '（' || c == '(') {
                 // A literal parenthesis after kanji enclosing only kana, 10 or fewer,
-                // gets a bar so the site does not read it as ruby (Appendix C).
+                // gets a bar so the site does not read it as ruby.
                 let prev_kanji = s[..i].chars().last().is_some_and(text::is_kanji);
                 if prev_kanji {
                     let close = if c == '（' { '）' } else { ')' };
@@ -239,7 +240,7 @@ pub fn convert_paragraph(p: &Paragraph, profile: Profile, opts: &ExportOptions) 
     out
 }
 
-/// Checks a document against a profile's site rules (EX-3).
+/// Checks a document against a profile's site rules.
 pub fn check_document(doc_index: usize, d: &Document, profile: Profile, opts: &ExportOptions) -> Vec<Problem> {
     let Some(site) = profile.site() else { return Vec::new() };
     let mut out = Vec::new();
@@ -269,8 +270,8 @@ pub fn check_document(doc_index: usize, d: &Document, profile: Profile, opts: &E
     out
 }
 
-/// Converts a subject (documents in §3.4 order) to one text, joined by the
-/// stitch separator (EX-4, EX-8), with what the site's rules find (EX-3)
+/// Converts a subject (documents in its own order) to one text, joined by the
+/// stitch separator, with what the site's rules find
 /// and the subject's count on `basis`.
 pub fn convert_documents(
     docs: &[&Document],
@@ -353,7 +354,7 @@ impl Scope {
     }
 }
 
-/// How a scope is cut into files (EX-5).
+/// How a scope is cut into files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Split {
     One,
@@ -384,7 +385,7 @@ impl Split {
     }
 }
 
-/// Which titles a file holds (EX-5). A title is a line of its own, with a
+/// Which titles a file holds. A title is a line of its own, with a
 /// blank line after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Titles {
@@ -409,7 +410,7 @@ impl Titles {
 
 pub const DEFAULT_TEMPLATE: &str = "{n}_{title}.txt";
 
-/// How a scope becomes files (EX-5).
+/// How a scope becomes files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Files {
     pub split: Split,
@@ -418,7 +419,7 @@ pub struct Files {
     pub titles: Titles,
 }
 
-/// A member of an export's scope, in the order of §3.4.
+/// A member of an export's scope, in the scope's order.
 #[derive(Clone, Copy, Debug)]
 pub struct Member<'a> {
     pub title: &'a str,
@@ -427,7 +428,7 @@ pub struct Member<'a> {
     /// Its depth in the scope, as `Project::members_at_depth` gives it.
     pub depth: usize,
     /// Its text; None for an item without text, or with "Include in
-    /// export" off (EX-6).
+    /// export" off.
     pub doc: Option<&'a Document>,
 }
 
@@ -437,12 +438,12 @@ pub struct OutFile {
     pub text: String,
     /// Its documents' count on the basis asked for.
     pub chars: usize,
-    /// What the profile check found (EX-3). Each problem's `doc` is the
+    /// What the profile check found. Each problem's `doc` is the
     /// index of a member.
     pub problems: Vec<Problem>,
 }
 
-/// The files an export writes (EX-5 to EX-8): the members cut where the
+/// The files an export writes: the members cut where the
 /// split says, and each file named by the template. Empty documents are
 /// skipped, and so is a file left with no text.
 pub fn export_files(
@@ -498,7 +499,7 @@ pub fn export_files(
     out
 }
 
-/// A file name from a template (EX-5): `{n}`, `{title}` and `{parent}`
+/// A file name from a template: `{n}`, `{title}` and `{parent}`
 /// replaced, and characters a file name cannot hold replaced too.
 pub fn file_name(template: &str, n: &str, title: &str, parent: &str) -> String {
     let part = |s: &str| if s.trim().is_empty() { String::new() } else { util::sanitize_folder_name(s) };
@@ -605,7 +606,7 @@ mod tests {
         let d = read_document("｜A&B《えー》");
         assert_eq!(check_document(0, &d, Profile::Narou, &o)[0].kind, ProblemKind::RubySymbol);
 
-        // EX-3 / Appendix C: an explicit emphasis span preceded by a literal bar
+        // An explicit emphasis span preceded by a literal bar
         // emits `｜《《…》》` on Kakuyomu when keep_explicit_marks is off, but
         // `｜｜強《●》` when it is on.
         let explicit = read_document("｜｜強《●》");

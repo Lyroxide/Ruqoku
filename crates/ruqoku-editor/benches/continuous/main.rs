@@ -268,7 +268,7 @@ fn main() -> ExitCode {
         ),
     };
     let ((ruby, emphasis), chars) = (manuscript::marks(&works), manuscript::chars(&works));
-    println!("CV-11, §20.11 budget. Text: {text}, {chars} characters, {ruby} readings, {emphasis} emphasis marks");
+    println!("Continuous view budget. Text: {text}, {chars} characters, {ruby} readings, {emphasis} emphasis marks");
     let groups = run(scale, &works);
     let mut over = 0;
     println!("{:<64} {:>9} {:>9} {:>9}  {:>8}  {:>6}", "", "median", "p95", "max", "budget", "cached");

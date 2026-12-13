@@ -51,28 +51,28 @@ use gpui_kit::assets::IconName as AssetIcon;
 pub enum PaneEvent {
     Activated,
     /// What it shows, its view, the document holding the caret, its writing
-    /// mode or its zoom changed: the layout is saved (SH-4).
+    /// mode or its zoom changed: the layout is saved.
     Changed,
-    /// The selection inside a Cards view changed (CD-2).
+    /// The selection inside a Cards view changed.
     SelectionChanged,
     SplitRight,
     SplitDown,
     Close,
     Dropped(Vec<ItemId>),
-    /// Files from the operating system were dropped on the pane (RS-2).
+    /// Files from the operating system were dropped on the pane.
     DroppedFiles(Vec<std::path::PathBuf>),
     SelectInTree(ItemId),
     OpenAlone(ItemId),
-    /// Open `item` in another pane without taking focus (PN-8).
+    /// Open `item` in another pane without taking focus.
     OpenInOther(ItemId),
-    /// Per-project Cards grid settings changed (CD-1).
+    /// Per-project Cards grid settings changed.
     CardsLayoutChanged(CardsLayout),
-    /// Per-project Outline column settings changed (OL-1).
+    /// Per-project Outline column settings changed.
     OutlineConfigChanged(OutlineConfig),
     /// The find bar, opened from project search, went past the last match
-    /// or before the first: the next or previous result goes on (SR-4).
+    /// or before the first: the next or previous result goes on.
     FindBeyond { forward: bool },
-    /// "Restore this version" was pressed in the compare view (SN-5).
+    /// "Restore this version" was pressed in the compare view.
     RestoreSnapshot { item: ItemId, snapshot: SnapshotId },
     ComparePresented(ComparePresentation),
 }
@@ -128,7 +128,7 @@ enum PaneContent {
         item: ItemId,
         view: Entity<CompareView>,
     },
-    /// An image or web-page item in its viewer (§12.2, §12.3), which stands
+    /// An image or web-page item in its viewer, which stands
     /// in for the Editor.
     Viewer {
         item: ItemId,
@@ -136,7 +136,7 @@ enum PaneContent {
     },
 }
 
-/// The viewer of an item that is not a text (§3.4).
+/// The viewer of an item that is not a text.
 #[derive(Clone)]
 pub enum Viewer {
     Image(Entity<ImageView>),
@@ -189,7 +189,7 @@ pub struct Pane {
     can_split: bool,
     can_close: bool,
     find: Option<find::FindBar>,
-    /// In focus mode, its appearance; the pane then shows only the text (§11).
+    /// In focus mode, its appearance; the pane then shows only the text.
     look: Option<Look>,
     history: NavHistory,
     locked: bool,
@@ -308,7 +308,7 @@ impl Pane {
     }
 
     /// The document shown, or in the Continuous view the one holding the
-    /// caret (CV-8).
+    /// caret.
     pub fn item(&self) -> Option<&ItemId> {
         match &self.content {
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Viewer { item, .. } => {
@@ -349,7 +349,7 @@ impl Pane {
         matches!(self.content, PaneContent::Continuous { .. })
     }
 
-    /// The collection shown in this pane, if any (§8.1).
+    /// The collection shown in this pane, if any.
     pub fn collection(&self) -> Option<&CollectionRef> {
         match &self.content {
             PaneContent::Continuous { subject: Subject::Collection(c), .. }
@@ -388,7 +388,7 @@ impl Pane {
         }
     }
 
-    /// The image viewer, when the pane shows an image item (RS-3).
+    /// The image viewer, when the pane shows an image item.
     pub fn image(&self) -> Option<&Entity<ImageView>> {
         match &self.content {
             PaneContent::Viewer { view: Viewer::Image(view), .. } => Some(view),
@@ -396,7 +396,7 @@ impl Pane {
         }
     }
 
-    /// The web snapshot viewer, when the pane shows a web page (RS-7).
+    /// The web snapshot viewer, when the pane shows a web page.
     pub fn web_view(&self) -> Option<&Entity<WebView>> {
         match &self.content {
             PaneContent::Viewer { view: Viewer::Page(view), .. } => Some(view),
@@ -416,7 +416,7 @@ impl Pane {
         }
     }
 
-    /// The native subject shown in this pane (§3.4): tree items or a collection.
+    /// The native subject shown in this pane: tree items or a collection.
     pub fn pane_subject(&self) -> Option<Subject> {
         match &self.content {
             PaneContent::Empty => None,
@@ -444,8 +444,8 @@ impl Pane {
         }
     }
 
-    /// The pane's subject when it is one item, and the view it is shown in
-    /// (§6): a document in Editor, or an item in Continuous, Cards or Outline.
+    /// The pane's subject when it is one item, and the view it is shown in:
+    /// a document in Editor, or an item in Continuous, Cards or Outline.
     pub fn subject_view(&self) -> Option<(ItemId, ViewKind)> {
         match &self.content {
             PaneContent::Empty => None,
@@ -470,7 +470,7 @@ impl Pane {
         }
     }
 
-    /// Items the inspector should show when this pane is active (§4.6, CD-2, OL-5).
+    /// Items the inspector should show when this pane is active.
     pub fn inspected_items(&self, cx: &App) -> Vec<ItemId> {
         match &self.content {
             PaneContent::Cards { subject, view } => {
@@ -502,7 +502,7 @@ impl Pane {
     }
 
     /// The documents the pane shows or is reading to show, which the project
-    /// keeps open (§20.6).
+    /// keeps open.
     pub fn shown_items(&self) -> Vec<ItemId> {
         match &self.content {
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => vec![item.clone()],
@@ -647,7 +647,7 @@ impl Pane {
         }
     }
 
-    /// What the layout saves of the pane (SH-4), and what a split copies (PN-2).
+    /// What the layout saves of the pane, and what a split copies.
     pub fn state(&self, cx: &App) -> PaneState {
         let mut carets = self.carets.clone();
         let cards_arrangement = (self.cards_board.arrangement != CardArrangement::Grid)
@@ -835,7 +835,7 @@ impl Pane {
         self.project.read(cx).queue().flush_soon();
     }
 
-    /// Shows a document in the Editor view (TR-1) with the caret where the
+    /// Shows a document in the Editor view with the caret where the
     /// writer left it in this pane. A document not open yet is read in the
     /// background and shown when it arrives; one that cannot be read leaves
     /// a notice.
@@ -863,7 +863,7 @@ impl Pane {
         }
     }
 
-    /// Shows an image item in the viewer, in place of the Editor (RS-3).
+    /// Shows an image item in the viewer, in place of the Editor.
     fn show_image(&mut self, id: ItemId, cx: &mut Context<Self>) {
         self.find = None;
         let (project, notices) = (self.project.clone(), self.notices.clone());
@@ -874,7 +874,7 @@ impl Pane {
         cx.notify();
     }
 
-    /// Shows a web page in its viewer, in place of the Editor (RS-7).
+    /// Shows a web page in its viewer, in place of the Editor.
     fn show_web_page(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
         let (project, notices) = (self.project.clone(), self.notices.clone());
@@ -885,7 +885,7 @@ impl Pane {
         cx.notify();
     }
 
-    /// Shows a collection in Continuous, Cards or Outline view (§3.4, §8.1, CL-5).
+    /// Shows a collection in Continuous, Cards or Outline view.
     /// `ViewKind::Editor` maps to `ViewKind::Continuous` for collections.
     pub fn open_collection(
         &mut self,
@@ -908,8 +908,8 @@ impl Pane {
         }
     }
 
-    /// Shows the documents of a container or a multi-selection as one text
-    /// (§6.1), once all of them are read.
+    /// Shows the documents of a container or a multi-selection as one text,
+    /// once all of them are read.
     pub fn open_continuous(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let subject = Subject::Items(subject);
         self.leave(|e| e.view == ViewKind::Continuous && e.subject == subject, cx);
@@ -931,7 +931,7 @@ impl Pane {
         cx.notify();
     }
 
-    /// Shows a container or multi-selection in the Cards view (§6.2).
+    /// Shows a container or multi-selection in the Cards view.
     pub fn open_cards(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_cards_selecting(subject, None, window, cx);
     }
@@ -1001,7 +1001,7 @@ impl Pane {
         cx.notify();
     }
 
-    /// Shows a container or multi-selection in the Outline view (§6.3).
+    /// Shows a container or multi-selection in the Outline view.
     pub fn open_outline(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_outline_selecting(subject, None, window, cx);
     }
@@ -1072,7 +1072,7 @@ impl Pane {
         cx.notify();
     }
 
-    /// `Mod+3` (§6.3): from Continuous or Cards opens Outline of the same
+    /// `Mod+3`: from Continuous or Cards opens Outline of the same
     /// subject; from Editor opens Outline of `[id]` if container, else parent
     /// container with `id` selected.
     pub fn view_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1106,7 +1106,7 @@ impl Pane {
         }
     }
 
-    /// `Mod+2` (§6.2): from Continuous or Outline opens Cards of the same
+    /// `Mod+2`: from Continuous or Outline opens Cards of the same
     /// subject; from Editor opens Cards of `[id]` if container, else parent
     /// container with `id` selected.
     pub fn view_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1140,7 +1140,7 @@ impl Pane {
         }
     }
 
-    /// `Mod+1` (§6): Editor <-> Continuous keeping the caret; from Cards or
+    /// `Mod+1`: Editor <-> Continuous keeping the caret; from Cards or
     /// Outline opens Continuous of the same subject.
     pub fn toggle_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.content {
@@ -1253,7 +1253,7 @@ impl Pane {
         self.history.can_go_forward()
     }
 
-    /// `Alt+Left` and `Alt+Right` (PN-6): the place before or after this one
+    /// `Alt+Left` and `Alt+Right`: the place before or after this one
     /// in the pane's history, as it was left. Places whose items are gone
     /// are passed over.
     pub fn go(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1303,7 +1303,7 @@ impl Pane {
         cx.notify();
     }
 
-    /// `Alt+PageUp` and `Alt+PageDown` (§16.2): the Continuous view's caret
+    /// `Alt+PageUp` and `Alt+PageDown`: the Continuous view's caret
     /// goes to the start of the document before or after the one holding
     /// it; the Editor view shows the document before or after its own in
     /// tree order, under the same root.
@@ -1744,8 +1744,8 @@ impl Pane {
         }
     }
 
-    /// Shows two versions of `item` compared in place of the pane's view
-    /// (SN-6), in the pane's writing mode and zoom.
+    /// Shows two versions of `item` compared in place of the pane's view,
+    /// in the pane's writing mode and zoom.
     pub fn compare_versions(
         &mut self,
         item: ItemId,
@@ -1848,7 +1848,7 @@ impl Pane {
 
     /// Commits a composition in progress, or a card being renamed or given a
     /// synopsis, and queues the result at once, for a flush or a switch that
-    /// follows (AS-8).
+    /// follows.
     pub fn commit_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(v) = self.cards().cloned() {
             v.update(cx, |v, cx| v.commit_edit(true, window, cx));
@@ -1897,7 +1897,7 @@ impl Pane {
         }
     }
 
-    /// Shows the pane in focus mode with `look`, or with none as usual (§11).
+    /// Shows the pane in focus mode with `look`, or with none as usual.
     pub fn set_look(&mut self, look: Option<Look>, cx: &mut Context<Self>) {
         if self.look == look {
             return;
@@ -1925,7 +1925,7 @@ impl Pane {
     }
 
     /// Selects a range of a document the pane shows, now or once it is
-    /// read, and scrolls it into view (SR-4). False when the pane does not
+    /// read, and scrolls it into view. False when the pane does not
     /// show it.
     pub fn select_in(&mut self, id: &ItemId, range: Range<Pos>, cx: &mut Context<Self>) -> bool {
         if let (Some(src), Some(e)) = (self.source_of(id, cx), self.editor().cloned()) {
@@ -1960,7 +1960,7 @@ impl Pane {
     }
 
     /// Full statistics for the pane's active document/continuous subject and its
-    /// current text selection (§10.4).
+    /// current text selection.
     pub fn active_stats(&self, cx: &mut Context<Self>) -> (Option<Stats>, Option<Stats>) {
         let Some(editor) = self.editor().cloned() else { return (None, None) };
         let items = self.source_items(cx);
@@ -1986,8 +1986,8 @@ impl Pane {
         (doc_stats, sel_stats)
     }
 
-    /// The characters of the text the pane shows, and the document's target
-    /// (§10.1); a Continuous view has none.
+    /// The characters of the text the pane shows, and the document's target;
+    /// a Continuous view has none.
     pub fn count(&self, cx: &mut App) -> (usize, Option<DocumentTarget>) {
         if !self.is_continuous() {
             return self.item_count(cx);
@@ -2008,8 +2008,8 @@ impl Pane {
         (count, self.project.read(cx).project().item(&id).and_then(|it| it.target))
     }
 
-    /// What the status bar says of this pane while it is the active one
-    /// (§4.7): the pieces that lead the bar, and the text zoom it ends
+    /// What the status bar says of this pane while it is the active one:
+    /// the pieces that lead the bar, and the text zoom it ends
     /// with when the pane holds an editor. One bar serves every pane, so a
     /// split never stacks a footer under each pane.
     pub fn status_readout(&mut self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<AnyElement>) {
@@ -2054,7 +2054,7 @@ impl Pane {
                     .into_any_element(),
             );
         }
-        // §4.7: only a zoom away from 100% is news, and the click that
+        // Only a zoom away from 100% is news, and the click that
         // resets it is wanted only then.
         let percent = (editor.read(cx).zoom() * 100.0).round() as i32;
         if percent == 100 {
@@ -2281,7 +2281,7 @@ impl Pane {
             widgets::bar_icon(id)
                 .disabled(!enabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    // Buttons don't take focus, so the pane takes it (PN-4).
+                    // Buttons don't take focus, so the pane takes it.
                     this.focus(window, cx);
                     this.go(forward, window, cx);
                 }))
@@ -2373,7 +2373,7 @@ impl Pane {
                     .max_w(px(320.0))
                     .truncate()
                     // Beside the active pane, the others' titles sit back
-                    // with their headers (PN-4).
+                    // with their headers.
                     .text_color(if self.can_close && !self.marked { c.muted } else { c.fg })
                     .child(last)
                     .when(editable, |d| {
@@ -2436,7 +2436,7 @@ impl Pane {
         let (can_split, can_close, locked) = (self.can_split, self.can_close, self.locked);
         let labels =
             [lang.t("pane.split_right"), lang.t("pane.split_down"), lang.t("pane.lock"), lang.t("pane.close")];
-        // PN-8's toggle, for the views whose selection can drive another pane.
+        // "Open selection in other pane", for the views whose selection can drive another pane.
         let open_other = match &self.content {
             PaneContent::Cards { .. } => Some(lang.t("cards.open_in_other")),
             PaneContent::Outline { .. } => Some(lang.t("outline.open_in_other")),
@@ -2497,7 +2497,7 @@ impl Pane {
         )
     }
 
-    /// The writing-mode toggle (§4.5), as a pair whose current half is raised.
+    /// The writing-mode toggle, as a pair whose current half is raised.
     fn mode_button(&self, mode: WritingMode, cx: &mut Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
         let tip = lang.t("mode.toggle");
@@ -2516,7 +2516,7 @@ impl Pane {
                     .role(Role::RadioButton)
                     .toggled(chosen)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        // Buttons don't take focus, so the pane takes it (PN-4).
+                        // Buttons don't take focus, so the pane takes it.
                         this.focus(window, cx);
                         if !chosen {
                             this.toggle_mode(cx);
@@ -2528,7 +2528,7 @@ impl Pane {
         group
     }
 
-    /// The view switch (§4.5): the current view by name, opening a menu of
+    /// The view switch: the current view by name, opening a menu of
     /// all four. Every view keeps its place in the menu; one the subject
     /// can't show is disabled rather than removed.
     fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3131,7 +3131,7 @@ fn header_rule(c: &crate::theme::Chrome, padded: bool) -> Div {
     widgets::group_rule(c).mr_2().when(!padded, |d| d.ml_2())
 }
 
-/// The line under the active pane's header, in the accent (PN-4): thick
+/// The line under the active pane's header, in the accent: thick
 /// enough to find at a glance beside its neighbours. It lies over the
 /// header's hairline and the top of the view below, taking no room, so the
 /// header is a band of the sidebars' height ([`widgets::BAND`]), its text
@@ -3211,7 +3211,7 @@ impl Pane {
             }))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_2().border_color(accent));
         if self.look.is_some() {
-            // §11: the text alone, with the find bar floating over it.
+            // The text alone, with the find bar floating over it.
             let Some(editor) = self.editor().cloned() else { return root };
             let find = self.render_find(cx).map(|bar| {
                 div().absolute().top(px(16.0)).left_0().right_0().flex().justify_center().child(
@@ -3231,7 +3231,7 @@ impl Pane {
             return root.child(body().child(editor)).children(find);
         }
         let menu = self.pane_menu(cx);
-        // Beside the active pane, the others' headers sit back (PN-4).
+        // Beside the active pane, the others' headers sit back.
         let behind = self.can_close && !self.marked;
         // A band as the sidebar's and the inspector's are, so its hairline
         // and its text run level with theirs.

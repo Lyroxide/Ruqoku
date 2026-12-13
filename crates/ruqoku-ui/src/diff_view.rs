@@ -46,8 +46,8 @@ pub struct Labels {
     pub newer: String,
 }
 
-/// Two texts compared (§9): one read-only text with what changed marked,
-/// or the two side by side with their scrolling linked (SN-8). The texts
+/// Two texts compared: one read-only text with what changed marked,
+/// or the two side by side with their scrolling linked. The texts
 /// belong to no item, so nothing saves, counts or recovers them.
 pub struct DiffView {
     comparison: Arc<Comparison>,
@@ -159,7 +159,7 @@ impl DiffView {
         }
     }
 
-    /// Shows the comparison inline or side by side (SN-8), at the current
+    /// Shows the comparison inline or side by side, at the current
     /// change.
     pub fn present(&mut self, presentation: ComparePresentation, cx: &mut Context<Self>) {
         self.presentation = presentation;
@@ -176,7 +176,7 @@ impl DiffView {
         }
     }
 
-    /// F7 and Shift+F7 (SN-9): the next or previous change from the caret,
+    /// F7 and Shift+F7: the next or previous change from the caret,
     /// round past either end as find goes.
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let (editor, text) = self.keyboard();

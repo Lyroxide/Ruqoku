@@ -49,7 +49,7 @@ fn is_function_key(key: &str) -> bool {
 impl Keys {
     /// Parses the framework's syntax: key presses separated by spaces, each
     /// `ctrl-`, `alt-`, `shift-`, `cmd-` and `fn-` in any order before a
-    /// key. `secondary-` is Cmd on macOS and Ctrl elsewhere (§16.1). `cmd`
+    /// key. `secondary-` is Cmd on macOS and Ctrl elsewhere. `cmd`
     /// may also be written `super` or `win`, and an upper-case letter means
     /// Shift with it. Unlike the framework, unknown key names are refused, so
     /// a mistyped key is reported rather than never matching.

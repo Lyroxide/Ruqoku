@@ -13,7 +13,7 @@ use ruqoku_core::settings::TabInserts;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocConfig {
     pub assist: AssistConfig,
-    /// Closing brackets watched by the `。」` warning, or empty when it is off (TA-13).
+    /// Closing brackets watched by the `。」` warning, or empty when it is off.
     pub warn_closing: Vec<char>,
     pub indent_pasted: bool,
     pub tab_inserts: TabInserts,
@@ -54,7 +54,7 @@ pub enum DocEvent {
     Edited(Arc<Delta>),
     Reset(Arc<Delta>),
     /// The first edit since the moment [`DocModel::watch_first_edit`] gave
-    /// is about to be told, with the text before it (SN-3). Replacing the whole text from
+    /// is about to be told, with the text before it. Replacing the whole text from
     /// outside does not count.
     FirstEdit(Document),
     Flush,
@@ -114,12 +114,12 @@ impl DocModel {
         }
     }
 
-    /// Ends the open typing group: caret movement, focus change (ED-29).
+    /// Ends the open typing group: caret movement, focus change.
     pub fn close_group(&mut self) {
         self.buffer.close_group();
     }
 
-    /// Links the steps recorded from now on into `group` (ED-53).
+    /// Links the steps recorded from now on into `group`.
     pub fn set_group(&mut self, group: Option<ruqoku_core::history::Group>) {
         self.buffer.set_group(group);
     }
@@ -128,8 +128,8 @@ impl DocModel {
         self.buffer.retag_group(id, members);
     }
 
-    /// The first edit matching `watch` emits [`DocEvent::FirstEdit`]
-    /// (SN-3); `None` watches no edit.
+    /// The first edit matching `watch` emits [`DocEvent::FirstEdit`];
+    /// `None` watches no edit.
     pub fn watch_first_edit(&mut self, watch: Option<FirstEditWatch>) {
         self.watch_from = watch;
     }
@@ -139,15 +139,14 @@ impl DocModel {
     }
 
     /// Replaces the text from outside its own editing — a split, a merge,
-    /// a restored snapshot, a reload — with a fresh history (ED-54).
+    /// a restored snapshot, a reload — with a fresh history.
     pub fn reset(&mut self, doc: Document, cx: &mut Context<Self>) {
         self.apply(false, cx, |b| b.reset(doc));
     }
 
-    /// Takes the text another program wrote to the file (AS-18): replaced
+    /// Takes the text another program wrote to the file: replaced
     /// like [`Self::reset`], so that views keep their carets on the text
-    /// both versions share, and read-only when the file is not valid UTF-8
-    /// (PF-14).
+    /// both versions share, and read-only when the file is not valid UTF-8.
     pub fn reload(&mut self, doc: Document, read_only: bool, cx: &mut Context<Self>) {
         if self.buffer.is_read_only() != read_only {
             self.buffer.set_read_only(read_only);
@@ -157,7 +156,7 @@ impl DocModel {
     }
 
     /// Runs an edit on the buffer. When the text changed, every view of the
-    /// document and the shell's saving hear what changed (AR-20); the delta
+    /// document and the shell's saving hear what changed; the delta
     /// is also returned to the caller, which has heard it then.
     pub fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> R) -> (R, Option<Arc<Delta>>) {
         self.apply(true, cx, f)

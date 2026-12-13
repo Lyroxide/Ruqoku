@@ -1,4 +1,4 @@
-//! Targets, live session ledger and statistics (§10.1–§10.4, Appendix D).
+//! Targets, live session ledger and statistics.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -15,10 +15,10 @@ use crate::timestamp::{self, Day, Timestamp};
 use crate::util;
 use crate::writing_history::Segment;
 
-/// Active writing time counts gaps up to two minutes between edits (TG-11).
+/// Active writing time counts gaps up to two minutes between edits.
 pub const ACTIVE_IDLE_SECS: i64 = 120;
 
-/// Per-document character target and optional upper limit (TG-5, §19.5).
+/// Per-document character target and optional upper limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentTarget {
     chars: NonZeroUsize,
@@ -166,7 +166,7 @@ impl WeekdaySet {
     }
 }
 
-/// Session target configuration (TG-7, §19.4).
+/// Session target configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionTarget {
     Fixed(NonZeroUsize),
@@ -179,7 +179,7 @@ impl SessionTarget {
     }
 }
 
-/// Project-wide manuscript and session targets (TG-6, TG-7, §19.4).
+/// Project-wide manuscript and session targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectTargets {
     pub manuscript: Option<NonZeroUsize>,
@@ -222,7 +222,7 @@ impl ProjectTargets {
         Some(count)
     }
 
-    /// Daily characters needed to meet the manuscript target by the deadline (TG-6).
+    /// Daily characters needed to meet the manuscript target by the deadline.
     pub fn daily_needed(&self, manuscript_current: usize, today: Day) -> Option<usize> {
         let goal = self.manuscript?.get();
         let days = self.remaining_writing_days(today)?;
@@ -235,7 +235,7 @@ impl ProjectTargets {
         }
     }
 
-    /// Effective session target in characters, resolving `Daily` against the deadline (TG-7).
+    /// Effective session target in characters, resolving `Daily` against the deadline.
     pub fn effective_session(&self, manuscript_current: usize, today: Day) -> Option<usize> {
         match self.session? {
             SessionTarget::Fixed(n) => Some(n.get()),
@@ -244,7 +244,7 @@ impl ProjectTargets {
     }
 }
 
-/// Progress state of a target bar (TG-5).
+/// Progress state of a target bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TargetStatus {
     Progress { ratio: f32, percent: u32 },
@@ -278,8 +278,8 @@ impl TargetStatus {
     }
 }
 
-/// Signed count in both count bases (TG-17), stored as
-/// `[excluding whitespace, including whitespace]` (§19.6).
+/// Signed count in both count bases, stored as
+/// `[excluding whitespace, including whitespace]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "[i64; 2]", into = "[i64; 2]")]
 pub struct DualCount {
@@ -313,8 +313,8 @@ impl DualCount {
     }
 }
 
-/// Unsigned count in both count bases (TG-17), stored as
-/// `[excluding whitespace, including whitespace]` (§19.6).
+/// Unsigned count in both count bases, stored as
+/// `[excluding whitespace, including whitespace]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "[usize; 2]", into = "[usize; 2]")]
 pub struct DualUnsigned {
@@ -394,7 +394,7 @@ impl DiffCounts {
 }
 
 /// Counts characters inserted and removed for one [`Change`] in both count bases,
-/// ignoring line breaks and span-only changes (TG-10, Appendix D).
+/// ignoring line breaks and span-only changes.
 pub fn change_diff_counts(change: &Change) -> DiffCounts {
     let mut start = 0;
     let min_len = change.old.len().min(change.new.len());
@@ -449,7 +449,7 @@ struct StepEntry {
     applied: bool,
     /// What the step contributed when the open segment began. Taking it back
     /// is an edit of the segment's own day: undoing on day 2 a step typed on
-    /// day 1 deletes on day 2 (TG-12).
+    /// day 1 deletes on day 2.
     carried: DiffCounts,
 }
 
@@ -470,7 +470,7 @@ impl StepEntry {
     }
 }
 
-/// The figures of a session or of one of its segments (TG-10, TG-11, TG-15).
+/// The figures of a session or of one of its segments.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Tally {
     manuscript_net: DualCount,
@@ -504,15 +504,15 @@ impl Tally {
     }
 }
 
-/// Live writing session ledger built from buffer deltas (TG-9–TG-12, TG-15–TG-17).
+/// Live writing session ledger built from buffer deltas.
 /// It keeps the open **segment** too: the part of the session within the
-/// current history day, which the writing history records (§19.6).
+/// current history day, which the writing history records.
 #[derive(Clone, Debug)]
 pub struct SessionLedger {
     session_id: String,
     day: Day,
     session: Tally,
-    /// The manuscript net since the current writing day began (TG-6, TG-12).
+    /// The manuscript net since the current writing day began.
     day_net: DualCount,
     segment: Tally,
     segment_start: i64,
@@ -553,7 +553,7 @@ impl SessionLedger {
 
     /// Counts `net`, what earlier sessions wrote in the manuscript on history
     /// day `day`, toward the day's figure, unless this session has moved on
-    /// from that day (TG-6).
+    /// from that day.
     pub fn add_day_net(&mut self, day: Day, net: DualCount) {
         if day == self.day {
             self.day_net.add(net);
@@ -631,7 +631,7 @@ impl SessionLedger {
         self.revision += 1;
     }
 
-    /// Restarts the session at `now_unix` on history day `day` (TG-9).
+    /// Restarts the session at `now_unix` on history day `day`.
     pub fn reset(&mut self, day: Day, now_unix: i64) {
         self.session_id = util::new_ulid();
         if day != self.day {
@@ -652,7 +652,7 @@ impl SessionLedger {
     }
 
     /// Handles a change in the current history day, which began at
-    /// `day_start_unix` (TG-9, TG-12): the open segment ends there and the
+    /// `day_start_unix`: the open segment ends there and the
     /// next one starts. Returns `true` if the session was restarted.
     pub fn maybe_rollover(&mut self, current_day: Day, restart_on_day_change: bool, day_start_unix: i64) -> bool {
         if current_day == self.day {
@@ -669,7 +669,7 @@ impl SessionLedger {
         }
     }
 
-    /// The open segment as a history line (§19.6), or `None` while it has no
+    /// The open segment as a history line, or `None` while it has no
     /// counted edit. It ends at its last edit, so the same state always gives
     /// the same line.
     pub fn segment(&self, manuscript_total: Option<DualUnsigned>, day_target: Option<usize>) -> Option<Segment> {
@@ -690,7 +690,7 @@ impl SessionLedger {
     }
 }
 
-/// Summary statistics for the manuscript, a document or a selection (§10.4).
+/// Summary statistics for the manuscript, a document or a selection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub counts: Counts,
@@ -702,7 +702,7 @@ impl Stats {
         if self.documents == 0 { 0 } else { self.counts.primary(basis) / self.documents }
     }
 
-    /// Estimated reading time in minutes, rounded up (Appendix D).
+    /// Estimated reading time in minutes, rounded up.
     pub fn reading_minutes(&self, cpm: u32) -> usize {
         if self.counts.no_whitespace == 0 {
             0
@@ -712,7 +712,7 @@ impl Stats {
     }
 }
 
-/// The writing day `now` belongs to in `offset`, given `day_start_hour` (TG-12).
+/// The writing day `now` belongs to in `offset`, given `day_start_hour`.
 pub fn history_day_at(now: Timestamp, offset: time::UtcOffset, day_start_hour: u8) -> Day {
     let local = now.at_offset(offset);
     let cutoff = day_start_hour.min(23);
@@ -720,23 +720,23 @@ pub fn history_day_at(now: Timestamp, offset: time::UtcOffset, day_start_hour: u
     if local.hour() < cutoff { date.previous_day().unwrap_or(date) } else { date }
 }
 
-/// The writing day `now` belongs to in the writer's local offset (TG-12).
+/// The writing day `now` belongs to in the writer's local offset.
 pub fn history_day(now: Timestamp, day_start_hour: u8) -> Day {
     history_day_at(now, timestamp::local_offset(), day_start_hour)
 }
 
-/// The Unix second writing day `day` begins at in `offset` (TG-12).
+/// The Unix second writing day `day` begins at in `offset`.
 pub fn history_day_start_at(day: Day, offset: time::UtcOffset, day_start_hour: u8) -> i64 {
     let local = day.midnight() + time::Duration::hours(i64::from(day_start_hour.min(23)));
     local.assume_offset(offset).unix_timestamp()
 }
 
-/// The Unix second writing day `day` begins at in the writer's local offset (TG-12).
+/// The Unix second writing day `day` begins at in the writer's local offset.
 pub fn history_day_start(day: Day, day_start_hour: u8) -> i64 {
     history_day_start_at(day, timestamp::local_offset(), day_start_hour)
 }
 
-/// Tracks which targets have already fired their one-time reached notice (TG-8).
+/// Tracks which targets have already fired their one-time reached notice.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetNoticeTracker {
     manuscript: Option<usize>,

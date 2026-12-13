@@ -1,4 +1,4 @@
-//! Shaping with harfrust and a bounded cache (AR-8).
+//! Shaping with harfrust and a bounded cache.
 //!
 //! Results are kept in font units, so one entry serves every size. The key
 //! holds the face, the direction (and so the feature set) and the text, so a

@@ -1,10 +1,10 @@
-//! The project store and its storage format, version 1 (§19, §20.6).
+//! The project store and its storage format, version 1.
 //!
 //! [`Project`] holds the items and the manifest of an open project. Items
 //! change only through tree commands, which write what they change and can be
 //! undone ([`commands`]). Every file of an open project is written through
-//! its [`SaveQueue`] on a background thread (AR-21, AR-23), and bodies are
-//! read through a [`BodyFile`], which any thread can read (AR-22).
+//! its [`SaveQueue`] on a background thread, and bodies are
+//! read through a [`BodyFile`], which any thread can read.
 
 mod commands;
 mod custom;
@@ -116,8 +116,8 @@ impl ReadError {
     }
 }
 
-/// One repair made while loading (PF-15). Holds folder names, never titles
-/// or text (SP-4).
+/// One repair made while loading. Holds folder names, never titles
+/// or text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repair {
     /// The item's folder name: its ID, unless the name cannot be one.
@@ -129,7 +129,7 @@ pub struct Repair {
 pub enum RepairKind {
     UnreadableMetadata,
     Redirection,
-    /// A folder whose name cannot be an item ID (SP-6) was skipped.
+    /// A folder whose name cannot be an item ID was skipped.
     InvalidName,
     ParentMissing,
     ParentCannotHold,
@@ -138,10 +138,10 @@ pub enum RepairKind {
     RootParent,
     IdMismatch,
     InvalidUtf8,
-    /// An operation a crash interrupted was finished (AS-16). `item` names
+    /// An operation a crash interrupted was finished. `item` names
     /// the operation.
     OperationCompleted,
-    /// An operation a crash interrupted was rolled back (AS-16).
+    /// An operation a crash interrupted was rolled back.
     OperationRolledBack,
     /// A record of an interrupted operation could not be read and was set aside.
     OperationUnreadable,
@@ -185,7 +185,7 @@ fn write_new_item(root: &Path, item: &Item) -> io::Result<PathBuf> {
 pub struct Body {
     pub doc: Document,
     /// The file is not valid UTF-8: invalid bytes read as U+FFFD, and the
-    /// document opens read-only (PF-14).
+    /// document opens read-only.
     pub invalid_utf8: bool,
 }
 
@@ -196,7 +196,7 @@ fn body_from(bytes: &[u8]) -> Body {
     }
 }
 
-/// The text files of an item (§19.2).
+/// The text files of an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextKind {
     /// `text.txt`, in canonical notation.
@@ -223,8 +223,7 @@ impl TextKind {
     }
 }
 
-/// An item's body file. The project resolves it; any thread can read it
-/// (AR-21, AR-22).
+/// An item's body file. The project resolves it; any thread can read it.
 #[derive(Clone)]
 pub struct BodyFile {
     dir: PathBuf,
@@ -240,9 +239,9 @@ impl std::fmt::Debug for BodyFile {
 }
 
 impl BodyFile {
-    /// Reads the body. A missing file is an empty body (PF-2); a redirected
-    /// file or folder is refused (PF-17, SP-6). What was read is noted for
-    /// the check before the next write (AS-19).
+    /// Reads the body. A missing file is an empty body; a redirected
+    /// file or folder is refused. What was read is noted for
+    /// the check before the next write.
     pub fn read(&self) -> Result<Body, ReadError> {
         let bytes = match read_noted(&self.dir, &self.path, &self.queue, &self.seen)? {
             Read::Pending(Content::Text { doc, .. }) => return Ok(Body { doc, invalid_utf8: false }),
@@ -257,7 +256,7 @@ impl BodyFile {
     }
 }
 
-/// An item's synopsis or notes (§19.2): plain text, any thread can read it.
+/// An item's synopsis or notes: plain text, any thread can read it.
 #[derive(Clone)]
 pub struct PlainFile {
     dir: PathBuf,
@@ -267,7 +266,7 @@ pub struct PlainFile {
 }
 
 impl PlainFile {
-    /// Reads the text; a missing file is empty (PF-2). Line endings become
+    /// Reads the text; a missing file is empty. Line endings become
     /// line feeds.
     pub fn read(&self) -> Result<String, ReadError> {
         let bytes = match read_noted(&self.dir, &self.path, &self.queue, &self.seen)? {
@@ -335,8 +334,8 @@ impl std::fmt::Debug for Project {
 }
 
 impl Project {
-    /// Creates a project folder `<parent>/<title>/` (SH-15, SH-16), naming
-    /// what it holds in `lang` (IN-7).
+    /// Creates a project folder `<parent>/<title>/`, naming
+    /// what it holds in `lang`.
     pub fn create(
         parent: &Path,
         title: &str,
@@ -401,7 +400,7 @@ impl Project {
         Ok(dir)
     }
 
-    /// Resolves a folder or manifest path to the project folder (SH-17, PF-1).
+    /// Resolves a folder or manifest path to the project folder.
     pub fn resolve(path: &Path) -> Option<PathBuf> {
         let dir = if path.file_name().is_some_and(|n| n == MANIFEST) {
             path.parent()?.to_path_buf()
@@ -416,8 +415,8 @@ impl Project {
         Ok(())
     }
 
-    /// Opens a project, acquiring the single-writer lock (AS-14). What
-    /// loading repairs is named in `lang` (IN-7).
+    /// Opens a project, acquiring the single-writer lock. What
+    /// loading repairs is named in `lang`.
     pub fn open(path: &Path, force_lock: bool, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
         Self::verify_manifest_compatible(&root, lang)?;
@@ -711,7 +710,7 @@ impl Project {
     }
 
     /// Visible (existing, non-root, non-trash) members of a manual collection
-    /// in the collection's own order (CL-1, CL-6).
+    /// in the collection's own order.
     pub fn manual_collection_members(&self, id: &str) -> Vec<ItemId> {
         self.manual_items(id)
             .unwrap_or_default()
@@ -810,7 +809,7 @@ impl Project {
         Ok(())
     }
 
-    /// Deletes a user collection without affecting any of its member items (CL-1).
+    /// Deletes a user collection without affecting any of its member items.
     pub fn delete_collection(&mut self, id: &str) -> Result<(), StoreError> {
         let idx = self
             .collections
@@ -823,7 +822,7 @@ impl Project {
         Ok(())
     }
 
-    /// Appends collectible, non-duplicate items to a manual collection (CL-1).
+    /// Appends collectible, non-duplicate items to a manual collection.
     /// Returns how many items were added. Undoable.
     pub fn add_to_collection(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
         let (added, changed) = self.run(|p| p.add_to_collection_in(id, items))?;
@@ -840,7 +839,7 @@ impl Project {
         Ok(members.len() - before)
     }
 
-    /// Removes `items` from a manual collection (CL-1). Returns how many were
+    /// Removes `items` from a manual collection. Returns how many were
     /// removed. Undoable.
     pub fn remove_from_collection(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
         let (removed, changed) = self.run(|p| {
@@ -855,8 +854,8 @@ impl Project {
     }
 
     /// Reorders the visible items of a manual collection while keeping any
-    /// temporarily trashed items in place so restoring them brings them back
-    /// (CL-6). Undoable.
+    /// temporarily trashed items in place so restoring them brings them back.
+    /// Undoable.
     pub fn reorder_collection_items(&mut self, id: &str, visible_order: &[ItemId]) -> Result<(), StoreError> {
         let ((), changed) = self.run(|p| p.reorder_collection_in(id, visible_order))?;
         self.record(visible_order.first().cloned(), changed);
@@ -889,7 +888,7 @@ impl Project {
         Ok(())
     }
 
-    /// Drops `items` into a manual collection as one command (CL-5, CD-8):
+    /// Drops `items` into a manual collection as one command:
     /// adds those not in it yet, puts its visible members in
     /// `visible_order` (empty keeps their order), and applies `changes` to
     /// `items`. Returns how many were added. Undoable in one step.
@@ -912,7 +911,7 @@ impl Project {
         Ok(added)
     }
 
-    /// What loading and reading repaired, for the load report (PF-15).
+    /// What loading and reading repaired, for the load report.
     pub fn repairs(&self) -> &[Repair] {
         &self.repairs
     }
@@ -998,7 +997,7 @@ impl Project {
         v
     }
 
-    /// Depth-first tree order of an item and its descendants (§3.4).
+    /// Depth-first tree order of an item and its descendants.
     pub fn subtree(&self, id: &ItemId) -> Vec<ItemId> {
         let mut out = Vec::new();
         let mut stack = vec![id.clone()];
@@ -1011,8 +1010,8 @@ impl Project {
         out
     }
 
-    /// The members of a subject that is one item or a multi-selection
-    /// (§3.4): each selected item with its descendants, in tree order. An
+    /// The members of a subject that is one item or a multi-selection:
+    /// each selected item with its descendants, in tree order. An
     /// item reached through a selected ancestor is listed once, under that
     /// ancestor. Items in the trash are never members.
     pub fn members(&self, subject: &[ItemId]) -> Vec<ItemId> {
@@ -1041,12 +1040,12 @@ impl Project {
     }
 
     /// The members of a subject that have text, which the Continuous view
-    /// shows (CV-1).
+    /// shows.
     pub fn text_members(&self, subject: &[ItemId]) -> Vec<ItemId> {
         self.members(subject).into_iter().filter(|id| self.is_document(id)).collect()
     }
 
-    /// What the tree's filter leaves visible (TR-9): the items whose title
+    /// What the tree's filter leaves visible: the items whose title
     /// holds `query` (folded as quick open folds it), and their ancestors.
     /// An empty query leaves everything.
     pub fn filtered(&self, query: &str) -> std::collections::HashSet<ItemId> {
@@ -1071,7 +1070,7 @@ impl Project {
     }
 
     /// The latest modification time among the files of the item in `dir`,
-    /// its [`item_dir`](Self::item_dir) (MD-10). It reads only the disk,
+    /// its [`item_dir`](Self::item_dir). It reads only the disk,
     /// so any thread can ask.
     pub fn latest_change(dir: &Path) -> Option<Timestamp> {
         std::iter::once("item.toml")
@@ -1101,7 +1100,7 @@ impl Project {
     }
 
     /// Whether a pane can show an item: one with text or children, or an
-    /// image or web page in its viewer (§3.4), not the trash.
+    /// image or web page in its viewer, not the trash.
     pub fn opens_in_pane(&self, id: &ItemId) -> bool {
         *id != self.manifest.trash
             && self.items.get(id).is_some_and(|it| {
@@ -1109,7 +1108,7 @@ impl Project {
             })
     }
 
-    /// The indentation assist for a document (§5.8.2): on under Manuscript by default.
+    /// The indentation assist for a document: on under Manuscript by default.
     pub fn indent_enabled(&self, id: &ItemId, default_manuscript: bool, default_elsewhere: bool) -> bool {
         match self.items.get(id).map(|i| i.indent_assist) {
             Some(IndentAssist::On) => true,
@@ -1124,7 +1123,7 @@ impl Project {
         }
     }
 
-    /// Documents of the manuscript in tree order with "Include in export" on (TG-4).
+    /// Documents of the manuscript in tree order with "Include in export" on.
     pub fn manuscript_documents(&self) -> Vec<ItemId> {
         self.subtree(&self.manifest.manuscript)
             .into_iter()
@@ -1133,7 +1132,7 @@ impl Project {
     }
 
     /// The document before or after one, in tree order among the documents
-    /// under the same root (§16.2 "Previous / next document"). None at
+    /// under the same root, for "Previous / next document". None at
     /// either end, or for an item that is not a document.
     pub fn adjacent_document(&self, id: &ItemId, forward: bool) -> Option<ItemId> {
         let root = self.root_of(id)?;
@@ -1156,7 +1155,7 @@ impl Project {
         }
     }
 
-    /// An item's synopsis or notes, to read on a background thread (SH-8).
+    /// An item's synopsis or notes, to read on a background thread.
     ///
     /// # Panics
     /// For [`TextKind::Body`], which is read through [`Self::body_file`].
@@ -1171,7 +1170,7 @@ impl Project {
         }
     }
 
-    /// An item's snapshots, to list and read on a background thread (§9).
+    /// An item's snapshots, to list and read on a background thread.
     pub fn snapshots(&self, id: &ItemId) -> Snapshots {
         Snapshots::new(self.item_dir(id), Arc::downgrade(&self.queue))
     }
@@ -1188,8 +1187,8 @@ impl Project {
     }
 
     /// Notes a body that was read, here or on a background thread: one that
-    /// is not valid UTF-8 ([`Body::invalid_utf8`]) is reported once (PF-14,
-    /// PF-15).
+    /// is not valid UTF-8 ([`Body::invalid_utf8`]) is reported once, in the
+    /// load report.
     pub fn body_loaded(&mut self, id: &ItemId, invalid_utf8: bool) {
         if invalid_utf8 {
             self.repaired(Repair { item: id.to_string(), kind: RepairKind::InvalidUtf8 });
@@ -1200,19 +1199,19 @@ impl Project {
         &self.queue
     }
 
-    /// Where every document of the project numbers its undo steps (ED-53).
+    /// Where every document of the project numbers its undo steps.
     pub fn sequence(&self) -> &Sequence {
         &self.sequence
     }
 
-    /// Queues an item's body text (AS-2). `blank` lists paragraphs written as
-    /// blank (TA-9).
+    /// Queues an item's body text. `blank` lists paragraphs written as
+    /// blank.
     pub fn save_text(&self, id: &ItemId, doc: Document, blank: Vec<usize>) {
         self.queue.text_changed(&self.text_path(id), Folder::Item { create: false }, doc, blank);
     }
 
-    /// Queues an item's synopsis or notes, saved like body text (SH-8, AS-2);
-    /// empty text removes the file (PF-2).
+    /// Queues an item's synopsis or notes, saved like body text;
+    /// empty text removes the file.
     ///
     /// # Panics
     /// For [`TextKind::Body`], which is saved through [`Self::save_text`].
@@ -1221,14 +1220,14 @@ impl Project {
         self.queue.plain_changed(&self.item_dir(id).join(kind.file_name()), Folder::Item { create: false }, text);
     }
 
-    /// How many automatic snapshots each document keeps (SN-4, a setting).
+    /// How many automatic snapshots each document keeps, from the settings.
     pub fn set_snapshot_limit(&mut self, n: usize) {
         self.snapshot_limit = n.max(1);
     }
 
-    /// Takes a snapshot of `doc` as the text of `id` (SN-1, SN-3). It is
-    /// written at once, the body before its description (PF-18); an
-    /// automatic one prunes the oldest beyond the limit (SN-4).
+    /// Takes a snapshot of `doc` as the text of `id`. It is
+    /// written at once, the body before its description; an
+    /// automatic one prunes the oldest beyond the limit.
     pub fn take_snapshot(
         &self,
         id: &ItemId,
@@ -1265,7 +1264,7 @@ impl Project {
         info
     }
 
-    /// "Use recovered text" (AS-10): the text on disk is first kept as an
+    /// "Use recovered text": the text on disk is first kept as an
     /// automatic snapshot, then the recovered text replaces it and the
     /// recovery file goes. Returns the text written, for an open pane.
     pub fn use_recovered(&self, r: &crate::recovery::RecoveredText) -> Text {
@@ -1292,9 +1291,9 @@ impl Project {
         text
     }
 
-    /// Settles a write held because another program changed the file
-    /// (AS-12): keep this version, or take the one on disk. The version
-    /// given up is kept as an automatic snapshot when it is a body (SN-3).
+    /// Settles a write held because another program changed the file:
+    /// keep this version, or take the one on disk. The version
+    /// given up is kept as an automatic snapshot when it is a body.
     /// Returns the text the document now has, for its pane to show.
     pub fn resolve_conflict(&self, id: &ItemId, kind: TextKind, keep_mine: bool) -> Option<Text> {
         let path = self.item_dir(id).join(kind.file_name());
@@ -1326,8 +1325,8 @@ impl Project {
         Some(now)
     }
 
-    /// Deletes a snapshot (§9): its body first, so that a crash leaves only
-    /// a description, which is ignored (PF-18).
+    /// Deletes a snapshot: its body first, so that a crash leaves only
+    /// a description, which is ignored.
     pub fn delete_snapshot(&self, id: &ItemId, snapshot: &SnapshotId) {
         let s = self.snapshots(id);
         let mut op = Operation::ordered("delete_snapshot");
@@ -1340,7 +1339,7 @@ impl Project {
         self.queue.write_now(&self.workspace_path(), Folder::Create, state.to_bytes());
     }
 
-    /// Changes project settings and queues the manifest (AS-3). The fixed
+    /// Changes project settings and queues the manifest. The fixed
     /// roots stay as they are.
     pub fn update_manifest(&mut self, f: impl FnOnce(&mut Manifest)) {
         let m = &self.manifest;

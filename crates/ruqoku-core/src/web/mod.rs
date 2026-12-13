@@ -1,11 +1,10 @@
-//! Web pages (§12.3): capturing a page as a saved copy that reads offline
-//! (RS-6 to RS-13, SP-2, SP-3). A capture is the only time Ruqoku touches
-//! the network (RS-13), and runs in stages, each a function of its own:
-//! [`Fetch`] the page, [`decode`] its text (RS-10), [`extract`] its main
-//! content in reader mode, fetch the pictures it keeps (RS-12), and pass
-//! the result through [`sanitize_saved_page`], the same allow-list every
-//! load of a saved page uses (SP-8). Nothing here knows about projects;
-//! nothing logged names an address or the page's text (SP-4).
+//! Web pages: capturing a page as a saved copy that reads offline. A
+//! capture is the only time Ruqoku touches the network, and runs in stages,
+//! each a function of its own: [`Fetch`] the page, [`decode`] its text,
+//! [`extract`] its main content in reader mode, fetch the pictures it keeps,
+//! and pass the result through [`sanitize_saved_page`], the same allow-list every
+//! load of a saved page uses. Nothing here knows about projects;
+//! nothing logged names an address or the page's text.
 
 mod decode;
 mod extract;
@@ -30,10 +29,10 @@ use crate::i18n::{Lang, format_int};
 use crate::images::{self, ImageError};
 use crate::project::AssetName;
 
-/// The file a saved copy is kept in, in its item's folder (§19.2).
+/// The file a saved copy is kept in, in its item's folder.
 pub const PAGE: &str = "page.html";
 
-/// The limits of one capture (RS-12).
+/// The limits of one capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The page's HTML, expanded; only this much of a longer one is kept.
@@ -67,10 +66,10 @@ impl Default for Limits {
 /// What a capture made of a page.
 #[derive(Clone, Debug)]
 pub enum Captured {
-    /// A saved copy (RS-6).
+    /// A saved copy.
     Saved(SavedPage),
     /// The page was fetched but holds too little to keep, such as one a
-    /// script builds (RS-9).
+    /// script builds.
     Bookmark { final_url: WebUrl, title: Option<String> },
 }
 
@@ -89,21 +88,21 @@ pub struct SavedPage {
     pub skipped: Skipped,
 }
 
-/// What a capture left out, and why (RS-12): it keeps what it fetched.
+/// What a capture left out, and why: it keeps what it fetched.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Skipped {
     /// The page was longer than its limit, and only its start was kept.
     pub page_cut: bool,
     /// Pictures past the most a capture fetches.
     pub over_count: usize,
-    /// Pictures larger than a picture may be, in bytes or pixels (RS-5).
+    /// Pictures larger than a picture may be, in bytes or pixels.
     pub too_large: usize,
     /// Pictures that would have taken the page past its total for pictures.
     pub over_total: usize,
     /// Pictures not fetched before the time ran out.
     pub out_of_time: usize,
     /// Pictures that could not be fetched, or are not PNG, JPEG, WebP, GIF,
-    /// BMP or SVG (RS-1).
+    /// BMP or SVG.
     pub failed: usize,
 }
 
@@ -183,7 +182,7 @@ impl From<FetchError> for CaptureError {
     }
 }
 
-/// Why a saved copy cannot be shown (SP-6, SP-8).
+/// Why a saved copy cannot be shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PageError {
     #[error("the saved copy is missing or cannot be read")]
@@ -209,9 +208,9 @@ impl PageError {
     }
 }
 
-/// Captures the page at `url` within `limits` (RS-6, RS-12). An `http`
+/// Captures the page at `url` within `limits`. An `http`
 /// address, the page's or a picture's, is tried over `https` first, and
-/// over `http` only when no secure connection can be made (SP-2). `cancel`
+/// over `http` only when no secure connection can be made. `cancel`
 /// is checked between requests.
 /// Blocks for as long as the capture takes, so it runs off the UI thread.
 pub fn capture(
@@ -249,7 +248,7 @@ pub fn capture(
     }))
 }
 
-/// Fetches `url` over `https` first when it is `http` (SP-2), unless its
+/// Fetches `url` over `https` first when it is `http`, unless its
 /// host is in `insecure`: one that made no secure connection earlier in the
 /// capture, and is added there when it makes none now.
 fn get_secure(
@@ -280,8 +279,8 @@ fn is_html(content_type: Option<&str>, body: &[u8]) -> bool {
 }
 
 /// Fetches the pictures an article shows, in order, within `limits` and
-/// before `deadline`, keeping each that is a picture Ruqoku shows (RS-1,
-/// RS-5) under a numbered name (SP-6).
+/// before `deadline`, keeping each that is a picture Ruqoku shows, in a
+/// format it reads and within its size limits, under a numbered name.
 fn fetch_images(
     urls: &[WebUrl],
     fetch: &dyn Fetch,

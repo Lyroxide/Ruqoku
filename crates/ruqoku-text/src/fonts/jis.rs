@@ -1,4 +1,4 @@
-//! Japanese coverage checks for font validation (FN-6) and system-font filtering (FN-12).
+//! Japanese coverage checks for font validation and system-font filtering.
 //!
 //! Covers JIS X 0208 hiragana (U+3041..=U+3093), katakana (U+30A1..=U+30F6),
 //! and all 2,965 JIS X 0208 level-1 kanji (ku 16..=47).
@@ -269,7 +269,7 @@ fn has_glyph(cmap: &read_fonts::tables::cmap::Cmap<'_>, cp: u32) -> bool {
     cmap.map_codepoint(cp).is_some_and(|g| g.to_u32() != 0)
 }
 
-/// Fast check for whether `font` covers hiragana, katakana, and all 2,965 JIS level-1 kanji (FN-12).
+/// Fast check for whether `font` covers hiragana, katakana, and all 2,965 JIS level-1 kanji.
 pub(crate) fn has_japanese_coverage(font: &FontRef<'_>) -> bool {
     let Ok(cmap) = font.cmap() else { return false };
     if !FAST_PROBES.iter().all(|&cp| has_glyph(&cmap, cp)) {
@@ -280,7 +280,7 @@ pub(crate) fn has_japanese_coverage(font: &FontRef<'_>) -> bool {
         && JIS_LEVEL_1.iter().all(|&cp| has_glyph(&cmap, u32::from(cp)))
 }
 
-/// Counts how many characters of hiragana, katakana, and JIS level-1 kanji are missing from `font` (FN-6).
+/// Counts how many characters of hiragana, katakana, and JIS level-1 kanji are missing from `font`.
 pub(crate) fn missing_japanese_count(font: &FontRef<'_>) -> usize {
     let total = (HIRAGANA_END - HIRAGANA_START + 1) as usize
         + (KATAKANA_END - KATAKANA_START + 1) as usize

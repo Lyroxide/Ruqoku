@@ -44,15 +44,15 @@ enum Meta {
 }
 
 /// A text that changed on disk with no write of Ruqoku's pending: an open
-/// document reloads it (AS-18). It counts as read once taken with
+/// document reloads it. It counts as read once taken with
 /// [`Project::take_reload`]; one left untaken is still someone else's
-/// version, and a write over it is held as a conflict (AS-12).
+/// version, and a write over it is held as a conflict.
 #[derive(Debug)]
 pub struct Reload {
     pub id: ItemId,
     pub kind: TextKind,
     pub text: Text,
-    /// The body is not valid UTF-8 and opens read-only (PF-14).
+    /// The body is not valid UTF-8 and opens read-only.
     pub invalid_utf8: bool,
     found: Found,
 }
@@ -65,7 +65,7 @@ pub struct Rescan {
     pub removed: Vec<ItemId>,
     /// Texts to reload where they are open.
     pub texts: Vec<Reload>,
-    /// Repairs not reported before, for the report (PF-15).
+    /// Repairs not reported before, for the report.
     pub repairs: Vec<Repair>,
 }
 
@@ -229,7 +229,7 @@ impl Project {
         self.items.values().any(|i| i.memory_only)
     }
 
-    /// "Save repairs" (AS-20): writes every item repaired in memory — the
+    /// "Save repairs": writes every item repaired in memory — the
     /// Recovered folder, recreated roots, items moved to Recovered — as one
     /// operation. Returns how many files it writes.
     pub fn save_repairs(&mut self) -> usize {

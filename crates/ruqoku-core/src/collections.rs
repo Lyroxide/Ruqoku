@@ -1,5 +1,5 @@
 //! Collections: manual lists, rule-based queries, built-in dynamic views and
-//! `collections.toml` persistence (§8.1, §19.6, CL-1 to CL-8, SR-6).
+//! `collections.toml` persistence.
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -12,10 +12,10 @@ use crate::search::{Field, Matcher, Query};
 use crate::timestamp::{self, Day, Timestamp};
 use crate::util;
 
-/// Maximum number of documents returned by the built-in Recently edited view (CL-7).
+/// Maximum number of documents returned by the built-in Recently edited view.
 pub const RECENTLY_EDITED_LIMIT: usize = 30;
 
-/// A reference to a user-defined or built-in dynamic collection (§8.1, CL-7).
+/// A reference to a user-defined or built-in dynamic collection.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionRef {
@@ -24,14 +24,14 @@ pub enum CollectionRef {
     SearchResults,
 }
 
-/// What a pane shows (§3.4): items from the tree or a collection.
+/// What a pane shows: items from the tree or a collection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Subject {
     Items(Vec<ItemId>),
     Collection(CollectionRef),
 }
 
-/// One user-defined collection in `collections.toml` (§8.1, §19.6, CL-4).
+/// One user-defined collection in `collections.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collection {
     pub id: String,
@@ -40,14 +40,14 @@ pub struct Collection {
     pub kind: CollectionKind,
 }
 
-/// Manual member list (CL-1) or live rule query (CL-2).
+/// Manual member list or live rule query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectionKind {
     Manual { items: Vec<ItemId> },
     Rules { match_mode: MatchMode, rules: Vec<Rule> },
 }
 
-/// How conditions in a rule-based collection are combined (CL-3).
+/// How conditions in a rule-based collection are combined.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MatchMode {
     #[default]
@@ -185,7 +185,7 @@ pub enum LocationRuleOp {
     NotInside,
 }
 
-/// One typed condition of a rule-based collection (CL-3).
+/// One typed condition of a rule-based collection.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Rule {
     Text { field: TextRuleField, op: TextRuleOp, value: String },
@@ -201,7 +201,7 @@ pub enum Rule {
     IncludeInExport(bool),
 }
 
-/// Format-preserving `collections.toml` document (PF-8, §19.6).
+/// Format-preserving `collections.toml` document.
 #[derive(Clone, Debug, Default)]
 pub struct CollectionsFile {
     toml: DocumentMut,
@@ -300,7 +300,7 @@ impl CollectionsFile {
             .expect("a free collection id")
     }
 
-    /// Strips `gone` from every manual collection. Returns `true` if any changed (CL-6).
+    /// Strips `gone` from every manual collection. Returns `true` if any changed.
     pub fn remove_items(&mut self, gone: &HashSet<&ItemId>) -> bool {
         if gone.is_empty() {
             return false;
@@ -1004,7 +1004,7 @@ fn is_strict_descendant_of(project: &Project, id: &ItemId, container: &ItemId) -
     false
 }
 
-/// Evaluates `rules` over all non-trash, non-root items in tree order (CL-2, CL-3, CL-6).
+/// Evaluates `rules` over all non-trash, non-root items in tree order.
 pub fn evaluate_rules(
     project: &Project,
     match_mode: MatchMode,
@@ -1031,7 +1031,7 @@ pub fn evaluate_rules(
 }
 
 /// Returns up to `limit` non-trash documents sorted by `modified` descending,
-/// tie-breaking by [`ItemId`] descending (CL-7).
+/// tie-breaking by [`ItemId`] descending.
 pub fn recently_edited(
     project: &Project,
     modified: &HashMap<ItemId, Timestamp>,
@@ -1048,7 +1048,7 @@ pub fn recently_edited(
 }
 
 /// Result of converting a project search query and scope into rule-based
-/// collection conditions (SR-6).
+/// collection conditions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchRules {
     pub match_mode: MatchMode,
@@ -1057,7 +1057,7 @@ pub struct SearchRules {
 }
 
 /// Converts a project search query and scope switches into a rule-based
-/// collection definition (SR-6).
+/// collection definition.
 pub fn rules_from_search(
     query: &Query,
     fields: &[Field],
@@ -1133,7 +1133,7 @@ pub fn rules_from_search(
 }
 
 /// The visible order of a manual collection after `items` are dropped into
-/// it (CL-5), for [`Project::place_in_collection`]. `current` is its visible
+/// it, for [`Project::place_in_collection`]. `current` is its visible
 /// members; `insert_at` places the dropped items among the rest of them.
 /// Dropped members keep their collection order and the others follow in
 /// drop order. Empty, which keeps the order, when `insert_at` finds no place.

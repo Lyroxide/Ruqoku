@@ -1,4 +1,4 @@
-# Builds and tests Ruqoku on Linux, macOS and Windows (AR-32).
+# Builds and tests Ruqoku on Linux, macOS and Windows.
 #
 # It runs only when started by hand: Actions ▸ CI ▸ Run workflow, or
 #
@@ -57,7 +57,7 @@ jobs:
       run:
         shell: bash
     steps:
-      # Project files are LF (§19.1); Windows would check them out as CRLF.
+      # Project files are LF; Windows would check them out as CRLF.
       - name: Keep line endings
         run: git config --global core.autocrlf false
 
@@ -77,7 +77,7 @@ jobs:
             libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfontconfig-dev
 
-      # The bundled fonts are not in the repository (§18.2).
+      # The bundled fonts are not in the repository.
       - name: Restore the bundled fonts
         uses: actions/cache@v6
         with:
@@ -90,7 +90,7 @@ jobs:
       - name: Fetch the bundled fonts
         run: scripts/fetch-fonts.sh
 
-      # Every crate linked into the app has a licence GPL-3.0 can take (AR-36).
+      # Every crate linked into the app has a licence GPL-3.0 can take.
       - name: Check the dependencies' licences
         if: matrix.platform == 'linux'
         run: python3 -I scripts/licenses.py --check --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc --target aarch64-apple-darwin --target x86_64-apple-darwin

@@ -163,7 +163,7 @@ pub struct Workspace {
     copying: Option<Task<()>>,
     focus_mode: Option<focus_mode::FocusMode>,
     /// The document focus mode was asked for while it was being read: it
-    /// is entered once the active pane shows it (FM-1).
+    /// is entered once the active pane shows it.
     focus_on_open: Option<ItemId>,
     _subs: Vec<Subscription>,
 }
@@ -509,7 +509,7 @@ impl Workspace {
     }
 
     /// The title bar's search field's name: what it searches and how to
-    /// reach the commands (SH-5). Its placeholder shows the same.
+    /// reach the commands. Its placeholder shows the same.
     pub fn title_label(&self, cx: &App) -> String {
         cx.lang().t_args("search.title_label", &[("title", &self.title(cx))])
     }
@@ -626,7 +626,7 @@ impl Workspace {
         // item, or each item of the multi-selection it was opened on, so a
         // header counting the items matches the rows chosen. A
         // continuous view leaves the tree be, as its tree mark and inspector
-        // follow the caret's document (CV-8); a chosen row would hold the
+        // follow the caret's document; a chosen row would hold the
         // inspector on it.
         let pane = self.active_pane().read(cx);
         let subject = if pane.is_continuous() { Vec::new() } else { pane.subject() };
@@ -640,7 +640,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Marks in the tree what the active pane shows (§4.3): the container
+    /// Marks in the tree what the active pane shows: the container
     /// it lays out and the cards or rows chosen in it.
     fn mark_picked(&mut self, cx: &mut Context<Self>) {
         let marked = self.active_pane().read(cx).marked(cx);
@@ -958,7 +958,7 @@ impl Workspace {
         }
     }
 
-    /// Turns the active pane's picture a quarter turn (RS-3).
+    /// Turns the active pane's picture a quarter turn.
     fn rotate_image(&mut self, clockwise: bool, cx: &mut Context<Self>) {
         if let Some(view) = self.active_pane().read(cx).image().cloned() {
             view.update(cx, |v, cx| v.rotate(clockwise, cx));
@@ -1165,7 +1165,7 @@ impl Workspace {
     }
 
     fn window_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Focus mode's full screen is not where the window belongs (FM-1).
+        // Focus mode's full screen is not where the window belongs.
         if self.focus_mode.is_some() {
             return;
         }
@@ -1452,7 +1452,7 @@ impl Workspace {
 
     pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<(), Vec<Failure>>> {
         self.commit_compositions(window, cx);
-        // A capture would write after the last flush (RS-6).
+        // A capture would write after the last flush.
         self.project.update(cx, |p, cx| {
             p.cancel_captures();
             cx.notify();

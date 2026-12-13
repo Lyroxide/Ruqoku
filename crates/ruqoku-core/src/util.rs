@@ -33,7 +33,7 @@ pub fn is_ulid(s: &str) -> bool {
 }
 
 /// A folder name for a project title: characters illegal in file names
-/// replaced (SH-15).
+/// replaced.
 pub fn sanitize_folder_name(title: &str) -> String {
     let mut s: String =
         title

@@ -60,7 +60,7 @@ pub fn sidebar_tabs<T: 'static>(
                     on_select(this, which, window, cx);
                 }
             }));
-        // Items dragged over the Collections tab open it, to be dropped on a collection (TR-7).
+        // Items dragged over the Collections tab open it, to be dropped on a collection.
         widgets::panel_tab(button, which == current, cx).debug_selector(move || id.to_string()).when(
             which == SidebarTab::Collections && which != current,
             |d| {
@@ -230,7 +230,7 @@ impl SearchPanel {
         self.pending.as_ref().map(|(q, _)| q).or_else(|| self.searched())
     }
 
-    /// `Mod+Shift+F` (SR-1): the query field takes focus with its text
+    /// `Mod+Shift+F`: the query field takes focus with its text
     /// selected, or with the text given, and the search runs again, as the
     /// project may have changed since.
     pub fn open(&mut self, text: Option<String>, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -289,7 +289,7 @@ impl SearchPanel {
         cx.emit(SearchEvent::ResultsChanged(items));
     }
 
-    /// Saves the current search results as a manual collection (SR-6).
+    /// Saves the current search results as a manual collection.
     pub fn save_as_manual_collection(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let (query, _) = self.searched.as_ref()?;
         let items: Vec<ItemId> = self.results.iter().map(|r| r.id.clone()).collect();
@@ -302,7 +302,7 @@ impl SearchPanel {
         Some(id)
     }
 
-    /// Saves the current search query and scope as a rule-based collection (SR-6).
+    /// Saves the current search query and scope as a rule-based collection.
     pub fn save_as_rule_collection(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let (query, fields) = self.searched.clone()?;
         let result = {
@@ -535,7 +535,7 @@ impl SearchPanel {
         self.open_result(i, k, cx);
     }
 
-    /// F3 past the last match of an item (SR-4): the next item with
+    /// F3 past the last match of an item: the next item with
     /// results, at its first match in the text, or going back, the item
     /// before at its last, round past the end. An item matched only in
     /// another field is visited at that match. It becomes the current
@@ -921,7 +921,7 @@ fn collection_name_from_query(query: &str, fallback: String) -> String {
     if trimmed.is_empty() { fallback } else { trimmed.to_string() }
 }
 
-/// Where a match is in its item, for the pane to select (SR-4): a range of
+/// Where a match is in its item, for the pane to select: a range of
 /// the text, or None for a match in another field.
 pub fn text_range(hit: &Hit) -> Option<Range<Pos>> {
     (hit.field == Field::Text).then(|| Pos::new(hit.para, hit.range.start)..Pos::new(hit.para, hit.range.end))

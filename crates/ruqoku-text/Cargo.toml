@@ -31,7 +31,7 @@ fontconfig-parser.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
-# §20.11 budgets: `cargo bench -p ruqoku-text --bench budgets`.
+# Performance budgets: `cargo bench -p ruqoku-text --bench budgets`.
 [[bench]]
 name = "budgets"
 harness = false

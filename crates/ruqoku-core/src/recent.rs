@@ -1,4 +1,4 @@
-//! The list of recent projects (`recent.json`, §19.9, SH-14).
+//! The list of recent projects the start screen shows (`recent.json`).
 
 use std::path::{Path, PathBuf};
 
@@ -78,7 +78,7 @@ impl RecentList {
         self.projects.retain(|p| p.path != path);
     }
 
-    /// Whether the project's folder still exists (SH-17: missing ones are greyed).
+    /// Whether the project's folder still exists (missing ones are greyed).
     pub fn exists(p: &RecentProject) -> bool {
         p.path.join(crate::project::MANIFEST).is_file()
     }

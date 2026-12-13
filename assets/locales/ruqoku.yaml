@@ -1,4 +1,4 @@
-# Ruqoku translation catalogue (§17). Every key carries every language (IN-6).
+# Ruqoku translation catalogue. Every key carries every language.
 # Placeholders are written {name}.
 
 # Units and counts
@@ -271,13 +271,13 @@ tree.error.not_siblings: {en: "Only documents at the same level can be merged", 
 tree.error.nothing_to_merge: {en: "There is no next document to merge with", ja: "結合する次の文書がありません"}
 tree.error.not_text: {en: "This item has no text", ja: "この項目には本文がありません"}
 tree.error.text_unavailable: {en: "A document's text could not be read", ja: "文書の本文を読めませんでした"}
-tree.error.not_duplicable: {en: "Images and web pages cannot be duplicated yet", ja: "画像やウェブページはまだ複製できません"}
+tree.error.not_duplicable: {en: "Images and web pages cannot be duplicated", ja: "画像やウェブページは複製できません"}
 tree.error.not_in_trash: {en: "Only items in the trash can be deleted permanently", ja: "完全に削除できるのはごみ箱の中の項目だけです"}
 tree.error.empty_name: {en: "Enter a name", ja: "名前を入力してください"}
 tree.error.name_taken: {en: "Another one already has that name", ja: "同じ名前のものがすでにあります"}
 tree.error.not_image: {en: "This item is not an image", ja: "この項目は画像ではありません"}
 
-# Images (§12.2)
+# Images
 image.missing: {en: "The picture's file is missing or cannot be read", ja: "画像のファイルが見つからないか、読み込めません"}
 image.redirected: {en: "The picture's file is a link, which is not followed", ja: "画像のファイルがリンクのため、たどりません"}
 image.too_large: {en: "The file is larger than 50 MB ({size})", ja: "ファイルが 50 MB を超えています（{size}）"}
@@ -296,7 +296,7 @@ image.link_pick: {en: "Link", ja: "リンク"}
 image.not_added: {en: "Could not add {file}: {error}", ja: "{file}を追加できませんでした：{error}"}
 image.pasted_title: {en: "Pasted image", ja: "貼り付けた画像"}
 
-# Web pages (§12.3)
+# Web pages
 webpage.error.network: {en: "The page could not be reached. Check the address and the connection", ja: "ページに接続できませんでした。アドレスと接続を確認してください"}
 webpage.error.status: {en: "The site answered with error {status}", ja: "サイトがエラー {status} を返しました"}
 webpage.error.redirect: {en: "The page redirects too many times, or to an address Ruqoku does not open", ja: "ページの転送が多すぎるか、Ruqoku が開かないアドレスへ転送されます"}
@@ -332,7 +332,7 @@ webpage.prompt: {en: "Type or paste the address of the page to add", ja: "追加
 webpage.prompt_invalid: {en: "Not a web address. Use one that starts with http:// or https://", ja: "ウェブのアドレスではありません。http:// か https:// で始まるアドレスを使ってください"}
 webpage.add: {en: "Add", ja: "追加"}
 
-# Snapshots (§9)
+# Snapshots
 snapshot.reason.restore: {en: "Before restoring a snapshot", ja: "スナップショットの復元前"}
 snapshot.reason.split: {en: "Before splitting", ja: "分割前"}
 snapshot.reason.merge: {en: "Before merging", ja: "結合前"}
@@ -426,7 +426,7 @@ settings.snapshot_limit: {en: "Automatic snapshots kept per document", ja: "文�
 settings.no_project: {en: "Open a project to change its settings", ja: "プロジェクトを開くと設定を変更できます"}
 settings.keyboard: {en: "Keyboard", ja: "キーボード"}
 
-# The shortcut editor (§16.3)
+# The shortcut editor
 shortcuts.search: {en: "Search commands", ja: "コマンドを検索"}
 shortcuts.by_keys: {en: "Search by keys", ja: "キーで検索"}
 shortcuts.clear_keys: {en: "Search by name again", ja: "名前で検索に戻る"}
@@ -527,7 +527,7 @@ settings.show_invisibles: {en: "Show invisible characters", ja: "不可視文字
 settings.show_fullwidth_spaces: {en: "Show full-width spaces only", ja: "全角スペースのみ表示"}
 settings.use_app_assists: {en: "Use application defaults", ja: "アプリの既定値を使う"}
 
-# Commands (§16): names in the command palette, menus and shortcut editor
+# Commands: names in the command palette, menus and shortcut editor
 cmd.prev_char: {en: "Previous character", ja: "前の文字へ"}
 cmd.next_char: {en: "Next character", ja: "次の文字へ"}
 cmd.prev_line: {en: "Previous line", ja: "前の行へ"}
@@ -687,7 +687,7 @@ cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
 cmd.about: {en: "About Ruqoku", ja: "Ruqokuについて"}
 cmd.guide: {en: "User guide", ja: "使い方ガイド"}
 
-# Where shortcuts apply (§16.1)
+# Where shortcuts apply
 scope.global: {en: "Everywhere", ja: "全体"}
 scope.workspace: {en: "Project window", ja: "プロジェクト画面"}
 scope.editor: {en: "Editor", ja: "エディタ"}
@@ -701,7 +701,7 @@ scope.settings: {en: "Settings", ja: "設定"}
 scope.ruby_popover: {en: "Ruby box", ja: "ルビ入力欄"}
 scope.compare: {en: "Compare view", ja: "比較表示"}
 
-# Panes, documents and finding (§4.4, §4.8, §6.6, §9)
+# Panes, documents and finding
 pane.split_down: {en: "Split down", ja: "下に分割"}
 pane.loading: {en: "Loading…", ja: "読み込み中…"}
 split.new_title: {en: "{title} 2", ja: "{title} 2"}
@@ -719,7 +719,7 @@ recovery.use: {en: "Use recovered text", ja: "復旧したテキストを使う"
 recovery.discard: {en: "Discard", ja: "破棄"}
 recovery.item_kind: {en: "{title} — {kind}", ja: "{title}（{kind}）"}
 
-# Tree selection, drag and drop and context menu (§4.3)
+# Tree selection, drag and drop and context menu
 tree.n_items: {en: "{n} items", ja: "{n}項目"}
 tree.n_items.one: {en: "{n} item", ja: "{n}項目"}
 tree.empty_trash: {en: "Empty trash", ja: "ごみ箱を空にする"}
@@ -760,7 +760,7 @@ import.summary.one: {en: "{n} document, {chars}", ja: "{n}件の文書、{chars}
 import.confirm: {en: "Import", ja: "読み込む"}
 import.numbered_title: {en: "{title} {n}", ja: "{title}（{n}）"}
 
-# Application menus (§4.9)
+# Application menus
 menu.app: {en: "Menu", ja: "メニュー"}
 menu.file: {en: "File", ja: "ファイル"}
 menu.open_recent: {en: "Open recent", ja: "最近開いたプロジェクト"}
@@ -789,7 +789,7 @@ meta.mixed: {en: "Mixed", ja: "混在"}
 cmd.tree_select_up: {en: "Extend selection up", ja: "選択を上に広げる"}
 cmd.tree_select_down: {en: "Extend selection down", ja: "選択を下に広げる"}
 
-# Continuous view (§6.1)
+# Continuous view
 pane.n_items: {en: "{n} selected items", ja: "選択した{n}項目"}
 pane.n_items.one: {en: "{n} selected item", ja: "選択した{n}項目"}
 pane.n_gathered: {en: "{n} items", ja: "{n}項目"}
@@ -811,7 +811,7 @@ pane.forward: {en: "Forward", ja: "進む"}
 pane.all_locked: {en: "Every pane is locked", ja: "すべてのペインが固定されています"}
 cmd.toggle_continuous: {en: "Switch between the editor and the continuous view", ja: "エディタと連続表示を切り替え"}
 
-# Cards view (§6.2)
+# Cards view
 cmd.view_cards: {en: "Cards view", ja: "カード表示"}
 cmd.cards_left: {en: "Card to the left", ja: "左のカードへ"}
 cmd.cards_right: {en: "Card to the right", ja: "右のカードへ"}
@@ -870,7 +870,7 @@ cards.zoom_out: {en: "Zoom out", ja: "縮小"}
 cards.zoom_reset: {en: "Reset zoom", ja: "ズームを戻す"}
 cards.zoom_fit: {en: "Fit", ja: "全体を表示"}
 
-# Outline view (§6.3)
+# Outline view
 cmd.view_outline: {en: "Outline view", ja: "アウトライン表示"}
 cmd.outline_up: {en: "Previous row", ja: "上の行へ"}
 cmd.outline_down: {en: "Next row", ja: "下の行へ"}
@@ -917,7 +917,7 @@ outline.expand: {en: "Expand", ja: "展開"}
 outline.collapse: {en: "Collapse", ja: "折りたたむ"}
 outline.open_other_pane: {en: "Open in other pane", ja: "別のペインで開く"}
 
-# Inspector (§4.6)
+# Inspector
 inspector.toggle: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}
 cmd.toggle_inspector: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}
 inspector.synopsis: {en: "Synopsis", ja: "あらすじ"}
@@ -981,7 +981,7 @@ compare.older_detail: {en: "The older version. What the newer version no longer 
 compare.newer_detail: {en: "The newer version. What the older version did not have is underlined.", ja: "新しい版です。古い版になかった箇所には下線が引いてあります。"}
 split.one_document: {en: "Select text within one document to use it as the title", ja: "題にする文字列は一つの文書の中で選んでください"}
 
-# Find and replace, project search (§5.12, §8.2)
+# Find and replace, project search
 find.placeholder: {en: "Find", ja: "検索"}
 find.with: {en: "Replace with", ja: "置換後の文字列"}
 find.count: {en: "{n} / {total}", ja: "{n} / {total}"}
@@ -1033,7 +1033,7 @@ replace.nothing: {en: "Nothing to replace", ja: "置換するものがありま�
 replace.done: {en: "Replaced {n} in {items} items", ja: "{items}項目で{n}件を置換しました"}
 replace.done.one: {en: "Replaced {n} in {items} item", ja: "{items}項目で{n}件を置換しました"}
 
-# Fonts (§18)
+# Fonts
 settings.fonts: {en: "Fonts", ja: "フォント"}
 fonts.add: {en: "Add font…", ja: "フォントを追加…"}
 fonts.remove: {en: "Remove", ja: "削除"}
@@ -1067,7 +1067,7 @@ fonts.error.unreadable: {en: "Cannot read font file", ja: "フォントファイ
 fonts.error.not_a_font: {en: "Not a valid font file", ja: "有効なフォントファイルではありません"}
 fonts.error.no_outlines: {en: "Font has no glyph outlines", ja: "グリフのアウトラインがありません"}
 
-# Targets (§10)
+# Targets
 weekday.mon: {en: "Mon", ja: "月"}
 weekday.tue: {en: "Tue", ja: "火"}
 weekday.wed: {en: "Wed", ja: "水"}
@@ -1123,7 +1123,7 @@ stats.added_deleted: {en: "+{added} / −{deleted}", ja: "+{added} / −{deleted
 stats.outside_manuscript: {en: "Outside manuscript {n}", ja: "原稿外 {n}"}
 stats.configure_targets: {en: "Configure targets…", ja: "目標を設定…"}
 
-# Writing history (§10.3)
+# Writing history
 history.current_streak: {en: "Current streak", ja: "現在の連続執筆"}
 history.longest_streak: {en: "Longest streak", ja: "最長の連続執筆"}
 history.days: {en: "{n} days", ja: "{n}日"}
@@ -1162,7 +1162,7 @@ history.exported: {en: "Saved {path}", ja: "{path} に保存しました"}
 history.export_failed: {en: "Could not save the CSV: {error}", ja: "CSV を保存できませんでした: {error}"}
 history.write_failed: {en: "Could not record the writing history: {error}", ja: "執筆履歴を記録できませんでした: {error}"}
 
-# Focus mode (§11)
+# Focus mode
 focus.paper: {en: "Paper", ja: "紙"}
 focus.night: {en: "Night", ja: "夜"}
 focus.terminal: {en: "Terminal", ja: "端末"}
@@ -1209,7 +1209,7 @@ focus.image_unreadable: {en: "{name} could not be copied: {error}", ja: "{name} 
 focus.unreadable: {en: "{path} could not be read, so only the presets it could read are shown.", ja: "{path} を読み込めなかったため、読み込めたプリセットだけを表示しています。"}
 focus.unsaved: {en: "Changes to presets apply until you quit but are not saved, so the file is not overwritten. To save them again, fix or remove the file and restart Ruqoku.", ja: "プリセットの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。保存できるようにするには、ファイルを直すか削除してから Ruqoku を再起動してください。"}
 
-# Custom fields (§7.4) and date picker
+# Custom fields and date picker
 custom_field.type.text: {en: "Text", ja: "テキスト"}
 custom_field.type.number: {en: "Number", ja: "数値"}
 custom_field.type.date: {en: "Date", ja: "日付"}
@@ -1235,7 +1235,7 @@ date.clear: {en: "Clear", ja: "消去"}
 date.prev_month: {en: "Previous month", ja: "前の月"}
 date.next_month: {en: "Next month", ja: "次の月"}
 
-# Collections (§8.1)
+# Collections
 collection.title: {en: "Collections", ja: "コレクション"}
 collection.recently_edited: {en: "Recently edited", ja: "最近の編集"}
 collection.search_results: {en: "Search results", ja: "検索結果"}

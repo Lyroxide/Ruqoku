@@ -1,4 +1,4 @@
-//! Watching the project folder for changes made outside Ruqoku (AS-11).
+//! Watching the project folder for changes made outside Ruqoku.
 //!
 //! Events are not acted on one at a time. The paths they name are gathered
 //! until the folder has been quiet for [`QUIET`] and, in a git repository,
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use notify::{Config, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 
-/// How long the folder stays quiet before a batch is handed over (AS-11).
+/// How long the folder stays quiet before a batch is handed over.
 pub const QUIET: Duration = Duration::from_secs(1);
 
 const LOCK_RECHECK: Duration = Duration::from_millis(250);

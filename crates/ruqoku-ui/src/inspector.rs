@@ -35,9 +35,9 @@ use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum InspectorEvent {
-    /// The tab changed: saved with the layout (SH-2).
+    /// The tab changed: saved with the layout.
     Changed,
-    /// Compare was pressed for two versions of `item` (SN-6).
+    /// Compare was pressed for two versions of `item`.
     Compare { item: ItemId, versions: Versions },
 }
 
@@ -94,7 +94,7 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // §4.6: the synopsis is as tall as what it holds, from a few lines
+        // The synopsis is as tall as what it holds, from a few lines
         // for an empty one to a cap past which it scrolls; the notes take
         // the height they are given, the rest of the panel.
         let synopsis = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12));
@@ -561,7 +561,7 @@ impl Inspector {
     }
 
     /// Selects a project search match in the synopsis or notes of `id`,
-    /// now or once they are read (SR-3). The keyboard focus stays where it
+    /// now or once they are read. The keyboard focus stays where it
     /// is, so Enter in the search field and F3 go on from there; the
     /// selection is shown while `shown_while` holds the focus.
     pub fn reveal(
@@ -757,7 +757,7 @@ impl Inspector {
     }
 
     /// Lists the snapshots again after a command that took some without
-    /// changing any item, such as a replace in project (SN-3).
+    /// changing any item, such as a replace in project.
     pub fn snapshots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab == InspectorTab::Snapshots && self.listed_at.is_some() {
             self.list_snapshots(window, cx);
@@ -773,8 +773,8 @@ impl Inspector {
         }
     }
 
-    /// Asks for the compare view of two versions of the document shown
-    /// (SN-6), as a snapshot's Compare button and Compare the two do.
+    /// Asks for the compare view of two versions of the document shown,
+    /// as a snapshot's Compare button and Compare the two do.
     pub fn compare(&mut self, versions: Versions, cx: &mut Context<Self>) {
         if let Some(item) = self.one().cloned() {
             cx.emit(InspectorEvent::Compare { item, versions });
@@ -808,7 +808,7 @@ impl Inspector {
         }
     }
 
-    /// Restores a snapshot of a document (SN-5), as the Restore buttons of
+    /// Restores a snapshot of a document, as the Restore buttons of
     /// the snapshot list and of the compare view do.
     pub fn restore_snapshot(&mut self, id: ItemId, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
@@ -847,7 +847,7 @@ impl Inspector {
     }
 
     /// Whether the snapshots tab offers Undo restore for the document shown:
-    /// its last restore is what the tree's undo would revert next (SN-5).
+    /// its last restore is what the tree's undo would revert next.
     pub fn can_undo_restore(&self, cx: &App) -> bool {
         let next = self.project.read(cx).project().next_undo();
         self.restored.as_ref().is_some_and(|(id, e)| Some(id) == self.one() && next == Some(*e))
@@ -900,7 +900,7 @@ impl Inspector {
         }
         let ready = self.texts_of.is_some();
         let image = self.one().filter(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Image)).cloned();
-        // §4.6: an image item's picture above its synopsis.
+        // An image item's picture above its synopsis.
         let picture = image.and_then(|id| self.project.update(cx, |m, cx| m.thumb(&id, cx))).map(|thumb| {
             let frame = div().h(px(160.0)).flex_none().relative().flex().items_center().justify_center();
             match thumb {
@@ -916,7 +916,7 @@ impl Inspector {
                 Thumb::Failed(_) => frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted)),
             }
         });
-        // §4.6: each text sits on a sheet of the page's tone with the
+        // Each text sits on a sheet of the page's tone with the
         // panels' hairline for an edge, so it reads as a field to write in
         // and not as quoted text; the edge firms under the pointer, and the
         // sheet takes a raised frame while it is edited. The synopsis is as
@@ -1307,7 +1307,7 @@ impl Inspector {
             }
         };
         let target_section = (self.one().is_some() && all_have_text).then(|| {
-            // TG-5 draws the bar in the status bar, on the card and in the
+            // The progress bar is drawn in the status bar, on the card and in the
             // outline; here the target only says when it runs over its limit.
             let over = single_target_progress.and_then(|status| match status {
                 TargetStatus::Over { max, .. } => Some(

@@ -1,10 +1,10 @@
 allow-print-in-tests = true
 allow-dbg-in-tests = true
 
-# Files are written through ruqoku_core::fsx, so every write is atomic and durable (AS-17).
+# Files are written through ruqoku_core::fsx, so every write is atomic and durable.
 disallowed-methods = [
-    { path = "std::fs::write", reason = "write through ruqoku_core::fsx (AS-17)" },
-    { path = "std::fs::rename", reason = "write through ruqoku_core::fsx (AS-17)" },
-    { path = "std::fs::copy", reason = "write through ruqoku_core::fsx (AS-17)" },
-    { path = "std::fs::File::create", reason = "write through ruqoku_core::fsx (AS-17)" },
+    { path = "std::fs::write", reason = "write through ruqoku_core::fsx" },
+    { path = "std::fs::rename", reason = "write through ruqoku_core::fsx" },
+    { path = "std::fs::copy", reason = "write through ruqoku_core::fsx" },
+    { path = "std::fs::File::create", reason = "write through ruqoku_core::fsx" },
 ]

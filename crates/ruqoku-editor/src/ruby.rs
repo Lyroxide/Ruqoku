@@ -13,7 +13,7 @@ use crate::keymap::context;
 use crate::scale::TypeScale;
 
 pub enum RubyPopoverEvent {
-    /// Apply this ruby text to the target; empty removes the ruby (RB-2).
+    /// Apply this ruby text to the target; empty removes the ruby.
     Confirm(RubyTarget, String),
     Cancel,
 }

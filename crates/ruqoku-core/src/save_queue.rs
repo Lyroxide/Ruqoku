@@ -1,4 +1,4 @@
-//! Debounced, coalesced, atomic writes on a background thread (AS-1 to AS-8, AR-23, AR-25).
+//! Debounced, coalesced, atomic writes on a background thread.
 //!
 //! Text is handed over as an immutable [`Document`] snapshot (cheap: paragraphs
 //! are shared) and serialised on the background thread, so typing is never
@@ -8,15 +8,14 @@
 //! except that writes which create their folder go first. The latest content
 //! submitted for a file is the one that ends up on disk.
 //!
-//! Operations that change several files ([`Operation`], §14.5) run on the
+//! Operations that change several files ([`Operation`]) run on the
 //! same thread, one at a time and in the order submitted. An operation
 //! supersedes writes to its files submitted before it, and writes to its
 //! files submitted after it wait until it is done.
 //!
 //! Before each write the file on disk is compared with what Ruqoku last read
-//! or wrote there ([`Fingerprints`], AS-19). A file someone else changed is
-//! not overwritten: the write is held as a conflict until the writer chooses
-//! (AS-12).
+//! or wrote there ([`Fingerprints`]). A file someone else changed is
+//! not overwritten: the write is held as a conflict until the writer chooses.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -31,7 +30,7 @@ use crate::i18n::Lang;
 use crate::journal::{self, OpError, Operation};
 use crate::notation;
 
-/// Timing of the queue (AS-2, AS-6).
+/// Timing of the queue.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     /// Write after this long without changes.
@@ -56,12 +55,12 @@ pub enum Folder {
     Existing,
     /// The folder is created when missing (machine-local state in `.ruqoku/`).
     Create,
-    /// An item's folder. It is never written into through a redirection
-    /// (SP-6, PF-17), and is created only for an item not yet on disk.
+    /// An item's folder. It is never written into through a redirection,
+    /// and is created only for an item not yet on disk.
     Item { create: bool },
     /// A folder inside an item's folder, such as a saved page's `assets/`.
     /// It is created when missing, but the item's folder never is, and
-    /// neither is written into through a redirection (SP-6, PF-17).
+    /// neither is written into through a redirection.
     InItem,
 }
 
@@ -71,7 +70,7 @@ impl Folder {
     }
 
     /// Whether writing into `dir` would go through a redirection that this
-    /// kind of folder refuses (SP-6, PF-17).
+    /// kind of folder refuses.
     pub(crate) fn redirected(self, dir: &Path) -> bool {
         match self {
             Folder::Item { .. } => fsx::is_redirection(dir),
@@ -101,12 +100,12 @@ impl Folder {
 #[derive(Clone)]
 pub enum Content {
     Bytes(Arc<Vec<u8>>),
-    /// A document body; `blank` lists paragraphs written as blank (TA-9).
+    /// A document body; `blank` lists paragraphs written as blank.
     Text {
         doc: Document,
         blank: Vec<usize>,
     },
-    /// No file: a file that is empty by nature is removed (PF-2).
+    /// No file: a file that is empty by nature is removed.
     Absent,
 }
 
@@ -182,7 +181,7 @@ pub enum SaveStatus {
     Saved,
     Saving,
     Failed(Failure),
-    /// A file changed outside Ruqoku and the writer has to choose (AS-12).
+    /// A file changed outside Ruqoku and the writer has to choose.
     Conflict(PathBuf),
 }
 
@@ -202,7 +201,7 @@ pub enum OnDisk {
 }
 
 /// The size, modification time and content hash of every file Ruqoku has
-/// read or written (AS-19, AR-24). Shared by the queue, which checks them
+/// read or written. Shared by the queue, which checks them
 /// before each write, and by whatever reads files on any thread.
 #[derive(Clone, Default)]
 pub struct Fingerprints(Arc<Mutex<Book>>);
@@ -214,7 +213,7 @@ struct Book {
     epoch: u64,
 }
 
-/// A file as found on disk, read without noting it (AS-18): someone else's
+/// A file as found on disk, read without noting it: someone else's
 /// version, until Ruqoku takes it with [`Fingerprints::take`].
 #[derive(Clone, Debug)]
 pub struct Found {
@@ -278,7 +277,7 @@ impl Fingerprints {
     }
 
     /// Forgets a file: the next write goes ahead whatever is on disk (the
-    /// writer chose "Keep mine", AS-12).
+    /// writer chose "Keep mine").
     pub fn forget(&self, path: &Path) {
         self.set(path, None);
     }
@@ -296,8 +295,7 @@ impl Fingerprints {
 
     /// The file as it is now, when it is not as Ruqoku last saw it or was
     /// never seen; None when it is. Nothing is noted, so that a rescan can
-    /// look at a file and leave it to the writer to take what it found
-    /// (AS-18).
+    /// look at a file and leave it to the writer to take what it found.
     pub fn peek(&self, path: &Path) -> io::Result<Option<Found>> {
         let known = self.lock().seen.get(path).cloned();
         let meta = match std::fs::metadata(path) {
@@ -668,31 +666,31 @@ impl SaveQueue {
         self.shared.cv.notify_all();
     }
 
-    /// What Ruqoku has seen of each file (AS-19). Whoever reads a project
+    /// What Ruqoku has seen of each file. Whoever reads a project
     /// file notes it here.
     pub fn fingerprints(&self) -> &Fingerprints {
         &self.shared.seen
     }
 
     /// A text change: written after the idle delay, or the max delay during
-    /// continuous typing (AS-2).
+    /// continuous typing.
     pub fn text_changed(&self, path: &Path, folder: Folder, doc: Document, blank: Vec<usize>) {
         self.submit(path, folder, Content::Text { doc, blank }, false);
     }
 
     /// Plain text typed by the writer (a synopsis, notes), written like body
-    /// text (AS-2, SH-8). Empty text removes the file (PF-2).
+    /// text. Empty text removes the file.
     pub fn plain_changed(&self, path: &Path, folder: Folder, text: &str) {
         let content = if text.is_empty() { Content::Absent } else { Content::Bytes(Arc::new(text.as_bytes().to_vec())) };
         self.submit(path, folder, content, false);
     }
 
-    /// A structure or metadata write: written immediately (AS-3).
+    /// A structure or metadata write: written immediately.
     pub fn write_now(&self, path: &Path, folder: Folder, bytes: Vec<u8>) {
         self.submit(path, folder, Content::Bytes(Arc::new(bytes)), true);
     }
 
-    /// Runs an operation that changes several files (§14.5), after the
+    /// Runs an operation that changes several files, after the
     /// operations submitted before it.
     pub fn run_op(&self, op: Operation) {
         if op.is_empty() {
@@ -702,17 +700,18 @@ impl SaveQueue {
         self.shared.cv.notify_all();
     }
 
-    /// Writes everything pending now, without waiting for the writes (the AS-2
-    /// flush triggers). Safe to call on the UI thread.
+    /// Writes everything pending now, without waiting for the writes, as when
+    /// the window loses focus or a document closes. Safe to call on the UI
+    /// thread.
     pub fn flush_soon(&self) {
         self.shared.state().kick();
         self.shared.cv.notify_all();
     }
 
     /// Writes everything pending now and waits until each write has been
-    /// attempted (AS-5, AS-7). Returns the failures. It blocks for as long as
+    /// attempted. Returns the failures. It blocks for as long as
     /// the writes take, up to `timeout`: the UI thread calls it only through
-    /// the background executor (AR-21), or [`Self::flush_soon`] instead.
+    /// the background executor, or [`Self::flush_soon`] instead.
     /// Writes held as conflicts are not failures; they wait for the writer.
     pub fn flush(&self, timeout: Duration) -> Result<(), Vec<Failure>> {
         let deadline = Instant::now() + timeout;
@@ -753,7 +752,7 @@ impl SaveQueue {
     }
 
     /// Whether `path` has a write waiting, under way or held: its content in
-    /// memory is newer than the file (AS-18).
+    /// memory is newer than the file.
     pub fn is_pending(&self, path: &Path) -> bool {
         let st = self.shared.state();
         st.jobs.contains_key(path)
@@ -763,7 +762,7 @@ impl SaveQueue {
             || st.writing.contains_key(path)
     }
 
-    /// The pending content for a failing path, for "Save a copy elsewhere…" (AS-6).
+    /// The pending content for a failing path, for "Save a copy elsewhere…".
     pub fn pending_bytes(&self, path: &Path) -> Option<Vec<u8>> {
         self.pending(path).map(|c| c.bytes())
     }
@@ -781,7 +780,7 @@ impl SaveQueue {
         v
     }
 
-    /// Gives up on every failing write (the user chose to discard, AS-7).
+    /// Gives up on every failing write (the user chose to discard).
     pub fn discard_failing(&self) {
         let mut st = self.shared.state();
         let failing: Vec<PathBuf> = st.failures.keys().cloned().collect();
@@ -813,7 +812,7 @@ impl SaveQueue {
         self.settle(path, false, Operation::ordered("use_theirs"));
     }
 
-    /// Settles a file held because someone else wrote it (AS-12): writes
+    /// Settles a file held because someone else wrote it: writes
     /// the held content over theirs (`keep_mine`) or drops it. `first`, such
     /// as the snapshot of the version given up, is written before anything
     /// else happens to the file.

@@ -1,4 +1,4 @@
-//! The log file (AR-31): appended to, and rotated at 5 MB, keeping five files.
+//! The log file: appended to, and rotated at 5 MB, keeping five files.
 //!
 //! `ruqoku.log` is the current file, `ruqoku.log.1` the one before it, and so
 //! on up to `ruqoku.log.4`, the oldest kept. A file is rotated before a write
@@ -26,7 +26,8 @@ pub struct LogFile {
 }
 
 impl LogFile {
-    /// Opens `name` in `dir` for appending, with the limits of AR-31.
+    /// Opens `name` in `dir` for appending, rotated at 5 MB and keeping five
+    /// files.
     pub fn open(dir: &Path, name: &str) -> io::Result<LogFile> {
         Self::with_limits(dir, name, MAX_BYTES, KEEP)
     }

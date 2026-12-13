@@ -1,4 +1,4 @@
-//! OS system-font discovery and catalogue (FN-11, FN-12, FN-13, FN-15, FN-17).
+//! OS system-font discovery and catalogue.
 //!
 //! Discovers installed font directories per platform (fontconfig on Linux,
 //! standard system/user font directories on macOS and Windows), memory-maps
@@ -19,7 +19,7 @@ use super::jis;
 use super::mmap::MappedFile;
 use super::{FaceSource, Family, FontClass};
 
-/// Why a system font file cannot be selected (FN-15).
+/// Why a system font file cannot be selected.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SystemFontError {
     #[error("permission denied")]
@@ -33,7 +33,7 @@ pub enum SystemFontError {
 }
 
 impl SystemFontError {
-    /// Localization key for the reason shown beside greyed entries (FN-15).
+    /// Localization key for the reason shown beside greyed entries.
     pub fn key(&self) -> &'static str {
         match self {
             SystemFontError::PermissionDenied => "fonts.error.permission_denied",
@@ -44,7 +44,7 @@ impl SystemFontError {
     }
 }
 
-/// One style entry in the OS system-font catalogue (FN-11, FN-14, FN-15).
+/// One style entry in the OS system-font catalogue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemFontEntry {
     pub family: String,
@@ -53,7 +53,7 @@ pub struct SystemFontEntry {
     pub class: FontClass,
     pub path: PathBuf,
     pub face_index: u32,
-    /// Named instance index in `fvar` when this style comes from a variable font (FN-14).
+    /// Named instance index in `fvar` when this style comes from a variable font.
     pub named_instance: Option<u32>,
     pub is_variable: bool,
     pub has_jp_coverage: bool,
@@ -76,7 +76,7 @@ impl SystemFontEntry {
     }
 }
 
-/// A system font family grouped with its discovered styles (FN-11).
+/// A system font family grouped with its discovered styles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemFontFamily {
     pub family: String,
@@ -85,14 +85,14 @@ pub struct SystemFontFamily {
     pub styles: Vec<SystemFontEntry>,
 }
 
-/// The discovered system-font catalogue (FN-11, FN-12, FN-15, FN-17).
+/// The discovered system-font catalogue.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemFontCatalogue {
     pub entries: Vec<SystemFontEntry>,
 }
 
 impl SystemFontCatalogue {
-    /// Scans the operating system's installed font locations (FN-11, FN-12).
+    /// Scans the operating system's installed font locations.
     pub fn scan() -> Self {
         let dirs = system_font_dirs();
         Self::scan_dirs(&dirs)
@@ -127,8 +127,8 @@ impl SystemFontCatalogue {
         SystemFontCatalogue { entries }
     }
 
-    /// Families grouped with their styles. When `include_all` is false (default
-    /// per FN-12), only families covering hiragana, katakana, and JIS level-1
+    /// Families grouped with their styles. When `include_all` is false (the
+    /// default), only families covering hiragana, katakana, and JIS level-1
     /// kanji are returned.
     pub fn families(&self, include_all: bool) -> Vec<SystemFontFamily> {
         let mut order: Vec<String> = Vec::new();
@@ -154,7 +154,7 @@ impl SystemFontCatalogue {
             .collect()
     }
 
-    /// Finds a readable entry matching `family` and (optionally) `style` (FN-13).
+    /// Finds a readable entry matching `family` and (optionally) `style`.
     pub fn find(&self, family: &str, style: Option<&str>) -> Option<&SystemFontEntry> {
         let matches: Vec<&SystemFontEntry> =
             self.entries.iter().filter(|e| e.is_readable() && e.family.eq_ignore_ascii_case(family)).collect();
@@ -172,7 +172,7 @@ impl SystemFontCatalogue {
     }
 
     /// Builds a [`Family`] for a [`FamilyId::System`] directly from its stored
-    /// `(family, style)` (FN-13). Returns `None` for non-system IDs or if the
+    /// `(family, style)`. Returns `None` for non-system IDs or if the
     /// family is not installed/readable.
     pub fn family_for_id(&self, id: &FamilyId) -> Option<Family> {
         let (family, style) = id.system_family()?;
@@ -180,7 +180,8 @@ impl SystemFontCatalogue {
     }
 
     /// Builds a [`Family`] pointing directly at the installed system font files
-    /// (never copied, FN-13). When `style` is given and found, the family pins
+    /// (never copied, as system fonts are often licensed for one computer
+    /// only). When `style` is given and found, the family pins
     /// directly to that chosen style; otherwise all readable styles of the
     /// family are included.
     pub fn family_for(&self, id: FamilyId, family: &str, style: Option<&str>) -> Option<Family> {

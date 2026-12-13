@@ -1,4 +1,4 @@
-//! Project-defined custom fields and item values (§7.4, MD-6–MD-8, §19.4–§19.5).
+//! Project-defined custom fields and item values.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::timestamp::{self, Day};
 
-/// The kind of values a custom field holds (MD-6).
+/// The kind of values a custom field holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CustomFieldType {
     Text,
@@ -58,7 +58,7 @@ impl CustomFieldType {
     }
 }
 
-/// One option of a [`CustomFieldKind::Choice`] field (§19.4). Items refer to it
+/// One option of a [`CustomFieldKind::Choice`] field. Items refer to it
 /// by `id`, so renaming or recolouring never touches item files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChoiceOption {
@@ -108,7 +108,7 @@ impl CustomFieldKind {
     }
 }
 
-/// A project-defined custom field (§7.4, §19.4).
+/// A project-defined custom field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomField {
     pub id: String,
@@ -122,7 +122,7 @@ impl CustomField {
     }
 }
 
-/// A finite decimal number for a `Number` custom field (MD-6).
+/// A finite decimal number for a `Number` custom field.
 /// Rejects NaN and infinities, and normalises `-0.0` to `0.0`.
 #[derive(Clone, Copy, Debug)]
 pub struct CustomNumber(f64);
@@ -314,7 +314,7 @@ impl CustomValue {
     }
 }
 
-/// Lossless scalar stored under `[custom]` in `item.toml` (§19.5).
+/// Lossless scalar stored under `[custom]` in `item.toml`.
 /// `Item::from_toml` parses without [`super::Manifest`], and both `Text` and
 /// `Choice` values are TOML strings.
 #[derive(Clone, Debug, PartialEq, Eq)]

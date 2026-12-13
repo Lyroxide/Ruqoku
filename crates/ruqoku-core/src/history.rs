@@ -1,4 +1,4 @@
-//! Per-document undo history (§5.11).
+//! Per-document undo history.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use crate::doc::{Document, Pos};
 use crate::edit::Change;
 
-/// Step sequence numbers, one counter for every document of a project
-/// (ED-53), so that a view of several documents can undo their steps in the
-/// order they were made (CV-7). Clones share the counter.
+/// Step sequence numbers, one counter for every document of a project,
+/// so that a view of several documents can undo their steps in the
+/// order they were made. Clones share the counter.
 #[derive(Clone, Debug)]
 pub struct Sequence(Arc<AtomicU64>);
 
@@ -57,7 +57,7 @@ impl Selection {
     }
 }
 
-/// What kind of edit a step records; grouping (ED-29) only merges equal kinds.
+/// What kind of edit a step records; grouping only merges equal kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepKind {
     Typing,
@@ -68,13 +68,13 @@ pub enum StepKind {
     Cut,
     Span,
     Assist,
-    /// One find match replaced (ED-33). Replace all is a `Command` (TG-16).
+    /// One find match replaced. Replace all is a `Command`.
     Replace,
     Command,
 }
 
 impl StepKind {
-    /// Whether this edit counts as writing in session and history figures (TG-10, TG-16).
+    /// Whether this edit counts as writing in session and history figures.
     pub fn counts_as_writing(self) -> bool {
         matches!(
             self,
@@ -90,14 +90,14 @@ impl StepKind {
     }
 }
 
-/// Bookkeeping an assist step needs when undone (TA-14).
+/// Bookkeeping an assist step needs when undone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssistUndoInfo {
     /// The paragraph whose indent this step added; undoing declines it.
     pub added_indent: Option<usize>,
 }
 
-/// Links the steps one action made in several documents (ED-53).
+/// Links the steps one action made in several documents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Group {
     pub id: u64,
@@ -117,8 +117,8 @@ impl Group {
 /// number and group.
 pub type Top = (u64, Option<Group>);
 
-/// The documents whose steps one undo takes in a view of several documents
-/// (CV-7), given what each would undo next: the latest step of all, with
+/// The documents whose steps one undo takes in a view of several documents,
+/// given what each would undo next: the latest step of all, with
 /// the rest of its group when every member is still the latest of its
 /// document. Indices into `tops`.
 pub fn undo_plan(tops: &[Option<Top>]) -> Vec<usize> {
@@ -160,7 +160,7 @@ pub struct Step {
     open: bool,
 }
 
-/// Undo and redo stacks for one document, shared by every view of it (ED-28).
+/// Undo and redo stacks for one document, shared by every view of it.
 #[derive(Clone, Default, Debug)]
 pub struct History {
     undo: Vec<Step>,
@@ -177,7 +177,7 @@ impl History {
         History { undo: Vec::new(), redo: Vec::new(), sequence, group: None }
     }
 
-    /// Makes the steps recorded from now on members of `group` (ED-53);
+    /// Makes the steps recorded from now on members of `group`;
     /// None ends it.
     pub fn set_group(&mut self, group: Option<Group>) {
         self.group = group;
@@ -194,7 +194,7 @@ impl History {
     }
 
     /// Sets how many documents group `id` turned out to touch, on this
-    /// document's steps in it (ED-53).
+    /// document's steps in it.
     pub fn retag_group(&mut self, id: u64, members: u32) {
         for s in self.undo.iter_mut().rev().take_while(|s| s.seq > id) {
             if let Some(g) = &mut s.group
@@ -205,12 +205,12 @@ impl History {
         }
     }
 
-    /// What undo would take next (CV-7).
+    /// What undo would take next.
     pub fn undo_top(&self) -> Option<Top> {
         self.undo.last().map(|s| (s.seq, s.group))
     }
 
-    /// What redo would take next (CV-7).
+    /// What redo would take next.
     pub fn redo_top(&self) -> Option<Top> {
         self.redo.last().map(|s| (s.seq, s.group))
     }
@@ -232,7 +232,7 @@ impl History {
     }
 
     /// Records a step. Consecutive `Typing` steps merge while the group is open,
-    /// within the pause and contiguous (ED-29).
+    /// within the pause and contiguous.
     pub fn record(
         &mut self,
         kind: StepKind,

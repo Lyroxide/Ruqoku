@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paints the Mist preset's backdrop (FM-5): ridges fading into fog.
+"""Paints the Mist preset's backdrop: ridges fading into fog.
 
 Focus mode blurs it further, so it is drawn soft and small. The same seed
 gives the same picture. Run it from anywhere to rewrite

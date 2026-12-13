@@ -1,11 +1,11 @@
-//! Fuzzy matching for quick open and the command palette (SH-11, SH-12).
+//! Fuzzy matching for quick open and the command palette.
 //!
 //! A candidate matches when the query's characters appear in it in order.
 //! Matching folds case, full-width and half-width forms, and hiragana and
-//! katakana (§8.2). The score favours consecutive characters and matches at
+//! katakana. The score favours consecutive characters and matches at
 //! the start of words, so the most likely candidate comes first.
 //!
-//! [`contains`] is the plainer test of the tree's filter (TR-9): the query
+//! [`contains`] is the plainer test of the tree's filter: the query
 //! as one run of characters, folded the same way.
 
 use crate::search::{fold_kana, fold_width, voiced};

@@ -102,7 +102,7 @@ impl Category {
 #[derive(Clone)]
 enum FontTarget {
     Mode(WritingMode),
-    /// A focus-mode preset's, which can be the editor's (FM-4).
+    /// A focus-mode preset's, which can be the editor's.
     Preset(String),
 }
 
@@ -1211,7 +1211,7 @@ impl SettingsPage {
     }
 
     /// Sets the font the picker for `target` chose: `None` is the editor's,
-    /// which only a preset can take (FM-4).
+    /// which only a preset can take.
     fn set_font(&mut self, target: &FontTarget, id: Option<FamilyId>, cx: &mut Context<Self>) {
         self.font_validation = None;
         match (target, id) {

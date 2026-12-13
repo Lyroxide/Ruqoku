@@ -15,8 +15,8 @@ use super::{DocPos, EditorView, ViewSelection};
 #[derive(Clone, Debug)]
 pub struct FindQuery {
     pub matcher: Matcher,
-    /// Only matches inside this range count: "search within selection"
-    /// (ED-34). It follows edits like the caret does.
+    /// Only matches inside this range count: "search within selection".
+    /// It follows edits like the caret does.
     pub within: Option<Range<DocPos>>,
 }
 
@@ -26,7 +26,7 @@ pub struct FindMatch {
     pub start: DocPos,
     pub end: DocPos,
     /// The match is in the reading of this ruby span, and `start..end` is
-    /// the span's base. Replace leaves it alone (ED-35).
+    /// the span's base. Replace leaves it alone.
     pub ruby: Option<usize>,
 }
 
@@ -104,7 +104,7 @@ impl EditorView {
         f.seen = seen;
     }
 
-    /// The matches in reading order, across every document shown (ED-37).
+    /// The matches in reading order, across every document shown.
     pub fn matches(&mut self, cx: &App) -> &[FindMatch] {
         self.refresh_find(cx);
         self.find.as_ref().map_or(&[], |f| &f.matches)
@@ -121,7 +121,7 @@ impl EditorView {
         ms[i..].iter().take_while(|m| m.start == a).position(|m| m.end == b).map(|k| i + k)
     }
 
-    /// The match to go to next (ED-32): after the selection, or going back,
+    /// The match to go to next: after the selection, or going back,
     /// before it, and whether the search wrapped round to reach it.
     pub fn next_match(&mut self, forward: bool, cx: &App) -> Option<(usize, bool)> {
         let from = if forward { self.sel.end() } else { self.sel.start() };
@@ -147,7 +147,7 @@ impl EditorView {
         self.change_selection(ViewSelection::new(a, b), Affinity::Downstream, cx);
     }
 
-    /// Replaces one match (ED-33) as one undo step, with the caret after the
+    /// Replaces one match as one undo step, with the caret after the
     /// replacement. A match in a reading or in a read-only document is left
     /// as it is, and the answer is false.
     pub fn replace_match(&mut self, i: usize, template: &str, cx: &mut Context<Self>) -> bool {
@@ -186,9 +186,9 @@ impl EditorView {
         per
     }
 
-    /// Replaces every match (ED-33), within the selection when the query
+    /// Replaces every match, within the selection when the query
     /// says so: one undo step in each document, and across documents one
-    /// group (ED-53). Readings are left as they are (ED-35). Returns how
+    /// group. Readings are left as they are. Returns how
     /// many matches were replaced.
     pub fn replace_all(&mut self, template: &str, cx: &mut Context<Self>) -> usize {
         let per = self.replaceable(cx);

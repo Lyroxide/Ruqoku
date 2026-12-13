@@ -1,7 +1,7 @@
-//! Atomic, durable file replacement (AS-4, AS-17).
+//! Atomic, durable file replacement.
 //!
 //! The platform commit steps sit behind [`Committer`] so that tests can stop
-//! a write after any step (AR-23).
+//! a write after any step.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -28,10 +28,10 @@ pub trait Committer: Send + Sync {
         Ok(())
     }
 
-    /// Consulted before each step of a multi-file operation (§14.5), counted
+    /// Consulted before each step of a multi-file operation, counted
     /// from 0 across its whole run. An error stops the operation there as a
     /// crash would: nothing is tidied up, so a test can reopen the project
-    /// and see what recovery makes of it (AS-16).
+    /// and see what recovery makes of it.
     fn before_op_step(&self, _index: usize) -> io::Result<()> {
         Ok(())
     }
@@ -95,7 +95,7 @@ fn rand_u32() -> u32 {
 #[allow(unsafe_code, reason = "fcntl(F_FULLFSYNC) has no safe wrapper")]
 fn full_flush(f: &File) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
-    // F_FULLFSYNC reaches the physical device (AS-17).
+    // F_FULLFSYNC reaches the physical device.
     // SAFETY: `f` keeps the descriptor open for the call, and F_FULLFSYNC takes no argument.
     let r = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_FULLFSYNC) };
     if r == -1 { f.sync_all() } else { Ok(()) }
@@ -138,7 +138,7 @@ fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
     const ERROR_SHARING_VIOLATION: i32 = 32;
     let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let (from, to) = (wide(temp), wide(target));
-    // A sharing violation (another program holding the file) is retried with back-off (AS-17).
+    // A sharing violation (another program holding the file) is retried with back-off.
     let mut delay = std::time::Duration::from_millis(20);
     for attempt in 0..8 {
         // SAFETY: both paths are NUL-terminated UTF-16 buffers that outlive the call.
@@ -194,8 +194,8 @@ pub fn write_atomic_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::R
     Ok(())
 }
 
-/// Renames a file written in full beside `target` over it, durably (AS-4,
-/// AS-17): the commit of a staged file (§14.5). It keeps the original
+/// Renames a file written in full beside `target` over it, atomically and
+/// durably: the commit of a staged file. It keeps the original
 /// file's permissions.
 pub fn commit_staged(staged: &Path, target: &Path) -> io::Result<()> {
     if let Ok(meta) = fs::metadata(target) {
@@ -206,7 +206,7 @@ pub fn commit_staged(staged: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// Removes a file, durably; one already gone is not an error. A link is
-/// removed itself, never what it points to (SP-6).
+/// removed itself, never what it points to.
 pub fn remove_durable(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => {}
@@ -218,7 +218,7 @@ pub fn remove_durable(path: &Path) -> io::Result<()> {
 
 /// Removes a folder with everything in it, durably; one already gone is not
 /// an error. A folder that is a link is removed as a link, so nothing
-/// outside it is touched (SP-6, PF-17).
+/// outside it is touched.
 pub fn remove_dir_durable(path: &Path) -> io::Result<()> {
     let r = if is_redirection(path) {
         fs::remove_file(path).or_else(|_| fs::remove_dir(path))
@@ -234,7 +234,7 @@ pub fn remove_dir_durable(path: &Path) -> io::Result<()> {
 }
 
 /// Reads a file with the size and modification time of what was read, from
-/// the same open file, so that the two describe the same content (AS-19).
+/// the same open file, so that the two describe the same content.
 pub fn read_with_meta(path: &Path) -> io::Result<(Vec<u8>, fs::Metadata)> {
     use std::io::Read;
     let mut f = File::open(path)?;
@@ -245,7 +245,7 @@ pub fn read_with_meta(path: &Path) -> io::Result<(Vec<u8>, fs::Metadata)> {
 }
 
 /// Creates `dir` and any missing parents, flushing each new folder's parent
-/// so that the folders survive power loss like the files in them (AS-17).
+/// so that the folders survive power loss like the files in them.
 pub fn create_dir_durable(dir: &Path) -> io::Result<()> {
     if dir.is_dir() {
         return Ok(());
@@ -273,7 +273,7 @@ pub fn remove_stale_temps(dir: &Path) {
     }
 }
 
-/// Whether `p` is a symbolic link or other redirection (PF-17, SP-6).
+/// Whether `p` is a symbolic link or other redirection.
 pub fn is_redirection(p: &Path) -> bool {
     match fs::symlink_metadata(p) {
         Ok(m) => {

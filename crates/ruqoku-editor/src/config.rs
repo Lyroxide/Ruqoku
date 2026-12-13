@@ -83,13 +83,13 @@ impl EditorConfig {
     }
 
     /// Resolves the active font fallback chain for `mode`, honoring any style
-    /// stored on a [`FamilyId::System`] (FN-13, FN-14).
+    /// stored on a [`FamilyId::System`].
     pub fn font_chain(&self, mode: WritingMode, weight: u16) -> Vec<FaceId> {
         self.font_chain_for(&self.settings.appearance(mode).font, mode, weight)
     }
 
     /// Resolves the fallback chain for an explicit `family`, honoring any style
-    /// stored on a [`FamilyId::System`] (FN-13, FN-14).
+    /// stored on a [`FamilyId::System`].
     pub fn font_chain_for(&self, family: &FamilyId, mode: WritingMode, weight: u16) -> Vec<FaceId> {
         let style = family.system_family().and_then(|(_, s)| s);
         self.engine.fonts.chain_style(family, style, mode, weight)
@@ -138,7 +138,7 @@ fn bytes_for_framework(face: &Face) -> &'static [u8] {
 
 /// Registers faces the engine has loaded with the framework under their
 /// private names and verifies that the framework resolves exactly those
-/// files (AR-10).
+/// files.
 pub fn register_pending_fonts(cx: &mut App) {
     let pending = cx.global::<EditorConfig>().engine.fonts.take_unregistered();
     if pending.is_empty() {

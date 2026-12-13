@@ -59,7 +59,7 @@ pub enum EditorEvent {
     HeadingClicked(ruqoku_core::project::ItemId),
     OpenAlone(ruqoku_core::project::ItemId),
     /// A command changed all of a document: `before` is to be kept as an
-    /// automatic snapshot (SN-3).
+    /// automatic snapshot.
     Snapshot {
         item: ruqoku_core::project::ItemId,
         before: Document,
@@ -146,11 +146,12 @@ impl Focusable for EditorView {
 const BLINK: Duration = Duration::from_millis(530);
 
 impl EditorView {
-    /// A view of several documents in sequence (the Continuous view, AR-9).
+    /// A view of several documents in sequence: the Continuous view, laid
+    /// out by the same path as a single document.
     ///
     /// # Panics
-    /// If `docs` is empty: a view shows at least one document (CV-1 leaves an
-    /// empty subject to the shell).
+    /// If `docs` is empty: a view shows at least one document, and the shell
+    /// handles an empty subject.
     pub fn with_sources(
         docs: Vec<Entity<DocModel>>,
         mode: WritingMode,
@@ -207,7 +208,7 @@ impl EditorView {
 
     /// Replaces the documents shown — reordered, added or removed members of
     /// the subject — keeping the caret on the same text where its document
-    /// is still shown (CV-10).
+    /// is still shown.
     pub fn set_sources(&mut self, docs: Vec<Entity<DocModel>>, cx: &mut Context<Self>) {
         assert!(!docs.is_empty(), "a view shows at least one document");
         self.composing = None;
@@ -399,7 +400,7 @@ impl EditorView {
         self.sel
     }
 
-    /// The selection's part in each document it touches, in order (CV-5).
+    /// The selection's part in each document it touches, in order.
     pub fn selected_ranges(&self, cx: &App) -> Vec<(usize, Range<Pos>)> {
         if self.sel.is_empty() {
             return Vec::new();
@@ -431,7 +432,7 @@ impl EditorView {
     }
 
     /// Scrolls to an offset; the next frame keeps it within the text. It may
-    /// be before the start, where typewriter scrolling left it (ED-21).
+    /// be before the start, where typewriter scrolling left it.
     pub fn set_scroll(&mut self, s: f32) {
         self.scroll = if s.is_finite() { s } else { 0.0 };
         self.autoscroll = None;
@@ -467,7 +468,7 @@ impl EditorView {
     }
 
     /// Puts the caret back where the writer left it, scrolled to `scroll`,
-    /// or with typewriter scrolling on, with its line in the middle (ED-21).
+    /// or with typewriter scrolling on, with its line in the middle.
     pub fn restore_caret(&mut self, sel: ViewSelection, scroll: f32, cx: &mut Context<Self>) {
         self.set_selection(sel, cx);
         if !self.typewriter(cx) {
@@ -493,7 +494,7 @@ impl EditorView {
         self.zoom
     }
 
-    /// The invisible-character marks emitted in the last painted frame (ED-40).
+    /// The invisible-character marks emitted in the last painted frame.
     pub fn invisible_marks(&self) -> &[InvisibleMark] {
         &self.last_invisibles
     }
@@ -503,7 +504,7 @@ impl EditorView {
     }
 
     /// Paints in focus mode's appearance, or with `None` as the editor
-    /// settings say (FM-4). The caret stays where it is and in view.
+    /// settings say. The caret stays where it is and in view.
     pub fn set_look(&mut self, look: Option<Look>, cx: &mut Context<Self>) {
         if self.look != look {
             self.look = look;
@@ -512,7 +513,7 @@ impl EditorView {
         }
     }
 
-    /// ED-21: the look's choice, or the setting's.
+    /// Whether typewriter scrolling is on: the look's choice, or the setting's.
     fn typewriter(&self, cx: &App) -> bool {
         match &self.look {
             Some(l) => l.typewriter,

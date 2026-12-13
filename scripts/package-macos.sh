@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packages release builds for macOS (§20.12) into a universal app bundle
+# Packages release builds for macOS into a universal app bundle
 # inside target/dist/ruqoku-<version>-macos-universal.dmg. Run on a Mac after
 #
 #   cargo build --release --locked --target aarch64-apple-darwin

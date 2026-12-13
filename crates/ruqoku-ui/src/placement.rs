@@ -1,4 +1,4 @@
-//! Where the window goes (SH-3, SH-4). Each project keeps the window's place,
+//! Where the window goes. Each project keeps the window's place,
 //! and gets it back when it is reopened.
 //!
 //! GPUI places a window when it opens it, and can resize and maximise it
@@ -45,8 +45,8 @@ pub fn opening_bounds(saved: Option<WindowState>, cx: &App) -> WindowBounds {
     if s.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
 }
 
-/// Gives the window already open a project's size and maximised state
-/// (SH-4). It stays where it is, kept on its display. A window that is
+/// Gives the window already open a project's size and maximised state.
+/// It stays where it is, kept on its display. A window that is
 /// maximised or full screen stays so: not every platform can take a window
 /// out of either from here.
 pub fn restore_size(saved: WindowState, window: &mut Window, cx: &App) {

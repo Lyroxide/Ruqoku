@@ -1,4 +1,4 @@
-//! Commands and their keys (§16, AR-17, AR-18).
+//! Commands and their keys.
 //!
 //! [`COMMANDS`] is the one table of every command: its id, which is the name
 //! of the framework action that runs it, its label in the catalogue, whether
@@ -6,8 +6,8 @@
 //! platform. The palette, menus, tooltips and the shortcut editor all read it.
 //!
 //! A [`Keymap`] is that table with the user's [`Overrides`] from
-//! `keymap.toml` applied on top (SH-23). The UI installs it as key bindings;
-//! nothing here knows the UI framework (AR-3).
+//! `keymap.toml` applied on top. The UI installs it as key bindings;
+//! nothing here knows the UI framework.
 
 mod commands;
 mod keys;
@@ -21,7 +21,7 @@ pub use commands::{COMMANDS, Command, command};
 pub use keys::Keys;
 pub use overrides::Overrides;
 
-/// The platform whose conventions the defaults follow (§16.1).
+/// The platform whose conventions the defaults follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Platform {
     Mac,
@@ -29,7 +29,7 @@ pub enum Platform {
     Other,
 }
 
-/// Where a binding applies (§16.1). The UI gives each scope a key context;
+/// Where a binding applies. The UI gives each scope a key context;
 /// the same keys may do different things in different scopes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Scope {
@@ -37,11 +37,11 @@ pub enum Scope {
     Global,
     /// The project window.
     Workspace,
-    /// The editor in either writing mode, outside a composition (IM-5).
+    /// The editor in either writing mode, outside a composition.
     Editor,
     /// The editor in horizontal writing.
     EditorHorizontal,
-    /// The editor in vertical writing, where the arrow keys turn (§5.5).
+    /// The editor in vertical writing, where the arrow keys turn.
     EditorVertical,
     Tree,
     Cards,
@@ -50,7 +50,7 @@ pub enum Scope {
     Chooser,
     Settings,
     RubyPopover,
-    /// The compare view of a snapshot (§9).
+    /// The compare view of a snapshot.
     Compare,
 }
 
@@ -92,7 +92,7 @@ impl Scope {
         Scope::ALL.into_iter().find(|s| s.id() == id)
     }
 
-    /// The catalogue key of its name, for the shortcut editor (SH-20).
+    /// The catalogue key of its name, for the shortcut editor.
     pub fn label(self) -> &'static str {
         match self {
             Scope::Global => "scope.global",
@@ -111,7 +111,7 @@ impl Scope {
     }
 
     /// Whether the same keys bound in both scopes compete for one key press,
-    /// which the shortcut editor reports as a conflict (SH-21).
+    /// which the shortcut editor reports as a conflict.
     ///
     /// A global binding wins over every other, so it competes with all of
     /// them; the editor and its two writing modes match on the same view.
@@ -146,7 +146,7 @@ impl Binding {
 }
 
 /// Something in `keymap.toml`, or in the application's own table, that was
-/// not applied. None of them removes a default (AR-18).
+/// not applied. None of them removes a default.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Problem {
     /// The file could not be read or is not TOML, so none of it applies.
@@ -183,7 +183,7 @@ impl Keymap {
     }
 
     /// An entry in `overrides` replaces the command's defaults in its scope;
-    /// an entry that cannot be applied is reported and leaves them (AR-18).
+    /// an entry that cannot be applied is reported and leaves them.
     pub fn new(platform: Platform, overrides: &Overrides) -> Keymap {
         let mut problems = Vec::new();
         let user = overrides.entries(platform, &mut problems);
@@ -222,7 +222,7 @@ impl Keymap {
         &self.overrides
     }
 
-    /// The scopes the shortcut editor lists `command` in (SH-20): those its
+    /// The scopes the shortcut editor lists `command` in: those its
     /// default keys are in and those the user gave it keys in, or its own
     /// scope when there are none.
     pub fn scopes_of(&self, command: &Command) -> Vec<Scope> {
@@ -239,14 +239,14 @@ impl Keymap {
     }
 
     /// The bindings of other commands that `keys` for `command` in `scope`
-    /// would compete with, shown before the keys are accepted (SH-21).
+    /// would compete with, shown before the keys are accepted.
     pub fn rivals<'a>(&'a self, command: &'a Command, scope: Scope, keys: &'a Keys) -> Vec<&'a Binding> {
         self.clashes(scope, keys).filter(|b| b.command.id != command.id).collect()
     }
 
     /// The overrides that give `command` `keys` in `scope` beside the keys
-    /// it has there, taking them from its [`rivals`](Self::rivals) (SH-21,
-    /// "Reassign").
+    /// it has there, taking them from its [`rivals`](Self::rivals): the
+    /// shortcut editor's "Reassign".
     pub fn adding(&self, command: &Command, scope: Scope, keys: &Keys) -> Overrides {
         let mut o = self.without(&self.rivals(command, scope, keys));
         let mut mine = self.keys_of(command, scope);
@@ -258,7 +258,7 @@ impl Keymap {
     }
 
     /// The bindings of other commands that compete with any of `command`'s,
-    /// as a reset can leave them (SH-21, SH-22).
+    /// as a reset can leave them.
     pub fn rivals_of<'a>(&'a self, command: &'a Command) -> Vec<&'a Binding> {
         let mut out: Vec<&Binding> = Vec::new();
         for b in self.bindings_for(command.id) {
@@ -284,7 +284,7 @@ impl Keymap {
         o
     }
 
-    /// The overrides that take `keys` from `command` in `scope` (SH-21).
+    /// The overrides that take `keys` from `command` in `scope`.
     pub fn removing(&self, command: &Command, scope: Scope, keys: &Keys) -> Overrides {
         let rest: Vec<Keys> = self.keys_of(command, scope).into_iter().filter(|k| k != keys).collect();
         let mut o = self.overrides.clone();
@@ -301,7 +301,7 @@ impl Keymap {
         self.bindings.iter().filter(move |b| b.command.id == id)
     }
 
-    /// The bindings that `keys` in `scope` would compete with (SH-21). A
+    /// The bindings that `keys` in `scope` would compete with. A
     /// sequence that begins with the other also competes, since the shorter
     /// one would wait for the rest.
     pub fn clashes<'a>(&'a self, scope: Scope, keys: &'a Keys) -> impl Iterator<Item = &'a Binding> + 'a {
@@ -321,7 +321,7 @@ impl Keymap {
         out
     }
 
-    /// What was not applied, for Settings (AR-18).
+    /// What was not applied, for Settings.
     pub fn problems(&self) -> &[Problem] {
         &self.problems
     }

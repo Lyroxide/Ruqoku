@@ -1,5 +1,5 @@
-//! The image viewer (§12.2): an image item's picture, fitted to the pane or
-//! zoomed and panned, turned in quarter turns for viewing only (RS-3).
+//! The image viewer: an image item's picture, fitted to the pane or
+//! zoomed and panned, turned in quarter turns for viewing only.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -37,16 +37,16 @@ enum Load {
     Loading,
     Shown(Shown),
     /// The picture cannot be shown. Only a linked file that is missing can
-    /// be located again (RS-2).
+    /// be located again.
     Failed { error: ImageError, linked: bool },
 }
 
-/// A decoded picture, in memory while the viewer shows it (RS-5).
+/// A decoded picture, in memory while the viewer shows it.
 struct Shown {
     image: Arc<RenderImage>,
     /// The bitmap's size, as it is turned.
     size: (u32, u32),
-    /// The picture's own size, as it is turned, when it is shown reduced (RS-5).
+    /// The picture's own size, as it is turned, when it is shown reduced.
     reduced_from: Option<(u32, u32)>,
     format: ImageFormat,
     /// The quarter turns the bitmap has, clockwise.
@@ -63,13 +63,13 @@ impl Shown {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Zoom {
-    /// Fitted to the pane, never larger than actual size (RS-3).
+    /// Fitted to the pane, never larger than actual size.
     Fit,
     /// Device pixels per pixel of the picture: 1.0 is actual size.
     Scale(f32),
 }
 
-/// How the picture is viewed. None of it is saved (RS-3).
+/// How the picture is viewed. None of it is saved.
 struct ViewState {
     zoom: Zoom,
     /// Where the picture's centre is from the viewport's, in logical pixels.
@@ -130,7 +130,7 @@ impl ImageView {
                     this.reload(cx);
                 }
             }),
-            // RS-5: the decoded picture goes with the viewer, when its pane
+            // The decoded picture goes with the viewer, when its pane
             // closes or shows something else.
             cx.on_release(|this: &mut Self, cx| {
                 if let Load::Shown(s) = std::mem::replace(&mut this.load, Load::Loading) {
@@ -231,21 +231,21 @@ impl ImageView {
         }));
     }
 
-    /// Turns the picture a quarter turn for viewing (RS-3).
+    /// Turns the picture a quarter turn for viewing.
     pub fn rotate(&mut self, clockwise: bool, cx: &mut Context<Self>) {
         self.view.turns = quarter_turn(self.view.turns, clockwise);
         self.settle_turns(cx);
         cx.notify();
     }
 
-    /// Fits the picture to the pane (RS-3).
+    /// Fits the picture to the pane.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         self.view.zoom = Zoom::Fit;
         self.view.pan = point(0.0, 0.0);
         cx.notify();
     }
 
-    /// One pixel of the picture to one pixel of the screen (RS-3).
+    /// One pixel of the picture to one pixel of the screen.
     pub fn actual_size(&mut self, cx: &mut Context<Self>) {
         if let Some(g) = self.geometry() {
             self.zoom_at(None, 1.0 / g.zoom, cx);
@@ -253,7 +253,7 @@ impl ImageView {
     }
 
     /// Zooms by `factor`, keeping still the point of the picture under
-    /// `at`, or under the viewport's centre (RS-3).
+    /// `at`, or under the viewport's centre.
     pub fn zoom_at(&mut self, at: Option<Point<Pixels>>, factor: f32, cx: &mut Context<Self>) {
         let Some(g) = self.geometry() else { return };
         let to = (g.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
@@ -314,7 +314,7 @@ impl ImageView {
         }
     }
 
-    /// "Locate…" (RS-2): the writer picks the file a linked picture moved to.
+    /// "Locate…": the writer picks the file a linked picture moved to.
     fn locate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t("image.locate_pick").into());
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
@@ -328,7 +328,7 @@ impl ImageView {
         .detach();
     }
 
-    /// Links the picture to `path` once it proves to be one (RS-2, RS-5).
+    /// Links the picture to `path` once it proves to be one.
     /// Undoable in the tree.
     pub fn relink(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let checked = cx.background_spawn({
@@ -623,7 +623,7 @@ impl Render for ImageView {
             .id("image-view")
             .role(Role::Group)
             .aria_label(lang.t("image.viewer"))
-            // The zoom keys are bound in the Editor context (§16.2), so the viewer takes them from there (RS-3).
+            // The zoom keys are bound in the Editor context, so the viewer takes them from there.
             .key_context(EDITOR)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_at(None, ZOOM_STEP, cx)))
@@ -637,7 +637,7 @@ impl Render for ImageView {
     }
 }
 
-/// Reads and decodes an image item's picture, turned by `turns` (RS-5).
+/// Reads and decodes an image item's picture, turned by `turns`.
 /// On failure, whether the picture is a linked file.
 fn decode(source: Option<ImageSource>, turns: u8) -> Result<Shown, (ImageError, bool)> {
     let source = source.ok_or((ImageError::Missing, false))?;
@@ -698,7 +698,7 @@ fn percent(zoom: f32) -> String {
 }
 
 /// The zoom at which a picture `full` pixels in size fits `viewport` device
-/// pixels; one smaller than the viewport is shown at actual size (RS-3).
+/// pixels; one smaller than the viewport is shown at actual size.
 /// The space kept around a picture fitted to the pane, in logical pixels.
 const FIT_MARGIN: f32 = 24.0;
 

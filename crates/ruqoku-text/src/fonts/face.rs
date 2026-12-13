@@ -33,14 +33,14 @@ impl ContentKey {
     }
 }
 
-/// Severity of a validation finding (FN-6).
+/// Severity of a validation finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IssueSeverity {
     Warning,
     Note,
 }
 
-/// A non-fatal validation finding for a font face (FN-6).
+/// A non-fatal validation finding for a font face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontIssue {
     /// Missing one or more hiragana, katakana, or JIS level-1 kanji characters.
@@ -61,7 +61,7 @@ impl FontIssue {
         }
     }
 
-    /// Localization key for the message shown in Settings (FN-6).
+    /// Localization key for the message shown in Settings.
     pub fn key(self) -> &'static str {
         match self {
             FontIssue::MissingJapanese => "fonts.validate.missing_japanese",
@@ -72,7 +72,7 @@ impl FontIssue {
     }
 }
 
-/// Result of validating a font face on import or first selection (FN-6).
+/// Result of validating a font face on import or first selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontValidation {
     /// True if all hiragana, katakana, and JIS level-1 kanji are covered.
@@ -100,7 +100,7 @@ impl FontValidation {
         !self.has_warnings() && !self.has_notes()
     }
 
-    /// All warnings and notes in spec order (FN-6).
+    /// All warnings and notes, warnings first.
     pub fn issues(&self) -> Vec<FontIssue> {
         let mut out = Vec::new();
         if !self.has_jp_coverage {
@@ -119,7 +119,7 @@ impl FontValidation {
     }
 }
 
-/// Validates a face in a font or collection buffer (FN-6).
+/// Validates a face in a font or collection buffer.
 ///
 /// Refuses files that fail to parse or contain no glyph outlines.
 pub fn validate_face(bytes: &[u8], index: u32) -> Result<FontValidation, FontError> {
@@ -127,7 +127,7 @@ pub fn validate_face(bytes: &[u8], index: u32) -> Result<FontValidation, FontErr
     validate_font_ref(&fref)
 }
 
-/// Validates a face in a font file on disk via memory-mapping (FN-6, FN-17).
+/// Validates a face in a font file on disk via memory-mapping.
 pub fn validate_file_face(path: &Path, index: u32) -> Result<FontValidation, FontError> {
     let mapped = MappedFile::open(path).map_err(|e| FontError::Unreadable(e.kind()))?;
     validate_face(&mapped, index)
@@ -147,7 +147,7 @@ pub(super) fn validate_font_ref(fref: &FontRef<'_>) -> Result<FontValidation, Fo
     })
 }
 
-/// A named instance in a variable font's `fvar` table (FN-14).
+/// A named instance in a variable font's `fvar` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedInstanceInfo {
     /// Zero-based index into `fvar`'s named instances.
@@ -181,7 +181,7 @@ pub(super) fn named_instances_of(fref: &FontRef<'_>) -> Vec<NamedInstanceInfo> {
     out
 }
 
-/// Resolves which `fvar` named instance to pin for a face (FN-6, FN-14).
+/// Resolves which `fvar` named instance to pin for a face.
 ///
 /// Returns `None` for static fonts or when the default instance should be used.
 pub(super) fn resolve_named_instance(
@@ -209,7 +209,7 @@ pub(super) fn resolve_named_instance(
                 return Some(idx as u32);
             }
         }
-        // No named instance matches the chosen style: use the default instance (FN-6).
+        // No named instance matches the chosen style: use the default instance.
         return None;
     }
     let wght_pos = axes.iter().position(|a| a.axis_tag() == Tag::new(b"wght"))?;
@@ -246,7 +246,7 @@ pub struct Face {
     pub weight: u16,
     pub private_name: String,
     /// The standalone, renamed (and instance-pinned) font. The engine reads
-    /// these bytes and the framework is given the same ones (AR-10).
+    /// these bytes and the framework is given the same ones.
     pub data: Arc<Vec<u8>>,
     pub font: Font,
     pub upem: f32,
@@ -342,7 +342,7 @@ impl Face {
         self.font.glyph_metrics().h_advance(GlyphId::new(glyph))
     }
 
-    /// The advance of a character at `size`, for verification against the framework (AR-10).
+    /// The advance of a character at `size`, for verification against the framework.
     pub fn char_advance(&self, c: char, size: f32) -> Option<f32> {
         self.glyph_for(c).map(|g| self.h_advance(g) * size / self.upem)
     }
@@ -384,7 +384,7 @@ fn pin_if_variable(
     }
     // Bake the instance into a static standalone font, so that GPUI's
     // rasterizer, harfrust and the engine read the same outlines and advances
-    // whatever a renderer does with variations (AR-10, FN-14).
+    // whatever a renderer does with variations.
     let baked = Arc::new(bake_instance(original, &instanced, private_name, inst_weight)?);
     let baked_shared: Arc<dyn AsRef<[u8]> + Send + Sync> = baked.clone();
     let baked_font = Font::new(baked_shared, 0).ok_or(FontError::NotAFont)?;
@@ -474,7 +474,7 @@ impl PathSink for QuadraticPath {
 }
 
 /// Bakes a variable font at `instanced`'s location into a static TrueType
-/// font binary with `private_name` (FN-14, AR-10). Other outlines, such as
+/// font binary with `private_name`. Other outlines, such as
 /// `CFF2` charstrings, become `glyf` outlines.
 fn bake_instance(
     original: &FontRef<'_>,
@@ -718,7 +718,7 @@ fn has_feature(f: &FontRef, tags: &[&[u8; 4]]) -> bool {
 }
 
 /// A face in a font file, as listed before it is loaded: for choosing the
-/// faces of a collection (FN-4) and for describing an imported or system
+/// faces of a collection and for describing an imported or system
 /// family to the registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FaceInfo {
@@ -744,7 +744,7 @@ pub fn faces_in(file: &[u8]) -> Result<Vec<FaceInfo>, FontError> {
     Ok(fonts.iter().zip(0..).map(|(f, index)| face_info_of(f, index)).collect())
 }
 
-/// The faces in a font or collection file on disk, read via memory-mapping (FN-4, FN-17).
+/// The faces in a font or collection file on disk, read via memory-mapping.
 pub fn faces_in_file(path: &Path) -> Result<Vec<FaceInfo>, FontError> {
     let mapped = MappedFile::open(path).map_err(|e| FontError::Unreadable(e.kind()))?;
     faces_in(&mapped)

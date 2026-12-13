@@ -141,7 +141,7 @@ impl Render for Chooser {
 pub struct Converted {
     pub text: String,
     pub chars: usize,
-    /// The first problems found, each with a link to where it is (EX-3).
+    /// The first problems found, each with a link to where it is.
     pub detail: Vec<(String, Option<Jump>)>,
 }
 

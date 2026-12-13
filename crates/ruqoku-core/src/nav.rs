@@ -1,4 +1,4 @@
-//! A pane's navigation history (PN-6): the places it showed before, to go
+//! A pane's navigation history: the places it showed before, to go
 //! back to, and those it went back from, to go forward to again.
 
 use std::collections::VecDeque;
@@ -7,11 +7,11 @@ use crate::collections::Subject;
 use crate::project::{ItemId, WritingMode};
 use crate::workspace::{CaretState, ViewKind};
 
-/// How many places a pane remembers in each direction (PN-6).
+/// How many places a pane remembers in each direction.
 pub const DEPTH: usize = 50;
 
 /// A place a pane showed: its subject in its view, its writing mode, and
-/// its caret and scroll position (PN-6).
+/// its caret and scroll position.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavEntry {
     pub view: ViewKind,

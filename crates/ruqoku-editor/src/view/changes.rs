@@ -14,7 +14,7 @@ pub(super) struct Changes {
 }
 
 impl EditorView {
-    /// Marks what changed in the first document (SN-8): inserted text tinted
+    /// Marks what changed in the first document: inserted text tinted
     /// green and underlined, deleted text tinted red and struck through. The
     /// marks are in paragraph order, as `Marked::marks` gives them. One that
     /// points outside the text paints nothing. No change is current.
@@ -24,7 +24,7 @@ impl EditorView {
     }
 
     /// Paints the marks of this change, a `Mark::change`, stronger than the
-    /// rest, so that the eye finds it after a jump (SN-9).
+    /// rest, so that the eye finds it after a jump.
     pub fn set_current_change(&mut self, change: Option<usize>, cx: &mut Context<Self>) {
         self.changes.current = change;
         cx.notify();

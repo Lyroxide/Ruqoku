@@ -1,6 +1,6 @@
-//! Web-page items in the store (§12.3, §19.2, §19.5): adding a page as a
+//! Web-page items in the store: adding a page as a
 //! bookmark, taking what a capture made, and reading the saved copy back
-//! with nothing outside the item's own folder loaded (SP-6, SP-8).
+//! with nothing outside the item's own folder loaded.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -19,8 +19,8 @@ use crate::timestamp::Timestamp;
 use crate::web::{self, ASSETS, Captured, Limits, PAGE, PageError, SavedPage, WebUrl};
 
 /// Where a web-page item's saved copy is read from, resolved so that any
-/// thread can read it (AR-22). Everything it reads is sanitised or checked
-/// again, since a project may come from someone else (SP-8).
+/// thread can read it. Everything it reads is sanitised or checked
+/// again, since a project may come from someone else.
 #[derive(Clone, Debug)]
 pub struct WebPageSource {
     dir: PathBuf,
@@ -28,9 +28,9 @@ pub struct WebPageSource {
 }
 
 impl WebPageSource {
-    /// The saved page, through the allow-list again (SP-8), at most 15 MB
-    /// (RS-12). Its file is never read through a link, its own or its
-    /// folder's (SP-6); a copy still being written is read as it will be.
+    /// The saved page, through the allow-list again, at most 15 MB.
+    /// Its file is never read through a link, its own or its
+    /// folder's; a copy still being written is read as it will be.
     pub fn read_page(&self) -> Result<String, PageError> {
         let path = self.dir.join(PAGE);
         let bytes = match self.pending(&path) {
@@ -43,9 +43,9 @@ impl WebPageSource {
     }
 
     /// The bytes of the saved page's picture `name`, the one place its
-    /// viewer loads pictures from (SP-8): only a plain name in the item's
-    /// own `assets/`, never through a link (SP-6), at most 10 MB (RS-12),
-    /// and only a picture Ruqoku shows (RS-1, RS-5).
+    /// viewer loads pictures from: only a plain name in the item's
+    /// own `assets/`, never through a link, at most 10 MB,
+    /// and only a picture Ruqoku shows.
     pub fn asset(&self, name: &str) -> Option<Vec<u8>> {
         let name = AssetName::parse(name)?;
         let assets = self.dir.join(ASSETS);
@@ -87,7 +87,7 @@ fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, bool> {
 
 /// The pictures an earlier copy left in `assets` that `keep` does not
 /// have. Only names a capture gives are touched, so a file of the writer's
-/// own stays (PF-3).
+/// own stays.
 fn stale(assets: &Path, keep: &HashSet<&str>) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(assets) else { return Vec::new() };
     entries
@@ -100,11 +100,11 @@ fn stale(assets: &Path, keep: &HashSet<&str>) -> Vec<PathBuf> {
 }
 
 impl Project {
-    /// Adds the web pages at `urls` at `place`, in order (RS-6, RS-11): at
-    /// once, each as a bookmark titled from its address (RS-9), for a
+    /// Adds the web pages at `urls` at `place`, in order: at
+    /// once, each as a bookmark titled from its address, for a
     /// capture to fill in with [`Project::apply_capture`]. One command;
     /// undo moves the items to the trash. The outcome lists them; its
-    /// subject is the first. Web pages do not belong in the Manuscript (§3.3).
+    /// subject is the first. Web pages do not belong in the Manuscript.
     pub fn add_web_pages(&mut self, urls: Vec<WebUrl>, place: Place) -> Result<Outcome, StoreError> {
         let (ids, changed) = self.run(|p| {
             let mut ids: Vec<ItemId> = Vec::new();
@@ -121,10 +121,10 @@ impl Project {
         Ok(Outcome { subject, items: ids, texts: Vec::new() })
     }
 
-    /// Takes what a capture of web-page item `id` made (RS-6, RS-9).
+    /// Takes what a capture of web-page item `id` made.
     ///
     /// A saved copy replaces `page.html`, the pictures in `assets/` and the
-    /// `[webpage]` table in one operation (AS-16), and removes the pictures
+    /// `[webpage]` table in one operation, and removes the pictures
     /// of an earlier copy that the new one does not have. A bookmark leaves
     /// an earlier copy as it is; without one, it notes the address and
     /// title the page gave. While the item still has the title
@@ -177,11 +177,11 @@ impl Project {
         Ok(())
     }
 
-    /// The writer asked for a new copy of web-page item `id` (RS-8), having
+    /// The writer asked for a new copy of web-page item `id`, having
     /// seen the copy there is, or been told it cannot be read: the save
     /// queue takes the copy's files as they are now, so that the capture
-    /// replaces them rather than being held (AS-12). A file changed after
-    /// this is still caught. Nothing is read through a link (SP-6).
+    /// replaces them rather than being held. A file changed after
+    /// this is still caught. Nothing is read through a link.
     pub fn release_copy(&self, id: &ItemId) {
         let dir = self.item_dir(id);
         let assets = dir.join(ASSETS);
@@ -204,7 +204,7 @@ impl Project {
         let assets = dir.join(ASSETS);
         op.write(dir.join(PAGE), Folder::Item { create: false }, Content::Bytes(Arc::new(page.html.into_bytes())));
         // An earlier copy is listed only when no link leads there, so that
-        // nothing outside the item is removed (SP-6, PF-17).
+        // nothing outside the item is removed.
         if !fsx::is_redirection(&dir) && !fsx::is_redirection(&assets) {
             let keep: HashSet<&str> = page.assets.iter().map(|(n, _)| n.as_str()).collect();
             for path in stale(&assets, &keep) {

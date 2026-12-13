@@ -409,7 +409,7 @@ impl RuqokuApp {
     }
 
     /// Window close request: refused until the writes are flushed, after
-    /// which the window closes itself (AS-7).
+    /// which the window closes itself.
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.workspace().is_none() || self.discard_ok {
             return true;
@@ -618,13 +618,13 @@ impl Render for RuqokuApp {
             .size_full()
             .bg(theme::chrome(cx).bg)
             .font(interface_font(cx))
-            // Text in a saved web page is selected through it (RS-7).
+            // Text in a saved web page is selected through it.
             .child(gpui_kit::base::TextSelectionLayer)
             .child(motion::rise(div().size_full().child(content), remaining))
     }
 }
 
-/// FN-9: the bundled face the interface draws Japanese text with, under its
+/// The bundled face the interface draws Japanese text with, under its
 /// own family name, so kanji keep Japanese forms whatever the system's locale.
 pub const UI_CJK: &str = "Noto Sans JP";
 
@@ -646,7 +646,7 @@ pub(crate) fn interface_font(cx: &App) -> gpui_kit::Font {
 
 /// Gives the framework the bundled Noto Sans JP files as they are, under
 /// their own family name; the editor registers the same files under private
-/// names of its own (AR-10).
+/// names of its own.
 fn register_interface_cjk(cx: &mut App) {
     let Some(dir) = ruqoku_text::fonts::assets_dir().map(|d| d.join("fonts")) else { return };
     let Some(family) = ruqoku_text::fonts::BUNDLED.iter().find(|f| f.name == UI_CJK) else { return };
@@ -718,7 +718,7 @@ gpui_kit::assets::icon_assets!(
 );
 
 /// The components' icons, with the Lucide icons Ruqoku adds for image items
-/// and bookmarks (§12.2, §12.3), the pane's views and tiling, the trash, zoom and the
+/// and bookmarks, the pane's views and tiling, the trash, zoom and the
 /// outline's expand and collapse, the status bar's language, the cards'
 /// keywords, the stages of a status, the tree's new folder and its filter,
 /// leaving the project and a pane of several chosen items.
@@ -771,8 +771,8 @@ impl AssetSource for AppAssets {
     }
 }
 
-/// Writes open projects' unsaved texts when the UI thread panics (AS-9,
-/// AR-30). The application holds it; workspaces register their projects.
+/// Writes open projects' unsaved texts when the UI thread panics. The
+/// application holds it; workspaces register their projects.
 pub struct EmergencyWriter(pub ruqoku_core::recovery::Emergency);
 
 impl gpui_kit::Global for EmergencyWriter {}

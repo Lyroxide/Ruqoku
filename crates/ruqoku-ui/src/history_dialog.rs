@@ -48,7 +48,7 @@ pub enum HistoryEvent {
     Close,
 }
 
-/// The Writing history window (TG-13): streaks, averages, a chart by day,
+/// The Writing history window: streaks, averages, a chart by day,
 /// week or month, a calendar heat map and a table of days, in the project's
 /// primary count.
 pub struct HistoryDialog {

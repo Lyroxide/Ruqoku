@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packages a release build for Linux (§20.12) into target/dist:
+# Packages a release build for Linux into target/dist:
 #
 #   ruqoku-<version>-linux-x86_64.tar.gz   a prefix tree with an install script
 #   ruqoku-<version>-linux-x86_64.AppImage only with --appimage

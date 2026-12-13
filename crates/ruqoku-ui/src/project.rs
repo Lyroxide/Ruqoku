@@ -43,7 +43,7 @@ pub enum ProjectEvent {
     TextChanged(ItemId),
     Counted,
     Repaired,
-    /// A document read in the background is open (SH-8): panes waiting for
+    /// A document read in the background is open: panes waiting for
     /// it show it. The error says why it could not be read.
     Loaded(ItemId, Option<String>),
     PlainChanged(ItemId, TextKind, String),
@@ -51,15 +51,15 @@ pub enum ProjectEvent {
     SnapshotTaken(ItemId, SnapshotInfo),
     TargetReached(ReachedTarget),
     /// A history line could not be written; it is tried again later. Sent
-    /// once until an append succeeds (§19.6).
+    /// once until an append succeeds.
     HistoryFailed(WriteError),
     /// An image item's picture changed: relinked, undone, or its file changed
-    /// outside Ruqoku. Viewers showing it read it again (RS-2).
+    /// outside Ruqoku. Viewers showing it read it again.
     PictureChanged(ItemId),
     /// A web page's saved copy or address changed: captured, or its files
     /// changed outside Ruqoku. Viewers showing it read it again.
     PageChanged(ItemId),
-    /// A capture of a web page started (RS-6).
+    /// A capture of a web page started.
     Capturing(ItemId),
     /// A capture of a web page ended, with what it came to. One whose item
     /// is gone by then ends with no event.
@@ -68,17 +68,17 @@ pub enum ProjectEvent {
     ThumbnailDone(ItemId),
 }
 
-/// What a capture of a web page came to (RS-6, RS-9, RS-12).
+/// What a capture of a web page came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureOutcome {
     /// A copy was saved, with what was left out of it.
     Saved(Skipped),
-    /// The page held too little to keep, and stays a bookmark (RS-9).
+    /// The page held too little to keep, and stays a bookmark.
     Bookmark,
     Failed(CaptureError),
 }
 
-/// Where captures fetch pages from (RS-13). A global, so that tests put a
+/// Where captures fetch pages from. A global, so that tests put a
 /// fake network in its place; without one, nothing can be reached.
 #[derive(Clone)]
 pub struct Network(pub Arc<dyn Fetch + Send + Sync>);
@@ -98,12 +98,12 @@ impl Fetch for Offline {
 /// background thread while it fetches.
 const PARALLEL_CAPTURES: usize = 2;
 
-/// The thumbnail of an image item for cards and the inspector (RS-4, §4.6).
+/// The thumbnail of an image item for cards and the inspector.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Thumb {
     /// Being made in the background.
     Pending,
-    /// The cached PNG (RS-5).
+    /// The cached PNG.
     Ready(PathBuf),
     /// The picture cannot be shown. Not tried again until it changes.
     Failed(ImageError),
@@ -120,7 +120,7 @@ pub enum DocState {
 
 const KEEP_HIDDEN: usize = 8;
 
-/// How often the open segment is appended to the history while it changes (§19.6).
+/// How often the open segment is appended to the history while it changes.
 const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub struct ProjectModel {
@@ -134,7 +134,7 @@ pub struct ProjectModel {
     daily: Daily,
     session: SessionLedger,
     /// The manuscript total and the target as the open segment's last counted
-    /// edit left them, for its history line (§19.6).
+    /// edit left them, for its history line.
     segment_figures: (Option<DualUnsigned>, Option<usize>),
     /// The session revision last handed to the history writer.
     history_revision: u64,
@@ -166,7 +166,7 @@ pub struct ProjectModel {
     /// once the scan is applied.
     touched: HashSet<ItemId>,
     /// The captures asked for and not ended, each with the flag that
-    /// cancels it (RS-6).
+    /// cancels it.
     captures: HashMap<ItemId, Arc<AtomicBool>>,
     /// Captures waiting for one of the [`PARALLEL_CAPTURES`] turns.
     waiting: VecDeque<(ItemId, Arc<AtomicBool>)>,
@@ -310,8 +310,8 @@ impl ProjectModel {
     }
 
     /// Adds what the day's earlier sessions wrote in the manuscript, read
-    /// from the history in the background (AR-21), to the day's figure, so
-    /// the daily amount holds across sessions (TG-6).
+    /// from the history in the background, to the day's figure, so
+    /// the daily amount holds across sessions.
     fn count_earlier_sessions(&mut self, today: Day, cx: &mut Context<Self>) {
         let root = self.project.root().to_path_buf();
         let session = self.session.session_id().to_string();
@@ -341,7 +341,7 @@ impl ProjectModel {
         self.project.queue()
     }
 
-    /// Runs commands on the item store (§4.3: create, rename, move, trash,
+    /// Runs commands on the item store (create, rename, move, trash,
     /// restore, metadata, undo, redo). When items changed, open documents take
     /// their new titles and configuration and every observer re-renders.
     /// Project settings change through [`Self::update_manifest`] instead.
@@ -379,7 +379,7 @@ impl ProjectModel {
         self.values(cx, |p| p.add_value(kind, name, color))
     }
 
-    /// Changes the project's labels, statuses or keywords (§7): those that
+    /// Changes the project's labels, statuses or keywords: those that
     /// change only the manifest leave the item revision as it was, so
     /// whoever shows them is told here.
     pub fn values<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Project) -> R) -> R {
@@ -388,7 +388,7 @@ impl ProjectModel {
         r
     }
 
-    /// Deletes everything in the trash for good (TR-10), after the writer
+    /// Deletes everything in the trash for good, after the writer
     /// confirmed. Documents open from it are closed first, so that nothing
     /// writes their files again. Returns how many items went.
     pub fn empty_trash(&mut self, cx: &mut Context<Self>) -> usize {
@@ -397,7 +397,7 @@ impl ProjectModel {
         self.command(cx, |p| p.empty_trash())
     }
 
-    /// Deletes items in the trash for good (§4.3), after the writer
+    /// Deletes items in the trash for good, after the writer
     /// confirmed, closing documents open from them first as
     /// [`Self::empty_trash`] does. Returns how many items went.
     pub fn delete_from_trash(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Result<usize, StoreError> {
@@ -458,7 +458,7 @@ impl ProjectModel {
     }
 
     /// The daily amount, figured from the manuscript as the writing day
-    /// began, so it holds all day (TG-6).
+    /// began, so it holds all day.
     pub fn daily_needed(&mut self, cx: &App) -> Option<usize> {
         let day_start = cx.global::<EditorConfig>().settings().day_start_hour;
         let today = targets::history_day(Timestamp::now(), day_start);
@@ -513,7 +513,7 @@ impl ProjectModel {
     }
 
     /// The manuscript total now, and the target in force on the session's
-    /// day: the session target, else the daily amount (§19.6, TG-6).
+    /// day: the session target, else the daily amount.
     fn figures_now(&mut self, cx: &App) -> (Option<DualUnsigned>, Option<usize>) {
         let day = self.session.day();
         let target = match self.project.manifest().targets.session {
@@ -534,8 +534,8 @@ impl ProjectModel {
     }
 
     /// Appends the open segment to the history if it changed since the last
-    /// append, with the lines earlier appends could not write (§19.6), on
-    /// the background executor (AR-21).
+    /// append, with the lines earlier appends could not write, on
+    /// the background executor.
     pub fn record_history(&mut self, cx: &mut Context<Self>) {
         let revision = self.session.revision();
         if revision != self.history_revision {
@@ -594,7 +594,7 @@ impl ProjectModel {
     }
 
     /// Appends the open segment as it is now, and resolves once the appends
-    /// under way are done, for closing the project to wait for (§19.6).
+    /// under way are done, for closing the project to wait for.
     /// Appends after it still follow them, should the close be called off.
     pub fn finish_history(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.record_history(cx);
@@ -608,9 +608,9 @@ impl ProjectModel {
         cx.background_spawn(std::future::poll_fn(move |cx| done.poll(cx)))
     }
 
-    /// The writing history, read on the background executor (AR-21), with
+    /// The writing history, read on the background executor, with
     /// the lines not yet on disk and the open segment as it is now in place
-    /// of their last lines (TG-13).
+    /// of their last lines.
     pub fn writing_history(&mut self, cx: &mut Context<Self>) -> Task<WritingHistory> {
         let newer: Vec<Segment> = self.history_unsaved.values().cloned().chain(self.history_segment()).collect();
         let root = self.project.root().to_path_buf();
@@ -761,7 +761,7 @@ impl ProjectModel {
         cx.emit(ProjectEvent::TextChanged(item.clone()));
     }
 
-    /// The batch of outside changes gathered since the last (AS-11), with
+    /// The batch of outside changes gathered since the last, with
     /// what scanning it needs, unless a scan is under way.
     pub fn take_batch(&mut self) -> Option<(Scanner, Batch)> {
         if self.scanning {
@@ -815,11 +815,11 @@ impl ProjectModel {
         self.again.paths.insert(path);
     }
 
-    /// Takes what a scan of a batch found. Items follow at once (AS-13).
+    /// Takes what a scan of a batch found. Items follow at once.
     /// An open document with nothing pending reloads, its caret kept on the
     /// text both versions share; one in `composing` keeps its text, and its
-    /// write is held as a conflict instead (AS-18, IM-10). Returns the
-    /// repairs not reported before (AS-20).
+    /// write is held as a conflict instead. Returns the
+    /// repairs not reported before.
     pub fn apply_scan(&mut self, scan: Scan, composing: &HashSet<ItemId>, cx: &mut Context<Self>) -> Vec<Repair> {
         self.scanning = false;
         let reported = self.project.repairs().len();
@@ -950,8 +950,8 @@ impl ProjectModel {
         .detach();
     }
 
-    /// Closes documents no pane shows, beyond the few most recently hidden
-    /// (§20.6). Their text is already queued, and a later read sees it; their
+    /// Closes documents no pane shows, beyond the few most recently hidden.
+    /// Their text is already queued, and a later read sees it; their
     /// count moves to the counts of closed documents.
     pub fn retain_docs(&mut self, shown: &HashSet<ItemId>, cx: &mut Context<Self>) {
         self.hidden.retain(|id| !shown.contains(id) && self.docs.contains_key(id));
@@ -992,7 +992,7 @@ impl ProjectModel {
     }
 
     /// Gives open documents the texts a command wrote: each starts a fresh
-    /// history from it (ED-54). The files hold them already.
+    /// history from it. The files hold them already.
     pub fn apply_texts(&mut self, texts: &[(ItemId, TextKind, Text)], cx: &mut Context<Self>) {
         for (id, kind, text) in texts {
             if let Text::Plain(t) = text {
@@ -1038,7 +1038,7 @@ impl ProjectModel {
 
     /// The thumbnail of an image item; none for another kind of item. One
     /// not made yet is made in the background, and
-    /// [`ProjectEvent::ThumbnailDone`] tells when (RS-4).
+    /// [`ProjectEvent::ThumbnailDone`] tells when.
     pub fn thumb(&mut self, id: &ItemId, cx: &mut Context<Self>) -> Option<Thumb> {
         if self.project.item(id)?.kind != ItemKind::Image {
             return None;
@@ -1093,7 +1093,7 @@ impl ProjectModel {
         }
     }
 
-    /// Captures web page `id` in the background (RS-6): at once, or once
+    /// Captures web page `id` in the background: at once, or once
     /// one of the captures under way ends. What it makes replaces the
     /// saved copy, even one changed outside Ruqoku before now, since the
     /// writer asked for it; [`ProjectEvent::Captured`] tells what it came
@@ -1217,9 +1217,9 @@ impl ProjectModel {
         self.docs.keys()
     }
 
-    /// Queues an open document's text (AS-2). Its edit event does this too,
+    /// Queues an open document's text. Its edit event does this too,
     /// but only once the current update ends: a composition committed just
-    /// before a flush is queued here so that the flush includes it (AS-8).
+    /// before a flush is queued here so that the flush includes it.
     pub fn queue_text(&self, id: &ItemId, cx: &App) {
         let Some(m) = self.docs.get(id) else { return };
         let m = m.read(cx);
@@ -1228,7 +1228,7 @@ impl ProjectModel {
         }
     }
 
-    /// The project's effective typing-assist settings (§15).
+    /// The project's effective typing-assist settings.
     pub fn effective_assists(&self, cx: &App) -> AssistSettings {
         self.project.manifest().effective_assists(&cx.global::<EditorConfig>().settings().assists)
     }
@@ -1267,7 +1267,7 @@ impl ProjectModel {
     }
 
     /// Counts documents that are not open in the background, beyond the
-    /// manuscript: the inspector's counts with descendants (§4.6).
+    /// manuscript: the inspector's counts with descendants.
     pub fn ensure_counted(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
         let ids = ids.iter().filter(|id| self.project.is_document(id)).cloned().collect();
         self.count_files(ids, cx);
@@ -1345,7 +1345,7 @@ impl ProjectModel {
         self.counts.disk.get(id).copied()
     }
 
-    /// The convention warnings in an open document (TA-13).
+    /// The convention warnings in an open document.
     pub fn warnings(&mut self, id: &ItemId, cx: &App) -> usize {
         let Some(m) = self.docs.get(id) else { return 0 };
         let m = m.read(cx);
@@ -1365,7 +1365,7 @@ impl ProjectModel {
     }
 
     /// Full manuscript statistics across all documents under Manuscript with
-    /// "Include in export" on (TG-4, §10.4). Cached until the next edit, tree
+    /// "Include in export" on. Cached until the next edit, tree
     /// change, manifest update or background count completion.
     pub fn manuscript_stats(&mut self, cx: &App) -> Option<Stats> {
         if let Some(s) = self.counts.manuscript_stats {
@@ -1398,13 +1398,13 @@ impl ProjectModel {
         self.counts.last_manuscript_stats
     }
 
-    /// The manuscript's count on the project's primary basis (TG-4).
+    /// The manuscript's count on the project's primary basis.
     pub fn manuscript_count(&mut self, cx: &App) -> Option<usize> {
         let basis = self.project.manifest().primary_count;
         self.manuscript_stats(cx).map(|s| s.counts.primary(basis))
     }
 
-    /// The texts of a native [`Subject`] to convert (§3.4, EX-4, EX-6):
+    /// The texts of a native [`Subject`] to convert:
     /// items in tree order with descendants, or collection members in collection
     /// order without descendants (skipping non-manuscript and excluded items).
     pub fn export_texts_for_subject(&mut self, subject: &Subject, cx: &mut Context<Self>) -> Vec<(ItemId, ExportText)> {
@@ -1429,8 +1429,8 @@ impl ProjectModel {
         }
     }
 
-    /// The texts of a subject to convert, in tree order (§3.4), keeping only
-    /// items included in export (MD-9). Open documents are taken as they are
+    /// The texts of a subject to convert, in tree order, keeping only
+    /// items included in export. Open documents are taken as they are
     /// now.
     pub fn export_texts_of(&self, subject: &[ItemId], cx: &App) -> Vec<(ItemId, ExportText)> {
         let mut out = Vec::new();
@@ -1569,7 +1569,7 @@ impl ProjectModel {
 
     /// Reads what rule-based collections need from files, for those whose
     /// members are not cached; export waits for the tasks so that it does
-    /// not take stale members (CL-2).
+    /// not take stale members.
     pub fn read_collections(&mut self, cx: &mut Context<Self>) -> Vec<Task<()>> {
         let mut rule_based = Vec::new();
         for c in self.project.collections() {
@@ -1582,7 +1582,7 @@ impl ProjectModel {
 
     /// Evaluates a rule-based collection from what is in memory, or starts
     /// reading what its rules need from files and caches the members once
-    /// read (CL-2). `None` when the members are cached already.
+    /// read. `None` when the members are cached already.
     fn read_rule_members(
         &mut self,
         id: &str,

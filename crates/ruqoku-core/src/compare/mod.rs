@@ -1,12 +1,12 @@
 //! What changed between two versions of a document, and the three texts the
-//! compare view shows it in (§9, SN-6 to SN-11).
+//! compare view shows it in.
 //!
 //! [`diff`] aligns the paragraphs of the two documents into [`Row`]s, and
 //! inside each pair of paragraphs that one was edited into the other finds
 //! the [`Hunk`]s that changed. The [`Comparison`] it returns holds the older
 //! text with what was removed marked, the newer text with what was added
 //! marked, and one inline text that holds both. A diff takes time: it runs
-//! on the background executor (AR-21), and the view shows what it returns.
+//! on the background executor, and the view shows what it returns.
 
 mod hunks;
 mod paras;
@@ -37,9 +37,10 @@ pub enum Row {
 
 /// One changed run in a pair of paragraphs, as the bytes of each
 /// `Paragraph::text` that the other replaces. Either range may be empty,
-/// never both. Each lies between whole characters and whole spans as SN-11
-/// counts them: a ruby is all in or all out, and a change of reading or of
-/// emphasis mark covers exactly the characters that carry it.
+/// never both. Each lies between whole characters and whole spans, since a
+/// change to a span counts as a change: a ruby is all in or all out, and a
+/// change of reading or of emphasis mark covers exactly the characters that
+/// carry it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hunk {
     pub old: Range<usize>,
@@ -73,7 +74,7 @@ pub struct Mark {
 }
 
 /// A text ready to show: its marks in reading order, and for every change
-/// the place to scroll to (SN-9). `anchors[k]` is where change `k` is in
+/// the place to scroll to. `anchors[k]` is where change `k` is in
 /// `doc`, or where it would be when all of it is in the other document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Marked {
@@ -97,7 +98,7 @@ impl Comparison {
         &self.rows
     }
 
-    /// The number of changes (SN-9). A change is one hunk, or one run of
+    /// The number of changes. A change is one hunk, or one run of
     /// removed and added paragraphs with no other row between them.
     pub fn changes(&self) -> usize {
         self.inline.anchors.len()
@@ -113,7 +114,7 @@ impl Comparison {
         &self.new
     }
 
-    /// Both versions in one text (SN-8), a paragraph for each row: an
+    /// Both versions in one text, a paragraph for each row: an
     /// edited paragraph once, each hunk as its old run marked deleted and
     /// then its new run marked inserted. Without what is marked inserted it
     /// is the older document, and without what is marked deleted the newer.

@@ -1,5 +1,5 @@
 //! Settings ▸ Focus mode: the presets focus mode can wear, and the one it
-//! opens with (§11 FM-4, FM-5, FM-7; §15).
+//! opens with.
 
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::{Hsla, KeyDownEvent, ObjectFit, StyledImage, hsla, img};
@@ -78,7 +78,7 @@ fn framed(c: &Chrome, picker: ColorPicker) -> impl IntoElement {
     div().flex().p(px(2.0)).rounded(px(6.0)).border_1().border_color(c.border).child(picker)
 }
 
-/// Paper's: what each control resets to (§15).
+/// Paper's: what each control resets to.
 fn paper() -> &'static FocusPreset {
     &BUILT_IN[0]
 }
@@ -96,7 +96,7 @@ enum CopyError {
     Io(std::io::Error),
 }
 
-/// Copies the JPEG or PNG image at `path` into `dir` (FM-7), with its own
+/// Copies the JPEG or PNG image at `path` into `dir`, with its own
 /// extension when it has one of theirs. Returns the name it is kept under.
 fn copy_backdrop(dir: &Path, path: &Path) -> Result<String, CopyError> {
     let bytes = std::fs::read(path).map_err(CopyError::Io)?;
@@ -202,7 +202,7 @@ impl SettingsPage {
     }
 
     /// The name field of the user's preset being edited; a built-in one
-    /// has none, as it cannot be changed (FM-5).
+    /// has none, as it cannot be changed.
     pub fn preset_name_field(&self) -> Option<&Entity<InputState>> {
         self.preset_editor.as_ref().map(|e| &e.name)
     }
@@ -229,7 +229,7 @@ impl SettingsPage {
     }
 
     /// Copies the preset `id` as one of the user's and shows the copy for
-    /// editing (FM-5).
+    /// editing.
     pub fn duplicate_preset(&mut self, id: &str, cx: &mut Context<Self>) -> Option<String> {
         let lang = cx.lang();
         let copy = update_presets(cx, |p| p.duplicate(id, lang))?;
@@ -237,13 +237,13 @@ impl SettingsPage {
         Some(copy)
     }
 
-    /// The preset focus mode opens with (§15).
+    /// The preset focus mode opens with.
     pub fn make_default_preset(&mut self, id: String, cx: &mut Context<Self>) {
         self.set(cx, |s| s.focus_preset = id);
     }
 
     /// Asks, then deletes the user's preset `id`. Were it the default,
-    /// Paper is then (FM-5).
+    /// Paper becomes the default.
     pub fn delete_preset(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         let Some(name) = presets::presets(cx).user().iter().find(|p| p.id == id).map(|p| p.display_name(lang)) else {
@@ -311,7 +311,7 @@ impl SettingsPage {
     }
 
     /// Copies the image at `path` into the focus folder, away from the UI
-    /// thread, and makes it the backdrop of the user's preset `id` (FM-7).
+    /// thread, and makes it the backdrop of the user's preset `id`.
     pub fn set_backdrop_image(&mut self, id: String, path: PathBuf, cx: &mut Context<Self>) {
         let Some(dir) = presets::images_dir(cx) else { return };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -577,7 +577,7 @@ impl SettingsPage {
         Entry { terms, heading: false, element }
     }
 
-    /// Settings ▸ Focus mode (§15).
+    /// Settings ▸ Focus mode.
     pub(super) fn focus_presets(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let mut out = Vec::new();

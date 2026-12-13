@@ -108,10 +108,10 @@ impl Focusable for CompareView {
 }
 
 impl CompareView {
-    /// Compares two versions of `item` (SN-6). The files are read and
+    /// Compares two versions of `item`. The files are read and
     /// compared in the background. Against the current text, the
     /// comparison is made again each time that text changes and then stays
-    /// still for as long as saving waits for (AS-2).
+    /// still for as long as saving waits for.
     pub fn new(
         project: &Entity<ProjectModel>,
         item: ItemId,
@@ -268,7 +268,7 @@ impl CompareView {
     }
 
     /// Characters the newer version has more than the older, counted as the
-    /// snapshot list counts them (SN-9).
+    /// snapshot list counts them.
     pub fn net_chars(&self) -> Option<i64> {
         self.ready().map(|r| r.net)
     }
@@ -285,7 +285,7 @@ impl CompareView {
         self.focus.contains_focused(window, cx)
     }
 
-    /// Shows the comparison inline or side by side (SN-8), at the current
+    /// Shows the comparison inline or side by side, at the current
     /// change.
     pub fn present(&mut self, presentation: ComparePresentation, window: &mut Window, cx: &mut Context<Self>) {
         if self.presentation == presentation {
@@ -315,7 +315,7 @@ impl CompareView {
         }
     }
 
-    /// Restores the snapshot shown as `side` (SN-10); nothing when that is
+    /// Restores the snapshot shown as `side`; nothing when that is
     /// the current text.
     pub fn restore(&mut self, side: Side, cx: &mut Context<Self>) {
         if let Some(s) = self.versions.snapshot(side) {

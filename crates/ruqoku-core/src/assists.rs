@@ -1,6 +1,6 @@
-//! Typing assists (§5.8) as pure functions (AR-4): given the document, the
+//! Typing assists as pure functions: given the document, the
 //! selection, the assist state and an editor event, they return the edits to
-//! apply — the event's own edit and, separately, the assists' edits (TA-14) —
+//! apply — the event's own edit and, separately, the assists' edits —
 //! together with the resulting selections and the new assist state.
 
 use std::ops::Range;
@@ -18,7 +18,7 @@ pub struct AssistConfig {
     pub wrap_selection: bool,
     pub pairs: Vec<(char, char)>,
     pub convert_notation: bool,
-    /// Paragraph indentation for this document (§5.8.2).
+    /// Paragraph indentation for this document.
     pub indent: bool,
     pub indent_suppressing: Vec<char>,
 }
@@ -46,7 +46,8 @@ impl AssistConfig {
     }
 }
 
-/// A closing bracket placed by TA-1 or TA-2 that typing can step over (TA-3).
+/// A closing bracket that auto-close inserted, or that was typed together
+/// with its opening bracket, which typing the same bracket steps over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub open: Pos,
@@ -61,19 +62,21 @@ impl Pending {
     }
 }
 
-/// Per-document assist state, in memory only (§5.8).
+/// Per-document assist state, in memory only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssistState {
     pub pending: Vec<Pending>,
-    /// The paragraph whose leading space TA-6 placed and typing has not yet confirmed.
+    /// The paragraph whose leading full-width space the indent assist placed
+    /// after `Enter`, and that typing has not yet confirmed.
     pub provisional: Option<usize>,
-    /// The paragraph in which the writer declined the indent (TA-10).
+    /// The paragraph in which the writer declined the indent.
     pub declined: Option<usize>,
 }
 
 impl AssistState {
     /// Paragraphs to write blank because their whole content is the assist's
-    /// unconfirmed space (TA-9, on disk).
+    /// unconfirmed space, so that a crash or reload never leaves a lone space
+    /// behind.
     pub fn blank_on_save(&self, doc: &Document) -> Vec<usize> {
         match self.provisional {
             Some(p) if p < doc.len() && doc.para(p).text == "\u{3000}" => vec![p],
@@ -120,14 +123,15 @@ impl Op {
 
 /// The outcome of an editor event. Its changes were worked out on a copy of
 /// the document, so the buffer applies them as they are, without editing
-/// again (AR-4); each is in the document the previous one left.
+/// again; each is in the document the previous one left.
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub event_kind: StepKind,
-    /// The event's own edit (empty for a type-over, TA-3).
+    /// The event's own edit (empty when typing steps over a pending closing
+    /// bracket).
     pub event: Vec<Change>,
     pub after_event: Selection,
-    /// Automatic changes, recorded as one separate undo step (TA-14).
+    /// Automatic changes, recorded as one separate undo step.
     pub assists: Vec<Change>,
     pub after: Selection,
     pub state: AssistState,
@@ -465,7 +469,8 @@ fn plan_simple(kind: StepKind, event: Vec<Change>, caret: Pos, st: AssistState) 
     }
 }
 
-/// Event: a paragraph break (`Enter`, `Shift+Enter`; TA-17).
+/// Event: a paragraph break. `Enter` and `Shift+Enter` both make one; there
+/// is no soft line break.
 pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, cfg: &AssistConfig) -> Plan {
     let mut st = state.clone();
     st.pending.clear();
@@ -511,7 +516,7 @@ pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, c
 }
 
 /// Event: the caret left paragraph `left` by an arrow key, a click or a pane
-/// change (TA-9, TA-10, TA-3). `sel` is the selection after the move.
+/// change. `sel` is the selection after the move.
 pub fn on_caret_leave(doc: &Document, left: usize, sel: Selection, state: &AssistState, cfg: &AssistConfig) -> Plan {
     let mut st = state.clone();
     st.pending.clear();

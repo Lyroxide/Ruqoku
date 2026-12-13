@@ -6,7 +6,7 @@ use super::{Command, Keys, Platform, Problem, Scope, UserKeys, command};
 use crate::settings::paths;
 
 /// The user's keys, kept apart from the defaults so that commands added in
-/// later versions get their defaults (SH-23). Each table is a scope; each
+/// later versions get their defaults. Each table is a scope; each
 /// entry is the complete list of keys for one command there, replacing its
 /// defaults in that scope, and an empty list unbinds it:
 ///
@@ -61,7 +61,7 @@ impl Overrides {
         self.doc.is_empty()
     }
 
-    /// The file's text, for writing through the save queue (AR-21).
+    /// The file's text, for writing through the save queue.
     pub fn text(&self) -> String {
         self.doc.to_string()
     }
@@ -71,7 +71,7 @@ impl Overrides {
         self.doc.get(scope.id()).and_then(Item::as_table_like).is_some_and(|t| t.contains_key(command.id))
     }
 
-    /// Gives `command` exactly `keys` in `scope`; none unbinds it there (SH-21).
+    /// Gives `command` exactly `keys` in `scope`; none unbinds it there.
     pub fn set(&mut self, scope: Scope, command: &Command, keys: &[Keys]) {
         if !self.doc.get(scope.id()).is_some_and(Item::is_table_like) {
             self.doc[scope.id()] = toml_edit::table();
@@ -80,7 +80,7 @@ impl Overrides {
         self.doc[scope.id()][command.id] = value(list);
     }
 
-    /// Puts `command` back to its defaults in every scope (SH-22).
+    /// Puts `command` back to its defaults in every scope.
     pub fn reset(&mut self, command: &Command) {
         let mut emptied = Vec::new();
         for (scope, item) in self.doc.iter_mut() {
@@ -96,7 +96,7 @@ impl Overrides {
         }
     }
 
-    /// Puts every command back to its defaults (SH-22).
+    /// Puts every command back to its defaults.
     pub fn reset_all(&mut self) {
         self.doc = DocumentMut::new();
     }

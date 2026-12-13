@@ -211,7 +211,7 @@ impl Element for EditorElement {
             && c.a > 0.0
         {
             // A look's paper is a sheet on its backdrop: it casts a soft
-            // shadow along the edges it has inside the editor (§11).
+            // shadow along the edges it has inside the editor.
             if b != bounds && c.a > 0.9 {
                 let shadow = gpui_kit::BoxShadow::new(px(0.0), px(2.0), gpui_kit::hsla(30.0 / 360.0, 0.25, 0.1, 0.08))
                     .blur_radius(px(18.0));

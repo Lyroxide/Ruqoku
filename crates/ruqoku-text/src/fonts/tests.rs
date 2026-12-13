@@ -96,7 +96,7 @@ fn family_name_in(data: &[u8]) -> String {
         .unwrap()
 }
 
-/// Builds a copy of a bundled TTF with specific tables stripped (for FN-6 tests).
+/// Builds a copy of a bundled TTF with specific tables stripped (for validation tests).
 fn strip_tables(bytes: &[u8], drop_tags: &[&[u8; 4]]) -> Vec<u8> {
     use write_fonts::FontBuilder;
     use write_fonts::types::Tag;
@@ -114,7 +114,7 @@ fn strip_tables(bytes: &[u8], drop_tags: &[&[u8; 4]]) -> Vec<u8> {
     b.build()
 }
 
-/// Builds a copy of a bundled TTF whose `cmap` only maps ASCII `'A'` (for FN-6 / FN-12 tests).
+/// Builds a copy of a bundled TTF whose `cmap` only maps ASCII `'A'` (for validation and Japanese-coverage tests).
 fn latin_only_font(bytes: &[u8], family_name: &str) -> Vec<u8> {
     use write_fonts::FontBuilder;
     use write_fonts::tables::cmap::Cmap;
@@ -398,7 +398,7 @@ fn bundled_fonts_pass_vertical_checks() {
         for &(w, file) in fam.files {
             let path = fonts_root.join(fam.id).join(file);
             let v = validate_file_face(&path, 0).unwrap_or_else(|e| panic!("{}: {e}", fam.id));
-            assert!(v.is_clean(), "{} failed FN-6 checks: {v:?}", fam.id);
+            assert!(v.is_clean(), "{} failed font validation: {v:?}", fam.id);
             assert!(v.issues().is_empty(), "{} had issues: {:?}", fam.id, v.issues());
             let id = r.load(&bundled(fam.id), w).unwrap_or_else(|e| panic!("{}: {e}", fam.id));
             let f = r.face(id);
@@ -607,7 +607,7 @@ fn imported_fonts_import_scan_and_remove() {
     let imported_id = summaries[0].id.clone();
     assert_eq!(r.face(r.load(&imported_id, 400).unwrap()).weight, 700, "only bold face was imported");
 
-    // Corrupt file alongside imported font is skipped with a problem on startup scan (FN-7).
+    // Corrupt file alongside imported font is skipped with a problem on startup scan.
     fonts_dir.file("corrupt.ttf", b"garbage");
     let r2 = registry();
     let problems = scan_imported_fonts(fonts_dir.path(), &r2);
@@ -615,7 +615,7 @@ fn imported_fonts_import_scan_and_remove() {
     assert_eq!(problems[0].error, FontError::NotAFont);
     assert_eq!(r2.face(r2.load(&imported_id, 400).unwrap()).weight, 700, "manifest preserved collection selection");
 
-    // Removing deletes the copied file and falls back to default (FN-5).
+    // Removing deletes the copied file and falls back to default.
     remove_imported_family(&imported_id, fonts_dir.path(), &r2).unwrap();
     assert!(!r2.has_family(&imported_id));
     assert!(!fonts_dir.path().join("NotoPair.ttc").exists());

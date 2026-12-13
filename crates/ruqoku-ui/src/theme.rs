@@ -63,7 +63,7 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     }
     Theme::update(cx, |t| {
         washi(t, dark);
-        // AC-2. Text on an accent fill takes white or near-black, whichever
+        // Text on an accent fill takes white or near-black, whichever
         // reads better; text, links and focus rings drawn in the accent on
         // the chrome take the nearest shade of it that reads at 4.5:1.
         let on_accent = [rgb(0xFFFFFF).into(), rgb(0x131110).into()]
@@ -97,7 +97,7 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The interface's own neutrals (§4.11): warm paper greys in light, ink
+/// The interface's own neutrals: warm paper greys in light, ink
 /// browns in dark, so the chrome sits with the editor's paper instead of
 /// against it. Each surface steps one shade from its neighbour: the window
 /// frame, the sidebars, the page the panes are drawn on. On the dark browns
@@ -149,7 +149,7 @@ fn washi(t: &mut Theme, dark: bool) {
     // would outshine the text it holds, so it keeps to about 2:1.
     k.input = c(if dark { 0x5A544B } else { 0x9E978B });
     k.accent = accent;
-    // Muted, as §4.11 asks of the semantic colours: done work and a met
+    // Muted, like every semantic colour: done work and a met
     // target read as settled, not as an alert.
     k.success = c(if dark { 0x89BD96 } else { 0x4E7E5A });
     k.accent_foreground = c(fg);
@@ -211,8 +211,8 @@ pub fn contrast(a: Hsla, b: Hsla) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-/// `c` itself where it reads at 4.5:1 on every ground (WCAG AA for text,
-/// AC-2), else the nearest shade of its hue that does: darker on the light
+/// `c` itself where it reads at 4.5:1 on every ground (WCAG AA for text),
+/// else the nearest shade of its hue that does: darker on the light
 /// paper, lighter on the dark browns.
 fn readable(mut c: Hsla, grounds: &[Hsla], dark: bool) -> Hsla {
     let step = if dark { 0.01 } else { -0.01 };
@@ -233,7 +233,7 @@ pub struct Chrome {
     pub selected: Hsla,
     /// The accent as a fill: a button, a checkbox, a chosen row's wash.
     pub accent: Hsla,
-    /// The accent for text and thin marks on the chrome, at 4.5:1 (AC-2).
+    /// The accent for text and thin marks on the chrome, at 4.5:1.
     pub accent_text: Hsla,
     pub success: Hsla,
     pub danger: Hsla,

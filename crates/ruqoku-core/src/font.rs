@@ -1,4 +1,4 @@
-//! Font family identities, shared by the settings and the text engine (§18).
+//! Font family identities, shared by the settings and the text engine.
 //!
 //! The settings store a [`FamilyId`] for each writing mode; the font registry
 //! in the text engine resolves it to faces.
@@ -9,22 +9,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::project::WritingMode;
 
-/// A font family the editor can use, named by where it comes from (§18.1).
+/// A font family the editor can use, named by where it comes from.
 ///
 /// In `settings.toml` it is one string: the id of a bundled family
 /// (`noto-serif-jp`), `imported:` followed by a family name, or `system:`
-/// followed by a family name and optionally `::<style>` (FN-13).
+/// followed by a family name and optionally `::<style>`.
 /// Any other string reads as the id of a bundled family. An id the registry
 /// does not know falls back to the default, and the string is written back
-/// unchanged, so a value from a later version survives a save (FN-16).
+/// unchanged, so a value from a later version survives a save.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum FamilyId {
-    /// A family that ships with the application, by its id (§18.2).
+    /// A family that ships with the application, by its id.
     Bundled(String),
-    /// A family the user imported, by its family name (§18.3).
+    /// A family the user imported, by its family name.
     Imported(String),
-    /// A family installed on the computer, by its family and optional style name (FN-13).
+    /// A family installed on the computer, by its family and optional style name.
     System { family: String, style: Option<String> },
 }
 
@@ -33,10 +33,10 @@ const SYSTEM: &str = "system:";
 const STYLE_SEP: &str = "::";
 
 impl FamilyId {
-    /// The bundled default for a writing mode (§5.13), and the fallback when
-    /// the chosen family is missing (FN-16). Both modes start in Mincho, the
+    /// The bundled default for a writing mode, and the fallback when
+    /// the chosen family is missing. Both modes start in Mincho, the
     /// face a novel is printed in, so switching direction keeps the prose's
-    /// look; each can still be given its own face (ED-11).
+    /// look; each can still be given its own face.
     pub fn default_for(_mode: WritingMode) -> FamilyId {
         FamilyId::Bundled("noto-serif-jp".into())
     }
@@ -47,7 +47,7 @@ impl FamilyId {
         FamilyId::System { family: family.into(), style }
     }
 
-    /// The `(family, style)` pair when this is a system font (FN-13).
+    /// The `(family, style)` pair when this is a system font.
     pub fn system_family(&self) -> Option<(&str, Option<&str>)> {
         match self {
             FamilyId::System { family, style } => Some((family.as_str(), style.as_deref())),

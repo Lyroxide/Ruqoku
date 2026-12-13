@@ -73,7 +73,7 @@ pub enum TreeEvent {
 
 pub type PaneList = Rc<dyn Fn(&App) -> Vec<String>>;
 
-/// Pictures to add as image items (RS-2).
+/// Pictures to add as image items.
 pub enum Pictures {
     /// Picture files, copied into the project or linked.
     Files { paths: Vec<PathBuf>, link: bool },
@@ -83,10 +83,10 @@ pub enum Pictures {
 
 /// Text files read for import, each with its name.
 type ReadTexts = Vec<(String, Result<Vec<import::Imported>, String>)>;
-/// Pictures checked for adding (RS-5), each with the name a refusal gives it.
+/// Pictures checked for adding, each with the name a refusal gives it.
 type MadePictures = Vec<(String, Result<NewImage, ImageError>)>;
 
-/// Checks each picture, reading what is copied (RS-5). Run off the UI thread.
+/// Checks each picture, reading what is copied. Run off the UI thread.
 fn make_pictures(pictures: Pictures) -> MadePictures {
     match pictures {
         Pictures::Files { paths, link } => paths
@@ -582,8 +582,8 @@ impl TreeView {
         }
     }
 
-    /// Where pictures and web pages added by command or paste go (RS-2,
-    /// RS-6): after the selected item, or last in a selected root, when an
+    /// Where pictures and web pages added by command or paste go: after the
+    /// selected item, or last in a selected root, when an
     /// item of `kind` can go there; otherwise last in Research.
     pub fn reference_place(&self, kind: ItemKind, cx: &App) -> Place {
         let p = self.project.read(cx).project();
@@ -809,8 +809,8 @@ impl TreeView {
     }
 
     /// Files dropped on a row: text files become documents and anything
-    /// else is tried as a picture (RS-2), both at the drop place. Pictures
-    /// are refused where they cannot go, such as the Manuscript (§3.3).
+    /// else is tried as a picture, both at the drop place. Pictures
+    /// are refused where they cannot go, such as the Manuscript.
     pub fn import_files(&mut self, target: &ItemId, at: DropAt, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.drop = None;
         self.hover = None;
@@ -831,7 +831,7 @@ impl TreeView {
     }
 
     /// Files pasted in the tree: text files go where a new document would,
-    /// and pictures where the picture commands put them (RS-2).
+    /// and pictures where the picture commands put them.
     fn paste_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let (txt, pictures): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
         let (text_place, picture_place) = (self.new_item_place(None, cx), self.reference_place(ItemKind::Image, cx));
@@ -876,7 +876,7 @@ impl TreeView {
         .detach();
     }
 
-    /// Adds pictures as image items at `place` (RS-2): each is checked off
+    /// Adds pictures as image items at `place`: each is checked off
     /// the UI thread, a refused one gets a notice naming it, and the rest are
     /// added as one undoable step and selected. The task gives the new items.
     pub fn add_pictures(&mut self, pictures: Pictures, place: Place, cx: &mut Context<Self>) -> Task<Vec<ItemId>> {
@@ -937,7 +937,7 @@ impl TreeView {
     }
 
     /// Adds the web pages at `urls`, in order, where the web-page command
-    /// puts them, as one step (RS-6); each is captured, and all end up
+    /// puts them, as one step; each is captured, and all end up
     /// selected.
     pub fn add_web_pages(&mut self, urls: Vec<WebUrl>, cx: &mut Context<Self>) -> Vec<ItemId> {
         if urls.is_empty() {
@@ -958,7 +958,7 @@ impl TreeView {
     }
 
     /// Pastes a picture, files, or web addresses one to a line, from the
-    /// clipboard as items (RS-2, RS-11).
+    /// clipboard as items.
     fn paste(&mut self, _: &TreePaste, _: &mut Window, cx: &mut Context<Self>) {
         let Some(clip) = cx.read_from_clipboard() else { return };
         for entry in clip.entries() {
@@ -1292,7 +1292,7 @@ impl TreeView {
         // the inspector shows, at full strength; the others join it in a
         // neutral band, so a pane of several items doesn't paint the tree in
         // the accent from end to end, and the one in hand needs no ring of
-        // its own beside the ring on its card or row in the pane (§4.3).
+        // its own beside the ring on its card or row in the pane.
         // Like the fill, the band steps back while the tree isn't where the
         // keys go, to a trace that still joins the rows.
         let band = c.fg.opacity(if c.dark { 0.1 } else { 0.065 } * if focused { 1.0 } else { 0.55 });
@@ -1438,7 +1438,7 @@ impl TreeView {
                         .child(Spinner::new().small().color(c.muted))
                         .into_any_element()
                 } else {
-                    // §4.3: the kind icon carries the label's colour. One
+                    // The kind icon carries the label's colour. One
                     // without a label stays a step under the muted text, so a
                     // row leads with its title rather than its kind.
                     // On the dark browns a muted label colour sinks, so it is
@@ -1597,7 +1597,7 @@ fn context_menu(
     let duplicate = p.duplicate_plan(&targets).err().map(|e| lang.t(e.key()));
     let merge = p.merge_plan(&targets).err().map(|e| lang.t(e.key()));
     let opens = targets.iter().any(|t| p.opens_in_pane(t));
-    // Pictures and web pages have no text to read in a view or send off (§12.2, §12.3).
+    // Pictures and web pages have no text to read in a view or send off.
     let viewed: Vec<ItemId> = targets
         .iter()
         .filter(|t| p.item(t).is_some_and(|i| !matches!(i.kind, ItemKind::Image | ItemKind::Webpage)))
@@ -1891,7 +1891,7 @@ impl Render for TreeView {
                         cx,
                     ),
             );
-        // TR-9: Enter or Down goes on to the rows, Escape empties the field.
+        // Enter or Down goes on to the rows, Escape empties the field.
         // The field passes Enter and Escape on; Down it would keep.
         // The field sits on the rows' ground without a rule of its own, so
         // the sidebar's one rule is its tab bar's, in line with the panes'.
@@ -1982,7 +1982,7 @@ impl Render for TreeView {
 }
 
 /// The web addresses `text` holds one to a line, blank lines aside, when
-/// every line is one (RS-11).
+/// every line is one.
 pub fn web_addresses(text: &str) -> Option<Vec<WebUrl>> {
     let urls: Option<Vec<WebUrl>> =
         text.lines().map(str::trim).filter(|l| !l.is_empty()).map(WebUrl::parse).collect();

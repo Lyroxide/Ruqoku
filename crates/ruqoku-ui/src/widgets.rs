@@ -121,7 +121,7 @@ pub fn text_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> S
     div().id(id).role(Role::Button).aria_label(text.clone()).cursor_pointer().child(text)
 }
 
-/// A web page's icon: a globe for a saved copy, a bookmark without one (RS-9).
+/// A web page's icon: a globe for a saved copy, a bookmark without one.
 pub fn page_icon(page: Option<&ruqoku_core::project::WebPageRef>) -> gpui_kit::assets::IconName {
     if page.is_none_or(|w| w.bookmark_only) {
         gpui_kit::assets::IconName::Bookmark
@@ -130,7 +130,7 @@ pub fn page_icon(page: Option<&ruqoku_core::project::WebPageRef>) -> gpui_kit::a
     }
 }
 
-/// The first live keyboard shortcut bound to `cmd_id`, if any (SH-24).
+/// The first live keyboard shortcut bound to `cmd_id`, if any.
 pub fn shortcut(cx: &App, cmd_id: &str) -> Option<Keys> {
     let keymap = cx.try_global::<ActiveKeymap>()?.keymap();
     keymap.bindings_for(cmd_id).next().map(|b| b.keys.clone())
@@ -148,8 +148,7 @@ pub fn shortcut_label(cx: &App, cmd_id: &str) -> Option<String> {
 }
 
 /// `keys` drawn as the caps a person presses, `Ctrl` `F`, wherever a
-/// shortcut is shown: menus, tooltips, the palette and the shortcut editor
-/// (SH-13, SH-24).
+/// shortcut is shown: menus, tooltips, the palette and the shortcut editor.
 pub fn key_caps(keys: &Keys, platform: Platform, c: &Chrome) -> Div {
     key_caps_sized(keys, platform, c, 20.0)
 }
@@ -190,8 +189,8 @@ pub fn key_caps_sized(keys: &Keys, platform: Platform, c: &Chrome, height: f32) 
 }
 
 /// A popup menu item showing `label` and, when bound, the live shortcut for
-/// `cmd_id` as key caps at its end (SH-13, SH-24). The label is accessible
-/// text, which names the item for assistive technology (AC-4).
+/// `cmd_id` as key caps at its end. The label is accessible
+/// text, which names the item for assistive technology.
 pub fn menu_item(label: String, cmd_id: &str, cx: &App) -> PopupMenuItem {
     let Some(keys) = shortcut(cx, cmd_id) else {
         return PopupMenuItem::new(label);
@@ -427,7 +426,7 @@ pub fn announce(d: Stateful<Div>, live: Live) -> Stateful<Div> {
 
 /// Bold that shows. A variable system font is drawn at its default weight
 /// only, and its fallbacks take that weight from it, so a heading names the
-/// interface's Japanese face (FN-9), which has a bold of its own.
+/// interface's Japanese face, which has a bold of its own.
 pub fn strong<E: Styled>(e: E) -> E {
     e.font_family(crate::app::UI_CJK).font_weight(FontWeight::BOLD)
 }
@@ -931,7 +930,7 @@ pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, co
 /// How far along a status is, drawn: a dashed ring before it starts, a ring
 /// whose pie fills by the stage's share of the way while it is in hand, and a
 /// disc with a check when done, each in its [`status_tone`]. Every stage has
-/// its own figure, so the stage reads without the colour (AC-3).
+/// its own figure, so the stage reads without the colour.
 pub fn status_mark(c: &Chrome, rank: usize, count: usize, size: Pixels) -> impl IntoElement {
     let tone = status_tone(c, rank, count);
     let last = count.saturating_sub(1).max(1);
@@ -1051,14 +1050,14 @@ pub fn keyword_mark(color: Hsla, size: Pixels) -> Div {
     div().size(size).flex_none().rounded(size * 0.25).bg(color)
 }
 
-/// Reusable target progress bar (TG-5): moves from neutral to accent as it fills,
+/// Reusable target progress bar: moves from neutral to accent as it fills,
 /// turns success at 100%, and warning when over an optional upper limit.
 pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chrome) -> Div {
     let (fill_ratio, fill_color) = match status {
         TargetStatus::Progress { ratio, .. } => {
             let r = ratio.clamp(0.0, 1.0);
             // The neutral ink at the start, which already shows against the
-            // track, coming to the accent as it nears the target (TG-5), so
+            // track, coming to the accent as it nears the target, so
             // a board of fresh drafts isn't a row of coloured bars.
             (r, blend_hsla(c.muted, c.accent, r * r))
         }
@@ -1178,7 +1177,7 @@ impl<E: Styled + InteractiveElement> HoverPill for E {
     }
 }
 
-/// The recess a segmented control's segments sit in (§4.11).
+/// The recess a segmented control's segments sit in.
 pub fn segment_track(c: &Chrome) -> Div {
     div().flex().items_center().gap(px(1.0)).p(px(2.0)).rounded(px(CONTROL_RADIUS)).bg(c.track)
 }

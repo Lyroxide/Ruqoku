@@ -124,7 +124,7 @@ fn main() -> ExitCode {
     const RUNS: usize = 5;
     let (first_budget, done_budget) = (Duration::from_millis(100), Duration::from_millis(500));
     let mut over = 0;
-    println!("{:<30} {:>8} {:>12} {:>12}  {:>14}", "SR-7, worst of 5", "matches", "first", "complete", "budget");
+    println!("{:<30} {:>8} {:>12} {:>12}  {:>14}", "search, worst of 5", "matches", "first", "complete", "budget");
     for (name, q) in &queries {
         search(&p, q);
         let runs: Vec<_> = (0..RUNS).map(|_| search(&p, q)).collect();

@@ -1,4 +1,4 @@
-//! Fetching over the network (SP-2, RS-12, RS-13): the one place Ruqoku
+//! Fetching over the network: the one place Ruqoku
 //! makes a request.
 
 use std::io::Read;
@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::WebUrl;
 
-/// The most redirects one request follows (SP-2).
+/// The most redirects one request follows.
 pub const MAX_REDIRECTS: usize = 5;
 /// How long connecting to a server may take, so that an `http` address
 /// whose server does not answer over `https` leaves time to try `http`.
@@ -59,7 +59,7 @@ pub trait Fetch {
     }
 }
 
-/// The real network (SP-2): no cookies are kept or sent, no referrer is
+/// The real network: no cookies are kept or sent, no referrer is
 /// sent, and the only identification is `User-Agent: Ruqoku/<version>`.
 /// Redirects are followed here rather than by the HTTP library, so that
 /// each one is checked and counted the same way.
@@ -91,7 +91,7 @@ impl HttpFetch {
     }
 }
 
-/// What Ruqoku calls itself on the network, and nothing more (SP-2).
+/// What Ruqoku calls itself on the network, and nothing more.
 pub fn user_agent() -> String {
     format!("Ruqoku/{}", env!("CARGO_PKG_VERSION"))
 }
@@ -108,7 +108,7 @@ impl Fetch for HttpFetch {
                 Ok(r) => r,
                 Err(ureq::Error::Status(status, _)) => return Err(FetchError::Status(status)),
                 Err(ureq::Error::Transport(t)) => {
-                    // The error's own text names the address, so only its kind is logged (SP-4).
+                    // The error's own text names the address, so only its kind is logged.
                     tracing::debug!(kind = %t.kind(), "a request failed");
                     return Err(failed(match t.kind() {
                         ureq::ErrorKind::ConnectionFailed => FetchError::Connect,

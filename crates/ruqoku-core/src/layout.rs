@@ -1,4 +1,4 @@
-//! The pane layout (§3.4, PN-1 to PN-3): a tree of splits whose leaves are
+//! The pane layout: a tree of splits whose leaves are
 //! panes. A split lays its two sides out in a row (split right) or a column
 //! (split down) and divides the space by a ratio. Any nesting with at most
 //! four panes is allowed, a 2 × 2 grid included.
@@ -22,7 +22,7 @@ pub enum Axis {
     Column,
 }
 
-/// An edge for tiling or a direction to move focus in (PN-4).
+/// An edge for tiling or a direction to move focus in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dir {
     Left,
@@ -230,7 +230,7 @@ impl<T> Layout<T> {
     }
 
     /// Splits pane `i`: it keeps its place as the first side and `new` takes
-    /// the second, half each (PN-1, PN-2). Refused, handing `new` back, when
+    /// the second, half each. Refused, handing `new` back, when
     /// there are already [`MAX_PANES`] panes or no pane `i`. Returns the new
     /// pane's number.
     pub fn split(&mut self, i: usize, axis: Axis, new: T) -> Result<usize, T> {
@@ -270,7 +270,7 @@ impl<T> Layout<T> {
     }
 
     /// Removes pane `i`; its sibling takes the whole of their split. The
-    /// last pane cannot be removed (PN-7).
+    /// last pane cannot be removed.
     pub fn remove(&mut self, i: usize) -> Option<T> {
         if self.count() <= 1 || i >= self.count() {
             return None;
@@ -287,7 +287,7 @@ impl<T> Layout<T> {
         out
     }
 
-    /// The pane next to pane `i` in direction `d` (PN-4): of those beyond
+    /// The pane next to pane `i` in direction `d`: of those beyond
     /// its edge, the one sharing most of it.
     pub fn neighbour(&self, i: usize, d: Dir) -> Option<usize> {
         let rects = self.rects();
@@ -311,7 +311,7 @@ impl<T> Layout<T> {
             .map(|(j, _)| j)
     }
 
-    /// Sets the ratio of the split at `path` (PN-3), kept away from the ends.
+    /// Sets the ratio of the split at `path`, kept away from the ends.
     pub fn set_ratio(&mut self, path: &[bool], ratio: f32) {
         if let Some(Node::Split { ratio: r, .. }) = self.root.as_mut().and_then(|n| n.at_mut(path)) {
             *r = clamp_ratio(ratio);

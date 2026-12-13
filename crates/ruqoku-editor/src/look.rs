@@ -1,11 +1,11 @@
-//! The focus-mode appearance of an editor (§11, FM-4).
+//! The focus-mode appearance of an editor.
 
 use gpui_kit::{Hsla, rgb};
 
 use ruqoku_core::focus::{Backdrop, Dimming, FocusPreset};
 use ruqoku_core::font::FamilyId;
 
-/// How much of the ink is left on dimmed text (FM-4).
+/// How much of the ink is left on dimmed text.
 const DIMMED: f32 = 0.3;
 
 /// A focus-mode preset as an editor paints it. An editor with a look paints
@@ -16,7 +16,7 @@ pub struct Look {
     pub ink: Hsla,
     /// Its alpha is the paper's opacity.
     pub paper: Hsla,
-    /// `None`: the editor's, as are the two below (§5.13).
+    /// `None`: the editor's, as are the two below.
     pub family: Option<FamilyId>,
     pub size: Option<f32>,
     pub line_spacing: Option<f32>,
@@ -27,7 +27,7 @@ pub struct Look {
     /// Whether the paper is a sheet on its backdrop. Paper over a backdrop
     /// of its own colour is the whole screen instead, with no edges to draw.
     pub sheet: bool,
-    /// ED-21, in place of the setting.
+    /// Typewriter scrolling, in place of the setting.
     pub typewriter: bool,
     pub dimming: Dimming,
 }

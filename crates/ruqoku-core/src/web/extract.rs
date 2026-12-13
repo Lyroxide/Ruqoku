@@ -1,4 +1,4 @@
-//! Reader mode (RS-6): a page's title and main content, found with the core
+//! Reader mode: a page's title and main content, found with the core
 //! of Mozilla's Readability. Chrome, scripts, forms and hidden parts are
 //! dropped; blocks of text are scored by length and commas, Japanese `、`
 //! and `，` among them, and the best-scoring container is kept with the
@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use super::{WebUrl, tree};
 
 /// Less text than this, in characters, is not an article, and the page is
-/// kept as a bookmark (RS-9).
+/// kept as a bookmark.
 pub const MIN_CHARS: usize = 200;
 /// A block with less text than this does not count as a paragraph.
 const PARAGRAPH_CHARS: usize = 25;
@@ -76,7 +76,7 @@ pub struct Extracted {
     /// trailing site name, else its first `h1`.
     pub title: Option<String>,
     /// Its main content; none when too little text remains, as on a page
-    /// a script builds (RS-9).
+    /// a script builds.
     pub article: Option<Article>,
 }
 

@@ -138,7 +138,7 @@ pub struct CardsView {
     cards: Vec<ItemId>,
     container: Option<ItemId>,
     /// The runs a multi-selection's cards fall into under headings in the
-    /// grid, each with the folder its cards come from (CD-9); empty when
+    /// grid, each with the folder its cards come from; empty when
     /// the grid has no headings.
     runs: Vec<(Option<ItemId>, usize)>,
     cards_at: Option<u64>,
@@ -400,7 +400,7 @@ impl CardsView {
         if fb > 0.0 { fb } else { FALLBACK_VIEWPORT_HEIGHT }
     }
 
-    /// The number of cards in each of the grid's runs (CD-9).
+    /// The number of cards in each of the grid's runs.
     fn run_sizes(&self) -> Vec<usize> {
         self.runs.iter().map(|(_, n)| *n).collect()
     }
@@ -412,7 +412,7 @@ impl CardsView {
     }
 
     /// The grid's layout at the board's width: the cards widened to share
-    /// the room the columns leave (CD-1).
+    /// the room the columns leave.
     fn grid_layout(&self) -> CardsLayout {
         self.layout.filling(self.effective_viewport_width(), BOARD_PAD)
     }
@@ -1023,7 +1023,7 @@ impl CardsView {
     }
 
     /// Reorders or nests `items` on a single-container board, or reorders/adds
-    /// them in a manual collection without moving manuscript items (CD-5, CD-8, CD-9, CL-5).
+    /// them in a manual collection without moving manuscript items.
     /// `target: Some((id, at))` drops relative to a card; `None` appends to the end.
     pub fn drop_items(&mut self, target: Option<(&ItemId, DropAt)>, items: &[ItemId], cx: &mut Context<Self>) {
         self.drop = None;
@@ -1285,8 +1285,8 @@ impl CardsView {
         })
     }
 
-    /// Each run's heading in a grid whose cards come from several folders
-    /// (CD-9): the folder's title, with the number of its cards shown and
+    /// Each run's heading in a grid whose cards come from several folders:
+    /// the folder's title, with the number of its cards shown and
     /// their characters, over a hairline that spans the run's columns.
     fn render_run_headings(
         &self,
@@ -1396,7 +1396,7 @@ impl CardsView {
             _ => None,
         };
         let card_text = self.texts.get(id).cloned().unwrap_or_default();
-        // §6.2: an image item's card shows its picture where others show the synopsis.
+        // An image item's card shows its picture where others show the synopsis.
         let thumb = if kind == ItemKind::Image { self.project.update(cx, |m, cx| m.thumb(id, cx)) } else { None };
 
         let icon: Icon = match kind {
@@ -1606,7 +1606,7 @@ impl CardsView {
         let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
         let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
 
-        // §6.2: the label's name and the keywords on a row of their own
+        // The label's name and the keywords on a row of their own
         // above the count, aligned with the text so the card reads down one
         // edge, muted. The label leads, after a dot of its colour as in the
         // inspector and the outline, so the stripe can be read without a
@@ -1655,7 +1655,7 @@ impl CardsView {
                 .children(keyword_el)
         });
 
-        // TG-5: the target's progress as a bar between the count and the
+        // The target's progress as a bar between the count and the
         // status, where it reads as the count's measure.
         let progress_bar = progress.map(|status| {
             div().flex_1().min_w(px(12.0)).child(widgets::target_bar(status, None, (4.0 * scale).max(2.0), c))

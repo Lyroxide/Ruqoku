@@ -68,7 +68,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// "Import image…" and "Link image instead of copying…" (RS-2).
+    /// "Import image…" and "Link image instead of copying…".
     pub(super) fn import_images(&mut self, link: bool, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t(if link { "image.link_pick" } else { "import.pick" }).into());
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
@@ -82,8 +82,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Adds picture files, copied or linked, where the tree's selection says
-    /// (RS-2), and shows them selected in the tree.
+    /// Adds picture files, copied or linked, where the tree's selection says,
+    /// and shows them selected in the tree.
     pub fn import_images_from(
         &mut self,
         paths: Vec<PathBuf>,
@@ -100,7 +100,7 @@ impl Workspace {
         task
     }
 
-    /// "Add web page…" (RS-6): asks for the address.
+    /// "Add web page…": asks for the address.
     pub(super) fn ask_web_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.web_prompt.is_some() {
             return;
@@ -118,7 +118,7 @@ impl Workspace {
     }
 
     /// Adds the page at `url` where the tree's selection says, selects it,
-    /// starts its capture and shows it (RS-6).
+    /// starts its capture and shows it.
     pub fn add_web_page(&mut self, url: WebUrl, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.tree.update(cx, |t, cx| t.add_web_pages(vec![url], cx));
         let Some(id) = ids.first() else { return };
@@ -130,7 +130,7 @@ impl Workspace {
         self.tree.read(cx).focus_handle(cx).focus(window, cx);
     }
 
-    /// Tells what a capture came to (RS-6, RS-9, RS-12). A cancelled one
+    /// Tells what a capture came to. A cancelled one
     /// was the writer's doing and needs no word.
     pub(super) fn captured(&mut self, id: &ItemId, outcome: CaptureOutcome, cx: &mut Context<Self>) {
         let lang = cx.lang();
@@ -153,7 +153,7 @@ impl Workspace {
         });
     }
 
-    /// Files dropped on a pane are added as pictures (RS-2): last in the
+    /// Files dropped on a pane are added as pictures: last in the
     /// container the pane's Cards or Outline shows, which stays in view, or
     /// else last in Research, the first opening in the pane.
     pub(super) fn drop_pictures(

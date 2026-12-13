@@ -1,4 +1,4 @@
-//! Imported font storage, startup scanning, import and removal (FN-4, FN-5, FN-6, FN-7).
+//! Imported font storage, startup scanning, import and removal.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -15,14 +15,14 @@ use super::{FaceSource, Family, FontClass, FontError, FontRegistry};
 
 const MANIFEST_FILE: &str = "imported.toml";
 
-/// A font file in the imported fonts folder that could not be loaded (FN-7).
+/// A font file in the imported fonts folder that could not be loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontProblem {
     pub path: PathBuf,
     pub error: FontError,
 }
 
-/// Summary of an imported family returned by [`import_font_file`] (FN-4, FN-6).
+/// Summary of an imported family returned by [`import_font_file`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportedFaceSummary {
     pub id: FamilyId,
@@ -108,7 +108,7 @@ impl ImportedManifest {
     }
 }
 
-/// Scans `dir` (`paths::fonts_dir()`) at startup (FN-7), registers every valid
+/// Scans `dir` (`paths::fonts_dir()`) at startup, registers every valid
 /// imported family in `registry`, and returns any unreadable or invalid font
 /// files so the UI can notify the writer without blocking startup.
 pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<FontProblem> {
@@ -159,8 +159,7 @@ pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<FontProbl
     problems
 }
 
-/// Imports a font or collection file `src` into `dir` (`paths::fonts_dir()`)
-/// (FN-4, FN-6, FN-7).
+/// Imports a font or collection file `src` into `dir` (`paths::fonts_dir()`).
 ///
 /// Validates all selected faces first (refusing files that fail to parse or
 /// contain no outlines), copies the file into `dir`, records collection face
@@ -229,7 +228,7 @@ pub fn import_font_file(
     Ok(summaries)
 }
 
-/// Removes an imported family (FN-5).
+/// Removes an imported family.
 ///
 /// The removal takes effect in one write of `imported.toml` in `dir`, which
 /// keeps only the faces other imported families use from each of the

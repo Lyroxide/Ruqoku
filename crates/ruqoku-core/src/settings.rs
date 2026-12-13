@@ -1,5 +1,5 @@
-//! Application settings (§15), stored as `settings.toml` in the configuration
-//! folder, and the application folders (§19.9).
+//! Application settings, stored as `settings.toml` in the configuration
+//! folder, and the application folders.
 
 use std::path::{Path, PathBuf};
 
@@ -95,7 +95,7 @@ impl Palette {
         }
     }
     /// (background, ink, secondary ink) as 0xRRGGBB. Both inks read at
-    /// 4.5:1 or more on the background (AC-2).
+    /// 4.5:1 or more on the background.
     pub fn colors(self) -> (u32, u32, u32) {
         match self {
             Palette::White => (0xFFFFFF, 0x1A1A1A, 0x6B6B6B),
@@ -163,7 +163,7 @@ impl Accent {
     }
 }
 
-/// Horizontal-in-vertical (TY-21).
+/// Horizontal-in-vertical.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tcy {
@@ -182,7 +182,7 @@ pub enum TabInserts {
     Nothing,
 }
 
-/// How the tree shows an item's label colour (§4.3, §15).
+/// How the tree shows an item's label colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeLabel {
@@ -195,7 +195,7 @@ pub enum TreeLabel {
     Tint,
 }
 
-/// What the trailing badge of a tree row shows (§4.3, §10.2, §15).
+/// What the trailing badge of a tree row shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeBadge {
@@ -204,11 +204,11 @@ pub enum TreeBadge {
     /// The characters of the item and its descendants, on the project's primary count.
     Chars,
     Status,
-    /// Progress toward the item's document target (§10.2).
+    /// Progress toward the item's document target.
     Target,
 }
 
-/// How the Continuous view draws a boundary between documents (CV-2).
+/// How the Continuous view draws a boundary between documents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundaryStyle {
@@ -219,7 +219,7 @@ pub enum BoundaryStyle {
     Space,
 }
 
-/// How a card shows its item's label colour (§6.2, §15).
+/// How a card shows its item's label colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CardLabel {
@@ -230,7 +230,7 @@ pub enum CardLabel {
     Tint,
 }
 
-/// Reading direction of rows in the Cards grid (§6.2, §15).
+/// Reading direction of rows in the Cards grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GridDirection {
@@ -360,17 +360,17 @@ impl AssistSettings {
     }
 }
 
-/// The range of automatic snapshots kept per document (SN-4).
+/// The range of automatic snapshots kept per document.
 pub const SNAPSHOT_LIMIT: (u32, u32) = (1, 999);
-/// The range of the hour a writing day starts at (TG-12).
+/// The range of the hour a writing day starts at.
 pub const DAY_START_HOUR: (u8, u8) = (0, 23);
-/// The range of reading speed in characters per minute (§10.4, §15).
+/// The range of reading speed in characters per minute.
 pub const READING_SPEED: (u32, u32) = (100, 5000);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
-    /// `None`: follow the system language (IN-2).
+    /// `None`: follow the system language.
     pub language: Option<Lang>,
     pub reopen_last: bool,
     pub accent: Accent,
@@ -383,11 +383,11 @@ pub struct AppSettings {
     pub caret_width: f32,
     pub highlight_current_line: bool,
     pub show_title: bool,
-    /// ED-21: the caret's line is kept at the centre of the editor.
+    /// The caret's line is kept at the centre of the editor.
     pub typewriter_scrolling: bool,
-    /// ED-40: draw faint marks for spaces, tabs and paragraph ends.
+    /// Draw faint marks for spaces, tabs and paragraph ends.
     pub show_invisibles: bool,
-    /// ED-40: draw faint boxes for full-width spaces only.
+    /// Draw faint boxes for full-width spaces only.
     pub show_fullwidth_spaces: bool,
     pub strictness: Strictness,
     pub hanging: bool,
@@ -397,29 +397,29 @@ pub struct AppSettings {
     pub assists: AssistSettings,
     pub tree_label: TreeLabel,
     pub tree_badge: TreeBadge,
-    /// CV-2: each document's title on its boundary in the Continuous view.
+    /// Each document's title on its boundary in the Continuous view.
     pub continuous_titles: bool,
     pub continuous_boundary: BoundaryStyle,
-    /// CV-9: clicking a document in the tree that the active pane's
+    /// Clicking a document in the tree that the active pane's
     /// Continuous view shows scrolls to it rather than leaving the view.
     pub tree_click_scrolls: bool,
-    /// §6.2: how a card shows its item's label colour.
+    /// How a card shows its item's label colour.
     pub cards_label: CardLabel,
-    /// §6.2: reading direction of rows in the Cards grid.
+    /// Reading direction of rows in the Cards grid.
     pub cards_direction: GridDirection,
-    /// SN-3: an automatic snapshot before the first edit of each day.
+    /// An automatic snapshot before the first edit of each day.
     pub snapshot_daily: bool,
-    /// SN-4: the automatic snapshots each document keeps.
+    /// How many automatic snapshots each document keeps.
     pub snapshot_limit: u32,
-    /// TG-8: show a one-time notice when a target is reached.
+    /// Show a one-time notice when a target is reached.
     pub notify_target: bool,
-    /// TG-12: local hour (0–23) when a writing day begins.
+    /// Local hour (0–23) when a writing day begins.
     pub day_start_hour: u8,
-    /// TG-9: automatically restart the session when the writing day changes.
+    /// Automatically restart the session when the writing day changes.
     pub restart_session_on_day_change: bool,
-    /// §10.4: reading speed in characters per minute for reading-time estimates.
+    /// Reading speed in characters per minute for reading-time estimates.
     pub reading_speed: u32,
-    /// §15: the focus-mode preset, by id; one that is gone means Paper (FM-5).
+    /// The focus-mode preset, by id; one that is gone means Paper.
     pub focus_preset: String,
 }
 
@@ -546,7 +546,7 @@ impl AppSettings {
 mod tests {
     use super::*;
 
-    /// AC-2: both inks of every editor palette meet WCAG AA for text.
+    /// Both inks of every editor palette meet WCAG AA for text.
     #[test]
     fn palette_inks_read_at_aa_contrast() {
         let luminance = |c: u32| {

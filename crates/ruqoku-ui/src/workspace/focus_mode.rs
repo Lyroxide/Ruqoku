@@ -1,5 +1,5 @@
-//! Focus mode (§11): the active pane's text alone on a backdrop, full screen,
-//! with a bar that comes out of the bottom edge (FM-3).
+//! Focus mode: the active pane's text alone on a backdrop, full screen,
+//! with a bar that comes out of the bottom edge.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,9 +25,9 @@ use crate::pane::Pane;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton, KeyTipped};
 
-/// How long the bar stays once the pointer stops (FM-3).
+/// How long the bar stays once the pointer stops.
 const LINGER: Duration = Duration::from_secs(2);
-/// §4.11.
+/// How long the bar takes to fade in or out.
 const FADE: Duration = Duration::from_millis(150);
 /// How near the bottom edge the pointer brings the bar out.
 const EDGE: f32 = 8.0;
@@ -42,7 +42,7 @@ pub(super) struct FocusMode {
     backdrop: Option<BackdropImage>,
 }
 
-/// The bar along the bottom edge (FM-3).
+/// The bar along the bottom edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Bar {
     Hidden,
@@ -55,7 +55,7 @@ enum Bar {
     Leaving,
 }
 
-/// A backdrop image, read and blurred away from the UI thread (FM-4).
+/// A backdrop image, read and blurred away from the UI thread.
 struct BackdropImage {
     file: String,
     blur: u32,
@@ -63,8 +63,7 @@ struct BackdropImage {
     _load: Task<()>,
 }
 
-/// An editor: without one there is nothing to show and nothing to take Esc
-/// (FM-1).
+/// An editor: without one there is nothing to show and nothing to take Esc.
 fn shows_text(pane: &gpui_kit::Entity<Pane>, cx: &App) -> bool {
     pane.read(cx).editor().is_some()
 }
@@ -82,7 +81,7 @@ impl Workspace {
         }
     }
 
-    /// FM-1: for the active pane's document or continuous subject. In Cards
+    /// For the active pane's document or continuous subject. In Cards
     /// or Outline, the one document selected is opened first.
     fn enter_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
@@ -118,7 +117,7 @@ impl Workspace {
     }
 
     /// Back to the window and layout as they were, with the caret where it
-    /// is (FM-1).
+    /// is.
     pub(super) fn leave_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.leave_for_chrome(window, cx) {
             self.restore_focus(window, cx);
@@ -168,7 +167,7 @@ impl Workspace {
         }
     }
 
-    /// Makes `id` the default preset (FM-3).
+    /// Makes `id` the default preset.
     fn choose_preset(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         crate::settings_page::update_settings(cx, |s| s.focus_preset = id);
         self.sync_focus_look(window, cx);
@@ -232,7 +231,7 @@ impl Workspace {
         None
     }
 
-    /// The image of the backdrop, once read (FM-4).
+    /// The image of the backdrop, once read.
     fn backdrop_image(
         &mut self,
         file: &str,
@@ -266,7 +265,7 @@ impl Workspace {
         fm.backdrop.as_ref()?.image.clone()
     }
 
-    /// The backdrop, the pane on it, and the bar (§11).
+    /// The backdrop, the pane on it, and the bar.
     pub(super) fn render_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let preset = focus::preset(cx).clone();
         let backdrop = self.render_backdrop(&preset, window, cx);
@@ -332,7 +331,7 @@ impl Workspace {
         layer.when(dim > 0.0, |d| d.child(div().absolute().inset_0().bg(hsla(0.0, 0.0, 0.0, dim)))).into_any_element()
     }
 
-    /// FM-3: title, count and targets, writing mode, zoom, appearance, exit.
+    /// Title, count and targets, writing mode, zoom, appearance, exit.
     fn render_bar(&mut self, preset: &FocusPreset, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let fm = self.focus_mode.as_ref()?;
         let state = fm.bar;
@@ -481,7 +480,7 @@ impl Workspace {
                     let _ = ws.update(cx, |_, cx| cx.emit(super::WorkspaceEvent::OpenFocusPresets));
                 }))
             });
-        // FM-3: what the page is and how far it has come on the left; the
+        // What the page is and how far it has come on the left; the
         // view's controls gathered on a tray of their own, parted by a rule
         // into direction and look; and leaving apart from them, at the end.
         let controls = div()

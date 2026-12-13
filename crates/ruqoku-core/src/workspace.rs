@@ -1,4 +1,6 @@
-//! Machine-local workspace state (`.ruqoku/workspace.json`, §15 scopes, SH-2, SH-4).
+//! Machine-local workspace state (`.ruqoku/workspace.json`): the window, the
+//! sidebars, the panes and where each left off, restored when the project
+//! reopens.
 //! The project writes it through its save queue.
 
 use std::collections::HashMap;
@@ -21,7 +23,7 @@ pub struct CaretState {
     pub scroll: f32,
 }
 
-/// The project window's place on screen (SH-4), in logical pixels. For a
+/// The project window's place on screen, in logical pixels. For a
 /// maximised window, the place it returns to when it is restored.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowState {
@@ -32,14 +34,14 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
-/// The smallest window, in logical pixels (SH-3).
+/// The smallest window, in logical pixels.
 pub const MIN_WINDOW: (f32, f32) = (960.0, 600.0);
 
 const MIN_VISIBLE_TITLE_BAR_WIDTH: f32 = 100.0;
 const MIN_VISIBLE_TITLE_BAR_HEIGHT: f32 = 40.0;
 
 impl WindowState {
-    /// The state as it can be applied: at least the minimum size (SH-3).
+    /// The state as it can be applied: at least the minimum size.
     /// None when a value is not a number, as in a file edited by hand.
     pub fn sanitized(self) -> Option<WindowState> {
         let numbers = [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite());
@@ -63,24 +65,24 @@ impl WindowState {
     }
 }
 
-/// One pane of the layout (§3.4): what it shows, its writing mode (`None`
+/// One pane of the layout: what it shows, its writing mode (`None`
 /// for the project's default), its zoom, and where it left each document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PaneState {
     /// The document shown, or in the Continuous view the one holding the caret.
     pub item: Option<ItemId>,
-    /// The view shown in this pane (§6). Absent in older workspace files, which
+    /// The view shown in this pane. Absent in older workspace files, which
     /// infer the view from [`Self::continuous`] and [`Self::item`].
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewKind>,
     /// The subject shown in [`Self::view`]: one item or a multi-selection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subject: Vec<ItemId>,
-    /// The collection shown in [`Self::view`], if any (§8.1).
+    /// The collection shown in [`Self::view`], if any.
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub collection: Option<CollectionRef>,
-    /// The items the Continuous view stitches together (§6.1): one container
+    /// The items the Continuous view stitches together: one container
     /// or a multi-selection. Empty for the Editor view.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub continuous: Vec<ItemId>,
@@ -89,18 +91,18 @@ pub struct PaneState {
     pub continuous_caret: Option<CaretState>,
     pub mode: Option<WritingMode>,
     pub zoom: f32,
-    /// Caret and scroll per document, in this pane (ED-22).
+    /// Caret and scroll per document, in this pane.
     pub carets: HashMap<ItemId, CaretState>,
-    /// The pane ignores requests from the tree to open something (PN-5).
+    /// The pane ignores requests from the tree to open something.
     #[serde(skip_serializing_if = "is_false")]
     pub locked: bool,
     /// Opening a card in this pane targets another pane instead of replacing it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub open_in_other: bool,
-    /// Card arrangement for the Cards view in this pane (§6.2).
+    /// Card arrangement for the Cards view in this pane.
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub cards_arrangement: Option<crate::cards::CardArrangement>,
-    /// Lane configuration for the Cards view in this pane (CD-6).
+    /// Lane configuration for the Cards view in this pane.
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub cards_lanes: Option<crate::cards::LanesConfig>,
 }
@@ -161,7 +163,7 @@ impl PaneState {
         }
     }
 
-    /// Resolves the pane's view and native [`Subject`] (§3.4, §8.1), preferring
+    /// Resolves the pane's view and native [`Subject`], preferring
     /// [`Self::collection`] when set and otherwise delegating to [`Self::resolved_view`].
     pub fn resolved_subject(&self) -> Option<(ViewKind, Subject)> {
         if let Some(col) = &self.collection {
@@ -187,18 +189,18 @@ pub struct WorkspaceState {
     pub tree_visible: bool,
     pub tree_width: f32,
     pub expanded: Vec<ItemId>,
-    /// The panes and how they are split (SH-4, PN-1). Read through
+    /// The panes and how they are split. Read through
     /// [`WorkspaceState::layout`].
     #[serde(deserialize_with = "known_or_none")]
     pub layout: Option<Layout<PaneState>>,
-    /// The active pane's number in reading order (PN-4).
+    /// The active pane's number in reading order.
     pub active_pane: usize,
     pub window: Option<WindowState>,
-    /// The profile last used for Copy for posting in this project (EX-1).
+    /// The profile last used for Copy for posting in this project.
     /// One this version does not know reads as none.
     #[serde(deserialize_with = "known_or_none")]
     pub last_profile: Option<Profile>,
-    /// What the import dialog was last set to in this project (§13.5). One
+    /// What the import dialog was last set to in this project. One
     /// with a value this version does not know reads as none.
     #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub last_import: Option<import::Choice>,
@@ -207,18 +209,18 @@ pub struct WorkspaceState {
     /// The tab shown; one this version does not know reads as the first.
     #[serde(deserialize_with = "known_or_none")]
     pub inspector_tab: Option<InspectorTab>,
-    /// How the compare view was last shown (SN-8); one this version does
+    /// How the compare view was last shown; one this version does
     /// not know reads as none.
     #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub compare: Option<ComparePresentation>,
-    /// The view last used for each container (§6). An entry naming a view
+    /// The view last used for each container. An entry naming a view
     /// this version does not know is dropped; the others are kept.
     #[serde(deserialize_with = "known_entries", skip_serializing_if = "HashMap::is_empty")]
     pub views: HashMap<ItemId, ViewKind>,
-    /// Per-project layout settings for the Cards view (CD-1).
+    /// Per-project layout settings for the Cards view.
     #[serde(default, skip_serializing_if = "is_default_cards")]
     pub cards: crate::cards::CardsLayout,
-    /// Per-project column configuration for the Outline view (OL-1).
+    /// Per-project column configuration for the Outline view.
     #[serde(default, skip_serializing_if = "is_default_outline")]
     pub outline: crate::outline::OutlineConfig,
 }
@@ -252,7 +254,7 @@ pub enum ComparePresentation {
     SideBySide,
 }
 
-/// The widths the inspector can be dragged to (SH-2). No narrower than
+/// The widths the inspector can be dragged to. No narrower than
 /// its three tabs' names in the interface's text size, スナップショット the
 /// longest.
 pub const INSPECTOR_WIDTHS: (f32, f32) = (300.0, 520.0);
@@ -303,7 +305,7 @@ impl WorkspaceState {
         state
     }
 
-    /// The saved outline column configuration, sanitized (OL-1).
+    /// The saved outline column configuration, sanitized.
     pub fn outline(&self) -> crate::outline::OutlineConfig {
         self.outline.sanitized()
     }
@@ -387,7 +389,7 @@ mod tests {
         );
         let locked = PaneState { locked: true, ..PaneState::default() };
         let back: PaneState = serde_json::from_str(&serde_json::to_string(&locked).unwrap()).unwrap();
-        assert!(back.locked, "PN-5: a locked pane stays locked");
+        assert!(back.locked, "a locked pane stays locked");
         let s: WorkspaceState = serde_json::from_str(r#"{"inspector_tab": "cards", "inspector_width": 300.0}"#).unwrap();
         assert_eq!((s.inspector_tab, s.inspector_width, s.inspector_visible), (None, 300.0, true));
     }

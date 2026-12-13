@@ -1,5 +1,5 @@
 //! An open document: its text, undo history and assist state, shared by every
-//! view of it (ED-28, AR-20).
+//! view of it.
 
 use std::ops::Range;
 
@@ -25,11 +25,11 @@ pub struct Buffer {
 /// Why the text changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
-    /// A new edit, recorded as undo step `seq` or merged into it (ED-29).
+    /// A new edit, recorded as undo step `seq` or merged into it.
     Edit { kind: StepKind, seq: u64 },
     Undo { kind: StepKind, seq: u64 },
     Redo { kind: StepKind, seq: u64 },
-    /// Replaced from outside its editing: reload, restore (ED-54).
+    /// Replaced from outside its editing: reload, restore.
     Reset,
 }
 
@@ -41,9 +41,9 @@ pub struct Applied {
     pub changes: Vec<Change>,
 }
 
-/// What a buffer's text went through between two versions (AR-20). Every
+/// What a buffer's text went through between two versions. Every
 /// view of the document moves its positions through it, and the session
-/// count reads what each edit inserted and removed (TG-10).
+/// count reads what each edit inserted and removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delta {
     pub from: u64,
@@ -80,7 +80,7 @@ fn inverse(c: &Change) -> Change {
 }
 
 impl Buffer {
-    /// A buffer numbering its undo steps from the project's `sequence` (ED-53).
+    /// A buffer numbering its undo steps from the project's `sequence`.
     pub fn new(doc: Document, read_only: bool, sequence: Sequence) -> Buffer {
         Buffer {
             doc,
@@ -101,7 +101,7 @@ impl Buffer {
         &self.history
     }
 
-    /// The assist state the next event is planned from (§5.8).
+    /// The assist state the next event is planned from.
     pub fn assist_state(&self) -> &AssistState {
         &self.assist
     }
@@ -111,13 +111,14 @@ impl Buffer {
         self.version
     }
 
-    /// Opened read-only (invalid UTF-8, PF-14): no method changes the text.
+    /// Opened read-only, because the file is not valid UTF-8: no method
+    /// changes the text.
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
 
     /// Makes the steps recorded from now on members of `group`, for an
-    /// action over several documents (ED-53); None ends it.
+    /// action over several documents; None ends it.
     pub fn set_group(&mut self, group: Option<crate::history::Group>) {
         self.history.set_group(group);
     }
@@ -127,12 +128,13 @@ impl Buffer {
         self.history.retag_group(id, members);
     }
 
-    /// Ends the open typing group: caret movement, focus change (ED-29).
+    /// Ends the open typing group: caret movement, focus change.
     pub fn close_group(&mut self) {
         self.history.close_group();
     }
 
-    /// Paragraphs to write blank (TA-9 on disk).
+    /// Paragraphs to write blank: those holding only the indent assist's
+    /// unconfirmed space.
     pub fn blank_on_save(&self) -> Vec<usize> {
         self.assist.blank_on_save(&self.doc)
     }
@@ -161,9 +163,9 @@ impl Buffer {
     }
 
     /// Applies an assist plan made from this buffer's text and assist state:
-    /// the event as one step and the assists as a separate step after it
-    /// (TA-14). A plan that changes no text only moves the assist state on
-    /// (TA-9). Returns the selection to show.
+    /// the event as one step and the assists as a separate step after it.
+    /// A plan that changes no text only moves the assist state on.
+    /// Returns the selection to show.
     pub fn run(&mut self, plan: Plan, before: Selection) -> Selection {
         if self.read_only {
             return before;
@@ -240,7 +242,7 @@ impl Buffer {
         Some(out)
     }
 
-    /// Undoes the latest step of this document; returns the selection before it (ED-30).
+    /// Undoes the latest step of this document; returns the selection before it.
     pub fn undo(&mut self) -> Option<Selection> {
         if self.read_only {
             return None;
@@ -262,7 +264,7 @@ impl Buffer {
         Some(step.before)
     }
 
-    /// Redoes; the pending state is not restored (TA-14).
+    /// Redoes; the pending state is not restored.
     pub fn redo(&mut self) -> Option<Selection> {
         if self.read_only {
             return None;
@@ -276,13 +278,13 @@ impl Buffer {
     }
 
     /// Whether the text may change, after a reload found the file valid
-    /// UTF-8 or not (PF-14, AS-18).
+    /// UTF-8 or not.
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
     }
 
     /// Replaces the text from outside its own editing (reload, restore): the
-    /// history and assist state are cleared (ED-54).
+    /// history and assist state are cleared.
     pub fn reset(&mut self, doc: Document) {
         let old = std::mem::replace(&mut self.doc, doc);
         self.history.clear();

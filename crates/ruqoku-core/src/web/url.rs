@@ -1,12 +1,12 @@
-//! The address of a web page (§12.3, SP-2).
+//! The address of a web page.
 
 use std::fmt;
 
 use ammonia::Url;
 
 /// An absolute `http` or `https` address with a host and no user name or
-/// password: the only kind Ruqoku fetches (SP-2) or keeps in `[webpage]`
-/// (§19.5). Holding one means it was checked.
+/// password: the only kind Ruqoku fetches or keeps in `[webpage]`.
+/// Holding one means it was checked.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct WebUrl(Url);
 
@@ -16,7 +16,7 @@ impl WebUrl {
         Url::parse(s).ok().and_then(WebUrl::from_url)
     }
 
-    /// What the writer typed or dropped (RS-6, RS-11): an address with no
+    /// What the writer typed or dropped: an address with no
     /// scheme is taken as `https://`, and any scheme other than `http` and
     /// `https` is refused.
     pub fn from_input(s: &str) -> Option<WebUrl> {
@@ -48,7 +48,7 @@ impl WebUrl {
         self.0.host_str().unwrap_or_default()
     }
 
-    /// The same address over `https`, for an `http` one (SP-2).
+    /// The same address over `https`, for an `http` one.
     pub(crate) fn upgraded(&self) -> Option<WebUrl> {
         if self.0.scheme() != "http" {
             return None;

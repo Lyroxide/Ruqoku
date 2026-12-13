@@ -28,7 +28,7 @@ pub enum ManifestError {
     InvalidRoot(&'static str),
 }
 
-/// A label (MD-1). Items refer to it by `id`, so a rename touches no item file.
+/// A label. Items refer to it by `id`, so a rename touches no item file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Label {
     pub id: String,
@@ -44,12 +44,12 @@ pub struct Status {
 }
 
 /// The colours new labels, collections and choice options are given in
-/// turn (MD-1): muted mid tones, so a mark in one reads as a category
+/// turn: muted mid tones, so a mark in one reads as a category
 /// rather than an alarm, and holds on both the light and the dark theme.
 pub const VALUE_COLORS: [&str; 8] =
     ["#577FB7", "#589367", "#B8464E", "#D9813F", "#8F73B0", "#C3A537", "#49919C", "#B36B91"];
 
-/// The colours new keywords are given in turn (MD-4): greyer tones than
+/// The colours new keywords are given in turn: greyer tones than
 /// the labels', and none a default label uses, so a keyword never reads as
 /// a label.
 pub const KEYWORD_COLORS: [&str; 8] =
@@ -71,14 +71,14 @@ pub struct Keyword {
     pub color: String,
 }
 
-/// The manifest, with unknown keys preserved (PF-8).
+/// The manifest, with unknown keys preserved.
 #[derive(Clone, Debug)]
 pub struct Manifest {
     toml: DocumentMut,
     pub id: String,
     pub title: String,
     pub author: String,
-    /// None when the file names no moment; what it holds is kept (PF-8).
+    /// None when the file names no moment; what it holds is kept.
     pub created: Option<Timestamp>,
     pub default_mode: WritingMode,
     pub primary_count: CountBasis,
@@ -90,13 +90,13 @@ pub struct Manifest {
     pub manuscript: ItemId,
     pub research: ItemId,
     pub trash: ItemId,
-    /// Whether the project uses the application's typing-assist defaults (§15).
+    /// Whether the project uses the application's typing-assist defaults.
     pub use_app_assists: bool,
-    /// Project-level typing-assist overrides, applied when `use_app_assists` is false (§15).
+    /// Project-level typing-assist overrides, applied when `use_app_assists` is false.
     pub assists: Option<AssistSettings>,
-    /// Manuscript and session targets (§10.2, §19.4).
+    /// Manuscript and session targets.
     pub targets: ProjectTargets,
-    /// The renamable titles of the label and status fields (MD-2).
+    /// The renamable titles of the label and status fields.
     pub label_title: String,
     pub status_title: String,
     pub labels: Vec<Label>,
@@ -168,7 +168,7 @@ impl Manifest {
         }
     }
 
-    /// The effective typing-assist settings for this project (§15): the
+    /// The effective typing-assist settings for this project: the
     /// application's when `use_app_assists` is on, otherwise the project's
     /// overrides.
     pub fn effective_assists(&self, app: &AssistSettings) -> AssistSettings {
@@ -254,7 +254,7 @@ impl Manifest {
             .expect("a free name")
     }
 
-    /// The colour a new label or keyword takes (MD-1, MD-4): the first of
+    /// The colour a new label or keyword takes: the first of
     /// its [`value_colors`] that no value of `kind` has, else the next in turn.
     pub fn fresh_color(&self, kind: ValueKind) -> &'static str {
         let palette = value_colors(kind);
@@ -402,7 +402,7 @@ fn write_rows<'a>(
     let old: Vec<(String, Table)> = rows(d, key).map(|(id, t)| (id, t.clone())).collect();
     // Tables are written in the order of the positions they were read at, so
     // every row takes the place where the array began and keeps its turn
-    // when the rows were reordered (MD-1).
+    // when the rows were reordered.
     let at = old.iter().filter_map(|(_, t)| t.position()).min();
     let mut out = ArrayOfTables::new();
     for (id, fields) in entries {

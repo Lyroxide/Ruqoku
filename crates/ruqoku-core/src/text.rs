@@ -1,8 +1,7 @@
 //! Character classes and grapheme utilities shared by every layer.
 //!
 //! Grapheme boundaries come from one place (ICU4X) so that the document
-//! model, counting and the text engine always agree on what a character is
-//! (ED-13, ED-47, Appendix D).
+//! model, counting and the text engine always agree on what a character is.
 
 use icu_properties::props::{BinaryProperty, Emoji, EmojiPresentation, Script};
 use icu_properties::{CodePointMapData, CodePointSetData};
@@ -80,7 +79,7 @@ pub fn is_boundary(s: &str, off: usize) -> bool {
     off == 0 || boundaries_after_start(s).take_while(|&b| b <= off).any(|b| b == off)
 }
 
-/// Appendix A, class *Kanji*: script Han, plus 〆 and ヶ.
+/// Kanji: script Han, plus 〆 and ヶ.
 pub fn is_kanji(c: char) -> bool {
     if c == '〆' || c == 'ヶ' {
         return true;
@@ -110,7 +109,7 @@ pub fn is_whitespace_cluster(g: &str) -> bool {
     !g.is_empty() && g.chars().all(is_space)
 }
 
-/// Emoji presentation, used to route a cluster to the framework's colour emoji path (TY-24).
+/// Emoji presentation, used to route a cluster to the framework's colour emoji path.
 pub fn is_emoji_cluster(g: &str) -> bool {
     let mut chars = g.chars();
     let Some(first) = chars.next() else { return false };
@@ -128,7 +127,8 @@ pub fn is_emoji_cluster(g: &str) -> bool {
     false
 }
 
-/// Punctuation for the purposes of TY-17 (no emphasis mark) and the Narou profile.
+/// Punctuation, which carries no emphasis mark: neither on screen nor in the
+/// per-character ruby the Narou profile writes for emphasis.
 pub fn is_punctuation(c: char) -> bool {
     use icu_properties::props::GeneralCategory as G;
     let gc = CodePointMapData::<G>::new().get(c);
@@ -144,10 +144,10 @@ pub fn is_punctuation(c: char) -> bool {
     ) || matches!(c, '…' | '‥' | '―' | '—' | '・')
 }
 
-/// Appendix A: closing brackets (line-start prohibited).
+/// Closing brackets (line-start prohibited).
 pub const CLOSING_BRACKETS: &[char] =
     &['）', '〕', '］', '｝', '〉', '》', '」', '』', '】', '〙', '〗', '〟', '’', '”', '｠', '»', ')', ']', '}'];
-/// Appendix A: opening brackets (line-end prohibited).
+/// Opening brackets (line-end prohibited).
 pub const OPENING_BRACKETS: &[char] =
     &['（', '〔', '［', '｛', '〈', '《', '「', '『', '【', '〘', '〖', '〝', '‘', '“', '｟', '«', '(', '[', '{'];
 
@@ -164,7 +164,7 @@ fn ends_sentence(c: char) -> bool {
 }
 
 /// The sentence of a paragraph holding byte offset `off`, for focus-mode
-/// dimming (FM-4). A sentence ends after `。`, `！`, `？` and the like outside
+/// dimming. A sentence ends after `。`, `！`, `？` and the like outside
 /// brackets, with the closing brackets and further ends that follow. A quote
 /// that ends in one, such as `「はい。」`, ends a sentence only where an
 /// opening bracket, a space or the paragraph's end follows, so that
@@ -215,7 +215,7 @@ pub enum Strictness {
     Loose,
 }
 
-/// Appendix A, line-start prohibited (行頭禁則).
+/// Whether `c` may not start a line (行頭禁則).
 pub fn is_line_start_prohibited(c: char, strictness: Strictness) -> bool {
     if is_closing_bracket(c) {
         return true;
@@ -283,17 +283,17 @@ pub fn is_line_start_prohibited(c: char, strictness: Strictness) -> bool {
     false
 }
 
-/// Appendix A, line-end prohibited (行末禁則).
+/// Whether `c` may not end a line (行末禁則).
 pub fn is_line_end_prohibited(c: char) -> bool {
     is_opening_bracket(c)
 }
 
-/// Appendix A, inseparable (分離禁止).
+/// Whether a line may not break between two of `c` (分離禁止).
 pub fn is_inseparable(c: char) -> bool {
     matches!(c, '…' | '‥' | '―' | '—')
 }
 
-/// Appendix A, hanging (ぶら下げ).
+/// Whether `c` may hang past the end of a line (ぶら下げ).
 pub fn is_hanging(c: char) -> bool {
     matches!(c, '、' | '。' | '，' | '．')
 }

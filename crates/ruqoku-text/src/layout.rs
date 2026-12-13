@@ -1,8 +1,8 @@
-//! Paragraph layout (§5.4, §20.3), in axis-neutral coordinates.
+//! Paragraph layout, in axis-neutral coordinates.
 //!
 //! *Inline* runs along the line, *block* across lines. Line `i` occupies the
 //! band `[i·pitch, (i+1)·pitch)`; its em box is the end of the band and the
-//! gap before it holds ruby and emphasis marks (TY-3, TY-30). Only the painter
+//! gap before it holds ruby and emphasis marks. Only the painter
 //! maps to screen coordinates:
 //!
 //! | mode       | x                | y              |
@@ -30,11 +30,11 @@ use crate::shaping::{Dir, SGlyph, ShapeCache};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     pub mode: WritingMode,
-    /// The primary face first, then the fallback chain (§18.6).
+    /// The primary face first, then the fallback chain.
     pub chain: Vec<FaceId>,
     pub size: f32,
     pub pitch: f32,
-    /// Letter spacing in em (TY-5).
+    /// Letter spacing in em.
     pub letter_spacing: f32,
     /// Line length along the inline axis, in pixels.
     pub line_length: f32,
@@ -44,19 +44,19 @@ pub struct Style {
     pub standard_mark: ExplicitMark,
 }
 
-/// The size below which ruby over small text is raised (TY-30).
+/// The size below which ruby over small text is raised.
 pub const RUBY_LEAST: f32 = 10.0;
 
 impl Style {
     pub fn vertical(&self) -> bool {
         self.mode == WritingMode::Vertical
     }
-    /// The gap between lines that holds annotations (TY-30).
+    /// The gap between lines that holds annotations.
     pub fn gap(&self) -> f32 {
         (self.pitch - self.size).max(0.0)
     }
-    /// Ruby and emphasis size: half the base, confined to the gap (TY-14,
-    /// TY-30). Over small text it is raised toward [`RUBY_LEAST`], but never
+    /// Ruby and emphasis size: half the base, confined to the gap. Over
+    /// small text it is raised toward [`RUBY_LEAST`], but never
     /// past 60% of the base, so a reading stays legible on screen and still
     /// reads as a reading.
     pub fn ruby_size(&self) -> f32 {
@@ -81,15 +81,15 @@ impl Style {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum GlyphKind {
-    /// The framework's glyph call; `(inline, block)` is the paint origin (AR-11).
+    /// The framework's glyph call; `(inline, block)` is the paint origin.
     Upright,
     /// Rotated 90° clockwise; `(inline, block)` is the pen origin on the
-    /// baseline, the outline mapping `(gx, gy) → (inline + gx·s, block − gy·s)` (AR-12).
+    /// baseline, the outline mapping `(gx, gy) → (inline + gx·s, block − gy·s)`.
     Sideways,
-    /// A colour emoji cluster, with its text, in a one-em cell at `(inline, block)`
-    /// (TY-24). The text is carried because ruby glyphs come from the reading.
+    /// A colour emoji cluster, with its text, in a one-em cell at `(inline, block)`.
+    /// The text is carried because ruby glyphs come from the reading.
     Emoji(Arc<str>),
-    /// A missing-glyph box for this character (TY-23).
+    /// A missing-glyph box for this character.
     Tofu(char),
 }
 
@@ -122,7 +122,7 @@ pub struct ClusterBox {
     pub line: u32,
     pub inline0: f32,
     pub inline1: f32,
-    /// Horizontal-in-vertical digit: its block range in reading order (ED-52).
+    /// Horizontal-in-vertical digit: its block range in reading order.
     pub tcy: Option<(f32, f32)>,
 }
 
@@ -554,7 +554,7 @@ struct Unit {
     clusters: Range<usize>,
     /// The advance inside a line, where any ruby overhang applies.
     adv: f32,
-    /// How far a ruby overhangs the unit before and the unit after it (TY-15).
+    /// How far a ruby overhangs the unit before and the unit after it.
     /// Each is given back to the advance where that side is a line edge.
     before: f32,
     after: f32,
@@ -602,7 +602,7 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
             let base_adv: f32 = (i..end).map(cadv).sum();
             let ruby_adv: f32 = rs.adv.iter().sum();
             let unit = base_adv.max(ruby_adv);
-            // TY-11: a reading too long for the line is squeezed or cut, never the base.
+            // A reading too long for the line is squeezed or cut, never the base.
             if base_adv <= style.line_length || end - i < 2 {
                 let fit = fit_ruby(&rs.adv, 0..rs.n(), style.line_length);
                 units.push(Unit::new(
@@ -664,7 +664,7 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
     units
 }
 
-/// Whether ruby may overhang this character (TY-15, JLREQ §3.3): kana,
+/// Whether ruby may overhang this character (JLREQ §3.3): kana,
 /// small kana and the prolonged sound mark, whose reading can't be taken for
 /// the neighbour's own; and full-width brackets, commas and full stops, on
 /// either side of the base: inside a pair the reading crosses the bracket's
@@ -679,12 +679,12 @@ fn takes_overhang(c: char) -> bool {
     full_width && (text::is_opening_bracket(c) || text::is_closing_bracket(c) || text::is_hanging(c))
 }
 
-/// Whether a cluster carries its emphasis span's mark (TY-17).
+/// Whether a cluster carries its emphasis span's mark.
 fn carries_mark(g: &str) -> bool {
     !text::is_whitespace_cluster(g) && !g.chars().next().is_some_and(text::is_punctuation)
 }
 
-/// TY-15: a ruby longer than its base overhangs each neighbour that takes it
+/// A ruby longer than its base overhangs each neighbour that takes it
 /// by up to one ruby character, centred on the base as before; only what the
 /// neighbours can't take widens the base. A neighbour that is another ruby's
 /// base or carries an emphasis mark takes none, and one between two rubies is
@@ -829,7 +829,7 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
         let mut pen = 0.0;
         let mut i = start;
         while i < n {
-            // A ruby overhangs nothing across a line edge (TY-15), so the first
+            // A ruby overhangs nothing across a line edge, so the first
             // unit has its start side back, and each unit must fit with its end
             // side back in case it is the last.
             let lead = if i == start { units[i].before } else { 0.0 };
@@ -907,7 +907,7 @@ fn position(
                     pen += u.adv;
                 }
                 UKind::Ruby { span: si, ruby, part, base_adv, ruby_adv, compress, truncated } => {
-                    // TY-15: the reading is centred on its base and reaches
+                    // The reading is centred on its base and reaches
                     // over the neighbours by `before` and `after`, except
                     // across a line edge, where it is flush with the line.
                     let full = u.adv + u.before + u.after;
@@ -1003,7 +1003,7 @@ fn position(
         let ch = m.char();
         let Some((face, gid)) = faces.iter().find_map(|f| f.glyph_for(ch).map(|g| (f, g))) else { continue };
         let ext = face.font.glyph_metrics().extents(read_fonts::types::GlyphId::new(gid));
-        // TY-17: a sesame's teardrop is as heavy as a stroke of the text at
+        // A sesame's teardrop is as heavy as a stroke of the text at
         // the ruby's size, so it is set a fifth smaller, about the same centre.
         let mark_size = if matches!(m, ExplicitMark::SesameFilled | ExplicitMark::SesameOpen) {
             ruby_size * 0.8
@@ -1074,7 +1074,7 @@ impl ParagraphLayout {
         self.lines.len().max(1)
     }
 
-    /// Total block extent (TY-3: a constant pitch).
+    /// Total block extent: lines at a constant pitch, whatever ruby they carry.
     pub fn extent(&self) -> f32 {
         self.line_count() as f32 * self.pitch
     }
@@ -1124,7 +1124,7 @@ impl ParagraphLayout {
         mk(c.line as usize, c.inline0, None)
     }
 
-    /// The offset nearest a point (§20.3 "point to offset").
+    /// The offset nearest a point.
     pub fn hit(&self, inline: f32, block: f32) -> (usize, Affinity) {
         let line = ((block / self.pitch).floor().max(0.0) as usize).min(self.line_count() - 1);
         self.hit_line(line, inline, Some(block))
@@ -1159,7 +1159,7 @@ impl ParagraphLayout {
         (last.end as usize, if is_last_line { Affinity::Downstream } else { Affinity::Upstream })
     }
 
-    /// The ruby box under a point, if any (ED-15).
+    /// The ruby box under a point, if any.
     pub fn ruby_at(&self, inline: f32, block: f32) -> Option<usize> {
         self.rubies
             .iter()
@@ -1336,7 +1336,7 @@ mod tests {
             let l = e.layout(&p, &st);
             assert_extents(mode, ruby_extents(&l, &p, 0), ((25.0, 65.0), (20.0, 70.0)), "kanji, then kana");
             assert!(close(l.clusters[3].inline0, 65.0), "{mode:?}: が sits under the overhang: {:?}", l.clusters);
-            // ヶ counts as kanji (Appendix A).
+            // ヶ counts as kanji.
             let p = notation::read_paragraph("一ヶ｜月《つきつき》");
             let l = e.layout(&p, &st);
             assert_extents(mode, ruby_extents(&l, &p, 0), ((50.0, 70.0), (40.0, 80.0)), "after ヶ");

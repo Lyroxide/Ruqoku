@@ -1,4 +1,4 @@
-//! The one allow-list a saved page passes through (SP-3, SP-8): when it is
+//! The one allow-list a saved page passes through: when it is
 //! captured, and again every time it is loaded, so that the two can never
 //! disagree and a `page.html` edited by hand loads nothing either.
 
@@ -11,7 +11,7 @@ use ammonia::{Builder, UrlRelative};
 use super::WebUrl;
 use crate::project::AssetName;
 
-/// Where a saved page's pictures are, beside `page.html` (§19.2).
+/// Where a saved page's pictures are, beside `page.html`.
 pub const ASSETS: &str = "assets";
 
 /// Elements whose content goes with them, rather than being kept as text.
@@ -62,11 +62,11 @@ static BUILDER: LazyLock<Builder<'static>> = LazyLock::new(|| {
 });
 
 /// A saved page with nothing left that runs, styles, loads or submits
-/// anything (SP-3, SP-8): only structural and text elements, lists,
+/// anything: only structural and text elements, lists,
 /// tables, headings, quotations, code, links and pictures. A link keeps its
 /// address only when it is an absolute `http` or `https` one, and a picture
 /// its source only when it is `assets/<plain name>`, a file of the item's
-/// own (SP-6).
+/// own.
 pub fn sanitize_saved_page(html: &str) -> String {
     BUILDER.clean(html).to_string()
 }

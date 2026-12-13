@@ -1,4 +1,4 @@
-//! "Add web page…" (RS-6): asks for the address of the page to add.
+//! "Add web page…": asks for the address of the page to add.
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::ButtonVariants;
@@ -66,7 +66,7 @@ impl WebPrompt {
         self.invalid
     }
 
-    /// Adds the page at the address typed, when it is one (SP-2).
+    /// Adds the page at the address typed, when it is one.
     pub fn add(&mut self, cx: &mut Context<Self>) {
         match WebUrl::from_input(&self.input.read(cx).value()) {
             Some(url) => cx.emit(WebPromptEvent::Add(url)),

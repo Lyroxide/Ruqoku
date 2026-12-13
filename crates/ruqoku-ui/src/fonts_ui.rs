@@ -1,5 +1,4 @@
-//! Imported & system font lifecycle, catalogue global, and picker helpers
-//! (FN-4..FN-7, FN-11..FN-17).
+//! Imported & system font lifecycle, catalogue global, and picker helpers.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -21,7 +20,7 @@ use crate::scale::TypeScale;
 use crate::theme::Chrome;
 
 /// Application-wide state for the background OS system-font catalogue and
-/// font startup/fallback notices (FN-7, FN-12, FN-16).
+/// font startup/fallback notices.
 #[derive(Default)]
 pub struct SystemCatalogue {
     pub catalogue: SystemFontCatalogue,
@@ -29,14 +28,14 @@ pub struct SystemCatalogue {
     pub loaded: bool,
     /// Queued `(message, is_error)` notices waiting to be shown on the workspace.
     pub pending_notices: Vec<(String, bool)>,
-    /// System font IDs already reported missing once in this launch (FN-16).
+    /// System font IDs already reported missing once in this launch.
     pub reported_missing: HashSet<FamilyId>,
     pub generation: u64,
 }
 
 impl Global for SystemCatalogue {}
 
-/// Scans `paths::fonts_dir()` at startup without blocking launch (FN-7),
+/// Scans `paths::fonts_dir()` at startup without blocking launch,
 /// registering every valid imported family and queuing notices for any
 /// unreadable or invalid font files.
 pub fn init_imported_fonts(cx: &mut App) {
@@ -55,7 +54,7 @@ pub fn init_imported_fonts(cx: &mut App) {
     }
 }
 
-/// Starts a background scan of the OS system-font catalogue (FN-12).
+/// Starts a background scan of the OS system-font catalogue.
 /// Called after launch and whenever the Settings page is opened.
 pub fn refresh_system_catalogue(cx: &mut App) {
     let generation = {
@@ -74,7 +73,7 @@ pub fn refresh_system_catalogue(cx: &mut App) {
 
 /// Installs a scanned `SystemFontCatalogue` (ignoring stale scans if
 /// `generation` does not match), registers any configured system fonts, and
-/// emits a one-time notice if a configured system font is missing (FN-12, FN-16).
+/// emits a one-time notice if a configured system font is missing.
 pub fn apply_system_catalogue(catalogue: SystemFontCatalogue, generation: Option<u64>, cx: &mut App) {
     if let Some(g) = generation
         && cx.try_global::<SystemCatalogue>().is_some_and(|s| g != s.generation)
@@ -97,7 +96,7 @@ pub fn apply_system_catalogue(catalogue: SystemFontCatalogue, generation: Option
 }
 
 /// Resolves the system fonts the settings and the focus-mode presets name
-/// against the loaded `SystemFontCatalogue` (FN-13, FN-16, FM-4).
+/// against the loaded `SystemFontCatalogue`.
 pub fn resolve_configured_system_fonts(cx: &mut App) {
     let (mut fonts, registry, lang) = {
         let cfg = cx.global::<EditorConfig>();
@@ -146,8 +145,8 @@ pub fn drain_font_notices(cx: &mut App) -> Vec<(String, bool)> {
 }
 
 /// Registers an installed system font chosen in a picker, validating it on
-/// selection (FN-6), directly from its installed path without copying
-/// (FN-13). Returns its id, for the caller to set.
+/// selection, directly from its installed path without copying.
+/// Returns its id, for the caller to set.
 pub fn register_system_font(entry: &SystemFontEntry, cx: &mut App) -> Result<(FamilyId, FontValidation), FontError> {
     if let Err(e) = &entry.readable {
         return Err(match e {
@@ -175,7 +174,7 @@ pub fn register_system_font(entry: &SystemFontEntry, cx: &mut App) -> Result<(Fa
     Ok((id, validation))
 }
 
-/// Formats FN-6 validation warnings/notes in localized text.
+/// Formats font validation warnings and notes in localized text.
 pub fn validation_messages(v: &FontValidation, lang: Lang) -> Vec<(IssueSeverity, String)> {
     v.issues().into_iter().map(|issue| (issue.severity(), lang.t(issue.key()))).collect()
 }
@@ -207,8 +206,8 @@ pub fn display_family_id(id: &FamilyId, registry: &FontRegistry) -> String {
 }
 
 /// Ensures the font `id` is loaded and registered with GPUI so a Settings
-/// preview renders in that typeface (FN-5). Of the system fonts, call it only
-/// for the selected one (FN-17).
+/// preview renders in that typeface. Of the system fonts, call it only
+/// for the selected one.
 pub fn ensure_gpui_family(id: &FamilyId, cx: &mut App) -> Option<String> {
     let fonts = cx.global::<EditorConfig>().engine().fonts.clone();
     if let Some(face) = fonts.faces().into_iter().find(|f| &f.family == id) {
@@ -224,7 +223,7 @@ pub fn ensure_gpui_family(id: &FamilyId, cx: &mut App) -> Option<String> {
     Some(private_name)
 }
 
-/// Renders a Japanese preview line in both horizontal and vertical modes (FN-5).
+/// Renders a Japanese preview line in both horizontal and vertical modes.
 pub fn render_dual_preview(c: &Chrome, family_override: Option<String>, lang: Lang) -> impl IntoElement {
     let sample = lang.t("fonts.preview_sample");
     let v_chars: Vec<String> = sample.chars().take(6).map(|ch| ch.to_string()).collect();
@@ -272,7 +271,7 @@ pub fn render_dual_preview(c: &Chrome, family_override: Option<String>, lang: La
         )
 }
 
-/// Checks whether a path has one of the font extensions accepted by FN-4.
+/// Checks whether a path has one of the font extensions Add font accepts.
 pub fn is_supported_font_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

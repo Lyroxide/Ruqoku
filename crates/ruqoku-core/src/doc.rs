@@ -1,11 +1,11 @@
-//! The in-memory document model (§5.1): paragraphs of base text with spans.
+//! The in-memory document model: paragraphs of base text with spans.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use crate::text::{self, CLOSE_RUBY, OPEN_RUBY};
 
-/// One of the ten explicit emphasis marks of TY-18.
+/// One of the ten explicit emphasis marks: five shapes, each filled and open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExplicitMark {
@@ -54,7 +54,8 @@ impl ExplicitMark {
         Self::ALL.into_iter().find(|m| m.char() == c)
     }
 
-    /// Recognises a ruby text that consists of exactly one mark character (§5.2 rule 7).
+    /// Recognises a ruby text that consists of exactly one mark character,
+    /// which reads as emphasis with that mark rather than as ruby.
     pub fn from_ruby_text(s: &str) -> Option<Self> {
         let mut it = s.chars();
         let c = it.next()?;
@@ -170,7 +171,7 @@ impl Paragraph {
     }
 
     /// Extracts the sub-paragraph `range` (spans clipped; a clipped ruby is dropped,
-    /// because a reading is never divided — §5.1 "Copy or cut part of the text").
+    /// because a reading is never divided).
     pub fn slice(&self, range: Range<usize>) -> Paragraph {
         let mut spans = Vec::new();
         for s in &self.spans {
@@ -188,10 +189,10 @@ impl Paragraph {
         Paragraph { text: self.text[range].to_string(), spans }
     }
 
-    /// Restores every invariant of §5.1: spans sorted, non-empty, non-overlapping,
-    /// on grapheme boundaries, representable (ED-48), valid ruby text (ED-4),
-    /// single-mark ruby read as emphasis (§5.2 rule 7) and touching same-mark
-    /// emphasis merged (ED-2).
+    /// Restores every span invariant: spans sorted, non-empty, non-overlapping,
+    /// on grapheme boundaries, representable, valid ruby text,
+    /// single-mark ruby read as emphasis and touching same-mark
+    /// emphasis merged.
     pub fn normalize(&mut self) {
         let text = &self.text;
         let len = text.len();
@@ -386,7 +387,7 @@ impl Pos {
 }
 
 /// A document body: one or more paragraphs. Paragraphs are shared (`Arc`) so
-/// that snapshots for undo and saving are cheap (AR-25).
+/// that snapshots for undo and saving are cheap.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
     paras: Vec<Arc<Paragraph>>,

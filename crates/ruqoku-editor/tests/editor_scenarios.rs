@@ -1811,7 +1811,7 @@ fn marks_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
     }
 }
 
-/// AC-5: a screen reader finds the editor as a multi-line text field that
+/// A screen reader finds the editor as a multi-line text field that
 /// holds the base text of every document shown, and has the focus.
 #[gpui::test]
 fn the_editor_is_a_text_field_for_assistive_technology(cx: &mut TestAppContext) {

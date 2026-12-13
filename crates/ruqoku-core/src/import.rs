@@ -1,4 +1,4 @@
-//! Importing text files (§13.5, EX-10 to EX-12, EX-14).
+//! Importing text files.
 //!
 //! A file is decoded (UTF-8, UTF-16 or Shift_JIS), read in the notation of
 //! the site it comes from, optionally cut into several documents at
@@ -13,11 +13,11 @@ use crate::doc::{Document, ExplicitMark, Mark, Paragraph, Span, SpanKind};
 use crate::notation;
 use crate::text::{is_kana, is_kanji};
 
-/// The notation a file is written in (EX-14).
+/// The notation a file is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
-    /// Ruqoku's own notation, which カクヨム accepts (§5.2).
+    /// Ruqoku's own notation, which カクヨム accepts.
     #[default]
     Canonical,
     /// 小説家になろう.
@@ -40,12 +40,12 @@ pub const DEFAULT_NUMBERED_TITLE: &str = "{title} {n}";
 #[derive(Clone, Debug)]
 pub struct Options {
     pub source: Source,
-    /// A run of single characters each with the ruby `・` becomes emphasis (EX-12).
+    /// A run of single characters each with the ruby `・` becomes emphasis.
     pub middle_dot_emphasis: bool,
-    /// Lines matching this start a new document titled with the line (EX-11).
+    /// Lines matching this start a new document titled with the line.
     pub separator: Option<Regex>,
-    /// Template for numbering unnamed parts after a symbol-only separator
-    /// (EX-11, ED-43), replacing `{title}` and `{n}`. Defaults to `"{title} {n}"`.
+    /// Template for numbering unnamed parts after a symbol-only separator,
+    /// replacing `{title}` and `{n}`. Defaults to `"{title} {n}"`.
     pub numbered_title: String,
 }
 
@@ -67,7 +67,7 @@ impl Options {
     }
 }
 
-/// Where a file is cut into several documents (EX-11).
+/// Where a file is cut into several documents.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Split {
@@ -99,7 +99,7 @@ impl Split {
 const EPISODES: &str = r"^\s*第[0-9０-９〇一二三四五六七八九十百千万]+話";
 const ASTERISKS: &str = r"^\s*[＊*](\s*[＊*])*\s*$";
 
-/// What the import dialog asks (EX-11, EX-12, EX-14). A project keeps the
+/// What the import dialog asks. A project keeps the
 /// last choice for its next import.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -168,7 +168,7 @@ pub enum Encoding {
     ShiftJis,
 }
 
-/// Decodes a file (EX-10): a byte order mark decides; otherwise valid
+/// Decodes a file: a byte order mark decides; otherwise valid
 /// UTF-8 is UTF-8, text with many zero bytes is UTF-16, and the rest is
 /// read as Shift_JIS. Line endings become line feeds.
 pub fn decode(bytes: &[u8]) -> (String, Encoding) {
@@ -223,7 +223,7 @@ fn plausibility(s: &str) -> f32 {
     if all == 0 { 0.0 } else { good as f32 / all as f32 }
 }
 
-/// Whether import reads a file (EX-10): one named `.txt`, in any case.
+/// Whether import reads a file: one named `.txt`, in any case.
 pub fn is_text_file(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))
 }
@@ -235,7 +235,7 @@ pub fn file_name(path: &Path) -> String {
 /// A file chosen for import, as read from disk.
 pub struct TextFile {
     pub name: String,
-    /// The title of its first document: the name without its extension (EX-10).
+    /// The title of its first document: the name without its extension.
     pub title: String,
     /// Its text, decoded, and how; or why it could not be read.
     pub read: Result<(String, Encoding), String>,
@@ -255,12 +255,12 @@ pub struct Imported {
     pub doc: Document,
 }
 
-/// Reads decoded text into documents (EX-10, EX-11). The first takes
+/// Reads decoded text into documents. The first takes
 /// `title`, the file name; with a separator, each matching line titles the
 /// document that follows it, and an empty part before the first is dropped.
 /// A separator line with no letters or digits, such as `＊＊＊`, gives no
-/// title: its document is numbered after the file, as a split names one
-/// (ED-43), and is dropped when empty. Blank lines next to a separator
+/// title: its document is numbered after the file, as a split names one,
+/// and is dropped when empty. Blank lines next to a separator
 /// belong to neither document.
 pub fn read(text: &str, title: &str, o: &Options) -> Vec<Imported> {
     struct Part<'a> {
@@ -355,7 +355,7 @@ fn closing(c: char) -> char {
     }
 }
 
-/// Reads one line in 小説家になろう's notation (EX-14): `｜base《ruby》`
+/// Reads one line in 小説家になろう's notation: `｜base《ruby》`
 /// and `｜base(ruby)`; bar-less `《》` after kanji only around kana;
 /// kana in parentheses directly after kanji; a bar before an opening
 /// parenthesis or `《` is an escape, as the Narou profile writes them.

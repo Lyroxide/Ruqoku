@@ -1,4 +1,4 @@
-//! Pure column configuration, sorting and tree projection for the Outline view (§6.3).
+//! Pure column configuration, sorting and tree projection for the Outline view.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::project::{CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomValue, ItemId, Project};
 use crate::timestamp::{Day, Timestamp};
 
-/// A column of the Outline table (§6.3, OL-1, MD-7).
+/// A column of the Outline table.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OutlineColumn {
     Title,
@@ -206,7 +206,7 @@ impl OutlineColumn {
     }
 }
 
-/// Visibility and width of one column in [`OutlineConfig`] (OL-1).
+/// Visibility and width of one column in [`OutlineConfig`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnSpec {
     pub column: OutlineColumn,
@@ -250,7 +250,7 @@ fn deserialize_columns<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ColumnSpec
     Ok(cols)
 }
 
-/// Per-project column configuration for the Outline view (OL-1).
+/// Per-project column configuration for the Outline view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutlineConfig {
@@ -403,7 +403,7 @@ pub struct OutlineSort {
 
 impl OutlineSort {
     /// Cycles click-to-sort state on `clicked`: none or other column -> ascending ->
-    /// descending -> none (manuscript order, OL-4).
+    /// descending -> none (manuscript order).
     pub fn cycle(current: Option<OutlineSort>, clicked: OutlineColumn) -> Option<OutlineSort> {
         match current {
             Some(s) if s.column == clicked => match s.direction {
@@ -436,7 +436,7 @@ pub struct OutlineRow {
     pub total_target: usize,
 }
 
-/// Footer totals across every item in the subject, counted once each (OL-6).
+/// Footer totals across every item in the subject, counted once each.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OutlineTotals {
     pub item_count: usize,
@@ -510,7 +510,7 @@ impl<'a> ProjectionAcc<'a> {
     }
 }
 
-/// Projects `subject` into visible rows, totals, item inventory and reorder target (§6.3).
+/// Projects `subject` into visible rows, totals, item inventory and reorder target.
 pub fn build_projection(
     project: &Project,
     subject: &[ItemId],
@@ -550,7 +550,7 @@ pub fn build_projection(
     }
 }
 
-/// Projects a flat list of collection members into Outline rows and totals (§3.4, CL-5, OL-6).
+/// Projects a flat list of collection members into Outline rows and totals.
 /// Every row has `depth = 0`, `has_children = false`, `expanded = false`, and
 /// `total_chars == own_chars` because collection subjects do not pull in descendants.
 pub fn build_flat_projection(

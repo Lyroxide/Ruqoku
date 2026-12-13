@@ -24,11 +24,11 @@ pub struct Command {
     pub id: &'static str,
     /// The catalogue key of its name.
     pub label: &'static str,
-    /// Where it applies, which the shortcut editor shows and binds in
-    /// (SH-20). Its default keys are in this scope, or for an editor command
+    /// Where it applies, which the shortcut editor shows and binds in.
+    /// Its default keys are in this scope, or for an editor command
     /// in one of the editor's writing modes.
     pub scope: Scope,
-    /// Whether the command palette lists it (SH-11). Caret movement and keys
+    /// Whether the command palette lists it. Caret movement and keys
     /// that only mean something inside one control are left out.
     pub palette: bool,
     defaults: Defaults,

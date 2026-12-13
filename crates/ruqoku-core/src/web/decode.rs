@@ -1,4 +1,4 @@
-//! A page's bytes as text (RS-10): the encoding is taken from a byte-order
+//! A page's bytes as text: the encoding is taken from a byte-order
 //! mark, then the HTTP charset, then the page's own declaration, and is
 //! guessed from the bytes only when none of them names one.
 
@@ -27,7 +27,7 @@ pub fn decode(bytes: &[u8], content_type: Option<&str>, host: Option<&str>) -> S
 }
 
 fn guess(bytes: &[u8], host: Option<&str>) -> &'static Encoding {
-    // ISO-2022-JP is guessed too: a saved page never runs scripts (SP-2),
+    // ISO-2022-JP is guessed too: a saved page never runs scripts,
     // so the escape sequences browsers fear cannot reach any.
     let mut d = EncodingDetector::new(Iso2022JpDetection::Allow);
     d.feed(&bytes[..bytes.len().min(GUESS)], true);

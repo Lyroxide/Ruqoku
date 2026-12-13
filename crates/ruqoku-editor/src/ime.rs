@@ -1,9 +1,9 @@
-//! The composed text the input method sees (IM-8, AR-15, AR-16).
+//! The composed text the input method sees.
 //!
 //! During a composition every query is answered against the document with
 //! the marked text in place of the range it replaces; the document itself is
 //! unchanged until commit. Offsets are UTF-16 code units in the focused
-//! document only (IM-9), paragraphs joined by a line feed.
+//! document only, paragraphs joined by a line feed.
 
 use std::ops::Range;
 
@@ -21,7 +21,7 @@ pub struct Composition {
     /// follows the marked text.
     pub through: Option<Pos>,
     pub text: String,
-    /// The platform's selection inside the marked text, in bytes (the active clause, IM-2).
+    /// The platform's selection inside the marked text, in bytes: the clause being converted.
     pub selected: Option<Range<usize>>,
 }
 

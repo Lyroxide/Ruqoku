@@ -1,6 +1,8 @@
-//! The editing engine: every text change is a [`replace`] that follows the
-//! span rules of §5.1 ("How edits affect spans"), and produces a [`Change`]
-//! that can be applied in either direction.
+//! The editing engine: every text change is a [`replace`], which keeps the
+//! spans valid and produces a [`Change`] that can be applied in either
+//! direction. Text typed strictly inside a span joins it, text at an edge
+//! stays outside, and a ruby that an edit would divide is removed while its
+//! base text stays.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -14,7 +16,8 @@ use crate::text;
 pub enum InsertMode {
     /// Typed text or an IME commit: plain text that joins a host span.
     Typed,
-    /// Pasted structured content: §5.1 "Paste inside".
+    /// Pasted structured content. Pasted into a ruby, it joins the base as
+    /// plain text; anywhere else it keeps its own spans.
     Paste,
 }
 
@@ -210,7 +213,7 @@ fn shift(spans: &[Span], by: usize) -> impl Iterator<Item = Span> + '_ {
 }
 
 /// Replaces `range` with `frag` (one or more paragraphs; `[""]` for a pure
-/// deletion, `["", ""]` for a paragraph break) following the span rules of §5.1.
+/// deletion, `["", ""]` for a paragraph break), keeping the spans valid.
 pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: InsertMode) -> Edit {
     let (a, b) = if range.start <= range.end { (range.start, range.end) } else { (range.end, range.start) };
     let a = doc.clamp(a);
@@ -404,7 +407,7 @@ impl SpanCommandError {
     }
 }
 
-/// Where the ruby popover applies (RB-1 to RB-4).
+/// Where the ruby popover applies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RubyTarget {
     pub para: usize,
@@ -412,7 +415,7 @@ pub struct RubyTarget {
     pub existing: Option<String>,
 }
 
-/// Resolves the ruby command's target from the selection (RB-1 to RB-4).
+/// Resolves the ruby command's target from the selection.
 pub fn ruby_target(doc: &Document, sel: Range<Pos>) -> Result<RubyTarget, SpanCommandError> {
     let (a, b) = (sel.start.min(sel.end), sel.start.max(sel.end));
     if a.para != b.para {
@@ -455,7 +458,7 @@ pub fn ruby_target(doc: &Document, sel: Range<Pos>) -> Result<RubyTarget, SpanCo
     Ok(RubyTarget { para: a.para, range: r, existing })
 }
 
-/// Applies (or with empty `ruby`, removes) ruby over a target (RB-1, RB-2, RB-4, ED-2).
+/// Applies (or with empty `ruby`, removes) ruby over a target.
 pub fn apply_ruby(doc: &mut Document, target: &RubyTarget, ruby: &str) -> Result<Change, SpanCommandError> {
     let p = doc.para(target.para);
     let bounds = text::grapheme_boundaries(&p.text);
@@ -489,7 +492,7 @@ pub fn apply_ruby(doc: &mut Document, target: &RubyTarget, ruby: &str) -> Result
 #[derive(Clone, Debug, Default)]
 pub struct EmphasisOutcome {
     pub changes: Vec<Change>,
-    /// Characters carrying ruby were left out (ED-2); the UI shows a notice.
+    /// Characters carrying ruby were left out; the UI shows a notice.
     pub skipped_ruby: bool,
 }
 
@@ -520,7 +523,7 @@ fn selected_clusters(doc: &Document, a: Pos, b: Pos) -> (Vec<(usize, Range<usize
     (parts, skipped_ruby)
 }
 
-/// Toggles emphasis over a selection (RB-8): one decision for the whole
+/// Toggles emphasis over a selection: one decision for the whole
 /// selection, applied paragraph by paragraph.
 pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
     let (a, b) = (sel.start.min(sel.end), sel.start.max(sel.end));
@@ -554,7 +557,7 @@ fn emphasis_at(doc: &Document, caret: Pos) -> Option<Span> {
     doc.para(caret.para).spans.iter().find(|s| !s.kind.is_ruby() && s.start <= caret.off && caret.off <= s.end).cloned()
 }
 
-/// Removes the emphasis span containing the caret (RB-9).
+/// Removes the emphasis span containing the caret.
 pub fn remove_emphasis_at(doc: &mut Document, caret: Pos) -> Option<Change> {
     let s = emphasis_at(doc, caret)?;
     let spans = doc.para(caret.para).spans.iter().filter(|x| **x != s).cloned().collect();
@@ -562,7 +565,7 @@ pub fn remove_emphasis_at(doc: &mut Document, caret: Pos) -> Option<Change> {
 }
 
 /// Gives `mark` to the selection, or with an empty selection to the span at
-/// the caret (RB-11).
+/// the caret.
 pub fn set_emphasis_mark(doc: &mut Document, sel: Range<Pos>, mark: Mark) -> EmphasisOutcome {
     let (a, b) = (sel.start.min(sel.end), sel.start.max(sel.end));
     let mut out = EmphasisOutcome::default();
@@ -593,7 +596,7 @@ pub fn set_emphasis_mark(doc: &mut Document, sel: Range<Pos>, mark: Mark) -> Emp
     out
 }
 
-/// Format paragraph indentation (TA-11) over paragraphs `paras`.
+/// Format paragraph indentation over paragraphs `paras`.
 /// Returns the changes, one per paragraph changed, and `sel` mapped through
 /// them (a selection keeps an indent added at its edges inside it).
 pub fn format_indentation(

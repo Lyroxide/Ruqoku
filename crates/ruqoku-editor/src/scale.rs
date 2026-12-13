@@ -1,8 +1,8 @@
-//! The interface's one scale of text, icon and control sizes (§4.11). The
+//! The interface's one scale of text, icon and control sizes. The
 //! chrome takes every size from here, so a label reads the same wherever it
 //! sits, and nothing is smaller than [`SMALL`]. A test in `ruqoku-ui` reads
 //! the sources and fails on a size set any other way. The editor's text has
-//! its own sizes (§5.13), as do pictures of a page, such as a preset's
+//! its own sizes, as do pictures of a page, such as a preset's
 //! thumbnail.
 
 use gpui_kit::{Pixels, Styled, px};

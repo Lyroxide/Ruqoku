@@ -1,4 +1,4 @@
-//! The single-writer lock (AS-14).
+//! The single-writer lock.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};

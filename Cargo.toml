@@ -26,10 +26,10 @@ allow_attributes_without_reason = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
-# Output goes through tracing (AR-31).
+# Output goes through tracing.
 print_stdout = "warn"
 print_stderr = "warn"
-# process::exit skips Drop, so pending saves would never flush (AS-4).
+# process::exit skips Drop, so pending saves would never flush.
 exit = "warn"
 
 [workspace.dependencies]
@@ -61,18 +61,18 @@ blake3 = "1"
 dirs = "6"
 memmap2 = "0.9"
 fontconfig-parser = { version = "0.5", default-features = false }
-# The project folder is watched (AS-11). GPUI's components use the same version and features.
+# The project folder is watched. GPUI's components use the same version and features.
 notify = "9.0"
 # GPUI uses the same version with these features and more, so this doesn't rebuild GPUI.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
-# macOS only, with features GPUI already builds but for NSAccessibility (AC-6).
+# macOS only, with features GPUI already builds but for NSAccessibility.
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSWorkspace"] }
-# Image items are probed and decoded (RS-1, RS-5), and focus-mode backdrops are blurred (FM-4). GPUI uses the same
+# Image items are probed and decoded, and focus-mode backdrops are blurred. GPUI uses the same
 # version with these formats and more.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
-# SVG image items are drawn (RS-1, SP-8). GPUI uses the same version and features.
+# SVG image items are drawn. GPUI uses the same version and features.
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
-# Web pages are captured (RS-6 to RS-13, SP-2, SP-3). Each of these adds only crates GPUI doesn't build, and turns on
+# Web pages are captured. Each of these adds only crates GPUI doesn't build, and turns on
 # no feature of one it does, so adding them doesn't rebuild GPUI. ureq 3 would turn on percent-encoding's default
 # feature, which GPUI builds through url. html5ever is the version ammonia parses with, so both share one parser.
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }

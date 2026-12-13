@@ -160,7 +160,7 @@ fn main() -> ExitCode {
     }
 
     let mut over = 0;
-    println!("{:<72} {:>9} {:>9} {:>9}  {:>8}", "§20.11 budget", "median", "p95", "max", "budget");
+    println!("{:<72} {:>9} {:>9} {:>9}  {:>8}", "Performance budget", "median", "p95", "max", "budget");
     for r in &results {
         let (p95, max) = (r.quantile(0.95), r.quantile(1.0));
         let ok = p95 <= r.p95_budget && r.max_ceiling.is_none_or(|c| max <= c);

@@ -1,4 +1,4 @@
-//! Memory-mapped read-only font files (FN-17).
+//! Memory-mapped read-only font files.
 
 use std::fs::File;
 use std::io;
@@ -23,7 +23,7 @@ impl MappedFile {
         }
         #[allow(
             unsafe_code,
-            reason = "FN-17 requires memory-mapping font files rather than eagerly reading whole files into memory"
+            reason = "font files are memory-mapped rather than eagerly read whole into memory"
         )]
         // SAFETY: The file is opened read-only and is only accessed through `&[u8]`
         // for the lifetime of `MappedFile`. Font files in bundled, imported, and

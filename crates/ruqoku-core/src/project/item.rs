@@ -18,9 +18,9 @@ use crate::util;
 use crate::web::WebUrl;
 
 /// An item's ID: the name of its folder under `items/`, and how every other
-/// file refers to the item (PF-4). Items Ruqoku creates get a ULID, but an
-/// item loads under whatever its folder is called (PF-16), so any name that
-/// is one plain path component is an ID (SP-6). Holding one means the name
+/// file refers to the item. Items Ruqoku creates get a ULID, but an
+/// item loads under whatever its folder is called, so any name that
+/// is one plain path component is an ID. Holding one means the name
 /// was checked: it can be joined to a path and written. Cheap to clone.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId(Arc<str>);
@@ -31,7 +31,7 @@ impl ItemId {
     }
 
     /// `s` as an ID, if it can name an item folder: one plain path component
-    /// that the loader would read back (SP-6).
+    /// that the loader would read back.
     pub fn parse(s: &str) -> Option<ItemId> {
         plain_name(s).then(|| ItemId(s.into()))
     }
@@ -41,7 +41,7 @@ impl ItemId {
     }
 }
 
-/// Whether `s` is one plain path component that is not hidden (SP-6).
+/// Whether `s` is one plain path component that is not hidden.
 fn plain_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
@@ -112,11 +112,11 @@ pub enum IndentAssist {
 pub struct TrashInfo {
     pub from_parent: ItemId,
     pub from_order: String,
-    /// None when the file names no moment; what it holds is kept (PF-8).
+    /// None when the file names no moment; what it holds is kept.
     pub deleted: Option<Timestamp>,
 }
 
-/// A plain file name inside the item's own folder (SP-6): one path
+/// A plain file name inside the item's own folder: one path
 /// component, not hidden, not empty. Holding one means the name was checked.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AssetName(String);
@@ -126,19 +126,19 @@ impl AssetName {
         plain_name(s).then(|| AssetName(s.to_string()))
     }
 
-    /// The name a picture copied into the project is kept under (§19.2).
+    /// The name a picture copied into the project is kept under.
     pub(super) fn copied(format: ImageFormat) -> AssetName {
         AssetName(format!("asset.{}", format.extension()))
     }
 
     /// The name the `n`th picture of a saved page is kept under in its
-    /// `assets/` (§19.2, SP-6): a plain number, whatever the page called it.
+    /// `assets/`: a plain number, whatever the page called it.
     pub(crate) fn numbered(n: usize, format: ImageFormat) -> AssetName {
         AssetName(format!("{n:03}.{}", format.extension()))
     }
 
     /// Whether this is a name [`AssetName::numbered`] gives, so that a new
-    /// saved copy replaces only pictures an earlier one left (PF-3).
+    /// saved copy replaces only pictures an earlier one left.
     pub(crate) fn is_numbered(&self) -> bool {
         let (n, ext) = self.0.split_once('.').unwrap_or_default();
         n.len() >= 3
@@ -152,7 +152,7 @@ impl AssetName {
     }
 }
 
-/// Where an image item's picture is (§19.5, RS-2).
+/// Where an image item's picture is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImageRef {
     /// A copy in the item's own folder.
@@ -163,7 +163,7 @@ pub enum ImageRef {
 
 impl ImageRef {
     /// The `[image]` table's reference. A `file` that is not a plain name,
-    /// or a `link` that is not absolute, is none (SP-6).
+    /// or a `link` that is not absolute, is none.
     fn from_toml(t: &dyn toml_edit::TableLike) -> Option<ImageRef> {
         match t.get("file") {
             Some(file) => AssetName::parse(file.as_str()?).map(ImageRef::File),
@@ -175,22 +175,22 @@ impl ImageRef {
     }
 }
 
-/// A web-page item's `[webpage]` table (§19.5, RS-6 to RS-9).
+/// A web-page item's `[webpage]` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebPageRef {
     /// The page's address; none when the file's is not an absolute `http`
-    /// or `https` one, and the item then has no address to use (SP-2).
+    /// or `https` one, and the item then has no address to use.
     pub url: Option<WebUrl>,
     /// The title the page gave when it was last fetched.
     pub page_title: Option<String>,
     /// When the saved copy in `page.html` was made.
     pub captured: Option<Timestamp>,
-    /// The item holds the address only, with no saved copy (RS-9).
+    /// The item holds the address only, with no saved copy.
     pub bookmark_only: bool,
 }
 
 impl WebPageRef {
-    /// A page not fetched yet (RS-9).
+    /// A page not fetched yet.
     pub fn bookmark(url: WebUrl) -> WebPageRef {
         WebPageRef { url: Some(url), page_title: None, captured: None, bookmark_only: true }
     }
@@ -205,7 +205,7 @@ impl WebPageRef {
         }
     }
 
-    /// Writes the table's known keys into `tbl`, keeping the rest (PF-8).
+    /// Writes the table's known keys into `tbl`, keeping the rest.
     /// An address that could not be read is left as it was.
     fn write(&self, tbl: &mut Table) {
         if let Some(url) = &self.url {
@@ -227,7 +227,7 @@ impl WebPageRef {
     }
 }
 
-/// A finite freeform card position `(x, y)` in board logical pixels (§19.5, CD-7).
+/// A finite freeform card position `(x, y)` in board logical pixels.
 /// Rejects NaN and infinities, and normalises `-0.0` to `0.0`.
 #[derive(Clone, Copy, Debug)]
 pub struct CardPos {
@@ -275,8 +275,8 @@ impl PartialEq for CardPos {
 
 impl Eq for CardPos {}
 
-/// One item of the tree (§19.5). Only the project store changes items, so that
-/// every change is written and can be undone (TR-11).
+/// One item of the tree. Only the project store changes items, so that
+/// every change is written and can be undone.
 #[derive(Clone, Debug)]
 pub struct Item {
     pub id: ItemId,
@@ -284,21 +284,21 @@ pub struct Item {
     pub title: String,
     pub parent: Option<ItemId>,
     pub order: String,
-    /// None when the file names no moment; what it holds is kept (PF-8).
+    /// None when the file names no moment; what it holds is kept.
     pub created: Option<Timestamp>,
     pub include_in_export: bool,
     pub indent_assist: IndentAssist,
-    /// A label of the manifest, by ID (MD-1).
+    /// A label of the manifest, by ID.
     pub label: Option<String>,
-    /// A status of the manifest, by ID (MD-3).
+    /// A status of the manifest, by ID.
     pub status: Option<String>,
-    /// Keywords of the manifest, by ID (MD-4).
+    /// Keywords of the manifest, by ID.
     pub keywords: Vec<String>,
-    /// Per-document character target (TG-5, §19.5).
+    /// Per-document character target.
     pub target: Option<DocumentTarget>,
-    /// Custom field values keyed by field ID (§7.4, §19.5).
+    /// Custom field values keyed by field ID.
     pub custom: BTreeMap<String, CustomScalar>,
-    /// Freeform card positions keyed by container or collection key (§19.5, CD-7).
+    /// Freeform card positions keyed by container or collection key.
     pub card_positions: BTreeMap<String, CardPos>,
     pub trash: Option<TrashInfo>,
     /// An image item's picture; none for other kinds, and for an image item
@@ -309,7 +309,7 @@ pub struct Item {
     pub webpage: Option<WebPageRef>,
     pub(super) toml: DocumentMut,
     /// Exists in memory only: new, or recreated or recovered on load, and not
-    /// yet queued for writing (AS-20).
+    /// yet queued for writing.
     pub memory_only: bool,
 }
 
@@ -528,7 +528,7 @@ impl Item {
     }
 }
 
-/// The title to show; an empty title falls back to a placeholder (TR-2).
+/// The title to show; an empty title falls back to a placeholder.
 pub fn display_title(it: &Item, lang: Lang) -> String {
     if it.title.trim().is_empty() { lang.t("item.untitled") } else { it.title.clone() }
 }

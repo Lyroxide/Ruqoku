@@ -1,4 +1,4 @@
-//! A saved page as the web snapshot viewer shows it (RS-7): its blocks,
+//! A saved page as the web snapshot viewer shows it: its blocks,
 //! links, pictures and emphasis as Markdown, with every character of its
 //! text escaped, so that nothing in the page is read as Markdown. The
 //! viewer finds and highlights text only in Markdown, and shows each of its
@@ -22,7 +22,7 @@ const BLOCKS: &[&str] = &[
     "th", "thead", "tr", "ul",
 ];
 
-/// `page`, a saved page that passed the allow-list (SP-8), as Markdown.
+/// `page`, a saved page that passed the allow-list, as Markdown.
 /// A picture keeps its source as written; the viewer decides what loads.
 pub fn markdown(page: &str) -> PageMarkdown {
     let nodes = tree::parse(page);

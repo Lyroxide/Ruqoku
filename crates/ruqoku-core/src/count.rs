@@ -1,4 +1,4 @@
-//! Character counting (Appendix D, TG-1).
+//! Character counting.
 
 use crate::doc::{Document, Paragraph, Pos};
 use crate::text;
@@ -22,7 +22,7 @@ impl Counts {
         self.paragraphs += o.paragraphs;
         self.paper_lines += o.paper_lines;
     }
-    /// 原稿用紙換算 pages (Appendix D).
+    /// 原稿用紙換算 pages.
     pub fn paper_pages(&self) -> usize {
         self.paper_lines.div_ceil(20)
     }
@@ -34,7 +34,7 @@ impl Counts {
     }
 }
 
-/// The project's primary count (TG-2).
+/// The project's primary count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CountBasis {
     #[default]
@@ -69,7 +69,7 @@ pub fn count_document(d: &Document) -> Counts {
     c
 }
 
-/// Counts of a selection (TG-3). Partial paragraphs count their selected part.
+/// Counts of a selection. Partial paragraphs count their selected part.
 pub fn count_range(d: &Document, a: Pos, b: Pos) -> Counts {
     let (a, b) = (a.min(b), a.max(b));
     let mut c = Counts::default();

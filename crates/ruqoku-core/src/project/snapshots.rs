@@ -16,8 +16,8 @@ use crate::save_queue::{Content, SaveQueue};
 use crate::timestamp::{Day, Timestamp};
 use crate::util;
 
-/// A snapshot's ID: a ULID, which names its two files (PF-18). Holding one
-/// means the name was checked and can be joined to a path (SP-6).
+/// A snapshot's ID: a ULID, which names its two files. Holding one
+/// means the name was checked and can be joined to a path.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct SnapshotId(String);
 
@@ -54,9 +54,9 @@ impl fmt::Display for SnapshotId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotKind {
-    /// Taken by the writer; kept until deleted (SN-4).
+    /// Taken by the writer; kept until deleted.
     Manual,
-    /// Taken before an operation; pruned beyond the per-document limit (SN-3, SN-4).
+    /// Taken before an operation; pruned beyond the per-document limit.
     Auto,
 }
 
@@ -163,9 +163,9 @@ impl Snapshots {
         self.dir.join(format!("{id}.toml"))
     }
 
-    /// The snapshots, newest first (SN-2). A body without a description is
+    /// The snapshots, newest first. A body without a description is
     /// an untitled snapshot dated from its ID; a description without a body
-    /// is ignored (PF-18). Nothing is read through a redirection (SP-6).
+    /// is ignored. Nothing is read through a redirection.
     pub fn list(&self) -> Vec<SnapshotInfo> {
         if fsx::is_redirection(&self.item_dir) || fsx::is_redirection(&self.dir) {
             return Vec::new();
@@ -190,7 +190,7 @@ impl Snapshots {
     }
 
     /// Whether an automatic snapshot for the first edit of the day was
-    /// taken on the writer's calendar day `day` (SN-3).
+    /// taken on the writer's calendar day `day`.
     pub fn has_daily_on(&self, day: Day) -> bool {
         self.list().iter().any(|s| s.reason == Some(Reason::Daily) && s.taken.is_some_and(|t| t.local_date() == day))
     }

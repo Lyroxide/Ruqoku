@@ -1,5 +1,4 @@
-//! Operations that change several files, and their journal (§14.5, AS-15,
-//! AS-16).
+//! Operations that change several files, and their journal.
 //!
 //! An [`Operation`] is a list of steps run in order by the save queue's
 //! worker. A journaled operation runs in two phases:
@@ -13,13 +12,13 @@
 //!    go are removed, and finally the record is removed.
 //!
 //! New content is therefore durable before any existing content is
-//! destroyed (create before destroy, AS-15), and every commit step can be
-//! repeated. A record left by a crash is finished on the next open when it
+//! destroyed, so a crash can duplicate text but never lose it, and every
+//! commit step can be repeated. A record left by a crash is finished on the next open when it
 //! says the content was complete, and rolled back otherwise ([`recover`]).
 //! The record holds item IDs and step names only, never text.
 //!
 //! An operation without a record only keeps its steps in order: a
-//! snapshot's body is written before its description (PF-18).
+//! snapshot's body is written before its description.
 
 use std::fs;
 use std::io;
@@ -40,7 +39,7 @@ pub enum OpStep {
     Remove { path: PathBuf },
     RemoveDir { path: PathBuf },
     /// Housekeeping once the content is in place, such as pruning old
-    /// automatic snapshots (SN-4). It is not recorded: recovery skips it,
+    /// automatic snapshots. It is not recorded: recovery skips it,
     /// and its failure is logged, not reported.
     Tidy(Tidy),
 }
@@ -55,7 +54,7 @@ impl OpStep {
     }
 }
 
-/// A change to several files, made as one (§14.5).
+/// A change to several files, made as one.
 pub struct Operation {
     id: String,
     name: &'static str,
@@ -385,7 +384,7 @@ pub enum RecoveryOutcome {
     Unreadable,
 }
 
-/// Finishes or rolls back the operations a crash interrupted (AS-16). Runs
+/// Finishes or rolls back the operations a crash interrupted. Runs
 /// on open, before the items are read. Records are handled oldest first.
 pub fn recover(root: &Path) -> Vec<Recovered> {
     let dir = journal_dir(root);
@@ -461,7 +460,7 @@ fn finish(root: &Path, r: &Record) -> io::Result<()> {
 }
 
 /// Whether `path` is reached through a link inside `root`. Recovery never
-/// writes or removes through one (SP-6, PF-17): a record may have come
+/// writes or removes through one: a record may have come
 /// with someone else's project.
 fn through_link(root: &Path, path: &Path) -> bool {
     path.ancestors().skip(1).take_while(|d| *d != root).any(fsx::is_redirection)

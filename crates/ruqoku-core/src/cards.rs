@@ -1,4 +1,4 @@
-//! Pure layout, geometry, navigation and selection helpers for the Cards view (§6.2).
+//! Pure layout, geometry, navigation and selection helpers for the Cards view.
 
 use std::collections::HashMap;
 
@@ -10,11 +10,11 @@ use crate::project::{
     CardPos, CustomFieldKind, CustomValue, DropAt, ItemId, Manifest, MetaChange, Project,
 };
 
-/// The range of card widths, in logical pixels (CD-1).
+/// The range of card widths, in logical pixels.
 pub const CARD_WIDTH: (f32, f32) = (150.0, 360.0);
-/// Default card width, in logical pixels (CD-1): three across a pane
+/// Default card width, in logical pixels: three across a pane
 /// beside both sidebars, and still two beside an inspector overlaid on a
-/// narrow window (SH-3).
+/// narrow window.
 pub const DEFAULT_CARD_WIDTH: f32 = 230.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -83,7 +83,7 @@ impl CardSpacing {
     }
 }
 
-/// Per-project grid layout settings for the Cards view (CD-1).
+/// Per-project grid layout settings for the Cards view.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CardsLayout {
@@ -121,7 +121,7 @@ impl CardsLayout {
         (w + self.grown.max(0.0), self.aspect.height_for(w))
     }
 
-    /// The grid as laid out on a board `viewport_width` wide (CD-1): the set
+    /// The grid as laid out on a board `viewport_width` wide: the set
     /// width decides how many columns fit, and the cards then share the room
     /// left over, so the board has no wide gutters while a synopsis is cut
     /// short. A card grows by a third at most, never past the widest
@@ -185,8 +185,8 @@ pub fn card_rect(
     (x, y, card_w, card_h)
 }
 
-/// The height of a run's heading in a grid whose cards fall into runs
-/// (CD-9), and the room that parts one run from the next.
+/// The height of a run's heading in a grid whose cards fall into runs,
+/// and the room that parts one run from the next.
 pub const RUN_HEADING: f32 = 36.0;
 pub const RUN_SPACE: f32 = 16.0;
 
@@ -425,7 +425,7 @@ pub fn text_standin(doc: &Document, max_chars: usize) -> String {
 ///
 /// A single non-trash item shows its children and allows reordering inside it;
 /// a multi-selection shows the selected non-trash items in tree order with
-/// reordering disabled (CD-9).
+/// reordering disabled.
 pub fn card_items(project: &Project, subject: &[ItemId]) -> (Vec<ItemId>, Option<ItemId>) {
     match subject {
         [] => (Vec::new(), None),
@@ -443,7 +443,7 @@ pub fn card_items(project: &Project, subject: &[ItemId]) -> (Vec<ItemId>, Option
     }
 }
 
-/// The runs a multi-selection's cards fall into in the grid (CD-9): each a
+/// The runs a multi-selection's cards fall into in the grid: each a
 /// stretch of cards, in tree order, that share a parent, with that parent.
 /// Cards of a single subject, or all of one parent, make no runs.
 pub fn parent_runs(project: &Project, subject: &[ItemId], cards: &[ItemId]) -> Vec<(Option<ItemId>, usize)> {
@@ -464,7 +464,7 @@ pub fn parent_runs(project: &Project, subject: &[ItemId], cards: &[ItemId]) -> V
     runs
 }
 
-/// How cards are arranged on the board (§6.2).
+/// How cards are arranged on the board.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CardArrangement {
@@ -490,7 +490,7 @@ impl CardArrangement {
     }
 }
 
-/// Which metadata field defines the horizontal lanes in Lanes arrangement (§6.2, CD-6, MD-7).
+/// Which metadata field defines the horizontal lanes in Lanes arrangement.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LaneField {
@@ -501,7 +501,7 @@ pub enum LaneField {
     Custom { id: String },
 }
 
-/// Per-pane configuration for the Lanes arrangement (CD-6).
+/// Per-pane configuration for the Lanes arrangement.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LanesConfig {
@@ -541,7 +541,7 @@ pub struct CardsBoardState {
     pub lanes: LanesConfig,
 }
 
-/// Identifies which board a Freeform card position belongs to (CD-7, CD-9).
+/// Identifies which board a Freeform card position belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BoardKey {
     Container(ItemId),
@@ -577,7 +577,7 @@ impl BoardKey {
     }
 }
 
-/// Identifies one horizontal lane in the Lanes arrangement (CD-6).
+/// Identifies one horizontal lane in the Lanes arrangement.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LaneId {
     Value(String),
@@ -613,7 +613,7 @@ fn non_empty_color(c: &str) -> Option<String> {
     (!c.is_empty()).then(|| c.to_string())
 }
 
-/// Builds the lane list and assigns every card in `cards` to a lane index (CD-6, MD-7).
+/// Builds the lane list and assigns every card in `cards` to a lane index.
 pub fn build_lanes(
     project: &Project,
     cards: &[ItemId],
@@ -718,7 +718,7 @@ pub fn build_lanes(
     LaneAssignment { lanes, card_lanes }
 }
 
-/// Metadata changes required to move a card into `target_lane` (CD-6, MD-7).
+/// Metadata changes required to move a card into `target_lane`.
 pub fn lane_meta_changes(
     manifest: &Manifest,
     config: &LanesConfig,
@@ -935,7 +935,7 @@ fn freeform_overlaps(existing: &[CardPos], x: f64, y: f64, cw: f64, ch: f64) -> 
 }
 
 /// Finds the nearest non-overlapping grid-stepped spot near `anchor` (or `(pad, pad)`),
-/// trying the adjacent slot in reading direction first and then expanding rings (CD-7).
+/// trying the adjacent slot in reading direction first and then expanding rings.
 pub fn freeform_next_free_spot(
     existing: &[CardPos],
     anchor: Option<CardPos>,
@@ -1001,7 +1001,7 @@ pub struct FreeformBoard {
     pub rtl: bool,
 }
 
-/// Resolves board positions for every card in `cards` on a Freeform canvas (CD-7, CD-9).
+/// Resolves board positions for every card in `cards` on a Freeform canvas.
 pub fn freeform_resolve_positions(
     project: &Project,
     cards: &[ItemId],
@@ -1052,7 +1052,7 @@ pub fn freeform_resolve_positions(
 
 /// Snaps card positions to a `(card_w + gap, card_h + gap)` grid anchored at `(min_x, min_y)`.
 /// Each visual row gets its own grid row, and a card that lands on a taken cell moves right
-/// along its row, so reading order is kept and no cards overlap. Idempotent (CD-7).
+/// along its row, so reading order is kept and no cards overlap. Idempotent.
 pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32, rtl: bool) -> Vec<CardPos> {
     if positions.is_empty() {
         return Vec::new();
@@ -1091,7 +1091,7 @@ pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32, rtl: 
 }
 
 /// Groups card indices into visual rows, top to bottom. A card joins the current row when
-/// it is within `card_h * 0.5` of that row's topmost card (CD-7).
+/// it is within `card_h * 0.5` of that row's topmost card.
 fn freeform_rows(positions: &[CardPos], card_h: f32) -> Vec<Vec<usize>> {
     let mut by_y: Vec<usize> = (0..positions.len()).collect();
     by_y.sort_by(|&a, &b| positions[a].y().total_cmp(&positions[b].y()).then_with(|| a.cmp(&b)));
@@ -1107,7 +1107,7 @@ fn freeform_rows(positions: &[CardPos], card_h: f32) -> Vec<Vec<usize>> {
     rows
 }
 
-/// Orders cards by visual row, top to bottom, and LTR or RTL within each row (CD-7).
+/// Orders cards by visual row, top to bottom, and LTR or RTL within each row.
 pub fn freeform_reading_order(
     cards: &[ItemId],
     positions: &[CardPos],

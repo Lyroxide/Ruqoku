@@ -1,11 +1,11 @@
-//! The font registry (§18, AR-10): the families the editor can use, the
-//! faces loaded from them, and the fallback chain (§18.6).
+//! The font registry: the families the editor can use, the
+//! faces loaded from them, and the fallback chain.
 //!
 //! A [`Family`] lists faces in font files. The bundled families come from
 //! the asset folder; imported and system families are added and removed
-//! while the application runs (§18.3, §18.4). A face is loaded when a chain
-//! first needs it (FN-17): memory-mapped, extracted from its collection,
-//! pinned to its named instance if variable (FN-14), given a private name,
+//! while the application runs. A face is loaded when a chain
+//! first needs it: memory-mapped, extracted from its collection,
+//! pinned to its named instance if variable, given a private name,
 //! and kept under a [`FaceId`] that is never reused. Removing a family takes
 //! it out of every later chain, while layouts that still name its faces keep
 //! working, and so do the caches keyed by face.
@@ -43,7 +43,7 @@ pub use system::{SystemFontCatalogue, SystemFontEntry, SystemFontError, SystemFo
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FaceId(pub u32);
 
-/// Mincho or Gothic, for the fallback chain (§18.6).
+/// Mincho or Gothic, for the fallback chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontClass {
     Serif,
@@ -78,7 +78,7 @@ pub struct FaceSource {
     pub weight: u16,
     /// Style name (e.g. "Regular", "Bold"), used when matching a requested style.
     pub style: String,
-    /// Named instance index in a variable font's `fvar` table, if pinned to one (FN-14).
+    /// Named instance index in a variable font's `fvar` table, if pinned to one.
     pub named_instance: Option<u32>,
 }
 
@@ -293,7 +293,7 @@ impl FontRegistry {
         self.inner.write().unwrap()
     }
 
-    /// Every family: the bundled ones first (§18.2), then the others in the order added.
+    /// Every family: the bundled ones first, then the others in the order added.
     pub fn families(&self) -> Vec<Family> {
         self.read().families.clone()
     }
@@ -307,8 +307,7 @@ impl FontRegistry {
     }
 
     /// Adds an imported or system family, or replaces the family with its
-    /// id and returns that one. Faces load when a chain first needs them
-    /// (FN-7, FN-17).
+    /// id and returns that one. Faces load when a chain first needs them.
     pub fn add_family(&self, family: Family) -> Result<Option<Family>, FontError> {
         if matches!(family.id, FamilyId::Bundled(_)) {
             return Err(FontError::Bundled);
@@ -331,7 +330,7 @@ impl FontRegistry {
         })
     }
 
-    /// Removes an imported or system family (FN-5). Chains stop using it;
+    /// Removes an imported or system family. Chains stop using it;
     /// its loaded faces stay valid for the layouts that still name them.
     pub fn remove_family(&self, id: &FamilyId) -> Result<Family, FontError> {
         if matches!(id, FamilyId::Bundled(_)) {
@@ -355,14 +354,14 @@ impl FontRegistry {
     }
 
     /// Loads the face of a family closest to `weight`, mapping its file the
-    /// first time only (FN-17). A failure is remembered too, until the
+    /// first time only. A failure is remembered too, until the
     /// family is added again.
     pub fn load(&self, family: &FamilyId, weight: u16) -> Result<FaceId, FontError> {
         self.load_style(family, None, weight)
     }
 
     /// Loads the face of a family matching `style` if given, else closest to
-    /// `weight` (FN-13, FN-14, FN-17).
+    /// `weight`.
     pub fn load_style(&self, family: &FamilyId, style: Option<&str>, weight: u16) -> Result<FaceId, FontError> {
         let (source, cache_key) = {
             let inner = self.read();
@@ -419,15 +418,15 @@ impl FontRegistry {
         ids.into_iter().map(|id| inner.faces[&id].clone()).collect()
     }
 
-    /// The primary face and the fallback chain for a family (§18.6): the
+    /// The primary face and the fallback chain for a family: the
     /// family's face, the bundled Noto face of its class, then the other
     /// Noto face. A family that is missing or cannot be loaded is replaced
-    /// by the default for the writing mode (FN-5, FN-16).
+    /// by the default for the writing mode.
     pub fn chain(&self, family: &FamilyId, mode: WritingMode, weight: u16) -> Vec<FaceId> {
         self.chain_style(family, None, mode, weight)
     }
 
-    /// Style-aware variant of [`Self::chain`] (FN-13, FN-14).
+    /// Style-aware variant of [`Self::chain`].
     pub fn chain_style(
         &self,
         family: &FamilyId,

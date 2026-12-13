@@ -1,10 +1,9 @@
-//! The translation catalogue (§17). One YAML file holds every key with all
-//! languages side by side (IN-6); further languages need no code change (IN-8).
+//! The translation catalogue. One YAML file holds every key with all
+//! languages side by side; further languages need no code change.
 //!
 //! Nothing here holds a current language: whoever shows text says which
-//! language it is in. The interface takes it from the application settings
-//! (IN-2), and a project names what it creates in the language it is given
-//! (IN-7).
+//! language it is in. The interface takes it from the application settings,
+//! and a project names what it creates in the language it is given.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -58,7 +57,7 @@ impl Lang {
         s
     }
 
-    /// "48,220字" / "48,220 chars" (IN-4).
+    /// "48,220字" / "48,220 chars".
     pub fn format_chars(self, n: usize) -> String {
         self.t_args("unit.chars", &[("n", &format_int(n))])
     }
@@ -119,7 +118,7 @@ fn catalogue() -> &'static Catalogue {
     C.get_or_init(|| serde_norway::from_str(CATALOGUE).expect("translation catalogue is valid YAML"))
 }
 
-/// The initial language: Japanese when the system prefers it (IN-2).
+/// The initial language: Japanese when the system prefers it.
 pub fn system_lang() -> Lang {
     for var in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
         if let Ok(v) = std::env::var(var) {
@@ -161,7 +160,7 @@ pub fn keys() -> impl Iterator<Item = &'static String> {
     catalogue().keys()
 }
 
-/// Formats an integer with thousands separators (IN-4).
+/// Formats an integer with thousands separators.
 pub fn format_int(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);

@@ -1,4 +1,4 @@
-//! Canonical notation (§5.2): reading and writing body text.
+//! Canonical notation: reading and writing body text.
 
 use crate::doc::{Document, Mark, Paragraph, Span, SpanKind};
 use crate::text::{BAR, CLOSE_RUBY, OPEN_RUBY, is_bar, is_kanji};
@@ -11,7 +11,8 @@ pub fn read_paragraph(line: &str) -> Paragraph {
 
 /// Parses a line and returns the base text and every span found, each with
 /// the byte range of the notation that produced it, before normalisation.
-/// Used by TA-20 to locate the construct a typed `》` completed.
+/// Used to locate the construct a typed `》` completed, which then becomes
+/// the span it describes.
 pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     let n = chars.len();
@@ -134,7 +135,7 @@ fn consume_kanji_run(chars: &[(usize, char)], mut i: usize) -> usize {
     i
 }
 
-/// Writes one paragraph in canonical notation (ED-5, ED-6, ED-49, ED-55).
+/// Writes one paragraph in canonical notation.
 pub fn write_paragraph(p: &Paragraph) -> String {
     let mut out = String::with_capacity(p.text.len() + 16);
     let mut pos = 0;
@@ -194,7 +195,7 @@ pub fn read_document(s: &str) -> Document {
 
 /// Writes a whole body file. A non-empty document ends with a line feed; an
 /// empty document is the empty string. `blank` lists paragraphs to write as
-/// blank lines (TA-9: a lone indent space the assist placed).
+/// blank lines (a lone indent space the assist placed).
 pub fn write_document_with(doc: &Document, blank: &[usize]) -> String {
     if doc.is_empty() {
         return String::new();
@@ -213,7 +214,7 @@ pub fn write_document(doc: &Document) -> String {
     write_document_with(doc, &[])
 }
 
-/// Parses clipboard or imported plain text (ED-25): line endings normalised,
+/// Parses clipboard or imported plain text: line endings normalised,
 /// notation read.
 pub fn parse_fragment(s: &str) -> Vec<Paragraph> {
     let s = normalize_line_endings(s);

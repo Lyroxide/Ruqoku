@@ -209,7 +209,7 @@ const TOP_MENUS: &[TopMenu] = &[
     TopMenu { label_key: "menu.help", items: HELP_ITEMS },
 ];
 
-/// Builds the native application menus (§4.9, SH-13) for the current language,
+/// Builds the native application menus for the current language,
 /// shortcuts, settings and recent-project list.
 pub fn build_native_menus(cx: &App) -> Vec<Menu> {
     let lang = cx.lang();
@@ -233,14 +233,14 @@ pub fn build_native_menus(cx: &App) -> Vec<Menu> {
 }
 
 /// Installs (or refreshes) the native application menus via `cx.set_menus`.
-/// Call whenever the interface language, shortcuts or toggle settings change
-/// (SH-13, SH-24). [`set_recent`] installs them when the recent list changes.
+/// Call whenever the interface language, shortcuts or toggle settings change.
+/// [`set_recent`] installs them when the recent list changes.
 pub fn install(cx: &mut App) {
     cx.set_menus(build_native_menus(cx));
 }
 
 /// The projects the native Open Recent menu lists: those of the recent list
-/// whose folders existed when it was last set (SH-17).
+/// whose folders existed when it was last set.
 struct RecentMenu(Vec<RecentProject>);
 
 impl Global for RecentMenu {}
@@ -292,7 +292,7 @@ fn recent_native_items(cx: &App) -> Vec<MenuItem> {
 }
 
 /// The start of every title bar: the seal, then on Windows and Linux the
-/// application's menus, File to Help, along the bar (§4.9, SH-6, SH-13). On
+/// application's menus, File to Help, along the bar. On
 /// macOS the system's menu bar holds the menus, so the seal stands alone.
 pub fn title_bar_start(window: &mut Window, cx: &mut App) -> Div {
     let seal = div()

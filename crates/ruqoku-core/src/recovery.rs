@@ -1,4 +1,4 @@
-//! Emergency recovery (AS-9, AS-10, AR-30).
+//! Emergency recovery.
 //!
 //! When the UI thread panics, every text with changes still waiting in a
 //! project's save queue is written to `.ruqoku/recovery/` in that project,
@@ -38,7 +38,7 @@ impl Emergency {
         p.push((root.to_path_buf(), Arc::downgrade(queue)));
     }
 
-    /// Writes the unsaved texts of every open project (AS-9). Returns how
+    /// Writes the unsaved texts of every open project. Returns how
     /// many files were written.
     pub fn write_all(&self) -> usize {
         let projects = match self.projects.try_lock() {
@@ -56,7 +56,7 @@ impl Emergency {
     }
 
     /// Installs a panic hook that runs [`Self::write_all`] when the thread
-    /// installing it panics, the UI thread (AR-30), then the hook before it.
+    /// installing it panics, the UI thread, then the hook before it.
     /// Panics elsewhere are left to the hook before.
     pub fn install(&self, ui: ThreadId) {
         let me = self.clone();

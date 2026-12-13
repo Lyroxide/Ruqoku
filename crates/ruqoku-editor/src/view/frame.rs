@@ -22,7 +22,7 @@ use super::{By, DocPos, EditorEvent, EditorView};
 use crate::config::{self, EditorConfig};
 use crate::look::Look;
 
-/// What a look's dimming leaves at full ink in the caret's paragraph (FM-4).
+/// What a look's dimming leaves at full ink in the caret's paragraph.
 enum Lit {
     Paragraph,
     Line(u32),
@@ -56,7 +56,7 @@ impl EditorView {
         let s = cfg.settings();
         let ap = s.appearance(self.mode);
         let look = self.look.as_ref();
-        // FM-4: a look's text grows with a screen past 1000 × 1600 px, so a
+        // A look's text grows with a screen past 1000 × 1600 px, so a
         // large display holds a page rather than a column in a field of
         // backdrop.
         let screen = |l: &Look| {
@@ -103,7 +103,7 @@ impl EditorView {
         (style, margin, pad)
     }
 
-    /// ED-38: the title is half again the body's size, in the body's own
+    /// The title is half again the body's size, in the body's own
     /// face, so scale alone sets it apart.
     fn title_style(style: &Style) -> Style {
         let mut ts = style.clone();
@@ -367,7 +367,7 @@ impl EditorView {
         }
         // With typewriter scrolling, a view that changes size (the window
         // going full screen for focus mode) keeps the caret's line in its
-        // middle (ED-21).
+        // middle.
         if typewriter
             && self.selecting.is_none()
             && self.geom.as_ref().is_some_and(|old| old.viewport != g.viewport || old.mode != g.mode)
@@ -522,7 +522,7 @@ impl EditorView {
             let pb = self.rows.start(row);
             let (src, i) = match self.rows.locate(row) {
                 RowRef::Heading(src) => {
-                    // CV-2: the hairline goes between documents, so none above the first.
+                    // The hairline goes between documents, so none above the first.
                     if boundary_line && src > 0 {
                         let b = pb + g.band_before(src) / 2.0;
                         f.lines.push(super::element::Stroke {

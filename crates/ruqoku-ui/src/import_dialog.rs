@@ -72,7 +72,7 @@ impl Focusable for ImportDialog {
 
 impl ImportDialog {
     /// A dialog for `paths`, set to `choice`. Files that are not `.txt` are
-    /// listed as left out (EX-10, TR-8).
+    /// listed as left out.
     pub fn new(paths: Vec<PathBuf>, choice: Choice, basis: CountBasis, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (txt, other): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
         let skipped = other.iter().map(|p| import::file_name(p)).collect();

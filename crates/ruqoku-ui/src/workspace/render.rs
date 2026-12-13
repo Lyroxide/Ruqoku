@@ -39,7 +39,7 @@ impl Workspace {
         let title = self.title(cx);
         let tree_visible = self.state.tree_visible;
         let inspector_visible = self.state.inspector_visible;
-        // SH-5: centred while the two sides leave room, each side at least
+        // Centred while the two sides leave room, each side at least
         // as wide as what it holds, and narrowed before either is cut. A
         // press in it edits the text rather than moving the window.
         let empty = self.title_search.read(cx).value().is_empty();
@@ -158,7 +158,7 @@ impl Workspace {
     }
 
     /// `covered` is how much of the panes' trailing edge the inspector lies
-    /// over (SH-3). The panes keep their size under it but are drawn only
+    /// over. The panes keep their size under it but are drawn only
     /// beside it, and an editor keeps its text to the part that is drawn.
     fn render_panes(&self, covered: f32, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let panes = div().flex_1().min_w_0().h_full().flex();
@@ -296,7 +296,7 @@ impl Workspace {
         vec![title_bar, main.into_any_element(), status]
     }
 
-    /// The session's characters, and its progress to the session target (§10.2).
+    /// The session's characters, and its progress to the session target.
     pub(super) fn session_readout(&mut self, c: &Chrome, cx: &mut Context<Self>) -> (String, Option<gpui_kit::Div>) {
         let lang = cx.lang();
         let session_count = self.project.read(cx).session_count(cx);
@@ -520,7 +520,7 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_action(cx.listener(|ws, _: &ToggleFocusMode, w, cx| ws.toggle_focus_mode(w, cx)))
             .on_action(cx.listener(|ws, _: &ShowFocusBar, w, cx| ws.show_focus_bar(w, cx)))
-            // Esc leaves focus mode when nothing inside used it (FM-1).
+            // Esc leaves focus mode when nothing inside used it.
             .on_action(cx.listener(|ws, _: &CloseFind, w, cx| {
                 if ws.in_focus_mode() {
                     ws.leave_focus_mode(w, cx);

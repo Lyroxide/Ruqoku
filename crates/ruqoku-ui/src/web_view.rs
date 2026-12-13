@@ -1,7 +1,7 @@
-//! The web snapshot viewer (§12.3): a web page's saved copy, read natively
-//! in the interface font with its own text zoom and in-page find (RS-7),
-//! under a header with the page's title, address, capture date and actions
-//! (RS-8); or, with no copy, the bookmark and its notes (RS-9).
+//! The web snapshot viewer: a web page's saved copy, read natively
+//! in the interface font with its own text zoom and in-page find,
+//! under a header with the page's title, address, capture date and actions;
+//! or, with no copy, the bookmark and its notes.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ use crate::widgets::{self, IconButton};
 
 /// The reading size at 100 %, in logical pixels.
 const READ_SIZE: f32 = 16.0;
-/// The text zoom range, as a factor of [`READ_SIZE`] (RS-7).
+/// The text zoom range, as a factor of [`READ_SIZE`].
 const ZOOM_RANGE: (f32, f32) = (0.5, 3.0);
 /// What one step of the zoom keys multiplies the text size by.
 const ZOOM_STEP: f32 = 1.1;
@@ -49,11 +49,11 @@ const MEASURE: f32 = 40.0;
 /// The least space either side of the text.
 const MARGIN: f32 = 24.0;
 /// The most pixels a page's picture is decoded with. A reading column never
-/// shows more, so a larger picture is reduced (RS-5).
+/// shows more, so a larger picture is reduced.
 const PICTURE_PIXELS: u64 = 4_000_000;
 
 /// The saved page's pictures, decoded off the UI thread: the only images
-/// the viewer can show (SP-8).
+/// the viewer can show.
 #[derive(Clone, Default)]
 pub struct Pictures(Arc<HashMap<String, Arc<RenderImage>>>);
 
@@ -64,8 +64,8 @@ static NOTHING: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
 });
 
 impl Pictures {
-    /// Decodes the pictures `srcs` name that the item's own `assets/` holds
-    /// (SP-8). Blocks, so it runs off the UI thread.
+    /// Decodes the pictures `srcs` name that the item's own `assets/` holds.
+    /// Blocks, so it runs off the UI thread.
     pub fn load(source: &WebPageSource, srcs: Vec<String>) -> Pictures {
         let decoded = srcs
             .into_iter()
@@ -82,7 +82,7 @@ impl Pictures {
 
     /// What the viewer shows for the image at `uri`: the decoded picture of
     /// that name, or an empty one. Never a source GPUI would load, so no
-    /// image is fetched or read from anywhere (SP-8).
+    /// image is fetched or read from anywhere.
     pub fn resolve(&self, uri: &SharedUri) -> ImageSource {
         ImageSource::Render(self.0.get::<str>(uri).unwrap_or(&*NOTHING).clone())
     }
@@ -103,7 +103,7 @@ impl Pictures {
 }
 
 /// Opens `url` in the system browser when it is an `http` or `https`
-/// address, and says whether it did (SP-7).
+/// address, and says whether it did.
 pub fn follow_link(url: &str, cx: &mut App) -> bool {
     let Some(url) = WebUrl::parse(url) else { return false };
     cx.open_url(url.as_str());
@@ -129,12 +129,12 @@ enum Body {
         counted: Option<(RenderedText, usize)>,
         _parsed: Subscription,
     },
-    /// No saved copy (RS-9).
+    /// No saved copy.
     Bookmark,
     Failed(PageError),
 }
 
-/// In-page find (RS-7).
+/// In-page find.
 struct FindBar {
     input: Entity<InputState>,
     /// The query the matches are for.
@@ -197,7 +197,7 @@ impl WebView {
                 }
                 _ => {}
             }),
-            // RS-5: the decoded pictures go with the viewer.
+            // The decoded pictures go with the viewer.
             cx.on_release(|this: &mut Self, cx| {
                 if let Body::Page { pictures, .. } = &this.body {
                     pictures.drop_all(cx);
@@ -260,7 +260,7 @@ impl WebView {
         }
     }
 
-    /// Whether the item is shown as a bookmark (RS-9).
+    /// Whether the item is shown as a bookmark.
     pub fn is_bookmark(&self) -> bool {
         matches!(self.body, Body::Bookmark)
     }
@@ -278,7 +278,7 @@ impl WebView {
     }
 
     /// Reads the saved copy again; what is shown stays until it is ready.
-    /// A bookmark has none to read (RS-9).
+    /// A bookmark has none to read.
     fn reload(&mut self, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         if self.page(cx).is_none_or(|w| w.bookmark_only) {
@@ -363,14 +363,14 @@ impl WebView {
         self.project.update(cx, |m, cx| m.save_plain(&id, TextKind::Notes, &text, cx));
     }
 
-    /// "Open original in browser" (RS-8, RS-9).
+    /// "Open original in browser".
     pub fn open_original(&mut self, cx: &mut Context<Self>) {
         if let Some(url) = self.url(cx) {
             follow_link(url.as_str(), cx);
         }
     }
 
-    /// "Copy URL" (RS-8).
+    /// "Copy URL".
     pub fn copy_url(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.url(cx) else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(url.as_str().to_string()));
@@ -378,7 +378,7 @@ impl WebView {
         self.notices.update(cx, |n, cx| n.text(msg, cx));
     }
 
-    /// "Capture again" (RS-8): a saved copy is replaced only once the writer
+    /// "Capture again": a saved copy is replaced only once the writer
     /// confirms; a bookmark, or a copy that cannot be read, has none to lose.
     pub fn capture_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let readable = !matches!(self.body, Body::Failed(_));
@@ -411,7 +411,7 @@ impl WebView {
         self.zoom
     }
 
-    /// Multiplies the text size by `factor`, within [`ZOOM_RANGE`] (RS-7).
+    /// Multiplies the text size by `factor`, within [`ZOOM_RANGE`].
     pub fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
         self.zoom = (self.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
         cx.notify();
@@ -433,7 +433,7 @@ impl WebView {
         self.find.is_some()
     }
 
-    /// `Mod+F` (RS-7): the find bar opens, or its field takes focus, with
+    /// `Mod+F`: the find bar opens, or its field takes focus, with
     /// the selected text as the query when it is on one line.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.text().map(|t| t.read(cx).selected_text()).unwrap_or_default();
@@ -519,7 +519,7 @@ impl WebView {
         cx.notify();
     }
 
-    /// F3 / Shift+F3, Enter / Shift+Enter in the find bar (RS-7).
+    /// F3 / Shift+F3, Enter / Shift+Enter in the find bar.
     pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(bar) = &mut self.find else { return };
         let n = bar.matches.len();
@@ -766,7 +766,7 @@ impl WebView {
             )
     }
 
-    /// RS-9: the address kept, with the notes in place.
+    /// The address kept, with the notes in place.
     fn render_bookmark(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let c = chrome(cx);
@@ -943,8 +943,8 @@ impl Render for WebView {
             .debug_selector(|| "web-view".into())
             .role(Role::Group)
             .aria_label(lang.t("webpage.viewer"))
-            // The zoom keys are bound in the Editor context (§16.2), so the
-            // viewer takes them from there, as the image viewer does (RS-7).
+            // The zoom keys are bound in the Editor context, so the
+            // viewer takes them from there, as the image viewer does.
             .key_context(EDITOR)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(ZOOM_STEP, cx)))

@@ -96,7 +96,7 @@ impl Pane {
         self.find.as_ref().filter(|b| b.replacing).map(|b| &b.with)
     }
 
-    /// "3 / 17" (ED-32): the current match, if the selection is one, and how
+    /// "3 / 17": the current match, if the selection is one, and how
     /// many there are.
     pub fn find_count(&self, cx: &mut App) -> Option<(Option<usize>, usize)> {
         self.find.as_ref()?;
@@ -104,7 +104,7 @@ impl Pane {
         Some(e.update(cx, |e, cx| (e.current_match(cx), e.matches(cx).len())))
     }
 
-    /// The selected text when it lies within one paragraph (ED-32, SR-1).
+    /// The selected text when it lies within one paragraph.
     pub fn selected_phrase(&self, cx: &App) -> Option<String> {
         let e = self.editor()?.read(cx);
         let (src, sel) = e.selection().in_one()?;
@@ -112,7 +112,7 @@ impl Pane {
         (a != b && a.para == b.para).then(|| e.source(src).read(cx).doc().para(a.para).text[a.off..b.off].to_string())
     }
 
-    /// `Mod+F` (ED-32), or `Mod+H` with the replace field (ED-33). The bar
+    /// `Mod+F`, or `Mod+H` with the replace field. The bar
     /// takes the selection as its query when it lies within one paragraph,
     /// and its field takes focus with the query selected.
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -139,7 +139,7 @@ impl Pane {
         self.find_changed(phrase.is_some(), false, cx);
     }
 
-    /// Shows a project search's query here (SR-4): its matches are
+    /// Shows a project search's query here: its matches are
     /// highlighted, and F3 goes on past the last match into the next item.
     pub fn find_linked(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_none() {
@@ -200,10 +200,9 @@ impl Pane {
         cx.notify();
     }
 
-    /// Enter, Shift+Enter, F3 and Shift+F3 (ED-32): the next or previous
+    /// Enter, Shift+Enter, F3 and Shift+F3: the next or previous
     /// match, round past the end. With no query, the bar opens instead.
-    /// From project search, past the last match goes on into the next item
-    /// (SR-4).
+    /// From project search, past the last match goes on into the next item.
     pub fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = &self.find else { return self.open_find(false, window, cx) };
         if bar.query.read(cx).value().is_empty() {
@@ -240,8 +239,8 @@ impl Pane {
         cx.notify();
     }
 
-    /// "Replace" (ED-33): the current match is replaced, as one undo step,
-    /// and the next one selected. A match in ruby text is skipped (ED-35).
+    /// "Replace": the current match is replaced, as one undo step,
+    /// and the next one selected. A match in ruby text is skipped.
     pub fn replace_one(&mut self, cx: &mut Context<Self>) {
         let (Some(bar), Some(e)) = (&self.find, self.editor().cloned()) else { return };
         let with = bar.with.read(cx).value().to_string();
@@ -262,8 +261,8 @@ impl Pane {
         cx.notify();
     }
 
-    /// "Replace all" (ED-33): one undo step in each document, after an
-    /// automatic snapshot of every document it changes (SN-3).
+    /// "Replace all": one undo step in each document, after an
+    /// automatic snapshot of every document it changes.
     pub fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(window, cx);
         let (Some(bar), Some(e)) = (&self.find, self.editor().cloned()) else { return };
@@ -290,7 +289,7 @@ impl Pane {
         self.find_changed(false, false, cx);
     }
 
-    /// "Within selection" (ED-34) keeps to the selection the bar was opened
+    /// "Within selection" keeps to the selection the bar was opened
     /// with, or the one there is now.
     pub fn toggle_within(&mut self, cx: &mut Context<Self>) {
         let sel = self.selection(cx).filter(|s| !s.is_empty()).map(|s| s.start()..s.end());
