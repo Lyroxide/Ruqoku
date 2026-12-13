@@ -13,6 +13,11 @@ pub const SMALL: Pixels = px(13.0);
 /// The interface's text: controls, tabs, the tree, lists, menus and fields.
 pub const BODY: Pixels = px(14.0);
 
+/// A key cap's name. At it, hinting draws Adwaita Sans's capitals,
+/// arrows and `>` an odd number of pixels tall, as the space inside a cap
+/// is, so each centres exactly; its capitals stand as tall as the body's.
+pub const KEY: Pixels = px(15.0);
+
 /// What a pane, a card or a sheet shows, in bold over what it holds.
 pub const TITLE: Pixels = px(16.0);
 
@@ -56,6 +61,10 @@ pub trait TypeScale: Styled + Sized {
 
     fn ui_body(self) -> Self {
         self.text_size(BODY)
+    }
+
+    fn ui_key(self) -> Self {
+        self.text_size(KEY)
     }
 
     fn ui_title(self) -> Self {

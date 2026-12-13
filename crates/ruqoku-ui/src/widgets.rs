@@ -153,6 +153,11 @@ pub fn key_caps(keys: &Keys, platform: Platform, c: &Chrome) -> Div {
 }
 
 /// [`key_caps`] at `height`, even, for a cap set inside a control.
+///
+/// A cap stands on a lip twice as thick as its other edges, as a key
+/// stands on its side. The lip leaves an odd space inside the even cap,
+/// where names hinted an odd number of pixels tall centre exactly, and the
+/// cap itself centres in an even control.
 pub fn key_caps_sized(keys: &Keys, platform: Platform, c: &Chrome, height: f32) -> Div {
     let mut row = div().flex().flex_none().items_center().gap_1();
     for (i, stroke) in keys.strokes().iter().enumerate() {
@@ -174,17 +179,56 @@ pub fn key_caps_sized(keys: &Keys, platform: Platform, c: &Chrome, height: f32) 
                     .justify_center()
                     .rounded(px(4.0))
                     .border_1()
+                    .border_b_2()
                     .border_color(c.field_edge)
                     .bg(c.raised)
-                    .ui_small()
-                    // Even, so the name centres on a whole pixel in the cap.
-                    .line_height(px(height - 2.0))
+                    .ui_key()
                     .text_color(c.fg)
-                    .child(cap),
+                    .child(CapName { name: cap.into(), inner: height - 3.0 }),
             );
         }
     }
     row
+}
+
+/// A cap's name, its capitals centred in the cap. GPUI centres a line's
+/// ascent and descent, not its capitals, which in a font with a tall
+/// ascent leaves them a pixel low in a cap this small. Case-sensitive forms
+/// lift `>`, `+`, `-` and brackets level with the capitals, so every name
+/// centres with them.
+#[derive(IntoElement)]
+struct CapName {
+    name: SharedString,
+    /// The cap's height inside its edges.
+    inner: f32,
+}
+
+impl RenderOnce for CapName {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let features = gpui_kit::FontFeatures(std::sync::Arc::new(vec![("case".into(), 1)]));
+        let mut style = window.text_style();
+        style.font_features = features.clone();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let text = window.text_system();
+        let cap = text.cap_height(text.resolve_font(&style.font()), size);
+        let line = text.shape_line(self.name.clone(), size, &[style.to_run(self.name.len())], None);
+        let shift = capitals_shift(self.inner, cap.into(), line.ascent.into(), line.descent.into(), window.scale_factor());
+        div().relative().top(px(shift)).line_height(px(self.inner)).font_features(features).child(self.name)
+    }
+}
+
+/// How far to move a line `inner` tall, of a font with `ascent`, `descent`
+/// and capitals `cap` tall, so as many device pixels show over its
+/// capitals as under them. GPUI rounds a baseline to the nearest device
+/// pixel, the upper one on a tie. The capitals fill every row they reach:
+/// hinting stretches them to whole pixels at this size, and unhinted their
+/// top row is still tinted. When the rows left over are odd, the capitals
+/// sit the half pixel high, where the eye puts the centre.
+fn capitals_shift(inner: f32, cap: f32, ascent: f32, descent: f32, scale: f32) -> f32 {
+    let round = |v: f32| (v - 0.5).ceil();
+    let drawn = round(((inner - ascent - descent) / 2.0 + ascent) * scale);
+    let centred = round((inner * scale + (cap * scale).ceil()) / 2.0);
+    (centred - drawn) / scale
 }
 
 /// A popup menu item showing `label` and, when bound, the live shortcut for
@@ -1514,4 +1558,38 @@ pub fn section_label(text: impl Into<SharedString>, c: &Chrome) -> Div {
     // In bold and near the text's own colour, so a heading leads what it
     // heads; at the text's own size, as one style heads every section.
     strong(div().ui_body().text_color(blend_hsla(c.muted, c.fg, 0.5))).child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capitals_shift;
+
+    #[test]
+    fn a_caps_name_has_as_many_rows_over_its_capitals_as_under_them() {
+        // Ascent, descent and capital height per em: Adwaita Sans and Inter,
+        // Segoe UI, Noto Sans, SF Pro.
+        let fonts = [(0.969, 0.241, 0.728), (1.079, 0.251, 0.700), (1.069, 0.293, 0.714), (0.952, 0.241, 0.705)];
+        let round = |v: f32| (v - 0.5).ceil();
+        for (ascent, descent, cap) in fonts {
+            for size in [13.0, 14.0, 15.0, 16.0] {
+                for inner in [15.0f32, 16.0, 17.0, 19.0] {
+                    for scale in [1.0, 1.5, 2.0] {
+                        if (inner * scale).fract() != 0.0 {
+                            continue;
+                        }
+                        let (a, d, c) = (ascent * size, descent * size, cap * size);
+                        let shift = capitals_shift(inner, c, a, d, scale);
+                        let baseline = round(((inner - a - d) / 2.0 + a + shift) * scale);
+                        let over = baseline - (c * scale).ceil();
+                        let under = inner * scale - baseline;
+                        assert!(
+                            under - over == 0.0 || under - over == 1.0,
+                            "{over} over and {under} under at {size} px in {inner} at {scale}x"
+                        );
+                        assert_eq!((shift * scale).fract(), 0.0, "moved by whole device pixels");
+                    }
+                }
+            }
+        }
+    }
 }
