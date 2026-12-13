@@ -5,7 +5,7 @@ use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, PromptLevel, Render, Rgba, Role, SharedString, Stateful,
+    MouseDownEvent, ParentElement, Pixels, PromptButton, PromptLevel, Render, Rgba, Role, SharedString, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div, prelude::*, px, relative,
 };
 
@@ -586,8 +586,7 @@ pub fn confirm(
     cx: &mut App,
 ) -> impl Future<Output = bool> + use<> {
     let lang = cx.lang();
-    let answers = [lang.t(confirm_label_key), lang.t("common.cancel")];
-    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+    let answers = [PromptButton::ok(lang.t(confirm_label_key)), PromptButton::cancel(lang.t("common.cancel"))];
     let rx = window.prompt(PromptLevel::Warning, msg, detail, &answers, cx);
     async move { rx.await == Ok(0) }
 }

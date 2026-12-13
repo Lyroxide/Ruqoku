@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod alert;
 pub mod app;
 pub mod cards;
 pub mod collections;

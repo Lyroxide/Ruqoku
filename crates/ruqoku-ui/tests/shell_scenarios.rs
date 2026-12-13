@@ -973,6 +973,56 @@ fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// The window's own question dialog: Escape and a click outside cancel,
+/// Enter gives the default answer, and Tab reaches the others for Enter.
+#[gpui::test]
+fn the_question_dialog_answers_to_the_keyboard(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    cx.update(ruqoku_ui::alert::install);
+    let ask = |cx: &mut TestAppContext| {
+        let answer = Rc::new(Cell::new(None));
+        let a = answer.clone();
+        win.with(cx, |w, cx| {
+            let confirmed = ruqoku_ui::widgets::confirm("Delete it?", Some("For good."), "inspector.delete", w, cx);
+            cx.spawn(async move |_| a.set(Some(confirmed.await))).detach();
+        });
+        cx.run_until_parked();
+        win.with(cx, frame);
+        assert!(win.with(cx, |w, _| w.has_active_prompt()), "drawn in the window");
+        assert!(!cx.has_pending_prompt(), "not left to the platform");
+        answer
+    };
+    let answered = |cx: &mut TestAppContext, answer: &Rc<Cell<Option<bool>>>| {
+        assert!(!win.with(cx, |w, _| w.has_active_prompt()), "closed");
+        answer.get()
+    };
+
+    let answer = ask(cx);
+    win.press(cx, "escape");
+    assert_eq!(answered(cx, &answer), Some(false), "Escape cancels");
+
+    let answer = ask(cx);
+    win.press(cx, "enter");
+    assert_eq!(answered(cx, &answer), Some(true), "Enter confirms");
+
+    let answer = ask(cx);
+    win.press(cx, "tab enter");
+    assert_eq!(answered(cx, &answer), Some(false), "the first Tab reaches Cancel, drawn first");
+
+    let answer = ask(cx);
+    win.press(cx, "tab tab enter");
+    assert_eq!(answered(cx, &answer), Some(true), "the second reaches the answer beside it");
+
+    let answer = ask(cx);
+    win.press(cx, "tab tab tab enter");
+    assert_eq!(answered(cx, &answer), Some(false), "Tab goes round the answers, not into the page behind");
+
+    let answer = ask(cx);
+    win.click_at(cx, 10.0, 10.0);
+    assert_eq!(answered(cx, &answer), Some(false), "a click outside cancels");
+    win.close(cx);
+}
+
 #[gpui::test]
 fn splitting_in_the_continuous_view_keeps_it(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);

@@ -5,7 +5,7 @@ use std::time::Duration;
 use gpui_kit::component::{WindowExt, button::{Button, ButtonVariants}};
 use gpui_kit::{
     App, AppContext, AssetSource, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
-    PromptLevel, Render, Styled, Subscription, Window, WindowOptions, div, prelude::*, px, size,
+    PromptButton, PromptLevel, Render, Styled, Subscription, Window, WindowOptions, div, prelude::*, px, size,
 };
 
 use ruqoku_core::i18n::Lang;
@@ -285,8 +285,8 @@ impl RuqokuApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ok = cx.t("common.ok");
-        drop(window.prompt(level, &msg, detail.as_deref(), &[ok.as_str()], cx));
+        let ok = PromptButton::ok(cx.t("common.ok"));
+        drop(window.prompt(level, &msg, detail.as_deref(), &[ok], cx));
     }
 
     fn flush_then(
@@ -356,8 +356,11 @@ impl RuqokuApp {
             .map(|f| format!("{}: {}", f.path.display(), f.error.message(lang)))
             .collect::<Vec<_>>()
             .join("\n");
-        let answers = [lang.t("quit.save_copy"), lang.t("quit.discard"), lang.t("common.cancel")];
-        let answers: Vec<&str> = answers.iter().map(|s| s.as_str()).collect();
+        let answers = [
+            PromptButton::new(lang.t("quit.save_copy")),
+            PromptButton::new(lang.t("quit.discard")),
+            PromptButton::cancel(lang.t("common.cancel")),
+        ];
         let rx = window.prompt(PromptLevel::Critical, &msg, Some(&detail), &answers, cx);
         let ws = ws.clone();
         cx.spawn_in(window, async move |this, cx| match rx.await {
@@ -785,6 +788,7 @@ pub fn run(project: Option<PathBuf>) {
         // colour, and dense kanji at the interface's small sizes smear into
         // the fringes on a display at scale 1.
         cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Grayscale);
+        crate::alert::install(cx);
         let (files, settings) = AppFiles::load(AppSettings::path(), Overrides::path());
         let registry = match FontRegistry::bundled() {
             Some(r) => Arc::new(r),
