@@ -450,11 +450,24 @@ pub fn header(c: &Chrome, title: String, close: Button) -> Div {
         .child(close)
 }
 
-/// A window's title bar, a band as tall as the panels' headers. Its first
-/// icon's glyph stands over the sidebar's text, as far in from the edge as
-/// the last icon's is from the other.
-pub fn title_bar() -> gpui_kit::component::TitleBar {
-    gpui_kit::component::TitleBar::new().h(px(BAND)).pl(px(7.0))
+/// A window's title bar, a band as tall as the panels' headers, holding
+/// `parts` in a row. Its first icon's glyph stands over the sidebar's text,
+/// as far in from the edge as the last icon's is from the other.
+///
+/// On Linux the window's minimize, maximize and close buttons stand at its
+/// far right on every screen, whatever the compositor offers: a tiling
+/// compositor that draws no frame, or one that grants client-side
+/// decorations, would otherwise leave the window with no way to close it
+/// by pointer. GPUI Kit's own buttons stay on Windows, where the system
+/// hit-tests them, and macOS keeps its traffic lights.
+pub fn title_bar(parts: impl IntoIterator<Item = AnyElement>) -> gpui_kit::component::TitleBar {
+    let bar = gpui_kit::component::TitleBar::new().h(px(BAND)).pl(px(7.0));
+    let row = div().flex_1().min_w_0().h_full().flex().items_center().children(parts);
+    if cfg!(target_os = "linux") {
+        bar.window_controls(false).child(row).child(WindowControls)
+    } else {
+        bar.child(row)
+    }
 }
 
 /// A title bar of three parts: `start`, the seal and the menus; `middle`,
@@ -462,10 +475,85 @@ pub fn title_bar() -> gpui_kit::component::TitleBar {
 /// side keeps the width of what it holds, so the middle moves off centre
 /// rather than cover the menus, and stands a clear step from them.
 pub fn title_bar_with(start: impl IntoElement, middle: impl IntoElement, end: impl IntoElement) -> gpui_kit::component::TitleBar {
-    title_bar()
-        .child(div().flex_1().flex().items_center().pr_6().child(start))
-        .child(middle)
-        .child(div().flex_1().flex().justify_end().items_center().gap_1().pl_6().pr_2().child(end))
+    title_bar([
+        div().flex_1().flex().items_center().pr_6().child(start).into_any_element(),
+        middle.into_any_element(),
+        div().flex_1().flex().justify_end().items_center().gap_1().pl_6().pr_2().child(end).into_any_element(),
+    ])
+}
+
+/// The width of each of the window's buttons at the title bar's end.
+const WINDOW_CONTROL_W: f32 = 44.0;
+
+/// The window's minimize, maximize or restore, and close buttons, the
+/// title bar's full height, the last flush with the window's edge.
+#[derive(IntoElement)]
+struct WindowControls;
+
+impl RenderOnce for WindowControls {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = crate::theme::chrome(cx);
+        let lang = cx.lang();
+        let maximized = window.is_maximized();
+        let (zoom_icon, zoom_tip) = if maximized {
+            (IconName::WindowRestore, lang.t("window.restore"))
+        } else {
+            (IconName::WindowMaximize, lang.t("window.maximize"))
+        };
+        div()
+            .id("window-controls")
+            .role(Role::Group)
+            .flex()
+            .flex_none()
+            .h_full()
+            .items_center()
+            .child(window_control("window-minimize", IconName::WindowMinimize, lang.t("window.minimize"), false, &c, |w, _| {
+                w.minimize_window()
+            }))
+            .child(window_control("window-zoom", zoom_icon, zoom_tip, false, &c, |w, _| w.zoom_window()))
+            .child(window_control("window-close", IconName::WindowClose, lang.t("cmd.close_window"), true, &c, |w, cx| {
+                w.dispatch_action(Box::new(crate::actions::CloseWindow), cx)
+            }))
+    }
+}
+
+/// One of [`WindowControls`]: a press on it never starts a window move, as
+/// a press elsewhere on the bar does. Close fills with the danger colour
+/// under the pointer, its glyph white.
+fn window_control(
+    id: &'static str,
+    icon: IconName,
+    tip: String,
+    close: bool,
+    c: &Chrome,
+    on: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (hover, pressed) = if close { (c.danger, c.danger.opacity(0.85)) } else { (c.hover, c.selected) };
+    let glyph = if close { gpui_kit::white() } else { c.fg };
+    let label = tip.clone();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .w(px(WINDOW_CONTROL_W))
+        .h_full()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_color(c.fg)
+        .hover(move |s| s.bg(hover).text_color(glyph))
+        .active(move |s| s.bg(pressed).text_color(glyph))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on(window, cx);
+        })
+        .child(Icon::new(icon).with_size(gpui_kit::component::Size::Medium))
 }
 
 /// The name of the screen a title bar stands over, for its middle: in bold,

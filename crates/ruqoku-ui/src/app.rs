@@ -5,7 +5,8 @@ use std::time::Duration;
 use gpui_kit::component::{WindowExt, button::ButtonVariants};
 use gpui_kit::{
     App, AppContext, AssetSource, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
-    PromptButton, PromptLevel, Render, Styled, Subscription, Window, WindowOptions, div, prelude::*, px, size,
+    PromptButton, PromptLevel, Render, Styled, Subscription, Window, WindowDecorations, WindowOptions, div, prelude::*,
+    px, size,
 };
 
 use ruqoku_core::i18n::Lang;
@@ -408,6 +409,14 @@ impl RuqokuApp {
         self.flush_then(|_, _, cx| cx.quit(), window, cx);
     }
 
+    /// The title bar's close button: the same as the compositor's close
+    /// request.
+    fn close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
     /// Window close request: refused until the writes are flushed, after
     /// which the window closes itself.
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -608,6 +617,7 @@ impl Render for RuqokuApp {
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::close_project))
             .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_keyboard_shortcuts))
             .on_action(cx.listener(Self::open_project_settings))
@@ -852,6 +862,11 @@ pub fn run(project: Option<PathBuf>) {
             window_bounds: Some(placement::opening_bounds(saved, cx)),
             window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
             app_id: Some("ruqoku".into()),
+            // The window draws its own frame and buttons on Linux. Asked for
+            // the compositor's instead, a tiling one such as Hyprland grants
+            // that and draws nothing, and GPUI Kit's title bar then draws no
+            // buttons either.
+            window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
             ..gpui_kit::component::TitleBar::window_options()
         };
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
@@ -863,6 +878,9 @@ pub fn run(project: Option<PathBuf>) {
         cx.spawn(async move |cx| {
             match opening.await {
                 Ok((handle, view)) => {
+                    let _ = handle.update(cx, |_, window, _| {
+                        tracing::info!(decorations = ?window.window_decorations(), "window opened");
+                    });
                     // A modal lives outside the app's focus subtree. Quitting
                     // from it must still resolve conflicts and flush edits.
                     let weak = view.downgrade();
@@ -950,5 +968,35 @@ mod tests {
         for path in [SEAL, ENSO, SEAL_SPRAY] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
         }
+    }
+
+    /// The title bar's close button closes the window as the compositor's
+    /// close request does: the project is written first, with where the
+    /// window stood, and the window goes once that is done.
+    #[gpui_kit::test]
+    fn the_title_bars_close_writes_the_project_before_the_window_goes(cx: &mut gpui_kit::TestAppContext) {
+        use ruqoku_core::project::{Template, WritingMode};
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
+            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
+            keymap::install_defaults(cx);
+        });
+        let opened = root.clone();
+        let window = cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
+            let mut app = RuqokuApp::new(None, window, cx);
+            let project = Project::open_unlocked(&opened, Lang::En).unwrap();
+            app.screen = Screen::Project(cx.new(|cx| Workspace::new(project, window, cx)));
+            app
+        });
+        let state = || WorkspaceState::load(&WorkspaceState::path_in(&root));
+        assert!(state().window.is_none());
+
+        window.update(cx, |_, window, cx| window.dispatch_action(Box::new(CloseWindow), cx)).unwrap();
+        cx.run_until_parked();
+        assert!(state().window.is_some(), "the window's place is written as it closes");
+        assert!(window.update(cx, |_, _, _| ()).is_err(), "the window is closed");
     }
 }

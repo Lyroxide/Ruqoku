@@ -57,69 +57,69 @@ impl Workspace {
                     .aria_label(self.title_label(cx)),
             )
             .when(empty, |d| d.child(self.title_hint(title, cx)));
-        widgets::title_bar()
-            .child(div().flex_1().flex().items_center().pr_2().child(menus::title_bar_start(window, cx)))
-            .child(search)
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_end()
-                    .items_center()
-                    .gap_1()
-                    .pl_2()
-                    .pr_2()
-                    .child(
-                        crate::widgets::bar_icon("tb-tree")
-                            .toggled(tree_visible)
-                            .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx)))
-                            .icon_key_tip(
-                                Icon::empty().path(if tree_visible { app::PANEL_LEFT_SHOWN } else { app::PANEL_LEFT }),
-                                lang.t("tree.toggle"),
-                                "ruqoku::ToggleTree",
-                                cx,
-                            ),
-                    )
-                    .child(
-                        crate::widgets::bar_icon("tb-inspector")
-                            .toggled(inspector_visible)
-                            .on_click(
-                                cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
-                            )
-                            .icon_key_tip(
-                                Icon::empty().path(if inspector_visible {
-                                    app::PANEL_RIGHT_SHOWN
-                                } else {
-                                    app::PANEL_RIGHT
-                                }),
-                                lang.t("inspector.toggle"),
-                                "ruqoku::ToggleInspector",
-                                cx,
-                            ),
-                    )
-                    // The two panels' switches, then the app's own, then
-                    // the way out of the project, each group parted.
-                    .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
-                    .child(
-                        crate::widgets::bar_icon("tb-settings")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings)))
-                            .icon_key_tip(IconName::Settings, lang.t("settings.title"), "ruqoku::OpenSettings", cx),
-                    )
-                    .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
-                    .child(
-                        // Leaving the project, drawn as a way out: a folder
-                        // would read as opening one.
-                        crate::widgets::bar_icon("tb-close")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close)))
-                            .icon_key_tip(
-                                Icon::from(gpui_kit::assets::IconName::LogOut),
-                                lang.t("project.close"),
-                                "ruqoku::CloseProject",
-                                cx,
-                            ),
-                    ),
-            )
-            .into_any_element()
+        widgets::title_bar([
+            div().flex_1().flex().items_center().pr_2().child(menus::title_bar_start(window, cx)).into_any_element(),
+            search.into_any_element(),
+            div()
+                .flex_1()
+                .flex()
+                .justify_end()
+                .items_center()
+                .gap_1()
+                .pl_2()
+                .pr_2()
+                .child(
+                    crate::widgets::bar_icon("tb-tree")
+                        .toggled(tree_visible)
+                        .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx)))
+                        .icon_key_tip(
+                            Icon::empty().path(if tree_visible { app::PANEL_LEFT_SHOWN } else { app::PANEL_LEFT }),
+                            lang.t("tree.toggle"),
+                            "ruqoku::ToggleTree",
+                            cx,
+                        ),
+                )
+                .child(
+                    crate::widgets::bar_icon("tb-inspector")
+                        .toggled(inspector_visible)
+                        .on_click(
+                            cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
+                        )
+                        .icon_key_tip(
+                            Icon::empty().path(if inspector_visible {
+                                app::PANEL_RIGHT_SHOWN
+                            } else {
+                                app::PANEL_RIGHT
+                            }),
+                            lang.t("inspector.toggle"),
+                            "ruqoku::ToggleInspector",
+                            cx,
+                        ),
+                )
+                // The two panels' switches, then the app's own, then
+                // the way out of the project, each group parted.
+                .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
+                .child(
+                    crate::widgets::bar_icon("tb-settings")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings)))
+                        .icon_key_tip(IconName::Settings, lang.t("settings.title"), "ruqoku::OpenSettings", cx),
+                )
+                .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
+                .child(
+                    // Leaving the project, drawn as a way out: a folder
+                    // would read as opening one.
+                    crate::widgets::bar_icon("tb-close")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close)))
+                        .icon_key_tip(
+                            Icon::from(gpui_kit::assets::IconName::LogOut),
+                            lang.t("project.close"),
+                            "ruqoku::CloseProject",
+                            cx,
+                        ),
+                )
+                .into_any_element(),
+        ])
+        .into_any_element()
     }
 
     /// The empty search field's placeholder, drawn over it: the field

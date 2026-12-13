@@ -4,7 +4,8 @@
 
 use gpui_kit::accesskit::Orientation;
 use gpui_kit::base::{TextView, TextViewState};
-use gpui_kit::component::IconName;
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::{
     Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
     ScrollHandle, StatefulInteractiveElement, Styled, Window, div, point, prelude::*, px, relative, rems,
@@ -15,7 +16,6 @@ use ruqoku_editor::Translate;
 use crate::actions::UserGuide;
 use crate::scale::TypeScale;
 use crate::theme::chrome;
-use crate::widgets::IconButton;
 
 macro_rules! pages {
     ($($slug:literal),* $(,)?) => {
@@ -122,17 +122,25 @@ impl Render for Guide {
         let remaining = crate::motion::change("guide-section", Some(self.active), crate::motion::PANEL, window, cx);
         let c = chrome(cx);
         let title = cx.t("cmd.guide");
+        // The bar's end is the window's own buttons, so the way back to
+        // where the guide was opened stands over its topics.
         let bar = crate::widgets::title_bar_with(
             crate::menus::title_bar_start(window, cx),
             crate::widgets::title_bar_title(title.clone()),
-            crate::widgets::bar_icon("guide-close")
-                .icon_tip(IconName::Close, cx.t("common.close"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(UserGuide), cx)),
+            div(),
         );
-        let nav = div().id("guide-topics").role(Role::TabList).aria_label(title)
-            .aria_orientation(Orientation::Vertical).w(px(crate::widgets::SECTION_LIST_W)).flex_none().p_1().flex()
-            .flex_col()
-            .bg(c.sidebar).border_r_1().border_color(c.border).overflow_y_scroll();
+        let back = crate::widgets::button("guide-back")
+            .ghost()
+            .small()
+            .icon(IconName::ArrowLeft)
+            .label(cx.t("common.back"))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(UserGuide), cx));
+        let nav = div().w(px(crate::widgets::SECTION_LIST_W)).flex_none().flex().flex_col()
+            .bg(c.sidebar).border_r_1().border_color(c.border)
+            .child(div().flex().p_1().pb_2().child(back));
+        let topics = div().id("guide-topics").role(Role::TabList).aria_label(title)
+            .aria_orientation(Orientation::Vertical).flex_1().min_h_0().px_1().pb_1().flex().flex_col()
+            .overflow_y_scroll();
         let mut sections = crate::widgets::section_list(Some(self.active), &c);
         for (i, topic) in self.sections.iter().enumerate() {
             let heading = topic.title;
@@ -168,7 +176,7 @@ impl Render for Guide {
             .child(crate::motion::rise(article, remaining));
         div().size_full().flex().flex_col().bg(c.bg).text_color(c.fg)
             .on_key_down(cx.listener(Self::key)).child(bar)
-            .child(div().flex_1().min_h_0().flex().child(nav.child(sections)).child(body))
+            .child(div().flex_1().min_h_0().flex().child(nav.child(topics.child(sections))).child(body))
     }
 }
 

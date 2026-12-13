@@ -224,6 +224,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::OpenProject", "cmd.open_project", G, &[(G, Any, "secondary-o")]),
     shown("ruqoku::CloseProject", "cmd.close_project", G, &[]),
     shown("ruqoku::Quit", "cmd.quit", G, &[(G, Any, "secondary-q")]),
+    hidden("ruqoku::CloseWindow", "cmd.close_window", G, &[]),
     shown("ruqoku::OpenSettings", "cmd.open_settings", G, &[(G, Any, "secondary-,")]),
     shown("ruqoku::OpenKeyboardShortcuts", "cmd.open_keyboard_shortcuts", G, &[]),
     shown("ruqoku::UserGuide", "cmd.guide", G, &[(G, Any, "f1")]),

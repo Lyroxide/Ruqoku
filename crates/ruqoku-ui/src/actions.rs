@@ -7,6 +7,7 @@ gpui_kit::actions!(
         OpenProject,
         CloseProject,
         Quit,
+        CloseWindow,
         OpenSettings,
         OpenKeyboardShortcuts,
         UserGuide,
