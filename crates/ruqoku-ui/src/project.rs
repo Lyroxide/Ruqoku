@@ -78,12 +78,17 @@ pub enum CaptureOutcome {
     Failed(CaptureError),
 }
 
-/// Where captures fetch pages from. A global, so that tests put a
-/// fake network in its place; without one, nothing can be reached.
+/// Where captures and update checks fetch from. A global, so that tests
+/// put a fake network in its place; without one, nothing can be reached.
 #[derive(Clone)]
 pub struct Network(pub Arc<dyn Fetch + Send + Sync>);
 
 impl Global for Network {}
+
+/// The network set as [`Network`], or one that reaches nothing.
+pub fn network(cx: &App) -> Arc<dyn Fetch + Send + Sync> {
+    cx.try_global::<Network>().map_or_else(|| Arc::new(Offline) as Arc<dyn Fetch + Send + Sync>, |n| n.0.clone())
+}
 
 /// The network when none is set: every page is out of reach.
 struct Offline;
@@ -1127,7 +1132,7 @@ impl ProjectModel {
                 cx.notify();
                 continue;
             };
-            let fetch = cx.try_global::<Network>().map_or_else(|| Network(Arc::new(Offline)), Network::clone).0;
+            let fetch = network(cx);
             self.fetching += 1;
             let flag = cancel.clone();
             let work = cx.background_spawn(async move { web::capture(&url, &*fetch, &Limits::RS12, &flag) });

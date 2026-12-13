@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::{WindowExt, button::ButtonVariants};
+use gpui_kit::component::WindowExt;
 use gpui_kit::{
     App, AppContext, AssetSource, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
     PromptButton, PromptLevel, Render, Styled, Subscription, Window, WindowDecorations, WindowOptions, div, prelude::*,
@@ -26,7 +26,6 @@ use crate::fonts_ui;
 use crate::menus;
 use crate::motion;
 use crate::placement;
-use crate::scale::TypeScale;
 use crate::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage, update_settings};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
@@ -541,50 +540,12 @@ impl RuqokuApp {
         cx.notify();
     }
 
+    /// Settings ▸ General, scrolled to About.
     fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
-        let lang = cx.lang();
-        let name = lang.t("app.name_full");
-        let tagline = lang.t("app.tagline");
-        let msg = lang.t_args("app.about_title", &[("name", &name), ("version", env!("CARGO_PKG_VERSION"))]);
-        let mut names: Vec<_> = ruqoku_text::fonts::BUNDLED.iter().map(|f| f.name).collect();
-        if cfg!(target_os = "linux") {
-            names.push("Noto Color Emoji");
+        self.open_settings_at(Some(Category::General), window, cx);
+        if let Some(page) = self.settings.clone() {
+            page.update(cx, |p, cx| p.show_about(window, cx));
         }
-        let fonts = names.join(&lang.t("common.list_sep"));
-        let detail = lang.t_args(
-            "app.about_detail",
-            &[
-                ("tagline", &tagline),
-                ("license", env!("CARGO_PKG_LICENSE")),
-                ("fonts", &fonts),
-            ],
-        );
-        // A platform prompt can truncate the list of bundled fonts.
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .width(px(500.0))
-                .title(msg.clone())
-                .close_button(false)
-                .child(div().w_full().ui_body().child(detail.clone()))
-                .footer(
-                    div()
-                        .flex()
-                        .w_full()
-                        .items_center()
-                        .gap_2()
-                        .child(widgets::button("about-releases").outline().label(lang.t("app.releases"))
-                            .on_click(|_, _, cx| {
-                                crate::web_view::follow_link(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases"), cx);
-                            }))
-                        .child(widgets::button("about-source").ghost().label(lang.t("app.source"))
-                            .on_click(|_, _, cx| {
-                                crate::web_view::follow_link(env!("CARGO_PKG_REPOSITORY"), cx);
-                            }))
-                        .child(div().flex_1())
-                        .child(widgets::button("about-close").primary().label(lang.t("common.close"))
-                            .on_click(|_, window, cx| window.close_dialog(cx))),
-                )
-        });
     }
 
     fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -729,7 +690,8 @@ gpui_kit::assets::icon_assets!(
         PenLine,
         Target,
         Focus,
-        Keyboard
+        Keyboard,
+        Download
     ]
 );
 
@@ -737,8 +699,8 @@ gpui_kit::assets::icon_assets!(
 /// and bookmarks, the pane's views and tiling, the trash, zoom and the
 /// outline's expand and collapse, the status bar's language, the cards'
 /// keywords, the stages of a status, the tree's new folder and its filter,
-/// leaving the project, a pane of several chosen items, a locked document
-/// and the settings' tabs.
+/// leaving the project, a pane of several chosen items, a locked document,
+/// the settings' tabs and a release to download.
 struct AppAssets;
 
 /// The start screen uses the whole seal (scripts/logo.py) and the brush
@@ -953,6 +915,7 @@ mod tests {
             ArrowUp,
             Bookmark,
             Copy,
+            Download,
             ExternalLink,
             Focus,
             FolderPlus,
@@ -979,6 +942,53 @@ mod tests {
         for path in [SEAL, ENSO, SEAL_SPRAY] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
         }
+    }
+
+    /// Help ▸ About opens Settings ▸ General scrolled down to About, past
+    /// the settings over it.
+    #[gpui_kit::test]
+    fn about_opens_general_settings_at_about(cx: &mut gpui_kit::TestAppContext) {
+        use ruqoku_core::project::{Template, WritingMode};
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
+            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
+            keymap::install_defaults(cx);
+            let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
+            cx.set_global(files);
+        });
+        let opened = root.clone();
+        let window = cx.open_window(size(px(1280.), px(600.)), move |window, cx| {
+            let mut app = RuqokuApp::new(None, window, cx);
+            let project = Project::open_unlocked(&opened, Lang::En).unwrap();
+            app.screen = Screen::Project(cx.new(|cx| Workspace::new(project, window, cx)));
+            app
+        });
+        let draw = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        };
+        // Settings opened elsewhere first, so About has to move it.
+        window.update(cx, |app, window, cx| app.open_settings_at(Some(Category::Keyboard), window, cx)).unwrap();
+        cx.run_until_parked();
+        draw(cx);
+
+        cx.update_window(window.into(), |_, window, cx| window.dispatch_action(Box::new(About), cx)).unwrap();
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        let page = window.update(cx, |app, _, _| app.settings.clone()).unwrap().expect("settings are open");
+        assert_eq!(page.read_with(cx, |p, _| p.category()), Category::General);
+        let mut vcx = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+        let about = vcx.debug_bounds("about-header").expect("About is drawn");
+        assert!(about.top().as_f32() >= 0.0 && about.bottom().as_f32() <= 600.0, "About is in view at {about:?}");
+        let language = vcx.debug_bounds("row-lang").expect("the language row is drawn");
+        assert!(language.bottom().as_f32() <= 0.0, "the page scrolled past the settings over About to {language:?}");
     }
 
     /// The title bar's close button closes the window as the compositor's

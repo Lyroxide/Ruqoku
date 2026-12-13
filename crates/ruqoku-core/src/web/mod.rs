@@ -1,5 +1,6 @@
 //! Web pages: capturing a page as a saved copy that reads offline. A
-//! capture is the only time Ruqoku touches the network, and runs in stages,
+//! capture, and a check for updates the writer asks for, are the only
+//! times Ruqoku touches the network. A capture runs in stages,
 //! each a function of its own: [`Fetch`] the page, [`decode`] its text,
 //! [`extract`] its main content in reader mode, fetch the pictures it keeps,
 //! and pass the result through [`sanitize_saved_page`], the same allow-list every

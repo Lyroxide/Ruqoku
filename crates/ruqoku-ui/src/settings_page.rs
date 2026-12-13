@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
@@ -43,6 +45,7 @@ use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
 use crate::widgets::{self, IconButton, KeyTipped};
 
+mod about;
 mod presets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,19 +132,26 @@ struct Group {
     title: Option<&'static str>,
     entries: Vec<Entry>,
     card: bool,
+    /// An unseen element over the title, which finds where the group stands.
+    marker: Option<AnyElement>,
 }
 
 impl Group {
     fn titled(title: &'static str, entries: Vec<Entry>) -> Self {
-        Group { title: Some(title), entries, card: true }
+        Group { title: Some(title), entries, card: true, marker: None }
     }
 
     fn untitled(entries: Vec<Entry>) -> Self {
-        Group { title: None, entries, card: true }
+        Group { title: None, entries, card: true, marker: None }
     }
 
     fn bare(entry: Entry) -> Self {
-        Group { title: None, entries: vec![entry], card: false }
+        Group { title: None, entries: vec![entry], card: false, marker: None }
+    }
+
+    fn marked(mut self, marker: AnyElement) -> Self {
+        self.marker = Some(marker);
+        self
     }
 }
 
@@ -217,6 +227,8 @@ pub struct SettingsPage {
     /// The body's scroll, which goes back to the top for another tab or
     /// another search.
     scroll: ScrollHandle,
+    /// Whether the next frame scrolls the body to General ▸ About.
+    reveal_about: Rc<Cell<bool>>,
     font_search: Entity<InputState>,
     preset_font_search: Entity<InputState>,
     /// The focus-mode preset shown; `None`: the default one.
@@ -329,6 +341,7 @@ impl SettingsPage {
                 }
             }),
             fonts_ui::observe_catalogue(cx),
+            cx.observe_global::<crate::updates::UpdateCheck>(|_, cx| cx.notify()),
         ];
         subs.push(cx.subscribe(&pairs, |this: &mut Self, i, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -439,6 +452,7 @@ impl SettingsPage {
             project,
             search,
             scroll: ScrollHandle::new(),
+            reveal_about: Rc::default(),
             font_search,
             preset_font_search,
             preset: None,
@@ -1368,6 +1382,9 @@ impl SettingsPage {
             Group::titled("settings.startup", startup),
             Group::titled("inspector.snapshots", snapshots),
         ]
+        .into_iter()
+        .chain(self.about_groups(c, cx))
+        .collect()
     }
 
     fn render_validation_banner(c: &Chrome, name: &str, issues: &[(IssueSeverity, String)]) -> AnyElement {
@@ -2839,10 +2856,14 @@ impl SettingsPage {
 
     fn render_group(c: &Chrome, g: Group, cx: &App) -> AnyElement {
         let elements = g.entries.into_iter().map(|e| e.element);
-        if g.card {
-            Self::group(c, g.title.map(|t| cx.t(t)), elements).into_any_element()
+        let group = if g.card {
+            Self::group(c, g.title.map(|t| cx.t(t)), elements)
         } else {
-            div().flex().flex_col().gap_6().children(elements).into_any_element()
+            div().flex().flex_col().gap_6().children(elements)
+        };
+        match g.marker {
+            Some(marker) => div().flex().flex_col().child(marker).child(group).into_any_element(),
+            None => group.into_any_element(),
         }
     }
 

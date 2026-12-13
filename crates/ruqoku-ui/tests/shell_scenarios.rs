@@ -4454,6 +4454,74 @@ fn press_in(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
     }
 }
 
+/// A click on `selector` in `window`, with the tasks it starts left waiting.
+fn click_unparked(cx: &mut TestAppContext, window: AnyWindowHandle, selector: &'static str) {
+    let at = gpui_kit::VisualTestContext::from_window(window, cx).debug_bounds(selector).unwrap().center();
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    cx.update_window(window, |_, w, cx| {
+        let down = MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        let up = MouseUpEvent { button, position: at, modifiers, click_count: 1 };
+        w.dispatch_event(up.to_platform_input(), cx);
+        frame(w, cx);
+    })
+    .unwrap();
+}
+
+/// "Check for updates" asks GitHub once per press, and only then, and
+/// shows what it found: a newer release with its download, no newer one,
+/// or that none has been published.
+#[gpui::test]
+fn check_for_updates_asks_github_only_when_pressed(cx: &mut TestAppContext) {
+    use ruqoku_ui::updates::{self, UpdateCheck};
+
+    const LATEST: &str = "https://api.github.com/repos/Lyroxide/Ruqoku/releases/latest";
+    let release = |tag: &str| {
+        format!(r#"{{"tag_name": "{tag}", "html_url": "https://github.com/Lyroxide/Ruqoku/releases/tag/{tag}"}}"#)
+    };
+    let (_dir, page) = settings_alone(cx, 2400.0);
+    let web = Arc::new(FakeWeb::default());
+    web.serve(LATEST, "application/json", release("v9.0.0"));
+    cx.update(|cx| cx.set_global(ruqoku_ui::project::Network(web.clone())));
+    let window: AnyWindowHandle = page.into();
+    let state = |cx: &mut TestAppContext| cx.update(|cx| updates::state(cx));
+    let shown = |cx: &mut TestAppContext, selector| {
+        gpui_kit::VisualTestContext::from_window(window, cx).debug_bounds(selector).is_some()
+    };
+    assert!(shown(cx, "about-check"));
+    assert_eq!(state(cx), UpdateCheck::Idle);
+    assert!(web.asked().is_empty(), "nothing is asked before the button is pressed");
+
+    click_unparked(cx, window, "about-check");
+    assert_eq!(state(cx), UpdateCheck::Checking);
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
+    let UpdateCheck::Available(found) = state(cx) else { panic!("a newer release is offered") };
+    assert_eq!(found.version.to_string(), "9.0.0");
+    assert_eq!(found.url, "https://github.com/Lyroxide/Ruqoku/releases/tag/v9.0.0");
+    assert!(shown(cx, "about-download"), "with a button to download it");
+    assert_eq!(web.asked(), [LATEST], "asked once");
+
+    web.serve(LATEST, "application/json", release(concat!("v", env!("CARGO_PKG_VERSION"))));
+    click_unparked(cx, window, "about-check");
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
+    assert!(matches!(state(cx), UpdateCheck::Latest { .. }), "this version is the latest");
+    assert!(!shown(cx, "about-download"));
+
+    let empty = Arc::new(FakeWeb::default());
+    cx.update(|cx| cx.set_global(ruqoku_ui::project::Network(empty.clone())));
+    click_unparked(cx, window, "about-check");
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
+    assert_eq!(
+        state(cx),
+        UpdateCheck::Failed(ruqoku_core::updates::UpdateError::NoRelease),
+        "GitHub has no release to show"
+    );
+    assert_eq!(empty.asked(), [LATEST]);
+}
+
 #[gpui::test]
 fn ctrl_f_in_settings_selects_the_search_field(cx: &mut TestAppContext) {
     let (_dir, page) = settings_alone(cx, 900.0);

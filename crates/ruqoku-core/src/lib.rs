@@ -38,6 +38,7 @@ pub mod system;
 pub mod targets;
 pub mod text;
 pub mod timestamp;
+pub mod updates;
 pub mod util;
 pub mod warnings;
 pub mod watch;

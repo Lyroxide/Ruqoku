@@ -150,12 +150,34 @@ app.name: {en: "Ruqoku", ja: "鏤刻"}
 app.usage: {en: "Usage: ruqoku [PROJECT_FOLDER | project.ruqoku] | --version | --check-assets", ja: "使い方：ruqoku [プロジェクトフォルダ | project.ruqoku] | --version | --check-assets"}
 app.name_full: {en: "Ruqoku 鏤刻", ja: "鏤刻 Ruqoku"}
 app.tagline: {en: "A quiet place to write Japanese stories", ja: "日本語の物語を書くための静かな場所"}
-app.about_title: {en: "{name} {version}", ja: "{name} {version}"}
-app.about_detail:
-  en: "{tagline}\n\nFree software under {license}.\n\nBundled fonts (SIL OFL 1.1)\n{fonts}\n\nLicense texts and credits are included with Ruqoku."
-  ja: "{tagline}\n\nライセンス：{license}\n\n同梱フォント（SIL OFL 1.1）\n{fonts}\n\nライセンス全文とクレジットはアプリに同梱されています。"
-app.releases: {en: "Releases", ja: "リリース一覧"}
-app.source: {en: "Source code", ja: "ソースコード"}
+about.version: {en: "Version {version}", ja: "バージョン {version}"}
+about.updates: {en: "Updates", ja: "アップデート"}
+about.check: {en: "Check for updates", ja: "アップデートを確認"}
+about.checking: {en: "Checking…", ja: "確認中…"}
+about.download: {en: "Download", ja: "ダウンロード"}
+about.status_idle: {en: "Ruqoku looks for a new release only when you ask", ja: "新しいリリースは、確認したときだけ探します"}
+about.status_checking: {en: "Asking GitHub for the latest release…", ja: "GitHub に最新のリリースを問い合わせています…"}
+about.status_latest_now: {en: "Up to date, checked just now", ja: "最新です（たった今確認）"}
+about.status_latest_at: {en: "Up to date, checked at {time}", ja: "最新です（{time} に確認）"}
+about.status_available: {en: "Ruqoku {version} is available", ja: "鏤刻 {version} を入手できます"}
+about.status_no_release: {en: "No release has been published yet", ja: "まだリリースは公開されていません"}
+about.status_failed: {en: "Couldn't check: {reason}", ja: "確認できませんでした：{reason}"}
+about.reason_unreachable: {en: "GitHub can't be reached", ja: "GitHub に接続できません"}
+about.reason_timed_out: {en: "GitHub took too long to answer", ja: "GitHub から時間内に応答がありません"}
+about.reason_status: {en: "GitHub answered with error {code}", ja: "GitHub がエラー {code} を返しました"}
+about.reason_unreadable: {en: "GitHub's answer couldn't be read", ja: "GitHub の応答を読み取れません"}
+about.release_notes: {en: "Release notes", ja: "リリースノート"}
+about.release_notes_hint: {en: "What changed in each release", ja: "リリースごとの変更点"}
+about.source: {en: "Source code", ja: "ソースコード"}
+about.licence: {en: "Licence", ja: "ライセンス"}
+about.licence_hint: {en: "Free software. Licence texts and credits are included with Ruqoku.", ja: "自由ソフトウェアです。ライセンス全文とクレジットはアプリに同梱されています。"}
+about.fonts: {en: "Bundled fonts", ja: "同梱フォント"}
+about.fonts_licence: {en: "SIL OFL 1.1", ja: "SIL OFL 1.1"}
+about.open: {en: "Open", ja: "開く"}
+about.profile: {en: "Profile", ja: "プロフィール"}
+about.role_author: {en: "Author and maintainer", ja: "作者・メンテナー"}
+about.contributors: {en: "All contributors", ja: "すべての貢献者"}
+about.contributors_hint: {en: "Everyone who has worked on Ruqoku's code", ja: "鏤刻のコードに関わったすべての人"}
 common.ok: {en: "OK", ja: "OK"}
 common.cancel: {en: "Cancel", ja: "キャンセル"}
 common.close: {en: "Close", ja: "閉じる"}
@@ -413,6 +435,8 @@ settings.typesetting: {en: "Typesetting", ja: "組版"}
 settings.assists: {en: "Typing assists", ja: "入力補助"}
 settings.project: {en: "Project", ja: "プロジェクト"}
 settings.details: {en: "Details", ja: "作品情報"}
+settings.about: {en: "About", ja: "鏤刻について"}
+settings.team: {en: "Team", ja: "チーム"}
 settings.tree_label: {en: "Label colour", ja: "ラベルの色の表示"}
 settings.tree_label_icon: {en: "Icon", ja: "アイコン"}
 settings.tree_label_tint: {en: "Row tint", ja: "行の色"}

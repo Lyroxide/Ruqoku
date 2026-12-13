@@ -1,5 +1,5 @@
-//! Fetching over the network: the one place Ruqoku
-//! makes a request.
+//! Fetching over the network: the one place Ruqoku makes a request,
+//! for a capture or a check for updates.
 
 use std::io::Read;
 use std::time::{Duration, Instant};
@@ -45,8 +45,8 @@ pub enum FetchError {
     TimedOut,
 }
 
-/// Fetches by GET. Captures go through this, so that tests can stand in
-/// for the network.
+/// Fetches by GET. Captures and update checks go through this, so that
+/// tests can stand in for the network.
 pub trait Fetch {
     /// The body at `url`, following redirects, reading at most `limit`
     /// bytes of it, and giving up at `deadline`.

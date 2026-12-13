@@ -33,6 +33,7 @@ pub mod start;
 pub mod stats_popover;
 pub mod theme;
 pub mod tree;
+pub mod updates;
 pub mod value_settings;
 pub mod web_prompt;
 pub mod web_view;
