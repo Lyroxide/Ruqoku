@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable};
@@ -567,7 +567,7 @@ impl Render for ExportDialog {
                 .unwrap_or_default();
             let cols = self.collections.clone();
             let weak = cx.entity().downgrade();
-            Button::new("export-collection-picker")
+            widgets::button("export-collection-picker")
                 .small()
                 .label(chosen_name)
                 .icon(IconName::ChevronDown)
@@ -668,7 +668,7 @@ impl Render for ExportDialog {
         let current_line = self.choice.opts.separator_line.clone();
         let none_label = lang.t("meta.none");
         let weak = cx.entity().downgrade();
-        let presets = Button::new("export-line-presets")
+        let presets = widgets::button("export-line-presets")
             .ghost()
             .small()
             // As wide as its chevron, so the chevron stands where the
@@ -707,7 +707,7 @@ impl Render for ExportDialog {
             .h(px(28.0))
             .ml(px(-11.0))
             .child(
-                Button::new("export-more")
+                widgets::button("export-more")
                     .ghost()
                     .small()
                     .icon(if more { IconName::ChevronDown } else { IconName::ChevronRight })
@@ -809,10 +809,10 @@ impl Render for ExportDialog {
                 &c,
                 summary,
                 error,
-                Button::new("export-cancel")
+                widgets::button("export-cancel")
                     .label(lang.t("common.cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
-                Button::new("export-confirm")
+                widgets::button("export-confirm")
                     .primary()
                     .disabled(!ready)
                     .label(lang.t("export.confirm"))

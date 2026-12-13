@@ -1,4 +1,4 @@
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
@@ -143,10 +143,10 @@ impl CardsView {
             lang.t("cards.apply_order_unchanged")
         };
 
-        let cancel_btn = Button::new("cards-apply-order-cancel")
+        let cancel_btn = widgets::button("cards-apply-order-cancel")
             .label(lang.t("common.cancel"))
             .on_click(cx.listener(|this, _, window, cx| this.cancel_apply_order(window, cx)));
-        let confirm_btn = Button::new("cards-apply-order-confirm")
+        let confirm_btn = widgets::button("cards-apply-order-confirm")
             .primary()
             .label(lang.t("cards.apply_order_confirm"))
             .disabled(!preview.changed)

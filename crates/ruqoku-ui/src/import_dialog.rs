@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Sizable};
@@ -396,10 +396,10 @@ impl Render for ImportDialog {
                 &c,
                 summary,
                 error.is_some(),
-                Button::new("import-cancel")
+                widgets::button("import-cancel")
                     .label(lang.t("common.cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
-                Button::new("import-confirm")
+                widgets::button("import-confirm")
                     .primary()
                     .disabled(!ready)
                     .label(lang.t("import.confirm"))

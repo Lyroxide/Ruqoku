@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::Sizable;
 use gpui_kit::{
@@ -194,7 +194,7 @@ impl Workspace {
                             .flex()
                             .gap_2()
                             .child(
-                                Button::new(("recovery-use", i))
+                                widgets::button(("recovery-use", i))
                                     .primary()
                                     .small()
                                     .label(lang.t("recovery.use"))
@@ -203,7 +203,7 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                Button::new(("recovery-discard", i))
+                                widgets::button(("recovery-discard", i))
                                     .ghost()
                                     .small()
                                     .label(lang.t("recovery.discard"))
@@ -297,7 +297,7 @@ impl Workspace {
             .flex()
             .gap_2()
             .child(
-                Button::new("compare-mine")
+                widgets::button("compare-mine")
                     .primary()
                     .small()
                     .label(lang.t("save.keep_mine"))
@@ -307,7 +307,7 @@ impl Workspace {
                     })),
             )
             .child(
-                Button::new("compare-theirs")
+                widgets::button("compare-theirs")
                     .small()
                     .label(lang.t("save.use_theirs"))
                     .on_click(cx.listener(move |ws, _, window, cx| {
@@ -316,7 +316,7 @@ impl Workspace {
                     })),
             )
             .child(div().flex_1())
-            .child(Button::new("compare-close").ghost().small().label(lang.t("conflict.close")).on_click(cx.listener(
+            .child(widgets::button("compare-close").ghost().small().label(lang.t("conflict.close")).on_click(cx.listener(
                 |ws, _, window, cx| {
                     ws.compare = None;
                     ws.restore_focus(window, cx);

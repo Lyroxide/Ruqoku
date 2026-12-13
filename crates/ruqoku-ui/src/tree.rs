@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
@@ -1517,7 +1517,7 @@ impl TreeView {
             if in_trash_top {
                 let id_r = id.clone();
                 row = row.child(
-                    Button::new(SharedString::from(format!("restore-{id}")))
+                    widgets::button(SharedString::from(format!("restore-{id}")))
                         .ghost()
                         .small()
                         .icon_tip(IconName::Undo2, lang.t("tree.restore"))

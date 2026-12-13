@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
@@ -882,7 +882,7 @@ impl CollectionsPanel {
             }
             box_el = box_el.child(rules_col).child(
                 div().child(
-                    Button::new("col-add-rule")
+                    widgets::button("col-add-rule")
                         .ghost()
                         .small()
                         .icon(IconName::Plus)
@@ -902,14 +902,14 @@ impl CollectionsPanel {
             .justify_end()
             .gap_1()
             .child(
-                Button::new("col-edit-cancel")
+                widgets::button("col-edit-cancel")
                     .ghost()
                     .small()
                     .label(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
             )
             .child(
-                Button::new("col-edit-save")
+                widgets::button("col-edit-save")
                     .primary()
                     .small()
                     .label(lang.t("collection.save"))
@@ -1798,7 +1798,7 @@ fn render_rule_row(
         manifest.custom_fields.iter().map(|cf| (RuleField::Custom(cf.id.clone()), cf.name.clone())).collect();
     let w_field = weak.clone();
     let cur_f = current_field.clone();
-    let field_btn = Button::new(SharedString::from(format!("col-rule-field-{idx}")))
+    let field_btn = widgets::button(SharedString::from(format!("col-rule-field-{idx}")))
         .ghost()
         .small()
         .label(f_label)
@@ -1832,7 +1832,7 @@ fn render_rule_row(
     let ops: Vec<(RuleOp, String)> =
         valid_ops(&current_field, manifest).iter().map(|&o| (o, op_label(o, lang))).collect();
     let w_op = weak.clone();
-    let op_btn = Button::new(SharedString::from(format!("col-rule-op-{idx}")))
+    let op_btn = widgets::button(SharedString::from(format!("col-rule-op-{idx}")))
         .ghost()
         .small()
         .label(o_label)
@@ -1850,7 +1850,7 @@ fn render_rule_row(
             menu
         });
 
-    let remove_btn = Button::new(SharedString::from(format!("col-rule-del-{idx}")))
+    let remove_btn = widgets::button(SharedString::from(format!("col-rule-del-{idx}")))
         .ghost()
         .small()
         .icon_tip(IconName::Close, lang.t("collection.remove_rule"))
@@ -1959,7 +1959,7 @@ fn render_choice_dropdown(
         .unwrap_or_else(|| lang.t("collection.choose_value"));
     let cur = current.to_string();
     let w_val = weak.clone();
-    Button::new(SharedString::from(format!("col-rule-val-{idx}")))
+    widgets::button(SharedString::from(format!("col-rule-val-{idx}")))
         .ghost()
         .small()
         .label(label)

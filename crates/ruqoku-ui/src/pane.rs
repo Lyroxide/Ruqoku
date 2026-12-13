@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -2479,7 +2479,7 @@ impl Pane {
         ] {
             let chosen = m == mode;
             group = group.child(
-                widgets::segment_inked(Button::new(id).small().px_2(), chosen, inked, cx)
+                widgets::segment_inked(widgets::button(id).small().px_2(), chosen, inked, cx)
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))
                     .tooltip(tip.clone())
@@ -2544,7 +2544,7 @@ impl Pane {
         let fill = if c.dark { c.track } else { c.track.opacity(0.7) };
         let lit = crate::theme::over(widgets::segment_hover(&c), fill);
         let look = ButtonCustomVariant::new(cx).foreground(c.fg).hover_foreground(c.fg).hover(lit).active(lit);
-        Button::new("pane-view")
+        widgets::button("pane-view")
             .custom(look)
             .small()
             .h(scale::CONTROL)
@@ -3333,7 +3333,7 @@ impl Pane {
                         .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
                         .when(!blank, |d| d.child(message))
                         .when(blank, |d| d.child(
-                            Button::new("first-document").outline().icon(IconName::Plus)
+                            widgets::button("first-document").outline().icon(IconName::Plus)
                                 .label(lang.t("cmd.new_document"))
                                 .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::NewDocument), cx)),
                         )),

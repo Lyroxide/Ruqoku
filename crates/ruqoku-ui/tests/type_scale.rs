@@ -68,3 +68,31 @@ fn the_chrome_sets_text_only_from_the_scale() {
     }
     assert!(found.is_empty(), "sizes off the scale (use ruqoku_editor::scale):\n{}", found.join("\n"));
 }
+
+/// A label sits on the line `widgets::button` gives it, so the chrome makes
+/// no button another way.
+#[test]
+fn the_chrome_makes_buttons_that_centre_their_labels() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    for name in ["ruqoku-ui", "ruqoku-editor"] {
+        sources(&crates.join(name).join("src"), &mut files);
+    }
+    let mut found = Vec::new();
+    for file in &files {
+        let text = fs::read_to_string(file).unwrap();
+        let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let own = rel.ends_with("ruqoku-ui/src/widgets.rs") && code.contains("Button::new(id).line_height(");
+            // GPUI's own PromptButton::new is a prompt's answer, not a button.
+            let made = code.match_indices("Button::new(").any(|(at, _)| {
+                !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            });
+            if made && !own {
+                found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "buttons made without widgets::button:\n{}", found.join("\n"));
+}

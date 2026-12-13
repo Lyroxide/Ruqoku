@@ -19,6 +19,18 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::scale::{self, TypeScale};
 use crate::theme::Chrome;
 
+/// A button, its label set on a line that centres in it. GPUI Kit sets a
+/// label on a line 1.25 times its size, 17.5 px at the body size: in a
+/// control's 22 px inside its border that line starts at 3.5 px, the layout
+/// rounds it to 4 and the text is drawn on the unrounded line, so every
+/// label sat a pixel low. On an even line it starts on a whole pixel and
+/// the em box, Japanese and Latin alike, centres in any even control.
+/// Make every button here; a test in `tests/type_scale.rs` holds the
+/// chrome to it.
+pub fn button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).line_height(px(18.0))
+}
+
 pub trait IconButton {
     fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> Self;
 }
@@ -343,7 +355,7 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         prev_sel = Some(sel);
         d = d.child(
             segment(
-                Button::new(SharedString::from(format!("{id}-{i}")))
+                button(SharedString::from(format!("{id}-{i}")))
                     .small()
                     .when(wide, |b| b.flex_auto())
                     .px_2()
@@ -468,7 +480,7 @@ pub fn date_picker_panel(
         .justify_between()
         .gap_1()
         .child(
-            Button::new(SharedString::from(format!("{prefix}-prev")))
+            button(SharedString::from(format!("{prefix}-prev")))
                 .ghost()
                 .small()
                 .icon_tip(IconName::ChevronLeft, lang.t("date.prev_month"))
@@ -483,7 +495,7 @@ pub fn date_picker_panel(
                 .child(lang.format_year_month(year, u8::from(month))),
         )
         .child(
-            Button::new(SharedString::from(format!("{prefix}-next")))
+            button(SharedString::from(format!("{prefix}-next")))
                 .ghost()
                 .small()
                 .icon_tip(IconName::ChevronRight, lang.t("date.next_month"))
@@ -545,14 +557,14 @@ pub fn date_picker_panel(
         .justify_between()
         .gap_1()
         .child(
-            Button::new(SharedString::from(format!("{prefix}-today")))
+            button(SharedString::from(format!("{prefix}-today")))
                 .ghost()
                 .small()
                 .label(lang.t("date.today"))
                 .on_click(move |_, window, cx| on_today(today, window, cx)),
         )
         .child(
-            Button::new(SharedString::from(format!("{prefix}-clear")))
+            button(SharedString::from(format!("{prefix}-clear")))
                 .ghost()
                 .small()
                 .label(lang.t("date.clear"))
@@ -897,13 +909,13 @@ pub const CONTROL_RADIUS: f32 = 7.0;
 /// A bar's tool: a ghost button as tall as the controls beside it, so every
 /// hover in a bar is one size, its label at the interface's text size.
 pub fn tool(id: impl Into<ElementId>) -> Button {
-    Button::new(id).ghost().small().h(scale::CONTROL).px_2()
+    button(id).ghost().small().h(scale::CONTROL).px_2()
 }
 
 /// A bar's icon button: its icon at the size an icon takes alone, in a
 /// square as tall as the bar's other controls.
 pub fn bar_icon(id: impl Into<ElementId>) -> Button {
-    Button::new(id).ghost().with_size(gpui_kit::component::Size::Medium).size(scale::CONTROL)
+    button(id).ghost().with_size(gpui_kit::component::Size::Medium).size(scale::CONTROL)
 }
 
 pub trait HoverPill {
@@ -1091,7 +1103,7 @@ fn field_select_showing(
     cx: &App,
 ) -> Button {
     let t = gpui_kit::component::ActiveTheme::theme(cx);
-    Button::new(id)
+    button(id)
         .ghost()
         .small()
         .w_full()

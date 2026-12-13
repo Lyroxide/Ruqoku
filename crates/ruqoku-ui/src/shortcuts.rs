@@ -1,4 +1,4 @@
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
@@ -258,7 +258,7 @@ impl ShortcutEditor {
                 .child(label);
             if !locked {
                 chip = chip.child(
-                    Button::new(SharedString::from(format!("sc-{i}-del-{j}")))
+                    widgets::button(SharedString::from(format!("sc-{i}-del-{j}")))
                         .ghost()
                         .small()
                         .icon_tip(IconName::Close, lang.t("shortcuts.remove"))
@@ -273,7 +273,7 @@ impl ShortcutEditor {
             let press = widgets::readout("sc-press", lang.t("shortcuts.press"), false);
             press.ui_small().text_color(c.accent_text).into_any_element()
         } else {
-            Button::new(SharedString::from(format!("sc-{i}-add")))
+            widgets::button(SharedString::from(format!("sc-{i}-add")))
                 .ghost()
                 .small()
                 .icon_tip(IconName::Plus, lang.t("shortcuts.add"))
@@ -298,7 +298,7 @@ impl ShortcutEditor {
             .child(add)
             .child(div().w(px(24.0)).flex_none().when(changed && !locked, |d| {
                 d.child(
-                    Button::new(SharedString::from(format!("sc-{i}-reset")))
+                    widgets::button(SharedString::from(format!("sc-{i}-reset")))
                         .ghost()
                         .small()
                         .icon_tip(IconName::Undo, lang.t("shortcuts.reset"))
@@ -328,13 +328,13 @@ impl ShortcutEditor {
             .gap_2()
             .child(widgets::readout("sc-conflict", msg, true).flex_1().ui_small().text_color(c.warning))
             .child(
-                Button::new("sc-reassign")
+                widgets::button("sc-reassign")
                     .small()
                     .label(lang.t("shortcuts.reassign"))
                     .on_click(cx.listener(|this, _, _, cx| this.reassign(cx))),
             )
             .child(
-                Button::new("sc-cancel")
+                widgets::button("sc-cancel")
                     .ghost()
                     .small()
                     .label(lang.t("common.cancel"))
@@ -374,7 +374,7 @@ impl Render for ShortcutEditor {
                 .ui_small()
                 .child(keys.to_string())
                 .child(
-                    Button::new("sc-clear-keys")
+                    widgets::button("sc-clear-keys")
                         .ghost()
                         .small()
                         .icon_tip(IconName::Close, lang.t("shortcuts.clear_keys"))
@@ -387,7 +387,7 @@ impl Render for ShortcutEditor {
                     .text_color(c.accent_text)
                     .into_any_element()
             }
-            None => Button::new("sc-by-keys")
+            None => widgets::button("sc-by-keys")
                 .ghost()
                 .small()
                 .label(lang.t("shortcuts.by_keys"))
@@ -403,7 +403,7 @@ impl Render for ShortcutEditor {
                 .child(div().flex_1().child(Input::new(&self.query).small()))
                 .child(by_keys)
                 .child(
-                    Button::new("sc-reset-all")
+                    widgets::button("sc-reset-all")
                         .ghost()
                         .small()
                         .label(lang.t("shortcuts.reset_all"))

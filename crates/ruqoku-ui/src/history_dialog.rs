@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Disableable;
@@ -578,11 +578,11 @@ impl Render for HistoryDialog {
                     &c,
                     summary,
                     error,
-                    Button::new("history-export")
+                    widgets::button("history-export")
                         .disabled(!ready)
                         .label(lang.t("history.export_csv"))
                         .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
-                    Button::new("history-close")
+                    widgets::button("history-close")
                         .primary()
                         .label(lang.t("find.close"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close))),

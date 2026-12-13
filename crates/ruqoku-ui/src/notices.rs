@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
@@ -184,7 +184,7 @@ impl Render for Notices {
                         .gap_2()
                         .child(headline.flex_1().min_w_0().text_color(if n.error { c.danger } else { c.fg }).child(n.text.clone()))
                         .child(
-                            Button::new(SharedString::from(format!("notice-x-{id}")))
+                            widgets::button(SharedString::from(format!("notice-x-{id}")))
                                 .ghost()
                                 .small()
                                 .icon_tip(IconName::Close, dismiss.clone())
@@ -222,7 +222,7 @@ impl Render for Notices {
             if let Some(a) = n.action.clone() {
                 card = card.child(
                     div().pt_1().flex().justify_end().child(
-                        Button::new(SharedString::from(format!("notice-action-{id}")))
+                        widgets::button(SharedString::from(format!("notice-action-{id}")))
                             .small()
                             .label(cx.t(a.key()))
                             .on_click(cx.listener(move |n, _, _, cx| {

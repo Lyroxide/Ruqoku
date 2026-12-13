@@ -1,7 +1,7 @@
 //! "Add web page…" (RS-6): asks for the address of the page to add.
 
 use gpui_kit::component::Sizable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -114,7 +114,7 @@ impl Render for WebPrompt {
             .child(div().ui_small().text_color(c.muted).child(lang.t("webpage.prompt")))
             .child(
                 div().flex().gap_2().child(div().flex_1().min_w_0().child(Input::new(&self.input).small())).child(
-                    Button::new("web-prompt-add")
+                    widgets::button("web-prompt-add")
                         .primary()
                         .small()
                         .label(lang.t("webpage.add"))

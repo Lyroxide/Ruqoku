@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
@@ -1065,7 +1065,7 @@ impl Inspector {
                     .child(widgets::keyword_mark(color, px(8.0)))
                     .child(kw.name.clone())
                     .child(
-                        Button::new(SharedString::from(format!("kw-x-{k}")))
+                        widgets::button(SharedString::from(format!("kw-x-{k}")))
                             .ghost()
                             .small()
                             .icon_tip(IconName::Close, lang.t("inspector.remove_keyword"))
@@ -1097,7 +1097,7 @@ impl Inspector {
         let mut suggest = div().flex().flex_wrap().gap_1();
         for (id, name) in suggestions {
             suggest = suggest.child(
-                Button::new(SharedString::from(format!("kw-s-{id}")))
+                widgets::button(SharedString::from(format!("kw-s-{id}")))
                     .ghost()
                     .small()
                     .label(name)
@@ -1162,7 +1162,7 @@ impl Inspector {
                                 .child(Input::new(&input).small().aria_label(field.name.clone())),
                         )
                         .child(
-                            Button::new(SharedString::from(format!("insp-cf-date-btn-{}", field.id)))
+                            widgets::button(SharedString::from(format!("insp-cf-date-btn-{}", field.id)))
                                 .ghost()
                                 .small()
                                 .selected(picker_open)
@@ -1474,7 +1474,7 @@ impl Inspector {
                             .flex_none()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                Button::new(SharedString::from(format!("snap-c-{}", s.id.as_str())))
+                                widgets::button(SharedString::from(format!("snap-c-{}", s.id.as_str())))
                                     .debug_selector(move || format!("snap-compare-{i}"))
                                     .ghost()
                                     .small()
@@ -1484,7 +1484,7 @@ impl Inspector {
                                     })),
                             )
                             .child(
-                                Button::new(SharedString::from(format!("snap-r-{}", s.id.as_str())))
+                                widgets::button(SharedString::from(format!("snap-r-{}", s.id.as_str())))
                                     .ghost()
                                     .small()
                                     .icon_tip(IconName::Undo2, lang.t("inspector.restore"))
@@ -1495,7 +1495,7 @@ impl Inspector {
                                     })),
                             )
                             .child(
-                                Button::new(SharedString::from(format!("snap-d-{}", s.id.as_str())))
+                                widgets::button(SharedString::from(format!("snap-d-{}", s.id.as_str())))
                                     .debug_selector(move || format!("snap-delete-{i}"))
                                     .ghost()
                                     .small()
@@ -1522,7 +1522,7 @@ impl Inspector {
             .px_1()
             .child(widgets::readout("snap-selection", hint, false).flex_1().min_w_0().ui_small().text_color(c.muted))
             .child(
-                Button::new("snap-compare")
+                widgets::button("snap-compare")
                     .debug_selector(|| "snap-compare".into())
                     .small()
                     .label(lang.t("inspector.compare_two"))
@@ -1556,7 +1556,7 @@ impl Inspector {
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(Input::new(&self.snapshot_title).small()))
                     .child(
-                        Button::new("snap-take")
+                        widgets::button("snap-take")
                             .small()
                             .label(lang.t("inspector.take_snapshot"))
                             .tooltip(lang.t("cmd.take_snapshot"))
@@ -1577,7 +1577,7 @@ impl Inspector {
                         .bg(c.hover)
                         .child(div().ui_small().text_color(c.muted).child(lang.t("snapshot.restored")))
                         .child(
-                            Button::new("snap-undo-restore")
+                            widgets::button("snap-undo-restore")
                                 .ghost()
                                 .small()
                                 .label(lang.t("inspector.undo_restore"))
@@ -1703,7 +1703,7 @@ impl Render for Inspector {
         let mut tabs = widgets::panel_tabs().id("insp-tabs").role(Role::RadioGroup).flex_1();
         for t in InspectorTab::ALL {
             tabs = tabs.child(widgets::panel_tab(
-                Button::new(SharedString::from(format!("insp-tab-{}", t.key())))
+                widgets::button(SharedString::from(format!("insp-tab-{}", t.key())))
                     .small()
                     .label(lang.t(t.key()))
                     .role(Role::RadioButton)

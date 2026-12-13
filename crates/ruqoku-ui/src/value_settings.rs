@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -348,7 +348,7 @@ impl ValueSettings {
             );
             let (weak, from) = (cx.entity().downgrade(), id.to_string());
             line = line.child(
-                Button::new(key("merge"))
+                widgets::button(key("merge"))
                     .ghost()
                     .small()
                     .label(lang.t("settings.merge_into"))
@@ -371,7 +371,7 @@ impl ValueSettings {
             let (up, down) = (id.to_string(), id.to_string());
             icons = icons
                 .child(
-                    Button::new(key("up"))
+                    widgets::button(key("up"))
                         .ghost()
                         .small()
                         .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
@@ -379,7 +379,7 @@ impl ValueSettings {
                         .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &up, -1, cx))),
                 )
                 .child(
-                    Button::new(key("down"))
+                    widgets::button(key("down"))
                         .ghost()
                         .small()
                         .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
@@ -390,7 +390,7 @@ impl ValueSettings {
         let gone = id.to_string();
         line = line.child(
             icons.child(
-                Button::new(key("delete"))
+                widgets::button(key("delete"))
                     .ghost()
                     .small()
                     .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
@@ -443,7 +443,7 @@ impl ValueSettings {
                 div()
                     .py_1()
                     .child(
-                        Button::new(SharedString::from(format!("add-{kind:?}")))
+                        widgets::button(SharedString::from(format!("add-{kind:?}")))
                             .ghost()
                             .small()
                             .icon(IconName::Plus)

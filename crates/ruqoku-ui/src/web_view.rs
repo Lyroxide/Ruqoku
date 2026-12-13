@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::base::{RangeHighlight, RenderedText, TextView, TextViewState};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable, Icon, Sizable};
@@ -740,7 +740,7 @@ impl WebView {
             .child(Spinner::new().small().color(c.muted))
             .child(div().flex_1().min_w_0().truncate().child(lang.t("webpage.capturing_again")))
             .child(
-                Button::new("web-cancel-capture")
+                widgets::button("web-cancel-capture")
                     .ghost()
                     .small()
                     .label(lang.t("common.cancel"))
@@ -757,7 +757,7 @@ impl WebView {
             .aria_label(lang.t("webpage.capturing"))
             .child(div().text_center().child(lang.t("webpage.capturing")))
             .child(
-                Button::new("web-cancel-capture")
+                widgets::button("web-cancel-capture")
                     .small()
                     .label(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_capture(cx))),
@@ -800,7 +800,7 @@ impl WebView {
                             .flex()
                             .gap_2()
                             .child(
-                                Button::new("web-bookmark-open")
+                                widgets::button("web-bookmark-open")
                                     .small()
                                     .icon(gpui_kit::assets::IconName::ExternalLink)
                                     .label(lang.t("webpage.open_original"))
@@ -808,7 +808,7 @@ impl WebView {
                                     .on_click(cx.listener(|this, _, _, cx| this.open_original(cx))),
                             )
                             .child(
-                                Button::new("web-bookmark-capture")
+                                widgets::button("web-bookmark-capture")
                                     .small()
                                     .icon(gpui_kit::assets::IconName::RefreshCw)
                                     .label(lang.t("webpage.capture_again"))
@@ -834,7 +834,7 @@ impl WebView {
             .child(div().text_center().child(error.message(lang)))
             .child(
                 div().debug_selector(|| "web-failed-capture".into()).child(
-                    Button::new("web-failed-capture")
+                    widgets::button("web-failed-capture")
                         .small()
                         .label(lang.t("webpage.capture_again"))
                         .disabled(!has_url)

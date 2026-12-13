@@ -4,7 +4,7 @@
 //! gets it so it always follows the app's theme rather than the system's.
 
 use gpui_kit::component::Sizable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Escape;
 use gpui_kit::{
     App, AppContext, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
@@ -103,7 +103,7 @@ impl Render for Alert {
         // Cancel first and the default last, as the other dialogs set their
         // footers, so the answer Enter gives sits where the eye ends.
         let buttons = self.answers.iter().enumerate().rev().map(|(ix, answer)| {
-            Button::new(SharedString::from(format!("alert-answer-{ix}")))
+            widgets::button(SharedString::from(format!("alert-answer-{ix}")))
                 .small()
                 .track_focus(&self.buttons[ix])
                 .label(answer.label().clone())
@@ -158,9 +158,10 @@ impl Render for Alert {
             .cursor_default()
             .child(body)
             .child(div().px_4().pb_4().flex().justify_end().gap_2().children(buttons));
-        // GPUI stretches the prompt over the window; the veil and the panel
-        // are laid over that.
-        div().size_full().child(widgets::centred_modal(
+        // GPUI stretches the prompt over the window, outside the app's view,
+        // so it takes the interface's font here; the veil and the panel are
+        // laid over that.
+        div().size_full().font(crate::app::interface_font(cx)).child(widgets::centred_modal(
             "alert-backdrop",
             cx.listener(|this, _, _, cx| cx.emit(PromptResponse(this.cancel_answer()))),
             panel,

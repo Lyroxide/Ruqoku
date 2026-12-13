@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
 use gpui_kit::{
@@ -328,7 +328,7 @@ impl Pane {
         let o = &bar.opts;
         let toggle =
             |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
-                Button::new(id)
+                widgets::button(id)
                     .ghost()
                     .small()
                     // One width for all, the widest's (あア), so they stand
@@ -361,7 +361,7 @@ impl Pane {
                 cx,
             ))
             .child(
-                Button::new("find-within")
+                widgets::button("find-within")
                     .ghost()
                     .small()
                     .px_0()
@@ -419,7 +419,7 @@ impl Pane {
                 .pl(px(26.0))
                 .child(div().flex_1().min_w_0().child(Input::new(&bar.with).small()))
                 .child(
-                    Button::new("find-replace")
+                    widgets::button("find-replace")
                         .ghost()
                         .small()
                         .label(lang.t("find.replace"))
@@ -427,7 +427,7 @@ impl Pane {
                         .on_click(cx.listener(|this, _, _, cx| this.replace_one(cx))),
                 )
                 .child(
-                    Button::new("find-replace-all")
+                    widgets::button("find-replace-all")
                         .ghost()
                         .small()
                         .label(lang.t("find.replace_all"))

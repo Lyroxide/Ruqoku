@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
@@ -2244,7 +2244,7 @@ impl OutlineView {
                 let none_text = lang.t("outline.none");
                 base.px_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        Button::new(SharedString::from(format!("ol-lbl-{id}")))
+                        widgets::button(SharedString::from(format!("ol-lbl-{id}")))
                             .ghost()
                             .small()
                             .w_full()
@@ -2322,7 +2322,7 @@ impl OutlineView {
                 let none_text = lang.t("outline.none");
                 base.px_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        Button::new(SharedString::from(format!("ol-st-{id}")))
+                        widgets::button(SharedString::from(format!("ol-st-{id}")))
                             .ghost()
                             .small()
                             .w_full()
@@ -2715,7 +2715,7 @@ impl OutlineView {
                         let none_text = lang.t("outline.none");
                         base.px_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                Button::new(SharedString::from(format!("ol-cf-ch-{}-{id}", field.id)))
+                                widgets::button(SharedString::from(format!("ol-cf-ch-{}-{id}", field.id)))
                                     .ghost()
                                     .small()
                                     .w_full()
@@ -2878,7 +2878,7 @@ impl OutlineView {
                         div().min_w_0().truncate().ui_small().font_weight(gpui_kit::FontWeight::MEDIUM).child(heading),
                     )
                     .child(
-                        Button::new("ol-kw-close")
+                        widgets::button("ol-kw-close")
                             .ghost()
                             .small()
                             .icon(IconName::Close)
@@ -2982,7 +2982,7 @@ impl OutlineView {
                         div().min_w_0().truncate().ui_small().font_weight(gpui_kit::FontWeight::MEDIUM).child(heading),
                     )
                     .child(
-                        Button::new("ol-date-close")
+                        widgets::button("ol-date-close")
                             .ghost()
                             .small()
                             .icon(IconName::Close)
@@ -3180,7 +3180,7 @@ impl Render for OutlineView {
                 .text_color(c.fg)
                 .child(div().min_w_0().truncate().child(msg))
                 .child(
-                    Button::new("outline-restore-order")
+                    widgets::button("outline-restore-order")
                         .ghost()
                         .small()
                         .label(lang.t("outline.restore_order"))

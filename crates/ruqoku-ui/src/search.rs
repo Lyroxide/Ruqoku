@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
@@ -50,7 +50,7 @@ pub fn sidebar_tabs<T: 'static>(
 ) -> Stateful<Div> {
     let lang = cx.lang();
     let tab = |id: &'static str, label: String, which: SidebarTab, cx: &mut Context<T>| {
-        let button = Button::new(id)
+        let button = widgets::button(id)
             .small()
             .label(label)
             .role(Role::RadioButton)
@@ -720,7 +720,7 @@ impl Render for SearchPanel {
         let o = &self.opts;
         let toggle =
             |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
-                Button::new(id)
+                widgets::button(id)
                     .ghost()
                     .small()
                     // One width for all, the widest's (あア), so they stand
@@ -755,7 +755,7 @@ impl Render for SearchPanel {
         let mut fields = div().flex().flex_wrap().items_center().gap_1();
         for f in Field::ALL {
             fields = fields.child(
-                Button::new(SharedString::from(format!("search-field-{}", f.key())))
+                widgets::button(SharedString::from(format!("search-field-{}", f.key())))
                     .ghost()
                     .small()
                     .label(lang.t(f.key()))
@@ -777,7 +777,7 @@ impl Render for SearchPanel {
             for (k, (r, title)) in list.into_iter().enumerate() {
                 let on = !self.skip.contains(&r);
                 roots = roots.child(
-                    Button::new(SharedString::from(format!("search-root-{k}")))
+                    widgets::button(SharedString::from(format!("search-root-{k}")))
                         .ghost()
                         .small()
                         .label(title)
@@ -859,7 +859,7 @@ impl Render for SearchPanel {
                         )
                         .when(can_save, |row| {
                             row.child(
-                                Button::new("search-save-collection")
+                                widgets::button("search-save-collection")
                                     .ghost()
                                     .small()
                                     .label(lang.t("search.save_as_collection"))

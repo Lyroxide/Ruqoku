@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
@@ -894,7 +894,7 @@ impl SettingsPage {
     ) -> AnyElement {
         let lang = cx.lang();
         let reset = changed.then(|| {
-            Button::new(SharedString::from(format!("{id}-reset")))
+            widgets::button(SharedString::from(format!("{id}-reset")))
                 .ghost()
                 .small()
                 .icon_tip(IconName::Undo, lang.t("settings.reset"))
@@ -973,7 +973,7 @@ impl SettingsPage {
         // column's height, as the fields and segments above and below it do.
         widgets::segment_track(&c)
             .child(
-                Button::new(SharedString::from(minus.clone()))
+                widgets::button(SharedString::from(minus.clone()))
                     .debug_selector(|| minus)
                     .small()
                     .ghost()
@@ -998,7 +998,7 @@ impl SettingsPage {
                     .child(value),
             )
             .child(
-                Button::new(SharedString::from(plus.clone()))
+                widgets::button(SharedString::from(plus.clone()))
                     .debug_selector(|| plus)
                     .small()
                     .ghost()
@@ -1286,7 +1286,7 @@ impl SettingsPage {
         // Before the font's name, as in every other row, so the name stays on
         // the page's edge.
         let reset = changed.then(|| {
-            Button::new(SharedString::from(format!("{pre}-reset")))
+            widgets::button(SharedString::from(format!("{pre}-reset")))
                 .ghost()
                 .small()
                 .icon_tip(IconName::Undo, lang.t("settings.reset"))
@@ -1348,7 +1348,7 @@ impl SettingsPage {
             let t = target.clone();
             sections = sections.child(
                 div().flex().child(
-                    Button::new(SharedString::from(format!("{pre}-editor")))
+                    widgets::button(SharedString::from(format!("{pre}-editor")))
                         .small()
                         .ghost()
                         .selected(current.is_none())
@@ -1363,7 +1363,7 @@ impl SettingsPage {
             for (i, fam) in bundled.iter().enumerate() {
                 let (id, t) = (fam.id.clone(), target.clone());
                 row = row.child(
-                    Button::new(SharedString::from(format!("{pre}-bundled-{i}")))
+                    widgets::button(SharedString::from(format!("{pre}-bundled-{i}")))
                         .small()
                         .ghost()
                         .selected(is(&id))
@@ -1395,7 +1395,7 @@ impl SettingsPage {
                             .items_center()
                             .gap_1()
                             .child(
-                                Button::new(SharedString::from(format!("{pre}-imported-{i}")))
+                                widgets::button(SharedString::from(format!("{pre}-imported-{i}")))
                                     .small()
                                     .ghost()
                                     .selected(is(&id))
@@ -1447,7 +1447,7 @@ impl SettingsPage {
                                         && style.as_deref().is_none_or(|s| s.eq_ignore_ascii_case(&entry.style))
                                 );
                                 let (entry_click, t) = (entry.clone(), target.clone());
-                                Button::new(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
+                                widgets::button(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
                                     .small()
                                     .ghost()
                                     .selected(sel)
@@ -1463,7 +1463,7 @@ impl SettingsPage {
                                 } else {
                                     format!("{} ({reason})", entry.style)
                                 };
-                                Button::new(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
+                                widgets::button(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
                                     .small()
                                     .ghost()
                                     .disabled(true)
@@ -2142,7 +2142,7 @@ impl SettingsPage {
         for (i, day) in Weekday::ALL.into_iter().enumerate() {
             let on = targets.writing_days.contains(day);
             days_row = days_row.child(
-                Button::new(SharedString::from(format!("tg-day-{i}")))
+                widgets::button(SharedString::from(format!("tg-day-{i}")))
                     .small()
                     .label(lang.t(day.key()))
                     .selected(on)
@@ -2253,7 +2253,7 @@ impl SettingsPage {
                     .gap_3()
                     .child(div().ui_body().text_color(c.muted).child(session_label))
                     .child(
-                        Button::new("tg-reset-session-btn")
+                        widgets::button("tg-reset-session-btn")
                             .small()
                             .ghost()
                             .label(lang.t("cmd.reset_session"))
@@ -2623,7 +2623,7 @@ impl SettingsPage {
                 .gap_4()
                 .child(div().ui_small().text_color(c.muted).flex_1().child(lang.t("fonts.imported_help")))
                 .child(
-                    Button::new("fonts-add")
+                    widgets::button("fonts-add")
                         .small()
                         .primary()
                         .label(lang.t("fonts.add"))
@@ -2681,14 +2681,14 @@ impl SettingsPage {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("font-col-cancel")
+                        widgets::button("font-col-cancel")
                             .small()
                             .ghost()
                             .label(lang.t("common.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_collection_import(cx))),
                     )
                     .child(
-                        Button::new("font-col-confirm")
+                        widgets::button("font-col-confirm")
                             .small()
                             .primary()
                             .disabled(!any_checked)
@@ -2756,7 +2756,7 @@ impl SettingsPage {
                                         ),
                                 )
                                 .child(
-                                    Button::new(SharedString::from(format!("font-remove-{i}")))
+                                    widgets::button(SharedString::from(format!("font-remove-{i}")))
                                         .small()
                                         .ghost()
                                         .label(remove_label.clone())

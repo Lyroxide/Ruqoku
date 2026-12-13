@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::IconName;
 use gpui_kit::{
@@ -383,7 +383,7 @@ impl Workspace {
             .child(session)
             .children(session_bar);
         let style = ButtonCustomVariant::new(cx).foreground(ink).hover(ink.opacity(0.1)).active(ink.opacity(0.18));
-        let button = |id: &'static str| Button::new(id).custom(style);
+        let button = |id: &'static str| widgets::button(id).custom(style);
         let (mode, zoom) = editor.as_ref().map_or((WritingMode::Vertical, 1.0), |e| {
             let e = e.read(cx);
             (e.mode(), e.zoom())
@@ -421,7 +421,7 @@ impl Workspace {
             let chosen = m == mode;
             let pane = pane.clone();
             mode_pair = mode_pair.child(div().rounded_md().when(chosen, |d| d.bg(paper).shadow_sm()).child(
-                Button::new(id)
+                widgets::button(id)
                     .custom(if chosen { chosen_style } else { other_style })
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))

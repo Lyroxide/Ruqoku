@@ -526,7 +526,7 @@ impl SettingsPage {
             .flex_wrap()
             .gap_1()
             .child(
-                Button::new("focus-make-default")
+                widgets::button("focus-make-default")
                     .small()
                     .outline()
                     .disabled(selected.id == default)
@@ -535,7 +535,7 @@ impl SettingsPage {
             )
             .when(default != PAPER, |r| {
                 r.child(
-                    Button::new("focus-default-reset")
+                    widgets::button("focus-default-reset")
                         .debug_selector(|| "focus-default-reset".into())
                         .small()
                         .ghost()
@@ -544,7 +544,7 @@ impl SettingsPage {
                 )
             })
             .child(
-                Button::new("focus-duplicate")
+                widgets::button("focus-duplicate")
                     .small()
                     .outline()
                     .label(lang.t("focus.duplicate"))
@@ -554,7 +554,7 @@ impl SettingsPage {
             )
             .when(!selected.is_built_in(), |r| {
                 r.child(
-                    Button::new("focus-delete")
+                    widgets::button("focus-delete")
                         .small()
                         .outline()
                         .label(lang.t("focus.delete"))
@@ -781,7 +781,7 @@ impl SettingsPage {
                             .child(img(path).size_full().object_fit(ObjectFit::Cover))
                     }))
                     .child(
-                        Button::new("pbackdrop-choose")
+                        widgets::button("pbackdrop-choose")
                             .small()
                             .ghost()
                             .label(lang.t("focus.choose_image"))

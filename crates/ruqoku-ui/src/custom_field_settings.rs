@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -440,7 +440,7 @@ impl CustomFieldSettings {
                         .accessibility_label(lang.t("settings.colour")),
                 )
                 .child(
-                    Button::new(key("clear-color"))
+                    widgets::button(key("clear-color"))
                         .ghost()
                         .small()
                         .icon_tip(IconName::Close, lang.t("settings.clear_colour"))
@@ -451,7 +451,7 @@ impl CustomFieldSettings {
         } else {
             let (f_set, o_set) = (field_id.to_string(), opt.id.clone());
             line = line.child(
-                Button::new(key("set-color"))
+                widgets::button(key("set-color"))
                     .ghost()
                     .small()
                     .icon_tip(IconName::Palette, lang.t("settings.set_colour"))
@@ -475,7 +475,7 @@ impl CustomFieldSettings {
             .child(
                 widgets::icon_run()
                     .child(
-                        Button::new(key("up"))
+                        widgets::button(key("up"))
                             .ghost()
                             .small()
                             .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
@@ -483,7 +483,7 @@ impl CustomFieldSettings {
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_up, &o_up, -1, cx))),
                     )
                     .child(
-                        Button::new(key("down"))
+                        widgets::button(key("down"))
                             .ghost()
                             .small()
                             .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
@@ -491,7 +491,7 @@ impl CustomFieldSettings {
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_down, &o_down, 1, cx))),
                     )
                     .child(
-                        Button::new(key("delete"))
+                        widgets::button(key("delete"))
                             .ghost()
                             .small()
                             .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
@@ -548,7 +548,7 @@ impl CustomFieldSettings {
             .child(
                 widgets::icon_run()
                     .child(
-                        Button::new(key("up"))
+                        widgets::button(key("up"))
                             .ghost()
                             .small()
                             .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
@@ -556,7 +556,7 @@ impl CustomFieldSettings {
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&up, -1, cx))),
                     )
                     .child(
-                        Button::new(key("down"))
+                        widgets::button(key("down"))
                             .ghost()
                             .small()
                             .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
@@ -564,7 +564,7 @@ impl CustomFieldSettings {
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&down, 1, cx))),
                     )
                     .child(
-                        Button::new(key("delete"))
+                        widgets::button(key("delete"))
                             .ghost()
                             .small()
                             .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
@@ -589,7 +589,7 @@ impl CustomFieldSettings {
                 let f_add = field.id.clone();
                 opts_col = opts_col.child(
                     div().py_0p5().child(
-                        Button::new(key("add-opt"))
+                        widgets::button(key("add-opt"))
                             .ghost()
                             .small()
                             .icon(IconName::Plus)
@@ -648,7 +648,7 @@ impl Render for CustomFieldSettings {
             div()
                 .py_1()
                 .child(
-                    Button::new("add-custom-field")
+                    widgets::button("add-custom-field")
                         .ghost()
                         .small()
                         .icon(IconName::Plus)

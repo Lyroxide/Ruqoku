@@ -343,7 +343,7 @@ impl Render for CompareView {
             None => lang.t_args("compare.against", &[("older", &older)]),
             Some(newer) => lang.t_args("compare.between", &[("older", &older), ("newer", newer)]),
         };
-        let close = Button::new("compare-close")
+        let close = widgets::button("compare-close")
             .ghost()
             .small()
             .icon(IconName::Close)
@@ -433,7 +433,7 @@ impl Render for CompareView {
         let restores: Vec<Button> = restores
             .into_iter()
             .map(|(id, label, tip, side)| {
-                Button::new(id)
+                widgets::button(id)
                     .debug_selector(move || id.into())
                     .ghost()
                     .small()

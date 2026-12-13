@@ -1,6 +1,5 @@
 use std::num::NonZeroUsize;
 
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -360,7 +359,7 @@ impl Render for StatsPopover {
                                 .children(other_label),
                         )
                         .child(
-                            Button::new("stats-reset-session")
+                            widgets::button("stats-reset-session")
                                 .small()
                                 .label(lang.t("cmd.reset_session"))
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::ResetSession))),
@@ -477,13 +476,13 @@ impl Render for StatsPopover {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("stats-writing-history")
+                        widgets::button("stats-writing-history")
                             .small()
                             .label(lang.t("cmd.open_writing_history"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::OpenHistory))),
                     )
                     .child(
-                        Button::new("stats-configure-targets")
+                        widgets::button("stats-configure-targets")
                             .small()
                             .label(lang.t("stats.configure_targets"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::ConfigureTargets))),

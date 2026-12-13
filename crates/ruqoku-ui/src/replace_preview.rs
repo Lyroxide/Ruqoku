@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui_kit::component::Sizable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, InteractiveElement, IntoElement,
@@ -193,13 +193,13 @@ impl Render for ReplacePreview {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("replace-cancel")
+                        widgets::button("replace-cancel")
                             .small()
                             .label(lang.t("replace.cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Cancel))),
                     )
                     .child(
-                        Button::new("replace-confirm")
+                        widgets::button("replace-confirm")
                             .primary()
                             .small()
                             .label(lang.t("replace.confirm"))

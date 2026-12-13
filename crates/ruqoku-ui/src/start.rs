@@ -2,7 +2,7 @@ use std::f32::consts::{FRAC_PI_4, TAU};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
@@ -205,7 +205,7 @@ impl StartScreen {
                             .child(parent),
                     )
                     .child(
-                        Button::new("new-choose")
+                        widgets::button("new-choose")
                             .small()
                             .outline()
                             .label(lang.t("new.choose"))
@@ -245,13 +245,13 @@ impl StartScreen {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("new-cancel")
+                        widgets::button("new-cancel")
                             .ghost()
                             .label(lang.t("common.cancel"))
                             .on_click(cx.listener(|s, _, window, cx| s.cancel(window, cx))),
                     )
                     .child(
-                        Button::new("new-create")
+                        widgets::button("new-create")
                             .primary()
                             .label(lang.t("new.create"))
                             .on_click(cx.listener(|s, _, window, cx| s.create(window, cx))),
@@ -316,7 +316,7 @@ impl StartScreen {
                 row = row.on_click(cx.listener(move |_, _, _, cx| cx.emit(StartEvent::Open(path.clone()))));
             } else {
                 row = row.child(
-                    Button::new(SharedString::from(format!("recent-rm-{}", p.path.display())))
+                    widgets::button(SharedString::from(format!("recent-rm-{}", p.path.display())))
                         .small()
                         .ghost()
                         .label(lang.t("start.remove"))
@@ -360,7 +360,7 @@ impl StartScreen {
                     .grid_cols(2)
                     .gap_3()
                     .child(
-                        Button::new("start-new")
+                        widgets::button("start-new")
                             .primary()
                             .large()
                             .w_full()
@@ -370,7 +370,7 @@ impl StartScreen {
                             .on_click(cx.listener(|s, _, window, cx| s.show_new_form(window, cx))),
                     )
                     .child(
-                        Button::new("start-open")
+                        widgets::button("start-open")
                             .outline()
                             .large()
                             .w_full()
@@ -401,7 +401,7 @@ impl StartScreen {
                             .justify_between()
                             .child(widgets::strong(div().ui_heading()).child(heading))
                             .child(
-                                Button::new("start-sample")
+                                widgets::button("start-sample")
                                     .outline()
                                     .small()
                                     .icon(IconName::FileText)
@@ -461,7 +461,7 @@ impl Render for StartScreen {
                     // As far under the rule as the buttons stand over it.
                     .pt_8()
                     .child(
-                        Button::new("start-guide")
+                        widgets::button("start-guide")
                             .ghost()
                             // The controls' height, as the language choice
                             // beside it, its inset drawn back so its icon

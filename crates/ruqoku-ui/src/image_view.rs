@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -402,7 +402,7 @@ impl ImageView {
                     .role(Role::RadioGroup)
                     .mr_1()
                     .child(
-                        widgets::segment_inked(Button::new("image-fit").small().px_2(), fit, active, cx)
+                        widgets::segment_inked(widgets::button("image-fit").small().px_2(), fit, active, cx)
                             .label(lang.t("image.fit"))
                             .role(Role::RadioButton)
                             .toggled(fit)
@@ -414,7 +414,7 @@ impl ImageView {
                     )
                     .child(
                         widgets::segment_inked(
-                                Button::new("image-actual").small().px_2(),
+                                widgets::button("image-actual").small().px_2(),
                                 actual && !fit,
                                 active,
                                 cx,
@@ -494,7 +494,7 @@ impl ImageView {
                     )),
                 )
                 .child(
-                    Button::new("image-open-system")
+                    widgets::button("image-open-system")
                         .ghost()
                         .small()
                         .label(lang.t("image.open_system"))
@@ -523,7 +523,7 @@ impl ImageView {
             .when(locate, |d| {
                 d.child(
                     div().debug_selector(|| "image-locate".into()).child(
-                        Button::new("image-locate")
+                        widgets::button("image-locate")
                             .small()
                             .label(lang.t("image.locate"))
                             .on_click(cx.listener(|this, _, window, cx| this.locate(window, cx))),

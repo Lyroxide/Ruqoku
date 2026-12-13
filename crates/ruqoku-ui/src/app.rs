@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::{WindowExt, button::{Button, ButtonVariants}};
+use gpui_kit::component::{WindowExt, button::ButtonVariants};
 use gpui_kit::{
     App, AppContext, AssetSource, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
     PromptButton, PromptLevel, Render, Styled, Subscription, Window, WindowOptions, div, prelude::*, px, size,
@@ -562,16 +562,16 @@ impl RuqokuApp {
                         .w_full()
                         .items_center()
                         .gap_2()
-                        .child(Button::new("about-releases").outline().label(lang.t("app.releases"))
+                        .child(widgets::button("about-releases").outline().label(lang.t("app.releases"))
                             .on_click(|_, _, cx| {
                                 crate::web_view::follow_link(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases"), cx);
                             }))
-                        .child(Button::new("about-source").ghost().label(lang.t("app.source"))
+                        .child(widgets::button("about-source").ghost().label(lang.t("app.source"))
                             .on_click(|_, _, cx| {
                                 crate::web_view::follow_link(env!("CARGO_PKG_REPOSITORY"), cx);
                             }))
                         .child(div().flex_1())
-                        .child(Button::new("about-close").primary().label(lang.t("common.close"))
+                        .child(widgets::button("about-close").primary().label(lang.t("common.close"))
                             .on_click(|_, window, cx| window.close_dialog(cx))),
                 )
         });
@@ -614,17 +614,7 @@ impl Render for RuqokuApp {
             .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_settings))
             .size_full()
-            // The theme's family as GPUI Kit has resolved it. The virtual
-            // `.SystemUIFont` fails to load on Linux and GPUI then substitutes
-            // a font of its own without our fallbacks, so Japanese would be
-            // drawn by whatever CJK face the system offers instead of UI_CJK.
-            .font(gpui_kit::Font {
-                family: gpui_kit::component::ActiveTheme::theme(&**cx).font_family.clone(),
-                features: gpui_kit::FontFeatures::default(),
-                fallbacks: Some(gpui_kit::FontFallbacks::from_fonts(vec![UI_CJK.to_string()])),
-                weight: gpui_kit::FontWeight::NORMAL,
-                style: gpui_kit::FontStyle::Normal,
-            })
+            .font(interface_font(cx))
             // Text in a saved web page is selected through it (RS-7).
             .child(gpui_kit::base::TextSelectionLayer)
             .child(content)
@@ -634,6 +624,22 @@ impl Render for RuqokuApp {
 /// FN-9: the bundled face the interface draws Japanese text with, under its
 /// own family name, so kanji keep Japanese forms whatever the system's locale.
 pub const UI_CJK: &str = "Noto Sans JP";
+
+/// The interface's font: the theme's family as GPUI Kit has resolved it,
+/// falling back to [`UI_CJK`]. The virtual `.SystemUIFont` fails to load on
+/// Linux and GPUI then substitutes a font of its own without our fallbacks,
+/// so Japanese would be drawn a pixel or two low by whatever CJK face the
+/// system offers. Set it on every root the window draws, the prompt's too,
+/// which lies outside the app's view.
+pub(crate) fn interface_font(cx: &App) -> gpui_kit::Font {
+    gpui_kit::Font {
+        family: gpui_kit::component::ActiveTheme::theme(cx).font_family.clone(),
+        features: gpui_kit::FontFeatures::default(),
+        fallbacks: Some(gpui_kit::FontFallbacks::from_fonts(vec![UI_CJK.to_string()])),
+        weight: gpui_kit::FontWeight::NORMAL,
+        style: gpui_kit::FontStyle::Normal,
+    }
+}
 
 /// Gives the framework the bundled Noto Sans JP files as they are, under
 /// their own family name; the editor registers the same files under private
