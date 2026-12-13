@@ -1,18 +1,19 @@
+mod memos;
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
 
+use gpui_kit::accesskit;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::accesskit;
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
-    Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window,
-    div, img, prelude::*, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -37,8 +38,12 @@ use crate::widgets::{self, IconButton};
 pub enum InspectorEvent {
     /// The tab changed: saved with the layout.
     Changed,
+    FloatingChanged,
     /// Compare was pressed for two versions of `item`.
-    Compare { item: ItemId, versions: Versions },
+    Compare {
+        item: ItemId,
+        versions: Versions,
+    },
 }
 
 struct PendingReveal {
@@ -62,9 +67,11 @@ pub struct Inspector {
     tab: InspectorTab,
     synopsis: Entity<TextareaState>,
     notes: Entity<TextareaState>,
+    memos: memos::Memos,
+    scroll: gpui_kit::ScrollHandle,
     texts_of: Option<ItemId>,
     reveal: Option<PendingReveal>,
-    revealed: Option<(TextKind, Range<usize>)>,
+    revealed: Option<(Entity<TextareaState>, Range<usize>)>,
     reading: Option<Task<()>>,
     keyword: Entity<InputState>,
     target_chars: Entity<InputState>,
@@ -94,27 +101,18 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // The synopsis is as tall as what it holds, from a few lines
-        // for an empty one to a cap past which it scrolls; the notes take
-        // the height they are given, the rest of the panel.
         let synopsis = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12));
-        let notes = cx.new(|cx| TextareaState::new(window, cx).rows(3));
+        let notes = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12));
         let keyword = cx.new(|cx| InputState::new(window, cx));
         let target_chars = cx.new(|cx| InputState::new(window, cx));
         let target_max = cx.new(|cx| InputState::new(window, cx));
         let snapshot_title = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
             widgets::placeholder(&synopsis, "inspector.synopsis_hint", window, cx),
-            widgets::placeholder(&notes, "inspector.notes_hint", window, cx),
             widgets::placeholder(&keyword, "inspector.add_keyword", window, cx),
-            widgets::placeholder(&snapshot_title, "inspector.snapshot_title", window, cx),
+            widgets::placeholder(&snapshot_title, "inspector.title_hint", window, cx),
             cx.subscribe(&synopsis, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
-                InputEvent::Change => this.save_plain(TextKind::Synopsis, cx),
-                InputEvent::Focus => input.update(cx, |s, cx| s.set_selection_focus(None, cx)),
-                _ => {}
-            }),
-            cx.subscribe(&notes, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
-                InputEvent::Change => this.save_plain(TextKind::Notes, cx),
+                InputEvent::Change => this.save_synopsis(cx),
                 InputEvent::Focus => input.update(cx, |s, cx| s.set_selection_focus(None, cx)),
                 _ => {}
             }),
@@ -151,6 +149,7 @@ impl Inspector {
                     this.sync_target_inputs(window, cx);
                 }
                 this.sync_custom_inputs(true, window, cx);
+                this.prune_memos(cx);
                 if this.tab == InspectorTab::Snapshots
                     && this.listed_at.is_some()
                     && this.listed_at != Some(this.project.read(cx).project().revision())
@@ -168,6 +167,8 @@ impl Inspector {
             tab,
             synopsis,
             notes,
+            memos: memos::Memos::default(),
+            scroll: gpui_kit::ScrollHandle::new(),
             texts_of: None,
             reveal: None,
             revealed: None,
@@ -229,10 +230,7 @@ impl Inspector {
         let lang = cx.lang();
         let (fields, items): (Vec<CustomField>, Vec<Item>) = {
             let p = self.project.read(cx).project();
-            (
-                p.manifest().custom_fields.clone(),
-                self.items.iter().filter_map(|id| p.item(id)).cloned().collect(),
-            )
+            (p.manifest().custom_fields.clone(), self.items.iter().filter_map(|id| p.item(id)).cloned().collect())
         };
         let mut live = HashSet::new();
         for field in &fields {
@@ -242,9 +240,11 @@ impl Inspector {
         }
         self.custom_inputs.retain(|id, _| live.contains(id));
         self.synced_custom.retain(|id, _| live.contains(id));
-        if self.date_picker.as_ref().is_some_and(|(id, _)| {
-            !fields.iter().any(|f| f.id == *id && matches!(f.kind, CustomFieldKind::Date))
-        }) {
+        if self
+            .date_picker
+            .as_ref()
+            .is_some_and(|(id, _)| !fields.iter().any(|f| f.id == *id && matches!(f.kind, CustomFieldKind::Date)))
+        {
             self.date_picker = None;
         }
         for field in &fields {
@@ -300,13 +300,8 @@ impl Inspector {
         if self.synced_custom.get(field_id).map(String::as_str).unwrap_or("") == raw {
             return;
         }
-        let Some(field_type) = self
-            .project
-            .read(cx)
-            .project()
-            .manifest()
-            .custom_field(field_id)
-            .map(|f| f.kind.field_type())
+        let Some(field_type) =
+            self.project.read(cx).project().manifest().custom_field(field_id).map(|f| f.kind.field_type())
         else {
             return;
         };
@@ -467,6 +462,9 @@ impl Inspector {
         self.reveal.take_if(|r| !items.contains(&r.id));
         self.unreveal(cx);
         self.items = items;
+        self.scroll = gpui_kit::ScrollHandle::new();
+        self.prune_memos(cx);
+        self.snapshot_title.update(cx, |s, cx| s.set_value("", window, cx));
         self.texts_of = None;
         self.reading = None;
         self.modified = None;
@@ -493,9 +491,8 @@ impl Inspector {
     }
 
     fn load_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.tab {
-            InspectorTab::Synopsis => {}
-            InspectorTab::Metadata => {
+        match self.visible_tab(cx) {
+            InspectorTab::Details => {
                 let members = self.project.read(cx).project().members(&self.items);
                 self.project.update(cx, |m, cx| m.ensure_counted(&members, cx));
                 self.load_modified(cx);
@@ -508,20 +505,33 @@ impl Inspector {
         }
     }
 
-    fn on_project_event(&mut self, _: &Entity<ProjectModel>, ev: &ProjectEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn visible_tab(&self, cx: &App) -> InspectorTab {
+        if self.one().is_some_and(|id| self.project.read(cx).project().is_document(id)) {
+            self.tab
+        } else {
+            InspectorTab::Details
+        }
+    }
+
+    fn on_project_event(
+        &mut self,
+        _: &Entity<ProjectModel>,
+        ev: &ProjectEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match ev {
-            ProjectEvent::PlainChanged(id, kind, text) if self.texts_of.as_ref() == Some(id) => {
-                let input = if *kind == TextKind::Synopsis { &self.synopsis } else { &self.notes };
-                if input.read(cx).value().as_ref() != text.as_str() {
-                    let t = text.clone();
-                    input.update(cx, |s, cx| s.set_value(t, window, cx));
+            ProjectEvent::PlainChanged(id, TextKind::Notes, text) if self.memos.books.contains_key(id) => {
+                self.sync_memos(id, text, window, cx);
+            }
+            ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.texts_of.as_ref() == Some(id) => {
+                if self.synopsis.read(cx).value().as_ref() != text.as_str() {
+                    self.synopsis.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
                 }
             }
             ProjectEvent::TextChanged(id) if self.one() == Some(id) => {
                 self.modified = Some((id.clone(), Some(Timestamp::now())));
-                if self.tab != InspectorTab::Synopsis {
-                    cx.notify();
-                }
+                cx.notify();
             }
             ProjectEvent::Counted => cx.notify(),
             ProjectEvent::SnapshotTaken(id, _) if self.one() == Some(id) => self.list_snapshots(window, cx),
@@ -532,10 +542,8 @@ impl Inspector {
 
     fn load_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
-        let Some(id) = self.one().filter(|id| p.item(id).is_some_and(|it| it.kind != ItemKind::Root)).cloned() else {
-            for input in [self.synopsis.clone(), self.notes.clone()] {
-                input.update(cx, |s, cx| s.set_value("", window, cx));
-            }
+        let Some(id) = self.one().filter(|id| p.item(id).is_some()).cloned() else {
+            self.synopsis.update(cx, |s, cx| s.set_value("", window, cx));
             return;
         };
         let (syn, notes) = (p.plain_file(&id, TextKind::Synopsis), p.plain_file(&id, TextKind::Notes));
@@ -543,13 +551,17 @@ impl Inspector {
         self.reading = Some(cx.spawn_in(window, async move |this, cx| {
             let (syn, notes) = read.await;
             let _ = this.update_in(cx, |this: &mut Inspector, window, cx| {
-                if this.one() != Some(&id) {
+                if this.one() != Some(&id) || this.project.read(cx).project().item(&id).is_none() {
                     return;
                 }
                 match (syn, notes) {
                     (Ok(s), Ok(n)) => {
                         this.synopsis.update(cx, |st, cx| st.set_value(s, window, cx));
-                        this.notes.update(cx, |st, cx| st.set_value(n, window, cx));
+                        // A floating memo can still be edited while the read is in flight.
+                        if !this.memos.books.contains_key(&id) {
+                            this.sync_memos(&id, &n, window, cx);
+                        }
+                        this.notes = this.memos.books[&id][0].input.clone();
                         this.texts_of = Some(id);
                         this.apply_reveal(window, cx);
                     }
@@ -584,7 +596,13 @@ impl Inspector {
         }
         let Some(PendingReveal { kind, line, range, shown_while, .. }) = self.reveal.take() else { return };
         self.unreveal(cx);
-        let input = if kind == TextKind::Synopsis { &self.synopsis } else { &self.notes };
+        let (input, line) = if kind == TextKind::Synopsis {
+            self.scroll.scroll_to_top_of_item(0);
+            (self.synopsis.clone(), line)
+        } else {
+            let Some(found) = self.reveal_memo(line, cx) else { return };
+            found
+        };
         let range = input.update(cx, |st, cx| {
             let text = st.value().to_string();
             let at: usize = text.split('\n').take(line).map(|l| l.len() + 1).sum();
@@ -595,7 +613,7 @@ impl Inspector {
         // A text just read is laid out in the next frame; until then the
         // field scrolls within the text before. The frame after, the match
         // is selected again, which scrolls it into view.
-        self.revealed = Some((kind, range));
+        self.revealed = Some((input, range));
         cx.on_next_frame(window, |_, window, cx| cx.on_next_frame(window, |this, _, cx| this.settle_reveal(cx)));
     }
 
@@ -603,8 +621,7 @@ impl Inspector {
     /// out, unless the writer moved the selection meanwhile. Runs two frames
     /// after the match is selected.
     pub fn settle_reveal(&mut self, cx: &mut Context<Self>) {
-        let Some((kind, range)) = self.revealed.take() else { return };
-        let input = if kind == TextKind::Synopsis { &self.synopsis } else { &self.notes };
+        let Some((input, range)) = self.revealed.take() else { return };
         input.update(cx, |st, cx| {
             if st.selected_range() == range {
                 st.set_selected_range(range, cx);
@@ -613,16 +630,15 @@ impl Inspector {
     }
 
     fn unreveal(&self, cx: &mut Context<Self>) {
-        for input in [&self.synopsis, &self.notes] {
+        for input in std::iter::once(&self.synopsis).chain(self.memos.books.values().flatten().map(|m| &m.input)) {
             input.update(cx, |s, cx| s.set_selection_focus(None, cx));
         }
     }
 
-    fn save_plain(&mut self, kind: TextKind, cx: &mut Context<Self>) {
+    fn save_synopsis(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.texts_of.clone() else { return };
-        let input = if kind == TextKind::Synopsis { &self.synopsis } else { &self.notes };
-        let text = input.read(cx).value().to_string();
-        self.project.update(cx, |m, cx| m.save_plain(&id, kind, &text, cx));
+        let text = self.synopsis.read(cx).value().to_string();
+        self.project.update(cx, |m, cx| m.save_plain(&id, TextKind::Synopsis, &text, cx));
         self.modified = Some((id, Some(Timestamp::now())));
     }
 
@@ -830,9 +846,9 @@ impl Inspector {
                     Err(e) => return this.read_failed(&e, cx),
                 };
                 let current = this.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone()).unwrap_or(current);
-                let r = this.project.update(cx, |m, cx| {
-                    m.command_with_texts(cx, |p| p.restore_snapshot(&id, &current, snapshot))
-                });
+                let r = this
+                    .project
+                    .update(cx, |m, cx| m.command_with_texts(cx, |p| p.restore_snapshot(&id, &current, snapshot)));
                 match r {
                     Ok(_) => {
                         this.restored = this.project.read(cx).project().next_undo().map(|e| (id.clone(), e));
@@ -893,11 +909,6 @@ impl Inspector {
         let lang = cx.lang();
         let c = chrome(cx);
         let p = self.project.read(cx).project();
-        let usable = self.one().and_then(|id| p.item(id)).is_some_and(|it| it.kind != ItemKind::Root);
-        if !usable {
-            let msg = if self.items.len() > 1 { lang.t("inspector.several") } else { lang.t("inspector.nothing") };
-            return note(msg, &c);
-        }
         let ready = self.texts_of.is_some();
         let image = self.one().filter(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Image)).cloned();
         // An image item's picture above its synopsis.
@@ -913,64 +924,58 @@ impl Inspector {
                         .object_fit(ObjectFit::Contain),
                 ),
                 Thumb::Pending => frame.rounded_md().bg(c.hover.opacity(0.5)),
-                Thumb::Failed(_) => frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted)),
+                Thumb::Failed(_) => {
+                    frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted))
+                }
             }
         });
-        // Each text sits on a sheet of the page's tone with the
-        // panels' hairline for an edge, so it reads as a field to write in
-        // and not as quoted text; the edge firms under the pointer, and the
-        // sheet takes a raised frame while it is edited. The synopsis is as
-        // tall as what it holds; the notes fill the panel below it, a page
-        // to keep writing on rather than a box ending halfway down.
-        // The sheets keep the panel's margin, as the metadata's fields do,
-        // their edges level with the title and the headings above.
-        let label = |s: String| widgets::section_label(s, &c).pb_0p5();
-        let field = |state: &Entity<TextareaState>, name: String, fill: bool| {
-            let focused = state.read(cx).focus_handle(cx).is_focused(window);
-            let clear = gpui_kit::transparent_black();
-            let (sheet, bg) = if focused { (clear, c.raised) } else { (c.bg, clear) };
-            div()
-                .rounded(px(8.0))
-                .bg(sheet)
-                .border_1()
-                // A field's edge, as firm as the one-line fields' around it,
-                // so the sheet reads as a place to write. The frame holds the
-                // only edge, so the text sits as far in as a one-line field's.
-                .border_color(if focused { c.border } else { c.field_edge })
-                .when(!focused && ready, |d| d.hover(|d| d.border_color(c.muted.opacity(0.45))))
-                .when(fill, |d| d.flex_1().min_h(px(NOTES_LEAST)).flex().flex_col())
-                .child(
-                    Textarea::new(state)
-                        .small()
-                        .py(px(6.0))
-                        .aria_label(name)
-                        .bg(bg)
-                        .border_0()
-                        .rounded(px(8.0))
-                        .when(fill, |t| t.flex_1().h_full())
-                        .readonly(!ready),
-                )
-        };
+        let focused = self.synopsis.read(cx).focus_handle(cx).is_focused(window);
+        let name = lang.t("inspector.synopsis");
         div()
-            .id("inspector-synopsis")
-            .size_full()
-            .overflow_y_scroll()
+            .flex_none()
             .flex()
             .flex_col()
-            .px_3()
-            .pt_2()
-            .pb_3()
-            .gap_1()
+            .gap_2()
             .children(picture)
-            // Each text under a heading of its own, so the two read as a pair.
-            .child(label(lang.t("inspector.synopsis")))
-            .child(field(&self.synopsis, lang.t("inspector.synopsis"), false))
-            .child(label(lang.t("inspector.notes")).pt_3())
-            .child(field(&self.notes, lang.t("inspector.notes"), true))
+            .child(
+                div()
+                    .relative()
+                    .rounded(px(8.0))
+                    .shadow_sm()
+                    .border_1()
+                    .bg(c.card)
+                    .border_color(if focused { c.accent_text } else { c.card_edge })
+                    .hover(|s| s.border_color(c.accent_text.opacity(0.6)))
+                    .px_1()
+                    .py_2()
+                    .child(
+                        widgets::strong(div().flex().items_center().gap_2().px_2().ui_body())
+                            .child(Icon::new(IconName::BookOpen).small().text_color(c.accent_text))
+                            .child(name.clone()),
+                    )
+                    .child(
+                        Textarea::new(&self.synopsis)
+                            .small()
+                            .aria_label(name)
+                            .bg(gpui_kit::transparent_black())
+                            .border_0()
+                            .py_1()
+                            .readonly(!ready),
+                    )
+                    .child(
+                        Icon::empty()
+                            .path(crate::app::FOLD)
+                            .absolute()
+                            .bottom_0()
+                            .right_0()
+                            .size(px(16.0))
+                            .text_color(c.accent_text.opacity(0.3)),
+                    ),
+            )
             .into_any_element()
     }
 
-    fn render_metadata(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_details(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let c = chrome(cx);
         if self.items.is_empty() {
@@ -979,8 +984,8 @@ impl Inspector {
         let model = self.project.read(cx);
         let p = model.project();
         let items: Vec<_> = self.items.iter().filter_map(|id| p.item(id)).cloned().collect();
-        if items.is_empty() || items.iter().any(|it| it.kind == ItemKind::Root) {
-            return note(lang.t("inspector.no_metadata"), &c);
+        if items.is_empty() {
+            return note(lang.t("inspector.nothing"), &c);
         }
         let m = p.manifest().clone();
         let mixed = lang.t("meta.mixed");
@@ -1005,11 +1010,36 @@ impl Inspector {
         };
         let (pick1, none1) = (pick.clone(), none.clone());
         let labels: Vec<_> = m.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
-        // An unset value reads as the empty fields' placeholder does.
-        let label_field = match label {
-            Some((text, dot)) => widgets::field_select("insp-label", text, dot, cx),
-            None => widgets::field_select_unset("insp-label", none.clone(), cx),
+        let field = |id: &'static str, name: &String, text: String, mark: AnyElement| {
+            widgets::button(id)
+                .small()
+                .ghost()
+                .w_full()
+                .min_w_0()
+                .px_1()
+                .accessibility_label(format!("{name}: {text}"))
+                .tooltip(name.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .flex_1()
+                        .child(mark)
+                        .child(div().min_w_0().truncate().child(text)),
+                )
+                .dropdown_caret(true)
         };
+        let (text, dot) = label.unwrap_or_else(|| (m.label_title.clone(), None));
+        let mark = div()
+            .size(px(10.0))
+            .rounded_full()
+            .flex_none()
+            .border_1()
+            .border_color(dot.unwrap_or(c.muted))
+            .when_some(dot, |d, color| d.bg(color));
+        let label_field = field("insp-label", &m.label_title, text, mark.into_any_element());
         let label_menu = label_field.dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
@@ -1022,15 +1052,9 @@ impl Inspector {
         });
         let (pick2, none2) = (pick.clone(), none.clone());
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-        // The status's stage as its figure beside its name, as the cards
-        // and the outline show it, where the label above shows its dot.
-        let status_field = match status {
-            Some((text, Some(rank))) if m.statuses.len() > 1 => {
-                widgets::field_select_status("insp-status", text, rank, m.statuses.len(), cx)
-            }
-            Some((text, _)) => widgets::field_select("insp-status", text, None, cx),
-            None => widgets::field_select_unset("insp-status", none.clone(), cx),
-        };
+        let (text, rank) = status.unwrap_or_else(|| (m.status_title.clone(), None));
+        let mark = widgets::status_mark(&c, rank.unwrap_or(0), m.statuses.len(), px(13.0));
+        let status_field = field("insp-status", &m.status_title, text, mark.into_any_element());
         let status_menu = status_field.dropdown_menu(move |menu, _, _| {
             widgets::value_menu(
                 menu,
@@ -1058,12 +1082,14 @@ impl Inspector {
                     .items_center()
                     .gap_1()
                     .pl_2()
+                    .max_w_full()
+                    .min_w_0()
                     .rounded(px(10.0))
                     .bg(color.opacity(0.14))
                     .ui_small()
                     .text_color(c.fg)
                     .child(widgets::keyword_mark(color, px(8.0)))
-                    .child(kw.name.clone())
+                    .child(div().min_w_0().truncate().child(kw.name.clone()))
                     .child(
                         widgets::button(SharedString::from(format!("kw-x-{k}")))
                             .ghost()
@@ -1155,10 +1181,7 @@ impl Inspector {
                         .items_center()
                         .gap_1()
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&input).small().aria_label(field.name.clone())),
+                            div().flex_1().min_w_0().child(Input::new(&input).small().aria_label(field.name.clone())),
                         )
                         .child(
                             widgets::button(SharedString::from(format!("insp-cf-date-btn-{}", field.id)))
@@ -1182,22 +1205,19 @@ impl Inspector {
                         custom_rows.push(
                             widgets::date_picker_panel(
                                 format!("insp-cf-dp-{}", field.id),
-                                widgets::DatePickerView {
-                                    year: *year,
-                                    month: *month,
-                                    selected: selected_day,
-                                    today,
-                                },
+                                widgets::DatePickerView { year: *year, month: *month, selected: selected_day, today },
                                 lang,
                                 &c,
                                 move |delta, _, cx| {
                                     let _ = weak_shift.update(cx, |this, cx| this.shift_date_picker(delta, cx));
                                 },
                                 move |day, window, cx| {
-                                    let _ = weak_pick.update(cx, |this, cx| this.pick_date(&f_pick, Some(day), window, cx));
+                                    let _ =
+                                        weak_pick.update(cx, |this, cx| this.pick_date(&f_pick, Some(day), window, cx));
                                 },
                                 move |window, cx| {
-                                    let _ = weak_clear.update(cx, |this, cx| this.pick_date(&f_clear, None, window, cx));
+                                    let _ =
+                                        weak_clear.update(cx, |this, cx| this.pick_date(&f_clear, None, window, cx));
                                 },
                             )
                             .into_any_element(),
@@ -1215,7 +1235,10 @@ impl Inspector {
                         .when(shared.is_none(), |cb| cb.label(mixed.clone()))
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                             this.set_meta(
-                                MetaChange::Custom { field: f_cb.clone(), value: Some(CustomValue::Checkbox(*checked)) },
+                                MetaChange::Custom {
+                                    field: f_cb.clone(),
+                                    value: Some(CustomValue::Checkbox(*checked)),
+                                },
                                 cx,
                             );
                         }))
@@ -1265,9 +1288,8 @@ impl Inspector {
                             },
                         )
                     });
-                    custom_rows.push(
-                        metadata_row(row_id, field.name.clone(), menu.into_any_element(), &c).into_any_element(),
-                    );
+                    custom_rows
+                        .push(metadata_row(row_id, field.name.clone(), menu.into_any_element(), &c).into_any_element());
                 }
             }
         }
@@ -1283,7 +1305,7 @@ impl Inspector {
                 .flex()
                 .items_center()
                 .gap_3()
-                .h(px(22.0))
+                .min_h(px(22.0))
                 .child(div().w(LABEL_W).flex_none().ui_small().text_color(widgets::label_ink(&c)).child(name))
                 .child(div().flex_1().min_w_0().child(value))
         };
@@ -1324,7 +1346,11 @@ impl Inspector {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(row("row-target", lang.t("inspector.target"), counted(&self.target_chars, lang.t("inspector.target"))))
+                .child(row(
+                    "row-target",
+                    lang.t("inspector.target"),
+                    counted(&self.target_chars, lang.t("inspector.target")),
+                ))
                 .children(over)
                 .child(row(
                     "row-target-max",
@@ -1332,18 +1358,41 @@ impl Inspector {
                     counted(&self.target_max, lang.t("inspector.target_max")),
                 ))
         });
-        let rule = || div().my_2().h(px(1.0)).bg(c.border);
-        div()
-            .id("inspector-metadata")
+        let rule = || div().my_2().flex_none().h(px(1.0)).bg(c.border);
+        let summary = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(div().flex_1().min_w_0().child(label_menu))
+            .child(div().flex_1().min_w_0().child(status_menu));
+        let mut body = div()
+            .id("inspector-details")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .px_3()
-            .py_2()
+            .pb_4()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(row("row-label", m.label_title.clone(), label_menu.into_any_element()))
-            .child(row("row-status", m.status_title.clone(), status_menu.into_any_element()))
+            .gap_2()
+            .child(summary);
+        if self.one().is_some() {
+            body = body.child(self.render_synopsis(window, cx)).children(self.memo_rows(window, cx));
+        }
+        let metadata = div()
+            .id("inspector-metadata")
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(rule())
+            .child(
+                widgets::strong(div().flex().items_center().gap_2().ui_body())
+                    .child(Icon::new(IconName::Settings2).small().text_color(c.accent_text))
+                    .child(lang.t("inspector.metadata")),
+            )
             .child(row(
                 "row-keywords",
                 lang.t("inspector.keywords"),
@@ -1356,23 +1405,25 @@ impl Inspector {
                     .child(suggest)
                     .into_any_element(),
             ))
-            .child(rule())
+            .when(!custom_rows.is_empty(), |d| d.child(rule()))
             .children(custom_rows)
-            .child(row(
-                "row-include",
-                lang.t("inspector.include"),
-                Checkbox::new("insp-include")
-                    .accessibility_label(match include {
-                        Some(_) => lang.t("inspector.include"),
-                        None => lang.t("inspector.include_mixed"),
-                    })
-                    .checked(include_on)
-                    .when(include.is_none(), |c| c.label(mixed.clone()))
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_meta(MetaChange::IncludeInExport(*checked), cx)
-                    }))
-                    .into_any_element(),
-            ))
+            .when(all_have_text, |d| {
+                d.child(row(
+                    "row-include",
+                    lang.t("inspector.include"),
+                    Checkbox::new("insp-include")
+                        .accessibility_label(match include {
+                            Some(_) => lang.t("inspector.include"),
+                            None => lang.t("inspector.include_mixed"),
+                        })
+                        .checked(include_on)
+                        .when(include.is_none(), |c| c.label(mixed.clone()))
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_meta(MetaChange::IncludeInExport(*checked), cx)
+                        }))
+                        .into_any_element(),
+                ))
+            })
             .when_some(target_section, |d, t| d.child(rule()).child(t))
             .child(rule())
             .when_some(created, |d, t| {
@@ -1386,22 +1437,39 @@ impl Inspector {
             .when(!(nested && own == Some(0)), |d| {
                 d.child(info("row-chars-own", lang.t("inspector.chars_own"), count(own)))
             })
-            .when(nested, |d| d.child(info("row-chars-all", lang.t("inspector.chars_all"), count(all))))
-            .into_any_element()
+            .when(nested, |d| d.child(info("row-chars-all", lang.t("inspector.chars_all"), count(all))));
+        body.child(metadata).into_any_element()
     }
 
     fn render_snapshots(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let c = chrome(cx);
         let Some(id) = self.one().filter(|id| self.project.read(cx).project().is_document(id)).cloned() else {
-            let msg = if self.items.len() > 1 { lang.t("inspector.several") } else { lang.t("inspector.no_snapshots_here") };
+            let msg =
+                if self.items.len() > 1 { lang.t("inspector.several") } else { lang.t("inspector.no_snapshots_here") };
             return note(msg, &c);
         };
         let now = self.project.update(cx, |m, cx| m.counts(&id, cx)).map(|c| c.no_whitespace);
-        let mut list =
-            div().id("snap-list").role(Role::List).aria_label(lang.t("inspector.snapshots")).flex().flex_col().gap_1();
+        let mut list = div()
+            .id("snap-list")
+            .role(Role::List)
+            .aria_label(lang.t("inspector.snapshots"))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2();
         if self.snapshots_of.as_ref() == Some(&id) && self.snapshots.is_empty() {
-            list = list.child(div().ui_body().text_color(c.muted).child(lang.t("inspector.no_snapshots")));
+            list = list.child(
+                div()
+                    .pt_6()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .text_color(c.muted)
+                    .child(Icon::empty().path(crate::app::SNAPSHOT).size(px(28.0)).text_color(c.accent_text))
+                    .child(div().w_full().ui_small().text_center().child(lang.t("inspector.no_snapshots"))),
+            );
         }
         for (i, s) in self.snapshots.iter().enumerate() {
             let selected = self.selected.contains(&s.id);
@@ -1419,8 +1487,10 @@ impl Inspector {
             let compared = s.clone();
             let inspector = cx.entity().downgrade();
             let chars = lang.format_chars(s.chars);
-            let detail = match diff {
-                Some(d) => lang.t_args("inspector.snapshot_detail_diff", &[("when", &when), ("chars", &chars), ("diff", &d)]),
+            let detail = match &diff {
+                Some(d) => {
+                    lang.t_args("inspector.snapshot_detail_diff", &[("when", &when), ("chars", &chars), ("diff", d)])
+                }
                 None => lang.t_args("inspector.snapshot_detail", &[("when", &when), ("chars", &chars)]),
             };
             list = list.child(
@@ -1429,16 +1499,21 @@ impl Inspector {
                     .debug_selector(move || format!("snap-row-{i}"))
                     .role(Role::ListItem)
                     .aria_label(title.clone())
-                    .aria_description(detail.clone())
+                    .aria_description(detail)
                     .aria_selected(selected)
+                    .flex_none()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap_1()
-                    .p_1()
-                    .rounded(px(6.0))
+                    .p_2()
+                    .rounded(px(7.0))
+                    .shadow_sm()
                     .cursor_pointer()
-                    .when(selected, |d| d.bg(c.selected))
-                    .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
+                    .border_1()
+                    .bg(c.card)
+                    .border_color(c.card_edge)
+                    .when(selected, |d| d.bg(crate::theme::over(c.selected, c.card)).border_color(c.accent_text))
+                    .when(!selected, |d| d.hover(|d| d.border_color(c.accent_text.opacity(0.6))))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if ev.modifiers().secondary(cx) {
                             this.toggle_selected(&s_id, cx)
@@ -1453,54 +1528,66 @@ impl Inspector {
                     })
                     .child(
                         div()
-                            .flex_none()
-                            .w(px(14.0))
-                            .when(selected, |d| d.child(Icon::new(IconName::Check).small().text_color(c.accent_text))),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                if selected {
+                                    Icon::new(IconName::Check)
+                                } else {
+                                    Icon::empty().path(crate::app::SNAPSHOT)
+                                }
+                                .small()
+                                .text_color(c.accent_text),
+                            )
+                            .child(widgets::strong(div().min_w_0().ui_body().truncate()).child(title)),
                     )
+                    .child(div().ui_small().text_color(c.muted).child(when))
                     .child(
                         div()
-                            .flex_1()
                             .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(div().ui_body().truncate().child(title))
-                            .child(div().ui_small().text_color(c.muted).child(detail)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .items_center()
+                            .gap_1()
+                            .child(div().flex_1().min_w_0().ui_small().text_color(c.muted).child(match diff {
+                                Some(d) => format!("{chars} ({d})"),
+                                None => chars,
+                            }))
                             .child(
-                                widgets::button(SharedString::from(format!("snap-c-{}", s.id.as_str())))
-                                    .debug_selector(move || format!("snap-compare-{i}"))
-                                    .ghost()
-                                    .small()
-                                    .icon_tip(IconName::Eye, lang.t("inspector.compare"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.compare(Versions::against_current(compared.clone()), cx)
-                                    })),
-                            )
-                            .child(
-                                widgets::button(SharedString::from(format!("snap-r-{}", s.id.as_str())))
-                                    .ghost()
-                                    .small()
-                                    .icon_tip(IconName::Undo2, lang.t("inspector.restore"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(id) = this.one().cloned() {
-                                            this.restore_snapshot(id, r_id.clone(), window, cx)
-                                        }
-                                    })),
-                            )
-                            .child(
-                                widgets::button(SharedString::from(format!("snap-d-{}", s.id.as_str())))
-                                    .debug_selector(move || format!("snap-delete-{i}"))
-                                    .ghost()
-                                    .small()
-                                    .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.delete_snapshot(d_id.clone(), window, cx)
-                                    })),
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        widgets::button(SharedString::from(format!("snap-c-{}", s.id.as_str())))
+                                            .debug_selector(move || format!("snap-compare-{i}"))
+                                            .ghost()
+                                            .small()
+                                            .icon_tip(IconName::Eye, lang.t("inspector.compare"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.compare(Versions::against_current(compared.clone()), cx)
+                                            })),
+                                    )
+                                    .child(
+                                        widgets::button(SharedString::from(format!("snap-r-{}", s.id.as_str())))
+                                            .ghost()
+                                            .small()
+                                            .icon_tip(IconName::Undo2, lang.t("inspector.restore"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if let Some(id) = this.one().cloned() {
+                                                    this.restore_snapshot(id, r_id.clone(), window, cx)
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        widgets::button(SharedString::from(format!("snap-d-{}", s.id.as_str())))
+                                            .debug_selector(move || format!("snap-delete-{i}"))
+                                            .ghost()
+                                            .small()
+                                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.delete_snapshot(d_id.clone(), window, cx)
+                                            })),
+                                    ),
                             ),
                     ),
             );
@@ -1513,12 +1600,11 @@ impl Inspector {
             n => lang.t_args("inspector.compare_too_many", &[("n", &i18n::format_int(n))]),
         };
         let compare_bar = div()
+            .flex_none()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_1()
-            .child(widgets::readout("snap-selection", hint, false).flex_1().min_w_0().ui_small().text_color(c.muted))
+            .flex_col()
+            .gap_1()
+            .child(widgets::readout("snap-selection", hint, false).w_full().ui_small().text_color(c.muted))
             .child(
                 widgets::button("snap-compare")
                     .debug_selector(|| "snap-compare".into())
@@ -1535,39 +1621,33 @@ impl Inspector {
             .id("inspector-snapshots")
             .size_full()
             .overflow_y_scroll()
-            // The other tabs' margins, so the heading and the fields over
-            // every tab start on one line.
             .px_3()
-            .pt_2()
-            .pb_3()
+            .py_3()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
-                // The verb alone beside the title's field, which names what
-                // is taken, so the field keeps the panel's width.
-                // Controls side by side stand 8 px apart, as in the dialogs'
-                // footers.
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.snapshot_title).small()))
-                    .child(
-                        widgets::button("snap-take")
-                            .small()
-                            .label(lang.t("inspector.take_snapshot"))
-                            .tooltip(lang.t("cmd.take_snapshot"))
-                            .on_click(cx.listener(|this, _, window, cx| this.take_snapshot(window, cx))),
-                    ),
+                    .flex_none()
+                    .child(Input::new(&self.snapshot_title).aria_label(lang.t("inspector.snapshot_title"))),
             )
+            .child(
+                widgets::button("snap-take")
+                    .debug_selector(|| "snap-take".into())
+                    .primary()
+                    .w_full()
+                    .icon(Icon::empty().path(crate::app::SNAPSHOT))
+                    .label(lang.t("cmd.take_snapshot"))
+                    .on_click(cx.listener(|this, _, window, cx| this.take_snapshot(window, cx))),
+            )
+            .child(div().flex_none().h(px(1.0)).bg(c.border))
             .when(can_undo, |d| {
                 d.child(
                     div()
                         .id("snap-restored-bar")
+                        .flex_none()
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .flex_col()
                         .gap_2()
                         .px_2()
                         .py_1()
@@ -1621,33 +1701,15 @@ fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &
                 .items_center()
                 .ui_small()
                 .text_color(widgets::label_ink(c))
-                .child(name),
+                .child(div().min_w_0().truncate().child(name)),
         )
         .child(div().flex_1().min_w_0().min_h(px(30.0)).flex().flex_col().justify_center().child(value))
 }
 
-/// A field's name: a step nearer the text than muted grey, since small
-/// labels at the interface's single weight otherwise read as faint.
-/// The width of a metadata row's label column.
-const LABEL_W: gpui_kit::Pixels = px(104.0);
-
-/// The notes' least height, about five lines, kept when the panel is short
-/// or the synopsis above them long; the panel scrolls past it.
-const NOTES_LEAST: f32 = 120.0;
+const LABEL_W: gpui_kit::Pixels = px(108.0);
 
 fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
-    div()
-        .size_full()
-        .p_6()
-        .flex()
-        .items_center()
-        .justify_center()
-        .ui_body()
-        .text_center()
-        .text_color(c.muted)
-        // In a box of the panel's width, so a long message wraps there.
-        .child(div().w_full().child(msg))
-        .into_any_element()
+    div().size_full().p_3().ui_body().text_color(c.muted).child(msg).into_any_element()
 }
 
 impl Render for Inspector {
@@ -1660,63 +1722,33 @@ impl Render for Inspector {
             [one] => p.item(one).map(|it| display_title(it, lang)).unwrap_or_default(),
             many => lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]),
         };
-        // Under the title, what the item is: its label and status. The
-        // metadata tab shows them as fields instead.
-        let summary = match self.items.as_slice() {
-            [one] if self.tab != InspectorTab::Metadata => p.item(one).filter(|it| it.kind != ItemKind::Root).map(|it| {
-                let m = p.manifest();
-                let label = it.label.as_deref().and_then(|l| m.label(l));
-                let status = it.status.as_deref().and_then(|s| {
-                    let i = m.statuses.iter().position(|st| st.id == s)?;
-                    Some((&m.statuses[i], i, m.statuses.len()))
-                });
-                div()
-                    .id("insp-summary")
-                    .px_3()
-                    .pb_1()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .ui_small()
-                    .text_color(c.muted)
-                    .when_some(label, |d, l| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .when_some(parse_hex(&l.color), |d, col| {
-                                    d.child(div().size(px(8.0)).rounded_full().bg(col))
-                                })
-                                .child(l.name.clone()),
-                        )
-                    })
-                    .when_some(status, |d, (st, rank, count)| {
-                        d.child(widgets::status_pill(&c, st.name.clone(), rank, count))
-                    })
-            }),
-            _ => None,
+        let icon = match self.one().and_then(|id| p.item(id)).map(|it| it.kind) {
+            Some(ItemKind::Text) => Icon::new(IconName::FileText),
+            Some(ItemKind::Image) => Icon::new(gpui_kit::assets::IconName::Image),
+            Some(ItemKind::Webpage) => Icon::new(gpui_kit::assets::IconName::Globe),
+            None => Icon::new(gpui_kit::assets::IconName::Files),
+            _ => Icon::new(IconName::Folder),
         };
+        let snapshots = self.one().is_some_and(|id| p.is_document(id));
+        let tab = self.visible_tab(cx);
         let mut tabs = widgets::panel_tabs().id("insp-tabs").role(Role::RadioGroup).flex_1();
-        for t in InspectorTab::ALL {
+        for t in InspectorTab::ALL.into_iter().filter(|t| snapshots || *t == InspectorTab::Details) {
             tabs = tabs.child(widgets::panel_tab(
                 widgets::button(SharedString::from(format!("insp-tab-{}", t.key())))
                     .small()
                     .label(lang.t(t.key()))
                     .role(Role::RadioButton)
-                    .toggled(self.tab == t)
+                    .toggled(tab == t)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx))),
-                self.tab == t,
+                tab == t,
                 cx,
             ));
         }
-        let body = match self.tab {
-            InspectorTab::Synopsis => self.render_synopsis(window, cx),
-            InspectorTab::Metadata => self.render_metadata(cx),
+        let body = match tab {
+            InspectorTab::Details => self.render_details(window, cx),
             InspectorTab::Snapshots => self.render_snapshots(cx),
         };
-        let remaining = crate::motion::change("inspector-tab", Some(self.tab), crate::motion::PANEL, window, cx);
+        let remaining = crate::motion::change("inspector-tab", Some(tab), crate::motion::PANEL, window, cx);
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &TreeUndo, window, cx| {
@@ -1731,21 +1763,15 @@ impl Render for Inspector {
             .border_l_1()
             .border_color(c.border)
             .child(
-                div()
-                    .h(px(widgets::BAND))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(tabs),
+                div().h(px(widgets::BAND)).px_3().flex().items_center().border_b_1().border_color(c.border).child(tabs),
             )
-            // With nothing chosen there is no title, and no room kept for one,
-            // so the panel's note centres in the whole of it.
             .when(!self.items.is_empty(), |d| {
-                d.child(widgets::strong(div().px_3().pt_3().pb_1().ui_title().truncate()).child(heading))
+                d.child(
+                    widgets::strong(div().px_3().pt_3().pb_1().ui_title().flex().items_center().gap_2())
+                        .child(icon.text_color(c.accent_text))
+                        .child(div().min_w_0().truncate().child(heading)),
+                )
             })
-            .children(summary)
             .child(crate::motion::rise(div().flex_1().min_h_0().child(body), remaining))
     }
 }

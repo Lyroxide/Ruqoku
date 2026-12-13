@@ -68,10 +68,9 @@ Above the text, the pane header shows where the document sits in the tree. At it
 
 ### The inspector
 
-The inspector on the right shows details of the selected item. It has three tabs:
+The inspector on the right shows details of the selected item.
 
-- **Synopsis** holds the item's synopsis and your notes. For **Tomorrow’s ticket**, the synopsis reads "Mio finds a ticket dated tomorrow at her grandfather’s station. He has vanished."
-- **Metadata** holds the label, status, keywords and other details.
+- **Details** holds the synopsis, memos, label, status and other metadata. For **Tomorrow’s ticket**, the synopsis reads "Mio finds a ticket dated tomorrow at her grandfather’s station. He has vanished."
 - **Snapshots** holds saved versions of a document's text.
 
 **Ctrl+Shift+I** shows or hides the inspector. In a narrow window, the inspector covers the right side of the editor instead of making room for itself. [Planning](../planning/) and [Snapshots and compare](../snapshots/) explain the tabs.

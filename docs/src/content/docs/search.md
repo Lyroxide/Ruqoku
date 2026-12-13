@@ -107,7 +107,7 @@ Press **Enter** in the search field for the next result and **Shift+Enter** for 
 
 After you open a result, the pane's find bar holds the same search. **F3** moves through the matches in that document, and past the last one it goes on to the next item with results. **Shift+F3** goes back the same way.
 
-When a match is in a synopsis or notes, the inspector opens on the **Synopsis** tab and shows the match. The results stay up to date as you edit.
+When a match is in a synopsis or notes, the inspector opens on the **Details** tab and shows the match. The results stay up to date as you edit.
 
 ### Replace across documents
 

@@ -1145,7 +1145,13 @@ impl Project {
         let mut texts = vec![(survivor.clone(), TextKind::Body, Text::Body(body.clone()))];
         let mut undo = vec![(survivor.clone(), TextKind::Body, Text::Body(input.bodies[0].clone()), Text::Body(body))];
         for (kind, parts) in [(TextKind::Synopsis, &input.synopses), (TextKind::Notes, &input.notes)] {
-            let joined = join_plain(parts);
+            let joined = if kind == TextKind::Notes && parts.iter().any(|s| {
+                s.contains(crate::memos::SEPARATOR) || !crate::memos::parse(s).images.is_empty()
+            }) {
+                parts.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(crate::memos::SEPARATOR)
+            } else {
+                join_plain(parts)
+            };
             if joined != parts[0] {
                 texts.push((survivor.clone(), kind, Text::Plain(joined.clone())));
                 undo.push((survivor.clone(), kind, Text::Plain(parts[0].clone()), Text::Plain(joined)));

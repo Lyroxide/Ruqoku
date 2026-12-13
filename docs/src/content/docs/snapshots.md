@@ -25,7 +25,7 @@ A title helps you find the version later, for example *Before the new ending*.
 2. Type the title in **Snapshot title (optional)**.
 3. Press **Enter**. Press **Esc** to cancel.
 
-You can also take a snapshot from the **Snapshots** tab of the inspector. Type a title in the field at the top if you want one, and click **Take** or press **Enter**.
+You can also take a snapshot from the **Snapshots** tab of the inspector. Type a title in the field at the top if you want one, and click **Take snapshot** or press **Enter**.
 
 ## Automatic snapshots
 
@@ -61,7 +61,7 @@ The list shows the newest snapshot first. Each row has:
 
 Each row has three buttons: **Compare with the current text**, **Restore this snapshot** and **Delete**.
 
-For an image, a web page or a top-level folder, the tab says **Snapshots are kept for documents**. With several items selected, it says **Several items are selected**.
+For images, web pages, top-level folders and multiple selections, the inspector shows only **Details**.
 
 ## Compare versions
 

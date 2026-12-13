@@ -221,6 +221,7 @@ impl Workspace {
             }),
             cx.subscribe_in(&inspector, window, |ws: &mut Self, _, ev: &InspectorEvent, window, cx| match ev {
                 InspectorEvent::Changed => ws.save_state(cx),
+                InspectorEvent::FloatingChanged => cx.notify(),
                 InspectorEvent::Compare { item, versions } => ws.compare_versions(item, versions, window, cx),
             }),
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {

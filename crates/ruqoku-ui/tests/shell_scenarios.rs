@@ -79,6 +79,7 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                 // it is seen: over the page and over a menu.
                 let grounds = [
                     ("page", c.bg),
+                    ("memo", c.card),
                     ("sidebar", c.sidebar),
                     ("hover", over(c.hover, c.bg)),
                     ("hover in a menu", over(c.hover, t.popover)),
@@ -1049,6 +1050,87 @@ fn the_synopsis_is_saved_as_it_is_typed(cx: &mut TestAppContext) {
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let saved = p.plain_file(&f.a, TextKind::Synopsis).read().unwrap();
     assert!(saved.contains('雨') && saved.contains('駅'), "{saved:?}");
+}
+
+#[gpui::test]
+fn inspector_memos_float_across_navigation_and_accept_file_drops(cx: &mut TestAppContext) {
+    use gpui_kit::{ExternalPaths, FileDropEvent};
+    let (f, win) = start(cx);
+    let root = win.manuscript(cx);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_items(vec![root.clone()], w, cx)));
+    win.settle(cx);
+    assert_eq!(win.inspected(cx), [root.clone()]);
+    win.click_on(cx, "add-memo");
+    win.type_text(cx, "原稿");
+    win.settle(cx);
+    let path = f.root.join("map.png");
+    let bytes = png(45, 35);
+    fs::write(&path, &bytes).unwrap();
+    let paths = ExternalPaths([path.clone()].into_iter().collect());
+    let position = win.bounds_of(cx, "memo-0").center();
+    win.point_at(cx, 1200.0, 300.0);
+    win.with(cx, |w, cx| {
+        for event in [
+            FileDropEvent::Entered { position, paths },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+        ] {
+            w.dispatch_event(event.to_platform_input(), cx);
+            frame(w, cx);
+        }
+    });
+    win.settle(cx);
+    let notes = win.project(cx).read_with(cx, |p, _| p.project().plain_file(&root, TextKind::Notes).read().unwrap());
+    assert!(win.shown(cx, "memo-image"), "drop at {position:?}: {notes:?} {:?} {:?}", win.inspected(cx), win.notice_texts(cx));
+    fs::remove_file(path).unwrap();
+    let drag = |cx: &mut TestAppContext, selector, to| {
+        let from = win.bounds_of(cx, selector).center();
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        win.with(cx, |w, cx| {
+            let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            frame(w, cx);
+            for position in [from + point(px(0.0), px(8.0)), to] {
+                let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
+                w.dispatch_event(moved.to_platform_input(), cx);
+                frame(w, cx);
+            }
+            let up = MouseUpEvent { button, position: to, modifiers, click_count: 1 };
+            w.dispatch_event(up.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        win.settle(cx);
+    };
+    drag(cx, "memo-grip", point(px(480.0), px(200.0)));
+    let before = win.bounds_of(cx, "floating-memo");
+    let input = inspector.read_with(cx, |i, _| i.notes_input().clone());
+    win.click_on(cx, "add-memo");
+    win.type_text(cx, "別のメモ");
+    win.with(cx, |w, cx| w.dispatch_action(cx.build_action("ruqoku::ToggleInspector", None).unwrap(), cx));
+    win.settle(cx);
+    assert!(!win.shown(cx, "inspector"));
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    assert!(win.shown(cx, "memo-image"));
+    win.focus_input_area(cx, &input);
+    win.press(cx, "end");
+    win.type_text(cx, "。");
+    win.settle(cx);
+    let grip = win.bounds_of(cx, "floating-grip").center();
+    drag(cx, "floating-grip", grip + point(px(16.0), px(14.0)));
+    assert_ne!(before.origin, win.bounds_of(cx, "floating-memo").origin);
+    drag(cx, "floating-grip", point(px(840.0), px(400.0)));
+    assert_ne!(before.origin, win.bounds_of(cx, "floating-memo").origin);
+    win.click_on(cx, "dock-memo");
+    assert!(!win.shown(cx, "floating-memo"));
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let text = p.plain_file(&root, TextKind::Notes).read().unwrap();
+    let parts: Vec<_> = text.split(ruqoku_core::memos::SEPARATOR).map(ruqoku_core::memos::parse).collect();
+    assert_eq!(parts[0].text, "原稿。");
+    assert_eq!(parts[1].text, "別のメモ");
+    assert_eq!(p.memo_image(&parts[0].images[0]).read().unwrap(), bytes);
 }
 
 #[gpui::test]
@@ -3957,7 +4039,7 @@ fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
     assert!(!offered(cx), "once the restore is undone, Undo restore is not offered");
 
     let synopsis = inspector.read_with(cx, |i, _| i.synopsis_input().clone());
-    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Synopsis, w, cx)));
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx)));
     win.with(cx, |w, cx| {
         frame(w, cx);
         synopsis.update(cx, |s, cx| s.focus(w, cx));
@@ -5184,7 +5266,7 @@ fn document_target_persists_undoes_and_renders_in_inspector_footer_and_tree(cx: 
 
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     win.with(cx, |w, cx| {
-        inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Metadata, w, cx));
+        inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx));
         frame(w, cx);
     });
     let chars_in = inspector.read_with(cx, |i, _| i.target_chars_input().clone());
@@ -7948,7 +8030,7 @@ fn custom_fields_inspector_editing_and_mixed_batch_updates(cx: &mut TestAppConte
     win.open_item(cx, &f.a);
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     win.with(cx, |w, cx| {
-        inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Metadata, w, cx));
+        inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx));
         frame(w, cx);
     });
 
@@ -10484,7 +10566,7 @@ fn a_page_with_too_little_to_keep_stays_a_bookmark_with_its_notes(cx: &mut TestA
     win.with(cx, |w, cx| {
         inspector.update(cx, |i, cx| {
             i.set_items(vec![id.clone()], w, cx);
-            i.set_tab(InspectorTab::Synopsis, w, cx);
+            i.set_tab(InspectorTab::Details, w, cx);
         })
     });
     win.settle(cx);

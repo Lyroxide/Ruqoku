@@ -229,18 +229,17 @@ pub struct WorkspaceState {
 #[serde(rename_all = "snake_case")]
 pub enum InspectorTab {
     #[default]
-    Synopsis,
-    Metadata,
+    #[serde(alias = "synopsis", alias = "metadata")]
+    Details,
     Snapshots,
 }
 
 impl InspectorTab {
-    pub const ALL: [InspectorTab; 3] = [InspectorTab::Synopsis, InspectorTab::Metadata, InspectorTab::Snapshots];
+    pub const ALL: [InspectorTab; 2] = [InspectorTab::Details, InspectorTab::Snapshots];
 
     pub fn key(self) -> &'static str {
         match self {
-            InspectorTab::Synopsis => "inspector.synopsis",
-            InspectorTab::Metadata => "inspector.metadata",
+            InspectorTab::Details => "inspector.details",
             InspectorTab::Snapshots => "inspector.snapshots",
         }
     }
@@ -254,9 +253,7 @@ pub enum ComparePresentation {
     SideBySide,
 }
 
-/// The widths the inspector can be dragged to. No narrower than
-/// its three tabs' names in the interface's text size, スナップショット the
-/// longest.
+/// The inspector stays wide enough for its fields and the date picker.
 pub const INSPECTOR_WIDTHS: (f32, f32) = (300.0, 520.0);
 
 fn known_or_none<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {

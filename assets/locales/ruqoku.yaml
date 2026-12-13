@@ -963,6 +963,17 @@ outline.open_other_pane: {en: "Open in other pane", ja: "別のペインで開�
 inspector.toggle: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}
 cmd.toggle_inspector: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}
 inspector.synopsis: {en: "Synopsis", ja: "あらすじ"}
+inspector.details: {en: "Details", ja: "詳細"}
+inspector.memos: {en: "Memos", ja: "メモ"}
+inspector.add_memo: {en: "Add memo", ja: "メモを追加"}
+inspector.memo_hint: {en: "Write a memo", ja: "メモを書く"}
+inspector.memo_menu: {en: "Memo actions", ja: "メモの操作"}
+inspector.float_memo: {en: "Float over editor", ja: "エディタに浮かべる"}
+inspector.dock_memo: {en: "Return to inspector", ja: "インスペクタに戻す"}
+inspector.delete_memo: {en: "Delete this memo?", ja: "このメモを削除しますか？"}
+inspector.attach: {en: "Add images", ja: "画像を追加"}
+inspector.detach: {en: "Remove image", ja: "画像を外す"}
+inspector.title_hint: {en: "Title (optional)", ja: "題（任意）"}
 inspector.metadata: {en: "Metadata", ja: "メタデータ"}
 inspector.snapshots: {en: "Snapshots", ja: "スナップショット"}
 inspector.notes: {en: "Notes", ja: "メモ"}
@@ -970,7 +981,6 @@ inspector.synopsis_hint: {en: "What happens here", ja: "ここで起こること
 inspector.notes_hint: {en: "Notes on this item", ja: "この項目についてのメモ"}
 inspector.nothing: {en: "Nothing selected", ja: "何も選択されていません"}
 inspector.several: {en: "Several items are selected", ja: "複数の項目が選択されています"}
-inspector.no_metadata: {en: "Top-level folders have no metadata", ja: "最上位のフォルダには\nメタデータがありません"}
 inspector.keywords: {en: "Keywords", ja: "キーワード"}
 inspector.add_keyword: {en: "Add a keyword", ja: "キーワードを追加"}
 inspector.remove_keyword: {en: "Remove keyword", ja: "キーワードを外す"}
@@ -981,7 +991,6 @@ inspector.modified: {en: "Modified", ja: "更新"}
 inspector.chars_own: {en: "Characters", ja: "文字数"}
 inspector.chars_all: {en: "With contents", ja: "中身を含む文字数"}
 inspector.snapshot_title: {en: "Snapshot title (optional)", ja: "スナップショットの題（任意）"}
-inspector.take_snapshot: {en: "Take", ja: "撮る"}
 inspector.no_snapshots: {en: "No snapshots yet", ja: "スナップショットはまだありません"}
 inspector.no_snapshots_here: {en: "Snapshots are kept for documents", ja: "スナップショットは文書ごとに保存されます"}
 inspector.manual_snapshot: {en: "Snapshot", ja: "スナップショット"}

@@ -112,7 +112,7 @@ A capture has these limits:
 
 When something is left out, the notice says so and lists what was left out and why.
 
-When the page holds too little text to keep, such as a page that scripts build in the browser, Ruqoku keeps it as a bookmark. The pane says **This page could not be saved for reading offline. Its address is kept here, with room for your own notes.** It has **Open original in browser**, **Capture again** and a **Notes** field. The notes are the same as the item's notes in the inspector.
+When the page holds too little text to keep, such as a page that scripts build in the browser, Ruqoku keeps it as a bookmark. The pane says **This page could not be saved for reading offline. Its address is kept here, with room for your own notes.** It has **Open original in browser**, **Capture again** and a **Notes** field. The field edits the first memo. Open **Details** in the inspector to see all the memos and their images.
 
 When the capture finishes, the item takes the page's title, unless you have already renamed it.
 

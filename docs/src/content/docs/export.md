@@ -8,7 +8,7 @@ There are two ways to take your story out of Ruqoku. **Copy for posting** puts t
 ## What goes out
 
 - Every document and folder with text in the chosen items goes out, in the order of the tree or of the collection.
-- An item whose **Include in export** box is cleared in the inspector's **Metadata** tab is left out. See [Planning](../planning/).
+- An item whose **Include in export** box is cleared in the inspector's **Details** tab is left out. See [Planning](../planning/).
 - Empty documents are skipped.
 - Synopses and notes never go out. Neither do fonts or vertical layout, because the result is plain text.
 

@@ -210,6 +210,29 @@ fn thumbnail_version<'a>(name: &'a str, id: &ItemId) -> Option<&'a str> {
 }
 
 impl Project {
+    /// Shared by content so duplicating or merging notes keeps pictures
+    /// without copying them again. Never use a dropped file's name as a path.
+    pub fn store_memo_image(&self, image: NewImage) -> Result<AssetName, ImageError> {
+        let Source::Copy { bytes, format } = image.source else { return Err(ImageError::Unsupported) };
+        let name = AssetName::parse(&format!("{}.{}", blake3::hash(&bytes), format.extension()))
+            .ok_or(ImageError::Unsupported)?;
+        let path = self.root.join("memo-images").join(name.as_str());
+        self.queue.write_now(&path, Folder::InItem, bytes);
+        Ok(name)
+    }
+
+    pub fn memo_image(&self, name: &AssetName) -> ImageSource {
+        let dir = self.root.join("memo-images");
+        ImageSource {
+            path: dir.join(name.as_str()),
+            linked: false,
+            dir,
+            thumbnails: self.root.join(".ruqoku").join("cache").join("thumbnails"),
+            id: ItemId::parse(name.as_str()).expect("an asset name is a plain component"),
+            queue: Arc::downgrade(&self.queue),
+        }
+    }
+
     /// Adds pictures as image items at `place`, in order, as one
     /// command written as one operation: each copied picture is written to
     /// its item's folder in the same operation as its `item.toml`, so that a

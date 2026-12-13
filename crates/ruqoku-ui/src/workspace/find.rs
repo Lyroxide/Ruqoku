@@ -137,7 +137,7 @@ impl Workspace {
                 self.state.inspector_visible = true;
                 self.save_state(cx);
             }
-            self.inspector.update(cx, |ins, cx| ins.set_tab(InspectorTab::Synopsis, window, cx));
+            self.inspector.update(cx, |ins, cx| ins.set_tab(InspectorTab::Details, window, cx));
         }
         self.activated(window, cx);
         if let Some(kind) = kind {

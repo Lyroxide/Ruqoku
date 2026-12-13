@@ -346,6 +346,9 @@ impl WebView {
 
     fn notes_changed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.notes_text = Some(text.to_string());
+        // The bookmark's quick editor edits only the first memo. Keep the
+        // attachment links and the other memos out of the writable field.
+        let text = ruqoku_core::memos::first_text(text);
         if self.notes.read(cx).value().as_ref() != text {
             let text = text.to_string();
             self.notes.update(cx, |s, cx| s.set_value(text, window, cx));
@@ -354,10 +357,13 @@ impl WebView {
     }
 
     fn save_notes(&mut self, cx: &mut Context<Self>) {
-        let text = self.notes.read(cx).value().to_string();
-        if self.notes_text.as_ref().is_none_or(|t| *t == text) {
+        let Some(original) = &self.notes_text else { return };
+        let before = ruqoku_core::memos::first_text(original);
+        let mut text = self.notes.read(cx).value().to_string();
+        if before == text {
             return;
         }
+        text.push_str(&original[before.len()..]);
         self.notes_text = Some(text.clone());
         let id = self.item.clone();
         self.project.update(cx, |m, cx| m.save_plain(&id, TextKind::Notes, &text, cx));

@@ -9,32 +9,21 @@ Planning in Ruqoku happens beside the story, not in it. The inspector holds a sy
 
 Press **Ctrl+Shift+I**, or choose **View > Show or hide the inspector**. The inspector opens at the right of the window. Press the same key again to hide it.
 
-The inspector shows the item you are working with. That is the rows selected in the tree or in a collection, the cards or rows selected in Cards or Outline, or the document in the active pane. Its title is at the top. Under the title, the item's label and status are shown on every tab except **Metadata**.
-
-The inspector has three tabs:
-
-| Tab | What it holds |
-|---|---|
-| **Synopsis** | The synopsis and the notes of one item |
-| **Metadata** | The label, status, keywords, custom fields and other details of one or more items |
-| **Snapshots** | Saved versions of a document's text, described in [Snapshots and compare](../snapshots/) |
-
-The top-level folders, such as **Manuscript**, **Research** and **Trash**, have no synopsis and no metadata.
+The inspector follows the selection in the tree, collections, Cards or Outline, or the document in the active pane. **Details** brings the synopsis, memos and metadata together. Documents and folders with text also have a [Snapshots](../snapshots/) tab.
 
 ## Write a synopsis and notes
 
-Open the **Synopsis** tab. It has two fields.
+In **Details**, write a short summary under **Synopsis**. This also appears on the item's card in Cards. For an image, the picture appears above the synopsis. Even top-level folders such as **Manuscript** can have their own synopsis and memos. With several items selected, only shared metadata controls appear.
 
-- **Synopsis** is a short summary of what happens in the item. The synopsis is the text on the item's card in Cards, so keep it to a few lines.
-- **Notes** is for anything else: questions, research leads, reminders. The notes field fills the rest of the panel.
+Click the dotted **Add memo** box below the last memo to start another one. Click a memo's text to edit it. The synopsis and memos save as you type and stay out of the manuscript and exports. [Project search](../search/) calls the memos **Notes**.
 
-Both fields save as you type. Neither is part of the document's text, so neither appears when you export or copy for posting. [Find and search](../search/) can search them.
-
-For an image, the picture appears above the synopsis. With several items selected, the tab says **Several items are selected**, because a synopsis belongs to one item.
+- Drag the page icon at the left of a memo onto the editor, or open its menu and choose **Float over editor**. Move the lined sheet by its top edge. It stays editable when you hide the inspector or switch documents. **Return to inspector** puts it back on its original item.
+- Drop image files on a memo or choose **Add images** from its menu. Ruqoku copies the pictures into the project. Use the **×** on a picture to detach it.
+- To remove a memo, open its menu and choose **Delete**.
 
 ## Set a label, status and keywords
 
-Open the **Metadata** tab. It lists these fields from top to bottom:
+Choose the label and status just under the title in **Details**. The other fields follow the memos.
 
 | Field | What it does |
 |---|---|
@@ -63,11 +52,11 @@ Each keyword on the item shows as a chip. Click the **×** on a chip to remove t
 
 ### Change several items at once
 
-Select several items in the tree, a collection, Cards or Outline. The **Metadata** tab then changes all of them together. Where the items have different values, the field says **Mixed**. Choosing a value gives it to every selected item. A keyword chip appears only for keywords that every selected item has.
+Select several items in the tree, a collection, Cards or Outline. The **Details** tab then changes all of them together. Where the items have different values, the field says **Mixed**. Choosing a value gives it to every selected item. A keyword chip appears only for keywords that every selected item has.
 
 ## Fill in custom fields
 
-Custom fields appear on the **Metadata** tab under the keywords. How you fill one in depends on its type.
+Custom fields appear on the **Details** tab under the keywords. How you fill one in depends on its type.
 
 | Type | How to fill it in |
 |---|---|
@@ -181,7 +170,7 @@ Ruqoku says **Complete every rule before saving** if a rule has no value, and **
 The fields **Label** and **Status** carry the names you gave them in project settings. Custom fields are listed after the built-in fields.
 
 - **contains** ignores the case of Latin letters and matches full-width and half-width forms, as find does by default. **matches regex** takes a regular expression, as in [Find and search](../search/).
-- **Characters** is the item's own count, the one the **Metadata** tab shows as **Characters**.
+- **Characters** is the item's own count, the one the **Details** tab shows as **Characters**.
 - **Target** with **is met** means the document's count has reached its target.
 - **before** and **after** compare calendar days and leave out the day itself. **within last** looks back that many 24-hour days from now.
 - **Location** with **is inside** covers everything under the folder at any depth, but not the folder itself.

@@ -16,7 +16,7 @@ Every character you see counts once, even one made of several code points, such 
 
 ### What the manuscript count includes
 
-The manuscript count adds up every document and folder with text inside **Manuscript**. Items in **Research** and **Trash** don't count. An item whose **Include in export** box is cleared in the inspector's **Metadata** tab doesn't count either. See [Planning](../planning/).
+The manuscript count adds up every document and folder with text inside **Manuscript**. Items in **Research** and **Trash** don't count. An item whose **Include in export** box is cleared in the inspector's **Details** tab doesn't count either. See [Planning](../planning/).
 
 ## Set a document target
 
@@ -28,7 +28,7 @@ A document target is the length you want one document to reach.
 
 Press **Esc** to cancel. To remove the target, clear the field, or type 0, and press **Enter**.
 
-The inspector's **Metadata** tab has the same **Target** field, and an **Upper limit** beside it. Press **Ctrl+Shift+I** to open the inspector. The upper limit is the most the document may hold. Ruqoku ignores a limit lower than the target.
+The inspector's **Details** tab has the same **Target** field, and an **Upper limit** below it. Press **Ctrl+Shift+I** to open the inspector. The upper limit is the most the document may hold. Ruqoku ignores a limit lower than the target.
 
 ### Where a document's progress shows
 

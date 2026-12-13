@@ -718,6 +718,9 @@ pub const SEAL_MARK: &str = "ruqoku/seal-mark.svg";
 /// two read as left and right at a glance, and neither outweighs the line
 /// icons beside them.
 pub const PANEL_LEFT: &str = "ruqoku/panel-left.svg";
+pub(crate) const FOLD: &str = "ruqoku/fold.svg";
+pub(crate) const MEMOS: &str = "ruqoku/memos.svg";
+pub(crate) const SNAPSHOT: &str = "ruqoku/snapshot.svg";
 pub const PANEL_LEFT_SHOWN: &str = "ruqoku/panel-left-shown.svg";
 pub const PANEL_RIGHT: &str = "ruqoku/panel-right.svg";
 pub const PANEL_RIGHT_SHOWN: &str = "ruqoku/panel-right-shown.svg";
@@ -733,6 +736,9 @@ impl AssetSource for AppAssets {
             SEAL_SPRAY => Some(include_bytes!("../../../assets/icons/seal-spray.svg")),
             SEAL_MARK => Some(include_bytes!("../../../assets/icons/ruqoku-mark.svg")),
             PANEL_LEFT => Some(include_bytes!("../../../assets/icons/panel-left.svg")),
+            FOLD => Some(include_bytes!("../../../assets/icons/fold.svg")),
+            MEMOS => Some(include_bytes!("../../../assets/icons/memos.svg")),
+            SNAPSHOT => Some(include_bytes!("../../../assets/icons/snapshot.svg")),
             PANEL_LEFT_SHOWN => Some(include_bytes!("../../../assets/icons/panel-left-shown.svg")),
             PANEL_RIGHT => Some(include_bytes!("../../../assets/icons/panel-right.svg")),
             PANEL_RIGHT_SHOWN => Some(include_bytes!("../../../assets/icons/panel-right-shown.svg")),

@@ -437,7 +437,8 @@ fn field_lines<'a>(t: &ItemTexts<'a>, f: Field) -> Vec<&'a str> {
         Field::Title => vec![t.title],
         Field::Text => t.body.map_or_else(Vec::new, |d| d.paragraphs().iter().map(|p| p.text.as_str()).collect()),
         Field::Synopsis => t.synopsis.split('\n').collect(),
-        Field::Notes => t.notes.split('\n').collect(),
+        Field::Notes => t.notes.split(crate::memos::SEPARATOR)
+            .flat_map(|part| crate::memos::parse(part).text.split('\n')).collect(),
         Field::Keywords => t.keywords.clone(),
     }
 }
@@ -538,7 +539,13 @@ pub fn plan_replace(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: 
                 }
             }
             Field::Synopsis => out.synopsis = Some(replace_plain(t.synopsis, m, template)),
-            Field::Notes => out.notes = Some(replace_plain(t.notes, m, template)),
+            Field::Notes => {
+                let parts = t.notes.split(crate::memos::SEPARATOR).map(|part| {
+                    let memo = crate::memos::parse(part);
+                    crate::memos::encode(&replace_plain(memo.text, m, template), &memo.images)
+                }).collect::<Vec<_>>();
+                out.notes = Some(parts.join(crate::memos::SEPARATOR));
+            }
             Field::Keywords => {}
         }
     }
@@ -764,6 +771,21 @@ mod tests {
         let within = Pos::new(1, 0)..Pos::new(1, 6);
         replace_all(&mut d, &Matcher::new(&Query::new("年")).unwrap(), "歳", Some(within));
         assert_eq!(d.plain_text(), "一年\n二歳");
+    }
+
+    #[test]
+    fn memo_search_counts_visible_lines_and_replaces_only_text() {
+        use crate::memos::{SEPARATOR, encode};
+        let images = [crate::project::AssetName::parse(&format!("{}.png", "a".repeat(64))).unwrap()];
+        let first = encode("一行目\n二行目", &images);
+        let notes = format!("{first}{SEPARATOR}memo");
+        let input = ItemTexts { notes: &notes, ..ItemTexts::default() };
+        let m = Matcher::new(&Query::new("memo")).unwrap();
+        let hits = search_item(&m, &input, &[Field::Notes]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].para, 2);
+        let replaced = plan_replace(&m, &input, &[Field::Notes], "メモ");
+        assert_eq!(replaced.notes, Some(format!("{first}{SEPARATOR}メモ")));
     }
 
     #[test]

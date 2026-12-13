@@ -283,6 +283,7 @@ impl Workspace {
         });
         let covered = if overlay && self.state.inspector_visible { self.inspector_width() } else { 0.0 };
         let panes = self.render_panes(covered, c, cx);
+        let panes = self.inspector.update(cx, |i, cx| i.memo_surface(panes, covered, window, cx));
         let status = self.render_status_bar(c, cx);
         let main = div()
             .flex_1()

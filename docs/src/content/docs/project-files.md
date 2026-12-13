@@ -55,6 +55,8 @@ Every item in the tree has a folder in `items/`: documents, folders, pictures, w
 
 An empty synopsis or empty notes have no file. A linked picture isn't copied. Its `item.toml` records the full path of the picture on your computer.
 
+In `notes.txt`, a line reading `<!-- memo -->` between blank lines separates memos. Picture links point to copies in the project's `memo-images/` folder. Keep this folder with the project. Removing a picture from a memo removes the link, not the copy, because other memos may use it.
+
 An `item.toml` for one of the sample's scenes looks like this:
 
 ```toml

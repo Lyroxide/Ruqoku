@@ -1681,7 +1681,10 @@ impl ProjectModel {
             let mut notes = HashMap::new();
             for (item_id, file) in missing_notes {
                 if let Ok(s) = file.read() {
-                    notes.insert(item_id, s);
+                    let text = s.split(ruqoku_core::memos::SEPARATOR)
+                        .map(|part| ruqoku_core::memos::parse(part).text)
+                        .collect::<Vec<_>>().join("\n\n");
+                    notes.insert(item_id, text);
                 }
             }
             let mut modified = HashMap::new();
