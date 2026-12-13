@@ -1430,11 +1430,11 @@ impl ProjectModel {
     }
 
     /// The texts of a subject to convert, in tree order, keeping only
-    /// items included in export. Open documents are taken as they are
-    /// now.
+    /// items in the manuscript and included in export. Open documents are
+    /// taken as they are now.
     pub fn export_texts_of(&self, subject: &[ItemId], cx: &App) -> Vec<(ItemId, ExportText)> {
         let mut out = Vec::new();
-        for id in self.project.members(subject) {
+        for id in self.project.members(subject).into_iter().filter(|id| self.project.in_manuscript(id)) {
             let Some(it) = self.project.item(&id) else { continue };
             if !it.kind.has_text() || !it.include_in_export {
                 continue;

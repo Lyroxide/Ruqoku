@@ -204,6 +204,7 @@ impl Render for Notices {
                     .role(Role::Label)
                     .aria_value(text.clone())
                     .flex_1()
+                    .min_w_0()
                     .child(text.clone());
                 let mut row = div().flex().gap_2().ui_small().text_color(c.muted).child(line);
                 if let Some(j) = jump.clone() {

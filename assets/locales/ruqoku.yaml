@@ -122,6 +122,7 @@ repair.invalid_utf8: {en: "A document is not valid UTF-8 and opened read-only", 
 repair.operation_completed: {en: "An operation interrupted by a crash was completed", ja: "異常終了で中断した操作を完了しました"}
 repair.operation_rolled_back: {en: "An operation interrupted by a crash was undone; nothing was lost", ja: "異常終了で中断した操作を取り消しました。失われたものはありません"}
 repair.operation_unreadable: {en: "A record of an interrupted operation could not be read and was set aside", ja: "中断した操作の記録を読めなかったため、別に保管しました"}
+repair.collections_unreadable: {en: "collections.toml could not be read, so no collections are shown. Making a collection replaces the file.", ja: "collections.toml を読み込めなかったため、コレクションを表示していません。コレクションを作ると、このファイルは置き換えられます。"}
 
 # Appearance
 palette.white: {en: "White", ja: "白"}
@@ -198,7 +199,7 @@ open.lock_busy: {en: "The project could not be locked for editing. Try again in 
 load.repaired: {en: "Some problems were found and repaired while opening. Nothing has been written to disk yet.", ja: "開く際に問題が見つかり、修復しました。まだディスクには書き込まれていません。"}
 load.save_repairs: {en: "Save repairs", ja: "修復を保存"}
 load.repairs_saved: {en: "The repairs were saved", ja: "修復を保存しました"}
-rescan.repaired: {en: "Files changed outside Ruqoku needed repairs. Nothing has been written to disk yet.", ja: "Ruqoku の外で変更されたファイルに修復が必要でした。まだディスクには書き込まれていません。"}
+rescan.repaired: {en: "Files changed outside Ruqoku needed repairs. Nothing has been written to disk yet.", ja: "鏤刻の外で変更されたファイルに修復が必要でした。まだディスクには書き込まれていません。"}
 project.close: {en: "Close project", ja: "プロジェクトを閉じる"}
 quit.failing: {en: "Some changes could not be saved", ja: "保存できていない変更があります"}
 quit.save_copy: {en: "Save a copy…", ja: "コピーを保存…"}
@@ -208,11 +209,11 @@ quit.discard: {en: "Close without saving", ja: "保存せずに閉じる"}
 save.saved: {en: "Saved", ja: "保存済み"}
 save.saving: {en: "Saving…", ja: "保存中…"}
 save.failed: {en: "Not saved: {error}", ja: "保存できません：{error}"}
-save.conflict: {en: "A file was changed outside Ruqoku", ja: "Ruqoku の外でファイルが変更されました"}
+save.conflict: {en: "A file was changed outside Ruqoku", ja: "鏤刻の外でファイルが変更されました"}
 save.keep_mine: {en: "Keep mine", ja: "こちらを残す"}
 save.use_theirs: {en: "Use theirs", ja: "外部の変更を使う"}
 save.compare: {en: "Compare", ja: "比較"}
-conflict.title: {en: "Changed outside Ruqoku: {title}", ja: "Ruqoku の外で変更されました：{title}"}
+conflict.title: {en: "Changed outside Ruqoku: {title}", ja: "鏤刻の外で変更されました：{title}"}
 conflict.explain: {en: "Another program changed this file while this window had changes for it that were not yet saved. For a document's text, the version you give up is kept as a snapshot.", ja: "このウィンドウで未保存の変更があるあいだに、別のプログラムがこのファイルを変更しました。文書の本文では、選ばなかったほうがスナップショットとして残ります。"}
 conflict.mine: {en: "Mine (this window)", ja: "こちら（このウィンドウ）"}
 conflict.theirs: {en: "Theirs (on disk)", ja: "外部の変更（ディスク上）"}
@@ -220,7 +221,7 @@ conflict.close: {en: "Close", ja: "閉じる"}
 io.redirected: {en: "the folder is a link, which is not followed", ja: "フォルダがリンクのため、たどりません"}
 io.folder_removed: {en: "its folder was removed", ja: "フォルダが削除されています"}
 io.timed_out: {en: "the write did not finish in time", ja: "書き込みが時間内に終わりませんでした"}
-io.conflict: {en: "the file was changed outside Ruqoku", ja: "Ruqoku の外でファイルが変更されています"}
+io.conflict: {en: "the file was changed outside Ruqoku", ja: "鏤刻の外でファイルが変更されています"}
 save.copy_elsewhere: {en: "Save a copy elsewhere…", ja: "別の場所にコピーを保存…"}
 save.copy_saved: {en: "A copy was saved to {path}", ja: "コピーを{path}に保存しました"}
 save.copy_failed: {en: "Could not save the copy: {error}", ja: "コピーを保存できませんでした：{error}"}
@@ -235,6 +236,7 @@ pane.move: {en: "Move pane", ja: "ペインを移動"}
 pane.open_new: {en: "New pane", ja: "新しいペイン"}
 pane.open_here: {en: "Open here", ja: "ここで開く"}
 pane.full: {en: "Four-pane limit", ja: "最大4ペイン"}
+pane.full_split: {en: "There can be four panes at most. Close one to split again.", ja: "ペインは4つまでです。分割するには、どれかを閉じてください。"}
 pane.close: {en: "Close pane", ja: "ペインを閉じる"}
 doc.read_only: {en: "Read-only", ja: "読み取り専用"}
 doc.rewrite_utf8: {en: "Rewrite as UTF-8", ja: "UTF-8として書き直す"}
@@ -299,7 +301,7 @@ image.pasted_title: {en: "Pasted image", ja: "貼り付けた画像"}
 # Web pages
 webpage.error.network: {en: "The page could not be reached. Check the address and the connection", ja: "ページに接続できませんでした。アドレスと接続を確認してください"}
 webpage.error.status: {en: "The site answered with error {status}", ja: "サイトがエラー {status} を返しました"}
-webpage.error.redirect: {en: "The page redirects too many times, or to an address Ruqoku does not open", ja: "ページの転送が多すぎるか、Ruqoku が開かないアドレスへ転送されます"}
+webpage.error.redirect: {en: "The page redirects too many times, or to an address Ruqoku does not open", ja: "ページの転送が多すぎるか、鏤刻が開かないアドレスへ転送されます"}
 webpage.error.not_html: {en: "The address is not a web page", ja: "このアドレスはウェブページではありません"}
 webpage.error.timed_out: {en: "The page took longer than 30 seconds", ja: "ページの取得が30秒を超えました"}
 webpage.error.cancelled: {en: "The capture was cancelled", ja: "取り込みを中止しました"}
@@ -398,7 +400,7 @@ export.open_folder: {en: "Open folder", ja: "フォルダを開く"}
 settings.title: {en: "Settings", ja: "設定"}
 settings.close: {en: "Close settings", ja: "設定を閉じる"}
 settings.unreadable: {en: "{path} could not be read, so Ruqoku is using the default settings.", ja: "{path} を読み込めなかったため、既定の設定を使っています。"}
-settings.unsaved: {en: "Changes here apply until you quit but are not saved, so the file is not overwritten. To save settings again, fix or remove the file and restart Ruqoku.", ja: "ここでの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。設定を保存できるようにするには、ファイルを直すか削除してから Ruqoku を再起動してください。"}
+settings.unsaved: {en: "Changes here apply until you quit but are not saved, so the file is not overwritten. To save settings again, fix or remove the file and restart Ruqoku.", ja: "ここでの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。設定を保存できるようにするには、ファイルを直すか削除してから鏤刻を再起動してください。"}
 settings.general: {en: "General", ja: "一般"}
 settings.editor: {en: "Editor", ja: "エディタ"}
 settings.typesetting: {en: "Typesetting", ja: "組版"}
@@ -441,7 +443,7 @@ shortcuts.list_sep: {en: ", ", ja: "」「"}
 shortcuts.reassign: {en: "Reassign", ja: "割り当て直す"}
 shortcuts.nothing: {en: "No commands match", ja: "一致するコマンドはありません"}
 shortcuts.problems: {en: "Not applied from keymap.toml", ja: "keymap.toml のうち適用されなかった項目"}
-shortcuts.locked: {en: "keymap.toml could not be read. To change shortcuts here, fix or remove the file and restart Ruqoku.", ja: "keymap.toml を読み込めませんでした。ここでショートカットを変更するには、ファイルを直すか削除してから Ruqoku を再起動してください。"}
+shortcuts.locked: {en: "keymap.toml could not be read. To change shortcuts here, fix or remove the file and restart Ruqoku.", ja: "keymap.toml を読み込めませんでした。ここでショートカットを変更するには、ファイルを直すか削除してから鏤刻を再起動してください。"}
 settings.language: {en: "Interface language", ja: "表示言語"}
 settings.reopen_last: {en: "Reopen last project on launch", ja: "起動時に前回のプロジェクトを開く"}
 settings.accent: {en: "Accent colour", ja: "アクセントカラー"}
@@ -619,7 +621,7 @@ cmd.rotate_image_left: {en: "Rotate image left", ja: "画像を左に回転"}
 cmd.rotate_image_right: {en: "Rotate image right", ja: "画像を右に回転"}
 cmd.split_right: {en: "Split pane right", ja: "ペインを右に分割"}
 cmd.close_pane: {en: "Close pane", ja: "ペインを閉じる"}
-cmd.split_down: {en: "Split down", ja: "下に分割"}
+cmd.split_down: {en: "Split pane down", ja: "ペインを下に分割"}
 cmd.focus_pane_left: {en: "Focus pane to the left", ja: "左のペインへ移動"}
 cmd.focus_pane_right: {en: "Focus pane to the right", ja: "右のペインへ移動"}
 cmd.focus_pane_up: {en: "Focus pane above", ja: "上のペインへ移動"}
@@ -684,7 +686,7 @@ cmd.open_statistics: {en: "Statistics", ja: "統計"}
 cmd.open_writing_history: {en: "Writing history", ja: "執筆履歴"}
 cmd.reset_session: {en: "Reset session", ja: "セッションをリセット"}
 cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
-cmd.about: {en: "About Ruqoku", ja: "Ruqokuについて"}
+cmd.about: {en: "About Ruqoku", ja: "鏤刻について"}
 cmd.guide: {en: "User guide", ja: "使い方ガイド"}
 
 # Where shortcuts apply
@@ -712,7 +714,7 @@ finder.items: {en: "Go to document…", ja: "文書へ移動…"}
 finder.commands: {en: "Run a command…", ja: "コマンドを実行…"}
 finder.nothing: {en: "No matches", ja: "見つかりません"}
 recovery.title: {en: "Recovered text", ja: "復旧したテキスト"}
-recovery.explain: {en: "Ruqoku stopped unexpectedly. This text was not yet saved. Using it keeps the text on disk as a snapshot.", ja: "Ruqoku が予期せず終了しました。保存前のテキストが見つかりました。使用すると、ディスク上のテキストはスナップショットとして残ります。"}
+recovery.explain: {en: "Ruqoku stopped unexpectedly. This text was not yet saved. Using it keeps the text on disk as a snapshot.", ja: "鏤刻が予期せず終了しました。保存前のテキストが見つかりました。使用すると、ディスク上のテキストはスナップショットとして残ります。"}
 recovery.recovered: {en: "Recovered", ja: "復旧したテキスト"}
 recovery.on_disk: {en: "On disk", ja: "ディスク上"}
 recovery.use: {en: "Use recovered text", ja: "復旧したテキストを使う"}
@@ -740,7 +742,7 @@ tree.imported: {en: "Imported {n} documents", ja: "{n}件の文書を読み込�
 tree.imported.one: {en: "Imported {n} document", ja: "{n}件の文書を読み込みました"}
 import.pick: {en: "Import", ja: "読み込む"}
 import.source: {en: "Text from", ja: "テキストの出所"}
-import.source.canonical: {en: "Ruqoku or カクヨム", ja: "Ruqoku・カクヨム"}
+import.source.canonical: {en: "Ruqoku or カクヨム", ja: "鏤刻・カクヨム"}
 import.source.narou: {en: "小説家になろう", ja: "小説家になろう"}
 import.middle_dots: {en: "Read middle-dot ruby as emphasis", ja: "中黒のルビを傍点として読む"}
 import.split: {en: "Split files", ja: "ファイルの分割"}
@@ -1038,7 +1040,7 @@ settings.fonts: {en: "Fonts", ja: "フォント"}
 fonts.add: {en: "Add font…", ja: "フォントを追加…"}
 fonts.remove: {en: "Remove", ja: "削除"}
 fonts.none_imported: {en: "No imported fonts yet", ja: "インポートしたフォントはまだありません"}
-fonts.imported_help: {en: "Imported font files are copied into Ruqoku’s font folder so they stay available if the original moves.", ja: "インポートしたフォントファイルはRuqokuのフォントフォルダにコピーされるため、元のファイルを移動しても使えます。"}
+fonts.imported_help: {en: "Imported font files are copied into Ruqoku’s font folder so they stay available if the original moves.", ja: "インポートしたフォントファイルは鏤刻のフォントフォルダにコピーされるため、元のファイルを移動しても使えます。"}
 fonts.section.bundled: {en: "Bundled", ja: "同梱"}
 fonts.section.imported: {en: "Imported", ja: "インポート"}
 fonts.section.system: {en: "System", ja: "システム"}
@@ -1207,7 +1209,7 @@ focus.dim_line: {en: "Line", ja: "行"}
 focus.not_an_image: {en: "{name} is not a JPEG or PNG image.", ja: "{name} は JPEG または PNG の画像ではありません。"}
 focus.image_unreadable: {en: "{name} could not be copied: {error}", ja: "{name} をコピーできませんでした: {error}"}
 focus.unreadable: {en: "{path} could not be read, so only the presets it could read are shown.", ja: "{path} を読み込めなかったため、読み込めたプリセットだけを表示しています。"}
-focus.unsaved: {en: "Changes to presets apply until you quit but are not saved, so the file is not overwritten. To save them again, fix or remove the file and restart Ruqoku.", ja: "プリセットの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。保存できるようにするには、ファイルを直すか削除してから Ruqoku を再起動してください。"}
+focus.unsaved: {en: "Changes to presets apply until you quit but are not saved, so the file is not overwritten. To save them again, fix or remove the file and restart Ruqoku.", ja: "プリセットの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。保存できるようにするには、ファイルを直すか削除してから鏤刻を再起動してください。"}
 
 # Custom fields and date picker
 custom_field.type.text: {en: "Text", ja: "テキスト"}
@@ -1258,6 +1260,8 @@ collection.empty_pane: {en: "No documents in this collection yet", ja: "この�
 collection.added: {en: "Added {n} to “{name}”", ja: "「{name}」に{n}件追加しました"}
 collection.already_in: {en: "Already in “{name}”", ja: "すでに「{name}」に入っています"}
 collection.deleted: {en: "Deleted “{name}”", ja: "「{name}」を削除しました"}
+collection.delete_confirm: {en: "Delete the collection “{name}”?", ja: "コレクション「{name}」を削除しますか？"}
+collection.delete_detail: {en: "The items in it stay in the tree. This cannot be undone.", ja: "中の項目はツリーに残ります。この操作は取り消せません。"}
 collection.search_roots_omitted: {en: "Saved without folder scope because multiple search fields were selected", ja: "複数の検索対象が選択されていたため、フォルダ範囲を除いて保存しました"}
 collection.add_to: {en: "Add to collection", ja: "コレクションに追加"}
 collection.choose_value: {en: "Choose…", ja: "選択…"}

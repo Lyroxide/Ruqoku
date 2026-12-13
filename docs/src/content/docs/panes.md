@@ -10,11 +10,11 @@ The area right of the tree holds up to four panes, side by side or stacked. Each
 | Command | Key | Menu |
 |---|---|---|
 | Split to the right | **Ctrl+\\** | **View > Split pane right** |
-| Split downward | **Ctrl+Shift+\\** | **View > Split down** |
+| Split downward | **Ctrl+Shift+\\** | **View > Split pane down** |
 
 The pane menu (**Pane menu**, the button at the right of each header) has **Split right** and **Split down** too. The new pane shows what the pane you split showed, in the same view, and takes the focus. Choose something else for it in the tree.
 
-You can have four panes at most. With four open, the split commands do nothing.
+You can have four panes at most. With four open, the split commands show a notice and make no pane.
 
 ### Show one document twice
 

@@ -145,6 +145,8 @@ pub enum RepairKind {
     OperationRolledBack,
     /// A record of an interrupted operation could not be read and was set aside.
     OperationUnreadable,
+    /// `collections.toml` could not be read, so the project has no collections.
+    CollectionsUnreadable,
 }
 
 impl RepairKind {
@@ -163,6 +165,7 @@ impl RepairKind {
             Self::OperationCompleted => "repair.operation_completed",
             Self::OperationRolledBack => "repair.operation_rolled_back",
             Self::OperationUnreadable => "repair.operation_unreadable",
+            Self::CollectionsUnreadable => "repair.collections_unreadable",
         }
     }
 }
@@ -455,7 +458,7 @@ impl Project {
         seen.note_read(&mpath, Some((&mbytes, &mmeta)));
         let cpath = root.join(COLLECTIONS);
         let collections = if fsx::is_redirection(&cpath) {
-            repairs.push(Repair { item: COLLECTIONS.to_string(), kind: RepairKind::Redirection });
+            repairs.push(Repair { item: COLLECTIONS.to_string(), kind: RepairKind::CollectionsUnreadable });
             CollectionsFile::default()
         } else {
             match fsx::read_with_meta(&cpath) {
@@ -467,7 +470,7 @@ impl Project {
                             tracing::warn!(error = %e, "collections.toml could not be read; starting empty");
                             repairs.push(Repair {
                                 item: COLLECTIONS.to_string(),
-                                kind: RepairKind::UnreadableMetadata,
+                                kind: RepairKind::CollectionsUnreadable,
                             });
                             CollectionsFile::default()
                         }
@@ -481,7 +484,7 @@ impl Project {
                     tracing::warn!(error = %e, "collections.toml could not be read; starting empty");
                     repairs.push(Repair {
                         item: COLLECTIONS.to_string(),
-                        kind: RepairKind::UnreadableMetadata,
+                        kind: RepairKind::CollectionsUnreadable,
                     });
                     CollectionsFile::default()
                 }

@@ -882,6 +882,10 @@ impl Workspace {
     }
 
     fn split(&mut self, i: usize, edge: layout::Dir, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.count() >= MAX_PANES {
+            self.notices.update(cx, |n, cx| n.text(cx.t("pane.full_split"), cx));
+            return;
+        }
         let Some(from) = self.pane_at(i) else { return };
         let state = PaneState { locked: false, ..from.read(cx).state(cx) };
         let Some(j) = self.insert_pane(i, edge, &state, true, window, cx) else { return };

@@ -411,6 +411,8 @@ fn split_and_close_panes(cx: &mut TestAppContext) {
     }
     assert_eq!(win.panes(cx).len(), MAX_PANES, "a fifth split is refused");
     assert_eq!(win.active(cx), MAX_PANES - 1);
+    let full = cx.update(|cx| cx.t("pane.full_split"));
+    assert_eq!(win.notice_texts(cx), [full], "and says why");
 
     win.focus_pane(cx, 1);
     win.press(cx, "ctrl-w");
@@ -3176,6 +3178,37 @@ fn copy_for_posting_respects_include_in_export_and_tree_order(cx: &mut TestAppCo
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let expected = cx.update(|cx| cx.t("copy.nothing"));
     assert!(notices.read_with(cx, |n, _| n.list().iter().any(|n| n.text == expected)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn copy_for_posting_takes_only_the_manuscript_like_export(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::CopyPlainText;
+    setup(cx);
+    let f = fixture();
+    let note = {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let research = p.manifest().research.clone();
+        let note = p.create_item(ItemKind::Text, "Note", Place::LastIn(research)).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.save_text(&note, notation::read_document("資料"), Vec::new());
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        note
+    };
+    let win = open(cx, &f.root);
+    let tree = win.tree(cx);
+    let copy = |cx: &mut TestAppContext, items: &[ItemId]| {
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".into())));
+        tree.update(cx, |t, cx| t.select_items(items, cx));
+        win.focus_tree(cx);
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(CopyPlainText), cx));
+        cx.run_until_parked();
+        cx.read_from_clipboard().and_then(|i| i.text()).unwrap()
+    };
+    let manuscript = copy(cx, std::slice::from_ref(&f.a));
+    assert!(manuscript.contains("一二三"), "{manuscript:?}");
+    assert_eq!(copy(cx, &[f.a.clone(), note.clone()]), manuscript, "a Research note adds nothing");
+    assert_eq!(copy(cx, std::slice::from_ref(&note)), "kept", "Research alone has nothing to copy");
     win.close(cx);
 }
 
@@ -7960,7 +7993,15 @@ fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
     assert!(collections.update(cx, |c, cx| c.save_edit(cx)));
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone()], "renaming keeps a member added meanwhile");
 
-    collections.update(cx, |c, cx| c.delete_collection(&fav_id, cx));
+    let (delete, cancel) = cx.update(|cx| (cx.t("inspector.delete"), cx.t("common.cancel")));
+    win.with(cx, |w, cx| collections.update(cx, |c, cx| c.delete_collection(&fav_id, w, cx)));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&cancel);
+    cx.run_until_parked();
+    assert!(project.read_with(cx, |m, _| m.project().collection(&fav_id).is_some()), "Cancel keeps it");
+    win.with(cx, |w, cx| collections.update(cx, |c, cx| c.delete_collection(&fav_id, w, cx)));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(&delete);
     cx.run_until_parked();
     win.with(cx, frame);
     assert!(project.read_with(cx, |m, _| m.project().collection(&fav_id).is_none()));

@@ -369,8 +369,22 @@ impl CollectionsPanel {
         }
     }
 
-    pub fn delete_collection(&mut self, id: &str, cx: &mut Context<Self>) {
-        let name = self.project.read(cx).project().collection(id).map(|c| c.name.clone());
+    pub fn delete_collection(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.project.read(cx).project().collection(id).map(|c| c.name.clone()) else { return };
+        let lang = cx.lang();
+        let msg = lang.t_args("collection.delete_confirm", &[("name", &name)]);
+        let confirmed =
+            widgets::confirm(&msg, Some(&lang.t("collection.delete_detail")), "inspector.delete", window, cx);
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            if confirmed.await {
+                let _ = this.update(cx, |this: &mut Self, cx| this.remove_collection(&id, &name, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn remove_collection(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
         match self.project.update(cx, |p, cx| p.delete_collection(id, cx)) {
             Ok(()) => {
                 if self.editing.as_ref().and_then(|e| e.id.as_deref()) == Some(id) {
@@ -379,10 +393,8 @@ impl CollectionsPanel {
                 if self.selected == CollectionRef::User(id.to_string()) {
                     self.select_collection(CollectionRef::RecentlyEdited, cx);
                 }
-                if let Some(name) = name {
-                    let msg = cx.t_args("collection.deleted", &[("name", &name)]);
-                    self.notices.update(cx, |n, cx| n.text(msg, cx));
-                }
+                let msg = cx.t_args("collection.deleted", &[("name", name)]);
+                self.notices.update(cx, |n, cx| n.text(msg, cx));
                 cx.notify();
             }
             Err(e) => self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx)),
@@ -1161,8 +1173,8 @@ fn collection_context_menu(
             .item(PopupMenuItem::new(lang.t("collection.edit")).on_click(move |_, window, cx| {
                 let _ = p1.update(cx, |this, cx| this.start_edit(&id1, window, cx));
             }))
-            .item(PopupMenuItem::new(lang.t("collection.delete")).on_click(move |_, _, cx| {
-                let _ = p2.update(cx, |this, cx| this.delete_collection(&id2, cx));
+            .item(PopupMenuItem::new(lang.t("collection.delete")).on_click(move |_, window, cx| {
+                let _ = p2.update(cx, |this, cx| this.delete_collection(&id2, window, cx));
             }));
     }
     menu

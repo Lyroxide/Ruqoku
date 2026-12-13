@@ -202,6 +202,16 @@ mod tests {
     }
 
     #[test]
+    fn japanese_names_the_app_in_japanese() {
+        let latin: Vec<&String> = catalogue()
+            .iter()
+            .filter(|(k, m)| *k != "app.name_full" && m["ja"].contains("Ruqoku"))
+            .map(|(k, _)| k)
+            .collect();
+        assert!(latin.is_empty(), "Japanese says 鏤刻: {latin:?}");
+    }
+
+    #[test]
     fn placeholders_agree_between_languages() {
         fn placeholders(s: &str) -> std::collections::BTreeSet<&str> {
             s.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(name, _)| name)).collect()

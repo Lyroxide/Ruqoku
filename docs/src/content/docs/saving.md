@@ -112,6 +112,7 @@ The repairs exist only in the window until you choose **Save repairs** in the no
 | Repair | What happened |
 |---|---|
 | **Unreadable item information; the text was kept in Recovered** | An item's `item.toml` can't be read. Its text appears in **Recovered** as a document titled with the item's folder name. |
+| **collections.toml could not be read, so no collections are shown. Making a collection replaces the file.** | The project's `collections.toml` can't be read. To get the collections back, fix the file and open the project again. |
 | **An item whose folder was missing was moved to Recovered** | The folder the item was in no longer exists. |
 | **An item in a place it cannot be was moved to Recovered** | For example, a picture inside **Manuscript**. |
 | **A loop in the tree was broken** | Items named each other as their parent. The newest one moved to **Recovered**. |

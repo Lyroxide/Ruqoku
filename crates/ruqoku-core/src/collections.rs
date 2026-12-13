@@ -1918,10 +1918,10 @@ items = []
 
         let corrupt = Project::open_unlocked(&root, Lang::En).unwrap();
         assert!(corrupt.collections().is_empty());
-        assert!(corrupt.repairs().contains(&Repair {
-            item: COLLECTIONS.to_string(),
-            kind: RepairKind::UnreadableMetadata,
-        }));
+        assert_eq!(
+            corrupt.repairs(),
+            [Repair { item: COLLECTIONS.to_string(), kind: RepairKind::CollectionsUnreadable }]
+        );
 
         fs::remove_file(&cpath).unwrap();
         let scan = p.scanner().scan(&batch);

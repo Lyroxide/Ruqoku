@@ -192,4 +192,4 @@ You can also save a project search as a collection. See [Find and search](../sea
 
 To change a collection's name, colour or rules, select it and click **Edit collection** (the gear above its items), or right-click it and choose **Edit collection**. Click **Save** when you are done, or **Cancel**.
 
-To delete a collection, right-click it and choose **Delete collection**. The collection goes at once and can't be brought back. The items in it stay where they are in the tree.
+To delete a collection, right-click it, choose **Delete collection**, then confirm with **Delete**. A deleted collection can't be brought back. The items in it stay where they are in the tree.

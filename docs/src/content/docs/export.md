@@ -47,6 +47,8 @@ Two settings in **Settings > Project** change how emphasis is written:
    - The selected cards in Cards or the outline, or the whole view when nothing is selected.
    - The selected items, when the tree has the focus.
    - The selected items, or the whole collection, when the collections list has the focus.
+
+   Like export, it copies only documents in **Manuscript**.
 2. Press **Ctrl+Shift+C**, or choose **File > Copy for posting…**.
 3. Choose a profile in the list with **Up** and **Down**, then press **Enter**. Press **Esc** to cancel.
 4. Paste the text into the site's editor, and check it in the site's own preview before you publish.

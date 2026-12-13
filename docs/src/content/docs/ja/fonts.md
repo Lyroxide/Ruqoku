@@ -18,7 +18,7 @@ description: 鏤刻に同梱の日本語フォント、本文のフォントの�
 | Zen Maru Gothic | 丸ゴシック体 | Regular |
 | Klee One | 手書き風の書体。鏤刻では明朝体として扱います。 | Regular |
 
-いずれもSIL Open Font Licenseのフォントで、「**ヘルプ > Ruqokuについて**」に一覧があります。Linuxでは、システムに絵文字フォントがない場合に画面の絵文字を表示するため、Noto Color Emojiも同梱しています。
+いずれもSIL Open Font Licenseのフォントで、「**ヘルプ > 鏤刻について**」に一覧があります。Linuxでは、システムに絵文字フォントがない場合に画面の絵文字を表示するため、Noto Color Emojiも同梱しています。
 
 フォントにない文字は、Noto Serif JPかNoto Sans JPで表示します。書風の近いほうが先で、明朝体ならNoto Serif JP、ゴシック体ならNoto Sans JPを使います。
 

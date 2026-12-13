@@ -70,7 +70,7 @@ These work anywhere in a project window. They are grouped by the menu that holds
 | Cards view | **Ctrl+2** |
 | Outline view | **Ctrl+3** |
 | Split pane right | **Ctrl+\\** |
-| Split down | **Ctrl+Shift+\\** |
+| Split pane down | **Ctrl+Shift+\\** |
 | Close pane | **Ctrl+W** |
 | Quick open | **Ctrl+P** |
 | Command palette | **Ctrl+Shift+P** |
