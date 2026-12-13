@@ -4406,6 +4406,23 @@ fn opening_a_settings_category_ends_the_search(cx: &mut TestAppContext) {
     assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Keyboard);
 }
 
+/// The window's own buttons stay inside it at its narrowest, where the
+/// title bar's menus, search and switches no longer all fit.
+#[gpui::test]
+fn the_window_buttons_stay_in_a_narrow_window(cx: &mut TestAppContext) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    setup(cx);
+    let f = fixture();
+    let win = open_sized(cx, &f.root, size(px(960.0), px(700.0)));
+    for selector in ["window-minimize", "window-zoom", "window-close"] {
+        let b = win.bounds_of(cx, selector);
+        assert!(b.right().as_f32() <= 960.5, "{selector} ends at {:?}, past the window's edge", b.right());
+    }
+    win.close(cx);
+}
+
 #[gpui::test]
 fn the_recovery_dialog_fits_a_short_window(cx: &mut TestAppContext) {
     setup(cx);

@@ -462,7 +462,10 @@ pub fn header(c: &Chrome, title: String, close: Button) -> Div {
 /// hit-tests them, and macOS keeps its traffic lights.
 pub fn title_bar(parts: impl IntoIterator<Item = AnyElement>) -> gpui_kit::component::TitleBar {
     let bar = gpui_kit::component::TitleBar::new().h(px(BAND)).pl(px(7.0));
-    let row = div().flex_1().min_w_0().h_full().flex().items_center().children(parts);
+    // GPUI Kit's bar never shrinks below what it holds, so the row asks for
+    // no width of its own: wide parts would otherwise widen the bar past the
+    // window's edge and push the buttons after them out of sight.
+    let row = div().flex_1().w_0().h_full().flex().items_center().children(parts);
     if cfg!(target_os = "linux") {
         bar.window_controls(false).child(row).child(WindowControls)
     } else {
@@ -533,6 +536,7 @@ fn window_control(
     let label = tip.clone();
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .role(Role::Button)
         .aria_label(label)
         .w(px(WINDOW_CONTROL_W))
