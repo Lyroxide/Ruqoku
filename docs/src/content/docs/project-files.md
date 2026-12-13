@@ -128,10 +128,10 @@ You can change a project's files with other programs, even while the project is 
 | What you change | What Ruqoku does |
 |---|---|
 | `text.txt`, `synopsis.txt` or `notes.txt` | It shows the new text. If you had unsaved changes to the same text, you choose which version to keep. See [Saving and recovery](../saving/). |
-| A value in `item.toml`, such as `title` | It shows the change. It keeps keys it doesn't know when it rewrites the file. If the file can't be read, the item's text moves to **Recovered**. |
+| A value in `item.toml`, such as `title` | It shows the change. It keeps keys it doesn't know when it rewrites the file. If the file can't be read, the item moves to **Recovered**. |
 | `project.ruqoku` | It reloads the settings. A version it can't read is ignored while the project is open, and the project doesn't open next time. |
 | `collections.toml` | It reloads the collections. A version it can't read is ignored while the project is open. When you next open the project, it starts with no collections and shows a notice. |
-| A folder you add to `items/` | It takes the folder for an item. Without a readable `item.toml`, the folder is reported and its text goes to **Recovered**. Use **File > Import text files…** to bring in text instead. |
+| A folder you add to `items/` | It takes the folder for an item. Without a readable `item.toml`, the folder is reported and appears in **Recovered**. Use **File > Import text files…** to bring in text instead. |
 | A copy of an item's folder | The copy appears beside the original, with a notice that its ID didn't match its folder. Use **Duplicate** in the tree instead. |
 | An item's folder that you delete | The item leaves the tree, with its snapshots. |
 | Anything in `.ruqoku/` | Don't. |

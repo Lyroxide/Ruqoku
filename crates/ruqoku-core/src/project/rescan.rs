@@ -33,7 +33,6 @@ enum ItemScan {
     Present {
         meta: Meta,
         texts: Vec<Reload>,
-        has_text: bool,
     },
 }
 
@@ -151,7 +150,7 @@ impl Project {
                         out.tree = true;
                     }
                 }
-                ItemScan::Present { meta, texts, has_text } => {
+                ItemScan::Present { meta, texts } => {
                     let read = match meta {
                         Meta::Unchanged => None,
                         _ if busy(self, &meta_path) => None,
@@ -172,9 +171,7 @@ impl Project {
                         }
                         Some(Err(())) => {
                             self.items.remove(&id);
-                            if has_text {
-                                unreadable.push(id.clone());
-                            }
+                            unreadable.push(id.clone());
                             self.repaired(Repair { item: id.to_string(), kind: RepairKind::UnreadableMetadata });
                             out.tree = true;
                         }
@@ -336,7 +333,7 @@ impl Scanner {
                 let dir = items_dir.join(&id);
                 let s = if fsx::is_redirection(&dir) {
                     ItemScan::Redirected
-                } else if !dir.is_dir() {
+                } else if !dir.is_dir() || fsx::is_empty_dir(&dir) {
                     ItemScan::Gone
                 } else {
                     let path = dir.join("item.toml");
@@ -354,8 +351,7 @@ impl Scanner {
                         .iter()
                         .filter_map(|k| Some(Reload::new(id.clone(), *k, peek(&dir.join(k.file_name()))?)))
                         .collect();
-                    let has_text = TextKind::ALL.iter().any(|k| dir.join(k.file_name()).is_file());
-                    ItemScan::Present { meta, texts, has_text }
+                    ItemScan::Present { meta, texts }
                 };
                 (id, s)
             })

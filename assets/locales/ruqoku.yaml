@@ -109,7 +109,7 @@ status.revising: {en: "Revising", ja: "推敲中"}
 status.done: {en: "Done", ja: "完成"}
 
 # Load repairs
-repair.unreadable: {en: "Unreadable item information; the text was kept in Recovered", ja: "項目情報を読めませんでした。本文は「復旧」に保護しました"}
+repair.unreadable: {en: "Unreadable item information; the item was kept in Recovered", ja: "項目情報を読めませんでした。項目は「復旧」に保護しました"}
 repair.redirection: {en: "A linked folder was skipped", ja: "リンクされたフォルダを読み飛ばしました"}
 repair.invalid_name: {en: "A folder whose name cannot be an item ID was skipped", ja: "項目IDにできない名前のフォルダを読み飛ばしました"}
 repair.parent_missing: {en: "An item whose folder was missing was moved to Recovered", ja: "親が見つからない項目を「復旧」に移しました"}

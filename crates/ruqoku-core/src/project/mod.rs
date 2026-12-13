@@ -512,6 +512,9 @@ impl Project {
                     continue;
                 };
                 fsx::remove_stale_temps(&path);
+                if fsx::is_empty_dir(&path) {
+                    continue;
+                }
                 let meta = path.join("item.toml");
                 let parsed = if fsx::is_redirection(&meta) {
                     Err("redirection".to_string())
@@ -529,9 +532,7 @@ impl Project {
                         items.insert(id, it);
                     }
                     Err(_) => {
-                        if TextKind::ALL.iter().any(|k| path.join(k.file_name()).is_file()) {
-                            unreadable.push(id);
-                        }
+                        unreadable.push(id);
                         repairs.push(Repair { item: name, kind: RepairKind::UnreadableMetadata });
                     }
                 }

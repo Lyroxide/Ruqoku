@@ -273,6 +273,12 @@ pub fn remove_stale_temps(dir: &Path) {
     }
 }
 
+/// Whether `dir` is a folder with nothing in it, as an interrupted
+/// creation can leave an item's folder.
+pub fn is_empty_dir(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none())
+}
+
 /// Whether `p` is a symbolic link or other redirection.
 pub fn is_redirection(p: &Path) -> bool {
     match fs::symlink_metadata(p) {

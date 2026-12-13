@@ -1680,6 +1680,29 @@ fn outside_item(p: &Project, title: &str, parent: &str) -> ItemId {
 }
 
 #[test]
+fn an_unreadable_folder_stays_in_recovered_with_its_children() {
+    let (dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let ch = text(&mut p, ItemKind::Folder, "Ch", Place::LastIn(ms));
+    let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ch.clone()));
+    flush(&p);
+    assert!(TextKind::ALL.iter().all(|k| !p.item_dir(&ch).join(k.file_name()).exists()), "the folder has no text");
+    let kept = |p: &Project| {
+        let recovered = p.recovered.clone().expect("a Recovered folder");
+        assert_eq!(p.children(&recovered), [ch.clone()]);
+        assert_eq!(p.children(&ch), [a.clone()], "its children stay in it");
+        assert_eq!(p.repairs(), [Repair { item: ch.to_string(), kind: RepairKind::UnreadableMetadata }]);
+    };
+
+    fs::write(meta_path(&p, &ch), "kind = [").unwrap();
+    rescan(&[meta_path(&p, &ch)], &mut p);
+    kept(&p);
+    drop(p);
+    fs::create_dir_all(dir.join("items").join(ItemId::generate())).unwrap();
+    kept(&Project::open_unlocked(&dir, Lang::En).unwrap());
+}
+
+#[test]
 fn outside_changes_are_taken() {
     let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
