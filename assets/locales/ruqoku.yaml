@@ -160,7 +160,7 @@ about.status_checking: {en: "Asking GitHub for the latest release…", ja: "GitH
 about.status_latest_now: {en: "Up to date, checked just now", ja: "最新です（たった今確認）"}
 about.status_latest_at: {en: "Up to date, checked at {time}", ja: "最新です（{time} に確認）"}
 about.status_available: {en: "Ruqoku {version} is available", ja: "鏤刻 {version} を入手できます"}
-about.status_no_release: {en: "No release has been published yet", ja: "まだリリースは公開されていません"}
+about.status_no_release: {en: "No release found", ja: "リリースが見つかりません"}
 about.status_failed: {en: "Couldn't check: {reason}", ja: "確認できませんでした：{reason}"}
 about.reason_unreachable: {en: "GitHub can't be reached", ja: "GitHub に接続できません"}
 about.reason_timed_out: {en: "GitHub took too long to answer", ja: "GitHub から時間内に応答がありません"}

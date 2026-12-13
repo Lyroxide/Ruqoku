@@ -4470,7 +4470,7 @@ fn click_unparked(cx: &mut TestAppContext, window: AnyWindowHandle, selector: &'
 
 /// "Check for updates" asks GitHub once per press, and only then, and
 /// shows what it found: a newer release with its download, no newer one,
-/// or that none has been published.
+/// or no release at all.
 #[gpui::test]
 fn check_for_updates_asks_github_only_when_pressed(cx: &mut TestAppContext) {
     use ruqoku_ui::updates::{self, UpdateCheck};
@@ -4517,7 +4517,7 @@ fn check_for_updates_asks_github_only_when_pressed(cx: &mut TestAppContext) {
     assert_eq!(
         state(cx),
         UpdateCheck::Failed(ruqoku_core::updates::UpdateError::NoRelease),
-        "GitHub has no release to show"
+        "GitHub found no release"
     );
     assert_eq!(empty.asked(), [LATEST]);
 }

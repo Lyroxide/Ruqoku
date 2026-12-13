@@ -67,7 +67,7 @@ fn status(state: &UpdateCheck, lang: Lang) -> (String, Option<bool>) {
         UpdateCheck::Available(r) => {
             (lang.t_args("about.status_available", &[("version", &r.version.to_string())]), Some(true))
         }
-        // No release yet is news, not a fault.
+        // Finding no release is news, not a fault.
         UpdateCheck::Failed(e) => (failure(*e, lang), (*e != UpdateError::NoRelease).then_some(false)),
     }
 }

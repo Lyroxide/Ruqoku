@@ -89,9 +89,8 @@ pub enum Outcome {
 /// Why a check found nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UpdateError {
-    /// GitHub knows no published release: none has been made yet, or the
-    /// repository is not public.
-    #[error("no release has been published")]
+    /// GitHub found no release: it answered 404.
+    #[error("no release found")]
     NoRelease,
     /// GitHub could not be reached, or answered with an error.
     #[error("GitHub could not be reached")]
@@ -211,8 +210,42 @@ mod tests {
         assert_eq!(check(&Fake::release("0.0.9"), "0.1.0"), Ok(Outcome::Latest));
     }
 
+    /// GitHub's answer for a published release carries much more than the
+    /// two fields read, which are taken from among the rest.
     #[test]
-    fn no_published_release_is_told_apart_from_a_failure() {
+    fn githubs_whole_answer_for_this_version_is_the_latest() {
+        let body = format!(
+            r#"{{
+  "url": "https://api.github.com/repos/Lyroxide/Ruqoku/releases/270000000",
+  "assets_url": "https://api.github.com/repos/Lyroxide/Ruqoku/releases/270000000/assets",
+  "upload_url": "https://uploads.github.com/repos/Lyroxide/Ruqoku/releases/270000000/assets{{?name,label}}",
+  "html_url": "{releases}/tag/v0.1.0",
+  "id": 270000000,
+  "author": {{"login": "Lyroxide", "id": 1, "type": "User", "site_admin": false}},
+  "node_id": "RE_kwDOExample",
+  "tag_name": "v0.1.0",
+  "target_commitish": "main",
+  "name": "Ruqoku 0.1.0",
+  "draft": false,
+  "immutable": false,
+  "prerelease": false,
+  "created_at": "2026-12-12T10:00:00Z",
+  "updated_at": "2026-12-12T10:05:00Z",
+  "published_at": "2026-12-12T10:05:00Z",
+  "assets": [],
+  "tarball_url": "https://api.github.com/repos/Lyroxide/Ruqoku/tarball/v0.1.0",
+  "zipball_url": "https://api.github.com/repos/Lyroxide/Ruqoku/zipball/v0.1.0",
+  "body": "The first release."
+}}"#,
+            releases = releases_url()
+        );
+        let release = parse_latest(body.as_bytes()).unwrap();
+        assert_eq!(release, Release { version: v("0.1.0"), url: format!("{}/tag/v0.1.0", releases_url()) });
+        assert_eq!(check(&Fake::answering(Ok(body.into_bytes())), "0.1.0"), Ok(Outcome::Latest));
+    }
+
+    #[test]
+    fn no_release_found_is_told_apart_from_a_failure() {
         assert_eq!(check(&Fake::answering(Err(FetchError::Status(404))), "0.1.0"), Err(UpdateError::NoRelease));
         for e in [FetchError::Connect, FetchError::TimedOut, FetchError::Status(403), FetchError::Network] {
             assert_eq!(check(&Fake::answering(Err(e)), "0.1.0"), Err(UpdateError::Network(e)));
