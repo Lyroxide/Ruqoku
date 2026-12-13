@@ -2957,29 +2957,13 @@ impl Render for SettingsPage {
             .flex_col()
             .bg(c.bg)
             .text_color(c.fg)
-            .child(
-                widgets::title_bar()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(crate::menus::title_bar_menu_button(cx))
-                            .child(
-                                div()
-                                    .ui_body()
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .child(lang.t("settings.title")),
-                            ),
-                    )
-                    .child(
-                        div().pr_2().child(
-                            crate::widgets::bar_icon("settings-close")
-                                .icon_tip(IconName::Close, lang.t("settings.close"))
-                                .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-                        ),
-                    ),
-            )
+            .child(widgets::title_bar_with(
+                crate::menus::title_bar_start(window, cx),
+                widgets::title_bar_title(lang.t("settings.title")),
+                crate::widgets::bar_icon("settings-close")
+                    .icon_tip(IconName::Close, lang.t("settings.close"))
+                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+            ))
             .child(div().flex_1().min_h_0().flex().child(nav.child(sections)).child(body))
     }
 }

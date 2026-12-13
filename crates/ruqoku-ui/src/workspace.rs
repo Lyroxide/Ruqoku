@@ -51,7 +51,6 @@ use crate::snapshot_prompt::SnapshotPrompt;
 use crate::web_prompt::WebPrompt;
 use crate::stats_popover::{StatsEvent, StatsPopover};
 use crate::tree::{TreeCommand, TreeEvent, TreeView};
-use crate::widgets;
 
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
@@ -195,7 +194,6 @@ impl Workspace {
         let tree_focus = tree.read(cx).focus_handle(cx);
         let collections_focus = collections.read(cx).focus_handle(cx);
         let subs = vec![
-            widgets::placeholder(&title_search, "search.title_hint", window, cx),
             cx.subscribe_in(&title_search, window, |ws: &mut Self, _, ev: &text_input::InputEvent, window, cx| {
                 match ev {
                     text_input::InputEvent::Change => ws.title_typed(window, cx),
@@ -508,6 +506,12 @@ impl Workspace {
 
     pub fn title(&self, cx: &App) -> String {
         self.project.read(cx).project().manifest().title.clone()
+    }
+
+    /// The title bar's search field's name: what it searches and how to
+    /// reach the commands (SH-5). Its placeholder shows the same.
+    pub fn title_label(&self, cx: &App) -> String {
+        cx.lang().t_args("search.title_label", &[("title", &self.title(cx))])
     }
 
     pub fn queue(&self, cx: &App) -> Arc<SaveQueue> {

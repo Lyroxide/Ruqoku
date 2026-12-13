@@ -409,9 +409,9 @@ impl Render for CompareView {
         };
         let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
             widgets::bar_icon(id)
-                .icon_tip(icon, widgets::tip_with_key(cx, tip, cmd_id))
                 .disabled(n == 0)
                 .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)))
+                .icon_key_tip(icon, cx.t(tip), cmd_id, cx)
         };
         let presentations = [
             (ComparePresentation::Inline, lang.t("compare.inline"), true),

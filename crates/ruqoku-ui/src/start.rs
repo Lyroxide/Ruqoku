@@ -488,31 +488,19 @@ impl Render for StartScreen {
     }
 }
 
-pub(crate) fn screen(start: &Entity<StartScreen>, window: &Window, cx: &gpui_kit::App) -> impl IntoElement {
+pub(crate) fn screen(start: &Entity<StartScreen>, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
     let c = chrome(cx);
     let view = window.viewport_size();
     let width = view.width.as_f32();
     let side = (width * 0.48).min(view.height.as_f32() * 0.86).min(1080.).round();
     // The main window's, so the bar holds still as a project opens.
-    let title_bar = widgets::title_bar()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .overflow_hidden()
-                .child(menus::title_bar_menu_button(cx))
-                .child(div().ui_body().font_weight(gpui_kit::FontWeight::MEDIUM).child(cx.t("app.name"))),
-        )
-        .child(
-            div().pr_2().child(
-                crate::widgets::bar_icon("start-settings")
-                    .icon_tip(IconName::Settings, widgets::tip_with_key(cx, "settings.title", "ruqoku::OpenSettings"))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
-            ),
-        );
+    let title_bar = widgets::title_bar_with(
+        menus::title_bar_start(window, cx),
+        widgets::title_bar_title(cx.t("app.name")),
+        crate::widgets::bar_icon("start-settings")
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+            .icon_key_tip(IconName::Settings, cx.t("settings.title"), "ruqoku::OpenSettings", cx),
+    );
     div().size_full().flex().flex_col().bg(c.bg).text_color(c.fg).child(title_bar).child(
         div()
             .flex_1()

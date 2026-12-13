@@ -241,21 +241,16 @@ impl ShortcutEditor {
             let k = active(cx);
             (k.keys_of(row.command, row.scope), Scope::ALL.iter().any(|s| k.overrides().has(*s, row.command)))
         };
-        let mut keys = div().flex().flex_wrap().justify_end().gap_1();
+        let platform = widgets::key_platform(cx);
+        let mut keys = div().flex().flex_wrap().justify_end().gap_2();
         for (j, ks) in bound.into_iter().enumerate() {
-            let label = ks.to_string();
             let mut chip = div()
                 .id(SharedString::from(format!("sc-{i}-key-{j}")))
                 .role(Role::Group)
-                .aria_label(label.clone())
+                .aria_label(ks.label(platform))
                 .flex()
                 .items_center()
-                .pl_1()
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(c.border)
-                .ui_small()
-                .child(label);
+                .child(widgets::key_caps(&ks, platform, c));
             if !locked {
                 chip = chip.child(
                     widgets::button(SharedString::from(format!("sc-{i}-del-{j}")))
@@ -264,8 +259,6 @@ impl ShortcutEditor {
                         .icon_tip(IconName::Close, lang.t("shortcuts.remove"))
                         .on_click(cx.listener(move |this, _, _, cx| this.remove(row, &ks, cx))),
                 );
-            } else {
-                chip = chip.pr_1();
             }
             keys = keys.child(chip);
         }
@@ -315,7 +308,8 @@ impl ShortcutEditor {
             .iter()
             .map(|r| format!("{} ({})", lang.t(r.command.label), lang.t(r.scope.label())))
             .collect();
-        let keys: Vec<String> = conflict.keys.iter().map(Keys::to_string).collect();
+        let platform = widgets::key_platform(cx);
+        let keys: Vec<String> = conflict.keys.iter().map(|k| k.label(platform)).collect();
         let msg = lang.t_args(
             "shortcuts.conflict",
             &[("keys", &keys.join(", ")), ("commands", &names.join(lang.t("shortcuts.list_sep").as_str()))],
@@ -367,12 +361,7 @@ impl Render for ShortcutEditor {
             Some(keys) => div()
                 .flex()
                 .items_center()
-                .pl_1()
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(c.border)
-                .ui_small()
-                .child(keys.to_string())
+                .child(widgets::key_caps(keys, widgets::key_platform(cx), &c))
                 .child(
                     widgets::button("sc-clear-keys")
                         .ghost()

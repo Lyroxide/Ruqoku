@@ -26,7 +26,7 @@ use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, IconButton, KeyTipped};
 
 /// The zoom range, as device pixels per pixel of the picture.
 const ZOOM_RANGE: (f32, f32) = (0.02, 32.0);
@@ -406,11 +406,11 @@ impl ImageView {
                             .label(lang.t("image.fit"))
                             .role(Role::RadioButton)
                             .toggled(fit)
-                            .tooltip(widgets::tip_with_key(cx, "image.fit", "rq_editor::ZoomReset"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.focus.focus(window, cx);
                                 this.fit(cx);
-                            })),
+                            }))
+                            .key_tip(lang.t("image.fit"), "rq_editor::ZoomReset", cx),
                     )
                     .child(
                         widgets::segment_inked(
@@ -446,25 +446,24 @@ impl ImageView {
             }))
             .child(
                 crate::widgets::bar_icon("image-rotate-left")
-                    .icon_tip(
-                        gpui_kit::assets::IconName::RotateCcw,
-                        widgets::tip_with_key(cx, "cmd.rotate_image_left", "ruqoku::RotateImageLeft"),
-                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.focus.focus(window, cx);
                         this.rotate(false, cx);
-                    })),
+                    }))
+                    .icon_key_tip(
+                        gpui_kit::assets::IconName::RotateCcw,
+                        lang.t("cmd.rotate_image_left"),
+                        "ruqoku::RotateImageLeft",
+                        cx,
+                    ),
             )
             .child(
                 crate::widgets::bar_icon("image-rotate-right")
-                    .icon_tip(
-                        IconName::RotateCw,
-                        widgets::tip_with_key(cx, "cmd.rotate_image_right", "ruqoku::RotateImageRight"),
-                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.focus.focus(window, cx);
                         this.rotate(true, cx);
-                    })),
+                    }))
+                    .icon_key_tip(IconName::RotateCw, lang.t("cmd.rotate_image_right"), "ruqoku::RotateImageRight", cx),
             );
         Some(controls.into_any_element())
     }

@@ -2854,12 +2854,13 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     let lang = |cx: &mut TestAppContext| cx.update(|cx| cx.lang());
     let hints = |cx: &mut TestAppContext| {
         win.ws.read_with(cx, |ws, cx| {
-            let search = ws.title_search().read(cx).presentation().placeholder().to_string();
             let synopsis = ws.inspector().read(cx).synopsis_input().read(cx).presentation().placeholder().to_string();
-            [search, synopsis]
+            [ws.title_label(cx), synopsis]
         })
     };
-    let hints_in = |lang: Lang| [lang.t("search.title_hint"), lang.t("inspector.synopsis_hint")];
+    let hints_in = |lang: Lang| {
+        [lang.t_args("search.title_label", &[("title", "t")]), lang.t("inspector.synopsis_hint")]
+    };
     assert_eq!(title(cx), Lang::En.t("item.untitled"));
     assert_eq!(hints(cx), hints_in(Lang::En));
 
@@ -3224,8 +3225,9 @@ fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
     }
 
     // SH-24: live shortcut text updates as soon as ActiveKeymap changes.
-    let before = cx.update(|cx| widgets::shortcut_text(cx, "ruqoku::SplitRight")).expect("default binding");
-    assert!(cx.update(|cx| widgets::tip_with_key(cx, "pane.split_right", "ruqoku::SplitRight")).contains(&before));
+    // Shown as a person reads it, never in the framework's syntax.
+    let before = cx.update(|cx| widgets::shortcut_label(cx, "ruqoku::SplitRight")).expect("default binding");
+    assert_eq!(before, "Ctrl+\\");
     cx.update(|cx| {
         let cmd = command("ruqoku::SplitRight").unwrap();
         let k = cx.global::<ActiveKeymap>().keymap();
@@ -3238,8 +3240,7 @@ fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
         keymap::install(Keymap::new(keymap::platform(cx), &o), cx);
         menus::install(cx);
     });
-    assert_eq!(cx.update(|cx| widgets::shortcut_text(cx, "ruqoku::SplitRight")).as_deref(), Some("f9"));
-    assert!(cx.update(|cx| widgets::tip_with_key(cx, "pane.split_right", "ruqoku::SplitRight")).contains("f9"));
+    assert_eq!(cx.update(|cx| widgets::shortcut_label(cx, "ruqoku::SplitRight")).as_deref(), Some("F9"));
 
     // Language switch rebuilds menus in Japanese.
     cx.update(toggle_language);
@@ -10138,5 +10139,66 @@ fn a_web_page_cannot_be_dragged_into_the_manuscript(cx: &mut TestAppContext) {
     assert_eq!(parent, Some(research));
     let why = Lang::En.t(ruqoku_core::project::StoreError::NotForManuscript.key());
     assert_eq!(win.notice_texts(cx).last(), Some(&why), "the refusal is explained");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_title_bar_menus_open_switch_and_run_commands(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let centre = |b: Bounds<gpui_kit::Pixels>| (b.center().x.as_f32(), b.center().y.as_f32());
+    let names: Vec<_> = ["menu-bar-name-0", "menu-bar-name-1", "menu-bar-name-2"].map(|s| win.bounds_of(cx, s)).into();
+    assert!(names.windows(2).all(|w| w[0].right() <= w[1].left()), "File, Edit and View along the bar");
+    let open = |cx: &mut TestAppContext| {
+        ["menu-bar-open-0", "menu-bar-open-1", "menu-bar-open-2", "menu-bar-open-3"]
+            .iter()
+            .position(|s| win.shown(cx, s))
+    };
+    assert_eq!(open(cx), None);
+
+    let (x, y) = centre(names[0]);
+    win.click_at(cx, x, y);
+    assert_eq!(open(cx), Some(0), "a press on File opens it");
+    let (x, y) = centre(names[1]);
+    win.point_at(cx, x, y);
+    assert_eq!(open(cx), Some(1), "while one is open, the menu under the pointer opens in its place");
+    win.press(cx, "right");
+    assert_eq!(open(cx), Some(2), "Right opens the next menu");
+    win.press(cx, "escape");
+    assert_eq!(open(cx), None);
+    assert!(win.editor_focused(cx, 0), "the focus goes back where it was");
+
+    let (x, y) = centre(names[2]);
+    win.click_at(cx, x, y);
+    assert_eq!(open(cx), Some(2));
+    win.click_at(cx, x, y);
+    assert_eq!(open(cx), None, "a second press on its name closes it");
+
+    // View's fifth command shows or hides the tree.
+    assert!(win.shown(cx, "tree"));
+    win.click_at(cx, x, y);
+    win.press(cx, "down down down down down enter");
+    assert_eq!(open(cx), None);
+    assert!(!win.shown(cx, "tree"), "a command chosen from a menu runs");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_command_buttons_tooltip_shows_its_keys_as_caps(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let (button, x, y) = {
+        let b = win.bounds_of(cx, "tb-tree-tip");
+        (b, b.center().x.as_f32(), b.center().y.as_f32())
+    };
+    win.point_at(cx, x, y);
+    assert!(!win.shown(cx, "key-tip"), "not at once");
+    win.wait(cx, 600);
+    let tip = win.bounds_of(cx, "key-tip");
+    assert!(tip.top() >= button.bottom(), "under the button");
+    for cap in ["key-cap-Ctrl", "key-cap-Shift", "key-cap-L"] {
+        assert!(win.shown(cx, cap), "{cap}");
+    }
+    win.point_at(cx, x, y + 200.0);
+    assert!(!win.shown(cx, "key-tip"), "gone when the pointer leaves");
     win.close(cx);
 }

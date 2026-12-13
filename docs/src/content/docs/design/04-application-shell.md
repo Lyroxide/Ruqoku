@@ -8,7 +8,7 @@ title: "4. Application shell"
 
 ```
 +--------------------------------------------------------------------------------------+
-| [=] Ruqoku   My Novel                    [ Search / command ]       [Tree][Insp] _ # x|  Title bar
+| [*] File Edit View ... Help  [ Search My Novel  [>] for commands ]  [Tree][Insp] _ # x|  Title bar
 +----------------+---------------------------------------------+-----------------------+
 | Tree | Col | Q |  <  >  Chapter 1 / Scene 2      [E][C][O] 縦 |  Synopsis | Meta | Snap|  Pane header / inspector tabs
 |----------------|---------------------------------------------|-----------------------|
@@ -35,8 +35,8 @@ title: "4. Application shell"
 
 ## 4.2 Title bar
 
-- **SH-5** The title bar shows the project title and a centred search field that opens project search (§8.2) or, with a leading `>`, the command palette (§4.8).
-- **SH-6** On macOS the title bar integrates with the native traffic-light controls and the native application menu. On Windows and Linux the title bar is client-drawn, holds the window controls, and offers the application menu behind a menu button.
+- **SH-5** The title bar shows a centred search field whose placeholder names the project it searches (`Search My Novel`, `My Novelを検索`) and how to reach the commands (`>`). A long title is cut short with an ellipsis before any of the rest is. The field opens project search (§8.2) or, with a leading `>`, the command palette (§4.8).
+- **SH-6** On macOS the title bar integrates with the native traffic-light controls and the native application menu. On Windows and Linux the title bar is client-drawn, holds the window controls, and shows the application menus by name along it after the app's seal. While one menu is open, pointing at another name or pressing `Left` or `Right` opens that one instead.
 - **SH-7** Toggle buttons for the tree and the inspector sit at the trailing end of the title bar.
 
 ## 4.3 Tree sidebar
@@ -122,7 +122,7 @@ The writing mode isn't repeated here: the pane header's 縦 / 横 toggle shows i
 
 The application menu contains: **File** (New project, Open project, Open recent, New document, New folder, Import text files, Export, Copy for posting, Close project, Quit), **Edit** (Undo, Redo, Cut, Copy, Paste, Paste without assists, Select all, Find, Replace, Find in project, Ruby, Emphasis dots, Format paragraph indentation), **View** (view modes, writing mode, panes, sidebars, focus mode, zoom, typewriter scrolling, invisible characters), **Document** (Take snapshot, Snapshots, Split at caret, Split with selection as title, Merge, Move to trash, Convert), **Project** (Project settings, Targets, Writing history, Labels and statuses, Empty trash), **Window**, **Help** (Keyboard shortcuts, About).
 
-- **SH-13** Every menu item is backed by the same command as its toolbar button, palette entry and shortcut, and shows the shortcut currently bound to it.
+- **SH-13** Every menu item is backed by the same command as its toolbar button, palette entry and shortcut, and shows the shortcut currently bound to it. Wherever a shortcut is shown (menus, button tooltips, the palette, the shortcut editor) it is drawn as key caps, one per key (`Ctrl` `Shift` `P`, or `⇧` `⌘` `P` on macOS).
 
 ## 4.10 Start screen and project management
 

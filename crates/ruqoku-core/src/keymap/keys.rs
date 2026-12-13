@@ -63,9 +63,19 @@ impl Keys {
         Ok(Keys(strokes))
     }
 
-    #[cfg(test)]
     pub fn strokes(&self) -> &[Keystroke] {
         &self.0
+    }
+
+    /// The sequence as a person reads it, the way the platform writes
+    /// shortcuts in its menus: `Ctrl+Shift+P` elsewhere, `⇧⌘P` on macOS. Key
+    /// presses are parted by a space.
+    pub fn label(&self, platform: Platform) -> String {
+        let sep = match platform {
+            Platform::Mac => "",
+            Platform::Other => "+",
+        };
+        self.0.iter().map(|k| k.caps(platform).join(sep)).collect::<Vec<_>>().join(" ")
     }
 
     /// Whether `other` is this sequence or its beginning.
@@ -75,6 +85,47 @@ impl Keys {
 }
 
 impl Keystroke {
+    /// The keys pressed together, one name for each key cap, modifiers first
+    /// in the platform's order: Ctrl, Alt, Shift and the logo key elsewhere,
+    /// ⌃ ⌥ ⇧ ⌘ on macOS.
+    pub fn caps(&self, platform: Platform) -> Vec<String> {
+        let mac = platform == Platform::Mac;
+        let logo = if cfg!(target_os = "windows") { "Win" } else { "Super" };
+        let modifiers = if mac {
+            [(self.func, "fn"), (self.ctrl, "⌃"), (self.alt, "⌥"), (self.shift, "⇧"), (self.cmd, "⌘")]
+        } else {
+            [(self.func, "Fn"), (self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift"), (self.cmd, logo)]
+        };
+        let mut caps: Vec<String> = modifiers.iter().filter(|(on, _)| *on).map(|(_, name)| name.to_string()).collect();
+        let key = match (self.key.as_str(), mac) {
+            ("up", _) => "↑",
+            ("down", _) => "↓",
+            ("left", _) => "←",
+            ("right", _) => "→",
+            ("space", _) => "Space",
+            ("escape", _) => "Esc",
+            ("enter", true) => "↩",
+            ("enter", false) => "Enter",
+            ("tab", true) => "⇥",
+            ("tab", false) => "Tab",
+            ("backspace", true) => "⌫",
+            ("backspace", false) => "Backspace",
+            ("delete", true) => "⌦",
+            ("delete", false) => "Delete",
+            ("insert", _) => "Insert",
+            ("home", _) => "Home",
+            ("end", _) => "End",
+            ("pageup", _) => "PgUp",
+            ("pagedown", _) => "PgDn",
+            (key, _) => {
+                caps.push(key.to_uppercase());
+                return caps;
+            }
+        };
+        caps.push(key.to_string());
+        caps
+    }
+
     fn parse(source: &str, platform: Platform) -> Option<Keystroke> {
         let (modifiers, key) = match source.strip_suffix("--") {
             Some(m) => (m, "-"),

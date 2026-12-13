@@ -44,7 +44,7 @@ use crate::notices::Notices;
 use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
-use crate::widgets::{self, HoverPill, IconButton};
+use crate::widgets::{self, HoverPill, IconButton, KeyTipped};
 use gpui_kit::assets::IconName as AssetIcon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2277,31 +2277,19 @@ impl Pane {
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
             .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
             .child(Icon::from(AssetIcon::GripVertical).small());
-        let nav = |id: &'static str, icon: IconName, tip: String, enabled: bool, forward: bool, cx: &mut Context<Self>| {
-            widgets::bar_icon(id).icon_tip(icon, tip).disabled(!enabled).on_click(cx.listener(
-                move |this, _, window, cx| {
+        let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, enabled: bool, forward: bool, cx: &mut Context<Self>| {
+            widgets::bar_icon(id)
+                .disabled(!enabled)
+                .on_click(cx.listener(move |this, _, window, cx| {
                     // Buttons don't take focus, so the pane takes it (PN-4).
                     this.focus(window, cx);
                     this.go(forward, window, cx);
-                },
-            ))
+                }))
+                .icon_key_tip(icon, cx.t(tip), cmd_id, cx)
         };
-        let back = nav(
-            "pane-back",
-            IconName::ArrowLeft,
-            widgets::tip_with_key(cx, "pane.back", "ruqoku::GoBack"),
-            self.can_go_back(),
-            false,
-            cx,
-        );
-        let forward = nav(
-            "pane-forward",
-            IconName::ArrowRight,
-            widgets::tip_with_key(cx, "pane.forward", "ruqoku::GoForward"),
-            self.can_go_forward(),
-            true,
-            cx,
-        );
+        let back = nav("pane-back", IconName::ArrowLeft, "pane.back", "ruqoku::GoBack", self.can_go_back(), false, cx);
+        let forward =
+            nav("pane-forward", IconName::ArrowRight, "pane.forward", "ruqoku::GoForward", self.can_go_forward(), true, cx);
         let p = self.project.read(cx).project();
         let text_kind = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
         let (dot, icon): (_, Option<Icon>) = match &self.content {
@@ -2512,7 +2500,7 @@ impl Pane {
     /// The writing-mode toggle (§4.5), as a pair whose current half is raised.
     fn mode_button(&self, mode: WritingMode, cx: &mut Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
-        let tip = widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode");
+        let tip = lang.t("mode.toggle");
         let mut group = widgets::segment_track(&chrome(cx)).id("pane-mode").role(Role::RadioGroup);
         // Inked only in the active pane, so the accent marks which that is.
         let inked = !(self.can_close && !self.marked);
@@ -2525,7 +2513,6 @@ impl Pane {
                 widgets::segment_inked(widgets::button(id).small().px_2(), chosen, inked, cx)
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))
-                    .tooltip(tip.clone())
                     .role(Role::RadioButton)
                     .toggled(chosen)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -2534,7 +2521,8 @@ impl Pane {
                         if !chosen {
                             this.toggle_mode(cx);
                         }
-                    })),
+                    }))
+                    .key_tip(tip.clone(), "rq_editor::ToggleWritingMode", cx),
             );
         }
         group

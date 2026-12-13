@@ -88,12 +88,13 @@ impl Render for Guide {
         let remaining = crate::motion::change("guide-section", Some(self.active), crate::motion::PANEL, window, cx);
         let c = chrome(cx);
         let title = cx.t("cmd.guide");
-        let bar = crate::widgets::title_bar()
-            .child(div().flex().items_center().gap_2().child(crate::menus::title_bar_menu_button(cx))
-                .child(div().ui_body().font_weight(gpui_kit::FontWeight::MEDIUM).child(title.clone())))
-            .child(div().pr_2().child(crate::widgets::bar_icon("guide-close")
+        let bar = crate::widgets::title_bar_with(
+            crate::menus::title_bar_start(window, cx),
+            crate::widgets::title_bar_title(title.clone()),
+            crate::widgets::bar_icon("guide-close")
                 .icon_tip(IconName::Close, cx.t("common.close"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(UserGuide), cx))));
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(UserGuide), cx)),
+        );
         let nav = div().id("guide-topics").role(Role::TabList).aria_label(title)
             .aria_orientation(Orientation::Vertical).w(px(crate::widgets::SECTION_LIST_W)).flex_none().p_1().flex()
             .flex_col()

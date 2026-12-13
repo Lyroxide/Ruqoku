@@ -5,7 +5,7 @@ use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::{Icon, IconName, InteractiveElementExt, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnyElement, AppContext, Axis, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, AppContext, Axis, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, Role, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
@@ -14,7 +14,7 @@ use ruqoku_core::i18n;
 use ruqoku_core::project::ItemKind;
 use ruqoku_core::save_queue::SaveStatus;
 use ruqoku_core::layout::{self, Node};
-use ruqoku_core::keymap::Platform;
+use ruqoku_core::keymap::{Keys, Platform};
 use ruqoku_core::targets::TargetStatus;
 use ruqoku_core::workspace::WorkspaceState;
 use ruqoku_editor::Translate;
@@ -34,73 +34,67 @@ use crate::widgets::{self, HoverPill, IconButton, panel};
 const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
 
 impl Workspace {
-    fn render_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let title = self.title(cx);
         let tree_visible = self.state.tree_visible;
         let inspector_visible = self.state.inspector_visible;
-        // SH-5: centred, between two sides of equal width. A press in it
-        // edits the text rather than moving the window.
+        // SH-5: centred while the two sides leave room, each side at least
+        // as wide as what it holds, and narrowed before either is cut. A
+        // press in it edits the text rather than moving the window.
+        let empty = self.title_search.read(cx).value().is_empty();
         let search = div()
-            .flex_none()
+            .relative()
             .w(px(320.0))
-            .max_w(gpui_kit::relative(0.4))
+            .min_w(px(160.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // The field reports Enter and passes it on; taken here, so that
             // it is not typed as text over a selection.
             .on_action(|_: &text_input::Enter, _, _| {})
-            .child(text_input::Input::new(&self.title_search).small());
-        widgets::title_bar()
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .overflow_hidden()
-                    .child(menus::title_bar_menu_button(cx))
-                    .child(
-                        div()
-                            .id("tb-seal")
-                            .role(Role::Image)
-                            .aria_label(lang.t("app.name"))
-                            .child(widgets::seal(18.0)),
-                    )
-                    .child(div().ui_body().font_weight(gpui_kit::FontWeight::MEDIUM).truncate().child(title)),
+                text_input::Input::new(&self.title_search)
+                    .small()
+                    .aria_label(self.title_label(cx)),
             )
+            .when(empty, |d| d.child(self.title_hint(title, cx)));
+        widgets::title_bar()
+            .child(div().flex_1().flex().items_center().pr_2().child(menus::title_bar_start(window, cx)))
             .child(search)
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
                     .flex()
                     .justify_end()
                     .items_center()
                     .gap_1()
+                    .pl_2()
                     .pr_2()
                     .child(
                         crate::widgets::bar_icon("tb-tree")
-                            .icon_tip(
-                                Icon::empty().path(if tree_visible { app::PANEL_LEFT_SHOWN } else { app::PANEL_LEFT }),
-                                widgets::tip_with_key(cx, "tree.toggle", "ruqoku::ToggleTree"),
-                            )
                             .toggled(tree_visible)
-                            .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx))),
+                            .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx)))
+                            .icon_key_tip(
+                                Icon::empty().path(if tree_visible { app::PANEL_LEFT_SHOWN } else { app::PANEL_LEFT }),
+                                lang.t("tree.toggle"),
+                                "ruqoku::ToggleTree",
+                                cx,
+                            ),
                     )
                     .child(
                         crate::widgets::bar_icon("tb-inspector")
-                            .icon_tip(
+                            .toggled(inspector_visible)
+                            .on_click(
+                                cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
+                            )
+                            .icon_key_tip(
                                 Icon::empty().path(if inspector_visible {
                                     app::PANEL_RIGHT_SHOWN
                                 } else {
                                     app::PANEL_RIGHT
                                 }),
-                                widgets::tip_with_key(cx, "inspector.toggle", "ruqoku::ToggleInspector"),
-                            )
-                            .toggled(inspector_visible)
-                            .on_click(
-                                cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
+                                lang.t("inspector.toggle"),
+                                "ruqoku::ToggleInspector",
+                                cx,
                             ),
                     )
                     // The two panels' switches, then the app's own, then
@@ -108,25 +102,59 @@ impl Workspace {
                     .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
                     .child(
                         crate::widgets::bar_icon("tb-settings")
-                            .icon_tip(
-                                IconName::Settings,
-                                widgets::tip_with_key(cx, "settings.title", "ruqoku::OpenSettings"),
-                            )
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings)))
+                            .icon_key_tip(IconName::Settings, lang.t("settings.title"), "ruqoku::OpenSettings", cx),
                     )
                     .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
                     .child(
                         // Leaving the project, drawn as a way out: a folder
                         // would read as opening one.
                         crate::widgets::bar_icon("tb-close")
-                            .icon_tip(
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close)))
+                            .icon_key_tip(
                                 Icon::from(gpui_kit::assets::IconName::LogOut),
-                                widgets::tip_with_key(cx, "project.close", "ruqoku::CloseProject"),
-                            )
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close))),
+                                lang.t("project.close"),
+                                "ruqoku::CloseProject",
+                                cx,
+                            ),
                     ),
             )
             .into_any_element()
+    }
+
+    /// The empty search field's placeholder, drawn over it: the field
+    /// names the project it searches, and how to reach the commands. A
+    /// placeholder of the field's own would cut a long title's end and the
+    /// hint with it, so here the title alone gives way, to an ellipsis.
+    fn title_hint(&self, title: String, cx: &App) -> impl IntoElement {
+        let (lang, c) = (cx.lang(), chrome(cx));
+        let phrase = lang.t("search.title_hint");
+        let (before, after) = phrase.split_once("{title}").unwrap_or((phrase.as_str(), ""));
+        let part = |text: &str| div().flex_none().child(text.to_string());
+        let platform = widgets::key_platform(cx);
+        let command = Keys::parse(">", platform).ok().map(|k| widgets::key_caps_sized(&k, platform, &c, 18.0));
+        div()
+            .absolute()
+            .inset_0()
+            // Where the field's own text starts: its padding inside its edge.
+            .px(px(9.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .ui_body()
+            .text_color(c.muted)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .when(!before.is_empty(), |d| d.child(part(before)))
+                    .child(div().min_w_0().truncate().child(title))
+                    .when(!after.is_empty(), |d| d.child(part(after))),
+            )
+            .child(div().flex_none().flex().items_center().gap_1().children(command).child(lang.t("search.command_hint")))
     }
 
     /// `covered` is how much of the panes' trailing edge the inspector lies
@@ -204,7 +232,7 @@ impl Workspace {
 
     /// The title bar, the tree, the panes, the inspector and the status bar.
     fn render_body(&mut self, c: &Chrome, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let title_bar = self.render_title_bar(cx);
+        let title_bar = self.render_title_bar(window, cx);
         let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
         let sidebar = self.state.tree_visible.then_some(self.sidebar);
         let left = motion::change("sidebar", sidebar, motion::PANEL, window, cx);

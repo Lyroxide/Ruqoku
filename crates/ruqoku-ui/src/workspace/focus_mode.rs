@@ -23,7 +23,7 @@ use super::Workspace;
 use crate::focus;
 use crate::pane::Pane;
 use crate::theme::{Chrome, chrome};
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, IconButton, KeyTipped};
 
 /// How long the bar stays once the pointer stops (FM-3).
 const LINGER: Duration = Duration::from_secs(2);
@@ -404,7 +404,7 @@ impl Workspace {
             .hover_foreground(ink)
             .hover(ink.opacity(0.1))
             .active(ink.opacity(0.18));
-        let mode_tip = widgets::tip_with_key(cx, "mode.toggle", "rq_editor::ToggleWritingMode");
+        let mode_tip = lang.t("mode.toggle");
         let mut mode_pair = div()
             .id("focus-mode")
             .role(Role::RadioGroup)
@@ -425,14 +425,14 @@ impl Workspace {
                     .custom(if chosen { chosen_style } else { other_style })
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))
-                    .tooltip(mode_tip.clone())
                     .role(Role::RadioButton)
                     .toggled(chosen)
                     .on_click(move |_, _, cx| {
                         if !chosen {
                             pane.update(cx, |p, cx| p.toggle_mode(cx));
                         }
-                    }),
+                    })
+                    .key_tip(mode_tip.clone(), "rq_editor::ToggleWritingMode", cx),
             ));
         }
         // The text's size and the page's look live in one menu, so the bar
@@ -496,8 +496,8 @@ impl Workspace {
             .child(widgets::group_rule(&c).mx_1())
             .child(appearance);
         let exit = button("focus-exit")
-            .icon_tip(IconName::Close, widgets::tip_with_key(cx, "focus.exit", "ruqoku::ToggleFocusMode"))
-            .on_click(cx.listener(|ws, _, window, cx| ws.leave_focus_mode(window, cx)));
+            .on_click(cx.listener(|ws, _, window, cx| ws.leave_focus_mode(window, cx)))
+            .icon_key_tip(IconName::Close, lang.t("focus.exit"), "ruqoku::ToggleFocusMode", cx);
         // The bar's surface a step off the page, lighter on light paper and
         // darker on dark, so it reads as a thing laid on the page and not as
         // a patch of it.

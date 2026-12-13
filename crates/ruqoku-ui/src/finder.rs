@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::Lang;
-use ruqoku_core::keymap::COMMANDS;
+use ruqoku_core::keymap::{COMMANDS, Keys};
 use ruqoku_core::project::{ItemId, ItemKind, display_title};
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::ActiveKeymap;
@@ -46,7 +46,10 @@ enum Target {
 struct Entry {
     target: Target,
     label: String,
+    /// What is read out after the label: an item's folder, a command's keys.
     detail: String,
+    /// A command's live shortcut, drawn as key caps (SH-11).
+    keys: Option<Keys>,
     search: String,
 }
 
@@ -162,6 +165,7 @@ impl Finder {
 
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = chrome(cx);
+        let platform = widgets::key_platform(cx);
         let mut out = Vec::with_capacity(range.len());
         for row in range {
             let Some((i, hits)) = self.shown.get(row) else { break };
@@ -190,7 +194,10 @@ impl Finder {
                     .justify_between()
                     .gap_3()
                     .child(label)
-                    .child(div().flex_none().ui_small().text_color(c.muted).child(e.detail.clone()))
+                    .child(match &e.keys {
+                        Some(keys) => widgets::key_caps(keys, platform, &c),
+                        None => div().flex_none().ui_small().text_color(c.muted).child(e.detail.clone()),
+                    })
                     .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
                         this.confirm(row, ev.modifiers().alt, cx)
                     }))
@@ -223,7 +230,13 @@ fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Ent
             let label = display_title(it, lang);
             let mut path = p.path_titles(&id, lang);
             path.pop();
-            out.push(Entry { search: label.clone(), detail: path.join(" / "), label, target: Target::Item(id) });
+            out.push(Entry {
+                search: label.clone(),
+                detail: path.join(" / "),
+                keys: None,
+                label,
+                target: Target::Item(id),
+            });
         }
     }
     out
@@ -232,15 +245,20 @@ fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Ent
 fn command_entries(lang: Lang, cx: &App) -> Vec<Entry> {
     let other = if lang == Lang::Ja { Lang::En } else { Lang::Ja };
     let keymap = cx.try_global::<ActiveKeymap>().map(|k| k.keymap());
+    let platform = widgets::key_platform(cx);
     COMMANDS
         .iter()
         .filter(|c| c.palette)
         .map(|c| {
             let label = lang.t(c.label);
-            let keys = keymap
-                .and_then(|k| k.bindings_for(c.id).next().map(|b| b.keys.to_string()))
-                .unwrap_or_default();
-            Entry { search: format!("{label} {}", other.t(c.label)), detail: keys, label, target: Target::Command(c.id) }
+            let keys = keymap.and_then(|k| k.bindings_for(c.id).next().map(|b| b.keys.clone()));
+            Entry {
+                search: format!("{label} {}", other.t(c.label)),
+                detail: keys.as_ref().map(|k| k.label(platform)).unwrap_or_default(),
+                keys,
+                label,
+                target: Target::Command(c.id),
+            }
         })
         .collect()
 }

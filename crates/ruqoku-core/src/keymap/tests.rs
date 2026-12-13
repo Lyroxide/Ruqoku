@@ -374,3 +374,30 @@ fn a_reset_can_find_its_keys_taken() {
     assert_eq!(bound(&k, close.id, w), ["ctrl-w"]);
     assert!(!k.overrides().has(w, close), "the reset command keeps its defaults");
 }
+
+#[test]
+fn keys_read_as_key_caps() {
+    let caps = |s: &str, p: Platform| -> Vec<Vec<String>> {
+        Keys::parse(s, p).unwrap().strokes().iter().map(|k| k.caps(p)).collect()
+    };
+    let logo = if cfg!(target_os = "windows") { "Win" } else { "Super" };
+    assert_eq!(caps("secondary-f", Platform::Other), [["Ctrl", "F"]]);
+    assert_eq!(caps("secondary-shift-p", Platform::Mac), [["⇧", "⌘", "P"]]);
+    assert_eq!(caps("ctrl-alt-shift-left", Platform::Other), [["Ctrl", "Alt", "Shift", "←"]]);
+    assert_eq!(caps("ctrl-shift-\\", Platform::Other), [["Ctrl", "Shift", "\\"]]);
+    assert_eq!(caps("alt-pageup", Platform::Other), [["Alt", "PgUp"]]);
+    assert_eq!(caps("f9", Platform::Other), [["F9"]]);
+    assert_eq!(caps("cmd-enter", Platform::Other), [[logo, "Enter"]]);
+    assert_eq!(caps("cmd-enter", Platform::Mac), [["⌘", "↩"]]);
+    assert_eq!(caps("ctrl-k ctrl-s", Platform::Other), [["Ctrl", "K"], ["Ctrl", "S"]]);
+    assert_eq!(caps("ctrl--", Platform::Other), [["Ctrl", "-"]]);
+}
+
+#[test]
+fn keys_have_a_readable_label() {
+    let label = |s: &str, p: Platform| Keys::parse(s, p).unwrap().label(p);
+    assert_eq!(label("secondary-shift-p", Platform::Other), "Ctrl+Shift+P");
+    assert_eq!(label("secondary-shift-p", Platform::Mac), "⇧⌘P");
+    assert_eq!(label("ctrl-k ctrl-s", Platform::Other), "Ctrl+K Ctrl+S");
+    assert_eq!(label("escape", Platform::Other), "Esc");
+}

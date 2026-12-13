@@ -664,9 +664,9 @@ impl WebView {
                    forward: bool,
                    cx: &mut Context<Self>| {
             widgets::bar_icon(id)
-                .icon_tip(icon, widgets::tip_with_key(cx, tip, cmd))
                 .disabled(n == 0)
                 .on_click(cx.listener(move |this, _, _, cx| this.find_step(forward, cx)))
+                .icon_key_tip(icon, cx.t(tip), cmd, cx)
         };
         Some(
             div()
@@ -708,11 +708,13 @@ impl WebView {
                 .child(div().flex_1())
                 .child(
                     crate::widgets::bar_icon("web-find-close")
-                        .icon_tip(
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))
+                        .icon_key_tip(
                             gpui_kit::component::IconName::Close,
-                            widgets::tip_with_key(cx, "find.close", "ruqoku::CloseFind"),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+                            cx.t("find.close"),
+                            "ruqoku::CloseFind",
+                            cx,
+                        ),
                 ),
         )
     }

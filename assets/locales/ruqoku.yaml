@@ -1006,7 +1006,9 @@ find.replaced: {en: "Replaced {n}", ja: "{n}件を置換しました"}
 find.ruby_skipped: {en: "Matches in ruby text are not replaced", ja: "ルビの中の一致は置換しません"}
 search.title: {en: "Search", ja: "検索"}
 search.placeholder: {en: "Search in project", ja: "プロジェクト内を検索"}
-search.title_hint: {en: "Search the project, or > for commands", ja: "プロジェクトを検索（> でコマンド）"}
+search.title_hint: {en: "Search {title}", ja: "{title}を検索"}
+search.command_hint: {en: "for commands", ja: "でコマンド"}
+search.title_label: {en: "Search {title}, or > for commands", ja: "{title}を検索（> でコマンド）"}
 search.summary: {en: "{n} results in {items} items", ja: "{items}項目に{n}件"}
 search.summary.one: {en: "{n} result in {items} item", ja: "{items}項目に{n}件"}
 search.hits: {en: "Results: {n}", ja: "{n}件"}

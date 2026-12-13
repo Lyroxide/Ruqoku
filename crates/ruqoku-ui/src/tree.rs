@@ -1878,16 +1878,18 @@ impl Render for TreeView {
         let actions = widgets::trailing_icons(widgets::icon_run())
             .child(
                 widgets::bar_icon("tree-new-doc")
-                    .icon_tip(IconName::Plus, widgets::tip_with_key(cx, "item.new_document", "ruqoku::NewDocument"))
-                    .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx)))
+                    .icon_key_tip(IconName::Plus, cx.t("item.new_document"), "ruqoku::NewDocument", cx),
             )
             .child(
                 widgets::bar_icon("tree-new-folder")
-                    .icon_tip(
+                    .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)))
+                    .icon_key_tip(
                         Icon::from(gpui_kit::assets::IconName::FolderPlus),
-                        widgets::tip_with_key(cx, "item.new_folder", "ruqoku::NewFolder"),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx))),
+                        cx.t("item.new_folder"),
+                        "ruqoku::NewFolder",
+                        cx,
+                    ),
             );
         // TR-9: Enter or Down goes on to the rows, Escape empties the field.
         // The field passes Enter and Escape on; Down it would keep.

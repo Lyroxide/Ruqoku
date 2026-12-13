@@ -4,12 +4,18 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton, PromptLevel, Render, Rgba, Role, SharedString, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div, prelude::*, px, relative,
+    AnimationExt, AnyElement, App, Bounds, Context, Div, ElementId, Entity, FontWeight, Global, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton, PromptLevel, Render, RenderOnce, Rgba,
+    Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window,
+    deferred, div, prelude::*, px, relative,
 };
 
+use std::time::Instant;
+
+use gpui_kit::base::{TooltipDefaults, TooltipPositioner};
+use gpui_kit::component::tooltip::Tooltip;
 use ruqoku_core::i18n;
+use ruqoku_core::keymap::{Keys, Platform};
 use ruqoku_core::project::MetaChange;
 use ruqoku_core::targets::{TargetStatus, Weekday};
 pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
@@ -33,12 +39,26 @@ pub fn button(id: impl Into<ElementId>) -> Button {
 
 pub trait IconButton {
     fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> Self;
+
+    /// An icon button for a command: its tooltip names the command and shows
+    /// the command's live shortcut as key caps. It ends the chain, so set
+    /// everything else on the button first.
+    fn icon_key_tip(self, icon: impl Into<Icon>, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip;
 }
 
 impl IconButton for Button {
     fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> Self {
         let tip = tip.into();
         self.icon(icon.into()).tooltip(tip.clone()).accessibility_label(tip)
+    }
+
+    fn icon_key_tip(self, icon: impl Into<Icon>, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip {
+        let label = label.into();
+        let name = match shortcut_label(cx, cmd_id) {
+            Some(keys) => format!("{label} ({keys})").into(),
+            None => label.clone(),
+        };
+        self.icon(icon.into()).accessibility_label(name).key_tip(label, cmd_id, cx)
     }
 }
 
@@ -101,14 +121,6 @@ pub fn text_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> S
     div().id(id).role(Role::Button).aria_label(text.clone()).cursor_pointer().child(text)
 }
 
-/// The first live keyboard shortcut bound to `cmd_id`, if any (SH-24).
-pub fn shortcut_text(cx: &App, cmd_id: &str) -> Option<String> {
-    let keymap = cx.try_global::<ActiveKeymap>()?.keymap();
-    keymap.bindings_for(cmd_id).next().map(|b| b.keys.to_string()).filter(|s| !s.is_empty())
-}
-
-/// A localised tooltip or label with the command's live keyboard shortcut
-/// appended in parentheses when bound (SH-24).
 /// A web page's icon: a globe for a saved copy, a bookmark without one (RS-9).
 pub fn page_icon(page: Option<&ruqoku_core::project::WebPageRef>) -> gpui_kit::assets::IconName {
     if page.is_none_or(|w| w.bookmark_only) {
@@ -118,21 +130,73 @@ pub fn page_icon(page: Option<&ruqoku_core::project::WebPageRef>) -> gpui_kit::a
     }
 }
 
-pub fn tip_with_key(cx: &App, label_key: &str, cmd_id: &str) -> String {
-    let label = cx.t(label_key);
-    match shortcut_text(cx, cmd_id) {
-        Some(keys) => format!("{label} ({keys})"),
-        None => label,
+/// The first live keyboard shortcut bound to `cmd_id`, if any (SH-24).
+pub fn shortcut(cx: &App, cmd_id: &str) -> Option<Keys> {
+    let keymap = cx.try_global::<ActiveKeymap>()?.keymap();
+    keymap.bindings_for(cmd_id).next().map(|b| b.keys.clone())
+}
+
+/// The platform whose names keys are shown in.
+pub fn key_platform(cx: &App) -> Platform {
+    cx.try_global::<ActiveKeymap>().map_or_else(|| ruqoku_editor::keymap::platform(cx), |k| k.keymap().platform())
+}
+
+/// The command's live shortcut as text, `Ctrl+B`, for a name read aloud or
+/// a sentence. [`key_caps`] draws it everywhere else.
+pub fn shortcut_label(cx: &App, cmd_id: &str) -> Option<String> {
+    shortcut(cx, cmd_id).map(|k| k.label(key_platform(cx)))
+}
+
+/// `keys` drawn as the caps a person presses, `Ctrl` `F`, wherever a
+/// shortcut is shown: menus, tooltips, the palette and the shortcut editor
+/// (SH-13, SH-24).
+pub fn key_caps(keys: &Keys, platform: Platform, c: &Chrome) -> Div {
+    key_caps_sized(keys, platform, c, 20.0)
+}
+
+/// [`key_caps`] at `height`, even, for a cap set inside a control.
+pub fn key_caps_sized(keys: &Keys, platform: Platform, c: &Chrome, height: f32) -> Div {
+    let mut row = div().flex().flex_none().items_center().gap_1();
+    for (i, stroke) in keys.strokes().iter().enumerate() {
+        // The presses of a sequence stand further apart than one press's keys.
+        if i > 0 {
+            row = row.child(div().flex_none().w(px(4.0)));
+        }
+        for cap in stroke.caps(platform) {
+            let selector = format!("key-cap-{cap}");
+            row = row.child(
+                div()
+                    .debug_selector(move || selector)
+                    .flex_none()
+                    .h(px(height))
+                    .min_w(px(height))
+                    .px(px(5.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(c.field_edge)
+                    .bg(c.raised)
+                    .ui_small()
+                    // Even, so the name centres on a whole pixel in the cap.
+                    .line_height(px(height - 2.0))
+                    .text_color(c.fg)
+                    .child(cap),
+            );
+        }
     }
+    row
 }
 
 /// A popup menu item showing `label` and, when bound, the live shortcut for
-/// `cmd_id` right-aligned in muted ink (SH-13, SH-24). The label is accessible
+/// `cmd_id` as key caps at its end (SH-13, SH-24). The label is accessible
 /// text, which names the item for assistive technology (AC-4).
 pub fn menu_item(label: String, cmd_id: &str, cx: &App) -> PopupMenuItem {
-    let Some(keys) = shortcut_text(cx, cmd_id) else {
+    let Some(keys) = shortcut(cx, cmd_id) else {
         return PopupMenuItem::new(label);
     };
+    let platform = key_platform(cx);
     PopupMenuItem::element(move |_, cx| {
         let c = crate::theme::chrome(cx);
         div()
@@ -142,8 +206,141 @@ pub fn menu_item(label: String, cmd_id: &str, cx: &App) -> PopupMenuItem {
             .justify_between()
             .gap_4()
             .child(gpui_kit::Text::new("label".into(), label.clone().into()))
-            .child(div().flex_none().ui_small().text_color(c.muted).child(keys.clone()))
+            .child(key_caps(&keys, platform, &c))
     })
+}
+
+/// A tooltip naming a command, with its live shortcut drawn as key caps.
+///
+/// GPUI Kit's buttons take a tooltip as text alone, so this wraps the
+/// trigger and draws its own where theirs stand, centred over the trigger
+/// or under it where there is no room above, after the same rest, and at
+/// once while another has just closed.
+#[derive(IntoElement)]
+pub struct KeyTip {
+    id: ElementId,
+    trigger: AnyElement,
+    label: SharedString,
+    keys: Option<Keys>,
+    platform: Platform,
+}
+
+pub trait KeyTipped: InteractiveElement + IntoElement + Sized {
+    /// Wraps `self` in a tooltip of `label` and the live shortcut of
+    /// `cmd_id`. It ends the chain, so set everything else first.
+    fn key_tip(mut self, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip {
+        let label = label.into();
+        let id = self.interactivity().element_id.clone().unwrap_or_else(|| ElementId::Name(label.clone()));
+        KeyTip {
+            id: ElementId::Name(format!("{id}-tip").into()),
+            trigger: self.into_any_element(),
+            label,
+            keys: shortcut(cx, cmd_id),
+            platform: key_platform(cx),
+        }
+    }
+}
+
+impl KeyTipped for Button {}
+
+#[derive(Default)]
+struct KeyTipState {
+    bounds: Bounds<Pixels>,
+    hovered: bool,
+    shown: bool,
+    /// Pressed since the pointer came in: the tip stays away until it leaves.
+    pressed: bool,
+    show: Option<Task<()>>,
+}
+
+/// When a key tip last closed, so that the next opens at once within the
+/// grace period, as GPUI Kit's own tooltips do.
+struct KeyTipClosed(Instant);
+
+impl Global for KeyTipClosed {}
+
+impl KeyTipState {
+    fn hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.hovered = hovered;
+        if !hovered {
+            self.pressed = false;
+            self.hide(cx);
+            return;
+        }
+        if self.pressed || self.shown {
+            return;
+        }
+        let defaults = TooltipDefaults::global(cx);
+        if cx.try_global::<KeyTipClosed>().is_some_and(|c| c.0.elapsed() < defaults.grace_period()) {
+            self.shown = true;
+            cx.notify();
+            return;
+        }
+        self.show = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(defaults.show_delay()).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.hovered && !s.pressed {
+                    s.shown = true;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn hide(&mut self, cx: &mut Context<Self>) {
+        self.show = None;
+        if std::mem::take(&mut self.shown) {
+            cx.set_global(KeyTipClosed(Instant::now()));
+            cx.notify();
+        }
+    }
+}
+
+impl RenderOnce for KeyTip {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| KeyTipState::default());
+        let (shown, bounds) = {
+            let s = state.read(cx);
+            (s.shown, s.bounds)
+        };
+        let tip = shown.then(|| {
+            let (label, keys, platform) = (self.label, self.keys, self.platform);
+            let view = Tooltip::element(move |_, cx| {
+                let c = crate::theme::chrome(cx);
+                div()
+                    .debug_selector(|| "key-tip".into())
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(label.clone())
+                    .when_some(keys.as_ref(), |d, k| d.child(key_caps(k, platform, &c)))
+            })
+            .build(window, cx);
+            // Over popups, as GPUI Kit's tooltips are.
+            deferred(TooltipPositioner::new(bounds).child(view)).with_priority(200)
+        });
+        let (measure, hover, press) = (state.clone(), state.clone(), state);
+        let selector = self.id.to_string();
+        div()
+            .debug_selector(move || selector)
+            .flex()
+            .flex_none()
+            .child(self.trigger)
+            .on_children_prepainted(move |b, _, cx| {
+                if let Some(b) = b.first() {
+                    measure.update(cx, |s, _| s.bounds = *b);
+                }
+            })
+            .id(self.id)
+            .on_hover(move |hovered, _, cx| hover.update(cx, |s, cx| s.hover(*hovered, cx)))
+            .capture_any_mouse_down(move |_, _, cx| {
+                press.update(cx, |s, cx| {
+                    s.pressed = true;
+                    s.hide(cx);
+                })
+            })
+            .children(tip)
+    }
 }
 
 /// How far below the window's top a dialog hangs from: just under the title
@@ -259,6 +456,23 @@ pub fn header(c: &Chrome, title: String, close: Button) -> Div {
 /// the last icon's is from the other.
 pub fn title_bar() -> gpui_kit::component::TitleBar {
     gpui_kit::component::TitleBar::new().h(px(BAND)).pl(px(7.0))
+}
+
+/// A title bar of three parts: `start`, the seal and the menus; `middle`,
+/// centred while the sides leave room; and `end`, the bar's controls. Each
+/// side keeps the width of what it holds, so the middle moves off centre
+/// rather than cover the menus, and stands a clear step from them.
+pub fn title_bar_with(start: impl IntoElement, middle: impl IntoElement, end: impl IntoElement) -> gpui_kit::component::TitleBar {
+    title_bar()
+        .child(div().flex_1().flex().items_center().pr_6().child(start))
+        .child(middle)
+        .child(div().flex_1().flex().justify_end().items_center().gap_1().pl_6().pr_2().child(end))
+}
+
+/// The name of the screen a title bar stands over, for its middle: in bold,
+/// so where it has to stand beside the menus it isn't read as one of them.
+pub fn title_bar_title(text: impl Into<SharedString>) -> Div {
+    strong(div().flex_none().ui_body().child(text.into()))
 }
 
 /// The × in a dialog's title bar; give it the dialog's cancel action.
