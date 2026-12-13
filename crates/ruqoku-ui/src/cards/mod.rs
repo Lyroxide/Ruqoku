@@ -1732,15 +1732,14 @@ impl CardsView {
             .relative()
             .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
             // The label's stripe runs down the card's leading edge, rounded
-            // with it, so it reads as the card's own edge in its colour.
+            // with it, so it reads as the card's own edge in its colour. It is
+            // the leading border of a frame the card's shape: a bar of its own
+            // narrower than the radius would have its corners cut down to half
+            // its width, and overflow_hidden clips to a rectangle, so the bar's
+            // square ends would show past the card's rounded corners.
             .when_some(stripe, |d, col| {
-                let bar = div().absolute().top_0().bottom_0().w(stripe_w).bg(col);
-                let inner = radius - px(1.0);
-                d.child(if rtl {
-                    bar.right_0().rounded_tr(inner).rounded_br(inner)
-                } else {
-                    bar.left_0().rounded_tl(inner).rounded_bl(inner)
-                })
+                let frame = div().absolute().inset_0().rounded(radius - px(1.0)).border_color(col);
+                d.child(if rtl { frame.border_r(stripe_w) } else { frame.border_l(stripe_w) })
             })
             .child(
                 div()
