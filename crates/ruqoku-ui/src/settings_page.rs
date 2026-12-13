@@ -849,6 +849,13 @@ impl SettingsPage {
         if !self.search.read(cx).value().is_empty() {
             self.clear_search(window, cx);
         }
+        // A field on the tab being left is not drawn once it goes, and keys
+        // sent to a handle that isn't drawn reach none of the page's
+        // actions, so the page takes the focus. The search field stays.
+        let searching = self.search.read(cx).focus_handle(cx).is_focused(window);
+        if !searching && self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
         self.category = category;
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.fonts_revealed.clear();

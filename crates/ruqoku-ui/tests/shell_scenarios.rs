@@ -4669,6 +4669,20 @@ fn the_tab_keys_step_through_the_settings_tabs_and_wrap(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_tab_keys_keep_working_after_leaving_a_field_on_the_old_tab(cx: &mut TestAppContext) {
+    use ruqoku_ui::settings_page::Category;
+
+    let (_dir, page) = settings_alone(cx, 900.0);
+    let category = |cx: &mut TestAppContext| page.read_with(cx, |p, _| p.category()).unwrap();
+    press_in(cx, page.into(), "ctrl-tab");
+    assert_eq!(category(cx), Category::Editor);
+    let fonts = page.read_with(cx, |p, _| p.font_search().clone()).unwrap();
+    page.update(cx, |_, w, cx| fonts.update(cx, |s, cx| s.focus(w, cx))).unwrap();
+    press_in(cx, page.into(), "ctrl-tab ctrl-tab");
+    assert_eq!(category(cx), Category::Views, "the second step lands too, though the field it left is gone");
+}
+
+#[gpui::test]
 fn a_settings_search_finds_rows_on_every_tab(cx: &mut TestAppContext) {
     let (_dir, page) = settings_alone(cx, 2400.0);
     let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
@@ -7531,8 +7545,11 @@ fn a_new_preset_starts_as_paper_and_can_be_changed(cx: &mut TestAppContext) {
     sw.click_on(cx, "focus-new");
     let second = selected(cx);
     assert_eq!(preset(cx, &second).name, "New preset 2");
+    let field = page.read_with(cx, |p, _| p.preset_name_field().cloned()).unwrap().expect("its name to type");
+    sw.with(cx, |w, cx| field.update(cx, |s, cx| s.set_value("夜明け", w, cx)));
 
     sw.click_on(cx, "focus-preset-1");
+    assert_eq!(preset(cx, &second).name, "夜明け", "a name typed but not yet committed is kept");
     assert_eq!(selected(cx), "night");
     assert_eq!(preview(cx).paper, ruqoku_editor::Look::from(&preset(cx, "night")).paper);
     sw.click_on(cx, "focus-duplicate");
@@ -7542,7 +7559,7 @@ fn a_new_preset_starts_as_paper_and_can_be_changed(cx: &mut TestAppContext) {
     let (saved, problem) = FocusPresets::load_from(&config.path().join("focus").join("presets.toml"));
     assert!(problem.is_none(), "{problem:?}");
     let names: Vec<&str> = saved.user().iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["New preset", "New preset 2", "Night copy"]);
+    assert_eq!(names, ["New preset", "夜明け", "Night copy"]);
     sw.with(cx, |w, _| w.remove_window());
     win.close(cx);
 }

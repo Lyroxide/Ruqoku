@@ -388,10 +388,12 @@ impl SettingsPage {
         if weights.len() < 2 {
             return None;
         }
-        let at = weights
-            .iter()
-            .position(|e| style.as_deref().is_some_and(|s| e.style.eq_ignore_ascii_case(s)))
-            .unwrap_or(0);
+        // A family named without a style draws in its regular face.
+        let shown = match style.as_deref() {
+            Some(s) => weights.iter().position(|e| e.style.eq_ignore_ascii_case(s)),
+            None => found.regular().and_then(|r| weights.iter().position(|e| e.style == r.style)),
+        };
+        let at = shown.unwrap_or(0);
         let options = weights.iter().enumerate().map(|(i, e)| (i, e.style.clone())).collect();
         let id = format!("{pre}-weight");
         let target = target.clone();

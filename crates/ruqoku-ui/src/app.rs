@@ -858,6 +858,7 @@ pub fn run(project: Option<PathBuf>) {
                     // A modal lives outside the app's focus subtree. Quitting
                     // from it must still resolve conflicts and flush edits.
                     let weak = view.downgrade();
+                    let closing = weak.clone();
                     cx.update(|cx| {
                         cx.on_action(move |_: &Quit, cx| {
                             let weak = weak.clone();
@@ -865,6 +866,18 @@ pub fn run(project: Option<PathBuf>) {
                                 let _ = handle.update(cx, |_, window, cx| {
                                     window.close_all_dialogs(cx);
                                     let _ = weak.update(cx, |app, cx| app.quit(&Quit, window, cx));
+                                });
+                            });
+                        });
+                        // The title bar's close button sends its action from
+                        // the focus, which can be outside the app's subtree
+                        // too, so it must still close the window from there.
+                        cx.on_action(move |_: &CloseWindow, cx| {
+                            let closing = closing.clone();
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, |_, window, cx| {
+                                    window.close_all_dialogs(cx);
+                                    let _ = closing.update(cx, |app, cx| app.close_window(&CloseWindow, window, cx));
                                 });
                             });
                         });

@@ -308,14 +308,27 @@ impl SettingsPage {
     }
 
     pub fn select_preset(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.keep_typed_name(cx);
         self.preset = Some(id.to_string());
         self.preset_error = None;
         cx.notify();
     }
 
+    /// Renames the preset being edited to a name typed in its field but not
+    /// yet committed, before the field goes with the preset shown: the
+    /// field's blur comes after it has been replaced.
+    fn keep_typed_name(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = &self.preset_editor else { return };
+        let (id, typed) = (e.id.clone(), e.name.read(cx).value().trim().to_string());
+        if !typed.is_empty() && presets::presets(cx).user().iter().any(|p| p.id == id && p.name != typed) {
+            self.edit_preset(&id, cx, |p| p.name = typed);
+        }
+    }
+
     /// Copies the preset `id` as one of the user's and shows the copy for
     /// editing.
     pub fn duplicate_preset(&mut self, id: &str, cx: &mut Context<Self>) -> Option<String> {
+        self.keep_typed_name(cx);
         let lang = cx.lang();
         let copy = update_presets(cx, |p| p.duplicate(id, lang))?;
         self.select_preset(&copy, cx);
