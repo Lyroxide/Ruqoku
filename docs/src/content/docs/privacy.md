@@ -1,0 +1,70 @@
+---
+title: Privacy
+description: What Ruqoku sends over the network and when, what it never does, what stays on your computer, and what its log records.
+---
+
+Ruqoku works on your computer. It has no account and collects nothing about you or your writing. It goes on the network only when you ask it to fetch a web page. This page lists every case, and what the log records.
+
+## When Ruqoku uses the network
+
+Ruqoku makes a request only to save a web page for reading offline, in these cases:
+
+- You add a page with **File > Add web page…** or from the tree's menu.
+- You paste one or more web addresses into the tree with **Ctrl+V**.
+- You choose **Capture again** for a saved page.
+
+For each of these, Ruqoku fetches the page, then the pictures that the saved copy keeps. Those pictures can come from other sites that the page uses. Each request works like this:
+
+- It is a plain request for the page or the picture. Nothing from your project goes with it.
+- It names Ruqoku and its version as the program asking, and nothing else. It sends no cookies and keeps none, and it doesn't tell the site which page linked there.
+- An `http` address is tried over `https` first.
+- It follows at most five redirects, and only to `http` or `https` addresses.
+- A capture stops after 30 seconds. It keeps at most 15 MB of the page and 200 pictures.
+- Ruqoku never runs a page's scripts.
+
+As with any visit, the site sees your network address and the time of the request. [Research](../research/) explains how web pages are saved and read.
+
+Reading a saved page makes no request. Its pictures come only from the copy in the project folder.
+
+## Links that open in your browser
+
+Some links open in your web browser:
+
+- **Open original in browser** for a saved web page
+- A link that you click in a saved web page
+- A link to a website in this guide
+- **Releases** and **Source code** in **Help > About Ruqoku**
+
+Ruqoku hands the address to the browser you use, and the browser makes the request with its own settings. Only `http` and `https` addresses open.
+
+## What Ruqoku never does
+
+- It has no account, sign-in or licence check.
+- It sends no usage statistics and no crash reports.
+- It doesn't check for updates or update itself. To get a new version, choose **Help > About Ruqoku > Releases**, which opens the download page in your browser.
+- It never goes on the network by itself, when it starts or at any time after.
+- It doesn't sync or upload your projects. A project stays where you put it.
+
+## What stays on your computer
+
+- Your projects, in the folders you chose. See [The project folder](../project-files/).
+- Your settings, shortcuts, imported fonts and focus-mode presets, in Ruqoku's settings folder.
+- The list of recent projects for the start screen, with each project's title, folder, length and when you last opened it.
+- Copied text, which goes to your system's clipboard like any other copy.
+
+## What the log records
+
+Ruqoku keeps a log of what it does, for finding the cause of a problem. The log stays on your computer and is never sent anywhere. [Troubleshooting](../troubleshooting/) says where it is.
+
+The log records events such as these:
+
+- Ruqoku starting, with its version
+- A file that could not be saved or read, with the system's error message
+- A document read again after another program changed it, named by the item's ID, not its title
+- An operation finished or undone after a crash
+- A font that could not be loaded
+- A web page captured, with its size and number of pictures
+
+The log never contains your text, synopses, notes, item titles or web addresses. It can contain the paths of files and folders. A project's folder is named after the story's title, so remove paths before you share the log.
+
+The log is `ruqoku.log`. When it reaches 5 MB, Ruqoku starts a new one and keeps the four before it, `ruqoku.log.1` to `ruqoku.log.4`. You can delete these files while Ruqoku is closed.

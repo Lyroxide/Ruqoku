@@ -1,0 +1,113 @@
+---
+title: Focus mode
+description: Write full screen with nothing but your text, and choose or design how the page looks.
+---
+
+Focus mode fills the screen with the text you are writing and hides everything else. A bar at the bottom edge appears only when you want it. Presets decide how the page looks, and you can make your own.
+
+## Enter and leave focus mode
+
+Press **Ctrl+Shift+Enter** or **F11** to enter focus mode, or choose **View > Focus mode**. On macOS the shortcut is **Command+Shift+Enter**, and **F11** isn't bound.
+
+The window goes full screen and shows the active pane's text alone, on the page of your default preset. The tree, the inspector, the other panes and the status bar are hidden. The caret stays where it was.
+
+Focus mode needs text to show. In Cards or the outline, select one document first, and focus mode opens it.
+
+To leave, do one of these:
+
+- Press **Ctrl+Shift+Enter** or **F11** again.
+- Press **Esc**. If the find bar is open, the first **Esc** closes it, and the next one leaves focus mode.
+- Click **Leave focus mode**, the × at the end of the bar.
+
+The window returns to the size it had. Commands that bring back the tree or the inspector, such as **Ctrl+Shift+I**, also leave focus mode. So do creating a document or folder and opening snapshots.
+
+## Use the bar
+
+Move the pointer to the bottom edge of the screen to bring up the bar. It stays while the pointer moves and fades two seconds after it stops.
+
+To reach the bar from the keyboard, run **Focus mode: show the bar** from the command palette (**Ctrl+Shift+P**). Press **Tab** to move through its controls, and **Esc** to go back to the text.
+
+From left to right, the bar shows:
+
+- The document's title.
+- Its character count, with its target and a bar when it has one. See [Targets and statistics](../targets/).
+- The session count, with the session target when you have one.
+- **縦** and **横**, to switch between vertical and horizontal writing, as **Ctrl+Shift+T** does.
+- **Appearance**, a menu for the text size and the preset.
+- **Leave focus mode**.
+
+The **Appearance** menu starts with the text size, such as **Text size: 100%**, with **Zoom in**, **Zoom out** and **Reset zoom**. Below them it lists the presets. Choosing one changes the page at once and makes it your default. **Edit presets…** opens **Settings > Focus mode**.
+
+## Typewriter scrolling
+
+Typewriter scrolling keeps the line you are writing in the middle of the page. The text moves instead of the caret.
+
+In focus mode, the preset decides whether typewriter scrolling is on. It is on in every built-in preset.
+
+Outside focus mode, choose **View > Toggle typewriter scrolling**, or turn on **Typewriter scrolling: keep the current line in the middle** in **Settings > Editor**.
+
+## Choose a preset
+
+Four presets come with Ruqoku. They can't be changed, but you can duplicate one and change the copy.
+
+| Preset | Page |
+|---|---|
+| **Paper** | Dark ink on cream, with the cream filling the whole screen. |
+| **Night** | Light grey ink on a dark page, on a darker backdrop. |
+| **Terminal** | Green text on black, set in BIZ UDGothic. |
+| **Mist** | Dark ink on a pale page that lets a blurred misty picture show through. |
+
+All four set 40 characters to a line, with margins of 3 characters, and dim nothing.
+
+Your default preset is the one focus mode opens with. Set it from the bar's **Appearance** menu, or with **Make default** in **Settings > Focus mode**. Presets belong to the app, not to a project, so the same ones are there in every project.
+
+## Make your own preset
+
+1. Open **Settings > Focus mode**, or choose **Edit presets…** in the bar's **Appearance** menu.
+2. Select a preset in the list and click **Duplicate**. The copy is called, for example, "Paper copy".
+3. Change the copy's settings below the list. Each change takes effect at once.
+
+Click **Make default** to open focus mode with the selected preset. Click **Delete** to remove one of your presets, and confirm. If it was your default, Paper becomes the default.
+
+Each setting has a reset button that returns it to Paper's value.
+
+### Colours and backdrop
+
+| Setting | What it does |
+|---|---|
+| **Name** | The name in the list and in the bar's menu. |
+| **Text colour** | The colour of the text. |
+| **Paper colour** | The colour of the page under the text. |
+| **Backdrop** | What surrounds the page: a **Colour**, or an **Image**. |
+
+For an image, click **Choose image…** and pick a JPEG or PNG file. Ruqoku copies it into its settings folder, so moving or deleting the original doesn't affect the preset. Three more settings then appear:
+
+| Setting | What it does |
+|---|---|
+| **Fit** | **Cover** fills the screen and crops the picture. **Contain** shows all of the picture. **Tile** repeats it. |
+| **Darken** | Darkens the picture, from 0% to 100%. |
+| **Blur** | Blurs the picture, from 0 to 100 pixels. |
+
+### Paper
+
+| Setting | What it does |
+|---|---|
+| **Width** | The longest line, from 10 to 80 characters. Lines are shorter when the screen is too narrow. |
+| **Opacity** | How much the page hides the backdrop, from 0% to 100%. |
+| **Margins** | The page beside the text on each side, from 0 to 10 characters. |
+
+When the opacity is 100% and the backdrop is the paper colour, the page fills the whole screen, as in Paper. Otherwise the page is a sheet on the backdrop.
+
+### Text
+
+| Setting | What it does |
+|---|---|
+| **Font** | The typeface in focus mode, or **Same as editor**. See [Fonts](../fonts/). |
+| **Size** | The text size, from 10 to 48 pixels, or **Same as editor**. |
+| **Line spacing** | The space between lines, from 1.5 to 3.0, or **Same as editor**. |
+| **Typewriter scrolling: keep the current line in the middle** | Turns typewriter scrolling on or off in focus mode. |
+| **Dim all but the current** | Fades the text except around the caret: **Nothing**, **Paragraph**, **Sentence** or **Line**. |
+
+### When the presets can't be read
+
+Ruqoku keeps your presets in a file in its settings folder. If it can't read that file, **Settings > Focus mode** says so and shows the presets it could read. Your changes then apply until you quit but aren't saved, so the file isn't overwritten. Fix or remove the file and restart Ruqoku to save presets again.

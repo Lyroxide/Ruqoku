@@ -1,0 +1,127 @@
+---
+title: Panes
+description: Split the window into up to four panes, open documents side by side, and move, resize, lock and close panes.
+---
+
+The area right of the tree holds up to four panes, side by side or stacked. Each pane shows one view of the project on its own. Keep your research or another part of the draft beside the scene you are writing, or show the same document twice. Ruqoku remembers the layout when you close the project.
+
+## Split a pane
+
+| Command | Key | Menu |
+|---|---|---|
+| Split to the right | **Ctrl+\\** | **View > Split pane right** |
+| Split downward | **Ctrl+Shift+\\** | **View > Split down** |
+
+The pane menu (**Pane menu**, the button at the right of each header) has **Split right** and **Split down** too. The new pane shows what the pane you split showed, in the same view, and takes the focus. Choose something else for it in the tree.
+
+You can have four panes at most. With four open, the split commands do nothing.
+
+### Show one document twice
+
+Split a pane that shows the document, or drag the grip at the left of the pane's header onto one of the pane's own edges. The outline names the drop **Split view**. Both panes show the same text, so an edit in one appears in the other at once. Each pane scrolls and keeps its caret on its own. Use this to reread chapter one while you write chapter five of the same document.
+
+## Open a document beside another
+
+Drag a document from the tree onto a pane:
+
+- Drop it near an edge of the pane to open it in a new pane on that side. The outline says **New pane**.
+- Drop it in the middle of the pane to open it there. The outline says **Open here**.
+
+Before you let go, the outline shows the layout you will get. Press **Esc** to cancel the drag. With four panes, an edge shows **Four-pane limit** instead. A pane showing Cards, Outline or a comparison uses its own body for drops, so drop on its header to open the document there.
+
+Other ways to open an item in another pane:
+
+- **Alt+click** a row in the tree, or click it with the middle button. The item opens in the next pane. With only one pane, Ruqoku makes a new one on the right.
+- Right-click a row and choose **Open in**, then a pane by its number and title, or **New pane**.
+- In Quick open, press **Alt+Enter**. See below.
+- In Cards and Outline, right-click a card or row and choose **Open in other pane**. Or turn on **Open selection in other pane** in the pane menu, and selecting a single card or row opens it in the other pane. See [Views](../views/).
+
+Opening several items at once in a pane shows them together in the Continuous view.
+
+## Move panes and swap them
+
+Drag a pane by the grip at the left of its header, or by its title:
+
+| Drop on | What happens | The outline says |
+|---|---|---|
+| An edge of another pane | The pane moves there | **Move pane** |
+| The middle of another pane | The two panes trade places | **Swap panes** |
+| An edge of the same pane | A second view of it opens there | **Split view** |
+
+Press **Esc** to cancel. To swap from the keyboard, press **Ctrl+Alt+Shift** with an arrow key, or use the **Window** menu: **Swap with pane to the left**, **Swap with pane to the right**, **Swap with pane above**, **Swap with pane below**.
+
+## Move between panes
+
+Click inside a pane to make it active. A line in the accent colour runs under the active pane's header, and the other headers are dimmed. Commands, the tree and Quick open act on the active pane.
+
+To move from the keyboard, press **Ctrl+Alt** with an arrow key, or use the **Window** menu: **Focus pane to the left**, **Focus pane to the right**, **Focus pane above**, **Focus pane below**.
+
+## Resize panes
+
+Drag the divider between two panes to change their sizes. Double-click it to give each side half the space.
+
+The tree and the inspector resize the same way. Drag the edge of either one, and double-click the edge to return it to its usual width.
+
+## Close a pane
+
+Press **Ctrl+W**, choose **View > Close pane**, or choose **Close pane** from the pane menu. The last pane stays open.
+
+## Lock a pane
+
+A locked pane keeps what it shows. Clicking in the tree opens items in another pane instead.
+
+1. Make the pane active.
+2. Choose **Lock pane** from the pane menu, or **View > Lock or unlock pane**.
+
+The header shows **Locked**. Quick open skips locked panes too. If every pane is locked, a click in the tree makes a new pane, or with four panes says **Every pane is locked**. Choose the command again to unlock the pane. It has no key by default. You can add one in [Keyboard shortcuts](../shortcuts/).
+
+## Go back and forward in a pane
+
+Each pane keeps its own history of what it has shown. Going back returns to the earlier view and the place you were in it.
+
+| Command | Key | macOS |
+|---|---|---|
+| **Back in pane** | **Alt+Left** | **Command+[** |
+| **Forward in pane** | **Alt+Right** | **Command+]** |
+
+The **Back** and **Forward** arrows in the header and the **Window** menu do the same. Items you deleted since are skipped.
+
+## Read the pane header
+
+From left to right, a pane's header has:
+
+- the grip, for dragging the pane
+- **Back** and **Forward**
+- the folders above the item, which open when you click them, as [Views](../views/) describes
+- the item's icon and title. Click the title to rename the item.
+- **Locked**, when the pane is locked
+- the current view's own controls, such as the Cards layout or the Outline columns
+- **縦** and **横** in the editor, for the writing direction
+- **View**, to switch views
+- **Pane menu**, with **Open selection in other pane** in Cards and Outline, **Split right**, **Split down**, **Lock pane** and **Close pane**
+
+In a narrow pane, the arrows hide and the view's controls move to a second row. An empty pane says **Choose a document in the tree**.
+
+## Find a document with Quick open
+
+1. Press **Ctrl+P**, or choose **View > Quick open**.
+2. Type part of a title in **Go to document…**. The letters you type have to appear in order, but not next to each other. Hiragana and katakana match each other, as do full-width and half-width letters. Each result shows the folders it sits in.
+3. Use **Up** and **Down** to choose, then press **Enter** to open the result in the active pane.
+
+Press **Alt+Enter**, or **Alt+click** a result, to open it in the next pane instead. Press **Esc** to close the list. Quick open lists documents, folders with text, pictures and web pages, but nothing in the trash. If nothing fits, it says **No matches**. To search inside the text, see [Find and search](../search/).
+
+## What Ruqoku remembers
+
+Ruqoku saves the workspace as you work and restores it when you open the project again:
+
+- the panes, how they are split and their sizes
+- what each pane shows, in which view, and the caret and scroll position in each document
+- each pane's writing direction, zoom, lock, **Open selection in other pane**, Cards layout and lane settings
+- which pane was active
+- the view you last used for each folder
+- the Cards size and spacing, and the Outline columns
+- which folders are open in the tree, whether the tree and inspector are shown, their widths, and the inspector's tab
+- the window's position and size, except while in [Focus mode](../focus-mode/)
+- the last choices in **Copy for posting…** and the import dialog, and how comparisons were last shown
+
+This lives in the project folder, so it moves with the project. See [The project folder](../project-files/).

@@ -1,6 +1,6 @@
-//! Help reads the user guide's two pages from the documentation site, offline.
-//! Each second-level heading starts a topic, and the front matter before the
-//! first one is left out; changing topics resets the scroll.
+//! Help shows the user guide's pages from the documentation site, offline,
+//! one topic a page, titled from its front matter. A link to another page
+//! switches topics; changing topics resets the scroll.
 
 use gpui_kit::accesskit::Orientation;
 use gpui_kit::base::{TextView, TextViewState};
@@ -17,16 +17,50 @@ use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::IconButton;
 
-fn topics(lang: Lang) -> Vec<(&'static str, &'static str)> {
-    let source = match lang {
-        Lang::En => include_str!("../../../docs/src/content/docs/guide.md"),
-        Lang::Ja => include_str!("../../../docs/src/content/docs/ja/guide.md"),
+macro_rules! pages {
+    ($($slug:literal),* $(,)?) => {
+        &[$((
+            $slug,
+            include_str!(concat!("../../../docs/src/content/docs/", $slug, ".md")),
+            include_str!(concat!("../../../docs/src/content/docs/ja/", $slug, ".md")),
+        )),*]
     };
-    source.split("\n## ").skip(1).filter_map(|s| s.split_once('\n')).map(|(h, body)| (h.trim(), body.trim())).collect()
+}
+
+/// The guide's pages as (slug, English, Japanese), in the order of the site's
+/// sidebar in docs/astro.config.mjs, less install.
+const PAGES: &[(&str, &str, &str)] = pages![
+    "getting-started", "writing", "project-tree", "views", "panes", "focus-mode", "planning", "research", "targets",
+    "snapshots", "search", "import", "export", "saving", "project-files", "privacy", "settings", "fonts", "shortcuts",
+    "accessibility", "troubleshooting",
+];
+
+struct Topic {
+    slug: &'static str,
+    title: &'static str,
+    body: &'static str,
+}
+
+fn topics(lang: Lang) -> Vec<Topic> {
+    PAGES.iter().map(|&(slug, en, ja)| {
+        let source = match lang {
+            Lang::En => en,
+            Lang::Ja => ja,
+        };
+        let (front, body) = source.strip_prefix("---\n").and_then(|s| s.split_once("\n---\n")).expect("front matter");
+        let title = front.lines().find_map(|l| l.strip_prefix("title:")).expect("a title");
+        Topic { slug, title: title.trim(), body: body.trim() }
+    }).collect()
+}
+
+/// The topic a link between pages opens, written as the site writes it: `../snapshots/`.
+fn linked(topics: &[Topic], url: &str) -> Option<usize> {
+    let slug = url.strip_prefix("../")?.strip_suffix('/')?;
+    topics.iter().position(|t| t.slug == slug)
 }
 
 pub(crate) struct Guide {
-    sections: Vec<(&'static str, &'static str)>,
+    sections: Vec<Topic>,
     active: usize,
     tabs: Vec<FocusHandle>,
     scroll: ScrollHandle,
@@ -38,7 +72,7 @@ impl Guide {
         let sections = topics(cx.lang());
         let tabs: Vec<_> = sections.iter().map(|_| cx.focus_handle()).collect();
         tabs[0].focus(window, cx);
-        let text = cx.new(|cx| TextViewState::markdown(sections[0].1, cx));
+        let text = cx.new(|cx| TextViewState::markdown(sections[0].body, cx));
         Self { sections, tabs, text, active: 0, scroll: ScrollHandle::new() }
     }
 
@@ -46,7 +80,7 @@ impl Guide {
         self.tabs[index].focus(window, cx);
         self.active = index;
         self.scroll.set_offset(point(px(0.), px(0.)));
-        self.text = cx.new(|cx| TextViewState::markdown(self.sections[index].1, cx));
+        self.text = cx.new(|cx| TextViewState::markdown(self.sections[index].body, cx));
         cx.notify();
     }
 
@@ -100,7 +134,8 @@ impl Render for Guide {
             .flex_col()
             .bg(c.sidebar).border_r_1().border_color(c.border).overflow_y_scroll();
         let mut sections = crate::widgets::section_list(Some(self.active), &c);
-        for (i, &(heading, _)) in self.sections.iter().enumerate() {
+        for (i, topic) in self.sections.iter().enumerate() {
+            let heading = topic.title;
             let selected = i == self.active;
             sections = sections.child(div().id(("topic", i)).role(Role::Tab).aria_selected(selected).aria_label(heading)
                 .track_focus(&self.tabs[i]).tab_index(0).tab_stop(selected)
@@ -114,12 +149,18 @@ impl Render for Guide {
                 .child(heading)
                 .on_click(cx.listener(move |this, _, window, cx| this.show(i, window, cx))));
         }
-        let heading = self.sections[self.active].0;
+        let heading = self.sections[self.active].title;
+        let guide = cx.entity().downgrade();
         let style = c.reading_style().with_paragraph_gap(rems(0.85));
         let article = div().max_w(px(720.)).py_6().text_size(crate::scale::TITLE).line_height(relative(1.75))
             .child(crate::widgets::strong(div().ui_heading().pb_4()).child(heading))
             .child(TextView::new(&self.text).selectable(true).scrollable(false).style(style)
-                .on_link_click(|url, _, _, cx| { crate::web_view::follow_link(url, cx); }));
+                .on_link_click(move |url, _, window, cx| {
+                    let shown = guide.update(cx, |this, cx| linked(&this.sections, url).map(|i| this.show(i, window, cx)));
+                    if shown.ok().flatten().is_none() {
+                        crate::web_view::follow_link(url, cx);
+                    }
+                }));
         let body = div().id("guide-body").role(Role::TabPanel).aria_label(heading)
             .tab_index(0).border_1().border_color(gpui_kit::transparent_black())
             .focus_visible(|s| s.border_color(c.accent))
@@ -139,11 +180,38 @@ mod tests {
     fn the_two_offline_guides_have_matching_nonempty_topics() {
         let en = topics(Lang::En);
         let ja = topics(Lang::Ja);
-        assert_eq!(en.len(), ja.len());
-        assert!(en.len() >= 8);
-        for (heading, text) in en.into_iter().chain(ja) {
-            assert!(!heading.is_empty() && !text.is_empty());
-            assert!(!text.contains("!["), "the guide must never load remote images");
+        for topic in en.iter().chain(&ja) {
+            assert!(!topic.body.is_empty(), "{} has a body", topic.slug);
+            assert!(!topic.body.contains("!["), "the guide must never load remote images");
+        }
+    }
+
+    #[test]
+    fn help_shows_every_page_of_the_guide_but_install() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/src/content/docs");
+        for folder in [dir.clone(), dir.join("ja")] {
+            let mut pages: Vec<String> = std::fs::read_dir(&folder).unwrap().filter_map(|e| {
+                let name = e.unwrap().file_name().into_string().unwrap();
+                name.strip_suffix(".md").filter(|&slug| slug != "install").map(str::to_string)
+            }).collect();
+            pages.sort();
+            let mut shown: Vec<String> = PAGES.iter().map(|p| p.0.to_string()).collect();
+            shown.sort();
+            assert_eq!(pages, shown, "the pages in {}", folder.display());
+        }
+    }
+
+    #[test]
+    fn every_link_between_pages_opens_a_topic() {
+        for lang in [Lang::En, Lang::Ja] {
+            let topics = topics(lang);
+            for topic in &topics {
+                for link in topic.body.split("](").skip(1).filter_map(|s| s.split(')').next()) {
+                    if !link.starts_with("https://") {
+                        assert!(linked(&topics, link).is_some(), "{lang:?} {}: {link} opens no topic", topic.slug);
+                    }
+                }
+            }
         }
     }
 }

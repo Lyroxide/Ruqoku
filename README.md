@@ -42,15 +42,9 @@ Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
 
 ## Getting started
 
-Choose **Try the sample** on the start screen to get your own copy of a short story, *Shiomachi Station*, with ruby, emphasis, synopses and notes to try things on. Press **F1** at any time for the user guide, which is also online in [English](https://lyroxide.github.io/Ruqoku/guide/) and [Japanese](https://lyroxide.github.io/Ruqoku/ja/guide/).
+Choose **Try the sample** on the start screen to get your own copy of a short story, *Shiomachi Station*, with ruby, emphasis, synopses and notes to try things on. Press **F1** at any time for the user guide, which is also online in [English](https://lyroxide.github.io/Ruqoku/getting-started/) and [Japanese](https://lyroxide.github.io/Ruqoku/ja/getting-started/).
 
 Changes save automatically into the project folder. To back up or move a project, close it and copy the whole folder.
-
-## Known limitations of 0.1
-
-- Plain text is the only export format. EPUB, PDF and DOCX are planned.
-- A screen reader can read the interface and the text of a document, but not navigate vertical columns or speak ruby. [Accessibility](https://lyroxide.github.io/Ruqoku/accessibility/) has the details.
-- macOS and Windows builds come from CI and have had less hands-on use than the Linux build.
 
 Please report problems on the [issue tracker](https://github.com/Lyroxide/Ruqoku/issues). Include your Ruqoku version, operating system and input method, and replace your own text with a short invented example.
 
@@ -63,7 +57,7 @@ scripts/fetch-fonts.sh          # the bundled fonts, pinned by checksum
 cargo build --release --locked  # target/release/ruqoku
 ```
 
-The first build compiles the GPUI framework and takes a while. `scripts/package-linux.sh`, `scripts/package-macos.sh` and `scripts/package-windows.sh` make the release packages; CI runs them from a version tag (`.github/workflows/release.yml`). [CONTRIBUTING.md](CONTRIBUTING.md) has the rest, and the [design](https://lyroxide.github.io/Ruqoku/design/) is on the documentation site.
+The first build compiles the GPUI framework and takes a while. `scripts/package-linux.sh`, `scripts/package-macos.sh` and `scripts/package-windows.sh` make the release packages; CI runs them from a version tag (`.github/workflows/release.yml`). [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
 
 ## Licence
 

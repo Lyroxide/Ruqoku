@@ -1,0 +1,192 @@
+---
+title: Views
+description: Read and plan your story in the editor, the Continuous view, Cards and Outline, and switch between them.
+---
+
+A pane can show your project in four views. The editor shows one document. The Continuous view shows several documents as one text. Cards show each item as an index card, and Outline shows the same items as rows of a table. This page covers what each view is for and how to use it.
+
+## Switch views
+
+| View | Key | Menu |
+|---|---|---|
+| Editor or Continuous | **Ctrl+1** | **View > Switch between the editor and the continuous view** |
+| Cards | **Ctrl+2** | **View > Cards view** |
+| Outline | **Ctrl+3** | **View > Outline view** |
+
+The **View** button in the pane's header lists **Editor**, **Continuous**, **Cards** and **Outline**. **Editor** is unavailable when Cards or Outline show a folder, a collection or several items.
+
+Each switch keeps your place:
+
+- From the editor, **Ctrl+1** shows the same document in the Continuous view, with anything under it, and keeps the caret where it was.
+- From the Continuous view, **Ctrl+1** shows the document the caret is in, alone in the editor.
+- From Cards or Outline, **Ctrl+1** shows the same items in the Continuous view.
+- From the editor, Cards and Outline show the folder that holds the document, with the document selected.
+- In an empty pane, **Ctrl+2** and **Ctrl+3** show the items selected in the tree, or **Manuscript** if nothing is selected.
+
+Ruqoku remembers the last view you used for each folder and opens the folder in it next time. To open items straight in a view, select them in the tree, right-click, and choose **Open as continuous view**, **Open in cards view** or **Open in outline view**. Dragging several items from the tree onto a pane also opens them in the Continuous view.
+
+The folder names before the title in the pane's header lead back up the tree. Click one to show that folder. The Continuous view and Outline stay in their view, and the editor and Cards show the folder as cards.
+
+## Write one document in the editor
+
+The editor shows a single document. Each pane keeps its own writing direction and zoom. Writing, ruby, emphasis, the writing direction and zoom are covered in [Writing Japanese](../writing/).
+
+Press **Alt+Page Down** to show the next document in tree order and **Alt+Page Up** for the previous one. They stay within the same top-level folder. The same commands are in the **Window** menu as **Next document** and **Previous document**.
+
+## Read several documents in the Continuous view
+
+The Continuous view shows every document in a folder or a selection as one text, in tree order. It includes documents nested under others and folders that have text. You can read and edit across scene breaks, and each document keeps its own file.
+
+- Click a document's title to select the document in the tree.
+- Double-click a title to open that document alone in the editor.
+- Press **Alt+Page Down** or **Alt+Page Up** to move the caret to the start of the next or previous document.
+- The status bar shows how many documents the view holds and which one the caret is in.
+
+In [Settings](../settings/), under **Structure views**, **Show document titles between documents** turns the titles on or off, and **Boundary between documents** draws a **Line** or leaves **Extra space only**.
+
+## Plan scenes in Cards
+
+Cards show the items inside a folder as index cards, in tree order. Use them to draft synopses and to see the shape of a chapter.
+
+### What a card shows
+
+Each card has the item's title, its synopsis, its label and keywords, its character count and its status. A card without a synopsis shows the start of its text, dimmed. A folder's count is the total of everything in it. A document with a target shows its count against the target with a bar. A picture's card shows the picture.
+
+If you select several items in the tree and open Cards, you see those items grouped under their folders. You can't reorder or add cards in that case. A collection shows its members as cards. See [Planning](../planning/) for synopses, labels, keywords and collections.
+
+### Select and open cards
+
+| To | Do this |
+|---|---|
+| Select a card | Click it, or use the arrow keys |
+| Add or remove a card | **Ctrl+click** it |
+| Select a range | **Shift+click**, or **Shift** with an arrow key |
+| Select with a box | Drag across empty space. Hold **Ctrl** or **Shift** to add to the selection. |
+| Select every card | **Ctrl+A** |
+| Open a card | **Ctrl+Enter**, or double-click its icon or picture |
+| Rename a card | **F2**, or double-click its title |
+| Edit the synopsis | Double-click the synopsis |
+| Add a card | **Enter**, or the **New card** button |
+| Delete cards | **Delete**. On a Mac, **Command+Backspace** also works. |
+| Undo or redo | **Ctrl+Z**, **Ctrl+Shift+Z** or **Ctrl+Y** |
+
+Opening the card of a folder, or of a document with items under it, shows the cards inside it. Opening any other document's card shows the document in the editor.
+
+While you edit a synopsis, press **Ctrl+Enter** or click elsewhere to keep it, or **Esc** to cancel. A new card is a new document placed after the selected card, or at the end. Type its title and press **Enter**. Deleting cards shows a notice with an **Undo** button. Undo in Cards shares its history with the tree, as [The project tree](../project-tree/) describes.
+
+Right-click a card for **Open card**, **Open in other pane**, **Rename card**, **Edit synopsis**, the label and status menus, and **Move card to trash**. In a manual collection, the menu also has **Remove from collection**.
+
+### Arrange cards in a grid, in lanes or freely
+
+Choose the arrangement from the **Layout** button in the pane's header, or from the command palette with **Cards: Grid**, **Cards: Lanes** or **Cards: Freeform**.
+
+| Arrangement | What it does |
+|---|---|
+| **Grid** | Cards follow the tree order in rows. Drag a card to change its place in the manuscript. |
+| **Lanes** | Cards sit in rows grouped by a field, such as label or status. |
+| **Freeform** | Cards go wherever you drop them. The manuscript order stays as it is until you apply it. |
+
+The same menu sets the **Aspect ratio** (3:2, 4:3, 1:1 or 5:3) and the **Spacing** (**Compact**, **Normal** or **Wide**). Drag the **Width** slider to make cards wider or narrower. Size and spacing apply to every pane in the project. Each pane keeps its own arrangement.
+
+In [Settings](../settings/), under **Structure views**, **Card label colour** shows a label as a **Stripe** or a **Card tint**. **Row direction** sets whether cards run **Left to right** or **Right to left**.
+
+### Reorder cards in the grid
+
+Drag a card between two others to move it there. Drop it on the middle of a folder's or document's card to put it inside that item. Drop it on empty space to move it to the end. You can also drag items from the tree onto the cards to move them into this folder at that spot.
+
+### Group cards in lanes
+
+1. Choose **Lanes** from **Layout**.
+2. Choose the field from the **By** button: **Label**, **Status**, **Keywords**, or a choice field of your own.
+3. For keywords, choose which keywords get a lane from **Keyword lanes**.
+
+Cards without a value go in the **Unassigned** lane. A card with several of the chosen keywords goes in the lane of the first one. Within a lane, cards run in manuscript order.
+
+Drag a card to another lane to change its value. Moving it to **Unassigned** clears the value. Drag a card along its lane to change its place in the manuscript. **Left** and **Right** move along a lane, and **Up** and **Down** move to the next lane with cards.
+
+### Lay out cards freely
+
+In **Freeform**, drag cards anywhere on the board. This doesn't change the manuscript. The positions are saved with the folder or collection. For a selection of several items, they last only while the view is open.
+
+| To | Do this |
+|---|---|
+| Pan | Scroll, or drag with the middle button. **Shift** with the wheel pans sideways. |
+| Zoom | **Ctrl** with the wheel, or the **Zoom out** and **Zoom in** buttons |
+| Reset the zoom | Click the percentage |
+| See every card | **Fit** |
+| Line up the cards | **Tidy**, or **Tidy cards** in the command palette |
+
+**Tidy** snaps the cards to a grid and keeps them in the same reading order. Dragging items from the tree onto the board moves them into the folder at that spot.
+
+### Apply the card order to the manuscript
+
+When the freeform layout tells the story in the order you want, make it the manuscript order.
+
+1. Click **Apply order**, or choose **Apply card order to manuscript** from the command palette.
+2. Check the new order in **Apply order to manuscript**. Cards are read in rows from top to bottom, and in each row in the **Row direction** from Settings. Each card shows its old and new place.
+3. Click **Apply** or press **Enter**. Press **Esc** to cancel.
+
+**Apply** is unavailable when the cards are already in manuscript order. **Apply order** works on one folder or a manual collection with at least two cards. Undo it with **Ctrl+Z** in Cards or in the tree.
+
+## Compare and edit fields in Outline
+
+Outline shows the items inside a folder as rows, with their fields in columns. Use it to scan character counts and progress, and to change labels, statuses and targets for many items at once.
+
+### Rows
+
+Rows follow the tree. Click the arrow beside a row, or press **Right** and **Left**, to expand or collapse it. **Expand all** and **Collapse all** work on every row.
+
+| To | Do this |
+|---|---|
+| Select a row | Click it, or use **Up** and **Down** |
+| Add or remove a row | **Ctrl+click** it |
+| Select a range | **Shift+click**, or **Shift+Up** and **Shift+Down** |
+| Select every row | **Ctrl+A** |
+| Open a row | **Enter**, or double-click it |
+| Rename a row | **F2** |
+| Delete rows | **Delete**. On a Mac, **Command+Backspace** also works. |
+| Undo or redo | **Ctrl+Z**, **Ctrl+Shift+Z** or **Ctrl+Y** |
+
+Opening the row of a folder, or of a document with items under it, shows its contents in Outline. Opening any other document's row shows the document in the editor. Drag rows to move them before, after or into other rows. You can also drag items from the tree onto the rows.
+
+If you select several items in the tree and open Outline, you see those items and everything under them. A collection shows its members as a flat list.
+
+### Columns
+
+| Column | Shows |
+|---|---|
+| **Title** | The item's title. This column is always shown. |
+| **Label**, **Status**, **Keywords** | The item's fields |
+| **Chars** | The item's own character count. A folder row shows the total of what it contains. |
+| **Total chars** | The item's count plus everything under it |
+| **Target**, **Progress** | The character target and how far you are toward it |
+| **Export** | Whether export includes the document |
+| **Created**, **Modified** | When the item was created and last changed |
+
+Fields you add in project settings appear as columns too. At first, Outline shows **Title**, **Label**, **Status**, **Chars**, **Target** and **Progress**.
+
+- Choose columns from the **Columns** button. The same menu has **Show synopsis**, which shows each synopsis under its title, and **Reset columns**.
+- Drag a column's header to move the column. Drag the edge of a header to resize it, and double-click the edge to reset its width.
+- Click a header to sort by that column. Click again to reverse the order, and a third time to return to manuscript order.
+
+While the rows are sorted, a bar names the column and you can't reorder rows by dragging. Click **Restore manuscript order** in the bar to go back.
+
+Column choices apply to every pane in the project.
+
+### Edit fields in place
+
+- Click a **Label** or **Status** cell and choose a value, or **None**.
+- Click a **Keywords** cell to open **Edit keywords**. Click a keyword to add or remove it. Type a new keyword and press **Enter** to create it.
+- Click a **Target** cell, type a number and press **Enter**. Press **Esc** to cancel.
+- Click the **Export** box to include or exclude the document.
+- Fields of your own take text, numbers, dates, check boxes or choices in the same way.
+
+If the row you edit is part of a selection, the change applies to every selected row. Right-click a row for **Open row**, **Open in other pane**, **Expand** or **Collapse**, **Rename row**, the label and status menus, **Edit keywords**, **Clear target** and **Move row to trash**. In a manual collection, the menu also has **Remove from collection**.
+
+### Totals
+
+The last line of the table shows the number of items, how many are selected, the total characters, the total target and the overall progress. Number fields of your own show their sums. For targets, see [Targets and statistics](../targets/).
+
+## Open selections in another pane
+
+In Cards and Outline, the pane menu (**Pane menu** in the header) has **Open selection in other pane**. With it on, selecting a single card or row opens it in another pane, so you can plan in one pane and read in the next. See [Panes](../panes/).

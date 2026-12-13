@@ -12,8 +12,8 @@ hero:
     - text: インストール
       link: install/
       icon: right-arrow
-    - text: 使い方ガイドを読む
-      link: guide/
+    - text: はじめかたを読む
+      link: getting-started/
       variant: minimal
 ---
 
@@ -38,7 +38,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 		場面ごとのあらすじとメモ、ラベル、ステータス、キーワード、独自の項目。場面を動かさずに集めるコレクション。
 	</Card>
 	<Card title="推敲" icon="magnifier">
-		いまの原稿と比較できるスナップショット、検索と置換、ひらがなとカタカナの違いを無視したり読みで探したりできるプロジェクト検索。
+		いまの原稿と比較できるスナップショット、検索と置換、ひらがなとカタカナの違いを無視したり、ルビの読みも探したりできるプロジェクト検索。
 	</Card>
 	<Card title="進捗" icon="analytics">
 		原稿全体・文書・執筆セッションごとの目標文字数、締め切り、統計、毎日の執筆履歴、集中モード。
@@ -56,14 +56,6 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 		英語と日本語の画面表示。日本語フォント8書体を同梱。パソコンに入っているフォントや手持ちのフォントも使えます。
 	</Card>
 </CardGrid>
-
-## 0.1 の制限
-
-- 書き出せるのはプレーンテキストだけです。EPUB、PDF、DOCX は今後対応予定です。
-- スクリーンリーダーは画面表示と文書の本文を読み上げられますが、縦書きの行単位の移動とルビの読み上げには対応していません。詳しくは[アクセシビリティの資料](/ja/accessibility/)（英語）をご覧ください。
-- macOS版とWindows版はCIでビルドしたもので、Linux版ほど実際に使い込まれていません。
-
-不具合は[Issue](https://github.com/Lyroxide/Ruqoku/issues)でお知らせください。鏤刻のバージョン、OS、日本語入力システムを書き添え、ご自身の原稿は短い架空の例文に置き換えてください。
 
 ## ライセンス
 

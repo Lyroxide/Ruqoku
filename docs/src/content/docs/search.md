@@ -1,0 +1,139 @@
+---
+title: Find and search
+description: Find and replace in the current view, search every item in the project, and replace across documents after a preview.
+---
+
+Ruqoku has two ways to look for text. The find bar searches the text in front of you, in one pane. Project search looks through every item in the project and lists what it finds. Both can replace what they find.
+
+## Find in the current view
+
+Press **Ctrl+F**, or choose **Edit > Find**. The find bar opens at the top of the active pane. If you selected text within one paragraph, it becomes the search text.
+
+As you type, Ruqoku highlights every match and selects the first one after the caret. The bar shows where you are:
+
+- **3 / 17** means the selected match is the third of 17.
+- **17 found** gives the total when the selection is not on a match.
+- **No results** means there is no match.
+
+In the Continuous view, the find bar searches every document the view shows. See [Views](../views/).
+
+To move between matches, use these keys or the **Previous match** and **Next match** buttons. Moving past the last match goes round to the first.
+
+| Key | Action |
+|---|---|
+| **Enter** in the find field, or **F3** | **Find next** |
+| **Shift+Enter** in the find field, or **Shift+F3** | **Find previous** |
+| **Esc** | Close the find bar |
+
+On macOS, **Command+G** and **Command+Shift+G** also find the next and previous match. **F3** opens the find bar when it is closed.
+
+On a saved web page, **Ctrl+F** finds text in the page. See [Research](../research/). Cards, Outline and pictures have no find bar.
+
+## Choose the find options
+
+The buttons beside the find field change how text matches. A button is lit while it is on.
+
+| Button | Option | When it is on | At first |
+|---|---|---|---|
+| `Aa` | **Match case** | Latin letters match only in the same case. | Off |
+| `Ａa` | **Match full-width and half-width forms** | `Ａ` matches `A`, `ｶ` matches `カ`, and a full-width space matches a space. | On |
+| `あア` | **Match hiragana and katakana** | `あ` and `ア` match each other. | Off |
+| `.*` | **Regular expression** | The search text is a pattern. See below. | Off |
+| `《》` | **Include ruby text** | Readings are searched too. | Off |
+| `[ ]` | **Within selection** | Only matches inside the selection count. | Off |
+
+Find looks at the base text of each paragraph, so a word matches even where part of it carries ruby. For example, `潮待駅` finds 潮待駅 although 潮待 has the reading しおまち. With **Include ruby text** on, `しおまち` finds 潮待 too. A match never runs across a paragraph break.
+
+**Within selection** keeps to the text that was selected when you opened the find bar, or to the selection you have now. If nothing is selected, Ruqoku says **Select the text to search within first**.
+
+## Replace in the current view
+
+Press **Ctrl+H**, or choose **Edit > Replace**. On macOS the shortcut is **Command+Option+F**. You can also click the arrow at the left of the find bar, **Show or hide replace**. A second field, **Replace with**, opens under the find field.
+
+1. Type the search text, then the replacement in **Replace with**.
+2. Click **Replace** to replace the selected match and go to the next one. **Enter** in **Replace with** does the same.
+3. Click **Replace all** to replace every match at once. **Ctrl+Enter** in **Replace with** does the same.
+
+After **Replace all**, the notice says how many matches were replaced. With **Within selection** on, only matches inside the selection change.
+
+- **Replace all** is one undo step in each document it changes. Press **Ctrl+Z** in a document to undo it there.
+- Before **Replace all**, Ruqoku takes an automatic snapshot of every document it changes. See [Snapshots and compare](../snapshots/).
+- A match in a reading is never replaced. Ruqoku says **Matches in ruby text are not replaced** when **Replace** skips one.
+
+## Use regular expressions
+
+Turn on **Regular expression** (`.*`) to search with a pattern. These are the most useful parts:
+
+| Pattern | Matches |
+|---|---|
+| `.` | Any one character |
+| `[あいう]` | One of the characters in the brackets |
+| `[ぁ-ん]` | One character in the range |
+| `x*`, `x+`, `x?` | `x` any number of times, at least once, or at most once |
+| `(…)` | A group, for use in the replacement |
+| `^`, `$` | The start and the end of a paragraph |
+
+A vertical bar between two patterns matches either of them. For example, `明日|あした` finds both spellings.
+
+In **Replace with**, `$1` stands for the text of the first group, `${name}` for a group named `name`, and `$$` for a dollar sign. For example, find `「(.+?)」` and replace with `『$1』` to change every 「…」 to 『…』.
+
+The other options still apply. With **Match full-width and half-width forms** on, a full-width character in the pattern matches its half-width form too. If the pattern is not valid, the find bar says **Invalid regular expression**.
+
+Rule-based collections use the same patterns in their **matches regex** condition. See [Planning](../planning/).
+
+## Search the whole project
+
+Press **Ctrl+Shift+F**, or choose **Edit > Search in project**. The sidebar switches to **Search** and its field takes the keyboard. If you selected text within one paragraph, it becomes the search text.
+
+You can also type in the search field in the title bar, which shows **Search** and the project's title. The results appear in the sidebar's **Search** tab. Type `>` first to run a command instead.
+
+Ruqoku searches as you type. The panel has the same option buttons as the find bar, except **Within selection**. Under them are two rows of buttons that set where to look.
+
+- The first row holds the fields: **Title**, **Text**, **Synopsis**, **Notes** and **Keywords**. All are on at first. Click one to leave it out. **Text** is the text of documents and folders. The text of a saved web page is not searched.
+- The second row has a button for each top-level folder, such as **Manuscript**, **Research** and **Trash**. All are on at first except **Trash**.
+
+The line under the buttons sums up the search, for example **24 results in 5 items**. It adds **Searching…** while the search runs. If there are more than 10,000 matches, it says **Too many results; showing the first ones**. If a file could not be read, it says how many.
+
+### Go through the results
+
+The results list each item that matches, with its number of matches. Under each item are its matches, each with a few characters around it.
+
+- A match outside the text shows the field's name, such as **Synopsis**.
+- A match in a reading shows the reading in 《》 after its base.
+
+Click a match to open the item with the match selected. Click an item's row to go to its first match. The item opens in the active pane, or in the next pane that is not locked. See [Panes](../panes/).
+
+Press **Enter** in the search field for the next result and **Shift+Enter** for the previous one. Going past the last result goes round to the first.
+
+After you open a result, the pane's find bar holds the same search. **F3** moves through the matches in that document, and past the last one it goes on to the next item with results. **Shift+F3** goes back the same way.
+
+When a match is in a synopsis or notes, the inspector opens on the **Synopsis** tab and shows the match. The results stay up to date as you edit.
+
+### Replace across documents
+
+1. Click the arrow at the left of the search field, **Show or hide replace**.
+2. Type the replacement in **Replace with**.
+3. Click **Replace in project…**, or press **Enter** in **Replace with**.
+4. Check the preview, **Replace in project**. It lists each item with a checkbox and its number of changes. Each change shows the old text struck through and the new text after it.
+5. Clear the checkbox of any item you want to leave as it is. The summary, such as **12 changes in 5 items**, follows your choice.
+6. Click **Replace**, or press **Enter**. Click **Cancel**, or press **Esc**, to change nothing.
+
+The notice says how many matches were replaced in how many items.
+
+- Ruqoku replaces in the fields that are on: titles, text, synopses and notes. Keywords and readings are searched but never replaced.
+- **Replace in project…** is not available while the search runs or when the results were cut short.
+- Before replacing, Ruqoku takes an automatic snapshot, **Before replacing**, of each document whose text changes.
+- The whole replace is one undo step. Move the keyboard to the tree and press **Ctrl+Z** to put back every title and text it changed.
+
+### Save a search as a collection
+
+When a search has finished, click **Save as collection** beside the summary and choose one of these:
+
+- **Save results as manual collection** keeps the items found now as a fixed list.
+- **Save query as rule-based collection** keeps the search itself, so the collection follows the project as it changes.
+
+The collection is named after the search text and opens in the **Collections** tab. See [Planning](../planning/).
+
+A rule-based collection matches with the default options, whatever options the search had. For **Keywords**, it lists the keywords that matched when you saved it. If several fields were on and some top-level folders were off, the folder choice can't be kept. Ruqoku then says **Saved without folder scope because multiple search fields were selected**.
+
+The built-in **Search results** collection always holds the items of the last search.

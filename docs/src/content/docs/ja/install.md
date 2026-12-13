@@ -15,10 +15,10 @@ description: Windows、macOS、Linux 用の鏤刻をダウンロードするか�
 
 ## 署名のないビルドを初めて開くとき
 
-リリースには、まだ有償のコード署名が付いていないことがあります。
+リリースには、有償のコード署名が付いていないことがあります。
 
 - Windows で「WindowsによってPCが保護されました」と表示されたら、「詳細情報」を選び、「実行」を押します。
-- macOS で悪質なソフトウェアかどうかを確認できないと表示されたら、「完了」を押してから「システム設定 ▸ プライバシーとセキュリティ」を開き、鏤刻の「このまま開く」を押します。
+- macOS で悪質なソフトウェアかどうかを確認できないと表示されたら、「完了」を押してから「システム設定 > プライバシーとセキュリティ」を開き、鏤刻の「このまま開く」を押します。
 
 ## Linux で必要なもの
 
@@ -26,9 +26,7 @@ Wayland か X11 のセッション、動作する Vulkan ドライバ、`libxkbc
 
 ## はじめかた
 
-最初の画面で「**サンプルを試す**」を選ぶと、短編『潮待駅』のコピーができます。ルビや傍点、あらすじ、メモが入っているので、自由に試せます。**F1** を押すと、いつでも[使い方ガイド](/ja/guide/)が開きます。ガイドはアプリに入っています。
-
-変更はプロジェクトフォルダに自動で保存されます。バックアップや移動の際は、プロジェクトを閉じてからフォルダごとコピーしてください。
+サンプル作品、画面の各部、覚えておきたいキーなど、最初に使うときの流れは「[はじめかた](../getting-started/)」で紹介しています。
 
 ## ソースからのビルド
 
@@ -39,4 +37,4 @@ scripts/fetch-fonts.sh          # 同梱フォントをチェックサム付き�
 cargo build --release --locked  # target/release/ruqoku
 ```
 
-最初のビルドでは GPUI フレームワークもコンパイルするため、時間がかかります。リリース用のパッケージは `scripts/package-linux.sh`、`scripts/package-macos.sh`、`scripts/package-windows.sh` で作ります。バージョンタグを push すると CI がこれらを実行します（`.github/workflows/release.yml`）。詳しくは [CONTRIBUTING.md](https://github.com/Lyroxide/Ruqoku/blob/main/CONTRIBUTING.md) を、設計は[設計書](/ja/design/)（英語）をご覧ください。
+最初のビルドでは GPUI フレームワークもコンパイルするため、時間がかかります。リリース用のパッケージは `scripts/package-linux.sh`、`scripts/package-macos.sh`、`scripts/package-windows.sh` で作ります。バージョンタグを push すると CI がこれらを実行します（`.github/workflows/release.yml`）。詳しくは [CONTRIBUTING.md](https://github.com/Lyroxide/Ruqoku/blob/main/CONTRIBUTING.md) をご覧ください。

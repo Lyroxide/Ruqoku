@@ -4,7 +4,7 @@ Thank you for helping. Bug reports, translations, and fixes are all welcome.
 
 ## Reporting a problem
 
-Open an issue with your Ruqoku version (Help ▸ About), your operating system, and, for typing problems, your input method. Replace your own writing with a short invented example, and remove titles, paths and URLs from screenshots and logs. The log is `ruqoku.log` in `~/.local/state/ruqoku/logs` on Linux, `~/Library/Logs/Ruqoku` on macOS and `%LOCALAPPDATA%\Ruqoku\logs` on Windows. It never contains your text, titles or URLs.
+Open an issue with your Ruqoku version (Help > About Ruqoku), your operating system, and, for typing problems, your input method. Replace your own writing with a short invented example, and remove titles, paths and URLs from screenshots and logs. The log is `ruqoku.log` in `~/.local/state/ruqoku/logs` on Linux, `~/Library/Logs/Ruqoku` on macOS and `%LOCALAPPDATA%\Ruqoku\logs` on Windows. It never contains your text, item titles or URLs, but it can contain paths, and a project's folder is named after its title.
 
 ## Building
 
@@ -27,13 +27,13 @@ cargo test --workspace               # everything, and links target/debug/ruqoku
 cargo build --release --locked       # the app, optimised
 ```
 
-`cargo bench -p ruqoku-core` and `cargo bench -p ruqoku-text` check the performance budgets of the design's [§20.11](https://lyroxide.github.io/Ruqoku/design/20-technical-architecture/#2011-performance-budgets) that need no window, and `cargo bench --workspace --bench continuous` the editor's.
+`cargo bench -p ruqoku-core` times search and compare, `cargo bench -p ruqoku-text` times layout and typing, and `cargo bench --workspace --bench continuous` times scrolling the Continuous view.
 
 [AGENTS.md](AGENTS.md) has more on builds and on trying the app with `scripts/app`.
 
 ## Changes
 
-- The [design](https://lyroxide.github.io/Ruqoku/design/) is in `docs/src/content/docs/design/`, one page per section: §5.8 is in `05-editor.md`. Requirement IDs such as `TY-15` point into it; a change in behaviour updates the design too.
+- The code is the specification. A change a user can see updates the [user guide](https://lyroxide.github.io/Ruqoku/) page that describes it, in English and Japanese.
 - Interface text lives in `assets/locales/ruqoku.yaml`, in English and Japanese. Add both.
 - `cargo test --workspace` must pass. Changes a user can see deserve a try in the app.
 - New dependencies need a licence that GPL-3.0-or-later can take; `python3 -I scripts/licenses.py --check` tells you.
@@ -50,15 +50,13 @@ npm run dev                          # http://localhost:4321/Ruqoku/, reloading 
 npm run build                        # docs/dist, as GitHub Pages serves it
 ```
 
-In the design, `§5.2`, `ED-48` and `Appendix A` become links to their section or requirement by themselves (`docs/src/plugins/spec-links.mjs`). Write other links between pages from the site's root, such as `/design/` or `/ja/guide/`.
-
-The app shows the user guide, `guide.md` and `ja/guide.md`, when you press F1. Each `##` heading there is a topic in the app, so a change to the guide needs `cargo test --workspace` and a look in the app too.
+Every page except `install.md` is also a topic in the app's help (F1), in the order `crates/ruqoku-ui/src/guide.rs` lists them, which is the order of the sidebar in `docs/astro.config.mjs`. A new page goes in both lists, and `cargo test --workspace` checks that none is missing. The app renders headings, lists, tables, code and links, so pages are plain Markdown, without HTML, MDX components or images. Link between pages with a relative path such as `../snapshots/`, which works on the site and switches topics in the app. A change to a page needs `cargo test --workspace` and a look in the app too.
 
 The Docs workflow publishes the site when a push to `main` changes `docs/`.
 
 ## Making a release
 
 1. Set the version in `Cargo.toml` and add its section to `CHANGELOG.md`.
-2. Commit, then tag and push: `git tag -a v0.1.0 -m "Ruqoku 0.1.0" && git push origin main v0.1.0`.
+2. Commit, then tag and push: `git tag -a v<version> -m "Ruqoku <version>" && git push origin main v<version>`.
 3. The Release workflow builds every package and attaches them to a draft release. Check it, then publish it.
 4. On Arch Linux, run `packaging/aur/update.sh <version>` and push both AUR packages.

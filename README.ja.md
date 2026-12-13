@@ -42,15 +42,9 @@
 
 ## はじめかた
 
-最初の画面で「**サンプルを試す**」を選ぶと、短編『潮待駅』のコピーができます。ルビや傍点、あらすじ、メモが入っているので、自由に試せます。**F1** を押すと、いつでも使い方ガイドが開きます。ガイドは[日本語](https://lyroxide.github.io/Ruqoku/ja/guide/)と[英語](https://lyroxide.github.io/Ruqoku/guide/)でWebでも読めます。
+最初の画面で「**サンプルを試す**」を選ぶと、短編『潮待駅』のコピーができます。ルビや傍点、あらすじ、メモが入っているので、自由に試せます。**F1** を押すと、いつでも使い方ガイドが開きます。ガイドは[日本語](https://lyroxide.github.io/Ruqoku/ja/getting-started/)と[英語](https://lyroxide.github.io/Ruqoku/getting-started/)でWebでも読めます。
 
 変更はプロジェクトフォルダに自動で保存されます。バックアップや移動の際は、プロジェクトを閉じてからフォルダごとコピーしてください。
-
-## 0.1 の制限
-
-- 書き出せるのはプレーンテキストだけです。EPUB、PDF、DOCX は今後対応予定です。
-- スクリーンリーダーは画面表示と文書の本文を読み上げられますが、縦書きの行単位の移動とルビの読み上げには対応していません。詳しくは[アクセシビリティの資料](https://lyroxide.github.io/Ruqoku/ja/accessibility/)（英語）をご覧ください。
-- macOS版とWindows版はCIでビルドしたもので、Linux版ほど実際に使い込まれていません。
 
 不具合は[Issue](https://github.com/Lyroxide/Ruqoku/issues)でお知らせください。鏤刻のバージョン、OS、日本語入力システムを書き添え、ご自身の原稿は短い架空の例文に置き換えてください。
 
@@ -63,7 +57,7 @@ scripts/fetch-fonts.sh          # 同梱フォントをチェックサム付き�
 cargo build --release --locked  # target/release/ruqoku
 ```
 
-最初のビルドでは GPUI フレームワークもコンパイルするため、時間がかかります。リリース用のパッケージは `scripts/package-linux.sh`、`scripts/package-macos.sh`、`scripts/package-windows.sh` で作ります。バージョンタグを push すると CI がこれらを実行します（`.github/workflows/release.yml`）。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) を、設計は[ドキュメントサイトの設計書](https://lyroxide.github.io/Ruqoku/ja/design/)（英語）をご覧ください。
+最初のビルドでは GPUI フレームワークもコンパイルするため、時間がかかります。リリース用のパッケージは `scripts/package-linux.sh`、`scripts/package-macos.sh`、`scripts/package-windows.sh` で作ります。バージョンタグを push すると CI がこれらを実行します（`.github/workflows/release.yml`）。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) をご覧ください。
 
 ## ライセンス
 

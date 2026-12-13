@@ -1,124 +1,117 @@
 ---
 title: Accessibility
-description: Where Ruqoku 0.1 stands against the accessibility requirements of the design.
+description: Using Ruqoku from the keyboard and with a screen reader, and how it handles motion, contrast, text size and notices.
 ---
 
-This is where Ruqoku 0.1 stands against the accessibility requirements of the
-design, §21 (AC-1 to AC-9). The audit was done for the 0.1 release on Linux
-(Hyprland, AT-SPI). macOS and Windows use the same code through AccessKit, but
-nobody has tried them with VoiceOver, NVDA or Narrator yet.
+You can run every command in Ruqoku from the keyboard, and a screen reader can read the interface and the text you write. This page also covers motion, contrast, text size and notices. For the full list of keys, see [Keyboard shortcuts](../shortcuts/).
 
-| | Requirement | 0.1 |
-|---|---|---|
-| AC-1 | Everything works from the keyboard, with focus visible | Met |
-| AC-2 | WCAG 2.1 AA contrast in every theme and palette | Met, and tested |
-| AC-3 | Colour is never the only way something is shown | Met |
-| AC-4 | Shell controls expose roles, names and states | Met |
-| AC-5 | The editor exposes its text, selection and caret | Met. Vertical navigation and spoken ruby come later |
-| AC-6 | Motion follows the system's reduced-motion setting | Met |
-| AC-7 | Pointer targets are at least 24 × 24 px | Not met: compact controls are 20 px |
-| AC-8 | The UI scales with the system, the editor to 300% | Met |
-| AC-9 | Notices stay while the pointer is over them | Met, and tested |
+## Use the keyboard
 
-## AC-1: keyboard
+The command palette holds every command. Press **Ctrl+Shift+P**, type part of a command's name, and press **Enter**. The search matches the English and the Japanese name, so either works whichever language the interface uses. Each command shows its shortcut beside its name. In a project, typing `>` in the search field of the title bar opens the palette too.
 
-Every command is in the command palette (ctrl+shift+p), and every shortcut
-can be changed in Settings → Keyboard. The scenario tests drive the start
-screen, the tree, cards, the outline, compare, conflicts, recovery and export
-presets from the keyboard alone (`crates/ruqoku-ui/tests/shell_scenarios.rs`).
-Tab and shift+Tab move through a surface's controls, and a focused control
-has a ring.
+Other keys that help you move around:
 
-## AC-2: contrast
+- **Ctrl+P** opens **Quick open**, which finds a document by its title.
+- **Tab** and **Shift+Tab** move between the controls of the start screen, Settings, the inspector and dialogs.
+- In the editor, **Tab** types instead of moving the focus. What it types is set in **Settings > Typing assists > Tab inserts**. **Nothing** makes it type nothing.
+- In the project tree and the outline, the arrow keys move between items. **Enter** opens one, **F2** renames it and **Delete** moves it to the trash.
+- In the cards view, the arrow keys move between cards and **Ctrl+Enter** opens one. **Enter** adds a new card after the selected one.
+- To move from the editor to the project tree, run a tree command such as **Next item** from the command palette. The keyboard goes to the tree, and the tree appears if it was hidden.
+- **Ctrl+Alt+Left**, **Ctrl+Alt+Right**, **Ctrl+Alt+Up** and **Ctrl+Alt+Down** move between panes.
+- **F1** opens this guide. Inside it, **Up** and **Down** in the list of topics change the topic. In the text, the arrow keys, **Page Up**, **Page Down**, **Home** and **End** scroll. **Esc** closes the guide.
 
-The theme picks its colours to reach AA. On every surface (page, sidebar,
-hover and popover):
+On Windows and Linux the menus are in the title bar. When a menu name has the focus, **Enter** or **Space** opens it. While a menu is open, **Left** and **Right** open the menu beside it, and **Esc** closes it. On macOS the menus are in the system's menu bar.
 
-- Accent-coloured text is darkened in light mode and lightened in dark mode
-  until it reaches 4.5:1.
-- Success, warning and danger colours are adjusted the same way.
-- The label on an accent-filled button is white or near-black, whichever has
-  more contrast with the fill. In dark mode it's near-black on every accent.
-- The Paper and Sepia palettes' secondary ink was darkened so that it reaches
-  4.5:1.
+You can change any shortcut in **Settings > Keyboard**. See [Keyboard shortcuts](../shortcuts/).
 
-Tests check every theme and accent combination
-(`interface_colours_read_at_aa_contrast`), every editor palette's inks
-(`palette_inks_read_at_aa_contrast`), and the change marks of compare
-(`marks_read_on_light_and_dark_paper`).
+## See where the focus is
 
-## AC-3: colour
+The control that has the keyboard focus shows a ring in the accent colour. Ruqoku adjusts the ring's colour so that it has a contrast of at least 4.5:1 with the background, in both themes and with every accent colour.
 
-Labels show their name on hover and in the inspector. Compare marks
-insertions with an underline and deletions with strike-through. Warnings get a
-wavy underline and a count in the status bar.
+## Use a screen reader
 
-## AC-4: shell controls
+Ruqoku describes its interface and the editor's text to screen readers, such as Orca on Linux, VoiceOver on macOS, and NVDA or Narrator on Windows.
 
-An AT-SPI walk of the running app found a role and a name on every button,
-toggle, tab, radio button, text field and tree row in these places: the
-workspace with a document open, the tree, the inspector, the status bar and
-Settings. Groups are exposed as unnamed panels, which is what they are. The
-status bar's save state is a status, and a failed save is announced at once.
+### The interface
 
-## AC-5: the manuscript editor
+Buttons, switches, tabs, choices, text fields and the rows of the project tree each give the screen reader their kind and their name. Notices are read out as they appear. An error interrupts what the screen reader is saying, and other notices wait until it finishes. The save state in the status bar is read out when it changes, and a failed save is read out at once.
 
-The editor is a multi-line text field for assistive technology. Its name is
-the document's title. Its text is the base text of every paragraph shown, each
-paragraph a line, and in the Continuous view that covers every document in
-it. It gives the caret and the selection, and the field is marked read-only
-when the document is locked. A character is a grapheme cluster, the same unit
-the caret moves by. Word starts are where ctrl+arrow stops, so word-by-word
-reading matches the editor. A text over 1 MB gives only about 1 MB of whole
-paragraphs around the caret, which keeps each frame cheap.
+### The editor
 
-On Linux, Orca can read the text through AT-SPI's Text interface. The caret
-offset follows arrow keys, and the selection reads back as the selected
-characters. Unit tests cover the text runs, and a scenario test covers the
-tree (`the_editor_is_a_text_field_for_assistive_technology`).
+To a screen reader, the editor is a text field with several lines. Its name is the document's title. Its text is the text of every paragraph in the pane, one line for each paragraph. In the continuous view, that covers every document the view shows.
 
-Not given yet, as AC-5 allows:
+The screen reader can follow the caret and read the selection. It can move by character, by word and by line:
 
-- ruby readings (a reader hears the base text),
-- emphasis marks,
-- the titles the Continuous view shows between documents,
-- where each character is on screen, so pointing at text with a screen
-  reader's mouse review doesn't work,
-- the order of vertical lines: a screen reader steps through the text in
-  reading order, but "next line" means the next paragraph.
+- A character is what the caret moves over in one step, so a character with a combining mark counts as one.
+- Words start where **Ctrl+Left** and **Ctrl+Right** stop in the editor.
+- A line is a paragraph.
 
-## AC-6: motion
+When a document can't be edited, the text field says it is read-only.
 
-At startup Ruqoku reads the desktop's setting and passes it to GPUI's
-reduced-motion flag:
+A screen reader doesn't get these:
 
-- Linux: GNOME's `enable-animations`, or KDE's animation speed of 0, through
-  the settings portal.
-- macOS: Reduce motion.
-- Windows: "Animation effects".
+- Ruby readings. The screen reader reads the base text without its reading.
+- Emphasis dots.
+- The titles that the continuous view shows between documents.
+- The order of lines in vertical writing. Moving to the next line goes to the next paragraph, not to the next column.
+- Where each character is on screen. Pointing at text with a screen reader's mouse review doesn't read it.
 
-With reduced motion the start screen shows the finished ink circle and seal
-immediately. The focus bar's fade and the kit's own transitions are skipped.
-Nothing flashes. The caret blink can be turned off in Settings → Editor.
+If a text is longer than about 350,000 Japanese characters, the screen reader gets about that much of it around the caret instead of the whole text.
 
-## AC-7: target size
+## Reduce motion
 
-Not met. Most toolbar and inspector controls use the component kit's compact
-size, which is 20 × 20 px. They are spaced so that a 24 px circle around each
-one doesn't overlap its neighbours, which passes WCAG 2.2's target-size rule
-(2.5.8) through its spacing exception. They are still smaller than AC-7's
-24 px. Either the compact size goes or AC-7 changes to the WCAG wording. That
-is a design decision, and it is open.
+Ruqoku follows your system's setting for reduced motion:
 
-## AC-8: scaling
+- Windows: **Animation effects**, turned off.
+- macOS: **Reduce motion**, turned on.
+- Linux: animations turned off in GNOME, or the animation speed set to instant in KDE Plasma.
 
-The interface follows the system's display scale, as GPUI does. ctrl+= and
-ctrl+- zoom the editor's text from 50% to 300% (ED-23), without changing the
-interface around it.
+With reduced motion, Ruqoku shows the end of each animation at once. That covers the fades between views and panels, the fade of the focus mode bar, the ink on the start screen, and the movements of menus and other controls.
 
-## AC-9: notices
+Ruqoku reads the setting when it starts. If you change it while Ruqoku is open, restart Ruqoku.
 
-A notice that goes by itself stays while the pointer is over the notices. It
-goes a few seconds after the pointer leaves, a key is pressed or the document
-changes. A pointer already resting where a notice appears doesn't hold it.
-`a_notice_stays_while_the_pointer_is_over_the_notices` tests this.
+## Stop the caret blinking
+
+To keep the caret solid, turn off **Settings > Editor > Caret blink**. This setting is separate from reduced motion. When the caret blinks, it stays solid while you type. In the same section, **Caret width** makes the caret up to 4 px wide, and **Highlight the current line** marks the line that holds the caret.
+
+## Contrast and colour
+
+Choose **Light**, **Dark** or **Follow system** in **Settings > General > Theme**. With every theme and accent colour:
+
+- Text, links and focus rings in the accent colour have a contrast of at least 4.5:1 with the background. Ruqoku darkens or lightens the accent until they do.
+- The colours for success, warnings and errors are adjusted the same way.
+- The label on a button filled with the accent colour is white or near-black, whichever stands out more.
+
+The editor's palettes are **White**, **Paper**, **Sepia**, **Dark** and **Black**. In each of them, the text has a contrast of at least 4.5:1 with the page. You choose one palette for the light theme and one for the dark theme in **Settings > Editor**. See [Settings](../settings/).
+
+Colour is never the only sign of something:
+
+- In the compare view, added text is underlined and removed text is struck through.
+- Warnings have a wavy underline, and the status bar shows how many there are.
+- The inspector and the outline's label column show a label's name beside its colour.
+
+## Text size and zoom
+
+The interface follows the display scale of your system. Its text sizes have no setting of their own.
+
+To change the editor's text for good, set **Settings > Editor > Size**, from 10 to 48 px. Vertical and horizontal writing each keep their own size. **Line spacing**, **Letter spacing** and **Line length** are in the same section.
+
+To zoom one pane's text:
+
+- **Ctrl+=** or **Ctrl++** zooms in.
+- **Ctrl+-** zooms out.
+- **Ctrl+0** goes back to 100%.
+
+Zoom goes from 50% to 300% in steps of 10%. Each pane keeps its own zoom, and Ruqoku remembers it with the layout. When a pane isn't at 100%, the status bar shows its zoom. Click the number to go back to 100%. In focus mode, the zoom commands are in the **Appearance** menu of the focus mode bar.
+
+The bundled fonts include BIZ UDMincho and BIZ UDGothic, which are designed to be easy to read. See [Fonts](../fonts/).
+
+## Notices
+
+Notices appear at the bottom right of the window, up to four at a time.
+
+- A notice that goes by itself leaves after five seconds.
+- While the pointer moves over the notices, they stay. They leave five seconds after the pointer leaves them. A pointer that is already resting where a notice appears doesn't hold it, so move the pointer a little.
+- When you type in a document, or open Settings or this guide, notices that the pointer was holding start their five seconds again.
+- An error stays until you close it with its **Dismiss** button.
+- The **Dismiss notices** command in the command palette closes every notice at once.

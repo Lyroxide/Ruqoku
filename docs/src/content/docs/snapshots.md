@@ -1,0 +1,138 @@
+---
+title: Snapshots and compare
+description: Save versions of a document's text, compare them with the draft or with each other, and restore one.
+---
+
+A snapshot is a saved copy of one document's text at a moment. Take one before you rewrite a scene. Later you can compare it with the draft, see each change, and restore it if the old version was better.
+
+## Take a snapshot
+
+Press **Ctrl+Shift+S**, or choose **File > Take snapshot** or **Document > Take snapshot**. The notice says **Snapshot taken**.
+
+What the snapshot covers depends on where you are working:
+
+- With the tree focused, Ruqoku takes a snapshot of each selected document. The notice says how many.
+- In Cards or Outline, it takes a snapshot of each selected card or row.
+- Anywhere else, it takes a snapshot of the document in the active pane.
+
+Folders have text of their own, so they can have snapshots too. Images, web pages and top-level folders can't.
+
+### Give a snapshot a title
+
+A title helps you find the version later, for example *Before the new ending*.
+
+1. Choose **File > Take snapshot with title** or **Document > Take snapshot with title**. The tree's right-click menu has the same command.
+2. Type the title in **Snapshot title (optional)**.
+3. Press **Enter**. Press **Esc** to cancel.
+
+You can also take a snapshot from the **Snapshots** tab of the inspector. Type a title in the field at the top if you want one, and click **Take** or press **Enter**.
+
+## Automatic snapshots
+
+Ruqoku takes a snapshot by itself before an operation that changes a lot of text at once. An automatic snapshot is named after the reason, followed by the document's title.
+
+| Name | Taken before |
+|---|---|
+| **Before restoring a snapshot** | Restoring a snapshot |
+| **Before splitting** | Splitting a document, with **Ctrl+K** or **Ctrl+Shift+K** |
+| **Before merging** | Merging documents, with **Ctrl+Shift+M** |
+| **Before replacing** | **Replace all** in the find bar, or a replace in project |
+| **Before formatting** | **Format paragraph indentation** over a whole document |
+| **Before resolving a conflict** | Choosing a version when another program changed the file. See [Saving and recovery](../saving/). |
+| **Before using recovered text** | Using text recovered after Ruqoku stopped unexpectedly. See [Saving and recovery](../saving/). |
+| **First edit of the day** | Your first change to a document each day, when the setting below is on |
+
+**Settings > Snapshots** has two settings:
+
+- **Take an automatic snapshot at the first edit of each day** is off at first.
+- **Automatic snapshots kept per document** is 20 at first, and can be from 1 to 999. When a document has more automatic snapshots than this, the oldest automatic ones are deleted.
+
+The snapshots you take yourself are never deleted by Ruqoku. They stay until you delete them.
+
+## See a document's snapshots
+
+Choose **Document > Snapshots** or **Project > Snapshots**. The inspector opens on the **Snapshots** tab for the current document. You can also open the inspector with **Ctrl+Shift+I** and click **Snapshots**.
+
+The list shows the newest snapshot first. Each row has:
+
+- the snapshot's name: its title, **Snapshot** if it has none, or the reason for an automatic one
+- when it was taken and its length in characters
+- how much longer or shorter the text is now, such as **+120**, or **same as now**
+
+Each row has three buttons: **Compare with the current text**, **Restore this snapshot** and **Delete**.
+
+For an image, a web page or a top-level folder, the tab says **Snapshots are kept for documents**. With several items selected, it says **Several items are selected**.
+
+## Compare versions
+
+The compare view takes the place of the document in a pane. It uses the pane's writing mode and zoom.
+
+### Compare a snapshot with the current text
+
+Click **Compare with the current text** on the snapshot's row. The header names the snapshot and when it was taken, followed by **against the current text**.
+
+While the compare view is open, the comparison follows your edits. Edit the document in another pane, and the compare view updates when you pause.
+
+### Compare two snapshots
+
+1. Click the first snapshot.
+2. **Ctrl**+click the second. The tab says **Two snapshots selected**.
+3. Click **Compare the two**.
+
+The snapshot taken earlier is the older version, whichever you clicked first. **Compare the two** appears when the document has at least two snapshots. It works with exactly two selected.
+
+### Read the comparison
+
+The header holds the controls.
+
+| Control | What it does |
+|---|---|
+| **Inline**, **Side by side** | Shows one text with both versions, or the two versions next to each other. |
+| **Change 3 of 12** | Which change you are at, and how many there are. It says **No changes** when the texts are the same. |
+| **+120 chars** | Characters added, less those removed. **Same length** when the two are equal. |
+| **Previous change**, **Next change** | Moves to the previous or next change. |
+| **Restore this version**, **Restore older**, **Restore newer** | Restores a version, as described below. |
+| **Close** | Closes the compare view and shows the document again. |
+
+In both presentations, added text is underlined and tinted green, and removed text is struck through and tinted red. The change you are at is drawn stronger than the others.
+
+- **Inline** shows a single text that holds what was removed and what was added.
+- **Side by side** shows the older version and the newer version, and they scroll together. In vertical writing, the two stand one above the other.
+
+A change of a ruby reading or an emphasis mark counts as a change. The compared texts can't be edited. Ruqoku remembers the presentation you chose.
+
+These keys work in the compare view:
+
+| Key | Action |
+|---|---|
+| **F7** | **Next change** |
+| **Shift+F7** | **Previous change** |
+| **F6** | **Go to the other version**, side by side |
+
+Stepping past the last change goes round to the first. The command palette also has **Toggle inline / side by side**.
+
+## Restore a snapshot
+
+Restore a snapshot in either of these ways:
+
+- Click **Restore this snapshot** on its row in the **Snapshots** tab.
+- In the compare view, click **Restore this version**. When you compare two snapshots, choose **Restore older** or **Restore newer**.
+
+Before the text is replaced, Ruqoku takes an automatic snapshot of the current text, named **Before restoring a snapshot**. Nothing is lost.
+
+After a restore, the notice says **Snapshot restored**. The **Snapshots** tab shows the same message with **Undo restore**. Click it to put back the text you had. You can also move the keyboard to the tree and press **Ctrl+Z**.
+
+Restoring from the compare view closes it and shows the restored document.
+
+## Delete a snapshot
+
+Click **Delete** on the snapshot's row. Ruqoku asks **Delete this snapshot permanently?**. Confirm with **Delete**. A deleted snapshot can't be brought back.
+
+## What a snapshot does not cover
+
+A snapshot keeps only the document's text, with its ruby and emphasis.
+
+- It doesn't keep the title, the synopsis, the notes or the metadata.
+- It doesn't keep the document's place in the tree. Restoring never moves items or brings back deleted ones.
+- Snapshots are kept in the project folder, with their document. Emptying the Trash deletes the snapshots of the items in it.
+- Snapshots are not a backup. If the project folder is lost, its snapshots are lost with it. See [Saving and recovery](../saving/) and [The project folder](../project-files/).

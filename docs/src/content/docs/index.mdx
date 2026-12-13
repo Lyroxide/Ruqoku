@@ -12,8 +12,8 @@ hero:
     - text: Install
       link: install/
       icon: right-arrow
-    - text: Read the user guide
-      link: guide/
+    - text: Get started
+      link: getting-started/
       variant: minimal
 ---
 
@@ -32,13 +32,13 @@ A project is a folder of plain UTF-8 text files, written in the notation that �
 		Vertical and horizontal writing, ruby (`｜漢字《かんじ》`), emphasis dots (`《《傍点》》`), Japanese line breaking and your input method. Text zooms to 300%.
 	</Card>
 	<Card title="Structure" icon="list-format">
-		Documents of any size in a tree you rearrange by dragging. Read a chapter as one continuous text, plan it on cards (grid, lanes or freeform) or check it in an outline. Up to four panes side by side.
+		Documents of any size in a tree you rearrange by dragging. Read a chapter as one continuous text, plan it on cards (grid, lanes or freeform) or check it in an outline. Show up to four panes at once.
 	</Card>
 	<Card title="Planning" icon="notes">
 		A synopsis and notes for each scene, labels, statuses, keywords and fields of your own, and collections that gather scenes without moving them.
 	</Card>
 	<Card title="Revision" icon="magnifier">
-		Snapshots you can compare with today's draft, find and replace, and project search that can ignore the difference between hiragana and katakana or match readings.
+		Snapshots you can compare with today's draft, find and replace, and project search that can ignore the difference between hiragana and katakana and search ruby readings too.
 	</Card>
 	<Card title="Progress" icon="analytics">
 		Character targets for the manuscript, a document and a writing session, a deadline, statistics, a daily writing history and a focus mode.
@@ -57,16 +57,8 @@ A project is a folder of plain UTF-8 text files, written in the notation that �
 	</Card>
 </CardGrid>
 
-## Known limitations of 0.1
-
-- Plain text is the only export format. EPUB, PDF and DOCX are planned.
-- A screen reader can read the interface and the text of a document, but not navigate vertical columns or speak ruby. [Accessibility](/accessibility/) has the details.
-- macOS and Windows builds come from CI and have had less hands-on use than the Linux build.
-
-Please report problems on the [issue tracker](https://github.com/Lyroxide/Ruqoku/issues). Include your Ruqoku version, operating system and input method, and replace your own text with a short invented example.
-
 ## Licence
 
 Ruqoku is free software: you can redistribute it and change it under the terms of the [GNU General Public License, version 3](https://github.com/Lyroxide/Ruqoku/blob/main/LICENSE) or (at your option) any later version.
 
-The bundled fonts are under the SIL Open Font License 1.1; each font's licence is beside it in `assets/fonts`. The licences of the Rust crates Ruqoku is built from are collected in `THIRD-PARTY-NOTICES.txt` in every package, written by `scripts/licenses.py`.
+The bundled fonts are under the SIL Open Font License 1.1. Each font's licence is beside it in `assets/fonts`. The licences of the Rust crates Ruqoku is built from are collected in `THIRD-PARTY-NOTICES.txt` in every package, written by `scripts/licenses.py`.

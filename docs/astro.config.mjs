@@ -2,7 +2,6 @@
 import { satteri } from '@astrojs/markdown-satteri';
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
-import { specLinks } from './src/plugins/spec-links.mjs';
 
 // GitHub Pages serves a project site from a folder named after the repository.
 const site = 'https://lyroxide.github.io';
@@ -12,7 +11,7 @@ const repo = 'https://github.com/Lyroxide/Ruqoku';
 export default defineConfig({
 	site,
 	base,
-	markdown: { processor: satteri({ mdastPlugins: [specLinks({ base })] }) },
+	markdown: { processor: satteri() },
 	integrations: [
 		starlight({
 			title: { en: 'Ruqoku', ja: '鏤刻' },
@@ -26,26 +25,51 @@ export default defineConfig({
 				root: { label: 'English', lang: 'en' },
 				ja: { label: '日本語', lang: 'ja' },
 			},
+			// The app's F1 help shows the same pages in this order, less install (crates/ruqoku-ui/src/guide.rs).
 			sidebar: [
 				{
 					label: 'Start here',
 					translations: { ja: 'はじめに' },
-					items: [{ slug: 'install' }, { slug: 'guide' }],
+					items: ['install', 'getting-started'],
 				},
 				{
-					label: 'Ruqoku 0.1',
-					translations: { ja: '鏤刻 0.1' },
+					label: 'Write',
+					translations: { ja: '書く' },
+					items: ['writing', 'project-tree', 'views', 'panes', 'focus-mode'],
+				},
+				{
+					label: 'Plan',
+					translations: { ja: '構想する' },
+					items: ['planning', 'research', 'targets'],
+				},
+				{
+					label: 'Revise',
+					translations: { ja: '推敲する' },
+					items: ['snapshots', 'search'],
+				},
+				{
+					label: 'Share',
+					translations: { ja: '取り込みと書き出し' },
+					items: ['import', 'export'],
+				},
+				{
+					label: 'Your work',
+					translations: { ja: '作品の保管' },
+					items: ['saving', 'project-files', 'privacy'],
+				},
+				{
+					label: 'Customize',
+					translations: { ja: 'カスタマイズ' },
+					items: ['settings', 'fonts', 'shortcuts', 'accessibility'],
+				},
+				{
+					label: 'Help',
+					translations: { ja: 'ヘルプ' },
 					items: [
-						{ slug: 'accessibility' },
-						{ slug: 'performance' },
+						'troubleshooting',
 						{ label: 'Releases', translations: { ja: 'リリース' }, link: `${repo}/releases` },
 						{ label: 'Contributing', translations: { ja: '開発に参加する' }, link: `${repo}/blob/main/CONTRIBUTING.md` },
 					],
-				},
-				{
-					label: 'Design',
-					translations: { ja: '設計' },
-					items: [{ autogenerate: { directory: 'design' } }],
 				},
 			],
 		}),

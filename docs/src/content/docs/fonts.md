@@ -1,0 +1,87 @@
+---
+title: Fonts
+description: The Japanese fonts that come with Ruqoku, how to choose the editor's font, and how to use system and imported fonts.
+---
+
+Ruqoku draws your text in a font you choose for each writing mode. It comes with eight Japanese fonts, so your text looks the same on any computer that runs Ruqoku. You can also use fonts installed on the computer, or import font files.
+
+## The bundled fonts
+
+| Font | Style | Weights |
+|---|---|---|
+| Noto Serif JP | Mincho. The default for both writing modes. | Regular, Bold |
+| Noto Sans JP | Gothic | Regular, Bold |
+| Shippori Mincho | Mincho | Regular |
+| Zen Old Mincho | Mincho | Regular |
+| BIZ UDMincho | Mincho, a universal design face made for legibility | Regular |
+| BIZ UDGothic | Gothic, a universal design face made for legibility | Regular |
+| Zen Maru Gothic | Rounded Gothic | Regular |
+| Klee One | A handwritten style. Ruqoku treats it as a Mincho. | Regular |
+
+All of them are under the SIL Open Font License. **Help > About Ruqoku** lists them. On Linux, Ruqoku also brings Noto Color Emoji, which draws emoji in the interface when the system has no emoji font of its own.
+
+When a font lacks a character, Ruqoku draws that character with Noto Serif JP or Noto Sans JP. It tries the one of the same style first: Noto Serif JP for a Mincho, Noto Sans JP for a Gothic.
+
+## Choose the editor's font and size
+
+1. Open **Settings** with **Ctrl+,** and choose **Editor**.
+2. In **Settings for**, choose **Vertical** or **Horizontal**.
+3. Under **Font**, choose a font. The font list has three groups: **Bundled**, **Imported** and **System**. To narrow it, type part of a name in **Search fonts**.
+4. Set **Size** with the minus and plus buttons, from 10 to 48 px.
+
+The preview under **Font** shows 吾輩は猫である。「縦・横」 horizontally and vertically in the chosen font. Each writing mode keeps its own font and size. To go back to Noto Serif JP, choose **Reset to default** beside the font's name.
+
+To make the text bigger or smaller in one pane without changing the setting, press **Ctrl++**, **Ctrl+-** or **Ctrl+0**. A focus-mode preset can use its own font, or **Same as editor**. See [Focus mode](../focus-mode/).
+
+## Use a system font
+
+The **System** group lists the fonts installed on this computer. At first it lists only the families that hold every hiragana, katakana and JIS level-1 kanji. Turn on **Show all families** to list every family.
+
+Each family shows its styles, such as Regular or W3. Choose a style to use it. A style that Ruqoku can't read is greyed out with the reason. Ruqoku reads a system font where it is installed and never copies it.
+
+Ruqoku looks for system fonts when it starts and each time you open Settings. **Scanning system fonts…** shows while it looks, so a font you installed with Ruqoku open appears the next time you open Settings.
+
+## Checks on a new font
+
+When you choose a system font or import one, Ruqoku checks it and shows what it found in Settings:
+
+- **Missing characters will be drawn in the fallback font**: the font lacks some hiragana, katakana or JIS level-1 kanji.
+- **Punctuation and brackets will use the fallback font in vertical writing**: the font has no vertical forms.
+- **Glyphs will be centred in vertical writing**: the font has no vertical metrics.
+- **The instance matching the chosen style will be used**: the font is a variable font.
+
+The font still works. The messages tell you where it falls short.
+
+## Import a font
+
+Import a font file to use a font that isn't installed, or to keep a font even if the original file moves.
+
+1. Open **Settings** and choose **Fonts**.
+2. Choose **Add font…** and pick a `.ttf`, `.otf`, `.ttc` or `.otc` file.
+3. If the file holds several faces, a list of them appears. Clear the faces you don't want and choose **Import selected**.
+
+Ruqoku copies the file into its fonts folder and shows a notice that names the font. The font then appears in the **Imported** group of the font list, and in the list under **Fonts** with a preview. If Ruqoku can't import the file, the notice starts with **Could not import font:** and gives one of these reasons: **Permission denied**, **Cannot read font file**, **Not a valid font file** or **Font has no glyph outlines**.
+
+### Where imported fonts are kept
+
+Imported fonts are in the `fonts` folder of Ruqoku's settings folder:
+
+- Linux: `~/.config/ruqoku/fonts/`
+- macOS: `~/Library/Application Support/Ruqoku/fonts/`
+- Windows: `%APPDATA%\Ruqoku\fonts\`
+
+Ruqoku loads them when it starts. A file there that it can't read is skipped, with the notice **Skipped unreadable font file:** and the file's name.
+
+### Remove an imported font
+
+In **Settings > Fonts**, choose **Remove** beside the font. Ruqoku deletes its copy. If the editor used the font, the editor goes back to Noto Serif JP and a notice says so.
+
+## Fonts on another computer
+
+Your font choices belong to the application settings on this computer, not to the project. A project you open on another computer shows in that computer's fonts, and imported fonts don't travel with a project. For text that looks the same everywhere, choose a bundled font.
+
+If the settings name a system font that this computer lacks, Ruqoku shows **System font “…” is not installed; using the default font** and uses Noto Serif JP. If they name an imported font that is no longer in the fonts folder, the editor uses Noto Serif JP. The settings keep the font's name in both cases. Install or import the font, and Ruqoku uses it again.
+
+## The interface font
+
+Menus, buttons and dialogs use the system's interface font. Kana and kanji, which that font usually lacks, come from the bundled Noto Sans JP, so kanji keep their Japanese forms whatever the system's language. You can't choose another interface font. Its size follows the system's display scaling. See [Accessibility](../accessibility/).
