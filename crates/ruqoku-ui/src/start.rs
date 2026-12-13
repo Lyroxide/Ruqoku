@@ -4,6 +4,9 @@ use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement,
@@ -16,6 +19,7 @@ use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::{CreateError, Project, Template, WritingMode};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::settings::paths;
+use ruqoku_core::timestamp::Timestamp;
 use ruqoku_editor::Translate;
 
 use crate::actions::{OpenSettings, UserGuide};
@@ -235,6 +239,7 @@ impl StartScreen {
                 .aria_label(lang.t("new.mode"))
                 .into_any_element(),
             ))
+            .child(div().ui_small().text_color(c.muted).child(lang.t("start.storage")))
             .when_some(f.error.as_ref(), |d, (key, error)| {
                 let text = lang.t_args(key, &[("error", error)]);
                 d.child(widgets::readout("new-error", text, true).ui_body().text_color(c.danger))
@@ -260,28 +265,43 @@ impl StartScreen {
             .into_any_element()
     }
 
-    fn menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn recent_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let c = chrome(cx);
-        let first = self.recent.projects.is_empty();
-        let heading = lang.t(if first { "start.first" } else { "start.recent" });
-        let mut list = div().id("recent").flex().flex_col().gap_1().min_h_0().max_h(px(560.0)).overflow_y_scroll();
+        let today = Timestamp::now().local_date();
+        let mut list = div().id("recent").flex().flex_col().min_h_0().max_h(px(9. * 56.));
         for p in &self.recent.projects {
             let exists = RecentList::exists(p);
             let path = p.path.clone();
-            let opened = lang.format_timestamp(p.last_opened);
-            let mut row = div()
-                .id(SharedString::from(format!("recent-{}", p.path.display())))
-                .px_3()
-                .py_2()
-                .rounded(px(6.0))
+            let folder = match path.ancestors().nth(2) {
+                Some(base) if base.parent().is_some() => PathBuf::from("…").join(path.strip_prefix(base).unwrap()),
+                _ => path.clone(),
+            };
+            let day = p.last_opened.local_date();
+            let opened = if !exists {
+                lang.t("start.missing")
+            } else if day == today {
+                lang.t("date.today")
+            } else if Some(day) == today.previous_day() {
+                lang.t("start.yesterday")
+            } else {
+                lang.format_date(day.year(), day.month() as u8, day.day())
+            };
+            let tip = format!("{}\n{}", path.display(), lang.format_timestamp(p.last_opened));
+            let row = div()
+                .id(SharedString::from(format!("recent-{}", path.display())))
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .h(px(56.))
+                .rounded(px(6.))
                 .flex()
                 .items_center()
                 .gap_3()
                 .role(if exists { Role::Button } else { Role::Group })
                 .aria_label(p.title.clone())
-                .aria_description(if exists { p.path.display().to_string() } else { lang.t("start.missing") })
-                .flex_none()
+                .aria_description(if exists { tip.clone() } else { opened.clone() })
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .when(exists, |d| {
                     d.tab_index(0)
                         .focus_visible(|s| s.bg(c.selected).border_color(c.accent))
@@ -289,53 +309,115 @@ impl StartScreen {
                         .border_color(gpui_kit::transparent_black())
                         .cursor_pointer()
                         .hover(|d| d.bg(c.hover))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(StartEvent::Open(path.clone()))))
                 })
-                .when(!exists, |d| d.opacity(0.5))
+                .child(Icon::from(IconName::BookOpen).text_color(if exists { c.accent_text } else { c.muted }))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(
-                            div().ui_body().font_weight(gpui_kit::FontWeight::MEDIUM).truncate().child(p.title.clone()),
-                        )
-                        .child(div().ui_small().text_color(c.muted).truncate().child(p.path.display().to_string())),
+                        .child(widgets::strong(div().ui_body()).truncate().child(p.title.clone()))
+                        .child(div().ui_small().text_color(c.muted).truncate().child(folder.display().to_string())),
                 )
                 .child(
                     div()
+                        .flex_none()
                         .flex()
                         .flex_col()
                         .items_end()
                         .ui_small()
                         .text_color(c.muted)
-                        .child(lang.format_chars(p.manuscript_chars))
-                        .child(if exists { opened } else { lang.t("start.missing") }),
+                        .child(div().when(!exists, |d| d.text_color(c.danger)).child(opened))
+                        .child(lang.format_chars(p.manuscript_chars)),
                 );
-            if exists {
-                row = row.on_click(cx.listener(move |_, _, _, cx| cx.emit(StartEvent::Open(path.clone()))));
-            } else {
-                row = row.child(
-                    widgets::button(SharedString::from(format!("recent-rm-{}", p.path.display())))
-                        .small()
-                        .ghost()
-                        .label(lang.t("start.remove"))
-                        .on_click(cx.listener(move |s, _, _, cx| {
+            let path = p.path.clone();
+            let weak = cx.entity().downgrade();
+            let options = widgets::bar_icon(SharedString::from(format!("recent-menu-{}", path.display())))
+                .icon_tip(IconName::Ellipsis, lang.t_args("start.actions", &[("title", &p.title)]))
+                .dropdown_menu(move |menu, _, _| {
+                    let folder = path.clone();
+                    let path = path.clone();
+                    let weak = weak.clone();
+                    menu.when(exists, |menu| {
+                        menu.item(PopupMenuItem::new(lang.t("tree.reveal")).on_click(move |_, _, cx| {
+                            cx.reveal_path(&folder);
+                        }))
+                    })
+                    .item(PopupMenuItem::new(lang.t("start.remove")).on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |s, cx| {
                             s.recent.remove(&path);
                             let _ = s.recent.save();
                             menus::set_recent(&s.recent, cx);
                             cx.notify();
-                        })),
-                );
-            }
-            list = list.child(row);
+                        });
+                    }))
+                });
+            list = list.child(div().flex_none().flex().items_center().gap_2().child(row).child(options));
         }
+        // Keep the scrollbar outside the project menus' hit targets.
+        list.mr(px(-12.)).pr_3().overflow_y_scrollbar()
+    }
+
+    fn menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let c = chrome(cx);
+        let first = self.recent.projects.is_empty();
+        let sample = widgets::button("start-sample")
+            .outline()
+            .small()
+            .icon(IconName::FileText)
+            .label(lang.t("start.sample"))
+            .on_click(cx.listener(|s, _, window, cx| s.show_form(Template::Sample, window, cx)));
+        let projects = if first {
+            div()
+                .flex()
+                .items_center()
+                .gap_5()
+                .child(img(app::SHIOMACHI).flex_none().w(px(94.)).h(px(141.)).rounded(px(3.)).shadow_md())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(widgets::strong(div().ui_heading()).child(lang.t("sample.title")))
+                        .child(
+                            div()
+                                .w_full()
+                                .ui_title()
+                                .line_height(relative(1.45))
+                                .text_color(c.muted)
+                                .child(lang.t("sample.ticket_synopsis")),
+                        )
+                        .child(div().flex().child(sample)),
+                )
+        } else {
+            div()
+                .flex()
+                .min_h_0()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .h(scale::CONTROL)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .child(widgets::strong(div().ui_heading()).child(lang.t("start.recent")))
+                        .child(sample),
+                )
+                .child(self.recent_list(cx))
+        };
         let mincho = fonts_ui::ensure_gpui_family(&FamilyId::default_for(WritingMode::Vertical), cx);
         div()
             .min_h_0()
             .flex()
             .flex_col()
-            .gap_8()
+            .gap_6()
             .child(
                 div()
                     .flex_none()
@@ -380,46 +462,7 @@ impl StartScreen {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenDialog))),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .min_h_0()
-                    .flex_col()
-                    .gap_3()
-                    .border_t_1()
-                    .border_color(c.border)
-                    // As far under the rule as the buttons stand over it.
-                    .pt_8()
-                    .child(
-                        div()
-                            // A control's height, so its button stands as far
-                            // under the rule as the footer's controls do.
-                            .h(scale::CONTROL)
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_between()
-                            .child(widgets::strong(div().ui_heading()).child(heading))
-                            .child(
-                                widgets::button("start-sample")
-                                    .outline()
-                                    .small()
-                                    .icon(IconName::FileText)
-                                    .label(lang.t("start.sample"))
-                                    .on_click(
-                                        cx.listener(|s, _, window, cx| s.show_form(Template::Sample, window, cx)),
-                                    ),
-                            ),
-                    )
-                    .when(first, |d| {
-                        d.ui_body()
-                            .line_height(relative(1.7))
-                            .text_color(c.muted)
-                            .child(lang.t("start.intro"))
-                            .child(lang.t("start.storage"))
-                    })
-                    .when(!first, |d| d.child(list)),
-            )
+            .child(projects.border_t_1().border_color(c.border).pt_6())
             .into_any_element()
     }
 }
@@ -442,10 +485,7 @@ impl Render for StartScreen {
             .flex_col()
             .justify_center()
             .py_6()
-            // 32 px above the footer's rule, as above the recent projects'
-            // and under both: the intro's tall lines leave 4 px under their
-            // last ink.
-            .gap(px(28.0))
+            .gap_5()
             .child(match &self.form {
                 Some(form) => self.render_form(form, cx),
                 None => self.menu(cx),
@@ -458,8 +498,7 @@ impl Render for StartScreen {
                     .justify_between()
                     .border_t_1()
                     .border_color(c.border)
-                    // As far under the rule as the buttons stand over it.
-                    .pt_8()
+                    .pt_5()
                     .child(
                         widgets::button("start-guide")
                             .ghost()
@@ -489,10 +528,20 @@ impl Render for StartScreen {
 }
 
 pub(crate) fn screen(start: &Entity<StartScreen>, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
-    let c = chrome(cx);
+    let mut c = chrome(cx);
+    if c.dark {
+        c.bg = gpui_kit::rgb(0x1d1d1e).into();
+    }
     let view = window.viewport_size();
     let width = view.width.as_f32();
-    let side = (width * 0.48).min(view.height.as_f32() * 0.86).min(1080.).round();
+    let height = view.height.as_f32();
+    let side = (width * 0.35).min(height * 0.60).min(840.).round();
+    let gap = (width * 0.05).min(136.);
+    let column = (width * 0.39).clamp(430., 640.);
+    let margin = (width - side - column - gap) / 2.;
+    let maple = (margin + column * 0.18).clamp(0., height * 0.45);
+    let shore = (width / 3.).min(height * 0.42);
+    let mist: Hsla = gpui_kit::rgb(0xa3b5bf).into();
     // The main window's, so the bar holds still as a project opens.
     let title_bar = widgets::title_bar_with(
         menus::title_bar_start(window, cx),
@@ -505,16 +554,34 @@ pub(crate) fn screen(start: &Entity<StartScreen>, window: &mut Window, cx: &mut 
         div()
             .flex_1()
             .min_h_0()
+            .relative()
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
-            .gap(px((width * 0.055).min(128.)))
+            .gap(px(gap))
             .px_6()
-            .child(imprint(side, &c))
-            // Don't recheck the recent projects on disk with every brush frame.
+            .child(div().pb(px(shore * 0.38)).child(imprint(side, &c)))
+            .child(img(app::MAPLE).absolute().right_0().top_0().w(px(maple)).h(px(maple / 2.)).opacity(0.80))
+            .child(div().absolute().left_0().right_0().bottom_0().h(px(shore * 0.84)).bg(gpui_kit::linear_gradient(
+                180.,
+                gpui_kit::linear_color_stop(mist.opacity(0.), 0.),
+                gpui_kit::linear_color_stop(mist.opacity(if c.dark { 0.38 } else { 0.24 }), 1.),
+            )))
+            // Lay the translucent shore over the brush so its moving mask
+            // never cuts into the pine, even on a narrow window.
             .child(
-                div().w(px((width * 0.40).clamp(430., 640.))).h_full().min_w_0().child(widgets::panel(start, window)),
-            ),
+                img(app::SHORE)
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(shore))
+                    .object_fit(gpui_kit::ObjectFit::Fill)
+                    .opacity(if c.dark { 0.60 } else { 0.82 }),
+            )
+            // Don't recheck the recent projects on disk with every brush frame.
+            .child(div().w(px(column)).h_full().min_w_0().pb(px(shore * 0.23)).child(widgets::panel(start, window))),
     )
 }
 
@@ -648,6 +715,17 @@ fn language_on_the_start_screen_and_during_creation(cx: &mut gpui_kit::TestAppCo
     window.update(cx, |_, w, cx| title.update(cx, |s, cx| s.set_value("Draft", w, cx))).unwrap();
     choose(cx, Lang::Ja);
     assert_eq!(title.read_with(cx, |s, _| s.value().to_string()), "Draft");
+    // The language switch must remain reachable with a scrolling list, too.
+    window
+        .update(cx, |s, w, cx| {
+            s.cancel(w, cx);
+            for i in 0..ruqoku_core::recent::MAX_RECENT {
+                s.recent.touch(&dir.path().join(i.to_string()), "Draft", Some(i));
+            }
+        })
+        .unwrap();
+    choose(cx, Lang::En);
+    choose(cx, Lang::Ja);
     queue.flush(Duration::from_secs(5)).unwrap();
     assert_eq!(AppSettings::load_from(&path).0.language, Some(Lang::Ja));
 }

@@ -707,6 +707,9 @@ struct AppAssets;
 /// and ink flecks from scripts/enso.py. The chrome uses just 刻.
 pub(crate) const SEAL: &str = "ruqoku/logo.svg";
 pub(crate) const ENSO: &str = "ruqoku/enso.svgz";
+pub(crate) const SHORE: &str = "ruqoku/shore.webp";
+pub(crate) const MAPLE: &str = "ruqoku/maple.webp";
+pub(crate) const SHIOMACHI: &str = "ruqoku/shiomachi.webp";
 pub(crate) const SEAL_SPRAY: &str = "ruqoku/seal-spray.svg";
 pub const SEAL_MARK: &str = "ruqoku/seal-mark.svg";
 
@@ -724,6 +727,9 @@ impl AssetSource for AppAssets {
         let own: Option<&'static [u8]> = match path {
             SEAL => Some(include_bytes!("../../../docs/src/assets/logo.svg")),
             ENSO => Some(include_bytes!("../../../assets/icons/enso.svgz")),
+            SHORE => Some(include_bytes!("../../../assets/shore.webp")),
+            MAPLE => Some(include_bytes!("../../../assets/maple.webp")),
+            SHIOMACHI => Some(include_bytes!("../../../assets/shiomachi.webp")),
             SEAL_SPRAY => Some(include_bytes!("../../../assets/icons/seal-spray.svg")),
             SEAL_MARK => Some(include_bytes!("../../../assets/icons/ruqoku-mark.svg")),
             PANEL_LEFT => Some(include_bytes!("../../../assets/icons/panel-left.svg")),
@@ -941,7 +947,7 @@ mod tests {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path} is not bundled");
         }
-        for path in [SEAL, ENSO, SEAL_SPRAY] {
+        for path in [SEAL, ENSO, SEAL_SPRAY, SHORE, MAPLE, SHIOMACHI] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
         }
     }

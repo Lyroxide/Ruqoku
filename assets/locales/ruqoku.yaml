@@ -190,10 +190,8 @@ start.none: {en: "No recent projects", ja: "最近開いたプロジェクトは
 start.new: {en: "New project", ja: "新規プロジェクト"}
 start.open: {en: "Open project", ja: "プロジェクトを開く"}
 start.sample: {en: "Try the sample", ja: "サンプルを試す"}
-start.first: {en: "Your first project", ja: "はじめてのプロジェクト"}
-start.intro:
-  en: "Start with a blank manuscript or a web novel. For a short story with ruby, emphasis and planning notes, try an editable copy of Shiomachi Station."
-  ja: "白紙から書き始めるほか、章と話を用意したWeb小説のひな形も選べます。短編『潮待駅』のコピーで、ルビや傍点、あらすじの編集を試せます。"
+start.actions: {en: "Options for {title}", ja: "「{title}」の操作"}
+start.yesterday: {en: "Yesterday", ja: "昨日"}
 start.storage: {en: "Changes are saved automatically in the project folder you choose.", ja: "変更は指定したプロジェクトフォルダに自動保存されます。"}
 start.missing: {en: "Folder not found", ja: "フォルダが見つかりません"}
 start.remove: {en: "Remove from list", ja: "一覧から削除"}

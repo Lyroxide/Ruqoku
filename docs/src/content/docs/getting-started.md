@@ -11,7 +11,7 @@ This guide writes shortcuts for Windows and Linux. On macOS, read **Ctrl** as **
 
 ## Choose your language
 
-When Ruqoku starts for the first time, it shows the start screen in your system's language. **New project** and **Open project** are at the top. Below them are **Try the sample** and, once you have used Ruqoku, your recent projects.
+The start screen opens in your system's language. On your first visit, look for the cover of *Shiomachi Station* and **Try the sample** below **New project** and **Open project**. Later, **Try the sample** sits beside **Recent projects**.
 
 1. Look at the bottom right of the start screen. Next to a globe are **English** and **日本語**.
 2. Choose the language you want for the menus, buttons and messages. The start screen changes at once.
@@ -133,7 +133,9 @@ To leave the form, choose **Cancel** or press **Esc**. In the project, **Ctrl+N*
 
 ## Open a project
 
-The start screen lists your **Recent projects**. Each row shows the title, the folder, the number of characters in the manuscript, and when you last opened it. Click a row to open that project. If a project's folder has moved or gone, its row reads **Folder not found** and offers **Remove from list**.
+The start screen lists your **Recent projects**. Each row shows the title, folder, manuscript character count and date last opened. Hover over a row for the full path and opening time. Click the row to return to your story.
+
+Choose **…** beside a project to show its folder in your file manager or **Remove from list**. Removing an entry leaves its files alone. If the folder has moved or gone, the row reads **Folder not found** and only **Remove from list** is available.
 
 To open any other project, choose **Open project** or press **Ctrl+O**. Pick the project folder, or the `project.ruqoku` file inside it. **File > Open recent** lists the same recent projects as the start screen. [The project folder](../project-files/) describes what a project holds.
 
