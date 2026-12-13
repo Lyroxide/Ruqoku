@@ -428,6 +428,94 @@ fn split_and_close_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    let original = win.pane(cx, 0);
+    let area = win.bounds_of(cx, "tile-area");
+    let grip = win.bounds_of(cx, "pane-grip").center();
+    let at = |x, y| area.origin + point(area.size.width * x, area.size.height * y);
+    let drag = |cx: &mut TestAppContext, from, to, cancel| {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        win.with(cx, |w, cx| {
+            let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            frame(w, cx);
+            for position in [from + point(px(0.0), px(8.0)), to] {
+                let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
+                w.dispatch_event(moved.to_platform_input(), cx);
+                frame(w, cx);
+            }
+        });
+        let preview = win.bounds_of(cx, "tile-preview");
+        if cancel {
+            win.press(cx, "escape");
+        }
+        win.with(cx, |w, cx| {
+            let up = MouseUpEvent { button, position: to, modifiers, click_count: 1 };
+            w.dispatch_event(up.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+        win.with(cx, frame);
+        assert!(!win.shown(cx, "tile-preview"));
+        preview
+    };
+
+    drag(cx, grip, at(0.5, 0.9), true);
+    assert_eq!(win.panes(cx), [original.clone()]);
+    let left = drag(cx, grip, at(0.1, 0.5), false);
+    assert!(left.contains(&at(0.25, 0.5)) && !left.contains(&at(0.75, 0.5)));
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.a.clone())]);
+    assert_eq!(win.active(cx), 0);
+    assert_eq!(win.pane(cx, 1), original);
+    win.press(cx, "home");
+    assert_eq!(win.caret(cx, 1), (0, 9));
+
+    let copy = win.pane(cx, 0);
+    let top = drag(cx, grip, at(0.75, 0.1), false);
+    assert!(top.contains(&at(0.1, 0.25)), "the preview includes space freed by the move");
+    assert_eq!(win.panes(cx), [copy.clone(), original.clone()]);
+    assert_eq!(win.caret(cx, 0), (0, 0));
+    assert_eq!(win.caret(cx, 1), (0, 9));
+    drag(cx, grip, at(0.5, 0.75), false);
+    assert_eq!(win.panes(cx), [original.clone(), copy.clone()]);
+    assert_eq!(win.active(cx), 1);
+    win.press(cx, "ctrl-alt-shift-up");
+    assert_eq!(win.panes(cx), [copy, original]);
+    assert!(win.editor_focused(cx, 0));
+
+    let row = win.bounds_of(cx, Box::leak(format!("tr-{}", f.b).into_boxed_str())).center();
+    drag(cx, row, at(0.5, 0.25), false);
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())]);
+    win.press(cx, "ctrl-alt-shift-down alt-left");
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.a.clone())], "history travels with the pane");
+    win.press(cx, "ctrl-alt-shift-up");
+    drag(cx, row, at(0.95, 0.75), false);
+    let items = [Some(f.a.clone()), Some(f.a.clone()), Some(f.b.clone())];
+    assert_eq!(win.items(cx), items);
+    assert_eq!(win.active(cx), 2);
+    drag(cx, grip, at(0.5, 0.45), false);
+    assert_eq!(win.panes(cx).len(), MAX_PANES);
+    let full = win.panes(cx);
+    drag(cx, row, at(0.02, 0.1), false);
+    assert_eq!(win.panes(cx), full, "a refused split must not replace the pane under the pointer");
+    win.press(cx, "ctrl-w");
+    win.close(cx);
+    let win = open(cx, &f.root);
+    assert_eq!(win.items(cx), items);
+    assert_eq!(win.active(cx), 1);
+    win.press(cx, "ctrl-alt-right");
+    assert_eq!(win.active(cx), 2);
+    win.press(cx, "ctrl-alt-left");
+    assert_eq!(win.active(cx), 1);
+    win.press(cx, "ctrl-alt-up");
+    assert_eq!(win.active(cx), 0);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);

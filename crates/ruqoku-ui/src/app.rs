@@ -697,6 +697,10 @@ gpui_kit::assets::icon_assets!(
         Bookmark,
         Files,
         LayoutGrid,
+        GripVertical,
+        ArrowLeftRight,
+        Move,
+        Ban,
         ListTree,
         Trash,
         ZoomIn,
@@ -714,7 +718,7 @@ gpui_kit::assets::icon_assets!(
 );
 
 /// The components' icons, with the Lucide icons Ruqoku adds for image items
-/// and bookmarks (§12.2, §12.3), the pane's views, the trash, zoom and the
+/// and bookmarks (§12.2, §12.3), the pane's views and tiling, the trash, zoom and the
 /// outline's expand and collapse, the status bar's language, the cards'
 /// keywords, the stages of a status, the tree's new folder and its filter,
 /// leaving the project and a pane of several chosen items.

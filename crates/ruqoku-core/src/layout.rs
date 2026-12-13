@@ -22,7 +22,7 @@ pub enum Axis {
     Column,
 }
 
-/// A direction to move focus in (`Mod+Alt+Arrow`, PN-4).
+/// An edge for tiling or a direction to move focus in (PN-4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dir {
     Left,
@@ -101,23 +101,33 @@ impl<T> Node<T> {
         }
     }
 
-    fn split(self, i: usize, axis: Axis, new: &mut Option<T>) -> Node<T> {
+    fn leaves_mut<'a>(&'a mut self, out: &mut Vec<&'a mut Node<T>>) {
         match self {
-            Node::Pane(t) => match (i, new.take()) {
-                (0, Some(n)) => {
-                    Node::Split { axis, ratio: 0.5, first: Box::new(Node::Pane(t)), second: Box::new(Node::Pane(n)) }
-                }
-                (_, n) => {
-                    *new = n;
-                    Node::Pane(t)
-                }
-            },
-            Node::Split { axis: a, ratio, first, second } => {
+            Node::Pane(_) => out.push(self),
+            Node::Split { first, second, .. } => {
+                first.leaves_mut(out);
+                second.leaves_mut(out);
+            }
+        }
+    }
+
+    fn insert(self, i: usize, axis: Axis, before: bool, new: T) -> Node<T> {
+        match self {
+            Node::Pane(_) => {
+                let (a, b) = if before { (Node::Pane(new), self) } else { (self, Node::Pane(new)) };
+                Node::Split { axis, ratio: 0.5, first: Box::new(a), second: Box::new(b) }
+            }
+            Node::Split { axis: parent, ratio, first, second } => {
                 let k = first.count();
                 if i < k {
-                    Node::Split { axis: a, ratio, first: Box::new(first.split(i, axis, new)), second }
+                    Node::Split { axis: parent, ratio, first: Box::new(first.insert(i, axis, before, new)), second }
                 } else {
-                    Node::Split { axis: a, ratio, first, second: Box::new(second.split(i - k, axis, new)) }
+                    Node::Split {
+                        axis: parent,
+                        ratio,
+                        first,
+                        second: Box::new(second.insert(i - k, axis, before, new)),
+                    }
                 }
             }
         }
@@ -159,7 +169,11 @@ impl<T> Node<T> {
         match (path.split_first(), self) {
             (None, n) => Some(n),
             (Some((&side, rest)), Node::Split { first, second, .. }) => {
-                if side { second.at_mut(rest) } else { first.at_mut(rest) }
+                if side {
+                    second.at_mut(rest)
+                } else {
+                    first.at_mut(rest)
+                }
             }
             (Some(_), Node::Pane(_)) => None,
         }
@@ -220,15 +234,39 @@ impl<T> Layout<T> {
     /// there are already [`MAX_PANES`] panes or no pane `i`. Returns the new
     /// pane's number.
     pub fn split(&mut self, i: usize, axis: Axis, new: T) -> Result<usize, T> {
+        self.split_at(i, if axis == Axis::Row { Dir::Right } else { Dir::Down }, new)
+    }
+
+    /// Insert a new pane on any edge of an existing one.
+    pub fn split_at(&mut self, i: usize, edge: Dir, new: T) -> Result<usize, T> {
         if self.count() >= MAX_PANES || i >= self.count() {
             return Err(new);
         }
-        let mut new = Some(new);
-        self.root = self.root.take().map(|r| r.split(i, axis, &mut new));
-        match new {
-            Some(n) => Err(n),
-            None => Ok(i + 1),
+        let axis = match edge {
+            Dir::Left | Dir::Right => Axis::Row,
+            Dir::Up | Dir::Down => Axis::Column,
+        };
+        let before = matches!(edge, Dir::Left | Dir::Up);
+        self.root = self.root.take().map(|root| root.insert(i, axis, before, new));
+        Ok(if before { i } else { i + 1 })
+    }
+
+    /// Move a live pane to an edge of another, or swap their places for a
+    /// centre drop. Both indices refer to the layout before the move.
+    pub fn relocate(&mut self, from: usize, to: usize, edge: Option<Dir>) -> Option<usize> {
+        if from == to || from.max(to) >= self.count() {
+            return None;
         }
+        if let Some(edge) = edge {
+            let pane = self.remove(from)?;
+            let target = if from < to { to - 1 } else { to };
+            return self.split_at(target, edge, pane).ok();
+        }
+        let mut leaves = Vec::new();
+        self.root.as_mut()?.leaves_mut(&mut leaves);
+        let [a, b] = leaves.get_disjoint_mut([from, to]).ok()?;
+        std::mem::swap(*a, *b);
+        Some(to)
     }
 
     /// Removes pane `i`; its sibling takes the whole of their split. The
@@ -323,6 +361,31 @@ mod tests {
     }
 
     #[test]
+    fn tile_on_each_edge_and_reparent_at_capacity() {
+        let mut l = Layout::single('a');
+        assert_eq!(l.split_at(0, Dir::Left, 'b'), Ok(0));
+        assert_eq!(l.split_at(1, Dir::Up, 'c'), Ok(1));
+        assert_eq!(l.split_at(0, Dir::Down, 'd'), Ok(1));
+        assert_eq!(l.panes(), [&'b', &'d', &'c', &'a']);
+        l.set_ratio(&[], 0.35);
+        let rects = l.rects();
+        assert_eq!(l.relocate(0, 3, None), Some(3));
+        assert_eq!(l.rects(), rects);
+        assert_eq!(l.panes(), [&'a', &'d', &'c', &'b']);
+        assert_eq!(l.relocate(0, 2, Some(Dir::Right)), Some(2));
+        assert_eq!(l.panes(), [&'d', &'c', &'a', &'b']);
+        assert_eq!(l.rects()[0], Rect { x: 0.0, y: 0.0, w: 0.35, h: 1.0 });
+        assert_eq!(l.neighbour(2, Dir::Left), Some(1));
+        assert_eq!(l.relocate(3, 0, Some(Dir::Up)), Some(0));
+        assert_eq!(l.panes(), [&'b', &'d', &'c', &'a']);
+        let before = l.clone();
+        assert_eq!(l.relocate(0, 0, Some(Dir::Up)), None);
+        assert_eq!(l.relocate(1, 4, None), None);
+        assert_eq!(l.relocate(1, 4, Some(Dir::Left)), None);
+        assert_eq!(l, before);
+    }
+
+    #[test]
     fn removing_gives_the_space_to_the_sibling() {
         let mut l = Layout::single(1);
         l.split(0, Axis::Row, 2).unwrap();
@@ -354,7 +417,9 @@ mod tests {
         l.set_ratio(&[], 0.3);
         let s = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<Layout<u8>>(&s).unwrap(), l);
-        let row = |a: u8, b: &str| format!(r#"{{"split": {{"axis": "row", "ratio": 7.0, "first": {{"pane": {a}}}, "second": {b}}}}}"#);
+        let row = |a: u8, b: &str| {
+            format!(r#"{{"split": {{"axis": "row", "ratio": 7.0, "first": {{"pane": {a}}}, "second": {b}}}}}"#)
+        };
         let json = row(0, &row(1, &row(2, &row(3, r#"{"pane": 4}"#))));
         let bad: Layout<u8> = serde_json::from_str(&json).unwrap();
         assert_eq!(bad.count(), 5);

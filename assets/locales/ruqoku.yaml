@@ -228,6 +228,13 @@ save.copy_failed: {en: "Could not save the copy: {error}", ja: "コピーを保�
 # Workspace
 pane.no_document: {en: "Choose a document in the tree", ja: "ツリーから文書を選んでください"}
 pane.split_right: {en: "Split right", ja: "右に分割"}
+pane.drag: {en: "Drag to an edge to split or move, or to another pane’s center to swap", ja: "端へドラッグして分割・移動、別のペインの中央で入れ替え"}
+pane.duplicate: {en: "Split view", ja: "表示を分割"}
+pane.swap: {en: "Swap panes", ja: "入れ替え"}
+pane.move: {en: "Move pane", ja: "ペインを移動"}
+pane.open_new: {en: "New pane", ja: "新しいペイン"}
+pane.open_here: {en: "Open here", ja: "ここで開く"}
+pane.full: {en: "Four-pane limit", ja: "最大4ペイン"}
 pane.close: {en: "Close pane", ja: "ペインを閉じる"}
 doc.read_only: {en: "Read-only", ja: "読み取り専用"}
 doc.rewrite_utf8: {en: "Rewrite as UTF-8", ja: "UTF-8として書き直す"}
@@ -617,6 +624,10 @@ cmd.focus_pane_left: {en: "Focus pane to the left", ja: "左のペインへ移�
 cmd.focus_pane_right: {en: "Focus pane to the right", ja: "右のペインへ移動"}
 cmd.focus_pane_up: {en: "Focus pane above", ja: "上のペインへ移動"}
 cmd.focus_pane_down: {en: "Focus pane below", ja: "下のペインへ移動"}
+cmd.swap_pane_left: {en: "Swap with pane to the left", ja: "左のペインと入れ替え"}
+cmd.swap_pane_right: {en: "Swap with pane to the right", ja: "右のペインと入れ替え"}
+cmd.swap_pane_up: {en: "Swap with pane above", ja: "上のペインと入れ替え"}
+cmd.swap_pane_down: {en: "Swap with pane below", ja: "下のペインと入れ替え"}
 cmd.toggle_lock_pane: {en: "Lock or unlock pane", ja: "ペインの固定を切り替え"}
 cmd.go_back: {en: "Back in pane", ja: "ペインで戻る"}
 cmd.go_forward: {en: "Forward in pane", ja: "ペインで進む"}

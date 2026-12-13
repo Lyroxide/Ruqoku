@@ -46,7 +46,11 @@ Open a folder or select several items. **Ctrl+1** switches between editor and Co
 
 Use Cards to draft synopses. Grid follows the tree. Lanes groups cards by a field. Freeform lets you move cards without changing the manuscript order; use **Apply card order to manuscript** only when ready. In Cards, **Enter** adds a card and **Ctrl+Enter** opens one. Use Outline to scan totals and compare fields.
 
-**View > Split pane right** or **Split down** keeps a reference visible beside your draft. Up to four panes share the project. Switch with **Ctrl+Alt+arrow** and close the active pane with **Ctrl+W**. **Ctrl+P** finds a title. **Alt+Enter** in Quick open opens it in another pane.
+Drag a document from the tree to any edge of the editor to keep it beside your draft, or to the center to open it in place. To see two parts of the same draft, drag the dotted handle in its header to one of its own edges. The two views share edits but scroll independently.
+
+Drag the handle to another pane's edge to move there, or to its center to swap places. The outline previews the layout. **Esc** cancels the drop. Drag a divider to resize, or double-click it to give each side half the space.
+
+Up to four panes share the project. **View > Split pane right** and **Split down** also create panes. Switch with **Ctrl+Alt+arrow**, swap with **Ctrl+Alt+Shift+arrow** and close the active pane with **Ctrl+W**. **Ctrl+P** finds a title. **Alt+Enter** in Quick open opens it in another pane.
 
 ## Planning and research
 

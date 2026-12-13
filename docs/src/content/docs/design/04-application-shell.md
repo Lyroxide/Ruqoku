@@ -74,6 +74,8 @@ The sidebar has three tabs: **Tree**, **Collections** (§8.1) and **Search** (§
 - **PN-7** `Mod+W` closes the active pane. The last remaining pane cannot be closed. Closing a pane never discards text because all buffers are saved automatically.
 - **PN-8** A Cards or Outline pane has a toggle **"Open selection in other pane"** in its pane menu. When on, selecting a card or row opens that item in the neighbouring pane, so one pane can drive another.
 - **PN-9** Tab strips inside panes are not provided in v1 (D10).
+- **PN-10** Dragging a pane's header grip or title to its own edge duplicates the view there. An edge of another pane moves the live view there; the center swaps the two panes. A preview shows the resulting layout. Moving and swapping remain available at four panes. `Mod+Alt+Shift+Arrow` swaps with the neighbour in that direction, keeping focus on the moved pane.
+- **PN-11** Dropping tree items on an editor edge opens them in a new pane; a center drop opens them in place. Cards and Outline keep their own body drop targets.
 
 ## 4.5 Pane header
 

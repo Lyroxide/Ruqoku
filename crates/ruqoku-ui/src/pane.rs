@@ -44,7 +44,6 @@ use crate::notices::Notices;
 use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
-use crate::tree::DraggedItems;
 use crate::widgets::{self, HoverPill, IconButton};
 use gpui_kit::assets::IconName as AssetIcon;
 
@@ -76,6 +75,22 @@ pub enum PaneEvent {
     /// "Restore this version" was pressed in the compare view (SN-5).
     RestoreSnapshot { item: ItemId, snapshot: SnapshotId },
     ComparePresented(ComparePresentation),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DraggedPane(pub EntityId);
+
+// Collapse header groups as a tile narrows. The grip and menu stay reachable.
+const MODE_WIDTH: f32 = 280.0;
+const NAV_WIDTH: f32 = 420.0;
+const VIEW_NAME_WIDTH: f32 = 520.0;
+const INLINE_TOOLS_WIDTH: f32 = 740.0;
+
+impl Render for DraggedPane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // The workspace paints the projected layout instead of a cursor thumbnail.
+        Empty
+    }
 }
 
 /// The pane whose width slider is dragged; every pane's slider sees the drag.
@@ -169,6 +184,7 @@ pub struct Pane {
     outline_config: OutlineConfig,
     open_in_other: bool,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
     marked: bool,
     can_split: bool,
     can_close: bool,
@@ -272,6 +288,7 @@ impl Pane {
             outline_config,
             open_in_other: state.open_in_other,
             slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            bounds: Rc::new(Cell::new(Bounds::default())),
             marked: false,
             can_split: true,
             can_close: false,
@@ -284,6 +301,10 @@ impl Pane {
             content_subs: Vec::new(),
             _subs: subs,
         }
+    }
+
+    pub(crate) fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds.get()
     }
 
     /// The document shown, or in the Continuous view the one holding the
@@ -2238,6 +2259,24 @@ impl Pane {
     fn render_title(&self, read_only: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let c = chrome(cx);
+        let drag = DraggedPane(cx.entity_id());
+        let tip = lang.t("pane.drag");
+        let grip = div()
+            .id("pane-grip")
+            .debug_selector(|| "pane-grip".into())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(20.0))
+            .h(px(26.0))
+            .rounded(px(widgets::CONTROL_RADIUS))
+            .text_color(c.muted)
+            .hover(move |d| d.bg(c.hover).text_color(c.accent_text))
+            .cursor_grab()
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
+            .child(Icon::from(AssetIcon::GripVertical).small());
         let nav = |id: &'static str, icon: IconName, tip: String, enabled: bool, forward: bool, cx: &mut Context<Self>| {
             widgets::bar_icon(id).icon_tip(icon, tip).disabled(!enabled).on_click(cx.listener(
                 move |this, _, window, cx| {
@@ -2339,6 +2378,7 @@ impl Pane {
                 // header, standing out of its path and the view's controls.
                 widgets::strong(div())
                     .id("pane-title")
+                    .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
                     .ui_title()
                     .flex_shrink_0()
                     .min_w(px(40.0))
@@ -2368,10 +2408,11 @@ impl Pane {
             .flex()
             .items_center()
             .gap_1p5()
-            .min_w_0()
+            .min_w(px(20.0))
             .overflow_hidden()
             .ui_body()
-            .child(widgets::icon_run().child(back).child(forward))
+            .child(grip)
+            .when(self.bounds().size.width >= px(NAV_WIDTH), |d| d.child(widgets::icon_run().child(back).child(forward)))
             .when(!crumb_els.is_empty(), |d| {
                 // The first crumb's pill reaches back into the gap, so its
                 // word stands as far from the arrows as a lone subject's mark.
@@ -2554,7 +2595,7 @@ impl Pane {
             .rounded(px(widgets::CONTROL_RADIUS))
             .bg(fill)
             .icon(icon)
-            .child(names)
+            .when(self.bounds().size.width >= px(VIEW_NAME_WIDTH), |b| b.child(names))
             .accessibility_label(name)
             .tooltip(lang.t("pane.view"))
         .dropdown_caret(true)
@@ -3216,63 +3257,77 @@ impl Pane {
             // controls with its title, and comes forward under the pointer.
             // A step back, not so far that it reads as disabled.
             .when(behind, |d| d.opacity(0.9).hover(|d| d.opacity(1.0)));
-        let drop = cx.listener(|this, d: &DraggedItems, window, cx| {
-            this.focus(window, cx);
-            cx.emit(PaneEvent::Dropped(d.items.clone()));
-        });
+        let bounds = self.bounds.clone();
+        let view = cx.entity_id();
+        let root = root.overflow_hidden().child(
+            canvas(
+                move |b, window, _| {
+                    let previous = bounds.replace(b);
+                    let widths = [MODE_WIDTH, NAV_WIDTH, VIEW_NAME_WIDTH, INLINE_TOOLS_WIDTH];
+                    if widths.iter().any(|&w| (previous.size.width < px(w)) != (b.size.width < px(w))) {
+                        window.on_next_frame(move |_, cx| cx.notify(view));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+        let narrow = self.bounds().size.width < px(MODE_WIDTH);
         let (edge, band_bg) = (c.border, if behind { c.sidebar } else { c.bg });
         let band = move |header: Div| {
             div()
                 .relative()
                 .h(px(widgets::BAND))
                 .flex_none()
-                .px_3()
+                .px_1()
                 .border_b_1()
                 .border_color(edge)
                 .bg(band_bg)
-                .on_drop(drop)
-                .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
                 .child(header)
         };
 
-        if let PaneContent::Cards { view, .. } = &self.content {
-            let view = view.clone();
-            let title = self.render_title(false, cx);
-            let view_switch = self.view_switch(cx);
-            let controls = self.cards_controls(view.clone(), &c, cx);
-            // The view's tools share the header, parted from the view switch,
-            // so the cards start under one band instead of two.
-            let header = header.child(title).child(
+        // In a narrow tile keep the view tools available below the title
+        // instead of letting them push the grip and menu out of reach.
+        let tool_row = |tools: AnyElement| {
+            div()
+                .id("pane-tools")
+                .flex_none()
+                .h(px(widgets::BAND))
+                .flex()
+                .items_center()
+                .overflow_x_scroll()
+                .bg(band_bg)
+                .border_b_1()
+                .border_color(edge)
+                .child(tools)
+        };
+        let board = match &self.content {
+            PaneContent::Cards { view, .. } => {
+                Some((self.cards_controls(view.clone(), &c, cx), view.clone().into_any_element()))
+            }
+            PaneContent::Outline { view, .. } => {
+                Some((self.outline_controls(view.clone(), cx), view.clone().into_any_element()))
+            }
+            _ => None,
+        };
+        if let Some((controls, view)) = board {
+            let (inline, below) = if self.bounds().size.width < px(INLINE_TOOLS_WIDTH) {
+                (None, Some(tool_row(controls.into_any_element())))
+            } else {
+                (Some(controls), None)
+            };
+            let header = header.child(self.render_title(false, cx)).child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(controls)
-                    .child(header_rule(&c, true))
-                    .child(view_switch)
+                    .when_some(inline, |d, tools| d.child(tools).child(header_rule(&c, true)))
+                    .child(self.view_switch(cx))
                     .child(menu),
             );
-            return root.child(band(header)).child(body().child(view));
-        }
-
-        if let PaneContent::Outline { view, .. } = &self.content {
-            let view = view.clone();
-            let title = self.render_title(false, cx);
-            let view_switch = self.view_switch(cx);
-            let controls = self.outline_controls(view.clone(), cx);
-            let header = header.child(title).child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(controls)
-                    .child(header_rule(&c, true))
-                    .child(view_switch)
-                    .child(menu),
-            );
-            return root.child(band(header)).child(body().child(view));
+            return root.child(band(header)).children(below).child(body().child(view));
         }
 
         if let PaneContent::Compare { view, .. } = &self.content {
@@ -3288,7 +3343,7 @@ impl Pane {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when_some(mode_button, |d, b| d.child(b).child(header_rule(&c, false)))
+                    .when_some(mode_button.filter(|_| !narrow), |d, b| d.child(b).child(header_rule(&c, false)))
                     .child(view_switch)
                     .child(menu),
             );
@@ -3302,20 +3357,11 @@ impl Pane {
                 Viewer::Image(v) => v.update(cx, |v, cx| v.header_controls(!behind, cx)),
                 Viewer::Page(_) => None,
             };
+            let (inline, below) = if narrow { (None, controls.map(tool_row)) } else { (controls, None) };
             let header = header
                 .child(title)
-                .child(div().flex_none().flex().items_center().gap_2().children(controls).child(menu));
-            return root
-                .child(band(header))
-                .child(
-                    body()
-                        .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
-                            this.focus(window, cx);
-                            cx.emit(PaneEvent::Dropped(d.items.clone()));
-                        }))
-                        .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
-                        .child(view.into_any_element()),
-                );
+                .child(div().flex_none().flex().items_center().gap_2().children(inline).child(menu));
+            return root.child(band(header)).children(below).child(body().child(view.into_any_element()));
         }
 
         let Some(editor) = self.editor().cloned() else {
@@ -3349,11 +3395,6 @@ impl Pane {
                         .bg(c.surround)
                         .text_color(c.muted)
                         .ui_body()
-                        .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
-                            this.focus(window, cx);
-                            cx.emit(PaneEvent::Dropped(d.items.clone()));
-                        }))
-                        .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
                         .when(!blank, |d| d.child(message))
                         .when(blank, |d| d.child(
                             widgets::button("first-document").outline().icon(IconName::Plus)
@@ -3378,22 +3419,11 @@ impl Pane {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(self.mode_button(mode, cx))
-                .child(header_rule(&chrome(cx), false))
+                .when(!narrow, |d| d.child(self.mode_button(mode, cx)).child(header_rule(&chrome(cx), false)))
                 .child(view_switch)
                 .child(menu),
         );
-        root.child(band(header))
-            .children(find)
-            .child(
-                body()
-                    .on_drop(cx.listener(|this, d: &DraggedItems, window, cx| {
-                        this.focus(window, cx);
-                        cx.emit(PaneEvent::Dropped(d.items.clone()));
-                    }))
-                    .drag_over::<DraggedItems>(move |s, _, _, _| s.border_2().border_color(accent))
-                    .child(editor),
-            )
+        root.child(band(header)).children(find).child(body().child(editor))
     }
 }
 

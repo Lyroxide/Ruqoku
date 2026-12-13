@@ -3,6 +3,7 @@ mod documents;
 mod find;
 mod focus_mode;
 mod render;
+mod tiling;
 mod transfer;
 
 use std::collections::{HashMap, HashSet};
@@ -140,6 +141,7 @@ pub struct Workspace {
     inspect_source: InspectSource,
     inspect_result: Option<ItemId>,
     layout: Layout<Slot>,
+    tile_preview: Option<tiling::Tile>,
     active: usize,
     recovery: Vec<(RecoveredText, Entity<DiffView>)>,
     recovery_focus: FocusHandle,
@@ -292,6 +294,7 @@ impl Workspace {
             inspect_source: InspectSource::Pane,
             inspect_result: None,
             layout,
+            tile_preview: None,
             active: 0,
             recovery: Vec::new(),
             recovery_focus: cx.focus_handle(),
@@ -542,8 +545,8 @@ impl Workspace {
                     self.update_inspector(window, cx);
                 }
             }
-            PaneEvent::SplitRight => self.split(i, layout::Axis::Row, window, cx),
-            PaneEvent::SplitDown => self.split(i, layout::Axis::Column, window, cx),
+            PaneEvent::SplitRight => self.split(i, layout::Dir::Right, window, cx),
+            PaneEvent::SplitDown => self.split(i, layout::Dir::Down, window, cx),
             PaneEvent::Close => self.close_pane(i, window, cx),
             PaneEvent::Dropped(items) => {
                 self.active = i;
@@ -555,6 +558,7 @@ impl Workspace {
                     }
                 }
                 self.activated(window, cx);
+                self.save_state(cx);
             }
             PaneEvent::DroppedFiles(paths) => self.drop_pictures(pane, paths.clone(), window, cx),
             PaneEvent::SelectInTree(id) => self.tree.update(cx, |t, cx| t.select_and_show(id, cx)),
@@ -722,7 +726,7 @@ impl Workspace {
         }
         let n = self.layout.count();
         let target = (1..n).map(|k| (source + k) % n).find(|&i| !self.is_locked(i, cx)).or_else(|| {
-            match self.insert_pane(source, layout::Axis::Row, &PaneState::default(), false, window, cx) {
+            match self.insert_pane(source, layout::Dir::Right, &PaneState::default(), false, window, cx) {
                 Some(created) => {
                     if created <= self.active {
                         self.active += 1;
@@ -804,7 +808,7 @@ impl Workspace {
 
     fn split_keeping_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let before = window.focused(cx);
-        self.split(self.active, layout::Axis::Row, window, cx);
+        self.split(self.active, layout::Dir::Right, window, cx);
         if let Some(f) = before {
             f.focus(window, cx);
         }
@@ -855,7 +859,7 @@ impl Workspace {
     fn insert_pane(
         &mut self,
         i: usize,
-        axis: layout::Axis,
+        edge: layout::Dir,
         state: &PaneState,
         restore: bool,
         window: &mut Window,
@@ -866,17 +870,21 @@ impl Workspace {
         }
         let slot = make_slot(&self.project, &self.notices, state, self.state.cards, self.state.outline(), window, cx);
         let pane = slot.pane.clone();
-        let j = self.layout.split(i, axis, slot).ok()?;
+        let j = self.layout.split_at(i, edge, slot).ok()?;
         if restore {
             pane.update(cx, |p, cx| p.restore(state, window, cx));
         }
         Some(j)
     }
 
-    fn split(&mut self, i: usize, axis: layout::Axis, window: &mut Window, cx: &mut Context<Self>) {
+    fn split(&mut self, i: usize, edge: layout::Dir, window: &mut Window, cx: &mut Context<Self>) {
         let Some(from) = self.pane_at(i) else { return };
         let state = PaneState { locked: false, ..from.read(cx).state(cx) };
-        let Some(j) = self.insert_pane(i, axis, &state, true, window, cx) else { return };
+        let Some(j) = self.insert_pane(i, edge, &state, true, window, cx) else { return };
+        self.focus_tile(j, window, cx);
+    }
+
+    fn focus_tile(&mut self, j: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = j;
         self.activated(window, cx);
         if let Some(pane) = self.pane_at(j) {
@@ -1118,7 +1126,7 @@ impl Workspace {
                 if self.layout.count() >= MAX_PANES {
                     return;
                 }
-                self.split(self.active, layout::Axis::Row, window, cx);
+                self.split(self.active, layout::Dir::Right, window, cx);
                 self.active
             }
         };

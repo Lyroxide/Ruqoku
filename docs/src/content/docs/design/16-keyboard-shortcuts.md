@@ -33,6 +33,7 @@ title: "16. Keyboard shortcuts"
 | Split pane down | Pane | `Ctrl+Shift+\` | `Cmd+Shift+\` |
 | Close pane | Pane | `Ctrl+W` | `Cmd+W` |
 | Focus pane in direction | Global | `Ctrl+Alt+Arrow` | `Cmd+Option+Arrow` |
+| Swap pane in direction | Global | `Ctrl+Alt+Shift+Arrow` | `Cmd+Option+Shift+Arrow` |
 | Back / forward in pane | Pane | `Alt+Left` / `Alt+Right` | `Cmd+[` / `Cmd+]` |
 | Previous / next document | Pane | `Alt+PageUp` / `Alt+PageDown` | `Option+PageUp` / `Option+PageDown` |
 | Undo / redo | Editor, tree | `Ctrl+Z` / `Ctrl+Shift+Z`, `Ctrl+Y` | `Cmd+Z` / `Cmd+Shift+Z` |

@@ -134,7 +134,8 @@ impl Workspace {
     /// beside it, and an editor keeps its text to the part that is drawn.
     fn render_panes(&self, covered: f32, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let panes = div().flex_1().min_w_0().h_full().flex();
-        let root = self.render_node(self.layout.root(), Vec::new(), c, cx);
+        let node = self.render_node(self.layout.root(), Vec::new(), c, cx);
+        let root = self.tile_area(div().flex().size_full().child(node), covered, c, cx);
         if covered == 0.0 {
             return panes.child(root).into_any_element();
         }
@@ -456,6 +457,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.tile_preview = None;
+        }
         let c = chrome(cx);
         let focused = self.focus_mode.is_some();
         let remaining = motion::change("focus-transition", Some(focused), motion::PANEL, window, cx);
@@ -477,6 +481,14 @@ impl Render for Workspace {
         let replace = self.replace.as_ref().map(|r| r.preview.clone());
         div()
             .key_context(WORKSPACE)
+            .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" && ws.tile_preview.is_some() {
+                    cx.stop_active_drag(window);
+                    ws.tile_preview = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .track_focus(&self.focus)
             .on_action(cx.listener(|ws, _: &ToggleFocusMode, w, cx| ws.toggle_focus_mode(w, cx)))
             .on_action(cx.listener(|ws, _: &ShowFocusBar, w, cx| ws.show_focus_bar(w, cx)))
@@ -490,13 +502,17 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::save_now))
             .on_action(cx.listener(Self::toggle_tree))
-            .on_action(cx.listener(|ws, _: &SplitRight, window, cx| ws.split(ws.active, layout::Axis::Row, window, cx)))
-            .on_action(cx.listener(|ws, _: &SplitDown, window, cx| ws.split(ws.active, layout::Axis::Column, window, cx)))
+            .on_action(cx.listener(|ws, _: &SplitRight, window, cx| ws.split(ws.active, layout::Dir::Right, window, cx)))
+            .on_action(cx.listener(|ws, _: &SplitDown, window, cx| ws.split(ws.active, layout::Dir::Down, window, cx)))
             .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_pane(ws.active, window, cx)))
             .on_action(cx.listener(|ws, _: &FocusPaneLeft, w, cx| ws.focus_neighbour(layout::Dir::Left, w, cx)))
             .on_action(cx.listener(|ws, _: &FocusPaneRight, w, cx| ws.focus_neighbour(layout::Dir::Right, w, cx)))
             .on_action(cx.listener(|ws, _: &FocusPaneUp, w, cx| ws.focus_neighbour(layout::Dir::Up, w, cx)))
             .on_action(cx.listener(|ws, _: &FocusPaneDown, w, cx| ws.focus_neighbour(layout::Dir::Down, w, cx)))
+            .on_action(cx.listener(|ws, _: &SwapPaneLeft, w, cx| ws.swap_neighbour(layout::Dir::Left, w, cx)))
+            .on_action(cx.listener(|ws, _: &SwapPaneRight, w, cx| ws.swap_neighbour(layout::Dir::Right, w, cx)))
+            .on_action(cx.listener(|ws, _: &SwapPaneUp, w, cx| ws.swap_neighbour(layout::Dir::Up, w, cx)))
+            .on_action(cx.listener(|ws, _: &SwapPaneDown, w, cx| ws.swap_neighbour(layout::Dir::Down, w, cx)))
             .on_action(cx.listener(|ws, _: &ToggleLockPane, w, cx| {
                 ws.with_active(w, cx, |p, _, cx| {
                     let locked = !p.is_locked();
