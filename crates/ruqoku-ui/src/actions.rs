@@ -34,6 +34,7 @@ gpui_kit::actions!(
         EmptyTrash,
         Duplicate,
         ConvertItem,
+        ToggleLockDocument,
         CopyForPosting,
         CopyKakuyomu,
         CopyNarou,

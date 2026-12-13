@@ -54,6 +54,8 @@ pub enum StoreError {
     NameTaken,
     #[error("the item is not an image")]
     NotImage,
+    #[error("the document is locked")]
+    Locked,
 }
 
 impl StoreError {
@@ -79,6 +81,7 @@ impl StoreError {
             StoreError::EmptyName => "tree.error.empty_name",
             StoreError::NameTaken => "tree.error.name_taken",
             StoreError::NotImage => "tree.error.not_image",
+            StoreError::Locked => "tree.error.locked",
         }
     }
 }
@@ -117,6 +120,8 @@ pub enum MetaChange {
     RemoveKeyword(String),
     IncludeInExport(bool),
     IndentAssist(IndentAssist),
+    /// Locks a document's or folder's text, or unlocks it.
+    Locked(bool),
     Target(Option<DocumentTarget>),
     /// Gives each item a target of this many characters, keeping its upper
     /// limit where that is at or above the target. 0 clears the target.
@@ -537,6 +542,9 @@ impl Project {
                 return Err(StoreError::Changed);
             }
         }
+        if e.texts.iter().any(|t| t.kind == TextKind::Body && self.is_locked(&t.id)) {
+            return Err(StoreError::Locked);
+        }
         let ((), changed) = self.transact(|p| {
             for m in &e.members {
                 *p.manual_members_mut(&m.collection)? = m.target.clone();
@@ -757,6 +765,9 @@ impl Project {
                     return Err(StoreError::NotText);
                 }
             }
+            if matches!(change, MetaChange::Locked(_)) && !self.is_document(id) {
+                return Err(StoreError::NotText);
+            }
             let it = self.item_mut(id).ok_or(StoreError::NoSuchItem)?;
             match change.clone() {
                 MetaChange::Title(t) => it.title = t,
@@ -779,6 +790,7 @@ impl Project {
                 MetaChange::RemoveKeyword(k) => it.keywords.retain(|x| *x != k),
                 MetaChange::IncludeInExport(v) => it.include_in_export = v,
                 MetaChange::IndentAssist(v) => it.indent_assist = v,
+                MetaChange::Locked(v) => it.locked = v,
                 MetaChange::Target(t) => it.target = t,
                 MetaChange::TargetChars(n) => {
                     it.target = DocumentTarget::new(n, it.target.and_then(DocumentTarget::max_chars))
@@ -1044,6 +1056,9 @@ impl Project {
         if self.in_trash(id) {
             return Err(StoreError::InTrash);
         }
+        if it.locked {
+            return Err(StoreError::Locked);
+        }
         let kind = it.kind;
         let at = current.clamp(at);
         let (head, tail) = split_at(current, at);
@@ -1086,6 +1101,9 @@ impl Project {
             if self.in_trash(id) {
                 return Err(StoreError::InTrash);
             }
+        }
+        if plan.iter().any(|id| self.items[id].locked) {
+            return Err(StoreError::Locked);
         }
         Ok(plan)
     }
@@ -1669,6 +1687,9 @@ impl Project {
         if !it.kind.has_text() {
             return Err(StoreError::NotText);
         }
+        if it.locked {
+            return Err(StoreError::Locked);
+        }
         let title = it.title.clone();
         let mut op = Operation::journaled(&self.root, "restore_snapshot");
         self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &title, Some(Reason::Restore));
@@ -1706,9 +1727,10 @@ impl Project {
     /// Duplicates items with their descendants. Each copy goes
     /// directly after its original and is titled by `copy_title`; the
     /// copies of its descendants keep their titles. A copy keeps its
-    /// original's label, status, keywords and other properties, and takes
-    /// the texts given as (original, kind, text): the originals' texts as
-    /// they are now. Snapshots stay with the originals. One command, written
+    /// original's label, status, keywords and other properties, except a
+    /// lock: a copy is there to be edited. It takes the texts given as
+    /// (original, kind, text): the originals' texts as they are now.
+    /// Snapshots stay with the originals. One command, written
     /// as one operation; undo moves the copies to the trash. The outcome
     /// lists every copy in tree order; its subject is the first.
     pub fn duplicate(
@@ -1775,8 +1797,13 @@ impl Project {
             if r.title.is_some() && self.is_fixed_root(&r.id) {
                 return Err(StoreError::FixedRoot);
             }
-            if r.texts.iter().any(|(k, _, _)| *k == TextKind::Body) && !it.kind.has_text() {
-                return Err(StoreError::NotText);
+            if r.texts.iter().any(|(k, _, _)| *k == TextKind::Body) {
+                if !it.kind.has_text() {
+                    return Err(StoreError::NotText);
+                }
+                if it.locked {
+                    return Err(StoreError::Locked);
+                }
             }
         }
         let titles: Vec<String> = items.iter().map(|r| self.items[&r.id].title.clone()).collect();

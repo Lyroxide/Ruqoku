@@ -1836,6 +1836,80 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     assert_eq!(replaced, 1, "B was snapshotted before the replace");
 }
 
+#[gpui::test]
+fn a_locked_document_takes_no_edits_until_unlocked(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と犬", "犬");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    win.focus_pane(cx, 0);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockDocument), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert!(doc.read_with(cx, |m, _| m.buffer().is_locked()), "the command locks the document in the pane");
+    assert!(win.shown(cx, Box::leak(format!("tree-locked-{}", f.a).into_boxed_str())), "the tree marks it");
+    assert!(!win.shown(cx, Box::leak(format!("tree-locked-{}", f.b).into_boxed_str())));
+    assert!(win.shown(cx, "doc-locked"), "so does the pane's header");
+
+    win.press(cx, "end");
+    win.type_text(cx, "X");
+    win.press(cx, "backspace");
+    win.press(cx, "enter");
+    assert_eq!(text(cx, &doc), "猫と犬");
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let said = notices.read_with(cx, |n, cx| n.list().iter().filter(|n| n.text == cx.t("doc.locked_hint")).count());
+    assert_eq!(said, 1, "each refused key says why, in one notice");
+    win.press(cx, "ctrl-a");
+    win.press(cx, "ctrl-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("猫と犬"), "copying still works");
+    flush(cx, &win);
+    assert!(Project::open_unlocked(&f.root, Lang::En).unwrap().is_locked(&f.a), "the lock is saved");
+
+    win.click_on(cx, "doc-locked");
+    assert!(!doc.read_with(cx, |m, _| m.buffer().is_locked()), "the header's lock unlocks it");
+    assert!(!win.shown(cx, "doc-locked"));
+    win.focus_pane(cx, 0);
+    win.press(cx, "end");
+    win.type_text(cx, "X");
+    assert_eq!(text(cx, &doc), "猫と犬X");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.with(cx, frame);
+    let row = win.bounds_of(cx, Box::leak(format!("tr-{}", f.a).into_boxed_str())).center();
+    // For one document the menu runs New document, New folder, the three
+    // picture and web page items, Rename, Duplicate, Convert, then the lock.
+    let choose_lock = |cx: &mut TestAppContext, label: &str| {
+        win.with(cx, |w, cx| {
+            let (position, button) = (row, MouseButton::Right);
+            let down = MouseDownEvent { button, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            let up = MouseUpEvent { button, position, modifiers: Modifiers::default(), click_count: 1 };
+            w.dispatch_event(up.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+        win.with(cx, frame);
+        let json = win.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
+        assert!(json.contains(&format!("\"{label}\"")), "the menu offers {label}");
+        win.press(cx, &["down"; 9].join(" "));
+        win.press(cx, "enter");
+    };
+    choose_lock(cx, "Lock");
+    let project = win.project(cx);
+    assert!(project.read_with(cx, |m, _| m.project().is_locked(&f.a)));
+    assert!(!project.read_with(cx, |m, _| m.project().is_locked(&f.b)));
+    choose_lock(cx, "Unlock");
+    assert!(!project.read_with(cx, |m, _| m.project().is_locked(&f.a)));
+    win.close(cx);
+}
+
 fn tree_titles(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
     let project = win.project(cx);
     project.read_with(cx, |p, _| manuscript_titles(p.project()))

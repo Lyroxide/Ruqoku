@@ -18,6 +18,7 @@ pub struct Buffer {
     assist: AssistState,
     version: u64,
     read_only: bool,
+    locked: bool,
     outbox: Vec<Applied>,
     outbox_from: u64,
 }
@@ -88,6 +89,7 @@ impl Buffer {
             assist: AssistState::default(),
             version: 0,
             read_only,
+            locked: false,
             outbox: Vec::new(),
             outbox_from: 0,
         }
@@ -111,10 +113,20 @@ impl Buffer {
         self.version
     }
 
-    /// Opened read-only, because the file is not valid UTF-8: no method
-    /// changes the text.
+    /// Opened read-only, because the file is not valid UTF-8.
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Locked by the writer.
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Whether the text may change: neither read-only nor locked. When it
+    /// may not, no method but [`Self::reset`] changes it.
+    pub fn is_editable(&self) -> bool {
+        !self.read_only && !self.locked
     }
 
     /// Makes the steps recorded from now on members of `group`, for an
@@ -167,7 +179,7 @@ impl Buffer {
     /// A plan that changes no text only moves the assist state on.
     /// Returns the selection to show.
     pub fn run(&mut self, plan: Plan, before: Selection) -> Selection {
-        if self.read_only {
+        if !self.is_editable() {
             return before;
         }
         self.apply_all(&plan.event);
@@ -225,7 +237,7 @@ impl Buffer {
         before: Selection,
         f: impl FnOnce(&mut Document) -> (Vec<Change>, Selection, T),
     ) -> Option<T> {
-        if self.read_only {
+        if !self.is_editable() {
             return None;
         }
         let (changes, after, out) = f(&mut self.doc);
@@ -244,7 +256,7 @@ impl Buffer {
 
     /// Undoes the latest step of this document; returns the selection before it.
     pub fn undo(&mut self) -> Option<Selection> {
-        if self.read_only {
+        if !self.is_editable() {
             return None;
         }
         let step = self.history.undo(&mut self.doc)?;
@@ -266,7 +278,7 @@ impl Buffer {
 
     /// Redoes; the pending state is not restored.
     pub fn redo(&mut self) -> Option<Selection> {
-        if self.read_only {
+        if !self.is_editable() {
             return None;
         }
         let step = self.history.redo(&mut self.doc)?;
@@ -277,10 +289,14 @@ impl Buffer {
         Some(step.after)
     }
 
-    /// Whether the text may change, after a reload found the file valid
+    /// Whether the file reads as read-only, after a reload found it valid
     /// UTF-8 or not.
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
+    }
+
+    pub fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
     }
 
     /// Replaces the text from outside its own editing (reload, restore): the
@@ -354,6 +370,25 @@ mod tests {
         assert_eq!(b.doc().plain_text(), "あ");
         assert!(b.replace(StepKind::Paste, sel.range(), &[Paragraph::new("x")], InsertMode::Paste, sel).is_none());
         assert_eq!(b.take_delta(), None);
+    }
+
+    #[test]
+    fn a_lock_refuses_edits_and_undo_until_unlocked() {
+        let mut b = buffer(notation::read_document("あ"), false);
+        let sel = Selection::caret(b.doc().end());
+        b.replace(StepKind::Paste, sel.range(), &[Paragraph::new("い")], InsertMode::Paste, sel);
+        b.take_delta();
+        b.set_locked(true);
+        assert!(!b.is_editable() && !b.is_read_only());
+        let p = assists::on_insert(b.doc(), sel, "う", false, b.assist_state(), &AssistConfig::default());
+        b.run(p, sel);
+        assert!(b.replace(StepKind::Paste, sel.range(), &[Paragraph::new("x")], InsertMode::Paste, sel).is_none());
+        assert!(b.undo().is_none());
+        assert_eq!(b.doc().plain_text(), "あい");
+        assert_eq!(b.take_delta(), None);
+        b.set_locked(false);
+        assert!(b.undo().is_some());
+        assert_eq!(b.doc().plain_text(), "あ");
     }
 
     #[test]

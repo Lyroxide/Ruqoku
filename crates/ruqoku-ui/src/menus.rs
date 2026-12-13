@@ -163,6 +163,7 @@ const DOCUMENT_ITEMS: &[Entry] = &[
     Entry::Separator,
     cmd("cmd.duplicate", "ruqoku::Duplicate", || Box::new(Duplicate)),
     cmd("cmd.convert_item", "ruqoku::ConvertItem", || Box::new(ConvertItem)),
+    cmd("cmd.toggle_lock_document", "ruqoku::ToggleLockDocument", || Box::new(ToggleLockDocument)),
     cmd("cmd.tree_trash", "ruqoku::TreeTrash", || Box::new(TreeTrash)),
 ];
 

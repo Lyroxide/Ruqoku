@@ -70,8 +70,20 @@ impl EventEmitter<NoticeEvent> for Notices {}
 
 impl Notices {
     /// A message that goes by itself.
+    /// The same message again, as each key typed into a locked document
+    /// gives, keeps the one shown for longer rather than stacking up.
     pub fn text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.post_with(text.into(), Vec::new(), false, false, None, cx);
+        let text = text.into();
+        if let Some(last) = self.list.last_mut()
+            && last.text == text
+            && !last.error
+            && last.detail.is_empty()
+            && last.action.is_none()
+        {
+            last.linger = (!self.hovered).then(|| Self::linger(last.id, cx));
+            return;
+        }
+        self.post_with(text, Vec::new(), false, false, None, cx);
     }
 
     /// An error, shown until dismissed.

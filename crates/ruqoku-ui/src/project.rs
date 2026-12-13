@@ -692,6 +692,8 @@ impl ProjectModel {
         let title = self.title_of(id, cx);
         let sequence = self.project.sequence().clone();
         let model = cx.new(|_| DocModel::new(id.clone(), title, doc, invalid_utf8, config, sequence));
+        let locked = self.project.is_locked(id);
+        model.update(cx, |m, cx| m.set_locked(locked, cx));
         let item = id.clone();
         let sub = cx.subscribe(&model, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
             DocEvent::FirstEdit(before) => this.first_edit(&item, before.clone(), cx),
@@ -1251,12 +1253,16 @@ impl ProjectModel {
     }
 
     fn sync_docs(&mut self, cx: &mut Context<Self>) {
-        let updates: Vec<_> =
-            self.docs.iter().map(|(id, m)| (m.clone(), self.title_of(id, cx), self.config_for(id, cx))).collect();
-        for (m, title, config) in updates {
+        let updates: Vec<_> = self
+            .docs
+            .iter()
+            .map(|(id, m)| (m.clone(), self.title_of(id, cx), self.config_for(id, cx), self.project.is_locked(id)))
+            .collect();
+        for (m, title, config, locked) in updates {
             m.update(cx, |m, cx| {
                 m.set_title(title, cx);
                 m.set_config(config, cx);
+                m.set_locked(locked, cx);
             });
         }
     }

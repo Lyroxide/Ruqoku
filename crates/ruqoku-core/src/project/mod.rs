@@ -1103,6 +1103,11 @@ impl Project {
         self.items.get(id).is_some_and(|i| i.kind.has_text())
     }
 
+    /// Whether the writer locked the item's text.
+    pub fn is_locked(&self, id: &ItemId) -> bool {
+        self.items.get(id).is_some_and(|i| i.locked)
+    }
+
     /// Whether a pane can show an item: one with text or children, or an
     /// image or web page in its viewer, not the trash.
     pub fn opens_in_pane(&self, id: &ItemId) -> bool {

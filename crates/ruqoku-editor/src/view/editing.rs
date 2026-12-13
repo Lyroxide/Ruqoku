@@ -51,7 +51,7 @@ impl EditorView {
 
     fn collapse_cross_doc_selection_for_edit(&mut self, cx: &mut Context<Self>) -> Option<(usize, Selection)> {
         let (start, end) = (self.sel.start(), self.sel.end());
-        if self.read_only(start.src, cx) {
+        if self.refuses_edit(start.src, cx) {
             return None;
         }
         if start.src != end.src {
@@ -191,6 +191,11 @@ impl EditorView {
 
     fn step(&mut self, redo: bool, cx: &mut Context<Self>) {
         let srcs = self.history_turn(redo, cx);
+        // A step over several documents goes back whole or not at all.
+        if let Some(&src) = srcs.iter().find(|&&src| self.read_only(src, cx)) {
+            self.refuses_edit(src, cx);
+            return;
+        }
         let mut caret = None;
         for &src in &srcs {
             if let Some(s) = self.edit_doc(src, cx, |b| if redo { b.redo() } else { b.undo() })
@@ -314,7 +319,7 @@ impl EditorView {
             self.hint("span.one_document", cx);
             return None;
         };
-        (!self.read_only(src, cx)).then_some((src, sel))
+        (!self.refuses_edit(src, cx)).then_some((src, sel))
     }
 
     pub(super) fn ruby(&mut self, _: &Ruby, window: &mut Window, cx: &mut Context<Self>) {

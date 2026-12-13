@@ -2256,7 +2256,18 @@ impl Pane {
         .detach();
     }
 
-    fn render_title(&self, read_only: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Unlocks the document the caret is in, as its lock in the header offers.
+    fn unlock(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor() else { return };
+        let id = editor.read(cx).caret_source().read(cx).item().clone();
+        if let Err(e) = self.project.update(cx, |p, cx| {
+            p.command(cx, |s| s.set_meta(std::slice::from_ref(&id), MetaChange::Locked(false)))
+        }) {
+            self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
+        }
+    }
+
+    fn render_title(&self, read_only: bool, locked: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let c = chrome(cx);
         let drag = DraggedPane(cx.entity_id());
@@ -2418,6 +2429,18 @@ impl Pane {
                     .when_some(icon, |d, icon| d.child(icon.small().flex_none().text_color(c.muted)))
                     .child(title),
             )
+            // The lock stands by the title, as the tree's does, and opens it.
+            .when(locked, |d| {
+                d.child(
+                    div().flex_none().debug_selector(|| "doc-locked".into()).child(
+                        widgets::button("doc-locked")
+                            .ghost()
+                            .small()
+                            .icon_tip(AssetIcon::Lock, lang.t("doc.unlock_tip"))
+                            .on_click(cx.listener(|this, _, _, cx| this.unlock(cx))),
+                    ),
+                )
+            })
             .when(read_only, |d| {
                 d.child(
                     widgets::text_button("doc-read-only", lang.t("doc.read_only"))
@@ -3305,7 +3328,7 @@ impl Pane {
             } else {
                 (Some(controls), None)
             };
-            let header = header.child(self.render_title(false, cx)).child(
+            let header = header.child(self.render_title(false, false, cx)).child(
                 div()
                     .flex_none()
                     .flex()
@@ -3321,7 +3344,7 @@ impl Pane {
         if let PaneContent::Compare { view, .. } = &self.content {
             let view = view.clone();
             let mode = view.read(cx).keyboard_editor(cx).map(|e| e.read(cx).mode());
-            let title = self.render_title(false, cx);
+            let title = self.render_title(false, false, cx);
             let view_switch = self.view_switch(cx);
             let mode_button = mode.map(|m| self.mode_button(m, cx));
             let c = chrome(cx);
@@ -3340,7 +3363,7 @@ impl Pane {
 
         if let PaneContent::Viewer { view, .. } = &self.content {
             let view = view.clone();
-            let title = self.render_title(false, cx);
+            let title = self.render_title(false, false, cx);
             let controls = match &view {
                 Viewer::Image(v) => v.update(cx, |v, cx| v.header_controls(!behind, cx)),
                 Viewer::Page(_) => None,
@@ -3366,7 +3389,7 @@ impl Pane {
             } else {
                 lang.t("pane.no_document")
             };
-            let title = self.render_title(false, cx);
+            let title = self.render_title(false, false, cx);
             let view_switch = self.view_kind().is_some().then(|| self.view_switch(cx));
             return root
                 .child(band(
@@ -3391,13 +3414,14 @@ impl Pane {
                         )),
                 );
         };
-        let (mode, read_only) = {
+        let (mode, read_only, locked) = {
             let e = editor.read(cx);
-            (e.mode(), e.caret_source().read(cx).buffer().is_read_only())
+            let b = e.caret_source().read(cx).buffer();
+            (e.mode(), b.is_read_only(), b.is_locked())
         };
         let find = self.render_find(cx);
         let view_switch = self.view_switch(cx);
-        let title = self.render_title(read_only, cx);
+        let title = self.render_title(read_only, locked, cx);
         // The writing direction leads the view switch, so the switch keeps
         // its place by the menu in views that have no direction. A rule
         // parts the two, which are alike in shape but not in kind.

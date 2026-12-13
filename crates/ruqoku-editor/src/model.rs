@@ -114,6 +114,14 @@ impl DocModel {
         }
     }
 
+    /// Locks the text, or unlocks it, as the writer set it on the item.
+    pub fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
+        if self.buffer.is_locked() != locked {
+            self.buffer.set_locked(locked);
+            cx.notify();
+        }
+    }
+
     /// Ends the open typing group: caret movement, focus change.
     pub fn close_group(&mut self) {
         self.buffer.close_group();

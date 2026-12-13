@@ -288,6 +288,8 @@ pub struct Item {
     pub created: Option<Timestamp>,
     pub include_in_export: bool,
     pub indent_assist: IndentAssist,
+    /// The text can't change, by the writer's choice, until they unlock it.
+    pub locked: bool,
     /// A label of the manifest, by ID.
     pub label: Option<String>,
     /// A status of the manifest, by ID.
@@ -324,6 +326,7 @@ impl Item {
             created: Some(Timestamp::now()),
             include_in_export: true,
             indent_assist: IndentAssist::Default,
+            locked: false,
             label: None,
             status: None,
             keywords: Vec::new(),
@@ -373,6 +376,11 @@ impl Item {
         }
         if self.kind.has_text() {
             d["indent_assist"] = value(util::name_of(&self.indent_assist));
+        }
+        if self.locked {
+            d["locked"] = value(true);
+        } else {
+            d.remove("locked");
         }
         match self.target {
             Some(t) => {
@@ -513,6 +521,7 @@ impl Item {
             created: Timestamp::from_toml(d.get("created")),
             include_in_export: d.get("include_in_export").and_then(|v| v.as_bool()).unwrap_or(true),
             indent_assist: str_of("indent_assist").as_deref().and_then(util::from_name).unwrap_or_default(),
+            locked: d.get("locked").and_then(|v| v.as_bool()).unwrap_or(false),
             label: str_of("label"),
             status: str_of("status"),
             keywords,

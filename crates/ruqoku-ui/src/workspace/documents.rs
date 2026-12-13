@@ -356,4 +356,15 @@ impl Workspace {
         }
         cx.notify();
     }
+
+    /// Locks the documents and folders among `items`, or unlocks them when
+    /// every one is locked already.
+    pub(super) fn toggle_lock(&mut self, items: &[ItemId], cx: &mut Context<Self>) {
+        let Some((texts, lock)) = crate::tree::lock_change(self.project.read(cx).project(), items) else { return };
+        let r = self.project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(&texts, MetaChange::Locked(lock))));
+        if let Err(e) = r {
+            self.refused(e, cx);
+        }
+        cx.notify();
+    }
 }

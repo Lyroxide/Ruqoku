@@ -697,6 +697,50 @@ fn split_and_its_undo() {
 }
 
 #[test]
+fn a_lock_is_kept_and_refuses_what_would_rewrite_the_text() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "一\n二");
+    let b = written(&mut p, "B", "三");
+    let ms = p.manifest().manuscript.clone();
+    assert_eq!(p.set_meta(std::slice::from_ref(&ms), MetaChange::Locked(true)), Err(StoreError::NotText));
+    p.split(&b, &doc("三"), Pos::new(0, 0), "B 2").unwrap();
+    p.set_meta(&[a.clone(), b.clone()], MetaChange::Locked(true)).unwrap();
+    assert!(p.is_locked(&a) && p.is_locked(&b));
+    let q = reopen(&p);
+    assert!(q.is_locked(&a), "the lock is written with the item");
+
+    assert_eq!(p.split(&a, &doc("一\n二"), Pos::new(1, 0), "A 2"), Err(StoreError::Locked));
+    assert_eq!(p.merge_plan(std::slice::from_ref(&a)), Err(StoreError::Locked));
+    let snap = p.take_snapshot(&a, &doc("一\n二"), SnapshotKind::Manual, "s", None);
+    let snap = p.snapshots(&a).read(&snap.id).unwrap();
+    assert_eq!(p.restore_snapshot(&a, &doc("一\n二"), snap), Err(StoreError::Locked));
+    let body_of_a = Replacement {
+        id: a.clone(),
+        title: None,
+        texts: vec![(TextKind::Body, Text::Body(doc("一\n二")), Text::Body(doc("一\n三")))],
+    };
+    assert_eq!(p.replace_in_project(std::slice::from_ref(&body_of_a)), Err(StoreError::Locked));
+    let title_of_a = Replacement { id: a.clone(), title: Some("甲".into()), texts: vec![] };
+    p.replace_in_project(std::slice::from_ref(&title_of_a)).unwrap();
+    assert_eq!(titles(&p, &ms)[0], "甲", "the title is not the text");
+    assert_eq!(body(&reopen(&p), &a), "一\n二");
+
+    // Undo takes the steps back in order: the rename, then the lock.
+    p.undo().unwrap().unwrap();
+    p.undo().unwrap().unwrap();
+    assert!(!p.is_locked(&a));
+    let dup = p.duplicate(std::slice::from_ref(&a), &[], |it| format!("{} copy", it.title)).unwrap();
+    assert!(!p.is_locked(&dup.subject.unwrap()), "a copy is there to be edited");
+    p.undo().unwrap().unwrap();
+
+    // A lock that never went on the undo stack, as one written by another
+    // program, still keeps an undone split from changing the text.
+    p.items.get_mut(&b).unwrap().locked = true;
+    assert_eq!(p.undo(), Some(Err(StoreError::Locked)));
+    assert_eq!(body(&reopen(&p), &b), "");
+}
+
+#[test]
 fn undo_checks_texts() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "一二");

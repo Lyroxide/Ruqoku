@@ -118,7 +118,7 @@ Restore a snapshot in either of these ways:
 - Click **Restore this snapshot** on its row in the **Snapshots** tab.
 - In the compare view, click **Restore this version**. When you compare two snapshots, choose **Restore older** or **Restore newer**.
 
-Before the text is replaced, Ruqoku takes an automatic snapshot of the current text, named **Before restoring a snapshot**. Nothing is lost.
+Before the text is replaced, Ruqoku takes an automatic snapshot of the current text, named **Before restoring a snapshot**. Nothing is lost. A [locked document](../project-tree/) can't be restored until you unlock it.
 
 After a restore, the notice says **Snapshot restored**. The **Snapshots** tab shows the same message with **Undo restore**. Click it to put back the text you had. You can also move the keyboard to the tree and press **Ctrl+Z**.
 

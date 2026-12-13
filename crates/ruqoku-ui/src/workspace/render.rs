@@ -585,6 +585,10 @@ impl Render for Workspace {
                 let items = ws.subject(false, w, cx);
                 ws.convert_items(items, cx);
             }))
+            .on_action(cx.listener(|ws, _: &ToggleLockDocument, w, cx| {
+                let items = ws.subject(false, w, cx);
+                ws.toggle_lock(&items, cx);
+            }))
             .on_action(cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.toggle_continuous(w, cx)))
             .on_action(cx.listener(|ws, _: &ViewCards, w, cx| ws.view_cards(w, cx)))
             .on_action(cx.listener(|ws, _: &ViewOutline, w, cx| ws.view_outline(w, cx)))

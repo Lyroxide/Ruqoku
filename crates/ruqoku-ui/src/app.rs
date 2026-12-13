@@ -713,7 +713,8 @@ gpui_kit::assets::icon_assets!(
         FolderPlus,
         LogOut,
         ListChecks,
-        ListFilter
+        ListFilter,
+        Lock
     ]
 );
 
@@ -721,7 +722,7 @@ gpui_kit::assets::icon_assets!(
 /// and bookmarks, the pane's views and tiling, the trash, zoom and the
 /// outline's expand and collapse, the status bar's language, the cards'
 /// keywords, the stages of a status, the tree's new folder and its filter,
-/// leaving the project and a pane of several chosen items.
+/// leaving the project, a pane of several chosen items and a locked document.
 struct AppAssets;
 
 /// The start screen uses the whole seal (scripts/logo.py) and the brush

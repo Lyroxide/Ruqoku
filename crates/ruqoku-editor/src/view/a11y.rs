@@ -180,7 +180,7 @@ impl EditorView {
             window,
             label: SharedString::from(model.title().to_string()),
             vertical: self.mode == WritingMode::Vertical,
-            read_only: model.buffer().is_read_only(),
+            read_only: !model.buffer().is_editable(),
         })
     }
 }

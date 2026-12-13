@@ -313,7 +313,15 @@ impl EditorView {
     }
 
     fn read_only(&self, src: usize, cx: &App) -> bool {
-        self.sources[src].model.read(cx).buffer().is_read_only()
+        !self.sources[src].model.read(cx).buffer().is_editable()
+    }
+
+    /// Whether an edit of `src` is refused; a locked document says why.
+    fn refuses_edit(&mut self, src: usize, cx: &mut Context<Self>) -> bool {
+        if self.sources[src].model.read(cx).buffer().is_locked() {
+            self.hint("doc.locked_hint", cx);
+        }
+        self.read_only(src, cx)
     }
 
     fn follow(&mut self, src: usize, delta: &Delta, cx: &App) {
@@ -590,7 +598,7 @@ impl EditorView {
             return;
         }
         let m = self.model(src).read(cx);
-        if m.buffer().is_read_only() || para >= m.doc().len() {
+        if !m.buffer().is_editable() || para >= m.doc().len() {
             return;
         }
         let local = self.sel_in(src).unwrap_or(Selection::caret(Pos::new(para, 0)));

@@ -3,7 +3,7 @@ title: The project tree
 description: Create, open, move, split, merge and delete the documents and folders of a project in the tree.
 ---
 
-The tree on the left of the window holds every item in your project: documents, folders, pictures and web pages. Its order is the order of your story. This page covers how to create, open, select, move, split, merge and delete items. Press **Ctrl+Shift+L** or choose **View > Show or hide the tree** to show or hide it.
+The tree on the left of the window holds every item in your project: documents, folders, pictures and web pages. Its order is the order of your story. This page covers how to create, open, select, move, split, merge, lock and delete items. Press **Ctrl+Shift+L** or choose **View > Show or hide the tree** to show or hide it.
 
 ## Top-level folders hold everything else
 
@@ -117,6 +117,7 @@ Right-click a row to see what you can do with it. The menu shows only what appli
 | **Rename** | Edits the title in place |
 | **Duplicate** | Copies the items, as described below |
 | **Convert to folder**, **Convert to document** | Changes the kind of item |
+| **Lock**, **Unlock** | Keeps the text from changing, as described below |
 | **Label**, **Status** | Sets a label or status, or **None** |
 | **Add to collection** | Adds the items to a manual collection, or to a **New manual collection…** |
 | **Exclude from export with descendants**, **Include in export with descendants** | Sets whether export uses these documents |
@@ -134,11 +135,19 @@ Labels, statuses and collections are covered in [Planning](../planning/).
 
 Choose **Duplicate** from the context menu or **Document > Duplicate**. The copy appears directly after the original and is named like "Tomorrow's ticket (copy)". Everything under the item is copied too, with the same titles.
 
-The copies keep the label, status, keywords, custom fields and export setting. Snapshots stay with the original. Pictures and web pages can't be duplicated.
+The copies keep the label, status, keywords, custom fields and export setting, but not a lock. Snapshots stay with the original. Pictures and web pages can't be duplicated.
 
 ## Change a folder into a document
 
 Choose **Convert to folder** or **Convert to document** from the context menu, or **Document > Convert between folder and document**. Only the kind changes. The text and the items inside stay as they are.
+
+## Lock a document
+
+Lock a document you don't want to change by accident, such as a finished chapter. Choose **Lock** from the context menu or **Document > Lock or unlock document**. A lock appears at the end of its row in the tree and beside its title at the top of the pane.
+
+While a document is locked, you can read it, select its text and copy it, but typing, pasting, deleting and undo do nothing, and a notice says **Unlock this document to edit it**. Splitting, merging and restoring a snapshot refuse it, and **Replace in project** leaves its text alone. Its title, synopsis, notes, label and other fields can still change.
+
+To unlock it, choose **Unlock** from the context menu, or click the lock beside the title in the pane. A folder's own text locks the same way. Locking a folder doesn't lock the documents under it.
 
 ## Split a document in two
 
@@ -185,7 +194,7 @@ Ruqoku asks first and shows how many items and characters you are about to delet
 
 The tree has its own undo history, separate from the text. With the tree focused, press **Ctrl+Z** to undo the last change to the project's structure, and **Ctrl+Shift+Z** or **Ctrl+Y** to redo it.
 
-The history covers creating, renaming, moving, deleting and restoring items, splitting and merging, duplicating, importing, and changes to labels, statuses and other fields. **Ctrl+Z** in the Cards and Outline views uses the same history. It keeps the last 200 changes.
+The history covers creating, renaming, moving, deleting and restoring items, splitting and merging, duplicating, importing, and changes to labels, statuses, locks and other fields. **Ctrl+Z** in the Cards and Outline views uses the same history. It keeps the last 200 changes.
 
 - Undoing the creation of an item moves the item to the trash.
 - If an item has changed since, Ruqoku keeps it and says **The item has changed since, so this step cannot be undone**.

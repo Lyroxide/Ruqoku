@@ -193,7 +193,23 @@ impl Workspace {
     ) {
         let lang = cx.lang();
         let failed = read.iter().filter(|(_, bad)| *bad).count();
-        let texts: Vec<ItemText> = read.into_iter().map(|(t, _)| t).collect();
+        let mut texts: Vec<ItemText> = read.into_iter().map(|(t, _)| t).collect();
+        // A locked document keeps its text; its title, synopsis and notes
+        // still take their part.
+        let mut locked = 0;
+        {
+            let p = self.project.read(cx).project();
+            for t in texts.iter_mut().filter(|t| t.body.is_some() && p.is_locked(&t.id)) {
+                if rsearch::plan_replace(&matcher, &t.texts(), &fields, &with).body.is_some() {
+                    locked += 1;
+                }
+                t.body = None;
+            }
+        }
+        if locked > 0 {
+            let msg = lang.t_args("replace.locked", &[("n", &i18n::format_int(locked))]);
+            self.notices.update(cx, |n, cx| n.text(msg, cx));
+        }
         let items: Vec<PreviewItem> = {
             let p = self.project.read(cx).project();
             texts

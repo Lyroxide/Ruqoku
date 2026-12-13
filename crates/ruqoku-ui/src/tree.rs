@@ -1403,6 +1403,7 @@ impl TreeView {
                 .debug_selector(|| format!("tr-{id}"))
                 .role(Role::TreeItem)
                 .aria_label(display_title(it, lang))
+                .when(it.locked && it.kind.has_text(), |d| d.aria_description(lang.t("doc.locked")))
                 .aria_selected(selected)
                 .when(self.cursor.as_ref() == Some(&id), |d| d.aria_active_descendant())
                 .aria_level(depth + 1)
@@ -1447,6 +1448,16 @@ impl TreeView {
                     icon.small().text_color(lifted.unwrap_or(c.muted.opacity(0.75))).into_any_element()
                 })
                 .child(title)
+                // A lock at the row's end, in the muted ink of its other
+                // marks: the text can't change until it is unlocked.
+                .when(it.locked && it.kind.has_text(), |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| format!("tree-locked-{id}"))
+                            .flex_none()
+                            .child(Icon::from(gpui_kit::assets::IconName::Lock).small().text_color(c.muted)),
+                    )
+                })
                 .when_some(badge, |d, b| match b {
                     RowBadge::Text(text) => {
                         d.child(div().flex_none().max_w(px(96.0)).truncate().ui_small().text_color(c.muted).child(text))
@@ -1657,6 +1668,13 @@ fn context_menu(
             act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Kind(ItemKind::Text), cx)),
         ));
     }
+    if let Some((ids, lock)) = lock_change(p, &targets) {
+        let label = lang.t(if lock { "tree.lock" } else { "tree.unlock" });
+        menu = menu.item(
+            widgets::menu_item(label, "ruqoku::ToggleLockDocument", cx)
+                .on_click(act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Locked(lock), cx))),
+        );
+    }
     if !root {
         let (tree, ids) = (tree.clone(), targets.clone());
         let pick = move |change: MetaChange, cx: &mut App| {
@@ -1837,6 +1855,15 @@ fn with_reason(label: String, cmd_id: &str, reason: Option<String>, cx: &App) ->
         })
         .disabled(true),
     }
+}
+
+/// What locking `items` does: the documents and folders among them, and
+/// whether they lock, or unlock because every one is locked already. None
+/// when no item has text.
+pub fn lock_change(p: &Project, items: &[ItemId]) -> Option<(Vec<ItemId>, bool)> {
+    let texts: Vec<ItemId> = items.iter().filter(|id| p.is_document(id)).cloned().collect();
+    let lock = texts.iter().any(|id| !p.is_locked(id));
+    (!texts.is_empty()).then_some((texts, lock))
 }
 
 fn with_descendants(p: &Project, ids: &[ItemId]) -> Vec<ItemId> {
