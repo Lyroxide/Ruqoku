@@ -436,6 +436,8 @@ settings.assists: {en: "Typing assists", ja: "入力補助"}
 settings.project: {en: "Project", ja: "プロジェクト"}
 settings.details: {en: "Details", ja: "作品情報"}
 settings.about: {en: "About", ja: "鏤刻について"}
+settings.preview: {en: "Preview", ja: "プレビュー"}
+settings.size_and_spacing: {en: "Size and spacing", ja: "サイズと間隔"}
 settings.team: {en: "Team", ja: "チーム"}
 settings.tree_label: {en: "Label colour", ja: "ラベルの色の表示"}
 settings.tree_label_icon: {en: "Icon", ja: "アイコン"}
@@ -1091,9 +1093,11 @@ fonts.search_placeholder: {en: "Search fonts", ja: "フォントを検索"}
 fonts.show_all_system: {en: "Show all families", ja: "すべてのファミリーを表示"}
 fonts.scanning: {en: "Scanning system fonts…", ja: "システムフォントを検索中…"}
 fonts.none_matching: {en: "No matching fonts", ja: "一致するフォントがありません"}
-fonts.preview_sample: {en: "吾輩は猫である。「縦・横」", ja: "吾輩は猫である。「縦・横」"}
-fonts.preview_horizontal: {en: "Horizontal", ja: "横"}
-fonts.preview_vertical: {en: "Vertical", ja: "縦"}
+fonts.preview_sample:
+  en: "｜吾輩《わがはい》は猫である。名前はまだ無い。\n　どこで生れたかとんと見当がつかぬ。\n「名前はまだ無いのか」\n「無い。吾輩はここで始めて人間というものを見た」"
+  ja: "｜吾輩《わがはい》は猫である。名前はまだ無い。\n　どこで生れたかとんと見当がつかぬ。\n「名前はまだ無いのか」\n「無い。吾輩はここで始めて人間というものを見た」"
+fonts.weight: {en: "Weight", ja: "ウェイト"}
+fonts.current: {en: "In use", ja: "使用中"}
 fonts.collection_title: {en: "Choose faces to import from {file}", ja: "{file} からインポートする書体を選択"}
 fonts.collection_import: {en: "Import selected", ja: "選択した書体をインポート"}
 fonts.import_ok: {en: "Imported {name}", ja: "「{name}」をインポートしました"}

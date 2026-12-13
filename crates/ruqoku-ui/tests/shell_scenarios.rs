@@ -4358,8 +4358,11 @@ fn the_comparison_follows_a_document_open_in_no_pane(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// An imported family is shown in its own typeface. A face is loaded once
+/// for every family made of its file, so an imported copy of a bundled
+/// font shares the bundled one's face.
 #[gpui::test]
-fn imported_fonts_preview_in_their_own_typeface(cx: &mut TestAppContext) {
+fn imported_fonts_show_in_their_own_typeface(cx: &mut TestAppContext) {
     use ruqoku_core::font::FamilyId;
 
     setup(cx);
@@ -4383,10 +4386,8 @@ fn imported_fonts_preview_in_their_own_typeface(cx: &mut TestAppContext) {
     let imported: Vec<FamilyId> =
         fonts.families().into_iter().map(|f| f.id).filter(|id| matches!(id, FamilyId::Imported(_))).collect();
     assert_eq!(imported.len(), 1, "{imported:?}");
-    assert!(
-        fonts.faces().iter().any(|f| f.family == imported[0]),
-        "the imported font is loaded for its preview line"
-    );
+    let shown = cx.update(|cx| ruqoku_ui::fonts_ui::ensure_gpui_family(&imported[0], cx)).expect("a face to draw it in");
+    assert!(fonts.faces().iter().any(|f| f.private_name == shown), "the settings drew it, so its face is loaded");
 }
 
 #[gpui::test]
@@ -4466,6 +4467,114 @@ fn click_unparked(cx: &mut TestAppContext, window: AnyWindowHandle, selector: &'
         frame(w, cx);
     })
     .unwrap();
+}
+
+/// A click on `selector` in `window`, and what it sets off.
+fn click_in(cx: &mut TestAppContext, window: AnyWindowHandle, selector: &'static str) {
+    click_unparked(cx, window, selector);
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
+}
+
+/// The system's fonts as a scan would find them, made of bundled files.
+fn system_fonts(cx: &mut TestAppContext) {
+    use ruqoku_text::{FontClass, SystemFontCatalogue, SystemFontEntry, SystemFontError};
+
+    let file = |name: &str| PathBuf::from(format!("{}/../../assets/fonts/{name}", env!("CARGO_MANIFEST_DIR")));
+    let entry = |family: &str, style: &str, weight: u16, path: &str| SystemFontEntry {
+        family: family.into(),
+        style: style.into(),
+        weight,
+        class: FontClass::Sans,
+        path: file(path),
+        face_index: 0,
+        named_instance: None,
+        is_variable: false,
+        has_jp_coverage: true,
+        readable: Ok(()),
+    };
+    let (regular, bold) = ("noto-sans-jp/NotoSansJP-Regular.otf", "noto-sans-jp/NotoSansJP-Bold.otf");
+    let entries = vec![
+        entry("Test Sans", "Light", 300, regular),
+        entry("Test Sans", "Regular", 400, regular),
+        entry("Test Sans", "Italic", 400, regular),
+        entry("Test Sans", "Bold", 700, bold),
+        entry("Test Solo", "Book", 400, "noto-serif-jp/NotoSerifJP-Regular.otf"),
+        SystemFontEntry { readable: Err(SystemFontError::PermissionDenied), ..entry("Test Locked", "", 400, regular) },
+    ];
+    cx.update(|cx| ruqoku_ui::fonts_ui::apply_system_catalogue(SystemFontCatalogue { entries }, None, cx));
+}
+
+fn search_fonts(cx: &mut TestAppContext, page: gpui_kit::WindowHandle<SettingsPage>, query: &str) {
+    let search = page.read_with(cx, |p, _| p.font_search().clone()).unwrap();
+    page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value(query, w, cx))).unwrap();
+    cx.run_until_parked();
+    cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
+}
+
+fn vertical_font(cx: &mut TestAppContext) -> ruqoku_core::font::FamilyId {
+    cx.read_global::<EditorConfig, _>(|c, _| c.settings().vertical.font.clone())
+}
+
+/// A system family is one row of the font list, and choosing it takes the
+/// style its name alone stands for. A family with more than one weight
+/// shows them under the list; one that can't be read can't be chosen.
+#[gpui::test]
+fn choosing_a_system_family_takes_its_regular_style(cx: &mut TestAppContext) {
+    use ruqoku_core::font::FamilyId;
+
+    let (_dir, page) = settings_alone(cx, 2400.0);
+    system_fonts(cx);
+    page.update(cx, |p, w, cx| p.show_fonts(w, cx)).unwrap();
+    let window: AnyWindowHandle = page.into();
+    let shown = |cx: &mut TestAppContext, selector| {
+        gpui_kit::VisualTestContext::from_window(window, cx).debug_bounds(selector).is_some()
+    };
+    search_fonts(cx, page, "Test");
+    assert!(!shown(cx, "row-font-weight"), "a bundled font has no weights to choose");
+
+    click_in(cx, window, "font-family-Test Sans");
+    assert_eq!(vertical_font(cx), FamilyId::system("Test Sans", Some("Regular")));
+    assert!(shown(cx, "row-font-weight"), "its weights show under the list");
+    // Light, Regular and Bold: the italic is not a weight.
+    assert!(shown(cx, "font-weight-2") && !shown(cx, "font-weight-3"));
+    click_in(cx, window, "font-weight-2");
+    assert_eq!(vertical_font(cx), FamilyId::system("Test Sans", Some("Bold")));
+
+    click_in(cx, window, "font-family-Test Solo");
+    assert_eq!(vertical_font(cx), FamilyId::system("Test Solo", Some("Book")));
+    assert!(!shown(cx, "row-font-weight"), "a family of one weight has none to choose");
+
+    click_in(cx, window, "font-family-Test Locked");
+    assert_eq!(vertical_font(cx), FamilyId::system("Test Solo", Some("Book")), "an unreadable family can't be chosen");
+}
+
+/// The Editor tab's sample is set out in the mode its settings are for,
+/// taller for vertical writing.
+#[gpui::test]
+fn the_editor_preview_follows_the_mode_switch(cx: &mut TestAppContext) {
+    use ruqoku_core::project::WritingMode;
+
+    let (_dir, page) = settings_alone(cx, 2400.0);
+    page.update(cx, |p, w, cx| p.show_fonts(w, cx)).unwrap();
+    cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
+    let window: AnyWindowHandle = page.into();
+    let preview = page.read_with(cx, |p, _| p.preview().clone()).unwrap();
+    let height = |cx: &mut TestAppContext| {
+        let b = gpui_kit::VisualTestContext::from_window(window, cx).debug_bounds("settings-preview").unwrap();
+        b.size.height.as_f32()
+    };
+    assert_eq!(preview.read_with(cx, |v, _| v.mode()), WritingMode::Vertical);
+    let tall = height(cx);
+
+    click_in(cx, window, "emode-1");
+    assert_eq!(preview.read_with(cx, |v, _| v.mode()), WritingMode::Horizontal);
+    assert!(height(cx) < tall, "across, the sample needs less height");
+    let focused = page.update(cx, |_, w, cx| preview.read(cx).focus_handle(cx).is_focused(w)).unwrap();
+    assert!(!focused, "the sample takes no keys");
+
+    click_in(cx, window, "emode-0");
+    assert_eq!(preview.read_with(cx, |v, _| v.mode()), WritingMode::Vertical);
 }
 
 /// "Check for updates" asks GitHub once per press, and only then, and

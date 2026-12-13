@@ -716,7 +716,8 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
             d = d.child(div().w(px(1.0)).h(px(h)).flex_none().when(shown, |d| d.bg(c.fg.opacity(0.14))));
         }
         prev_sel = Some(sel);
-        let b = button(SharedString::from(format!("{id}-{i}")));
+        let segment_id = format!("{id}-{i}");
+        let b = button(SharedString::from(segment_id.clone())).debug_selector(move || segment_id);
         let b = if page {
             segment(b.large().px_3().min_w(px(36.0)).when(cells, |b| b.px_0().w(px(40.0))), sel, cx)
                 .h(scale::PAGE_SEGMENT)

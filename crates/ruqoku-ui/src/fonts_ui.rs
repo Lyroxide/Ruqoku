@@ -3,9 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use gpui_kit::{
-    App, Context, Global, IntoElement, ParentElement, SharedString, Styled, Subscription, div, px,
-};
+use gpui_kit::{App, Context, Global, Subscription};
 
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
@@ -16,8 +14,6 @@ use ruqoku_text::{
     scan_imported_fonts, validate_file_face,
 };
 
-use crate::scale::TypeScale;
-use crate::theme::Chrome;
 
 /// Application-wide state for the background OS system-font catalogue and
 /// font startup/fallback notices.
@@ -221,54 +217,6 @@ pub fn ensure_gpui_family(id: &FamilyId, cx: &mut App) -> Option<String> {
     let private_name = fonts.face(face_id).private_name.clone();
     ruqoku_editor::config::register_pending_fonts(cx);
     Some(private_name)
-}
-
-/// Renders a Japanese preview line in both horizontal and vertical modes.
-pub fn render_dual_preview(c: &Chrome, family_override: Option<String>, lang: Lang) -> impl IntoElement {
-    let sample = lang.t("fonts.preview_sample");
-    let v_chars: Vec<String> = sample.chars().take(6).map(|ch| ch.to_string()).collect();
-    let mut horiz = div().ui_body().text_color(c.fg).child(sample);
-    let mut vert = div().flex().flex_col().items_center().ui_small().text_color(c.fg);
-    for ch in v_chars {
-        vert = vert.child(div().child(ch));
-    }
-    if let Some(fam) = family_override {
-        let fam = SharedString::from(fam);
-        horiz = horiz.font_family(fam.clone());
-        vert = vert.font_family(fam);
-    }
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .px_2()
-        .py_1()
-        .rounded(px(4.0))
-        .bg(c.sidebar)
-        .border_1()
-        .border_color(c.border)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.preview_horizontal")))
-                .child(horiz),
-        )
-        .child(
-            div()
-                .flex_none()
-                .pl_2()
-                .border_l_1()
-                .border_color(c.border)
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.preview_vertical")))
-                .child(vert),
-        )
 }
 
 /// Checks whether a path has one of the font extensions Add font accepts.

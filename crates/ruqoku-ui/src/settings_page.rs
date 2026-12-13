@@ -9,7 +9,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
     IntoElement, ParentElement, PathPromptOptions, Render, Role, ScrollHandle, SharedString,
@@ -29,7 +29,7 @@ use ruqoku_core::settings::{
 use ruqoku_core::targets::{ProjectTargets, SessionTarget, Weekday, WeekdaySet};
 use ruqoku_core::text::Strictness;
 use ruqoku_core::timestamp;
-use ruqoku_editor::{EditorConfig, Translate};
+use ruqoku_editor::{EditorConfig, EditorView, Translate};
 use ruqoku_editor::keymap::context::SETTINGS;
 use ruqoku_text::{
     FaceInfo, IssueSeverity, SystemFontEntry, faces_in_file, import_font_file, remove_imported_family,
@@ -46,6 +46,7 @@ use crate::value_settings::ValueSettings;
 use crate::widgets::{self, IconButton, KeyTipped};
 
 mod about;
+mod fonts;
 mod presets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +232,12 @@ pub struct SettingsPage {
     reveal_about: Rc<Cell<bool>>,
     font_search: Entity<InputState>,
     preset_font_search: Entity<InputState>,
+    font_scroll: gpui_kit::UniformListScrollHandle,
+    preset_font_scroll: gpui_kit::UniformListScrollHandle,
+    /// The font each font list last brought into sight.
+    fonts_revealed: std::collections::HashMap<&'static str, Option<FamilyId>>,
+    /// A sample of writing as the editor settings set it out.
+    preview: Entity<EditorView>,
     /// The focus-mode preset shown; `None`: the default one.
     preset: Option<String>,
     preset_editor: Option<presets::PresetEditor>,
@@ -455,6 +462,10 @@ impl SettingsPage {
             reveal_about: Rc::default(),
             font_search,
             preset_font_search,
+            font_scroll: gpui_kit::UniformListScrollHandle::new(),
+            preset_font_scroll: gpui_kit::UniformListScrollHandle::new(),
+            fonts_revealed: Default::default(),
+            preview: fonts::sample_view(WritingMode::Vertical, window, cx),
             preset: None,
             preset_editor: None,
             preset_error: None,
@@ -837,6 +848,7 @@ impl SettingsPage {
         }
         self.category = category;
         self.scroll.set_offset(point(px(0.0), px(0.0)));
+        self.fonts_revealed.clear();
         cx.notify();
     }
 
@@ -1419,301 +1431,6 @@ impl SettingsPage {
         }
     }
 
-    fn font_picker_entry(
-        &mut self,
-        c: &Chrome,
-        target: FontTarget,
-        current: Option<FamilyId>,
-        default: Option<FamilyId>,
-        cx: &mut Context<Self>,
-    ) -> Entry {
-        let lang = cx.lang();
-        let registry = cx.global::<EditorConfig>().engine().fonts.clone();
-        let families = registry.families();
-        let (search, pre) = match &target {
-            FontTarget::Mode(_) => (self.font_search.clone(), "font"),
-            FontTarget::Preset(_) => (self.preset_font_search.clone(), "pfont"),
-        };
-        let fq = search.read(cx).value().trim().to_string();
-        let editors = cx.global::<EditorConfig>().settings().appearance(self.mode).font.clone();
-        let current_label = match &current {
-            Some(id) => fonts_ui::display_family_id(id, &registry),
-            None => lang.t("focus.same_as_editor"),
-        };
-        let preview_family = fonts_ui::ensure_gpui_family(current.as_ref().unwrap_or(&editors), cx);
-        let is = |id: &FamilyId| current.as_ref() == Some(id);
-
-        let bundled: Vec<_> = families
-            .iter()
-            .filter(|f| matches!(f.id, FamilyId::Bundled(_)) && (fq.is_empty() || fuzzy::contains(&fq, &f.name)))
-            .cloned()
-            .collect();
-        let imported: Vec<_> = families
-            .iter()
-            .filter(|f| matches!(f.id, FamilyId::Imported(_)) && (fq.is_empty() || fuzzy::contains(&fq, &f.name)))
-            .cloned()
-            .collect();
-        let (sys_loading, sys_loaded, sys_families) = match cx.try_global::<SystemCatalogue>() {
-            Some(state) => {
-                let fams: Vec<_> = state
-                    .catalogue
-                    .families(self.show_all_system_fonts)
-                    .into_iter()
-                    .filter(|fam| {
-                        fq.is_empty()
-                            || fuzzy::contains(&fq, &fam.family)
-                            || fam.styles.iter().any(|st| fuzzy::contains(&fq, &st.style))
-                    })
-                    .collect();
-                (state.loading, state.loaded, fams)
-            }
-            None => (false, false, Vec::new()),
-        };
-
-        let mut font_terms = terms_of(&[
-            "settings.font",
-            "fonts.section.bundled",
-            "fonts.section.imported",
-            "fonts.section.system",
-            "fonts.show_all_system",
-        ]);
-        font_terms.extend(families.iter().map(|f| f.name.clone()));
-
-        let changed = current != default;
-        let reset_target = target.clone();
-        // Before the font's name, as in every other row, so the name stays on
-        // the page's edge.
-        let reset = changed.then(|| {
-            widgets::button(SharedString::from(format!("{pre}-reset")))
-                .ghost()
-                .large()
-                .icon_tip(IconName::Undo, lang.t("settings.reset"))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_font(&reset_target, default.clone(), cx)))
-        });
-
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(div().ui_page().child(lang.t("settings.font")))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children(reset)
-                    .child(div().ui_page().text_color(c.muted).child(current_label)),
-            );
-
-        let show_all_label = lang.t("fonts.show_all_system");
-        let show_all_id = format!("{pre}-show-all");
-        let show_all_switch = Self::toggle(&show_all_id, &show_all_label, self.show_all_system_fonts, cx, |this, v, cx| {
-            this.set_show_all_system_fonts(v, cx);
-        });
-        let controls = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div().flex_1().min_w_0().child(
-                    Self::field(&search).cleanable(true).prefix(Icon::new(IconName::Search).text_color(c.muted)),
-                ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().ui_body().text_color(c.muted).child(show_all_label))
-                    .child(show_all_switch),
-            );
-
-        let mut sections = div()
-            .id(SharedString::from(format!("{pre}-picker-list")))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .max_h(px(260.0))
-            .overflow_y_scroll();
-
-        if let FontTarget::Preset(_) = &target {
-            let t = target.clone();
-            sections = sections.child(
-                div().flex().child(
-                    widgets::button(SharedString::from(format!("{pre}-editor")))
-                        .small()
-                        .ghost()
-                        .selected(current.is_none())
-                        .label(lang.t("focus.same_as_editor"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_font(&t, None, cx))),
-                ),
-            );
-        }
-
-        if !bundled.is_empty() || fq.is_empty() {
-            let mut row = div().flex().flex_wrap().gap_1();
-            for (i, fam) in bundled.iter().enumerate() {
-                let (id, t) = (fam.id.clone(), target.clone());
-                row = row.child(
-                    widgets::button(SharedString::from(format!("{pre}-bundled-{i}")))
-                        .small()
-                        .ghost()
-                        .selected(is(&id))
-                        .label(fam.name.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_font(&t, Some(id.clone()), cx))),
-                );
-            }
-            sections = sections.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.section.bundled")))
-                    .child(row),
-            );
-        }
-
-        if !imported.is_empty() || fq.is_empty() {
-            let mut body = div().flex().flex_wrap().gap_1();
-            if imported.is_empty() {
-                body = body.child(div().ui_body().text_color(c.muted).child(lang.t("fonts.none_imported")));
-            } else {
-                let badge = lang.t("fonts.badge.imported");
-                for (i, fam) in imported.iter().enumerate() {
-                    let (id, t) = (fam.id.clone(), target.clone());
-                    body = body.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                widgets::button(SharedString::from(format!("{pre}-imported-{i}")))
-                                    .small()
-                                    .ghost()
-                                    .selected(is(&id))
-                                    .label(fam.name.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| this.set_font(&t, Some(id.clone()), cx))),
-                            )
-                            .child(
-                                div()
-                                    .px_1()
-                                    .rounded(px(3.0))
-                                    .bg(c.sidebar)
-                                    .border_1()
-                                    .border_color(c.border)
-                                    .ui_small()
-                                    .text_color(c.muted)
-                                    .child(badge.clone()),
-                            ),
-                    );
-                }
-            }
-            sections = sections.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.section.imported")))
-                    .child(body),
-            );
-        }
-
-        if !sys_families.is_empty() || fq.is_empty() || (sys_loading && !sys_loaded) {
-            let mut sys_body = div().flex().flex_col().gap_1();
-            if sys_loading && !sys_loaded {
-                sys_body = sys_body.child(div().ui_small().text_color(c.muted).child(lang.t("fonts.scanning")));
-            } else if sys_families.is_empty() {
-                sys_body = sys_body.child(div().ui_body().text_color(c.muted).child(lang.t("fonts.none_matching")));
-            } else {
-                for (fi, fam) in sys_families.iter().enumerate() {
-                    let mut style_row = div().flex().flex_wrap().items_center().gap_1();
-                    for (si, entry) in fam.styles.iter().enumerate() {
-                        let btn = match &entry.readable {
-                            Ok(()) => {
-                                let style_label =
-                                    if entry.style.is_empty() { entry.weight.to_string() } else { entry.style.clone() };
-                                let sel = matches!(
-                                    &current,
-                                    Some(FamilyId::System { family, style })
-                                    if family.eq_ignore_ascii_case(&entry.family)
-                                        && style.as_deref().is_none_or(|s| s.eq_ignore_ascii_case(&entry.style))
-                                );
-                                let (entry_click, t) = (entry.clone(), target.clone());
-                                widgets::button(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
-                                    .small()
-                                    .ghost()
-                                    .selected(sel)
-                                    .label(style_label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_system_font_entry(&t, entry_click.clone(), cx);
-                                    }))
-                            }
-                            Err(err) => {
-                                let reason = lang.t(err.key());
-                                let label = if entry.style.is_empty() {
-                                    reason
-                                } else {
-                                    format!("{} ({reason})", entry.style)
-                                };
-                                widgets::button(SharedString::from(format!("{pre}-sys-{fi}-{si}")))
-                                    .small()
-                                    .ghost()
-                                    .disabled(true)
-                                    .label(label)
-                            }
-                        };
-                        style_row = style_row.child(btn);
-                    }
-                    sys_body = sys_body.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(div().ui_small().child(fam.family.clone()))
-                            .child(style_row),
-                    );
-                }
-            }
-            sections = sections.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().ui_small().text_color(c.muted).child(lang.t("fonts.section.system")))
-                    .child(sys_body),
-            );
-        }
-
-        if !fq.is_empty() && bundled.is_empty() && imported.is_empty() && sys_families.is_empty() {
-            sections = sections.child(div().ui_body().text_color(c.muted).child(lang.t("fonts.none_matching")));
-        }
-
-        let validation =
-            self.font_validation.as_ref().map(|(name, issues)| Self::render_validation_banner(c, name, issues));
-
-        let element = div()
-            .id(SharedString::from(format!("row-{pre}")))
-            .role(Role::Group)
-            .aria_label(lang.t("settings.font"))
-            .px_4()
-            .py_3()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(header)
-            .child(fonts_ui::render_dual_preview(c, preview_family, lang))
-            .children(validation)
-            .child(controls)
-            .child(sections)
-            .into_any_element();
-
-        Entry { terms: font_terms, element }
-    }
-
     fn editor(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
@@ -1722,33 +1439,30 @@ impl SettingsPage {
         let ap = s.appearance(mode).clone();
         let def_ap = ModeAppearance::default_for(mode);
         let palettes: Vec<(Palette, String)> = Palette::ALL.iter().map(|p| (*p, lang.t(p.key()))).collect();
-        let mode_terms = terms_of(&[
-            "settings.mode_for",
-            "mode.vertical",
-            "mode.horizontal",
-            "settings.font",
-            "settings.size",
-            "settings.line_spacing",
-            "settings.letter_spacing",
-            "settings.line_length",
-            "settings.fit",
-        ]);
-        let font_entry =
-            self.font_picker_entry(c, FontTarget::Mode(mode), Some(ap.font.clone()), Some(def_ap.font.clone()), cx);
+        let modes_entry = Entry {
+            // The settings under it are this mode's, so a search for one
+            // keeps the switch in sight.
+            terms: terms_of(&[
+                "settings.mode_for",
+                "mode.vertical",
+                "mode.horizontal",
+                "settings.font",
+                "settings.size",
+                "settings.line_spacing",
+                "settings.letter_spacing",
+                "settings.line_length",
+                "settings.fit",
+            ]),
+            element: Self::row(
+                c,
+                "emode",
+                lang.t("settings.mode_for"),
+                Self::choice("emode", modes(lang), mode, cx, |this, m, cx| this.set_mode(m, cx)),
+            ),
+        };
+        let shown = vec![modes_entry, self.preview_entry(c)];
+        let font = self.font_entries(c, FontTarget::Mode(mode), Some(ap.font.clone()), Some(def_ap.font.clone()), cx);
         let main = vec![
-            Entry {
-                terms: mode_terms,
-                element: Self::row(
-                    c,
-                    "emode",
-                    lang.t("settings.mode_for"),
-                    Self::choice("emode", modes(lang), mode, cx, |this, m, cx| {
-                        this.mode = m;
-                        cx.notify();
-                    }),
-                ),
-            },
-            font_entry,
             Self::stepper_row(
                 c,
                 "settings.size",
@@ -1879,7 +1593,9 @@ impl SettingsPage {
             ),
         ];
         vec![
-            Group::untitled(main),
+            Group::untitled(shown),
+            Group::titled("settings.font", font),
+            Group::titled("settings.size_and_spacing", main),
             Group::titled("settings.palette", palette),
             Group::titled("settings.caret", caret),
             Group::titled("settings.imported_fonts", self.imported_fonts(c, cx)),
@@ -2794,36 +2510,32 @@ impl SettingsPage {
             let remove_label = lang.t("fonts.remove");
             for (i, fam) in imported.into_iter().enumerate() {
                 let id = fam.id.clone();
-                let preview_family = fonts_ui::ensure_gpui_family(&fam.id, cx);
+                let face = fonts_ui::ensure_gpui_family(&fam.id, cx);
                 let mut terms = terms_of(&["fonts.remove", "fonts.badge.imported"]);
                 terms.push(fam.name.clone());
                 out.push(Entry {
                     terms,
-                    element: div()
-                        .px_4()
-                        .py_3()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
+                    element: Self::line()
+                        .justify_between()
+                        .gap_4()
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_4()
-                                .child(div().min_w_0().ui_page().truncate().child(fam.name.clone()))
-                                .child(
-                                    widgets::button(SharedString::from(format!("font-remove-{i}")))
-                                        .large()
-                                        .ghost()
-                                        .icon(gpui_kit::assets::IconName::Trash)
-                                        .label(remove_label.clone())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.remove_imported_font(id.clone(), cx);
-                                        })),
-                                ),
+                                .min_w_0()
+                                .ui_title()
+                                .truncate()
+                                .when_some(face, |d, face| d.font_family(face))
+                                .child(fam.name.clone()),
                         )
-                        .child(fonts_ui::render_dual_preview(c, preview_family, lang))
+                        .child(
+                            widgets::button(SharedString::from(format!("font-remove-{i}")))
+                                .large()
+                                .ghost()
+                                .icon(gpui_kit::assets::IconName::Trash)
+                                .label(remove_label.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_imported_font(id.clone(), cx);
+                                })),
+                        )
                         .into_any_element(),
                 });
             }

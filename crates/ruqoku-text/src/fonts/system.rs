@@ -85,6 +85,44 @@ pub struct SystemFontFamily {
     pub styles: Vec<SystemFontEntry>,
 }
 
+impl SystemFontFamily {
+    /// The styles a writer can choose between by weight: the readable
+    /// upright ones, or every readable one where none is upright, lightest
+    /// first.
+    pub fn weights(&self) -> Vec<&SystemFontEntry> {
+        let readable = || self.styles.iter().filter(|e| e.is_readable());
+        let mut out: Vec<&SystemFontEntry> = readable().filter(|e| !is_slanted(&e.style)).collect();
+        if out.is_empty() {
+            out = readable().collect();
+        }
+        out.sort_by_key(|e| e.weight);
+        out
+    }
+
+    /// The style the family's name alone stands for: of its
+    /// [`weights`](Self::weights), the one nearest 400, "Regular" winning a
+    /// tie. `None` when no style can be read.
+    pub fn regular(&self) -> Option<&SystemFontEntry> {
+        self.weights()
+            .into_iter()
+            .min_by_key(|e| (e.weight.abs_diff(400), !e.style.eq_ignore_ascii_case("Regular")))
+    }
+
+    /// Why the family can't be used, when none of its styles can be read.
+    pub fn unusable(&self) -> Option<SystemFontError> {
+        if self.styles.iter().any(SystemFontEntry::is_readable) {
+            return None;
+        }
+        self.styles.iter().find_map(|e| e.readable.clone().err())
+    }
+}
+
+/// Whether a style's name says it leans.
+fn is_slanted(style: &str) -> bool {
+    let style = style.to_lowercase();
+    style.contains("italic") || style.contains("oblique")
+}
+
 /// The discovered system-font catalogue.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemFontCatalogue {
@@ -424,4 +462,62 @@ fn fontconfig_dirs() -> Vec<PathBuf> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(style: &str, weight: u16, readable: Result<(), SystemFontError>) -> SystemFontEntry {
+        SystemFontEntry {
+            family: "Test Sans".into(),
+            style: style.into(),
+            weight,
+            class: FontClass::Sans,
+            path: PathBuf::from("/fonts/test.otf"),
+            face_index: 0,
+            named_instance: None,
+            is_variable: false,
+            has_jp_coverage: true,
+            readable,
+        }
+    }
+
+    fn family(styles: Vec<SystemFontEntry>) -> SystemFontFamily {
+        SystemFontFamily { family: "Test Sans".into(), class: FontClass::Sans, has_jp_coverage: true, styles }
+    }
+
+    #[test]
+    fn a_familys_regular_style_is_upright_readable_and_nearest_400() {
+        let fam = family(vec![
+            entry("Thin", 100, Ok(())),
+            entry("Italic", 400, Ok(())),
+            entry("Regular", 400, Err(SystemFontError::NotAFont)),
+            entry("Medium", 500, Ok(())),
+            entry("Light", 300, Ok(())),
+            entry("Bold Oblique", 700, Ok(())),
+        ]);
+        assert_eq!(fam.regular().map(|e| e.style.as_str()), Some("Light"), "Light and Medium tie; the lighter wins");
+        let names: Vec<&str> = fam.weights().iter().map(|e| e.style.as_str()).collect();
+        assert_eq!(names, ["Thin", "Light", "Medium"], "upright and readable, lightest first");
+
+        let named = family(vec![entry("Book", 400, Ok(())), entry("Regular", 400, Ok(())), entry("Bold", 700, Ok(()))]);
+        assert_eq!(named.regular().map(|e| e.style.as_str()), Some("Regular"), "Regular wins a tie at 400");
+    }
+
+    #[test]
+    fn a_family_with_only_slanted_styles_still_has_a_regular_one() {
+        let fam = family(vec![entry("Bold Italic", 700, Ok(())), entry("Italic", 400, Ok(()))]);
+        assert_eq!(fam.regular().map(|e| e.style.as_str()), Some("Italic"));
+        assert_eq!(fam.weights().len(), 2);
+    }
+
+    #[test]
+    fn a_family_none_of_whose_styles_can_be_read_says_why() {
+        let fam = family(vec![entry("", 400, Err(SystemFontError::PermissionDenied))]);
+        assert_eq!(fam.regular(), None);
+        assert!(fam.weights().is_empty());
+        assert_eq!(fam.unusable(), Some(SystemFontError::PermissionDenied));
+        assert_eq!(family(vec![entry("Regular", 400, Ok(()))]).unusable(), None);
+    }
 }

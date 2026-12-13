@@ -671,7 +671,7 @@ impl SettingsPage {
         ));
 
         groups.push(Group::titled("focus.sheet", std::mem::take(&mut out)));
-        out.push(self.font_picker_entry(c, FontTarget::Preset(pid.clone()), p.font.clone(), def.font.clone(), cx));
+        out.extend(self.font_entries(c, FontTarget::Preset(pid.clone()), p.font.clone(), def.font.clone(), cx));
         let same = lang.t("focus.same_as_editor");
         let ed = cx.global::<EditorConfig>().settings().appearance(self.writing_mode(cx)).clone();
         out.push(Self::preset_stepper(
