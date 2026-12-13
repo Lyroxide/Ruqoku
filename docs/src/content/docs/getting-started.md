@@ -38,7 +38,7 @@ On Windows and Linux, the seal of Ruqoku is at the left of the title bar, follow
 
 In the middle is a search field that reads **Search Shiomachi Station**. Type a word there to search the whole project. Type `>` to run a command instead. [Find and search](../search/) explains the search.
 
-At the right are four buttons: show or hide the tree, show or hide the inspector, **Settings**, and **Close project**.
+At the right are four buttons: show or hide the tree, show or hide the inspector, **Settings**, and **Close project**. On Windows and Linux, the window's minimize, maximize and close buttons follow them at the far right.
 
 ### The project tree
 
@@ -110,7 +110,7 @@ Typing `>` in the title bar's search field opens the same palette. **Ctrl+P** op
 1. Press **F1**. The help covers the window. Topics are on the left, and the page is on the right.
 2. Press **Up** and **Down** to choose a topic.
 3. Press **Tab** to move to the page, and **Page Up** and **Page Down** to scroll it.
-4. Press **Esc** or **F1** to close the help.
+4. Press **Esc** or **F1**, or choose **Back** above the topics, to close the help.
 
 The help shows the pages of this guide in the interface language. It needs no internet connection. You can also open it with **Help > User guide**, or with **User guide** at the bottom left of the start screen.
 
@@ -141,7 +141,7 @@ To open any other project, choose **Open project** or press **Ctrl+O**. Pick the
 
 ## Close the project
 
-1. Choose **File > Close project**, or the button at the right end of the title bar. Ruqoku finishes saving and returns to the start screen.
+1. Choose **File > Close project**, or **Close project** in the title bar. Ruqoku finishes saving and returns to the start screen.
 2. Look at **Recent projects**. *Shiomachi Station* is at the top of the list.
 
 To quit, press **Ctrl+Q** or choose **File > Quit**.
