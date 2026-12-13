@@ -1,6 +1,6 @@
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, IconName, Sizable};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Role, SharedString, Styled,
     Subscription, Window, div, prelude::*, px,
@@ -13,7 +13,7 @@ use ruqoku_core::save_queue::Folder;
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 
-use crate::scale::TypeScale;
+use crate::scale::{self, TypeScale};
 use crate::settings_page::{AppFiles, SettingsPage};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
@@ -264,11 +264,11 @@ impl ShortcutEditor {
         }
         let add = if self.recording == Some(Recording::Add(row)) {
             let press = widgets::readout("sc-press", lang.t("shortcuts.press"), false);
-            press.ui_small().text_color(c.accent_text).into_any_element()
+            press.ui_body().text_color(c.accent_text).into_any_element()
         } else {
             widgets::button(SharedString::from(format!("sc-{i}-add")))
                 .ghost()
-                .small()
+                .large()
                 .icon_tip(IconName::Plus, lang.t("shortcuts.add"))
                 .disabled(locked)
                 .on_click(cx.listener(move |this, _, window, cx| this.record(Recording::Add(row), window, cx)))
@@ -279,21 +279,21 @@ impl ShortcutEditor {
             .role(Role::Group)
             .aria_label(lang.t(row.command.label))
             .aria_description(lang.t(row.scope.label()))
+            .min_h(px(48.0))
+            .px_4()
             .py_1()
             .flex()
             .items_center()
-            .gap_2()
-            .border_b_1()
-            .border_color(c.border)
-            .child(div().flex_1().min_w_0().ui_body().child(lang.t(row.command.label)))
-            .child(div().w(px(120.0)).flex_none().ui_small().text_color(c.muted).child(lang.t(row.scope.label())))
+            .gap_3()
+            .child(div().flex_1().min_w_0().ui_page().child(lang.t(row.command.label)))
+            .child(div().w(px(132.0)).flex_none().ui_body().text_color(c.muted).child(lang.t(row.scope.label())))
             .child(div().w(px(200.0)).flex_none().child(keys))
             .child(add)
-            .child(div().w(px(24.0)).flex_none().when(changed && !locked, |d| {
+            .child(div().w(scale::PAGE_CONTROL).flex_none().when(changed && !locked, |d| {
                 d.child(
                     widgets::button(SharedString::from(format!("sc-{i}-reset")))
                         .ghost()
-                        .small()
+                        .large()
                         .icon_tip(IconName::Undo, lang.t("shortcuts.reset"))
                         .on_click(cx.listener(move |this, _, _, cx| this.reset(row, cx))),
                 )
@@ -315,22 +315,22 @@ impl ShortcutEditor {
             &[("keys", &keys.join(", ")), ("commands", &names.join(lang.t("shortcuts.list_sep").as_str()))],
         );
         div()
-            .py_1()
-            .pl_4()
+            .px_4()
+            .py_2()
             .flex()
             .items_center()
             .gap_2()
-            .child(widgets::readout("sc-conflict", msg, true).flex_1().ui_small().text_color(c.warning))
+            .child(widgets::readout("sc-conflict", msg, true).flex_1().ui_body().text_color(c.warning))
             .child(
                 widgets::button("sc-reassign")
-                    .small()
+                    .large()
                     .label(lang.t("shortcuts.reassign"))
                     .on_click(cx.listener(|this, _, _, cx| this.reassign(cx))),
             )
             .child(
                 widgets::button("sc-cancel")
                     .ghost()
-                    .small()
+                    .large()
                     .label(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
@@ -345,17 +345,19 @@ impl Render for ShortcutEditor {
         let k = active(cx);
         let locked_now = locked(cx).is_some();
         let unchanged = k.overrides().is_empty();
-        let mut col = div().track_focus(&self.focus).flex().flex_col();
+        let mut col = div().track_focus(&self.focus).flex().flex_col().gap_6();
         let problems: Vec<String> = k.problems().iter().map(|p| p.to_string()).collect();
         if !problems.is_empty() {
-            col = col.child(SettingsPage::heading(&c, lang.t("shortcuts.problems")));
+            let mut lines: Vec<AnyElement> = Vec::new();
             for (n, p) in problems.into_iter().enumerate() {
-                col = col.child(widgets::readout(format!("sc-problem-{n}"), p, false).ui_small().text_color(c.warning));
+                let problem = widgets::readout(format!("sc-problem-{n}"), p, false);
+                lines.push(SettingsPage::line().child(problem.ui_body().text_color(c.warning)).into_any_element());
             }
             if locked_now {
                 let locked = widgets::readout("sc-locked", lang.t("shortcuts.locked"), false);
-                col = col.child(locked.pt_1().ui_small().text_color(c.muted));
+                lines.push(SettingsPage::line().child(locked.ui_body().text_color(c.muted)).into_any_element());
             }
+            col = col.child(SettingsPage::group(&c, Some(lang.t("shortcuts.problems")), lines));
         }
         let by_keys = match &self.by_keys {
             Some(keys) => div()
@@ -365,52 +367,56 @@ impl Render for ShortcutEditor {
                 .child(
                     widgets::button("sc-clear-keys")
                         .ghost()
-                        .small()
+                        .large()
                         .icon_tip(IconName::Close, lang.t("shortcuts.clear_keys"))
                         .on_click(cx.listener(|this, _, _, cx| this.clear_search_keys(cx))),
                 )
                 .into_any_element(),
             None if self.recording == Some(Recording::Search) => {
                 widgets::readout("sc-press", lang.t("shortcuts.press"), false)
-                    .ui_small()
+                    .ui_body()
                     .text_color(c.accent_text)
                     .into_any_element()
             }
             None => widgets::button("sc-by-keys")
-                .ghost()
-                .small()
+                .outline()
+                .large()
                 .label(lang.t("shortcuts.by_keys"))
                 .on_click(cx.listener(|this, _, window, cx| this.record(Recording::Search, window, cx)))
                 .into_any_element(),
         };
         col = col.child(
             div()
-                .py_2()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().child(Input::new(&self.query).small()))
+                .child(
+                    div().flex_1().child(
+                        SettingsPage::field(&self.query).prefix(Icon::new(IconName::Search).text_color(c.muted)),
+                    ),
+                )
                 .child(by_keys)
                 .child(
                     widgets::button("sc-reset-all")
                         .ghost()
-                        .small()
+                        .large()
                         .label(lang.t("shortcuts.reset_all"))
                         .disabled(locked_now || unchanged)
                         .on_click(cx.listener(|this, _, window, cx| this.reset_all(window, cx))),
                 ),
         );
         let rows = self.rows(cx);
+        let mut lines: Vec<AnyElement> = Vec::new();
         if rows.is_empty() {
-            col = col.child(div().py_2().ui_body().text_color(c.muted).child(lang.t("shortcuts.nothing")));
+            lines.push(SettingsPage::note(&c, lang.t("shortcuts.nothing")));
         }
         let conflict = self.conflict.clone();
         for (i, row) in rows.into_iter().enumerate() {
-            col = col.child(self.render_row(i, row, locked_now, &c, cx));
+            lines.push(self.render_row(i, row, locked_now, &c, cx));
             if let Some(cf) = conflict.as_ref().filter(|cf| cf.row == row) {
-                col = col.child(self.render_conflict(cf, &c, cx));
+                lines.push(self.render_conflict(cf, &c, cx));
             }
         }
-        col
+        col.child(SettingsPage::card(&c, lines))
     }
 }

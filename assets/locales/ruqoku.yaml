@@ -412,7 +412,6 @@ settings.editor: {en: "Editor", ja: "エディタ"}
 settings.typesetting: {en: "Typesetting", ja: "組版"}
 settings.assists: {en: "Typing assists", ja: "入力補助"}
 settings.project: {en: "Project", ja: "プロジェクト"}
-settings.structure: {en: "Structure views", ja: "構成ビュー"}
 settings.tree_label: {en: "Label colour", ja: "ラベルの色の表示"}
 settings.tree_label_icon: {en: "Icon", ja: "アイコン"}
 settings.tree_label_tint: {en: "Row tint", ja: "行の色"}
@@ -433,6 +432,11 @@ settings.snapshot_daily: {en: "Take an automatic snapshot at the first edit of e
 settings.snapshot_limit: {en: "Automatic snapshots kept per document", ja: "文書ごとに残す自動スナップショットの数"}
 settings.no_project: {en: "Open a project to change its settings", ja: "プロジェクトを開くと設定を変更できます"}
 settings.keyboard: {en: "Keyboard", ja: "キーボード"}
+settings.writing: {en: "Writing", ja: "執筆"}
+settings.views: {en: "Views", ja: "ビュー"}
+settings.interface: {en: "Interface", ja: "インターフェース"}
+settings.startup: {en: "Startup", ja: "起動"}
+settings.export: {en: "Export and posting", ja: "書き出しと投稿"}
 
 # The shortcut editor
 shortcuts.search: {en: "Search commands", ja: "コマンドを検索"}
@@ -605,6 +609,9 @@ cmd.quit: {en: "Quit", ja: "終了"}
 cmd.close_window: {en: "Close window", ja: "ウィンドウを閉じる"}
 cmd.open_settings: {en: "Settings", ja: "設定"}
 cmd.close_settings: {en: "Close settings", ja: "設定を閉じる"}
+cmd.focus_settings_search: {en: "Search settings", ja: "設定を検索"}
+cmd.next_settings_tab: {en: "Next settings tab", ja: "次の設定タブ"}
+cmd.previous_settings_tab: {en: "Previous settings tab", ja: "前の設定タブ"}
 cmd.save_now: {en: "Save now", ja: "今すぐ保存"}
 cmd.new_document: {en: "New document", ja: "新規文書"}
 cmd.new_folder: {en: "New folder", ja: "新規フォルダ"}
@@ -1046,8 +1053,8 @@ replace.done: {en: "Replaced {n} in {items} items", ja: "{items}項目で{n}件�
 replace.done.one: {en: "Replaced {n} in {items} item", ja: "{items}項目で{n}件を置換しました"}
 
 # Fonts
-settings.fonts: {en: "Fonts", ja: "フォント"}
 fonts.add: {en: "Add font…", ja: "フォントを追加…"}
+settings.imported_fonts: {en: "Imported fonts", ja: "インポートしたフォント"}
 fonts.remove: {en: "Remove", ja: "削除"}
 fonts.none_imported: {en: "No imported fonts yet", ja: "インポートしたフォントはまだありません"}
 fonts.imported_help: {en: "Imported font files are copied into Ruqoku’s font folder so they stay available if the original moves.", ja: "インポートしたフォントファイルは鏤刻のフォントフォルダにコピーされるため、元のファイルを移動しても使えます。"}

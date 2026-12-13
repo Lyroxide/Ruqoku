@@ -724,7 +724,12 @@ gpui_kit::assets::icon_assets!(
         LogOut,
         ListChecks,
         ListFilter,
-        Lock
+        Lock,
+        Type,
+        PenLine,
+        Target,
+        Focus,
+        Keyboard
     ]
 );
 
@@ -732,7 +737,8 @@ gpui_kit::assets::icon_assets!(
 /// and bookmarks, the pane's views and tiling, the trash, zoom and the
 /// outline's expand and collapse, the status bar's language, the cards'
 /// keywords, the stages of a status, the tree's new folder and its filter,
-/// leaving the project, a pane of several chosen items and a locked document.
+/// leaving the project, a pane of several chosen items, a locked document
+/// and the settings' tabs.
 struct AppAssets;
 
 /// The start screen uses the whole seal (scripts/logo.py) and the brush
@@ -948,18 +954,23 @@ mod tests {
             Bookmark,
             Copy,
             ExternalLink,
+            Focus,
             FolderPlus,
             Globe,
             Image,
             ImageOff,
+            Keyboard,
             ListChecks,
             ListFilter,
             LogOut,
+            PenLine,
             RefreshCw,
             RotateCcw,
             Tag,
+            Target,
             Trash,
             TriangleAlert,
+            Type,
         ];
         for icon in named {
             let path = icon.path();

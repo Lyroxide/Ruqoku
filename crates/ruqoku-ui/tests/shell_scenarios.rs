@@ -4413,7 +4413,9 @@ fn the_window_buttons_stay_in_a_narrow_window(cx: &mut TestAppContext) {
     if !cfg!(target_os = "linux") {
         return;
     }
-    setup(cx);
+    let (_dir, page) = settings_alone(cx, 700.0);
+    let close = gpui_kit::VisualTestContext::from_window(page.into(), cx).debug_bounds("window-close");
+    assert!(close.is_some_and(|b| b.right().as_f32() <= 900.5), "settings keeps its close button in the window");
     let f = fixture();
     let win = open_sized(cx, &f.root, size(px(960.0), px(700.0)));
     for selector in ["window-minimize", "window-zoom", "window-close"] {
@@ -4421,6 +4423,114 @@ fn the_window_buttons_stay_in_a_narrow_window(cx: &mut TestAppContext) {
         assert!(b.right().as_f32() <= 960.5, "{selector} ends at {:?}, past the window's edge", b.right());
     }
     win.close(cx);
+}
+
+/// Settings in a window of its own, `height` tall, with its keys reaching it.
+fn settings_alone(
+    cx: &mut TestAppContext,
+    height: f32,
+) -> (tempfile::TempDir, gpui_kit::WindowHandle<SettingsPage>) {
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let page = cx.open_window(size(px(900.0), px(height)), |w, cx| SettingsPage::new(None, w, cx));
+    page.update(cx, |p, w, cx| p.focus_handle(cx).focus(w, cx)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
+    (dir, page)
+}
+
+fn press_in(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
+    for k in keys.split(' ') {
+        cx.update_window(window, |_, w, cx| {
+            let Ok(key) = Keystroke::parse_with_os(k, cx.platform_info().os) else { panic!("bad keystroke {k}") };
+            frame(w, cx);
+            w.dispatch_keystroke(key, cx);
+            frame(w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn ctrl_f_in_settings_selects_the_search_field(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_alone(cx, 900.0);
+    let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
+    page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value("theme", w, cx))).unwrap();
+    press_in(cx, page.into(), "ctrl-f");
+    let focused = page.update(cx, |_, w, cx| search.read(cx).focus_handle(cx).is_focused(w)).unwrap();
+    assert!(focused, "the search field takes the keys");
+    assert_eq!(search.read_with(cx, |s, _| s.selected_range()), 0..5, "with the last search selected, to type over");
+}
+
+#[gpui::test]
+fn the_tab_keys_step_through_the_settings_tabs_and_wrap(cx: &mut TestAppContext) {
+    use ruqoku_ui::settings_page::Category;
+
+    let (_dir, page) = settings_alone(cx, 900.0);
+    let category = |cx: &mut TestAppContext| page.read_with(cx, |p, _| p.category()).unwrap();
+    assert_eq!(category(cx), Category::General);
+    press_in(cx, page.into(), "ctrl-pagedown");
+    assert_eq!(category(cx), Category::Editor);
+    press_in(cx, page.into(), "ctrl-tab");
+    assert_eq!(category(cx), Category::Writing);
+    press_in(cx, page.into(), "ctrl-shift-tab ctrl-pageup");
+    assert_eq!(category(cx), Category::General);
+    press_in(cx, page.into(), "ctrl-pageup");
+    assert_eq!(category(cx), Category::Project, "back past the first tab to the last");
+    press_in(cx, page.into(), "ctrl-tab");
+    assert_eq!(category(cx), Category::General, "and on past the last to the first");
+
+    // From the search field too, which a step ends, as a click on a tab does.
+    let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
+    page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value("theme", w, cx))).unwrap();
+    press_in(cx, page.into(), "ctrl-f ctrl-tab");
+    assert_eq!(category(cx), Category::Editor);
+    assert_eq!(search.read_with(cx, |s, _| s.value().to_string()), "");
+}
+
+#[gpui::test]
+fn a_settings_search_finds_rows_on_every_tab(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_alone(cx, 2400.0);
+    let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
+    page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value("タイトル", w, cx))).unwrap();
+    cx.run_until_parked();
+    cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
+    let shown = |cx: &mut TestAppContext, selector: &'static str| {
+        gpui_kit::VisualTestContext::from_window(page.into(), cx).debug_bounds(selector).is_some()
+    };
+    assert!(shown(cx, "row-stitle"), "the editor's title above the text");
+    assert!(shown(cx, "row-cv-titles"), "the continuous view's titles between documents");
+    assert!(!shown(cx, "row-lang"), "and not a row that doesn't match");
+}
+
+#[gpui::test]
+fn back_closes_settings(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_alone(cx, 900.0);
+    let closed = Rc::new(Cell::new(false));
+    let c = closed.clone();
+    let entity = page.update(cx, |_, _, cx| cx.entity()).unwrap();
+    cx.update(|cx| {
+        cx.subscribe(&entity, move |_, ev: &SettingsEvent, _| c.set(c.get() || matches!(ev, SettingsEvent::Close)))
+            .detach()
+    });
+    let at = gpui_kit::VisualTestContext::from_window(page.into(), cx)
+        .debug_bounds("settings-back")
+        .expect("Back is shown")
+        .center();
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    cx.update_window(page.into(), |_, w, cx| {
+        let down = MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        frame(w, cx);
+        w.dispatch_event(MouseUpEvent { button, position: at, modifiers, click_count: 1 }.to_platform_input(), cx);
+        frame(w, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(closed.get(), "Back closes settings");
 }
 
 #[gpui::test]

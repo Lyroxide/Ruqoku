@@ -75,7 +75,9 @@ fn featured() -> Vec<Hsla> {
 /// A colour picker in a ring of the chrome's border, so that a colour near
 /// the page's own still shows.
 fn framed(c: &Chrome, picker: ColorPicker) -> impl IntoElement {
-    div().flex().p(px(2.0)).rounded(px(6.0)).border_1().border_color(c.border).child(picker)
+    // A control's height in all, ring and gap included.
+    let picker = picker.with_size(gpui_kit::component::Size::Size(scale::PAGE_CONTROL - px(6.0)));
+    div().flex().p(px(2.0)).rounded(px(7.0)).border_1().border_color(c.field_edge).child(picker)
 }
 
 /// Paper's: what each control resets to.
@@ -386,7 +388,7 @@ impl SettingsPage {
             Self::stepper(id, &name, value, cx, move |this, d, cx| this.edit_preset(&a, cx, |p| step(p, d)));
         let element =
             Self::row_with_reset(c, id, name, control, changed, cx, move |this, _, cx| this.edit_preset(&b, cx, &reset));
-        Entry { terms: terms_of(&[key]), heading: false, element }
+        Entry { terms: terms_of(&[key]), element }
     }
 
     #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
@@ -408,7 +410,7 @@ impl SettingsPage {
         let element = Self::row_with_reset(c, id, cx.t(key), control, current != default, cx, move |this, _, cx| {
             this.edit_preset(&b, cx, |p| write(p, default))
         });
-        Entry { terms, heading: false, element }
+        Entry { terms, element }
     }
 
     #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
@@ -422,14 +424,14 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> Entry {
         let name = cx.t(key);
-        let picker = ColorPicker::new(state).small().featured_colors(featured()).accessibility_label(name.clone());
+        let picker = ColorPicker::new(state).featured_colors(featured()).accessibility_label(name.clone());
         let default = colour.of(paper()).unwrap_or_else(paper_backdrop);
         let changed = colour.of(p).is_some_and(|v| v != default);
         let preset = p.id.clone();
         let element = Self::row_with_reset(c, id, name, framed(c, picker), changed, cx, move |this, _, cx| {
             this.edit_preset(&preset, cx, |p| colour.set(p, default))
         });
-        Entry { terms: terms_of(&[key]), heading: false, element }
+        Entry { terms: terms_of(&[key]), element }
     }
 
     fn preset_list(&mut self, c: &Chrome, selected: &FocusPreset, cx: &mut Context<Self>) -> Entry {
@@ -461,7 +463,7 @@ impl SettingsPage {
             .p_1()
             .rounded(px(8.0))
             .border_1()
-            .border_color(c.bg)
+            .border_color(c.card)
             .focus_visible(|s| s.border_color(c.accent))
             .flex()
             .flex_col()
@@ -482,8 +484,8 @@ impl SettingsPage {
                     .aria_selected(sel)
                     .when(sel, |d| d.aria_active_descendant())
                     .px_2()
-                    .py_1()
-                    .rounded(px(6.0))
+                    .py_1p5()
+                    .rounded(px(8.0))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -497,18 +499,19 @@ impl SettingsPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().ui_body().truncate().child(name))
-                            .children(built_in.map(|b| div().ui_small().text_color(c.muted).child(b))),
+                            .child(div().ui_page().truncate().child(name))
+                            .children(built_in.map(|b| div().ui_body().text_color(c.muted).child(b))),
                     )
                     .when(p.id == default, |d| {
                         d.child(
                             div()
                                 .flex_none()
                                 .px_2()
-                                .rounded(px(4.0))
+                                .py_0p5()
+                                .rounded_full()
                                 .border_1()
-                                .border_color(c.border)
-                                .ui_small()
+                                .border_color(c.field_edge)
+                                .ui_body()
                                 .text_color(c.muted)
                                 .child(lang.t("focus.default")),
                         )
@@ -520,14 +523,16 @@ impl SettingsPage {
             );
         }
         let (a, b, d) = (selected.id.clone(), selected.id.clone(), selected.id.clone());
+        // In line with the list's highlights, past its padding and edge.
         let actions = div()
-            .pt_1()
+            .pt_2()
+            .px(px(5.0))
             .flex()
             .flex_wrap()
-            .gap_1()
+            .gap_2()
             .child(
                 widgets::button("focus-make-default")
-                    .small()
+                    .large()
                     .outline()
                     .disabled(selected.id == default)
                     .label(lang.t("focus.make_default"))
@@ -537,7 +542,7 @@ impl SettingsPage {
                 r.child(
                     widgets::button("focus-default-reset")
                         .debug_selector(|| "focus-default-reset".into())
-                        .small()
+                        .large()
                         .ghost()
                         .icon_tip(IconName::Undo, lang.t("settings.reset"))
                         .on_click(cx.listener(|this, _, _, cx| this.make_default_preset(PAPER.to_string(), cx))),
@@ -545,7 +550,7 @@ impl SettingsPage {
             })
             .child(
                 widgets::button("focus-duplicate")
-                    .small()
+                    .large()
                     .outline()
                     .label(lang.t("focus.duplicate"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -555,7 +560,7 @@ impl SettingsPage {
             .when(!selected.is_built_in(), |r| {
                 r.child(
                     widgets::button("focus-delete")
-                        .small()
+                        .large()
                         .outline()
                         .label(lang.t("focus.delete"))
                         .on_click(cx.listener(move |this, _, window, cx| this.delete_preset(d.clone(), window, cx))),
@@ -565,43 +570,32 @@ impl SettingsPage {
             .id("row-focus-presets")
             .role(Role::Group)
             .aria_label(lang.t("focus.presets"))
-            .py_2()
-            .border_b_1()
-            .border_color(c.border)
+            .px_3()
+            .py_3()
             .flex()
             .flex_col()
             .gap_1()
             .child(list)
             .child(actions)
             .into_any_element();
-        Entry { terms, heading: false, element }
+        Entry { terms, element }
     }
 
     /// Settings ▸ Focus mode.
-    pub(super) fn focus_presets(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+    pub(super) fn focus_presets(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let lang = cx.lang();
-        let mut out = Vec::new();
+        let mut groups = Vec::new();
         if let Some(state) = cx.try_global::<presets::Presets>()
             && let Some(error) = state.unreadable()
         {
             let heading = lang.t_args("focus.unreadable", &[("path", &state.path().display().to_string())]);
-            let mono = gpui_kit::component::ActiveTheme::theme(&**cx).mono_font_family.clone();
-            let element = div()
+            let element = Self::unreadable_notice(c, heading, error.to_string(), lang.t("focus.unsaved"), cx)
                 .debug_selector(|| "focus-unreadable".into())
-                .pb_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .ui_small()
-                .child(div().text_color(c.warning).child(heading))
-                .child(div().text_color(c.warning).font_family(mono).child(error.to_string()))
-                .child(div().text_color(c.muted).child(lang.t("focus.unsaved")))
                 .into_any_element();
-            out.push(Entry { terms: terms_of(&["focus.presets"]), heading: false, element });
+            groups.push(Group::bare(Entry { terms: terms_of(&["focus.presets"]), element }));
         }
         let p = self.selected_preset(cx);
-        out.push(Self::heading_entry(c, "focus.presets", cx));
-        out.push(self.preset_list(c, &p, cx));
+        let mut out = vec![self.preset_list(c, &p, cx)];
         let properties = [
             "focus.name",
             "focus.text_colour",
@@ -619,28 +613,21 @@ impl SettingsPage {
         if p.is_built_in() || self.preset_editor.as_ref().is_none_or(|e| e.id != p.id) {
             let mut terms = terms_of(&properties);
             terms.extend(terms_of(&["focus.built_in_hint"]));
-            let element = div()
-                .py_2()
-                .ui_body()
-                .text_color(c.muted)
-                .child(lang.t("focus.built_in_hint"))
-                .into_any_element();
-            out.push(Entry { terms, heading: false, element });
-            return out;
+            out.push(Entry { terms, element: Self::note(c, lang.t("focus.built_in_hint")) });
+            groups.push(Group::titled("focus.presets", out));
+            return groups;
         }
         let Some((name, text, sheet)) =
             self.preset_editor.as_ref().map(|e| (e.name.clone(), e.text.clone(), e.paper.clone()))
         else {
-            return out;
+            groups.push(Group::titled("focus.presets", out));
+            return groups;
         };
         let pid = p.id.clone();
         let def = paper();
-        let name_input = div()
-            .w(px(SettingsPage::FIELD_W))
-            .child(Input::new(&name).small().aria_label(lang.t("focus.name")));
+        let name_input = div().w(px(SettingsPage::TEXT_W)).child(Self::field(&name).aria_label(lang.t("focus.name")));
         out.push(Entry {
             terms: terms_of(&["focus.name"]),
-            heading: false,
             element: Self::row(c, "pname", lang.t("focus.name"), name_input),
         });
         out.push(Self::preset_colour(c, "focus.text_colour", "ptext", &p, Colour::Text, &text, cx));
@@ -648,7 +635,7 @@ impl SettingsPage {
 
         out.extend(self.backdrop_entries(c, &p, cx));
 
-        out.push(Self::heading_entry(c, "focus.sheet", cx));
+        groups.push(Group::titled("focus.presets", std::mem::take(&mut out)));
         out.push(Self::preset_stepper(
             c,
             "focus.paper_width",
@@ -683,7 +670,7 @@ impl SettingsPage {
             |p| p.margin = paper().margin,
         ));
 
-        out.push(Self::heading_entry(c, "focus.text", cx));
+        groups.push(Group::titled("focus.sheet", std::mem::take(&mut out)));
         out.push(self.font_picker_entry(c, FontTarget::Preset(pid.clone()), p.font.clone(), def.font.clone(), cx));
         let same = lang.t("focus.same_as_editor");
         let ed = cx.global::<EditorConfig>().settings().appearance(self.writing_mode(cx)).clone();
@@ -719,7 +706,6 @@ impl SettingsPage {
         });
         out.push(Entry {
             terms: terms_of(&["settings.typewriter"]),
-            heading: false,
             element: Self::row_with_reset(c, "ptypewriter", name, toggle, p.typewriter != def.typewriter, cx, move |this, _, cx| {
                 this.edit_preset(&b, cx, |p| p.typewriter = paper().typewriter)
             }),
@@ -733,7 +719,8 @@ impl SettingsPage {
         out.push(Self::preset_choice(c, "focus.dimming", "pdim", &pid, dimming, p.dimming, def.dimming, cx, |p, v| {
             p.dimming = v
         }));
-        out
+        groups.push(Group::titled("focus.text", out));
+        groups
     }
 
     fn backdrop_entries(&mut self, c: &Chrome, p: &FocusPreset, cx: &mut Context<Self>) -> Vec<Entry> {
@@ -743,7 +730,7 @@ impl SettingsPage {
         let pid = p.id.clone();
         let (a, b, picker) = (pid.clone(), pid.clone(), colour_state.clone());
         let kinds = [(false, lang.t("focus.backdrop_colour"), true), (true, lang.t("focus.backdrop_image"), true)];
-        let kind = widgets::form_choices("pbackdrop", kinds, image, cx, move |this, to_image, window, cx| {
+        let kind = widgets::page_choices("pbackdrop", kinds, image, cx, move |this, to_image, window, cx| {
             if to_image {
                 this.choose_backdrop_image(a.clone(), window, cx);
             } else {
@@ -758,7 +745,6 @@ impl SettingsPage {
         let detail = match &p.backdrop {
             Backdrop::Color(_) => {
                 let picker = ColorPicker::new(&picker)
-                    .small()
                     .featured_colors(featured())
                     .accessibility_label(lang.t("focus.backdrop_colour"));
                 framed(c, picker).into_any_element()
@@ -772,9 +758,9 @@ impl SettingsPage {
                     .gap_1()
                     .children(path.map(|path| {
                         div()
-                            .w(px(48.0))
-                            .h(px(30.0))
-                            .rounded(px(3.0))
+                            .w(px(52.0))
+                            .h(scale::PAGE_CONTROL)
+                            .rounded(px(4.0))
                             .overflow_hidden()
                             .border_1()
                             .border_color(c.border)
@@ -782,7 +768,7 @@ impl SettingsPage {
                     }))
                     .child(
                         widgets::button("pbackdrop-choose")
-                            .small()
+                            .large()
                             .ghost()
                             .label(lang.t("focus.choose_image"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -799,10 +785,9 @@ impl SettingsPage {
         });
         let mut terms = terms_of(&["focus.backdrop", "focus.backdrop_colour", "focus.backdrop_image", "focus.choose_image"]);
         terms.extend(terms_of(&["focus.fit", "focus.image_dim", "focus.blur"]));
-        let error = self.preset_error.clone().map(|e| div().pb_2().ui_small().text_color(c.warning).child(e));
+        let error = self.preset_error.clone().map(|e| div().px_4().pb_3().ui_body().text_color(c.warning).child(e));
         let mut out = vec![Entry {
             terms,
-            heading: false,
             element: div().flex().flex_col().child(row).children(error).into_any_element(),
         }];
         let Backdrop::Image { fit, dim, blur, .. } = p.backdrop else { return out };

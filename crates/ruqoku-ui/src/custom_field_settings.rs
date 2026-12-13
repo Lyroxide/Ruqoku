@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, IconName, Sizable};
+use gpui_kit::component::{Disableable, IconName, Sizable, Size};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
+    Styled, Subscription, WeakEntity, Window, div, prelude::*,
 };
 
 use ruqoku_core::i18n;
@@ -15,7 +15,7 @@ use ruqoku_core::project::{ChoiceOption, CustomField, CustomFieldKind, CustomFie
 use ruqoku_editor::Translate;
 
 use crate::project::ProjectModel;
-use crate::scale::TypeScale;
+use crate::scale::{self, TypeScale};
 use crate::settings_page::SettingsPage;
 use crate::theme::{Chrome, chrome, parse_hex, to_hex};
 use crate::widgets::{self, IconButton};
@@ -429,20 +429,20 @@ impl CustomFieldSettings {
         let key = |what: &str| SharedString::from(format!("cfo-{what}-{field_id}-{}", opt.id));
         let featured: Vec<Hsla> = VALUE_COLORS.iter().filter_map(|hex| parse_hex(hex)).collect();
 
-        let mut line = div().py_0p5().flex().items_center().gap_2();
+        let mut line = div().flex().items_center().gap_2();
         if opt.color.is_some() {
             let (f_clear, o_clear) = (field_id.to_string(), opt.id.clone());
             line = line
                 .child(
                     ColorPicker::new(&row.color)
-                        .small()
+                        .with_size(Size::Size(scale::PAGE_FIELD))
                         .featured_colors(featured)
                         .accessibility_label(lang.t("settings.colour")),
                 )
                 .child(
                     widgets::button(key("clear-color"))
                         .ghost()
-                        .small()
+                        .large()
                         .icon_tip(IconName::Close, lang.t("settings.clear_colour"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.recolor_option(&f_clear, &o_clear, None, cx);
@@ -453,7 +453,7 @@ impl CustomFieldSettings {
             line = line.child(
                 widgets::button(key("set-color"))
                     .ghost()
-                    .small()
+                    .large()
                     .icon_tip(IconName::Palette, lang.t("settings.set_colour"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_default_option_color(&f_set, &o_set, cx);
@@ -469,7 +469,7 @@ impl CustomFieldSettings {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&row.name).small().aria_label(lang.t("settings.option_name"))),
+                    .child(SettingsPage::field(&row.name).aria_label(lang.t("settings.option_name"))),
             )
             // At the icon pitch, as every run of icon buttons is.
             .child(
@@ -477,7 +477,7 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("up"))
                             .ghost()
-                            .small()
+                            .large()
                             .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
                             .disabled(index == 0)
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_up, &o_up, -1, cx))),
@@ -485,7 +485,7 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("down"))
                             .ghost()
-                            .small()
+                            .large()
                             .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
                             .disabled(index + 1 == options.len())
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_down, &o_down, 1, cx))),
@@ -493,7 +493,7 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("delete"))
                             .ghost()
-                            .small()
+                            .large()
                             .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.delete_option(f_del.clone(), o_del.clone(), window, cx);
@@ -507,7 +507,7 @@ impl CustomFieldSettings {
             .child(line)
             .when_some(error, |d, msg| {
                 let alert = widgets::readout(key("error"), msg, true);
-                d.child(alert.pb_1().ui_small().text_color(c.danger))
+                d.child(alert.pt_1().ui_body().text_color(c.danger))
             })
             .into_any_element()
     }
@@ -523,26 +523,21 @@ impl CustomFieldSettings {
 
         let badge = div()
             .flex_none()
-            .px_1p5()
+            .px_2()
             .py_0p5()
-            .rounded(px(4.0))
-            .bg(c.sidebar)
+            .rounded_full()
             .border_1()
-            .border_color(c.border)
-            .ui_small()
+            .border_color(c.field_edge)
+            .ui_body()
             .text_color(c.muted)
             .child(lang.t(field.kind.field_type().key()));
 
-        let line = div()
-            .py_1()
-            .flex()
-            .items_center()
-            .gap_2()
+        let line = SettingsPage::line()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&row.name).small().aria_label(lang.t("settings.custom_field_name"))),
+                    .child(SettingsPage::field(&row.name).aria_label(lang.t("settings.custom_field_name"))),
             )
             .child(badge)
             .child(
@@ -550,7 +545,7 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("up"))
                             .ghost()
-                            .small()
+                            .large()
                             .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
                             .disabled(index == 0)
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&up, -1, cx))),
@@ -558,7 +553,7 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("down"))
                             .ghost()
-                            .small()
+                            .large()
                             .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
                             .disabled(index + 1 == fields.len())
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&down, 1, cx))),
@@ -566,7 +561,7 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("delete"))
                             .ghost()
-                            .small()
+                            .large()
                             .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                             .on_click(
                                 cx.listener(move |this, _, window, cx| this.delete_field(del.clone(), window, cx)),
@@ -577,10 +572,11 @@ impl CustomFieldSettings {
         let error = self.error.as_ref().filter(|(t, _)| *t == field.id).map(|(_, k)| lang.t(k));
         let options_section = match &field.kind {
             CustomFieldKind::Choice(options) => {
-                let mut opts_col = div().pl_4().pb_1().flex().flex_col().gap_1();
+                // Stepped in under the field's name, as its options.
+                let mut opts_col = div().pl_10().pr_4().pb_3().flex().flex_col().gap_2();
                 if options.is_empty() {
                     opts_col =
-                        opts_col.child(div().py_1().ui_body().text_color(c.muted).child(lang.t("settings.no_options")));
+                        opts_col.child(div().py_1().ui_page().text_color(c.muted).child(lang.t("settings.no_options")));
                 } else {
                     for i in 0..options.len() {
                         opts_col = opts_col.child(self.render_option(&field.id, i, options, c, cx));
@@ -588,10 +584,10 @@ impl CustomFieldSettings {
                 }
                 let f_add = field.id.clone();
                 opts_col = opts_col.child(
-                    div().py_0p5().child(
+                    div().child(
                         widgets::button(key("add-opt"))
                             .ghost()
-                            .small()
+                            .large()
                             .icon(IconName::Plus)
                             .label(lang.t("settings.add_option"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -605,12 +601,10 @@ impl CustomFieldSettings {
         };
 
         div()
-            .border_b_1()
-            .border_color(c.border)
             .child(line)
             .when_some(error, |d, msg| {
                 let alert = widgets::readout(key("error"), msg, true);
-                d.child(alert.pb_1().ui_small().text_color(c.danger))
+                d.child(alert.px_4().pb_3().ui_body().text_color(c.danger))
             })
             .children(options_section)
             .into_any_element()
@@ -626,16 +620,9 @@ impl Render for CustomFieldSettings {
         };
         let fields: Vec<CustomField> = project.read(cx).project().manifest().custom_fields.clone();
         let title = lang.t("settings.custom_fields");
-        let mut out: Vec<AnyElement> = vec![SettingsPage::heading(&c, title.clone())];
+        let mut out: Vec<AnyElement> = Vec::new();
         if fields.is_empty() {
-            out.push(
-                div()
-                    .py_2()
-                    .ui_body()
-                    .text_color(c.muted)
-                    .child(lang.t("settings.no_custom_fields"))
-                    .into_any_element(),
-            );
+            out.push(SettingsPage::note(&c, lang.t("settings.no_custom_fields")));
         } else {
             for i in 0..fields.len() {
                 out.push(self.render_field(i, &fields, &c, cx));
@@ -645,12 +632,11 @@ impl Render for CustomFieldSettings {
         let types: Vec<(CustomFieldType, String)> =
             CustomFieldType::ALL.iter().map(|&t| (t, lang.t(t.key()))).collect();
         out.push(
-            div()
-                .py_1()
+            SettingsPage::line()
                 .child(
                     widgets::button("add-custom-field")
                         .ghost()
-                        .small()
+                        .large()
                         .icon(IconName::Plus)
                         .label(lang.t("settings.add_custom_field"))
                         .dropdown_menu(move |mut menu, _, _| {
@@ -670,10 +656,8 @@ impl Render for CustomFieldSettings {
         div()
             .id("custom-fields-section")
             .role(Role::Group)
-            .aria_label(title)
-            .flex()
-            .flex_col()
-            .children(out)
+            .aria_label(title.clone())
+            .child(SettingsPage::group(&c, Some(title), out))
             .into_any_element()
     }
 }

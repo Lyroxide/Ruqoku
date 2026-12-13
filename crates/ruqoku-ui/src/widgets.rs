@@ -75,9 +75,8 @@ pub const SLIM_BAND: f32 = 29.0;
 /// The height of the status bar above its hairline, odd as [`BAND`] is.
 pub const FOOTER_BAND: f32 = 27.0;
 
-/// The width of a window's list of sections, the settings' and the
-/// guide's: the main window's sidebar's own, so a list's rows sit in from
-/// the edge as the tree's do.
+/// The width of the guide's list of sections: the main window's
+/// sidebar's own, so its rows sit in from the edge as the tree's do.
 pub const SECTION_LIST_W: f32 = 240.0;
 
 /// How far each level of a hierarchy steps in, in the tree and the outline
@@ -85,11 +84,11 @@ pub const SECTION_LIST_W: f32 = 240.0;
 pub const INDENT: f32 = 14.0;
 
 /// The height of a row in every list: the tree, the collections, search
-/// results, the palette and the settings' and guide's sections, so a
-/// highlight is one size wherever it lands.
+/// results, the palette and the guide's sections, so a highlight is one
+/// size wherever it lands.
 pub const LIST_ROW: f32 = 28.0;
 
-/// Settings and the guide share one moving highlight behind their tabs.
+/// The guide's list of sections, with one moving highlight behind them.
 pub fn section_list(selected: Option<usize>, c: &Chrome) -> Div {
     div().relative().flex_none().flex().flex_col().when_some(selected, |list, index| {
         list.child(
@@ -611,6 +610,30 @@ pub fn form_named_choices<V: 'static, T: Copy + PartialEq + 'static>(
     segmented(id, options, current, Span::Form, cx, on)
 }
 
+/// [`form_choices`] at the settings page's size: segments on a track as
+/// tall as the page's other controls, their labels in the page's type.
+pub fn page_choices<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &str,
+    options: impl IntoIterator<Item = (T, String, bool)>,
+    current: T,
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> Stateful<Div> {
+    let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
+    segmented(id, options, current, Span::Page, cx, on)
+}
+
+/// [`named_choices`] at the settings page's size, as [`page_choices`] is.
+pub fn page_named_choices<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &str,
+    options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
+    current: T,
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> Stateful<Div> {
+    segmented(id, options, current, Span::Page, cx, on)
+}
+
 /// Segments in the chrome's control size, as wide as their labels: for a
 /// header, a toolbar or a sidebar.
 pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
@@ -650,12 +673,14 @@ pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
 }
 
 /// How a segmented control sits: in the chrome's control size, in a form's
-/// body size, or in that size spanning the width it is given.
+/// body size, in that size spanning the width it is given, or in the
+/// settings page's larger size.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Span {
     Chrome,
     Form,
     Wide,
+    Page,
 }
 
 fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
@@ -667,6 +692,7 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
     let wide = span == Span::Wide;
+    let page = span == Span::Page;
     let c = crate::theme::chrome(cx);
     let mut d = segment_track(&c)
         .id(SharedString::from(id.to_string()))
@@ -686,21 +712,20 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         // separate choices rather than one run of text, in every track alike.
         if let Some(prev) = prev_sel {
             let shown = !prev && !sel;
-            d = d.child(div().w(px(1.0)).h(px(12.0)).flex_none().when(shown, |d| d.bg(c.fg.opacity(0.14))));
+            let h = if page { 14.0 } else { 12.0 };
+            d = d.child(div().w(px(1.0)).h(px(h)).flex_none().when(shown, |d| d.bg(c.fg.opacity(0.14))));
         }
         prev_sel = Some(sel);
+        let b = button(SharedString::from(format!("{id}-{i}")));
+        let b = if page {
+            segment(b.large().px_3().min_w(px(36.0)).when(cells, |b| b.px_0().w(px(40.0))), sel, cx)
+                .h(scale::PAGE_SEGMENT)
+        } else {
+            let b = b.small().when(wide, |b| b.flex_auto()).px_2().min_w(px(30.0));
+            segment(b.when(cells, |b| b.px_0().w(px(32.0))), sel, cx)
+        };
         d = d.child(
-            segment(
-                button(SharedString::from(format!("{id}-{i}")))
-                    .small()
-                    .when(wide, |b| b.flex_auto())
-                    .px_2()
-                    .min_w(px(30.0))
-                    .when(cells, |b| b.px_0().w(px(32.0))),
-                sel,
-                cx,
-            )
-            .label(label)
+            b.label(label)
             .when_some(name, |b, name| b.tooltip(name.clone()).accessibility_label(name))
             .role(Role::RadioButton)
             .toggled(sel)

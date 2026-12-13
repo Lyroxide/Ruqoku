@@ -244,6 +244,12 @@ pub struct Chrome {
     pub raised: Hsla,
     /// A field's edge, a step firmer than a divider.
     pub field_edge: Hsla,
+    /// The fill of a card of settings on the page: a step lighter than the
+    /// page in both themes, so the card reads as one surface without
+    /// standing out of it.
+    pub card: Hsla,
+    /// A card's edge, firm enough to hold its shape on either paper.
+    pub card_edge: Hsla,
     pub dark: bool,
 }
 
@@ -306,6 +312,8 @@ pub fn chrome(cx: &App) -> Chrome {
         track: t.colors.tab_bar_segmented,
         raised,
         field_edge: t.colors.input,
+        card: if dark { rgb(0x2E2B26).into() } else { rgb(0xFFFEFB).into() },
+        card_edge: if dark { rgb(0x3E3A33).into() } else { rgb(0xE4DFD5).into() },
         dark,
     }
 }

@@ -29,6 +29,26 @@ pub const CONTROL: Pixels = px(24.0);
 /// The height of a segment inside its track, which pads it by 2 px.
 pub const SEGMENT: Pixels = px(20.0);
 
+/// The settings page's text: a setting's name, and the text of the fields,
+/// buttons and segments beside it, a step over the chrome's, as a page
+/// read at leisure rather than a bar glanced at.
+pub const PAGE: Pixels = px(16.0);
+
+/// The height of a button, a switch's row, a stepper's or a segmented
+/// control's track on the settings page.
+pub const PAGE_CONTROL: Pixels = px(32.0);
+
+/// The height of a segment inside a [`PAGE_CONTROL`] track, which pads it
+/// by 2 px.
+pub const PAGE_SEGMENT: Pixels = px(28.0);
+
+/// The height of a text field on the settings page.
+pub const PAGE_FIELD: Pixels = px(36.0);
+
+/// The height of the settings page's search field, and of the Back button
+/// beside it.
+pub const PAGE_SEARCH: Pixels = px(40.0);
+
 pub trait TypeScale: Styled + Sized {
     fn ui_small(self) -> Self {
         self.text_size(SMALL)
@@ -44,6 +64,10 @@ pub trait TypeScale: Styled + Sized {
 
     fn ui_heading(self) -> Self {
         self.text_size(HEADING)
+    }
+
+    fn ui_page(self) -> Self {
+        self.text_size(PAGE)
     }
 }
 

@@ -6,11 +6,12 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
-    Orientation, ParentElement, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Toggled, WeakEntity, Window, div, prelude::*, px, rgb,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
+    IntoElement, ParentElement, PathPromptOptions, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Toggled, WeakEntity, Window, div, point, prelude::*, px, rgb,
 };
 
 use ruqoku_core::doc::ExplicitMark;
@@ -36,11 +37,11 @@ use crate::actions::*;
 use crate::custom_field_settings::CustomFieldSettings;
 use crate::fonts_ui::{self, SystemCatalogue};
 use crate::project::ProjectModel;
-use crate::scale::TypeScale;
+use crate::scale::{self, TypeScale};
 use crate::shortcuts::ShortcutEditor;
 use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, IconButton, KeyTipped};
 
 mod presets;
 
@@ -48,28 +49,22 @@ mod presets;
 pub enum Category {
     General,
     Editor,
-    Typesetting,
-    Assists,
-    Structure,
-    Snapshots,
+    Writing,
+    Views,
     Targets,
     Focus,
-    Fonts,
     Keyboard,
     Project,
 }
 
 impl Category {
-    const ALL: [Category; 11] = [
+    const ALL: [Category; 8] = [
         Category::General,
         Category::Editor,
-        Category::Typesetting,
-        Category::Assists,
-        Category::Structure,
-        Category::Snapshots,
+        Category::Writing,
+        Category::Views,
         Category::Targets,
         Category::Focus,
-        Category::Fonts,
         Category::Keyboard,
         Category::Project,
     ];
@@ -78,20 +73,38 @@ impl Category {
         match self {
             Category::General => "settings.general",
             Category::Editor => "settings.editor",
-            Category::Typesetting => "settings.typesetting",
-            Category::Assists => "settings.assists",
-            Category::Structure => "settings.structure",
-            Category::Snapshots => "inspector.snapshots",
+            Category::Writing => "settings.writing",
+            Category::Views => "settings.views",
             Category::Targets => "settings.targets",
             Category::Focus => "settings.focus",
-            Category::Fonts => "settings.fonts",
             Category::Keyboard => "settings.keyboard",
             Category::Project => "settings.project",
         }
     }
 
+    fn icon(self) -> Icon {
+        use gpui_kit::assets::IconName as Lucide;
+        match self {
+            Category::General => IconName::Settings2.into(),
+            Category::Editor => Lucide::Type.into(),
+            Category::Writing => Lucide::PenLine.into(),
+            Category::Views => Lucide::LayoutGrid.into(),
+            Category::Targets => Lucide::Target.into(),
+            Category::Focus => Lucide::Focus.into(),
+            Category::Keyboard => Lucide::Keyboard.into(),
+            Category::Project => IconName::BookOpen.into(),
+        }
+    }
+
     fn is_app_setting(self) -> bool {
-        !matches!(self, Category::Fonts | Category::Keyboard | Category::Project)
+        !matches!(self, Category::Keyboard | Category::Project)
+    }
+
+    /// The tab `by` places along the bar from this one, wrapping at its ends.
+    fn step(self, by: isize) -> Category {
+        let n = Category::ALL.len() as isize;
+        let at = Category::ALL.iter().position(|&k| k == self).unwrap_or(0) as isize;
+        Category::ALL[(at + by).rem_euclid(n) as usize]
     }
 }
 
@@ -103,10 +116,33 @@ enum FontTarget {
     Preset(String),
 }
 
+/// One row of a group, and the words a search finds it by.
 struct Entry {
     terms: Vec<String>,
-    heading: bool,
     element: AnyElement,
+}
+
+/// Settings that belong together, under one title and on one card. A
+/// group that isn't a card draws itself: a notice over the cards, or an
+/// editor with titles and cards of its own.
+struct Group {
+    title: Option<&'static str>,
+    entries: Vec<Entry>,
+    card: bool,
+}
+
+impl Group {
+    fn titled(title: &'static str, entries: Vec<Entry>) -> Self {
+        Group { title: Some(title), entries, card: true }
+    }
+
+    fn untitled(entries: Vec<Entry>) -> Self {
+        Group { title: None, entries, card: true }
+    }
+
+    fn bare(entry: Entry) -> Self {
+        Group { title: None, entries: vec![entry], card: false }
+    }
 }
 
 fn terms_of(keys: &[&str]) -> Vec<String> {
@@ -124,25 +160,22 @@ fn matches_terms(q: &str, terms: &[String]) -> bool {
     q.is_empty() || terms.iter().any(|t| fuzzy::contains(q, t))
 }
 
-fn filter_entries(entries: Vec<Entry>, q: &str, all: bool) -> Vec<AnyElement> {
-    if all || q.trim().is_empty() {
-        return entries.into_iter().map(|e| e.element).collect();
+/// The groups that answer `q`: a group whose title matches keeps every
+/// row, any other keeps the rows that match, and a group left with no
+/// rows goes.
+fn filter_groups(groups: Vec<Group>, q: &str) -> Vec<Group> {
+    if q.trim().is_empty() {
+        return groups;
     }
-    let mut out = Vec::new();
-    let mut pending_heading: Option<AnyElement> = None;
-    let mut heading_matched = false;
-    for e in entries {
-        if e.heading {
-            heading_matched = matches_terms(q, &e.terms);
-            pending_heading = Some(e.element);
-        } else if heading_matched || matches_terms(q, &e.terms) {
-            if let Some(h) = pending_heading.take() {
-                out.push(h);
+    groups
+        .into_iter()
+        .filter_map(|mut g| {
+            if !g.title.is_some_and(|t| matches_terms(q, &terms_of(&[t]))) {
+                g.entries.retain(|e| matches_terms(q, &e.terms));
             }
-            out.push(e.element);
-        }
-    }
-    out
+            (!g.entries.is_empty()).then_some(g)
+        })
+        .collect()
 }
 
 fn f32_changed(a: f32, b: f32) -> bool {
@@ -181,6 +214,9 @@ pub struct SettingsPage {
     mode: WritingMode,
     project: Option<WeakEntity<ProjectModel>>,
     search: Entity<InputState>,
+    /// The body's scroll, which goes back to the top for another tab or
+    /// another search.
+    scroll: ScrollHandle,
     font_search: Entity<InputState>,
     preset_font_search: Entity<InputState>,
     /// The focus-mode preset shown; `None`: the default one.
@@ -274,8 +310,9 @@ impl SettingsPage {
         let closing = cx.new(|cx| InputState::new(window, cx).default_value(s.assists.warn_closing.clone()));
         let mut subs = vec![
             widgets::placeholder(&search, "settings.search", window, cx),
-            cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
+            cx.subscribe(&search, |this: &mut Self, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
+                    this.scroll.set_offset(point(px(0.0), px(0.0)));
                     cx.notify();
                 }
             }),
@@ -401,6 +438,7 @@ impl SettingsPage {
             mode: WritingMode::Vertical,
             project,
             search,
+            scroll: ScrollHandle::new(),
             font_search,
             preset_font_search,
             preset: None,
@@ -576,7 +614,7 @@ impl SettingsPage {
     }
 
     pub fn show_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Category::Fonts, window, cx);
+        self.show(Category::Editor, window, cx);
     }
 
     pub fn show_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -784,7 +822,25 @@ impl SettingsPage {
             self.clear_search(window, cx);
         }
         self.category = category;
+        self.scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
+    }
+
+    /// Puts the keys in the search field, its text selected, so typing
+    /// replaces the last search.
+    fn focus_search(&mut self, _: &FocusSettingsSearch, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+    }
+
+    fn next_tab(&mut self, _: &NextSettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(self.category.step(1), window, cx);
+    }
+
+    fn previous_tab(&mut self, _: &PreviousSettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(self.category.step(-1), window, cx);
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -842,43 +898,142 @@ impl SettingsPage {
         }
     }
 
-    /// The width of every text field in a setting's row, so the fields down
-    /// the page share a left edge as well as a right one.
-    pub(crate) const FIELD_W: f32 = 260.0;
+    /// The width of a text field in a setting's row, and of a number's or
+    /// a date's, so the fields down the page share their edges.
+    pub(crate) const TEXT_W: f32 = 320.0;
+    pub(crate) const NUMBER_W: f32 = 200.0;
 
-    /// A setting's row: its label, and its control at the right, on the edge
-    /// every control down the page ends on.
-    pub(crate) fn row(c: &Chrome, id: &str, label: String, control: impl IntoElement) -> AnyElement {
-        Self::row_with_lead(c, id, label, control, None)
+    /// A row's height at the least: a control's, with room above and below.
+    pub(crate) const ROW_H: f32 = 56.0;
+
+    /// The widest the column of cards grows, and how far it and the header
+    /// keep from the window's sides.
+    const COLUMN_W: f32 = 800.0;
+    const MARGIN: f32 = 32.0;
+
+    /// A tab's height in the tab bar, and its width when it shows its icon
+    /// alone.
+    const TAB_H: f32 = 36.0;
+
+    /// A text field at the page's size.
+    pub(crate) fn field(state: &Entity<InputState>) -> Input {
+        // A large field's text and padding, at the page's field height.
+        Input::new(state).large().h(scale::PAGE_FIELD).py_0()
     }
 
-    fn row_with_lead(
-        c: &Chrome,
+    /// The title over a group's card, in line with the rows' labels.
+    pub(crate) fn group_title(text: String) -> Div {
+        widgets::strong(div().ui_page().px_4().pb_2().child(text))
+    }
+
+    /// A card of settings: `rows` on one surface a step off the page,
+    /// parted by hairlines that stop short of its edges.
+    pub(crate) fn card(c: &Chrome, rows: impl IntoIterator<Item = AnyElement>) -> Div {
+        let mut card = div().flex().flex_col().rounded(px(10.0)).border_1().border_color(c.card_edge).bg(c.card);
+        for (i, row) in rows.into_iter().enumerate() {
+            if i > 0 {
+                card = card.child(div().flex_none().mx_4().h(px(1.0)).bg(c.border));
+            }
+            card = card.child(row);
+        }
+        card
+    }
+
+    /// A group of settings: its title, if it has one, over its card.
+    pub(crate) fn group(c: &Chrome, title: Option<String>, rows: impl IntoIterator<Item = AnyElement>) -> Div {
+        div().flex().flex_col().children(title.map(Self::group_title)).child(Self::card(c, rows))
+    }
+
+    /// A line of a card that isn't a setting's row, as a list's item or a
+    /// note: the rows' padding, at a row's height.
+    pub(crate) fn line() -> Div {
+        div().min_h(px(Self::ROW_H)).px_4().py_2().flex().items_center().gap_3()
+    }
+
+    /// A note on a card in place of its rows, as when there is nothing to list.
+    pub(crate) fn note(c: &Chrome, text: String) -> AnyElement {
+        Self::line().ui_page().text_color(c.muted).child(text).into_any_element()
+    }
+
+    /// A notice over the cards that a file could not be read: what, why in
+    /// the file's own words, and what that means for changes made here.
+    fn unreadable_notice(c: &Chrome, heading: String, error: String, after: String, cx: &App) -> Div {
+        let mono = gpui_kit::component::ActiveTheme::theme(cx).mono_font_family.clone();
+        div()
+            .px_4()
+            .py_3()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(c.warning.opacity(0.5))
+            .bg(c.warning.opacity(0.08))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .ui_body()
+            .child(div().ui_page().text_color(c.warning).child(heading))
+            .child(div().text_color(c.warning).font_family(mono).child(error))
+            .child(div().text_color(c.muted).child(after))
+    }
+
+    /// A setting's row: its label, and its control at the right, on the edge
+    /// every control down the card ends on.
+    pub(crate) fn row(c: &Chrome, id: &str, label: String, control: impl IntoElement) -> AnyElement {
+        let _ = c;
+        Self::row_full(id, label, None, control, None)
+    }
+
+    /// A row with `hint`, a line under the label that says more, and
+    /// `lead`, which stands before the control.
+    fn row_full(
         id: &str,
         label: String,
+        hint: Option<AnyElement>,
         control: impl IntoElement,
         lead: Option<AnyElement>,
     ) -> AnyElement {
+        let selector = format!("row-{id}");
         div()
-            .id(SharedString::from(format!("row-{id}")))
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
             .role(Role::Group)
             .aria_label(label.clone())
+            .min_h(px(Self::ROW_H))
+            .px_4()
             .py_2()
             .flex()
             .items_center()
             .justify_between()
-            .gap_4()
-            .border_b_1()
-            .border_color(c.border)
-            .child(div().ui_body().flex_1().child(label))
-            // A control's height at the least, so a row with a switch or the
-            // swatches is as tall as one with a field.
-            .child(div().min_h(crate::scale::CONTROL).flex().items_center().gap_1().children(lead).child(control))
+            .gap_6()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().ui_page().child(label))
+                    .children(hint),
+            )
+            .child(div().flex_none().flex().items_center().gap_2().children(lead).child(control))
+            .into_any_element()
+    }
+
+    /// The button that puts a setting back to its default.
+    fn reset_button(
+        id: &str,
+        cx: &mut Context<Self>,
+        on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        widgets::button(SharedString::from(format!("{id}-reset")))
+            .ghost()
+            .large()
+            .icon_tip(IconName::Undo, cx.t("settings.reset"))
+            .on_click(cx.listener(move |this, _, window, cx| on_reset(this, window, cx)))
             .into_any_element()
     }
 
     /// A row whose setting can go back to its default. The reset button
-    /// comes before the control, so the control stays on the page's edge
+    /// comes before the control, so the control stays on the card's edge
     /// whether the button shows or not.
     fn row_with_reset(
         c: &Chrome,
@@ -889,24 +1044,26 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        let lang = cx.lang();
-        let reset = changed.then(|| {
-            widgets::button(SharedString::from(format!("{id}-reset")))
-                .ghost()
-                .small()
-                .icon_tip(IconName::Undo, lang.t("settings.reset"))
-                .on_click(cx.listener(move |this, _, window, cx| on_reset(this, window, cx)))
-                .into_any_element()
+        Self::row_with_hint(c, id, label, None, control, changed, cx, on_reset)
+    }
+
+    /// A [`row_with_reset`](Self::row_with_reset) with a line under its label.
+    #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
+    fn row_with_hint(
+        c: &Chrome,
+        id: &str,
+        label: String,
+        hint: Option<(String, bool)>,
+        control: impl IntoElement,
+        changed: bool,
+        cx: &mut Context<Self>,
+        on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let reset = changed.then(|| Self::reset_button(id, cx, on_reset));
+        let hint = hint.map(|(text, warn)| {
+            div().ui_body().text_color(if warn { c.warning } else { c.muted }).child(text).into_any_element()
         });
-        Self::row_with_lead(c, id, label, control, reset)
-    }
-
-    pub(crate) fn heading(c: &Chrome, text: String) -> AnyElement {
-        widgets::section_label(text, c).pt_4().pb_1().into_any_element()
-    }
-
-    fn heading_entry(c: &Chrome, key: &str, cx: &App) -> Entry {
-        Entry { terms: terms_of(&[key]), heading: true, element: Self::heading(c, cx.t(key)) }
+        Self::row_full(id, label, hint, control, reset)
     }
 
     fn choice<T: Copy + PartialEq + 'static>(
@@ -917,7 +1074,7 @@ impl SettingsPage {
         on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         let options = options.into_iter().map(|(v, label)| (v, label, true));
-        widgets::form_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
+        widgets::page_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
             .justify_end()
             .into_any_element()
     }
@@ -930,7 +1087,7 @@ impl SettingsPage {
         on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         let options = options.into_iter().map(|(v, mark, name)| (v, mark.to_string(), Some(name), true));
-        widgets::form_named_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
+        widgets::page_named_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
             .justify_end()
             .into_any_element()
     }
@@ -942,14 +1099,25 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        Self::toggle_in(id, name, checked, cx, move |this, v, _, cx| on(this, v, cx))
+    }
+
+    fn toggle_in(
+        id: &str,
+        name: &str,
+        checked: bool,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
         let entity = cx.entity().downgrade();
         Switch::new(SharedString::from(id.to_string()))
+            .large()
             .accessibility_label(name.to_string())
             .checked(checked)
-            .on_click(move |v: &bool, _, cx: &mut App| {
+            .on_click(move |v: &bool, window: &mut Window, cx: &mut App| {
                 let v = *v;
                 if let Some(e) = entity.upgrade() {
-                    e.update(cx, |this, cx| on(this, v, cx));
+                    e.update(cx, |this, cx| on(this, v, window, cx));
                 }
             })
             .into_any_element()
@@ -967,14 +1135,14 @@ impl SettingsPage {
         let c = chrome(cx);
         let (minus, plus) = (format!("{id}-minus"), format!("{id}-plus"));
         // On a segmented control's track, so it reads as one control of the
-        // column's height, as the fields and segments above and below it do.
+        // card's height, as the fields and segments above and below it do.
         widgets::segment_track(&c)
             .child(
                 widgets::button(SharedString::from(minus.clone()))
                     .debug_selector(|| minus)
-                    .small()
+                    .large()
                     .ghost()
-                    .h(crate::scale::SEGMENT)
+                    .size(scale::PAGE_SEGMENT)
                     .icon_tip(IconName::Minus, lang.t_args("settings.decrease", &[("name", name)]))
                     .on_click(cx.listener(move |this, _, _, cx| on(this, -1, cx))),
             )
@@ -983,46 +1151,27 @@ impl SettingsPage {
                     .id(SharedString::from(format!("{id}-value")))
                     .role(Role::Label)
                     .aria_value(value.clone())
-                    // A segment's height, so the track keeps a control's.
-                    .h(crate::scale::SEGMENT)
-                    .min_w(px(56.0))
+                    // A segment's height, so the track keeps a control's, and
+                    // room for "40 chars", so the steppers down a card line up.
+                    .h(scale::PAGE_SEGMENT)
+                    .min_w(px(84.0))
                     .px_1()
                     .flex()
                     .items_center()
                     .justify_center()
                     .whitespace_nowrap()
-                    .ui_body()
+                    .ui_page()
                     .child(value),
             )
             .child(
                 widgets::button(SharedString::from(plus.clone()))
                     .debug_selector(|| plus)
-                    .small()
+                    .large()
                     .ghost()
-                    .h(crate::scale::SEGMENT)
+                    .size(scale::PAGE_SEGMENT)
                     .icon_tip(IconName::Plus, lang.t_args("settings.increase", &[("name", name)]))
                     .on_click(cx.listener(move |this, _, _, cx| on2(this, 1, cx))),
             )
-            .into_any_element()
-    }
-
-    fn toggle_in(
-        id: &str,
-        name: &str,
-        checked: bool,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let entity = cx.entity().downgrade();
-        Switch::new(SharedString::from(id.to_string()))
-            .accessibility_label(name.to_string())
-            .checked(checked)
-            .on_click(move |v: &bool, window: &mut Window, cx: &mut App| {
-                let v = *v;
-                if let Some(e) = entity.upgrade() {
-                    e.update(cx, |this, cx| on(this, v, window, cx));
-                }
-            })
             .into_any_element()
     }
 
@@ -1050,7 +1199,7 @@ impl SettingsPage {
             cx,
             move |this, _, cx| this.set(cx, |s| write_reset(s, default)),
         );
-        Entry { terms, heading: false, element }
+        Entry { terms, element }
     }
 
     fn toggle_row(
@@ -1074,7 +1223,7 @@ impl SettingsPage {
             cx,
             move |this, _, cx| this.set(cx, |s| write_reset(s, default)),
         );
-        Entry { terms: terms_of(&[key]), heading: false, element }
+        Entry { terms: terms_of(&[key]), element }
     }
 
     #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
@@ -1092,7 +1241,7 @@ impl SettingsPage {
         let control = Self::stepper(id, &name, value, cx, move |this, d, cx| this.set(cx, |s| write(s, d)));
         let element =
             Self::row_with_reset(c, id, name, control, changed, cx, move |this, _, cx| this.set(cx, |s| reset(s)));
-        Entry { terms: terms_of(&[key]), heading: false, element }
+        Entry { terms: terms_of(&[key]), element }
     }
 
     fn proj_assist_toggle(
@@ -1112,10 +1261,10 @@ impl SettingsPage {
         let element = Self::row_with_reset(c, id, name, control, on != app_default, cx, move |this, _, cx| {
             this.update_project_assists(cx, |a| write_reset(a, app_default));
         });
-        Entry { terms: terms_of(&[key]), heading: false, element }
+        Entry { terms: terms_of(&[key]), element }
     }
 
-    fn general(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+    fn general(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let s = cx.global::<EditorConfig>().settings().clone();
         let def = AppSettings::default();
         let lang = cx.lang();
@@ -1125,22 +1274,26 @@ impl SettingsPage {
             (ThemeChoice::Light, lang.t("theme.light")),
             (ThemeChoice::Dark, lang.t("theme.dark")),
         ];
-        let mut accents = div().id("accents").role(Role::RadioGroup).flex().gap_1();
+        let mut accents = div().id("accents").role(Role::RadioGroup).flex().items_center().gap_1();
         for (i, a) in Accent::ALL.iter().enumerate() {
             let a = *a;
             let sel = s.accent == a;
+            // The chosen colour wears a ring a little way out from it, so
+            // the ring reads against every swatch, dark or light.
             accents = accents.child(
                 div()
                     .id(SharedString::from(format!("accent-{i}")))
                     .role(Role::RadioButton)
                     .aria_label(lang.t(a.key()))
                     .aria_toggled(if sel { Toggled::True } else { Toggled::False })
-                    .size(px(20.0))
+                    .size(px(32.0))
+                    .p(px(2.0))
                     .rounded_full()
-                    .bg(rgb(a.rgb()))
-                    .cursor_pointer()
                     .border_2()
                     .border_color(if sel { c.fg } else { gpui_kit::transparent_black() })
+                    .when(!sel, |d| d.hover(|d| d.border_color(c.field_edge)))
+                    .cursor_pointer()
+                    .child(div().size(px(24.0)).rounded_full().bg(rgb(a.rgb())))
                     .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.accent = a))),
             );
         }
@@ -1152,10 +1305,10 @@ impl SettingsPage {
                 accent_terms.push(l.t(a.key()));
             }
         }
-        vec![
+        let (min, max) = SNAPSHOT_LIMIT;
+        let interface = vec![
             Entry {
                 terms: lang_terms,
-                heading: false,
                 element: Self::row_with_reset(
                     c,
                     "lang",
@@ -1166,12 +1319,9 @@ impl SettingsPage {
                     |this, _, cx| this.set(cx, |s| s.language = None),
                 ),
             },
-            Self::toggle_row(c, "settings.reopen_last", "reopen", s.reopen_last, def.reopen_last, cx, |s, v| {
-                s.reopen_last = v
-            }),
+            Self::choice_row(c, "settings.theme", "theme", themes, s.theme, def.theme, cx, |s, v| s.theme = v),
             Entry {
                 terms: accent_terms,
-                heading: false,
                 element: Self::row_with_reset(
                     c,
                     "accent",
@@ -1182,7 +1332,41 @@ impl SettingsPage {
                     move |this, _, cx| this.set(cx, |s| s.accent = def.accent),
                 ),
             },
-            Self::choice_row(c, "settings.theme", "theme", themes, s.theme, def.theme, cx, |s, v| s.theme = v),
+        ];
+        let startup = vec![Self::toggle_row(
+            c,
+            "settings.reopen_last",
+            "reopen",
+            s.reopen_last,
+            def.reopen_last,
+            cx,
+            |s, v| s.reopen_last = v,
+        )];
+        let snapshots = vec![
+            Self::toggle_row(
+                c,
+                "settings.snapshot_daily",
+                "snap-daily",
+                s.snapshot_daily,
+                def.snapshot_daily,
+                cx,
+                |s, v| s.snapshot_daily = v,
+            ),
+            Self::stepper_row(
+                c,
+                "settings.snapshot_limit",
+                "snap-limit",
+                i18n::format_int(s.snapshot_limit as usize),
+                s.snapshot_limit != def.snapshot_limit,
+                cx,
+                move |s, d| s.snapshot_limit = s.snapshot_limit.saturating_add_signed(d).clamp(min, max),
+                move |s| s.snapshot_limit = def.snapshot_limit,
+            ),
+        ];
+        vec![
+            Group::titled("settings.interface", interface),
+            Group::titled("settings.startup", startup),
+            Group::titled("inspector.snapshots", snapshots),
         ]
     }
 
@@ -1285,7 +1469,7 @@ impl SettingsPage {
         let reset = changed.then(|| {
             widgets::button(SharedString::from(format!("{pre}-reset")))
                 .ghost()
-                .small()
+                .large()
                 .icon_tip(IconName::Undo, lang.t("settings.reset"))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_font(&reset_target, default.clone(), cx)))
         });
@@ -1295,14 +1479,14 @@ impl SettingsPage {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().ui_body().child(lang.t("settings.font")))
+            .child(div().ui_page().child(lang.t("settings.font")))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .children(reset)
-                    .child(div().ui_small().text_color(c.muted).child(current_label)),
+                    .child(div().ui_page().text_color(c.muted).child(current_label)),
             );
 
         let show_all_label = lang.t("fonts.show_all_system");
@@ -1317,10 +1501,7 @@ impl SettingsPage {
             .gap_2()
             .child(
                 div().flex_1().min_w_0().child(
-                    Input::new(&search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).small().text_color(c.muted)),
+                    Self::field(&search).cleanable(true).prefix(Icon::new(IconName::Search).text_color(c.muted)),
                 ),
             )
             .child(
@@ -1328,8 +1509,8 @@ impl SettingsPage {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .child(div().ui_small().text_color(c.muted).child(show_all_label))
+                    .gap_2()
+                    .child(div().ui_body().text_color(c.muted).child(show_all_label))
                     .child(show_all_switch),
             );
 
@@ -1501,12 +1682,11 @@ impl SettingsPage {
             .id(SharedString::from(format!("row-{pre}")))
             .role(Role::Group)
             .aria_label(lang.t("settings.font"))
-            .py_2()
-            .border_b_1()
-            .border_color(c.border)
+            .px_4()
+            .py_3()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(header)
             .child(fonts_ui::render_dual_preview(c, preview_family, lang))
             .children(validation)
@@ -1514,10 +1694,10 @@ impl SettingsPage {
             .child(sections)
             .into_any_element();
 
-        Entry { terms: font_terms, heading: false, element }
+        Entry { terms: font_terms, element }
     }
 
-    fn editor(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+    fn editor(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
         let def = AppSettings::default();
@@ -1538,10 +1718,9 @@ impl SettingsPage {
         ]);
         let font_entry =
             self.font_picker_entry(c, FontTarget::Mode(mode), Some(ap.font.clone()), Some(def_ap.font.clone()), cx);
-        vec![
+        let main = vec![
             Entry {
                 terms: mode_terms,
-                heading: false,
                 element: Self::row(
                     c,
                     "emode",
@@ -1605,7 +1784,8 @@ impl SettingsPage {
             Self::toggle_row(c, "settings.fit", "fit", ap.fit, def_ap.fit, cx, move |s, v| {
                 s.appearance_mut(mode).fit = v
             }),
-            Self::heading_entry(c, "settings.palette", cx),
+        ];
+        let palette = vec![
             Self::choice_row(
                 c,
                 "settings.palette_light",
@@ -1626,7 +1806,8 @@ impl SettingsPage {
                 cx,
                 |s, p| s.palette_dark = p,
             ),
-            Self::heading_entry(c, "settings.caret", cx),
+        ];
+        let caret = vec![
             Self::toggle_row(c, "settings.caret_blink", "blink", s.caret_blink, def.caret_blink, cx, |s, v| {
                 s.caret_blink = v
             }),
@@ -1679,6 +1860,19 @@ impl SettingsPage {
                 cx,
                 |s, v| s.show_fullwidth_spaces = v,
             ),
+        ];
+        vec![
+            Group::untitled(main),
+            Group::titled("settings.palette", palette),
+            Group::titled("settings.caret", caret),
+            Group::titled("settings.imported_fonts", self.imported_fonts(c, cx)),
+        ]
+    }
+
+    fn writing(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
+        vec![
+            Group::titled("settings.typesetting", self.typesetting(c, cx)),
+            Group::titled("settings.assists", self.assists(c, cx)),
         ]
     }
 
@@ -1706,7 +1900,6 @@ impl SettingsPage {
             Self::choice_row(c, "settings.tcy", "tcy", tcy, s.tcy, def.tcy, cx, |s, v| s.tcy = v),
             Entry {
                 terms: terms_of(&["settings.mark_vertical"]),
-                heading: false,
                 element: Self::row_with_reset(
                     c,
                     "mv",
@@ -1721,7 +1914,6 @@ impl SettingsPage {
             },
             Entry {
                 terms: terms_of(&["settings.mark_horizontal"]),
-                heading: false,
                 element: Self::row_with_reset(
                     c,
                     "mh",
@@ -1760,14 +1952,13 @@ impl SettingsPage {
             ),
             Entry {
                 terms: terms_of(&["settings.pairs"]),
-                heading: false,
                 element: Self::row_with_reset(
                     c,
                     "pairs",
                     lang.t("settings.pairs"),
                     div()
-                        .w(px(Self::FIELD_W))
-                        .child(Input::new(&self.pairs).small().aria_label(lang.t("settings.pairs"))),
+                        .w(px(Self::TEXT_W))
+                        .child(Self::field(&self.pairs).aria_label(lang.t("settings.pairs"))),
                     a.pairs != def.pairs,
                     cx,
                     move |this, window, cx| {
@@ -1827,14 +2018,13 @@ impl SettingsPage {
             }),
             Entry {
                 terms: terms_of(&["settings.warn_closing"]),
-                heading: false,
                 element: Self::row_with_reset(
                     c,
                     "closing",
                     lang.t("settings.warn_closing"),
                     div()
-                        .w(px(Self::FIELD_W))
-                        .child(Input::new(&self.closing).small().aria_label(lang.t("settings.warn_closing"))),
+                        .w(px(Self::TEXT_W))
+                        .child(Self::field(&self.closing).aria_label(lang.t("settings.warn_closing"))),
                     a.warn_closing != def.warn_closing,
                     cx,
                     move |this, window, cx| {
@@ -1850,7 +2040,7 @@ impl SettingsPage {
         ]
     }
 
-    fn structure(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+    fn views(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
         let def = AppSettings::default();
@@ -1878,8 +2068,7 @@ impl SettingsPage {
             (GridDirection::LeftToRight, lang.t("settings.cards_ltr")),
             (GridDirection::RightToLeft, lang.t("settings.cards_rtl")),
         ];
-        vec![
-            Self::heading_entry(c, "pane.view_continuous", cx),
+        let continuous = vec![
             Self::toggle_row(
                 c,
                 "settings.continuous_titles",
@@ -1908,7 +2097,8 @@ impl SettingsPage {
                 cx,
                 |s, v| s.tree_click_scrolls = v,
             ),
-            Self::heading_entry(c, "pane.view_cards", cx),
+        ];
+        let cards = vec![
             Self::choice_row(
                 c,
                 "settings.cards_label",
@@ -1929,7 +2119,8 @@ impl SettingsPage {
                 cx,
                 |s, v| s.cards_direction = v,
             ),
-            Self::heading_entry(c, "tree.title", cx),
+        ];
+        let tree = vec![
             Self::choice_row(
                 c,
                 "settings.tree_label",
@@ -1950,43 +2141,21 @@ impl SettingsPage {
                 cx,
                 |s, v| s.tree_badge = v,
             ),
-        ]
-    }
-
-    fn snapshots(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
-        let s = cx.global::<EditorConfig>().settings().clone();
-        let def = AppSettings::default();
-        let (min, max) = SNAPSHOT_LIMIT;
+        ];
         vec![
-            Self::toggle_row(
-                c,
-                "settings.snapshot_daily",
-                "snap-daily",
-                s.snapshot_daily,
-                def.snapshot_daily,
-                cx,
-                |s, v| s.snapshot_daily = v,
-            ),
-            Self::stepper_row(
-                c,
-                "settings.snapshot_limit",
-                "snap-limit",
-                i18n::format_int(s.snapshot_limit as usize),
-                s.snapshot_limit != def.snapshot_limit,
-                cx,
-                move |s, d| s.snapshot_limit = s.snapshot_limit.saturating_add_signed(d).clamp(min, max),
-                move |s| s.snapshot_limit = def.snapshot_limit,
-            ),
+            Group::titled("pane.view_continuous", continuous),
+            Group::titled("pane.view_cards", cards),
+            Group::titled("tree.title", tree),
         ]
     }
 
-    fn targets(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+    fn targets(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
         let def = AppSettings::default();
         let (day_min, day_max) = DAY_START_HOUR;
         let (speed_min, speed_max) = READING_SPEED;
-        let mut out = vec![
+        let app = vec![
             Self::toggle_row(
                 c,
                 "settings.notify_target",
@@ -2033,20 +2202,14 @@ impl SettingsPage {
             ),
         ];
 
-        out.push(Self::heading_entry(c, "settings.project_targets", cx));
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
-            out.push(Entry {
-                terms: terms_of(&["settings.project_targets", "settings.no_project"]),
-                heading: false,
-                element: div()
-                    .py_3()
-                    .ui_body()
-                    .text_color(c.muted)
-                    .child(lang.t("settings.no_project"))
-                    .into_any_element(),
-            });
-            return out;
+            let none = Entry {
+                terms: terms_of(&["settings.no_project"]),
+                element: Self::note(c, lang.t("settings.no_project")),
+            };
+            return vec![Group::untitled(app), Group::titled("settings.project_targets", vec![none])];
         };
+        let mut out = Vec::new();
 
         let targets = p.read(cx).project().manifest().targets.clone();
         let ms_count = p.update(cx, |m, cx| m.manuscript_count(cx));
@@ -2058,14 +2221,13 @@ impl SettingsPage {
             let ms_reset = ms_in.clone();
             out.push(Entry {
                 terms: terms_of(&["target.manuscript", "settings.targets"]),
-                heading: false,
                 element: Self::row_with_reset(
                     c,
                     "tg-manuscript",
                     lang.t("target.manuscript"),
                     div()
-                        .w(px(160.0))
-                        .child(Input::new(&ms_in).small().aria_label(lang.t("target.manuscript"))),
+                        .w(px(Self::NUMBER_W))
+                        .child(Self::field(&ms_in).aria_label(lang.t("target.manuscript"))),
                     targets.manuscript.is_some(),
                     cx,
                     move |this, window, cx| {
@@ -2107,22 +2269,15 @@ impl SettingsPage {
             } else {
                 None
             };
-            let control = div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap_1()
-                .child(div().w(px(160.0)).child(Input::new(&dl_in).small().aria_label(lang.t("target.deadline"))))
-                .when_some(hint, |d, (text, warn)| {
-                    d.child(div().ui_small().text_color(if warn { c.warning } else { c.muted }).child(text))
-                });
+            let control =
+                div().w(px(Self::NUMBER_W)).child(Self::field(&dl_in).aria_label(lang.t("target.deadline")));
             out.push(Entry {
                 terms: terms_of(&["target.deadline", "settings.targets"]),
-                heading: false,
-                element: Self::row_with_reset(
+                element: Self::row_with_hint(
                     c,
                     "tg-deadline",
                     lang.t("target.deadline"),
+                    hint,
                     control,
                     targets.deadline.is_some(),
                     cx,
@@ -2135,16 +2290,17 @@ impl SettingsPage {
             });
         }
 
-        let mut days_row = div().id("tg-writing-days").role(Role::Group).flex().flex_wrap().gap_1().justify_end();
+        // A segmented control any number of whose days can be chosen, each
+        // chosen one raised as a chosen segment is.
+        let mut days_row = widgets::segment_track(c).id("tg-writing-days").role(Role::Group);
         for (i, day) in Weekday::ALL.into_iter().enumerate() {
             let on = targets.writing_days.contains(day);
+            let b = widgets::button(SharedString::from(format!("tg-day-{i}"))).large().px_3().min_w(px(40.0));
             days_row = days_row.child(
-                widgets::button(SharedString::from(format!("tg-day-{i}")))
-                    .small()
+                widgets::segment(b, on, cx)
+                    .h(scale::PAGE_SEGMENT)
                     .label(lang.t(day.key()))
-                    .selected(on)
                     .toggled(on)
-                    .when(!on, |b| b.ghost())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update_project_targets(cx, |t| t.writing_days.toggle(day));
                     })),
@@ -2152,7 +2308,6 @@ impl SettingsPage {
         }
         out.push(Entry {
             terms: terms_of(&["target.writing_days", "settings.targets"]),
-            heading: false,
             element: Self::row_with_reset(
                 c,
                 "tg-writing-days",
@@ -2175,7 +2330,7 @@ impl SettingsPage {
             (SessionTargetMode::Daily, lang.t("target.session_daily"), true),
         ];
         let sf_for_mode = self.session_fixed.clone();
-        let mode_control = widgets::form_choices("tg-session-mode", mode_options, session_mode, cx, move |this, m, window, cx| {
+        let mode_control = widgets::page_choices("tg-session-mode", mode_options, session_mode, cx, move |this, m, window, cx| {
             match m {
                 SessionTargetMode::None => this.update_project_targets(cx, |t| t.session = None),
                 SessionTargetMode::Fixed => {
@@ -2196,14 +2351,15 @@ impl SettingsPage {
         })
         .justify_end();
 
-        let mut session_col = div().flex().flex_col().items_end().gap_1().child(mode_control);
+        // The fixed count's field before the choices, on one line, so the
+        // row keeps its height whichever is chosen.
+        let mut session_col = div().flex().items_center().gap_2();
+        let mut session_hint = None;
         match session_mode {
             SessionTargetMode::Fixed => {
                 if let Some(sf_in) = &self.session_fixed {
                     session_col = session_col.child(
-                        div()
-                            .w(px(160.0))
-                            .child(Input::new(sf_in).small().aria_label(lang.t("target.session_fixed"))),
+                        div().w(px(120.0)).child(Self::field(sf_in).aria_label(lang.t("target.session_fixed"))),
                     );
                 }
             }
@@ -2212,10 +2368,11 @@ impl SettingsPage {
                     Some(n) => lang.t_args("target.daily_live", &[("n", &lang.format_chars(n))]),
                     None => lang.t("target.daily_needs_deadline"),
                 };
-                session_col = session_col.child(div().ui_small().text_color(c.muted).child(note));
+                session_hint = Some((note, false));
             }
             SessionTargetMode::None => {}
         }
+        let session_col = session_col.child(mode_control);
         out.push(Entry {
             terms: terms_of(&[
                 "target.session_target",
@@ -2223,11 +2380,11 @@ impl SettingsPage {
                 "target.session_daily",
                 "settings.targets",
             ]),
-            heading: false,
-            element: Self::row_with_reset(
+            element: Self::row_with_hint(
                 c,
                 "tg-session",
                 lang.t("target.session_target"),
+                session_hint,
                 session_col,
                 targets.session.is_some(),
                 cx,
@@ -2239,48 +2396,36 @@ impl SettingsPage {
         let reset_msg = lang.t("target.session_reset");
         out.push(Entry {
             terms: terms_of(&["target.session", "cmd.reset_session"]),
-            heading: false,
-            element: Self::row(
-                c,
+            element: Self::row_full(
                 "tg-reset-session",
                 lang.t("target.session"),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().ui_body().text_color(c.muted).child(session_label))
-                    .child(
-                        widgets::button("tg-reset-session-btn")
-                            .small()
-                            .ghost()
-                            .label(lang.t("cmd.reset_session"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) {
-                                    p.update(cx, |p, cx| p.reset_session(cx));
-                                    cx.emit(SettingsEvent::Notice(reset_msg.clone(), false));
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                Some(div().ui_body().text_color(c.muted).child(session_label).into_any_element()),
+                widgets::button("tg-reset-session-btn")
+                    .large()
+                    .outline()
+                    .label(lang.t("cmd.reset_session"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) {
+                            p.update(cx, |p, cx| p.reset_session(cx));
+                            cx.emit(SettingsEvent::Notice(reset_msg.clone(), false));
+                            cx.notify();
+                        }
+                    })),
+                None,
             ),
         });
 
-        out
+        vec![Group::untitled(app), Group::titled("settings.project_targets", out)]
     }
 
-    fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+    fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let lang = cx.lang();
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
-            return vec![Entry {
-                terms: terms_of(&["settings.project", "settings.no_project"]),
-                heading: false,
-                element: div()
-                    .py_4()
-                    .ui_body()
-                    .text_color(c.muted)
-                    .child(lang.t("settings.no_project"))
-                    .into_any_element(),
-            }];
+            let none = Entry {
+                terms: terms_of(&["settings.no_project"]),
+                element: Self::note(c, lang.t("settings.no_project")),
+            };
+            return vec![Group::untitled(vec![none])];
         };
         let m = p.read(cx).project().manifest().clone();
         let app_assists = cx.global::<EditorConfig>().settings().assists.clone();
@@ -2288,27 +2433,25 @@ impl SettingsPage {
         let mut narou: Vec<(char, char, String)> = vec![('・', '・', lang.t("mark.middle_dot"))];
         narou.extend(ExplicitMark::ALL.iter().map(|x| (x.char(), x.char(), lang.t(x.key()))));
         let mut out = Vec::new();
+        let mut groups = Vec::new();
         if let Some(t) = &self.title {
             let name = lang.t("settings.project_title");
-            let input = div().w(px(Self::FIELD_W)).child(Input::new(t).small().aria_label(name.clone()));
+            let input = div().w(px(Self::TEXT_W)).child(Self::field(t).aria_label(name.clone()));
             out.push(Entry {
                 terms: terms_of(&["settings.project_title"]),
-                heading: false,
                 element: Self::row(c, "ptitle", name, input),
             });
         }
         if let Some(a) = &self.author {
             let name = lang.t("settings.author");
-            let input = div().w(px(Self::FIELD_W)).child(Input::new(a).small().aria_label(name.clone()));
+            let input = div().w(px(Self::TEXT_W)).child(Self::field(a).aria_label(name.clone()));
             out.push(Entry {
                 terms: terms_of(&["settings.author"]),
-                heading: false,
                 element: Self::row(c, "author", name, input),
             });
         }
         out.push(Entry {
             terms: terms_of(&["settings.default_mode"]),
-            heading: false,
             element: Self::row(
                 c,
                 "pmode",
@@ -2318,10 +2461,10 @@ impl SettingsPage {
                 }),
             ),
         });
+        groups.push(Group::titled("settings.project", std::mem::take(&mut out)));
         let name = lang.t("settings.keep_marks");
         out.push(Entry {
             terms: terms_of(&["settings.keep_marks"]),
-            heading: false,
             element: Self::row_with_reset(
                 c,
                 "keep",
@@ -2336,7 +2479,6 @@ impl SettingsPage {
         });
         out.push(Entry {
             terms: terms_of(&["settings.narou_emphasis"]),
-            heading: false,
             element: Self::row_with_reset(
                 c,
                 "narou",
@@ -2352,7 +2494,6 @@ impl SettingsPage {
         let name = lang.t("settings.separator_blank");
         out.push(Entry {
             terms: terms_of(&["settings.separator_blank"]),
-            heading: false,
             element: Self::row_with_reset(
                 c,
                 "sep",
@@ -2371,14 +2512,13 @@ impl SettingsPage {
             let s_reset = s.clone();
             out.push(Entry {
                 terms: terms_of(&["settings.separator_line"]),
-                heading: false,
                 element: Self::row_with_reset(
                     c,
                     "sepline",
                     lang.t("settings.separator_line"),
                     div()
-                        .w(px(Self::FIELD_W))
-                        .child(Input::new(&s).small().aria_label(lang.t("settings.separator_line"))),
+                        .w(px(Self::TEXT_W))
+                        .child(Self::field(&s).aria_label(lang.t("settings.separator_line"))),
                     !m.separator_line.is_empty(),
                     cx,
                     move |this, window, cx| {
@@ -2388,11 +2528,10 @@ impl SettingsPage {
                 ),
             });
         }
-        out.push(Self::heading_entry(c, "settings.assists", cx));
+        groups.push(Group::titled("settings.export", std::mem::take(&mut out)));
         let use_app_name = lang.t("settings.use_app_assists");
         out.push(Entry {
             terms: terms_of(&["settings.use_app_assists", "settings.assists"]),
-            heading: false,
             element: Self::row_with_reset(
                 c,
                 "p-use-app-assists",
@@ -2425,12 +2564,11 @@ impl SettingsPage {
                 let pp_reset = pp.clone();
                 out.push(Entry {
                     terms: terms_of(&["settings.pairs"]),
-                    heading: false,
                     element: Self::row_with_reset(
                         c,
                         "p-pairs",
                         lang.t("settings.pairs"),
-                        div().w(px(Self::FIELD_W)).child(Input::new(&pp).small().aria_label(lang.t("settings.pairs"))),
+                        div().w(px(Self::TEXT_W)).child(Self::field(&pp).aria_label(lang.t("settings.pairs"))),
                         pa.pairs != app_assists.pairs,
                         cx,
                         move |this, window, cx| {
@@ -2500,14 +2638,13 @@ impl SettingsPage {
                 let pc_reset = pc.clone();
                 out.push(Entry {
                     terms: terms_of(&["settings.warn_closing"]),
-                    heading: false,
                     element: Self::row_with_reset(
                         c,
                         "p-closing",
                         lang.t("settings.warn_closing"),
                         div()
-                            .w(px(Self::FIELD_W))
-                            .child(Input::new(&pc).small().aria_label(lang.t("settings.warn_closing"))),
+                            .w(px(Self::TEXT_W))
+                            .child(Self::field(&pc).aria_label(lang.t("settings.warn_closing"))),
                         pa.warn_closing != app_assists.warn_closing,
                         cx,
                         move |this, window, cx| {
@@ -2523,7 +2660,6 @@ impl SettingsPage {
             tab_terms.extend(tabs.iter().map(|(_, l)| l.clone()));
             out.push(Entry {
                 terms: tab_terms,
-                heading: false,
                 element: Self::row_with_reset(
                     c,
                     "p-tab",
@@ -2537,11 +2673,12 @@ impl SettingsPage {
                 ),
             });
         }
+        groups.push(Group::titled("settings.assists", out));
         if let Some(v) = &self.values {
             let mut terms = terms_of(&["field.label", "field.status", "inspector.keywords"]);
             terms.push(m.label_title.clone());
             terms.push(m.status_title.clone());
-            out.push(Entry { terms, heading: false, element: v.clone().into_any_element() });
+            groups.push(Group::bare(Entry { terms, element: v.clone().into_any_element() }));
         }
         if let Some(cf) = &self.custom_fields {
             let mut keys: Vec<&str> = vec!["settings.custom_fields", "settings.add_custom_field"];
@@ -2550,33 +2687,30 @@ impl SettingsPage {
             for f in &m.custom_fields {
                 terms.push(f.name.clone());
             }
-            out.push(Entry { terms, heading: false, element: cf.clone().into_any_element() });
+            groups.push(Group::bare(Entry { terms, element: cf.clone().into_any_element() }));
         }
-        out
+        groups
     }
 
-    fn fonts(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+    /// Settings ▸ Editor ▸ Imported fonts: adding a font file, and the
+    /// fonts added so far.
+    fn imported_fonts(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let registry = cx.global::<EditorConfig>().engine().fonts.clone();
         let imported: Vec<_> =
             registry.families().into_iter().filter(|f| matches!(f.id, FamilyId::Imported(_))).collect();
         let mut out = Vec::new();
         out.push(Entry {
-            terms: terms_of(&["settings.fonts", "fonts.add", "fonts.imported_help"]),
-            heading: false,
-            element: div()
-                .py_2()
-                .border_b_1()
-                .border_color(c.border)
-                .flex()
-                .items_center()
+            terms: terms_of(&["fonts.add", "fonts.imported_help"]),
+            element: Self::line()
                 .justify_between()
-                .gap_4()
-                .child(div().ui_small().text_color(c.muted).flex_1().child(lang.t("fonts.imported_help")))
+                .gap_6()
+                .child(div().flex_1().min_w_0().ui_body().text_color(c.muted).child(lang.t("fonts.imported_help")))
                 .child(
                     widgets::button("fonts-add")
-                        .small()
-                        .primary()
+                        .large()
+                        .outline()
+                        .icon(IconName::Plus)
                         .label(lang.t("fonts.add"))
                         .on_click(cx.listener(|this, _, window, cx| this.prompt_add_font(window, cx))),
                 )
@@ -2585,62 +2719,47 @@ impl SettingsPage {
         if let Some((msg, is_error)) = &self.font_notice {
             let color = if *is_error { c.danger } else { c.muted };
             out.push(Entry {
-                terms: terms_of(&["settings.fonts"]),
-                heading: false,
-                element: div().pt_2().ui_small().text_color(color).child(msg.clone()).into_any_element(),
-            });
-        }
-        if let Some((name, issues)) = &self.font_validation {
-            out.push(Entry {
-                terms: terms_of(&["settings.fonts"]),
-                heading: false,
-                element: div().pt_2().child(Self::render_validation_banner(c, name, issues)).into_any_element(),
+                terms: terms_of(&["fonts.add"]),
+                element: Self::line().ui_body().text_color(color).child(msg.clone()).into_any_element(),
             });
         }
         if let Some(col) = &self.pending_collection {
             let any_checked = col.faces.iter().any(|(_, on)| *on);
-            let mut card = div()
-                .mt_2()
-                .p_3()
-                .rounded(px(6.0))
-                .bg(c.sidebar)
-                .border_1()
-                .border_color(c.border)
+            let mut faces = div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(
-                    div()
-                        .ui_body()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(lang.t_args("fonts.collection_title", &[("file", &col.file_name)])),
-                );
+                .child(widgets::strong(
+                    div().ui_page().child(lang.t_args("fonts.collection_title", &[("file", &col.file_name)])),
+                ));
             for (i, (face, checked)) in col.faces.iter().enumerate() {
                 let family = if face.family.is_empty() { col.file_name.clone() } else { face.family.clone() };
                 let style = if face.style.is_empty() { face.weight.to_string() } else { face.style.clone() };
                 let label = format!("{family} — {style} ({})", face.weight);
-                card = card.child(
+                faces = faces.child(
                     Checkbox::new(SharedString::from(format!("font-col-face-{i}")))
+                        .large()
                         .checked(*checked)
                         .label(label)
                         .on_click(cx.listener(move |this, on: &bool, _, cx| this.toggle_collection_face(i, *on, cx))),
                 );
             }
-            card = card.child(
+            faces = faces.child(
                 div()
+                    .pt_1()
                     .flex()
                     .justify_end()
                     .gap_2()
                     .child(
                         widgets::button("font-col-cancel")
-                            .small()
+                            .large()
                             .ghost()
                             .label(lang.t("common.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_collection_import(cx))),
                     )
                     .child(
                         widgets::button("font-col-confirm")
-                            .small()
+                            .large()
                             .primary()
                             .disabled(!any_checked)
                             .label(lang.t("fonts.collection_import"))
@@ -2648,37 +2767,24 @@ impl SettingsPage {
                     ),
             );
             out.push(Entry {
-                terms: terms_of(&["settings.fonts", "fonts.collection_import"]),
-                heading: false,
-                element: card.into_any_element(),
+                terms: terms_of(&["fonts.add", "fonts.collection_import"]),
+                element: div().px_4().py_3().child(faces).into_any_element(),
             });
         }
         if imported.is_empty() {
-            out.push(Entry {
-                terms: terms_of(&["settings.fonts", "fonts.none_imported"]),
-                heading: false,
-                element: div()
-                    .py_4()
-                    .ui_body()
-                    .text_color(c.muted)
-                    .child(lang.t("fonts.none_imported"))
-                    .into_any_element(),
-            });
+            out.push(Entry { terms: terms_of(&["fonts.none_imported"]), element: Self::note(c, lang.t("fonts.none_imported")) });
         } else {
-            let badge = lang.t("fonts.badge.imported");
             let remove_label = lang.t("fonts.remove");
             for (i, fam) in imported.into_iter().enumerate() {
                 let id = fam.id.clone();
                 let preview_family = fonts_ui::ensure_gpui_family(&fam.id, cx);
-                let mut terms = terms_of(&["settings.fonts", "fonts.remove", "fonts.badge.imported"]);
+                let mut terms = terms_of(&["fonts.remove", "fonts.badge.imported"]);
                 terms.push(fam.name.clone());
                 out.push(Entry {
                     terms,
-                    heading: false,
                     element: div()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(c.border)
+                        .px_4()
+                        .py_3()
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -2687,29 +2793,13 @@ impl SettingsPage {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(div().ui_body().child(fam.name.clone()))
-                                        .child(
-                                            div()
-                                                .px_1()
-                                                .rounded(px(3.0))
-                                                .bg(c.sidebar)
-                                                .border_1()
-                                                .border_color(c.border)
-                                                .ui_small()
-                                                .text_color(c.muted)
-                                                .child(badge.clone()),
-                                        ),
-                                )
+                                .gap_4()
+                                .child(div().min_w_0().ui_page().truncate().child(fam.name.clone()))
                                 .child(
                                     widgets::button(SharedString::from(format!("font-remove-{i}")))
-                                        .small()
+                                        .large()
                                         .ghost()
+                                        .icon(gpui_kit::assets::IconName::Trash)
                                         .label(remove_label.clone())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.remove_imported_font(id.clone(), cx);
@@ -2724,30 +2814,211 @@ impl SettingsPage {
         out
     }
 
-    fn entries_for(&mut self, category: Category, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+    fn groups_for(&mut self, category: Category, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         match category {
             Category::General => self.general(c, cx),
             Category::Editor => self.editor(c, cx),
-            Category::Typesetting => self.typesetting(c, cx),
-            Category::Assists => self.assists(c, cx),
-            Category::Structure => self.structure(c, cx),
-            Category::Snapshots => self.snapshots(c, cx),
+            Category::Writing => self.writing(c, cx),
+            Category::Views => self.views(c, cx),
             Category::Targets => self.targets(c, cx),
             Category::Focus => self.focus_presets(c, cx),
-            Category::Fonts => self.fonts(c, cx),
-            Category::Keyboard => vec![Entry {
+            Category::Keyboard => vec![Group::bare(Entry {
                 terms: terms_of(&["settings.keyboard", "cmd.open_keyboard_shortcuts", "shortcuts.reset_all"]),
-                heading: false,
                 element: self.shortcuts.clone().into_any_element(),
-            }],
+            })],
             Category::Project => self.project(c, cx),
         }
     }
 
-    fn matching_rows(&mut self, category: Category, q: &str, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let all = q.trim().is_empty() || matches_terms(q, &terms_of(&[category.key()]));
-        let entries = self.entries_for(category, c, cx);
-        filter_entries(entries, q, all)
+    /// The groups of `category` that answer `q`: every one when the tab's
+    /// own name does.
+    fn matching_groups(&mut self, category: Category, q: &str, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
+        let groups = self.groups_for(category, c, cx);
+        if matches_terms(q, &terms_of(&[category.key()])) { groups } else { filter_groups(groups, q) }
+    }
+
+    fn render_group(c: &Chrome, g: Group, cx: &App) -> AnyElement {
+        let elements = g.entries.into_iter().map(|e| e.element);
+        if g.card {
+            Self::group(c, g.title.map(|t| cx.t(t)), elements).into_any_element()
+        } else {
+            div().flex().flex_col().gap_6().children(elements).into_any_element()
+        }
+    }
+
+    /// Whether every tab can show its name beside its icon in `room`.
+    fn tab_names_fit(names: &[String], room: f32, window: &mut Window, cx: &App) -> bool {
+        let mut font = crate::app::interface_font(cx);
+        // The chosen tab's name is bold, so measure every name as it.
+        font.weight = gpui_kit::FontWeight::BOLD;
+        let text = window.text_system().clone();
+        let gaps = 4.0 * (names.len().saturating_sub(1)) as f32;
+        // The track's padding and edge, and each tab's padding, icon and gap.
+        let mut width = 2.0 * 5.0 + gaps;
+        for name in names {
+            let run = gpui_kit::TextRun {
+                len: name.len(),
+                font: font.clone(),
+                color: gpui_kit::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = text.shape_line(SharedString::from(name.clone()), scale::PAGE, &[run], None);
+            width += line.width.as_f32() + 2.0 * 14.0 + 16.0 + 8.0;
+        }
+        width <= room
+    }
+
+    /// The bar of tabs: each a pill with its icon and name, or its icon
+    /// alone with the name in a tooltip where the names don't all fit. A
+    /// search lights none, as its results come from all of them.
+    fn tab_bar(&self, searching: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let c = chrome(cx);
+        let names: Vec<String> = Category::ALL.iter().map(|k| lang.t(k.key())).collect();
+        let room = window.viewport_size().width.as_f32() - 2.0 * Self::MARGIN;
+        let named = Self::tab_names_fit(&names, room, window, cx);
+        let mut bar = div()
+            .id("settings-tabs")
+            .role(Role::TabList)
+            .aria_label(lang.t("settings.title"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded_full()
+            .border_1()
+            .border_color(c.card_edge)
+            .bg(c.card);
+        for (i, (k, name)) in Category::ALL.into_iter().zip(names).enumerate() {
+            let sel = !searching && self.category == k;
+            let tip = name.clone();
+            // The name in bold, unseen, holds the tab at the width it takes
+            // when chosen, so choosing a tab doesn't shift the bar.
+            let label = div()
+                .relative()
+                .child(widgets::strong(div().ui_page().invisible()).child(name.clone()))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .map(|d| if sel { widgets::strong(d.ui_page()) } else { d.ui_page() })
+                        .child(name.clone()),
+                );
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("cat-{i}")))
+                    .debug_selector(move || format!("cat-{i}"))
+                    .role(Role::Tab)
+                    .aria_label(name)
+                    .aria_selected(sel)
+                    .h(px(Self::TAB_H))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .map(|d| if named { d.px(px(14.0)) } else { d.w(px(Self::TAB_H)) })
+                    .text_color(if sel { widgets::chosen_ink(&c) } else { widgets::offered_ink(&c) })
+                    .when(sel, |d| d.bg(c.selected))
+                    .when(!sel, |d| d.hover(|d| d.bg(c.hover).text_color(c.fg)))
+                    .child(k.icon())
+                    .when(named, |d| d.child(label))
+                    .when(!named, |d| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show(k, window, cx))),
+            );
+        }
+        bar.into_any_element()
+    }
+
+    /// The fixed head of the page: Back and the search field over the tabs.
+    fn header(&self, searching: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let lang = cx.lang();
+        let c = chrome(cx);
+        let back = widgets::button("settings-back")
+            .debug_selector(|| "settings-back".into())
+            .ghost()
+            .large()
+            .h(scale::PAGE_SEARCH)
+            .icon(IconName::ArrowLeft)
+            .label(lang.t("common.back"))
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
+            .key_tip(lang.t("settings.close"), "ruqoku::CloseSettings", cx);
+        // The keys that reach the field, at its end while it's empty.
+        let platform = widgets::key_platform(cx);
+        let keys = self
+            .search
+            .read(cx)
+            .value()
+            .is_empty()
+            .then(|| widgets::shortcut(cx, "ruqoku::FocusSettingsSearch"))
+            .flatten()
+            .map(|k| widgets::key_caps_sized(&k, platform, &c, 22.0));
+        let search = Input::new(&self.search)
+            .large()
+            .h(scale::PAGE_SEARCH)
+            .py_0()
+            .cleanable(true)
+            .prefix(Icon::new(IconName::Search).text_color(c.muted))
+            .when_some(keys, |i, keys| i.suffix(keys));
+        div()
+            .flex_none()
+            .px(px(Self::MARGIN))
+            .pt_4()
+            .pb_3()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .border_b_1()
+            .border_color(c.border)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(Self::COLUMN_W))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(back)
+                    .child(div().flex_1().min_w_0().child(search)),
+            )
+            .child(self.tab_bar(searching, window, cx))
+    }
+
+    /// One tab's matches under a search: the tab's name over its groups.
+    fn results(c: &Chrome, category: Category, groups: Vec<Group>, cx: &App) -> AnyElement {
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(c.muted)
+            .child(category.icon())
+            .child(widgets::strong(div().ui_heading()).child(cx.t(category.key())));
+        div()
+            .id(SharedString::from(format!("results-{}", category.key())))
+            .role(Role::Group)
+            .aria_label(cx.t(category.key()))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(title)
+            .children(groups.into_iter().map(|g| Self::render_group(c, g, cx)))
+            .into_any_element()
+    }
+
+    /// The notice that settings.toml could not be read, over an
+    /// application setting's cards.
+    fn settings_unreadable(c: &Chrome, cx: &App) -> Option<AnyElement> {
+        let SettingsFile::Unreadable { path, error } = &cx.global::<AppFiles>().settings else { return None };
+        let lang = cx.lang();
+        let heading = lang.t_args("settings.unreadable", &[("path", &path.display().to_string())]);
+        Some(Self::unreadable_notice(c, heading, error.clone(), lang.t("settings.unsaved"), cx).into_any_element())
     }
 }
 
@@ -2762,144 +3033,73 @@ impl Render for SettingsPage {
             "settings-section", (!searching).then_some(self.category), crate::motion::PANEL, window, cx,
         );
 
-        let (visible_cats, rows, show_unsaved): (Vec<Category>, Vec<AnyElement>, bool) = if searching {
-            let mut cats = Vec::new();
+        let (sections, app_settings): (Vec<AnyElement>, bool) = if searching {
             let mut out = Vec::new();
             let mut any_app = false;
             for k in Category::ALL {
-                let matched = self.matching_rows(k, &query, &c, cx);
-                if !matched.is_empty() {
-                    cats.push(k);
+                let groups = self.matching_groups(k, &query, &c, cx);
+                if !groups.is_empty() {
                     any_app |= k.is_app_setting();
-                    out.push(
-                        div()
-                            .pt_3()
-                            .pb_1()
-                            .ui_small()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(c.muted)
-                            .child(lang.t(k.key()))
-                            .into_any_element(),
-                    );
-                    out.extend(matched);
+                    out.push(Self::results(&c, k, groups, cx));
                 }
             }
             if out.is_empty() {
                 out.push(
                     div()
-                        .py_4()
-                        .ui_body()
+                        .py_10()
+                        .flex()
+                        .justify_center()
+                        .ui_page()
                         .text_color(c.muted)
                         .child(lang.t("settings.search_none"))
                         .into_any_element(),
                 );
             }
-            (cats, out, any_app)
+            (out, any_app)
         } else {
-            let rows = self.matching_rows(self.category, "", &c, cx);
-            (Category::ALL.to_vec(), rows, self.category.is_app_setting())
+            let groups = self.groups_for(self.category, &c, cx);
+            (groups.into_iter().map(|g| Self::render_group(&c, g, cx)).collect(), self.category.is_app_setting())
         };
-
-        // As far over the first row as under the band, as the tree's filter.
-        let search_box = div()
-            .pb(px(6.0))
-            .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
-                if this.search.read(cx).value().is_empty() {
-                    cx.propagate();
-                } else {
-                    this.clear_search(window, cx);
-                }
-            }))
-            .child(
-                Input::new(&self.search)
-                    .small()
-                    .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).small().text_color(c.muted)),
-            );
-
-        let nav = div()
-            .id("settings-nav")
-            .role(Role::TabList)
-            .aria_orientation(Orientation::Vertical)
-            .aria_label(lang.t("settings.title"))
-            .w(px(widgets::SECTION_LIST_W))
-            .flex_none()
-            // The tree's measures: rows' highlights 4 px in from the edges,
-            // their text and the field 12 px in, the field 6 px under the band.
-            .px_1()
-            .py_1()
-            .flex()
-            .flex_col()
-            .border_r_1()
-            .border_color(c.border)
-            .bg(c.sidebar)
-            .overflow_y_scroll()
-            .child(div().px_2().pt(px(2.0)).child(search_box));
-        let selected = Category::ALL.iter().position(|&k| !searching && self.category == k);
-        let mut sections = widgets::section_list(selected, &c);
-        for (i, k) in Category::ALL.iter().enumerate() {
-            let k = *k;
-            if searching && !visible_cats.contains(&k) {
-                continue;
-            }
-            let sel = selected == Some(i);
-            sections = sections.child(
-                div()
-                    .id(SharedString::from(format!("cat-{i}")))
-                    .role(Role::Tab)
-                    .aria_label(lang.t(k.key()))
-                    .aria_selected(sel)
-                    .h(px(widgets::LIST_ROW))
-                    .flex()
-                    .items_center()
-                    .px_2()
-                    .rounded(px(6.0))
-                    .ui_body()
-                    .cursor_pointer()
-                    .when(!sel, |d| d.hover(|d| d.bg(c.hover)))
-                    .child(lang.t(k.key()))
-                    .on_click(cx.listener(move |this, _, window, cx| this.show(k, window, cx))),
-            );
-        }
-        let unsaved = if show_unsaved {
-            match &cx.global::<AppFiles>().settings {
-                SettingsFile::Writable(_) => None,
-                SettingsFile::Unreadable { path, error } => {
-                    let heading = lang.t_args("settings.unreadable", &[("path", &path.display().to_string())]);
-                    let mono = gpui_kit::component::ActiveTheme::theme(&**cx).mono_font_family.clone();
-                    Some(
-                        div()
-                            .pb_2()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .ui_small()
-                            .child(div().text_color(c.warning).child(heading))
-                            .child(div().text_color(c.warning).font_family(mono).child(error.clone()))
-                            .child(div().text_color(c.muted).child(lang.t("settings.unsaved"))),
-                    )
-                }
-            }
-        } else {
-            None
-        };
+        let unreadable = app_settings.then(|| Self::settings_unreadable(&c, cx)).flatten();
+        let header = self.header(searching, window, cx);
         let body = div()
             .id("settings-body")
             .flex_1()
-            .min_w_0()
+            .min_h_0()
             .overflow_y_scroll()
-            .px_6()
-            .py_4()
-            // Room for the widest control, the emphasis marks' eleven
-            // segments, beside an English label.
+            .track_scroll(&self.scroll)
+            .px(px(Self::MARGIN))
+            .pt_6()
+            .pb_12()
+            .flex()
+            .flex_col()
+            .items_center()
             .child(crate::motion::rise(
-                div().max_w(px(720.0)).flex().flex_col().children(unsaved).children(rows),
+                div()
+                    .w_full()
+                    .max_w(px(Self::COLUMN_W))
+                    .flex()
+                    .flex_col()
+                    .gap(px(if searching { 40.0 } else { 24.0 }))
+                    .children(unreadable)
+                    .children(sections),
                 remaining,
             ));
         div()
             .key_context(SETTINGS)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &CloseSettings, window, cx| this.close(window, cx)))
+            // Escape clears a search first, and closes settings once there
+            // is none.
+            .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
+                if this.search.read(cx).value().is_empty() {
+                    this.close(window, cx);
+                } else {
+                    this.clear_search(window, cx);
+                }
+            }))
+            .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::previous_tab))
             // A single-line field passes Enter on once it has taken it; were
             // nothing to take it here, it would type over a selected value.
             .on_action(|_: &Enter, _, _| {})
@@ -2911,10 +3111,9 @@ impl Render for SettingsPage {
             .child(widgets::title_bar_with(
                 crate::menus::title_bar_start(window, cx),
                 widgets::title_bar_title(lang.t("settings.title")),
-                crate::widgets::bar_icon("settings-close")
-                    .icon_tip(IconName::Close, lang.t("settings.close"))
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                div(),
             ))
-            .child(div().flex_1().min_h_0().flex().child(nav.child(sections)).child(body))
+            .child(header)
+            .child(body)
     }
 }
