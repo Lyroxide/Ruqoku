@@ -932,7 +932,7 @@ impl SettingsPage {
         let mut card = div().flex().flex_col().rounded(px(10.0)).border_1().border_color(c.card_edge).bg(c.card);
         for (i, row) in rows.into_iter().enumerate() {
             if i > 0 {
-                card = card.child(div().flex_none().mx_4().h(px(1.0)).bg(c.border));
+                card = card.child(div().flex_none().mx_4().h(px(1.0)).bg(c.card_edge));
             }
             card = card.child(row);
         }
@@ -2461,7 +2461,7 @@ impl SettingsPage {
                 }),
             ),
         });
-        groups.push(Group::titled("settings.project", std::mem::take(&mut out)));
+        groups.push(Group::titled("settings.details", std::mem::take(&mut out)));
         let name = lang.t("settings.keep_marks");
         out.push(Entry {
             terms: terms_of(&["settings.keep_marks"]),
@@ -3106,7 +3106,8 @@ impl Render for SettingsPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.bg)
+            // The ground the cards stand a step above.
+            .bg(c.surround)
             .text_color(c.fg)
             .child(widgets::title_bar_with(
                 crate::menus::title_bar_start(window, cx),

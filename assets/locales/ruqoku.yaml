@@ -8,7 +8,7 @@ unit.chars_suffix: {en: "chars", ja: "字"}
 unit.pages: {en: "{n} pages", ja: "{n}枚"}
 unit.pages.one: {en: "{n} page", ja: "{n}枚"}
 unit.minutes: {en: "{n} min", ja: "{n}分"}
-count.no_whitespace: {en: "Without spaces", ja: "空白を除く"}
+count.chars: {en: "Characters", ja: "文字数"}
 count.paragraphs: {en: "Paragraphs", ja: "段落"}
 count.paper: {en: "400-character pages", ja: "原稿用紙換算"}
 count.reading: {en: "Reading time", ja: "読了時間"}
@@ -412,6 +412,7 @@ settings.editor: {en: "Editor", ja: "エディタ"}
 settings.typesetting: {en: "Typesetting", ja: "組版"}
 settings.assists: {en: "Typing assists", ja: "入力補助"}
 settings.project: {en: "Project", ja: "プロジェクト"}
+settings.details: {en: "Details", ja: "作品情報"}
 settings.tree_label: {en: "Label colour", ja: "ラベルの色の表示"}
 settings.tree_label_icon: {en: "Icon", ja: "アイコン"}
 settings.tree_label_tint: {en: "Row tint", ja: "行の色"}

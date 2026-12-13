@@ -181,7 +181,7 @@ impl Render for StatsPopover {
             .flex_col()
             .child(table_header)
             .child(metric_row(
-                lang.t("count.no_whitespace"),
+                lang.t("count.chars"),
                 fmt_opt(snap.manuscript, |s| i18n::format_int(s.counts.no_whitespace)),
                 snap.document.map(|s| i18n::format_int(s.counts.no_whitespace)),
                 snap.selection.map(|s| i18n::format_int(s.counts.no_whitespace)),
