@@ -1294,6 +1294,11 @@ date.next_month: {en: "Next month", ja: "次の月"}
 
 # Collections
 collection.title: {en: "Collections", ja: "コレクション"}
+collection.choose_cover: {en: "Choose cover image…", ja: "表紙画像を選択…"}
+collection.remove_cover: {en: "Remove cover", ja: "表紙を外す"}
+collection.prev_characters: {en: "Previous characters", ja: "前の登場人物"}
+collection.next_characters: {en: "Next characters", ja: "次の登場人物"}
+search.saved: {en: "Rule collections", ja: "ルールコレクション"}
 collection.recently_edited: {en: "Recently edited", ja: "最近の編集"}
 collection.search_results: {en: "Search results", ja: "検索結果"}
 collection.new: {en: "New collection", ja: "新しいコレクション"}

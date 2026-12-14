@@ -15,6 +15,10 @@ pub fn first_text(notes: &str) -> &str {
     parse(first).text
 }
 
+pub fn first_image(notes: &str) -> Option<AssetName> {
+    notes.split(SEPARATOR).find_map(|part| parse(part).images.into_iter().next())
+}
+
 pub fn parse(mut part: &str) -> Memo<'_> {
     let mut images = Vec::new();
     while let Some((text, tail)) = part.rsplit_once(LINK) {
@@ -55,6 +59,8 @@ mod tests {
         let memo = parse(&encoded);
         assert_eq!(memo.text, text);
         assert_eq!(memo.images, images);
+        assert_eq!(first_image(&format!("bio{SEPARATOR}{encoded}")), Some(images[0].clone()));
+        assert_eq!(first_image(text), None);
         assert_eq!(parse(text).text, text);
     }
 }

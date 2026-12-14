@@ -1055,7 +1055,6 @@ impl Workspace {
             }
             TreeEvent::Run(command, items) => self.run_tree_command(*command, items.clone(), window, cx),
             TreeEvent::ExpansionChanged => self.save_state(cx),
-            TreeEvent::ShowSidebar(tab) => self.show_sidebar(*tab, window, cx),
             TreeEvent::CreatedCollection(id) => {
                 self.collections.update(cx, |c, cx| c.select_collection(CollectionRef::User(id.clone()), cx));
                 self.show_sidebar(SidebarTab::Collections, window, cx);
@@ -1071,7 +1070,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            CollectionsEvent::ShowSidebar(tab) => self.show_sidebar(*tab, window, cx),
+            CollectionsEvent::Reveal(id) => {
+                self.show_sidebar(SidebarTab::Tree, window, cx);
+                self.tree.update(cx, |tree, cx| tree.show_root(id, window, cx));
+            }
             CollectionsEvent::OpenItem { item, focus } => {
                 if !self.project.read(cx).project().opens_in_pane(item) {
                     return;

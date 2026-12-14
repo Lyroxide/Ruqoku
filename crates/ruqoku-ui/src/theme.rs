@@ -255,6 +255,16 @@ pub struct Chrome {
 }
 
 impl Chrome {
+    /// The strongest end of the tab gradient also sets the contrast floor
+    /// for text on the lighter search chips.
+    pub fn panel_wash(&self) -> Hsla {
+        self.accent.opacity(if self.dark { 0.23 } else { 0.14 })
+    }
+
+    pub fn panel_ink(&self) -> Hsla {
+        readable(self.accent_text, &[over(self.panel_wash(), self.sidebar)], self.dark)
+    }
+
     /// Inline code has its own highlight, independent of fenced code blocks.
     pub fn reading_style(&self) -> gpui_kit::base::TextViewStyle {
         gpui_kit::base::TextViewStyle::default()

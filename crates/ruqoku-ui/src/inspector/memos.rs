@@ -4,15 +4,14 @@ use std::rc::Rc;
 
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::{Bounds, EntityId, ExternalPaths, PathPromptOptions, Pixels, Point, canvas, fill, point, size};
+use gpui_kit::{
+    Bounds, DragMoveEvent, Empty, EntityId, ExternalPaths, MouseDownEvent, PathPromptOptions, Pixels, Point, canvas,
+    fill, point, size,
+};
 use ruqoku_core::memos::{SEPARATOR, encode, parse};
 use ruqoku_core::project::{AssetName, NewImage};
 
 use super::*;
-
-// In the Details scroll area, the pickers, synopsis and memo heading
-// precede the memo rows.
-const FIRST_ROW: usize = 3;
 
 pub(super) struct Memo {
     pub input: Entity<TextareaState>,
@@ -35,6 +34,7 @@ pub(super) struct Memos {
     // paragraph: editing it must preserve its siblings after navigation.
     pub books: HashMap<ItemId, Vec<Memo>>,
     floating: Vec<(EntityId, Point<Pixels>)>,
+    grab: Point<Pixels>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     thumbnails: HashMap<AssetName, Thumb>,
 }
@@ -57,6 +57,8 @@ struct DragMemo {
     key: EntityId,
     offset: Cell<Point<Pixels>>,
 }
+
+struct MoveMemo(EntityId);
 
 struct Preview(String);
 
@@ -147,6 +149,11 @@ impl Inspector {
         self.memos_changed(cx);
     }
 
+    fn memo_row(&self, index: usize, cx: &App) -> usize {
+        // The synopsis and memo heading always precede the rows; roots omit the pickers.
+        index + 2 + usize::from(self.metadata_items(cx).next().is_some())
+    }
+
     fn add_memo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
         let id = self.texts_of.clone()?;
         let book = self.memos.books.get(&id)?;
@@ -161,7 +168,7 @@ impl Inspector {
         let i = book.len() - 1;
         book[i].visible = true;
         let input = book[i].input.clone();
-        self.scroll.scroll_to_item(FIRST_ROW + i);
+        self.scroll.scroll_to_item(self.memo_row(i, cx));
         input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
         Some(input.entity_id())
@@ -196,7 +203,7 @@ impl Inspector {
         for (i, memo) in self.memos.books.get(self.one()?)?.iter().enumerate() {
             let lines = memo.input.read(cx).value().split('\n').count();
             if line < lines {
-                self.scroll.scroll_to_item(FIRST_ROW + i);
+                self.scroll.scroll_to_item(self.memo_row(i, cx));
                 return Some((memo.input.clone(), line));
             }
             line -= lines;
@@ -276,31 +283,57 @@ impl Inspector {
         self.place_memo(drag.key, Some(position), cx);
     }
 
-    fn grip(&self, memo: &Memo, floating: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let drag = DragMemo { key: memo.id(), offset: Cell::default() };
-        let text = memo.input.read(cx).value().to_string();
-        let label = if text.is_empty() { cx.t("inspector.memos") } else { text };
-        let tip = cx.t("inspector.float_memo");
+    fn move_sheet(&mut self, key: EntityId, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let sheets = &mut self.memos.floating;
+        let Some(i) = sheets.iter().rposition(|(id, _)| *id == key) else { return };
+        sheets[i].1 = pointer - self.memos.bounds.get().origin - self.memos.grab;
+        // Bring the sheet to the front without changing the order of the others.
+        sheets[i..].rotate_left(1);
+        cx.emit(InspectorEvent::FloatingChanged);
+    }
+
+    fn grip(&self, memo: &Memo, origin: Option<Point<Pixels>>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let key = memo.id();
         let c = chrome(cx);
-        div()
+        let grip = div()
             .id("memo-grip")
-            .debug_selector(move || if floating { "floating-grip".into() } else { "memo-grip".into() })
             .cursor_grab()
-            .when(!floating, |d| d.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)))
             .flex()
             .items_center()
             .justify_center()
             .h(px(30.0))
-            .when(floating, |d| d.flex_1())
-            .when(!floating, |d| d.w(px(24.0)).flex_none())
             .text_color(c.accent_text)
-            .hover(|d| d.bg(c.selected).rounded_md())
-            .on_drag(drag, move |drag, offset, _, cx| {
+            .hover(|d| d.bg(c.selected).rounded_md());
+        if let Some(origin) = origin {
+            let inspector = cx.weak_entity();
+            return grip
+                .debug_selector(|| "floating-grip".into())
+                .flex_1()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                        // Measure at press, not after the pointer crosses the drag threshold.
+                        this.memos.grab = ev.position - this.memos.bounds.get().origin - origin;
+                    }),
+                )
+                .on_drag(MoveMemo(key), move |_, _, window, cx| {
+                    let _ = inspector.update(cx, |this, cx| this.move_sheet(key, window.mouse_position(), cx));
+                    cx.new(|_| Empty)
+                })
+                .child(div().w(px(38.0)).h(px(3.0)).rounded_full().bg(c.muted.opacity(0.5)));
+        }
+        let text = memo.input.read(cx).value().to_string();
+        let label = if text.is_empty() { cx.t("inspector.memos") } else { text };
+        let tip = cx.t("inspector.float_memo");
+        grip.debug_selector(|| "memo-grip".into())
+            .w(px(24.0))
+            .flex_none()
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .on_drag(DragMemo { key, offset: Cell::default() }, move |drag, offset, _, cx| {
                 drag.offset.set(offset);
                 cx.new(|_| Preview(label.clone()))
             })
-            .when(floating, |d| d.child(div().w(px(38.0)).h(px(3.0)).rounded_full().bg(c.muted.opacity(0.5))))
-            .when(!floating, |d| d.child(Icon::new(IconName::FileText).small()))
+            .child(Icon::new(IconName::FileText).small())
     }
 
     fn menu(&self, key: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
@@ -436,7 +469,7 @@ impl Inspector {
                 .px_1()
                 .py_1()
                 .shadow_sm()
-                .child(self.grip(memo, false, cx));
+                .child(self.grip(memo, None, cx));
             let row = if floating {
                 let text = memo.input.read(cx).value().to_string();
                 row.child(
@@ -526,6 +559,9 @@ impl Inspector {
             .overflow_hidden()
             .child(panes)
             .child(probe)
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<MoveMemo>, _, cx| {
+                this.move_sheet(ev.drag(cx).0, ev.event.position, cx);
+            }))
             .on_drop(cx.listener(Self::drop_memo));
         let c = chrome(cx);
         for &(key, position) in &self.memos.floating {
@@ -548,7 +584,7 @@ impl Inspector {
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                // A short move can end over the sheet that occludes the pane.
+                // A memo dragged out of the inspector can land on another sheet.
                 .on_drop(cx.listener(Self::drop_memo))
                 .child(
                     div()
@@ -556,7 +592,7 @@ impl Inspector {
                         .items_center()
                         .flex_none()
                         .pr_1()
-                        .child(self.grip(memo, true, cx))
+                        .child(self.grip(memo, Some(point(left, top)), cx))
                         .child(
                             widgets::button("float-attach")
                                 .ghost()

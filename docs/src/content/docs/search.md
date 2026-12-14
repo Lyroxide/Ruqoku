@@ -128,7 +128,7 @@ The notice says how many matches were replaced in how many items.
 
 ### Save a search as a collection
 
-When a search has finished, click **Save as collection** beside the summary and choose one of these:
+When a search has finished, click the bookmark button (**Save as collection**) beside the summary and choose one of these:
 
 - **Save results as manual collection** keeps the items found now as a fixed list.
 - **Save query as rule-based collection** keeps the search itself, so the collection follows the project as it changes.
@@ -136,5 +136,7 @@ When a search has finished, click **Save as collection** beside the summary and 
 The collection is named after the search text and opens in the **Collections** tab. See [Planning](../planning/).
 
 A rule-based collection matches with the default options, whatever options the search had. For **Keywords**, it lists the keywords that matched when you saved it. If several fields were on and some top-level folders were off, the folder choice can't be kept. Ruqoku then says **Saved without folder scope because multiple search fields were selected**.
+
+Clear the search field to see **Rule collections**, including any searches you saved as rules. Click a name to open it in **Collections**.
 
 The built-in **Search results** collection always holds the items of the last search.

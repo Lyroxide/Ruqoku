@@ -662,6 +662,15 @@ fn install_keymap(cx: &mut App) {
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        BookMarked,
+        Clock,
+        Feather,
+        FileClock,
+        ImagePlus,
+        Layers,
+        NotebookPen,
+        Users,
+        Waypoints,
         Image,
         ImageOff,
         RotateCcw,
@@ -936,6 +945,15 @@ mod tests {
     fn every_icon_the_app_names_is_bundled() {
         use IconName::*;
         let named = [
+            BookMarked,
+            Clock,
+            Feather,
+            FileClock,
+            ImagePlus,
+            Layers,
+            NotebookPen,
+            Users,
+            Waypoints,
             ArrowDown,
             ArrowUp,
             Bookmark,

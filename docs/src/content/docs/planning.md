@@ -13,11 +13,11 @@ The inspector follows the selection in the tree, collections, Cards or Outline, 
 
 ## Write a synopsis and notes
 
-In **Details**, write a short summary under **Synopsis**. This also appears on the item's card in Cards. For an image, the picture appears above the synopsis. Even top-level folders such as **Manuscript** can have their own synopsis and memos. With several items selected, only shared metadata controls appear.
+In **Details**, write a short summary under **Synopsis**. This also appears on the item's card in Cards. For an image, the picture appears above the synopsis. Top-level folders such as **Manuscript** show only the synopsis and memos. When you edit metadata for several items at once, top-level folders are skipped.
 
 Click the dotted **Add memo** box below the last memo to start another one. Click a memo's text to edit it. The synopsis and memos save as you type and stay out of the manuscript and exports. [Project search](../search/) calls the memos **Notes**.
 
-- Drag the page icon at the left of a memo onto the editor, or open its menu and choose **Float over editor**. Move the lined sheet by its top edge. It stays editable when you hide the inspector or switch documents. **Return to inspector** puts it back on its original item.
+- Drag the page icon at the left of a memo onto the editor, or open its menu and choose **Float over editor**. Drag the top edge to move the whole sheet, including its pictures. It stays editable when you hide the inspector or switch documents. **Return to inspector** puts it back on its original item.
 - Drop image files on a memo or choose **Add images** from its menu. Ruqoku copies the pictures into the project. Use the **×** on a picture to detach it.
 - To remove a memo, open its menu and choose **Delete**.
 
@@ -111,13 +111,19 @@ Choose **View > Show collections**, or click **Collections** at the top of the s
 
 Your own collections follow. A manual collection holds exactly the items you put in it. A rule-based collection holds every item that meets its rules and updates as your project changes. The sample project and a new **Web novel** project start with a rule-based collection called **Unfinished**. It holds every item in the Manuscript whose status is not **Done**.
 
+### Cover and characters
+
+Click the cover beside the project title to choose a picture, or drop an image file on it. Ruqoku copies the picture into the project. Click it again to replace it, or right-click and choose **Remove cover**. This does not remove the picture from any memos.
+
+In a **Web novel** project, the **Characters** section below the collections shows the first picture attached to each character document's memos. Click a portrait to open the document. Use the arrows to see more characters. Click a folder name here to jump to it in the tree.
+
 ### Work with the items in a collection
 
 Click a collection to list its items under it.
 
 - Click an item to open it. Double-click to open it and move the keyboard to it. **Alt**+click opens it in the next pane.
 - **Ctrl**+click adds an item to the selection, and **Shift**+click selects a range. **Up** and **Down** move through the list, and **Enter** opens the item.
-- The buttons above the list open the whole collection in a view: **Open as continuous view**, **Open in cards view** and **Open in outline view**. See [Views](../views/).
+- The buttons below the list open the whole collection in a view: **Open as continuous view**, **Open in cards view** and **Open in outline view**. See [Views](../views/).
 - Right-click an item for **Open item** and **Open in other pane**.
 
 ### Create a manual collection
@@ -179,6 +185,6 @@ You can also save a project search as a collection. See [Find and search](../sea
 
 ### Edit or delete a collection
 
-To change a collection's name, colour or rules, select it and click **Edit collection** (the gear above its items), or right-click it and choose **Edit collection**. Click **Save** when you are done, or **Cancel**.
+To change a collection's name, colour or rules, select it and click **Edit collection** (the gear below its items), or right-click it and choose **Edit collection**. Click **Save** when you are done, or **Cancel**.
 
 To delete a collection, right-click it, choose **Delete collection**, then confirm with **Delete**. A deleted collection can't be brought back. The items in it stay where they are in the tree.

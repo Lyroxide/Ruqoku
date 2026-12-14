@@ -35,7 +35,6 @@ use crate::actions::*;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
-use crate::search::{SidebarTab, sidebar_tabs};
 use crate::theme::{chrome, parse_hex};
 use crate::widgets::{self, IconButton};
 
@@ -67,7 +66,6 @@ pub enum TreeEvent {
     SelectionChanged,
     Run(TreeCommand, Vec<ItemId>),
     ExpansionChanged,
-    ShowSidebar(SidebarTab),
     CreatedCollection(String),
 }
 
@@ -147,7 +145,25 @@ impl Render for DraggedItems {
 const HOVER_EXPAND: Duration = Duration::from_millis(600);
 const SCROLL_BAND: f32 = 24.0;
 const EDGE_SCROLL_EVERY: Duration = Duration::from_millis(50);
-const ROW_HEIGHT: f32 = widgets::LIST_ROW;
+const ROW_HEIGHT: f32 = 32.0;
+
+/// The Web Novel template's extra roots can be renamed but never reordered.
+pub(crate) fn character_root(roots: &[ItemId]) -> Option<&ItemId> {
+    (roots.len() == 6).then(|| &roots[1])
+}
+
+pub(crate) fn root_icon(roots: &[ItemId], id: &ItemId) -> gpui_kit::assets::IconName {
+    use gpui_kit::assets::IconName as Glyph;
+    match roots.iter().position(|r| r == id) {
+        Some(0) => Glyph::Feather,
+        Some(i) if i + 1 == roots.len() => Glyph::Trash,
+        Some(i) if i + 2 == roots.len() => Glyph::BookOpen,
+        Some(1) if roots.len() == 6 => Glyph::Users,
+        Some(2) if roots.len() == 6 => Glyph::Globe,
+        Some(3) if roots.len() == 6 => Glyph::Waypoints,
+        _ => Glyph::Folder,
+    }
+}
 
 struct Renaming {
     item: ItemId,
@@ -177,12 +193,14 @@ pub struct TreeView {
     /// rows so the tree says which of them the inspector and the pane are on.
     inspected: Option<ItemId>,
     renaming: Option<Renaming>,
+    roots: Vec<ItemId>,
     rows: Vec<(ItemId, usize)>,
     open_rows: HashSet<ItemId>,
     rows_at: Option<u64>,
     scroll: UniformListScrollHandle,
     filter: Entity<InputState>,
     filter_text: String,
+    filter_visible: bool,
     drop: Option<(ItemId, DropAt)>,
     hover: Option<(ItemId, Task<()>)>,
     edge_step: f32,
@@ -252,12 +270,14 @@ impl TreeView {
             shown: Vec::new(),
             inspected: None,
             renaming: None,
+            roots: Vec::new(),
             rows: Vec::new(),
             open_rows: HashSet::new(),
             rows_at: None,
             scroll: UniformListScrollHandle::new(),
             filter,
             filter_text: String::new(),
+            filter_visible: false,
             drop: None,
             hover: None,
             edge_step: 0.0,
@@ -384,9 +404,10 @@ impl TreeView {
             let query = self.filter_text.trim();
             let kept = (!query.is_empty()).then(|| p.filtered(query));
             let mut w = Walk { p, expanded: &self.expanded, kept, rows: Vec::new(), open: HashSet::new() };
-            for r in p.roots() {
-                if w.kept.as_ref().is_none_or(|k| k.contains(&r)) {
-                    walk(&mut w, &r, 0);
+            self.roots = p.roots();
+            for r in &self.roots {
+                if w.kept.as_ref().is_none_or(|k| k.contains(r)) {
+                    walk(&mut w, r, 0);
                 }
             }
             (self.rows, self.open_rows) = (w.rows, w.open);
@@ -419,6 +440,8 @@ impl TreeView {
     }
 
     pub fn set_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_visible = true;
+        cx.notify();
         let text = text.to_string();
         self.filter.update(cx, |s, cx| s.set_value(text, window, cx));
         self.filter_typed(cx);
@@ -449,7 +472,9 @@ impl TreeView {
 
     fn escape_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.filter_text.is_empty() {
+            self.filter_visible = false;
             self.focus.focus(window, cx);
+            cx.notify();
         } else {
             self.set_filter("", window, cx);
         }
@@ -465,6 +490,16 @@ impl TreeView {
         if let Some(i) = self.rows(cx).iter().position(|(r, _)| r == id) {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
+    }
+
+    pub(crate) fn show_root(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filtering() {
+            self.set_filter("", window, cx);
+        }
+        if self.expanded.insert(id.clone()) {
+            self.expansion_changed(cx);
+        }
+        self.select_and_show(id, cx);
     }
 
     pub fn select_and_show(&mut self, id: &ItemId, cx: &mut Context<Self>) {
@@ -1330,11 +1365,12 @@ impl TreeView {
             let focal = self.focal() == Some(&id);
             let shown = self.shown.contains(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
+            let root = it.kind == ItemKind::Root;
             let icon: Icon = match it.kind {
                 ItemKind::Text => IconName::FileText.into(),
                 ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
                 ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()).into(),
-                ItemKind::Root if id == trash => gpui_kit::assets::IconName::Trash.into(),
+                ItemKind::Root => root_icon(&self.roots, &id).into(),
                 _ if expanded => IconName::FolderOpen.into(),
                 _ => IconName::Folder.into(),
             };
@@ -1379,7 +1415,7 @@ impl TreeView {
                         // selection's wash, so the two never read as two
                         // selections. A chosen row has the wash already, so
                         // only rows outside the selection take it.
-                        .when(shown && !selected, widgets::strong)
+                        .when(root || shown && !selected, widgets::strong)
                         .child(display_title(it, lang))
                         .into_any_element()
                 }
@@ -1392,7 +1428,7 @@ impl TreeView {
                 many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
             };
             let drop_at = self.drop.as_ref().filter(|(d, _)| dragging && *d == id).map(|(_, at)| *at);
-            let indent = 4.0 + depth as f32 * widgets::INDENT;
+            let indent = 3.0 + depth as f32 * 17.0;
             let (id_click, id_middle, id_right, id_move, id_drop, id_menu) =
                 (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
             let (id_file_move, id_file_drop) = (id.clone(), id.clone());
@@ -1409,15 +1445,14 @@ impl TreeView {
                 .relative()
                 .w_full()
                 .h(px(ROW_HEIGHT))
-                .px_1()
                 .pl(px(indent))
-                .pr_1()
+                .pr_2()
                 .rounded(px(6.0))
                 .when(joins_above, |d| d.rounded_t_none())
                 .when(joins_below, |d| d.rounded_b_none())
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap_1p5()
                 .ui_body()
                 .cursor_pointer()
                 .when(selected, |d| {
@@ -1430,6 +1465,12 @@ impl TreeView {
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
+                .when(root && id != p.manifest().manuscript && !selected, |d| {
+                    d.child(div().absolute().top_0().left_2().right_2().h(px(1.)).bg(c.border.opacity(0.72)))
+                })
+                .when(depth > 0, |d| {
+                    d.child(div().absolute().top_0().bottom_0().left(px(indent - 6.0)).w(px(1.)).bg(c.muted.opacity(0.23)))
+                })
                 .child(chevron)
                 .child(if capturing.contains(&id) {
                     div()
@@ -1437,13 +1478,9 @@ impl TreeView {
                         .child(Spinner::new().small().color(c.muted))
                         .into_any_element()
                 } else {
-                    // The kind icon carries the label's colour. One
-                    // without a label stays a step under the muted text, so a
-                    // row leads with its title rather than its kind.
-                    // On the dark browns a muted label colour sinks, so it is
-                    // lifted toward the text.
+                    let ink = if root || selected { c.accent_text } else { c.muted };
                     let lifted = icon_color.map(|col| if c.dark { widgets::blend_hsla(col, c.fg, 0.3) } else { col });
-                    icon.small().text_color(lifted.unwrap_or(c.muted.opacity(0.75))).into_any_element()
+                    icon.with_size(px(if root { 17. } else { 15. })).text_color(lifted.unwrap_or(ink)).into_any_element()
                 })
                 .child(title)
                 // A lock at the row's end, in the muted ink of its other
@@ -1455,6 +1492,9 @@ impl TreeView {
                             .flex_none()
                             .child(Icon::from(gpui_kit::assets::IconName::Lock).small().text_color(c.muted)),
                     )
+                })
+                .when(root && badge.is_none(), |d| {
+                    d.child(widgets::count_badge(p.children(&id).len(), &c))
                 })
                 .when_some(badge, |d, b| match b {
                     RowBadge::Text(text) => {
@@ -1883,24 +1923,22 @@ impl Render for TreeView {
         .size_full()
         // Rows span the list, so a marked row's wash is as wide as a selected one's.
         .p_1();
-        let toolbar = div()
-            .h(px(widgets::BAND))
-            .px_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(c.border)
-            .child(sidebar_tabs(
-                SidebarTab::Tree,
-                |_, tab, _, cx: &mut Context<Self>| cx.emit(TreeEvent::ShowSidebar(tab)),
-                cx,
-            ));
-        // A plus for a new document, a folder with a plus for a new folder:
-        // two shapes told apart at a glance, each read as making something.
-        // They stand by the field, on the tree's own row, so the three tabs
-        // above keep the sidebar's width to themselves.
         let actions = widgets::trailing_icons(widgets::icon_run())
+            .child(
+                widgets::bar_icon("tree-toggle-filter")
+                    .icon_tip(gpui_kit::assets::IconName::ListFilter, lang.t("tree.filter"))
+                    .toggled(self.filter_visible)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.filter_visible {
+                            this.set_filter("", window, cx);
+                            this.escape_filter(window, cx);
+                        } else {
+                            this.filter_visible = true;
+                            this.filter.update(cx, |input, cx| input.focus(window, cx));
+                            cx.notify();
+                        }
+                    })),
+            )
             .child(
                 widgets::bar_icon("tree-new-doc")
                     .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx)))
@@ -1916,12 +1954,22 @@ impl Render for TreeView {
                         cx,
                     ),
             );
-        // Enter or Down goes on to the rows, Escape empties the field.
-        // The field passes Enter and Escape on; Down it would keep.
-        // The field sits on the rows' ground without a rule of its own, so
-        // the sidebar's one rule is its tab bar's, in line with the panes'.
-        // 6 px under the band and over the first row, as the other sidebar
-        // tabs' first field and first row stand.
+        let heading = div()
+            .flex_none()
+            .mx_2()
+            .pl_1()
+            .h(px(42.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(c.border)
+            .child(Icon::new(gpui_kit::assets::IconName::BookMarked).text_color(c.accent_text))
+            .child(
+                widgets::strong(div().flex_1().min_w_0().truncate().ui_body())
+                    .child(self.project.read(cx).project().manifest().title.clone()),
+            )
+            .child(actions);
         let filter = div()
             .px_3()
             .pt_1p5()
@@ -1945,8 +1993,7 @@ impl Render for TreeView {
                         .cleanable(true)
                         .prefix(Icon::from(gpui_kit::assets::IconName::ListFilter).small().text_color(c.muted)),
                 ),
-            )
-            .child(actions);
+            );
         let nothing = (count == 0 && self.filtering())
             .then(|| div().px_3().py_2().ui_body().text_color(c.muted).child(lang.t("tree.filter_none")));
         div()
@@ -1983,10 +2030,8 @@ impl Render for TreeView {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .border_r_1()
-            .border_color(c.border)
-            .child(toolbar)
-            .child(filter)
+            .child(heading)
+            .when(self.filter_visible, |d| d.child(filter))
             .children(nothing)
             .child(
                 div()

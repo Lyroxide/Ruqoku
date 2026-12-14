@@ -17,6 +17,8 @@ Every project has three folders at the top of the tree.
 
 A project made from the Web novel template also has **Characters**, **World** and **Plot** between **Manuscript** and **Research**. You can rename those three. You can't rename **Manuscript**, **Research** or **Trash**, and you can't move or delete any top-level folder.
 
+The small number beside each top-level folder counts its immediate children. A row badge such as the character count replaces that number when available.
+
 Inside the top-level folders, a folder groups items and a document holds text. A folder can have text of its own, and a document can have documents under it. Pictures and web pages can't hold other items. For pictures and web pages, see [Research](../research/).
 
 If Ruqoku finds items it can't place when it opens a damaged project, it puts them in a **Recovered** folder inside **Research**. See [Saving and recovery](../saving/).
@@ -24,7 +26,7 @@ If Ruqoku finds items it can't place when it opens a damaged project, it puts th
 ## Create documents and folders
 
 1. Select the item the new one should follow, or keep writing in a document.
-2. Press **Ctrl+N** for a document or **Ctrl+Shift+N** for a folder. The **+** button and the folder button beside the filter field do the same, as do **File > New document** and **File > New folder**.
+2. Press **Ctrl+N** for a document or **Ctrl+Shift+N** for a folder. The **+** button and the folder button beside the project title do the same, as do **File > New document** and **File > New folder**.
 3. Type a title and press **Enter**.
 
 The new item goes directly after the document you are writing in, or after the selected row if the tree has focus. If that row is a top-level folder, the new item goes at the end of it. With nothing selected, or with the selection in the trash, it goes at the end of **Manuscript**. A new document opens in the active pane.
@@ -56,9 +58,9 @@ Right-clicking a row outside the selection selects that row alone. Commands in t
 
 ## Find an item by its title
 
-Type in the **Filter by title** field at the top of the tree. The tree keeps the items whose titles contain what you type, and the folders that hold them. Hiragana and katakana match each other, as do full-width and half-width letters. If nothing matches, the tree says **No titles match**.
+Click **Filter by title** beside the project title, then type in the field that opens. The tree keeps the items whose titles contain what you type, and the folders that hold them. Hiragana and katakana match each other, as do full-width and half-width letters. If nothing matches, the tree says **No titles match**.
 
-Press **Enter** or **Down** to move from the field to the rows. Press **Esc** to clear the field. Press **Esc** again in the empty field to go back to the rows.
+Press **Enter** or **Down** to move from the field to the rows. Press **Esc** to clear the field. Press **Esc** again in the empty field to close it and go back to the rows. Clicking the filter button again clears and closes the field.
 
 ## Rename an item
 

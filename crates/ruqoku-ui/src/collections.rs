@@ -1,3 +1,5 @@
+mod overview;
+
 use std::ops::Range;
 
 use gpui_kit::component::button::ButtonVariants;
@@ -12,7 +14,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::collections::{
-    Collection, CollectionKind, CollectionRef, CustomRuleOp, KeywordsRuleOp, KindRuleOp, LocationRuleOp, MatchMode,
+    CollectionKind, CollectionRef, CustomRuleOp, KeywordsRuleOp, KindRuleOp, LocationRuleOp, MatchMode,
     NumCompareOp, RefRuleOp, Rule, TargetRuleOp, TextRuleField, TextRuleOp, TimeRuleField, TimeRuleOp, drop_order,
 };
 use ruqoku_core::i18n::{self, Lang};
@@ -26,17 +28,15 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
-use crate::search::{SidebarTab, sidebar_tabs};
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
 
-const COLLECTION_ROW: f32 = widgets::LIST_ROW;
-const MEMBER_ROW: f32 = widgets::LIST_ROW;
+const MEMBER_ROW: f32 = 30.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectionsEvent {
-    ShowSidebar(SidebarTab),
+    Reveal(ItemId),
     OpenItem { item: ItemId, focus: bool },
     OpenInNext(ItemId),
     OpenCollection { collection: CollectionRef, view: Option<ViewKind> },
@@ -135,7 +135,10 @@ pub struct CollectionsPanel {
     member_anchor: Option<ItemId>,
     editing: Option<CollectionEditor>,
     member_drop: Option<(ItemId, bool)>,
+    art: overview::Artwork,
     scroll: UniformListScrollHandle,
+    sections: gpui_kit::ScrollHandle,
+    reveal_selected: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -164,6 +167,9 @@ impl CollectionsPanel {
                 | ProjectEvent::Counted
                 | ProjectEvent::PlainChanged(..)
                 | ProjectEvent::PlainSaved(_) => {
+                    if let ProjectEvent::PlainChanged(id, ruqoku_core::project::TextKind::Notes, text) = ev {
+                        this.art.notes_changed(id, text);
+                    }
                     this.reconcile_selection(cx);
                     cx.notify();
                 }
@@ -181,7 +187,10 @@ impl CollectionsPanel {
             member_anchor: None,
             editing: None,
             member_drop: None,
+            art: overview::Artwork::default(),
             scroll: UniformListScrollHandle::new(),
+            sections: gpui_kit::ScrollHandle::new(),
+            reveal_selected: false,
             _subs: subs,
         }
     }
@@ -191,6 +200,7 @@ impl CollectionsPanel {
     }
 
     pub fn select_collection(&mut self, col: CollectionRef, cx: &mut Context<Self>) {
+        self.reveal_selected = true;
         if self.selected != col {
             self.selected = col;
             self.member_selection.clear();
@@ -291,6 +301,8 @@ impl CollectionsPanel {
                 CollectionEditorKind::Rules { match_mode, rules: rows }
             }
         };
+        self.reveal_selected = false;
+        self.sections.scroll_to_top_of_item(0);
         self.editing = Some(CollectionEditor {
             id,
             name,
@@ -661,137 +673,128 @@ impl CollectionsPanel {
         }
     }
 
-    fn render_collection_list(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+    fn render_collection_list(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use gpui_kit::assets::IconName as Glyph;
         let lang = cx.lang();
-        let accent = c.accent;
-        let weak = cx.entity().downgrade();
-        let (recent_count, search_count, user_cols): (usize, usize, Vec<(Collection, usize)>) =
-            self.project.update(cx, |m, cx| {
-                let rc = m.collection_members(&CollectionRef::RecentlyEdited, cx).len();
-                let sc = m.collection_members(&CollectionRef::SearchResults, cx).len();
-                let cols: Vec<Collection> = m.project().collections().to_vec();
-                let list = cols
-                    .into_iter()
-                    .map(|col| {
-                        let count = m.collection_members(&CollectionRef::User(col.id.clone()), cx).len();
-                        (col, count)
-                    })
-                    .collect();
-                (rc, sc, list)
-            });
-
-        let mut list = div()
-            .id("col-list")
-            .flex_none()
-            .max_h(px(COLLECTION_ROW * 8.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            // The first row 6 px under the band, where the other sidebar
-            // tabs' first field stands.
-            .pt_1p5()
-            .pb_1()
-            .border_b_1()
-            .border_color(c.border);
-
-        for (col_ref, id_str, icon, label, count) in [
+        let mut entries = vec![
             (
                 CollectionRef::RecentlyEdited,
-                "col-builtin-recent",
-                IconName::Calendar,
+                "col-builtin-recent".to_string(),
                 lang.t("collection.recently_edited"),
-                recent_count,
+                Glyph::Clock,
+                None,
+                false,
             ),
             (
                 CollectionRef::SearchResults,
-                "col-builtin-search",
-                IconName::Search,
+                "col-builtin-search".to_string(),
                 lang.t("collection.search_results"),
-                search_count,
+                Glyph::Search,
+                None,
+                false,
             ),
-        ] {
-            let selected = self.selected == col_ref;
-            let click_ref = col_ref.clone();
-            let menu_ref = col_ref.clone();
-            let weak_menu = weak.clone();
-            let row = div()
-                .id(id_str)
+        ];
+        for col in self.project.read(cx).project().collections() {
+            let manual = matches!(col.kind, CollectionKind::Manual { .. });
+            let icon = if manual { Glyph::Bookmark } else { Glyph::ListChecks };
+            entries.push((
+                CollectionRef::User(col.id.clone()),
+                format!("col-user-{}", col.id),
+                col.name.clone(),
+                icon,
+                col.color.as_deref().and_then(parse_hex),
+                manual,
+            ));
+        }
+
+        let mut list = Vec::with_capacity(entries.len());
+        for (col, id, title, icon, color, manual) in entries {
+            let selected = self.selected == col;
+            let members = self.project.update(cx, |m, cx| m.collection_members(&col, cx));
+            let count = members.len();
+            let user = matches!(col, CollectionRef::User(_));
+            let accent = c.accent;
+            let click = col.clone();
+            let weak = cx.weak_entity();
+            let mut header = div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id)
                 .role(Role::ListBoxOption)
-                .aria_label(label.clone())
+                .aria_label(title.clone())
                 .aria_selected(selected)
-                .h(px(COLLECTION_ROW))
-                .mx_1()
+                .flex_none()
+                .h(px(34.))
                 .px_2()
-                .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap_2()
                 .ui_body()
                 .cursor_pointer()
-                .when(selected, |d| d.bg(c.selected))
+                .when(selected, |d| d.bg(c.accent.opacity(if c.dark { 0.16 } else { 0.09 })))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
-                .child(Icon::new(icon).small().text_color(c.muted))
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .child(div().flex_none().ui_small().text_color(c.muted).child(i18n::format_int(count)))
+                .child(Icon::new(icon).small().text_color(color.unwrap_or(c.accent_text)))
+                .child(div().flex_1().min_w_0().truncate().when(selected, widgets::strong).child(title))
+                .child(widgets::count_badge(count, c))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus.focus(window, cx);
-                    this.select_collection(click_ref.clone(), cx);
-                }))
-                .context_menu(move |menu, _, cx| collection_context_menu(&weak_menu, &menu_ref, false, menu, cx));
-            list = list.child(row);
-        }
-
-        if !user_cols.is_empty() {
-            // Edge to edge, as every other hairline in the sidebar runs.
-            list = list.child(div().my_1().h(px(1.0)).bg(c.border));
-        }
-
-        for (col, count) in user_cols {
-            let col_ref = CollectionRef::User(col.id.clone());
-            let selected = self.selected == col_ref;
-            let is_manual = matches!(col.kind, CollectionKind::Manual { .. });
-            let dot = col.color.as_deref().and_then(parse_hex);
-            let icon = if is_manual { IconName::BookOpen } else { IconName::Settings2 };
-            let click_ref = col_ref.clone();
-            let menu_ref = col_ref.clone();
-            let drop_id = col.id.clone();
-            let weak_menu = weak.clone();
-            let row = div()
-                .id(SharedString::from(format!("col-user-{}", col.id)))
-                .debug_selector(|| format!("col-user-{}", col.id))
-                .role(Role::ListBoxOption)
-                .aria_label(col.name.clone())
-                .aria_selected(selected)
-                .h(px(COLLECTION_ROW))
-                .mx_1()
-                .px_2()
-                .rounded(px(6.0))
+                    this.select_collection(click.clone(), cx);
+                }));
+            if let CollectionRef::User(drop_id) = &col
+                && manual
+            {
+                let drop_id = drop_id.clone();
+                header = header
+                    .drag_over::<DraggedItems>(move |s, _, _, _| {
+                        s.border_1().border_color(accent).bg(accent.opacity(0.12))
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
+                        this.drop_on_collection(&drop_id, &dragged.items, cx);
+                    }));
+            }
+            let mut section = div()
+                .flex_none()
                 .flex()
-                .items_center()
-                .gap_1()
-                .ui_body()
-                .cursor_pointer()
-                .when(selected, |d| d.bg(c.selected))
-                .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
-                .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-                .child(Icon::new(icon).small().text_color(c.muted))
-                .child(div().flex_1().min_w_0().truncate().child(col.name.clone()))
-                .child(div().flex_none().ui_small().text_color(c.muted).child(i18n::format_int(count)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.select_collection(click_ref.clone(), cx);
-                }))
-                .when(is_manual, |d| {
-                    d.drag_over::<DraggedItems>(move |s, _, _, _| s.border_1().border_color(accent).bg(accent.opacity(0.12)))
-                        .on_drop(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
-                            this.drop_on_collection(&drop_id, &dragged.items, cx);
-                        }))
-                })
-                .context_menu(move |menu, _, cx| collection_context_menu(&weak_menu, &menu_ref, true, menu, cx));
-            list = list.child(row);
+                .flex_col()
+                .rounded(px(7.))
+                .overflow_hidden()
+                .bg(c.bg)
+                .border_1()
+                .border_color(if selected { c.card_edge } else { c.border })
+                .child(header.context_menu(move |menu, _, cx| collection_context_menu(&weak, &col, user, menu, cx)));
+            if selected {
+                if std::mem::take(&mut self.reveal_selected) {
+                    // The heading and optional editor precede the collection sections.
+                    self.sections.scroll_to_item(1 + usize::from(self.editing.is_some()) + list.len());
+                }
+                if count == 0 {
+                    section =
+                        section.child(div().p_2().ui_small().text_color(c.muted).child(lang.t("collection.empty")));
+                } else {
+                    let rows = uniform_list(
+                        "col-member-rows",
+                        count,
+                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                            this.render_member_rows(&members, range, cx)
+                        }),
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full()
+                    .p_1();
+                    section = section.child(
+                        div()
+                            .id("col-members")
+                            .role(Role::ListBox)
+                            .aria_label(lang.t("collection.title"))
+                            .flex_none()
+                            .h(px(count.min(8) as f32 * MEMBER_ROW + 8.))
+                            .child(rows),
+                    );
+                }
+                section = section.child(self.member_actions(count, c, cx));
+            }
+            list.push(section.into_any_element());
         }
-
-        list.into_any_element()
+        list
     }
 
     fn render_editor(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -933,42 +936,24 @@ impl CollectionsPanel {
         Some(box_el.child(actions).into_any_element())
     }
 
-    fn render_members_header(&self, count: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+    fn member_actions(&self, count: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
-        let (title, dot, edit_id) = match &self.selected {
-            CollectionRef::RecentlyEdited => (lang.t("collection.recently_edited"), None, None),
-            CollectionRef::SearchResults => (lang.t("collection.search_results"), None, None),
-            CollectionRef::User(id) => match self.project.read(cx).project().collection(id) {
-                Some(col) => (col.name.clone(), col.color.as_deref().and_then(parse_hex), Some(col.id.clone())),
-                None => (String::new(), None, None),
-            },
+        let edit_id = match &self.selected {
+            CollectionRef::User(id) => Some(id.clone()),
+            _ => None,
         };
         let col_cont = self.selected.clone();
         let col_cards = self.selected.clone();
         let col_outline = self.selected.clone();
-        // On the rows' margin, its name in the sections' heading style.
         div()
             .flex_none()
-            .px_3()
-            .py_1()
-            .border_b_1()
+            .px_2()
+            .py_0p5()
+            .border_t_1()
             .border_color(c.border)
             .flex()
             .items_center()
-            .justify_between()
-            .gap_1()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-                    .child(widgets::section_label(title, c).min_w_0().truncate())
-                    .child(div().flex_none().ui_small().text_color(c.muted).child(i18n::format_int(count))),
-            )
-            // The views' own icons, as the pane's view switch draws them.
+            .justify_end()
             .child(
                 widgets::trailing_icons(widgets::icon_run())
                     .child(
@@ -1023,16 +1008,29 @@ impl CollectionsPanel {
         let weak = cx.entity().downgrade();
         let slice = members.get(range).unwrap_or_default();
 
-        let counts: Vec<Option<usize>> = self.project.update(cx, |m, cx| {
+        let recent = self.selected == CollectionRef::RecentlyEdited;
+        let updated = Timestamp::now().to_local();
+        let badges = self.project.update(cx, |m, cx| {
             let mut out = Vec::with_capacity(slice.len());
             let mut unknown = Vec::new();
             for id in slice {
+                if recent {
+                    out.push(m.modified_time(id).map(|t| {
+                        let t = t.at_offset(updated.offset());
+                        if t.date() == updated.date() {
+                            format!("{:02}:{:02}", t.hour(), t.minute())
+                        } else {
+                            format!("{}/{}", t.month() as u8, t.day())
+                        }
+                    }));
+                    continue;
+                }
                 if !m.project().is_document(id) {
                     out.push(None);
                     continue;
                 }
                 match m.counts(id, cx) {
-                    Some(cnt) => out.push(Some(cnt.no_whitespace)),
+                    Some(cnt) => out.push(Some(i18n::format_int(cnt.no_whitespace))),
                     None => {
                         unknown.push(id.clone());
                         out.push(None);
@@ -1047,7 +1045,7 @@ impl CollectionsPanel {
 
         let p = self.project.read(cx).project();
         let mut out = Vec::with_capacity(slice.len());
-        for (id, chars) in slice.iter().zip(counts) {
+        for (id, badge) in slice.iter().zip(badges) {
             let Some(it) = p.item(id) else { continue };
             let selected = self.member_selection.contains(id);
             let icon: Icon = match it.kind {
@@ -1096,8 +1094,8 @@ impl CollectionsPanel {
                         .when(it.title.trim().is_empty(), |d| d.text_color(c.muted))
                         .child(title),
                 )
-                .when_some(chars, |d, n| {
-                    d.child(div().flex_none().ui_small().text_color(c.muted).child(i18n::format_int(n)))
+                .when_some(badge, |d, text| {
+                    d.child(div().flex_none().ui_small().text_color(c.muted).child(text))
                 })
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     this.click_member(&id_click, ev, window, cx);
@@ -1219,53 +1217,23 @@ impl Render for CollectionsPanel {
         let weak = cx.entity().downgrade();
         let new_manual_label = lang.t("collection.new_manual");
         let new_rules_label = lang.t("collection.new_rules");
-        let toolbar = div()
-            .h(px(widgets::BAND))
-            .flex_none()
-            .px_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(c.border)
-            .child(sidebar_tabs(
-                SidebarTab::Collections,
-                |_, tab, _, cx: &mut Context<Self>| cx.emit(CollectionsEvent::ShowSidebar(tab)),
-                cx,
-            ))
-            .child(widgets::band_actions(&c).child(
-                crate::widgets::bar_icon("col-new")
-                    .icon_tip(IconName::Plus, lang.t("collection.new"))
-                    .dropdown_menu(move |menu, _, _| {
-                        let w1 = weak.clone();
-                        let w2 = weak.clone();
-                        menu.item(PopupMenuItem::new(new_manual_label.clone()).on_click(move |_, window, cx| {
-                            let _ = w1.update(cx, |this, cx| this.start_create_manual(window, cx));
-                        }))
-                        .item(PopupMenuItem::new(new_rules_label.clone()).on_click(move |_, window, cx| {
-                            let _ = w2.update(cx, |this, cx| this.start_create_rules(window, cx));
-                        }))
-                    }),
-            ));
+        let new_collection = crate::widgets::bar_icon("col-new")
+            .icon_tip(IconName::Plus, lang.t("collection.new"))
+            .dropdown_menu(move |menu, _, _| {
+                let w1 = weak.clone();
+                let w2 = weak.clone();
+                menu.item(PopupMenuItem::new(new_manual_label.clone()).on_click(move |_, window, cx| {
+                    let _ = w1.update(cx, |this, cx| this.start_create_manual(window, cx));
+                }))
+                .item(PopupMenuItem::new(new_rules_label.clone()).on_click(move |_, window, cx| {
+                    let _ = w2.update(cx, |this, cx| this.start_create_rules(window, cx));
+                }))
+            });
 
-        let collection_list = self.render_collection_list(&c, cx);
+        let heading = self.project_heading(new_collection, &c, cx);
         let editor = self.render_editor(&c, cx);
-        let members = self.members(cx);
-        let count = members.len();
-        let members_header = self.render_members_header(count, &c, cx);
-        let members_for_list = members.clone();
-        let list = uniform_list(
-            "col-member-rows",
-            count,
-            cx.processor(move |this, range: Range<usize>, _, cx| this.render_member_rows(&members_for_list, range, cx)),
-        )
-        .track_scroll(&self.scroll)
-        .size_full()
-        .p_1();
-
-        let empty_hint = (count == 0)
-            .then(|| div().px_3().py_3().ui_body().text_color(c.muted).child(lang.t("collection.empty")));
-
+        let collection_list = self.render_collection_list(&c, cx);
+        let references = self.references(&c, cx);
         div()
             .id("collections-view")
             .role(Role::Group)
@@ -1276,24 +1244,14 @@ impl Render for CollectionsPanel {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .border_r_1()
-            .border_color(c.border)
-            .child(toolbar)
-            .child(collection_list)
+            .p_2()
+            .gap_2()
+            .overflow_y_scroll()
+            .track_scroll(&self.sections)
+            .child(heading)
             .children(editor)
-            .child(members_header)
-            .children(empty_hint)
-            .when(count > 0, |d| {
-                d.child(
-                    div()
-                        .id("col-members")
-                        .role(Role::ListBox)
-                        .aria_label(lang.t("collection.title"))
-                        .flex_1()
-                        .min_h_0()
-                        .child(list),
-                )
-            })
+            .children(collection_list)
+            .child(references)
     }
 }
 

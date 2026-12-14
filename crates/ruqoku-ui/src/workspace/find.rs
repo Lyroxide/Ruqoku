@@ -94,7 +94,6 @@ impl Workspace {
             SearchEvent::Replace { query, fields, items, with } => {
                 self.preview_replace(query, fields.clone(), items, with.clone(), window, cx)
             }
-            SearchEvent::ShowSidebar(tab) => self.show_sidebar(*tab, window, cx),
             SearchEvent::Searched(text) => {
                 if self.title_search.read(cx).value().as_ref() != text.as_str() {
                     self.title_search.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
@@ -104,10 +103,10 @@ impl Workspace {
             SearchEvent::ResultsChanged(items) => {
                 self.project.update(cx, |p, cx| p.set_search_results(items.clone(), cx));
             }
-            SearchEvent::SavedCollection { id, root_scope_omitted } => {
+            SearchEvent::SavedCollection { id, .. } | SearchEvent::OpenCollection(id) => {
                 self.collections.update(cx, |c, cx| c.select_collection(CollectionRef::User(id.clone()), cx));
                 self.show_sidebar(SidebarTab::Collections, window, cx);
-                if *root_scope_omitted {
+                if matches!(ev, SearchEvent::SavedCollection { root_scope_omitted: true, .. }) {
                     self.notices.update(cx, |n, cx| n.text(cx.t("collection.search_roots_omitted"), cx));
                 }
             }

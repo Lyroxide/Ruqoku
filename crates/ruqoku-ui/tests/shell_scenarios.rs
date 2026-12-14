@@ -38,7 +38,7 @@ use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
 use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
 use ruqoku_ui::project::ProjectModel;
-use ruqoku_ui::search::{SearchEvent, SidebarTab};
+use ruqoku_ui::search::SidebarTab;
 use ruqoku_ui::settings_page::{AppFiles, SettingsEvent, SettingsPage};
 use ruqoku_ui::shortcuts::{Recording, Row};
 use ruqoku_ui::tree::{TreeCommand, TreeEvent, TreeView};
@@ -99,6 +99,10 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                         let r = contrast(i, g);
                         assert!(r >= 4.5, "{theme:?} {accent:?}: {ink} on {ground} is {r:.2}:1");
                     }
+                }
+                for bg in [c.sidebar, over(c.panel_wash(), c.sidebar)] {
+                    let r = contrast(c.panel_ink(), bg);
+                    assert!(r >= 4.5, "{theme:?} {accent:?}: selected panel tab is {r:.2}:1");
                 }
                 let r = contrast(t.button_primary_foreground, t.button_primary);
                 assert!(r >= 4.5, "{theme:?} {accent:?}: a primary button's label is {r:.2}:1");
@@ -1058,9 +1062,15 @@ fn inspector_memos_float_across_navigation_and_accept_file_drops(cx: &mut TestAp
     let (f, win) = start(cx);
     let root = win.manuscript(cx);
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.open_item(cx, &f.b);
+    win.settle(cx);
+    assert!(win.shown(cx, "inspector-pickers"));
+    assert!(win.shown(cx, "inspector-metadata"));
     win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_items(vec![root.clone()], w, cx)));
     win.settle(cx);
     assert_eq!(win.inspected(cx), [root.clone()]);
+    assert!(!win.shown(cx, "inspector-pickers"));
+    assert!(!win.shown(cx, "inspector-metadata"));
     win.click_on(cx, "add-memo");
     win.type_text(cx, "原稿");
     win.settle(cx);
@@ -1086,16 +1096,28 @@ fn inspector_memos_float_across_navigation_and_accept_file_drops(cx: &mut TestAp
     fs::remove_file(path).unwrap();
     let drag = |cx: &mut TestAppContext, selector, to| {
         let from = win.bounds_of(cx, selector).center();
+        let sheet = (selector == "floating-grip")
+            .then(|| (win.bounds_of(cx, "floating-memo").origin, win.bounds_of(cx, "memo-image").origin));
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
         win.with(cx, |w, cx| {
             let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
             w.dispatch_event(down.to_platform_input(), cx);
             frame(w, cx);
-            for position in [from + point(px(0.0), px(8.0)), to] {
+        });
+        for position in [from + point(px(0.0), px(8.0)), to] {
+            win.with(cx, |w, cx| {
                 let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
                 w.dispatch_event(moved.to_platform_input(), cx);
                 frame(w, cx);
+            });
+            win.settle(cx);
+            if let Some((sheet, image)) = sheet {
+                let delta = position - from;
+                assert_eq!(win.bounds_of(cx, "floating-memo").origin, sheet + delta, "the sheet moves before mouse-up");
+                assert_eq!(win.bounds_of(cx, "memo-image").origin, image + delta);
             }
+        }
+        win.with(cx, |w, cx| {
             let up = MouseUpEvent { button, position: to, modifiers, click_count: 1 };
             w.dispatch_event(up.to_platform_input(), cx);
             frame(w, cx);
@@ -1931,7 +1953,7 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     let synopsis = project.read_with(cx, |m, _| m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap());
     assert_eq!(synopsis, "狐の話");
 
-    search.update(cx, |_, cx| cx.emit(SearchEvent::ShowSidebar(SidebarTab::Tree)));
+    win.click_on(cx, "sidebar-tree");
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
@@ -8129,6 +8151,13 @@ fn custom_fields_inspector_editing_and_mixed_batch_updates(cx: &mut TestAppConte
     assert_eq!(val_of(cx, &f.a, &f_choice), Some(CustomValue::Choice(opt_b.clone())));
     assert_eq!(val_of(cx, &f.b, &f_choice), Some(CustomValue::Choice(opt_b.clone())));
 
+    let root = win.manuscript(cx);
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_items(vec![root.clone(), f.a.clone()], w, cx)));
+    assert_eq!(txt_in.read_with(cx, |s, _| s.value().to_string()), "Kyoto");
+    inspector.update(cx, |i, cx| i.set_custom_meta(f_text.clone(), Some(CustomValue::Text("Tokyo".into())), cx));
+    assert_eq!(val_of(cx, &root, &f_text), None);
+    assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Tokyo".into())));
+
     win.close(cx);
 }
 
@@ -8386,6 +8415,61 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn cover_is_copied_and_character_portraits_follow_their_memos(cx: &mut TestAppContext) {
+    use ruqoku_core::memos::{SEPARATOR, encode};
+
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "novel", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();
+    let win = open(cx, &root);
+    let project = win.project(cx);
+    let person = project.update(cx, |m, cx| {
+        m.command(cx, |p| {
+            let characters = p.roots()[1].clone();
+            p.rename(&characters, "Cast").unwrap();
+            p.create_item(ItemKind::Text, "Aki", Place::LastIn(characters)).unwrap()
+        })
+    });
+    let tab = win.bounds_of(cx, "sidebar-collections");
+    win.click_on(cx, "sidebar-collections");
+    win.settle(cx);
+    assert_eq!(tab, win.bounds_of(cx, "sidebar-collections"));
+    let bytes = png(40, 60);
+    let path = dir.path().join("cover.png");
+    fs::write(&path, &bytes).unwrap();
+    win.click_on(cx, "project-cover");
+    let chosen = path.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    win.settle(cx);
+    let name = project.read_with(cx, |m, _| m.project().manifest().cover.clone().unwrap());
+    fs::remove_file(path).unwrap();
+    let bad = dir.path().join("invalid.png");
+    fs::write(&bad, b"not an image").unwrap();
+    win.click_on(cx, "project-cover");
+    cx.simulate_path_prompt_response(move |_| Some(vec![bad]));
+    win.settle(cx);
+    assert_eq!(project.read_with(cx, |m, _| m.project().manifest().cover.clone()), Some(name.clone()));
+
+    let image = Box::leak(format!("portrait-image-{person}").into_boxed_str());
+    assert!(!win.shown(cx, image));
+    let notes = format!("Bio{SEPARATOR}{}", encode("Portrait", std::slice::from_ref(&name)));
+    project.update(cx, |m, cx| m.save_plain(&person, TextKind::Notes, &notes, cx));
+    win.settle(cx);
+    assert!(win.shown(cx, image));
+    project.update(cx, |m, cx| m.save_plain(&person, TextKind::Notes, "Bio", cx));
+    win.settle(cx);
+    assert!(!win.shown(cx, image));
+    win.click_on(cx, Box::leak(format!("portrait-{person}").into_boxed_str()));
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(person)]);
+    win.close(cx);
+
+    let p = Project::open_unlocked(&root, Lang::En).unwrap();
+    assert_eq!(p.manifest().cover.as_ref(), Some(&name));
+    assert_eq!(p.memo_image(&name).read().unwrap(), bytes);
+}
+
+#[gpui_kit::test]
 fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
     use ruqoku_core::collections::CollectionRef;
     use ruqoku_core::workspace::ViewKind;
@@ -8396,8 +8480,7 @@ fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
     let root = Project::create(dir.path(), "wn", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();
     let win = open(cx, &root);
 
-    let tree = win.tree(cx);
-    tree.update(cx, |_, cx| cx.emit(TreeEvent::ShowSidebar(SidebarTab::Collections)));
+    win.click_on(cx, "sidebar-collections");
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
@@ -8424,9 +8507,12 @@ fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
         (col, ep, done)
     });
     let unfinished_ref = CollectionRef::User(unfinished_id.clone());
-    collections.update(cx, |c, cx| c.select_collection(unfinished_ref.clone(), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.click_on(cx, "sidebar-search");
+    win.settle(cx);
+    win.click_on(cx, Box::leak(format!("search-rule-{unfinished_id}").into_boxed_str()));
+    win.settle(cx);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
+    assert_eq!(collections.read_with(cx, |c, _| c.selected_collection().clone()), unfinished_ref);
     let members = collections.update(cx, |c, cx| c.members(cx));
     assert!(members.contains(&ep1), "Episode 1 starts unfinished");
 

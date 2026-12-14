@@ -226,11 +226,22 @@ impl Inspector {
         self.date_picker.as_ref().map(|(id, _)| id.as_str())
     }
 
+    // A root can have a synopsis and memos, but isn't a metadata target,
+    // even when selected together with its children.
+    fn metadata_items<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Item> {
+        let p = self.project.read(cx).project();
+        self.items.iter().filter_map(|id| p.item(id)).filter(|it| it.kind != ItemKind::Root)
+    }
+
+    fn metadata_ids(&self, cx: &App) -> Vec<ItemId> {
+        self.metadata_items(cx).map(|it| it.id.clone()).collect()
+    }
+
     fn sync_custom_inputs(&mut self, skip_focused: bool, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         let (fields, items): (Vec<CustomField>, Vec<Item>) = {
             let p = self.project.read(cx).project();
-            (p.manifest().custom_fields.clone(), self.items.iter().filter_map(|id| p.item(id)).cloned().collect())
+            (p.manifest().custom_fields.clone(), self.metadata_items(cx).cloned().collect())
         };
         let mut live = HashSet::new();
         for field in &fields {
@@ -337,10 +348,9 @@ impl Inspector {
         };
         let already_same = {
             let p = self.project.read(cx).project();
-            p.manifest().custom_field(field_id).is_some_and(|f| {
-                !self.items.is_empty()
-                    && self.items.iter().all(|id| p.item(id).is_some_and(|it| it.custom_value(f) == value))
-            })
+            p.manifest()
+                .custom_field(field_id)
+                .is_some_and(|f| self.metadata_items(cx).all(|it| it.custom_value(f) == value))
         };
         if !already_same {
             self.set_meta(MetaChange::Custom { field: field_id.to_string(), value }, cx);
@@ -493,7 +503,11 @@ impl Inspector {
     fn load_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.visible_tab(cx) {
             InspectorTab::Details => {
-                let members = self.project.read(cx).project().members(&self.items);
+                let ids = self.metadata_ids(cx);
+                if ids.is_empty() {
+                    return;
+                }
+                let members = self.project.read(cx).project().members(&ids);
                 self.project.update(cx, |m, cx| m.ensure_counted(&members, cx));
                 self.load_modified(cx);
             }
@@ -643,7 +657,7 @@ impl Inspector {
     }
 
     fn set_meta(&mut self, change: MetaChange, cx: &mut Context<Self>) {
-        let ids = self.items.clone();
+        let ids = self.metadata_ids(cx);
         if ids.is_empty() {
             return;
         }
@@ -981,11 +995,30 @@ impl Inspector {
         if self.items.is_empty() {
             return note(lang.t("inspector.nothing"), &c);
         }
-        let model = self.project.read(cx);
-        let p = model.project();
-        let items: Vec<_> = self.items.iter().filter_map(|id| p.item(id)).cloned().collect();
+        let mut body = div()
+            .id("inspector-details")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .px_3()
+            .pb_4()
+            .flex()
+            .flex_col()
+            .gap_2();
+        let p = self.project.read(cx).project();
+        let items: Vec<_> = self.metadata_items(cx).cloned().collect();
         if items.is_empty() {
-            return note(lang.t("inspector.nothing"), &c);
+            if !self.items.iter().any(|id| p.item(id).is_some()) {
+                return note(lang.t("inspector.nothing"), &c);
+            }
+            if self.one().is_some() {
+                return body
+                    .pt_2()
+                    .child(self.render_synopsis(window, cx))
+                    .children(self.memo_rows(window, cx))
+                    .into_any_element();
+            }
+            return note(lang.t("inspector.several"), &c);
         }
         let m = p.manifest().clone();
         let mixed = lang.t("meta.mixed");
@@ -1132,7 +1165,7 @@ impl Inspector {
         }
         let include = widgets::common_value(&items, |it| it.include_in_export);
         let include_on = include == Some(true);
-        let ids: Vec<ItemId> = self.items.clone();
+        let ids: Vec<_> = items.iter().map(|it| it.id.clone()).collect();
         let members = p.members(&ids);
         // The count including descendants says something only when there are some.
         let nested = members.len() > ids.len();
@@ -1360,6 +1393,7 @@ impl Inspector {
         });
         let rule = || div().my_2().flex_none().h(px(1.0)).bg(c.border);
         let summary = div()
+            .debug_selector(|| "inspector-pickers".into())
             .flex_none()
             .flex()
             .items_center()
@@ -1367,22 +1401,13 @@ impl Inspector {
             .min_w_0()
             .child(div().flex_1().min_w_0().child(label_menu))
             .child(div().flex_1().min_w_0().child(status_menu));
-        let mut body = div()
-            .id("inspector-details")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .px_3()
-            .pb_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(summary);
+        body = body.child(summary);
         if self.one().is_some() {
             body = body.child(self.render_synopsis(window, cx)).children(self.memo_rows(window, cx));
         }
         let metadata = div()
             .id("inspector-metadata")
+            .debug_selector(|| "inspector-metadata".into())
             .flex_none()
             .flex()
             .flex_col()
@@ -1736,6 +1761,10 @@ impl Render for Inspector {
             tabs = tabs.child(widgets::panel_tab(
                 widgets::button(SharedString::from(format!("insp-tab-{}", t.key())))
                     .small()
+                    .icon(Icon::new(match t {
+                        InspectorTab::Details => gpui_kit::assets::IconName::NotebookPen,
+                        InspectorTab::Snapshots => gpui_kit::assets::IconName::FileClock,
+                    }).small())
                     .label(lang.t(t.key()))
                     .role(Role::RadioButton)
                     .toggled(tab == t)
@@ -1763,7 +1792,7 @@ impl Render for Inspector {
             .border_l_1()
             .border_color(c.border)
             .child(
-                div().h(px(widgets::BAND)).px_3().flex().items_center().border_b_1().border_color(c.border).child(tabs),
+                div().h(px(widgets::BAND)).flex_none().px_1().flex().items_center().border_b_1().border_color(c.border).child(tabs),
             )
             .when(!self.items.is_empty(), |d| {
                 d.child(

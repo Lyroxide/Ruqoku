@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
-use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString, Stateful,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, StyledText, Subscription, Task, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
@@ -24,7 +24,6 @@ use ruqoku_editor::Translate;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
-use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
 
 /// Past this many matches the search stops, and says so.
@@ -40,46 +39,6 @@ pub enum SidebarTab {
     Tree,
     Collections,
     Search,
-}
-
-/// The tab strip at the head of the sidebar; `on_select` switches to the chosen tab.
-pub fn sidebar_tabs<T: 'static>(
-    current: SidebarTab,
-    on_select: fn(&mut T, SidebarTab, &mut Window, &mut Context<T>),
-    cx: &mut Context<T>,
-) -> Stateful<Div> {
-    let lang = cx.lang();
-    let tab = |id: &'static str, label: String, which: SidebarTab, cx: &mut Context<T>| {
-        let button = widgets::button(id)
-            .small()
-            .label(label)
-            .role(Role::RadioButton)
-            .toggled(which == current)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if which != current {
-                    on_select(this, which, window, cx);
-                }
-            }));
-        // Items dragged over the Collections tab open it, to be dropped on a collection.
-        widgets::panel_tab(button, which == current, cx).debug_selector(move || id.to_string()).when(
-            which == SidebarTab::Collections && which != current,
-            |d| {
-                d.on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, window, cx| {
-                    if ev.bounds.contains(&ev.event.position) {
-                        on_select(this, which, window, cx);
-                    }
-                }))
-            },
-        )
-    };
-    widgets::panel_tabs()
-        .flex_1()
-        .mr_1()
-        .id("sidebar-tabs")
-        .role(Role::RadioGroup)
-        .child(tab("sidebar-tree", lang.t("tree.title"), SidebarTab::Tree, cx))
-        .child(tab("sidebar-collections", lang.t("collection.title"), SidebarTab::Collections, cx))
-        .child(tab("sidebar-search", lang.t("search.title"), SidebarTab::Search, cx))
 }
 
 /// What of an item the fields look in ([`TextSource::new`]), with an open
@@ -101,8 +60,8 @@ pub enum SearchEvent {
         items: Vec<ItemId>,
         with: String,
     },
-    ShowSidebar(SidebarTab),
     Searched(String),
+    OpenCollection(String),
     ResultsChanged(Vec<ItemId>),
     SavedCollection {
         id: String,
@@ -177,6 +136,7 @@ impl SearchPanel {
             cx.observe(&project, |this: &mut Self, project, cx| {
                 if project.read(cx).project().revision() != this.revision {
                     this.refresh(cx);
+                    cx.notify();
                 }
             }),
         ];
@@ -604,7 +564,7 @@ impl SearchPanel {
         self.requested()?;
         let hits: usize = self.results.iter().map(|r| r.hits.len()).sum();
         if hits == 0 && !self.searching {
-            return Some((lang.t("find.none"), true));
+            return Some((lang.t("find.none"), false));
         }
         let (n, items) = (i18n::format_int(hits), i18n::format_int(self.results.len()));
         let mut s = lang.t_args("search.summary", &[("n", &n), ("items", &items)]);
@@ -624,7 +584,12 @@ impl SearchPanel {
         let lang = cx.lang();
         let c = chrome(cx);
         let p = self.project.read(cx).project();
-        let mark = HighlightStyle { background_color: Some(c.warning.opacity(0.35)), ..Default::default() };
+        let mark = HighlightStyle {
+            background_color: Some(crate::theme::over(c.panel_wash(), c.sidebar)),
+            color: Some(c.panel_ink()),
+            font_weight: Some(gpui_kit::FontWeight::BOLD),
+            ..Default::default()
+        };
         let mut out = Vec::with_capacity(range.len());
         for j in range {
             let Some(&row) = self.rows.get(j) else { break };
@@ -635,6 +600,8 @@ impl SearchPanel {
             let el = div()
                 .id(SharedString::from(id))
                 .h(px(ROW))
+                .w_full()
+                .rounded_md()
                 .flex()
                 .items_center()
                 .gap_1()
@@ -650,9 +617,11 @@ impl SearchPanel {
                         .aria_label(title.clone())
                         .aria_description(lang.t_args("search.hits", &[("n", &hits)]))
                         .px_2()
-                        .justify_between()
-                        .child(div().min_w_0().truncate().child(title))
-                        .child(div().flex_none().ui_small().text_color(c.muted).child(hits))
+                        .gap_2()
+                        .bg(c.bg)
+                        .child(Icon::new(IconName::FileText).small().text_color(c.accent_text))
+                        .child(widgets::strong(div().flex_1().min_w_0().truncate()).child(title))
+                        .child(widgets::count_badge(r.hits.len(), &c))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, 0, cx)))
                 }
                 Row::Hit(i, k) => {
@@ -669,7 +638,8 @@ impl SearchPanel {
                         .aria_label(name)
                         .aria_description(title)
                         .aria_selected(self.current == Some((i, k)))
-                        .pl(px(20.0))
+                        .ui_small()
+                        .pl(px(16.0))
                         .pr_2()
                         .when(self.current == Some((i, k)), |d| d.bg(c.selected))
                         .when_some(field, |d, field| {
@@ -702,40 +672,30 @@ impl Render for SearchPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let toolbar = div()
-            .h(px(widgets::BAND))
-            .flex_none()
-            .px_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(c.border)
-            .child(sidebar_tabs(
-                SidebarTab::Search,
-                |_, tab, _, cx: &mut Context<Self>| cx.emit(SearchEvent::ShowSidebar(tab)),
-                cx,
-            ));
         let replacing = self.replacing;
         let o = &self.opts;
-        let toggle =
-            |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
-                widgets::button(id)
-                    .ghost()
-                    .small()
-                    // One width for all, the widest's (あア), so they stand
-                    // at an even pitch.
-                    .px_0()
-                    .w(px(36.0))
-                    .label(label)
-                    .selected(on)
-                    .toggled(on)
-                    // Inked when on and a step back when off, as segments are.
-                    .text_color(if on { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
-                    .tooltip(lang.t(tip))
-                    .accessibility_label(lang.t(tip))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
-            };
+        let toggle = |id: &'static str,
+                      label: &'static str,
+                      tip: &str,
+                      on: bool,
+                      f: fn(&mut QueryOptions),
+                      cx: &mut Context<Self>| {
+            widgets::button(id)
+                .ghost()
+                .small()
+                // One width for all, the widest's (あア), so they stand
+                // at an even pitch.
+                .px_0()
+                .w(px(36.0))
+                .label(label)
+                .selected(on)
+                .toggled(on)
+                // Inked when on and a step back when off, as segments are.
+                .text_color(if on { c.panel_ink() } else { c.muted })
+                .tooltip(lang.t(tip))
+                .accessibility_label(lang.t(tip))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
+        };
         let options = div()
             .flex()
             .flex_wrap()
@@ -752,41 +712,43 @@ impl Render for SearchPanel {
                 |q| q.include_ruby = !q.include_ruby,
                 cx,
             ));
-        let mut fields = div().flex().flex_wrap().items_center().gap_1();
+        let chip = |id: String, title: String, on: bool, cx: &App| {
+            let fill = if on { c.accent.opacity(if c.dark { 0.16 } else { 0.1 }) } else { c.fg.opacity(0.04) };
+            let ink = if on { c.panel_ink() } else { c.muted };
+            widgets::button(SharedString::from(id))
+                .small()
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(fill)
+                        .foreground(ink)
+                        .hover(c.hover)
+                        .hover_foreground(c.fg)
+                        .active(c.selected),
+                )
+                .border_1()
+                .border_color(if on { c.accent.opacity(0.35) } else { c.border })
+                .px_2()
+                .max_w_full()
+                .ui_small()
+                .label(title)
+                .selected(on)
+                .toggled(on)
+        };
+        let mut fields = div().flex().flex_wrap().items_center().gap_1p5();
         for f in Field::ALL {
             fields = fields.child(
-                widgets::button(SharedString::from(format!("search-field-{}", f.key())))
-                    .ghost()
-                    .small()
-                    .label(lang.t(f.key()))
-                    .selected(self.fields.contains(&f))
-                    .toggled(self.fields.contains(&f))
-                    .text_color(if self.fields.contains(&f) {
-                        widgets::chosen_ink(&c)
-                    } else {
-                        widgets::off_ink(&c)
-                    })
+                chip(format!("search-field-{}", f.key()), lang.t(f.key()), self.fields.contains(&f), cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_field(f, cx))),
             );
         }
-        let mut roots = div().flex().flex_wrap().items_center().gap_1();
-        {
-            let p = self.project.read(cx).project();
-            let list: Vec<(ItemId, String)> =
-                p.roots().into_iter().filter_map(|r| Some((r.clone(), display_title(p.item(&r)?, lang)))).collect();
-            for (k, (r, title)) in list.into_iter().enumerate() {
-                let on = !self.skip.contains(&r);
-                roots = roots.child(
-                    widgets::button(SharedString::from(format!("search-root-{k}")))
-                        .ghost()
-                        .small()
-                        .label(title)
-                        .selected(on)
-                        .toggled(on)
-                        .text_color(if on { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_root(r.clone(), cx))),
-                );
-            }
+        let mut roots = div().flex().flex_wrap().items_center().gap_1p5().pt_2().border_t_1().border_color(c.border);
+        let p = self.project.read(cx).project();
+        for (k, r) in p.roots().into_iter().enumerate() {
+            let Some(item) = p.item(&r) else { continue };
+            roots = roots.child(
+                chip(format!("search-root-{k}"), display_title(item, lang), !self.skip.contains(&r), cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_root(r.clone(), cx))),
+            );
         }
         let can_replace = !self.searching && !self.truncated && !self.results.is_empty();
         // Rows a field's focus ring and more apart, so the ring stands clear
@@ -796,11 +758,7 @@ impl Render for SearchPanel {
             .flex()
             .flex_col()
             .gap_2()
-            // The field 6 px under the band, as the tree's filter stands, and
-            // everything 12 px in from the sides, as the other tabs keep.
-            .px_3()
-            .pt_1p5()
-            .pb_2()
+            .p_3()
             .border_b_1()
             .border_color(c.border)
             .child(
@@ -820,7 +778,14 @@ impl Render for SearchPanel {
                                 cx.notify();
                             })),
                     )
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.query).small())),
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.query)
+                                .small()
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).small().text_color(c.muted)),
+                        ),
+                    ),
             )
             .when(replacing, |d| {
                 d.child(
@@ -862,29 +827,78 @@ impl Render for SearchPanel {
                                 widgets::button("search-save-collection")
                                     .ghost()
                                     .small()
-                                    .label(lang.t("search.save_as_collection"))
+                                    .icon_tip(gpui_kit::assets::IconName::Bookmark, lang.t("search.save_as_collection"))
                                     .dropdown_menu(move |menu, _, _| {
                                         let w1 = weak.clone();
                                         let w2 = weak.clone();
                                         menu.item(
-                                            PopupMenuItem::new(save_manual.clone())
-                                                .disabled(!has_results)
-                                                .on_click(move |_, _, cx| {
+                                            PopupMenuItem::new(save_manual.clone()).disabled(!has_results).on_click(
+                                                move |_, _, cx| {
                                                     let _ = w1.update(cx, |this, cx| {
                                                         this.save_as_manual_collection(cx);
                                                     });
-                                                }),
+                                                },
+                                            ),
                                         )
-                                        .item(PopupMenuItem::new(save_rules.clone()).on_click(move |_, _, cx| {
-                                            let _ = w2.update(cx, |this, cx| {
-                                                this.save_as_rule_collection(cx);
-                                            });
-                                        }))
+                                        .item(
+                                            PopupMenuItem::new(save_rules.clone()).on_click(move |_, _, cx| {
+                                                let _ = w2.update(cx, |this, cx| {
+                                                    this.save_as_rule_collection(cx);
+                                                });
+                                            }),
+                                        )
                                     }),
                             )
                         }),
                 )
             });
+        let mut saved = div().id("search-rules").flex_1().min_h_0().overflow_y_scroll().p_2();
+        if self.requested().is_none() {
+            let rules: Vec<_> = self
+                .project
+                .read(cx)
+                .project()
+                .collections()
+                .iter()
+                .filter(|col| matches!(col.kind, CollectionKind::Rules { .. }))
+                .collect();
+            if !rules.is_empty() {
+                saved = saved.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_2()
+                        .child(Icon::new(gpui_kit::assets::IconName::Bookmark).small().text_color(c.accent_text))
+                        .child(
+                            widgets::strong(div().flex_1().min_w_0().truncate().ui_body())
+                                .child(lang.t("search.saved")),
+                        )
+                        .child(widgets::count_badge(rules.len(), &c)),
+                );
+            }
+            for col in rules {
+                let id = col.id.clone();
+                saved = saved.child(
+                    div()
+                        .id(SharedString::from(format!("search-rule-{id}")))
+                        .debug_selector(|| format!("search-rule-{id}"))
+                        .role(Role::Button)
+                        .aria_label(col.name.clone())
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(c.hover))
+                        .child(Icon::new(IconName::Search).small().text_color(c.muted))
+                        .child(div().flex_1().min_w_0().ui_body().truncate().child(col.name.clone()))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchEvent::OpenCollection(id.clone())))),
+                );
+            }
+        }
         let list = uniform_list(
             "search-rows",
             self.rows.len(),
@@ -892,7 +906,7 @@ impl Render for SearchPanel {
         )
         .track_scroll(&self.scroll)
         .size_full()
-        .py_1();
+        .p_2();
         div()
             .track_focus(&self.focus)
             // The fields report Enter and pass it on; taken here, so that it
@@ -902,17 +916,19 @@ impl Render for SearchPanel {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .child(toolbar)
-            .child(form)
-            .child(
-                div()
-                    .id("search-results")
-                    .role(Role::ListBox)
-                    .aria_label(lang.t("search.title"))
-                    .flex_1()
-                    .min_h_0()
-                    .child(list),
-            )
+            .child(div().id("search-controls").flex_none().max_h(gpui_kit::relative(0.8)).overflow_y_scroll().child(form))
+            .when(self.requested().is_none(), |d| d.child(saved))
+            .when(self.requested().is_some(), |d| {
+                d.child(
+                    div()
+                        .id("search-results")
+                        .role(Role::ListBox)
+                        .aria_label(lang.t("search.title"))
+                        .flex_1()
+                        .min_h_0()
+                        .child(list),
+                )
+            })
     }
 }
 

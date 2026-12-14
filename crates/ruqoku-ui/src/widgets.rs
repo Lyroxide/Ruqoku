@@ -1351,40 +1351,55 @@ pub fn segment_hover(c: &Chrome) -> Hsla {
     if c.dark { c.hover } else { c.raised.opacity(0.55) }
 }
 
-/// A panel's tab strip, the full height of its band. Its tabs pick what
-/// the panel shows, so they are plain labels with an underline, unlike the
-/// segmented controls that pick how a view shows its content.
-pub fn panel_tabs() -> Div {
-    // Cut at the panel's edge when it's narrowed past the labels, rather than
-    // drawn over what stands beside it.
-    div().flex().h_full().gap_3().min_w_0().overflow_hidden()
+pub fn count_badge(n: usize, c: &Chrome) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .justify_center()
+        .min_w(px(21.))
+        .px_1p5()
+        .rounded(px(6.))
+        .ui_small()
+        .bg(c.fg.opacity(0.075))
+        .text_color(c.muted)
+        .child(ruqoku_core::i18n::format_int(n))
 }
 
-/// One tab of [`panel_tabs`]: `b` as a plain label, muted until chosen,
-/// then inked and underlined on the band's lower edge.
+/// Panels share a fixed strip; only the content below it moves.
+pub fn panel_tabs() -> Div {
+    div().flex().h_full().min_w_0().overflow_hidden()
+}
+
 pub fn panel_tab(b: Button, chosen: bool, cx: &App) -> Div {
+    use gpui_kit::{linear_color_stop, linear_gradient};
     let c = crate::theme::chrome(cx);
-    let clear = c.fg.opacity(0.0);
+    let clear = c.accent.opacity(0.0);
+    let wash = c.panel_wash();
+    let ink = c.panel_ink();
     let b = b
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(clear)
-                .foreground(if chosen { c.fg } else { c.muted })
-                .hover_foreground(c.fg)
-                .hover(clear)
+                .foreground(if chosen { ink } else { c.muted })
+                .hover_foreground(if chosen { ink } else { c.fg })
+                .hover(if chosen { clear } else { c.fg.opacity(0.055) })
                 .active(clear),
         )
         .selected(chosen)
-        // The label alone, so it starts on the panel's margin and the
-        // underline is as wide as the word.
-        .px_0();
+        .px_0()
+        .size_full();
     div()
         .relative()
         .h_full()
+        .flex_grow(1.0)
         .flex()
         .items_center()
+        .justify_center()
+        .when(chosen, |d| {
+            d.bg(linear_gradient(180., linear_color_stop(clear, 0.), linear_color_stop(wash, 1.)))
+                .child(div().absolute().left_1().right_1().bottom_0().h(px(2.0)).rounded_full().bg(c.accent_text))
+        })
         .child(b)
-        .when(chosen, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(c.fg)))
 }
 
 /// Styles `b` as one segment of a segmented control: muted in the track,

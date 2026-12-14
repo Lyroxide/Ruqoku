@@ -4,7 +4,7 @@ use std::str::FromStr;
 use toml_edit::{ArrayOfTables, DocumentMut, Item as TItem, Table, value};
 
 use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType};
-use super::item::ItemId;
+use super::item::{AssetName, ItemId};
 use super::{APP_VERSION, FORMAT, ValueKind, WritingMode};
 use crate::export::ExportOptions;
 use crate::i18n::Lang;
@@ -77,6 +77,7 @@ pub struct Manifest {
     pub id: String,
     pub title: String,
     pub author: String,
+    pub cover: Option<AssetName>,
     /// None when the file names no moment; what it holds is kept.
     pub created: Option<Timestamp>,
     pub default_mode: WritingMode,
@@ -119,6 +120,7 @@ impl Manifest {
             id: util::new_ulid(),
             title: title.to_string(),
             author: String::new(),
+            cover: None,
             created: Some(Timestamp::now()),
             default_mode: mode,
             keep_explicit_marks: false,
@@ -264,6 +266,11 @@ impl Manifest {
         d["id"] = value(&self.id);
         d["title"] = value(&self.title);
         d["author"] = value(&self.author);
+        if let Some(cover) = &self.cover {
+            d["cover"] = value(cover.as_str());
+        } else {
+            d.remove("cover");
+        }
         if let Some(t) = self.created {
             d["created"] = t.to_toml();
         }
@@ -330,6 +337,7 @@ impl Manifest {
             id: s_of(d.get("id")).unwrap_or_else(util::new_ulid),
             title: s_of(d.get("title")).unwrap_or_default(),
             author: s_of(d.get("author")).unwrap_or_default(),
+            cover: d.get("cover").and_then(TItem::as_str).and_then(AssetName::parse),
             created: Timestamp::from_toml(d.get("created")),
             default_mode: named(get("writing", "default_mode")).unwrap_or_default(),
             keep_explicit_marks: get("posting", "keep_explicit_marks").and_then(|v| v.as_bool()).unwrap_or(false),

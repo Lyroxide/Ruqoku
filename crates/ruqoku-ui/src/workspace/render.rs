@@ -230,12 +230,47 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn sidebar_tabs(&self, c: &Chrome, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::assets::IconName as Glyph;
+        let compact = self.tree_width() < 236.0;
+        let mut tabs = widgets::panel_tabs().id("sidebar-tabs").role(Role::RadioGroup).w_full();
+        for (tab, id, key, icon) in [
+            (SidebarTab::Tree, "sidebar-tree", "tree.title", Glyph::Network),
+            (SidebarTab::Collections, "sidebar-collections", "collection.title", Glyph::Layers),
+            (SidebarTab::Search, "sidebar-search", "search.title", Glyph::Search),
+        ] {
+            let selected = self.sidebar == tab;
+            let label = cx.t(key);
+            let button = widgets::button(id)
+                .small()
+                .role(Role::RadioButton)
+                .toggled(selected)
+                .when(compact, |b| b.icon_tip(icon, label.clone()))
+                .when(!compact, |b| b.icon(Icon::new(icon).small()).label(label))
+                .when(self.tree_width() < 266.0, |b| b.ui_small())
+                .on_click(cx.listener(move |ws, _, w, cx| ws.show_sidebar(tab, w, cx)));
+            let tab = widgets::panel_tab(button, selected, cx).debug_selector(move || id.to_owned()).when(
+                tab == SidebarTab::Collections && !selected,
+                |d| {
+                    d.on_drag_move(cx.listener(|ws, ev: &DragMoveEvent<crate::tree::DraggedItems>, w, cx| {
+                        if ev.bounds.contains(&ev.event.position) {
+                            ws.show_sidebar(SidebarTab::Collections, w, cx);
+                        }
+                    }))
+                },
+            );
+            tabs = tabs.child(tab);
+        }
+        div().h(px(widgets::BAND)).flex_none().px_1().border_b_1().border_color(c.border).child(tabs)
+    }
+
     /// The title bar, the tree, the panes, the inspector and the status bar.
     fn render_body(&mut self, c: &Chrome, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let title_bar = self.render_title_bar(window, cx);
         let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
         let sidebar = self.state.tree_visible.then_some(self.sidebar);
-        let left = motion::change("sidebar", sidebar, motion::PANEL, window, cx);
+        let left = motion::change("sidebar", sidebar.map(|_| ()), motion::PANEL, window, cx);
+        let remaining = motion::change("sidebar-tab", Some(self.sidebar), motion::PANEL, window, cx);
         let right = motion::change("inspector", self.state.inspector_visible.then_some(()), motion::PANEL, window, cx);
         let slide = |amount: f32, content: AnyElement| {
             div().size_full().relative().left(px(16.0 * amount)).opacity(1.0 - amount.abs()).child(content)
@@ -266,6 +301,15 @@ impl Workspace {
                 SidebarTab::Collections => panel(&self.collections, window),
                 SidebarTab::Search => panel(&self.search, window),
             };
+            let sidebar = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(c.sidebar)
+                .border_r_1()
+                .border_color(c.border)
+                .child(self.sidebar_tabs(c, cx))
+                .child(motion::rise(div().flex_1().min_h_0().child(content), remaining));
             div()
                 .debug_selector(|| "tree".into())
                 .relative()
@@ -273,7 +317,7 @@ impl Workspace {
                 .flex_none()
                 .h_full()
                 .on_drag_move(cx.listener(Self::drag_tree_edge))
-                .child(slide(-left, content))
+                .child(slide(-left, sidebar.into_any_element()))
                 .child(
                     resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
                         .inside(HandleEdge::Trailing)

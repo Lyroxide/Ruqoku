@@ -1473,6 +1473,10 @@ impl ProjectModel {
         &self.search_results
     }
 
+    pub(crate) fn modified_time(&self, id: &ItemId) -> Option<Timestamp> {
+        self.modified_times.get(id).copied()
+    }
+
     fn touch_modified(&mut self, id: &ItemId) {
         self.modified_times.insert(id.clone(), Timestamp::now());
         self.eval_gen += 1;
