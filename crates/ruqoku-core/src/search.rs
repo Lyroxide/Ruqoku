@@ -152,6 +152,28 @@ impl Shadow {
         Shadow { text, from }
     }
 
+    fn fold_text_only(s: &str, width: bool, kana: bool) -> String {
+        let mut text = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            let mut out = c;
+            if width {
+                out = fold_width(c);
+                if let Some(&next) = chars.peek()
+                    && let Some(v) = voiced(out, next)
+                {
+                    out = v;
+                    chars.next();
+                }
+            }
+            if kana {
+                out = fold_kana(out);
+            }
+            text.push(out);
+        }
+        text
+    }
+
     fn original(&self, r: Range<usize>) -> Range<usize> {
         if r.start >= self.from.len() {
             let end = self.from.last().map_or(0, |f| f.1 as usize);
@@ -209,15 +231,25 @@ fn fold_regex_pattern_escaping_folded_ascii(text: &str, fold_w: bool, fold_k: bo
     pattern
 }
 
+fn can_result_from_fold_width(c: char) -> bool {
+    matches!(c, ' '..='~' | '。' | '「' | '」' | '、' | '・' | 'ー' | '\u{3099}' | '\u{309A}' | '\u{30A1}'..='\u{30F6}')
+}
+
 impl Matcher {
     pub fn new(q: &Query) -> Result<Matcher, QueryError> {
         if q.text.is_empty() {
             return Err(QueryError::Empty);
         }
+        let mut fold_width = q.fold_width;
         let pattern = if q.regex {
             fold_regex_pattern_escaping_folded_ascii(&q.text, q.fold_width, q.fold_kana)
         } else {
-            let folded = Shadow::new(&q.text, q.fold_width, q.fold_kana).text;
+            let folded = Shadow::fold_text_only(&q.text, q.fold_width, q.fold_kana);
+            // A literal query with no characters that width-folding can ever produce
+            // matches identically on the raw text, skipping the shadow allocation.
+            if fold_width && !q.fold_kana && !folded.chars().any(can_result_from_fold_width) {
+                fold_width = false;
+            }
             regex::escape(&folded)
         };
         let re = RegexBuilder::new(&pattern)
@@ -228,7 +260,7 @@ impl Matcher {
         Ok(Matcher {
             re,
             regex: q.regex,
-            fold_width: q.fold_width,
+            fold_width,
             fold_kana: q.fold_kana,
             include_ruby: q.include_ruby,
         })
@@ -238,6 +270,10 @@ impl Matcher {
         self.include_ruby
     }
 
+    fn needs_shadow(&self) -> bool {
+        self.fold_width || self.fold_kana
+    }
+
     fn shadow(&self, s: &str) -> Shadow {
         Shadow::new(s, self.fold_width, self.fold_kana)
     }
@@ -245,11 +281,22 @@ impl Matcher {
     /// Whether `s` holds a match, an empty one too, as `^$` finds in an empty
     /// field.
     pub fn is_match(&self, s: &str) -> bool {
-        self.re.is_match(&self.shadow(s).text)
+        if !self.needs_shadow() {
+            return self.re.is_match(s);
+        }
+        let folded = Shadow::fold_text_only(s, self.fold_width, self.fold_kana);
+        self.re.is_match(&folded)
     }
 
     /// The matches in `s`, as byte ranges of `s`. Empty matches are skipped.
     pub fn find_in(&self, s: &str) -> Vec<Range<usize>> {
+        if !self.needs_shadow() {
+            return self.re.find_iter(s).filter(|m| !m.is_empty()).map(|m| m.range()).collect();
+        }
+        let folded = Shadow::fold_text_only(s, self.fold_width, self.fold_kana);
+        if !self.re.is_match(&folded) {
+            return Vec::new();
+        }
         let sh = self.shadow(s);
         self.re.find_iter(&sh.text).filter(|m| !m.is_empty()).map(|m| sh.original(m.range())).collect()
     }
@@ -285,10 +332,24 @@ impl Matcher {
         if !self.regex || !template.contains('$') {
             return template.to_string();
         }
+        if !self.needs_shadow() {
+            let Some(caps) = self.re.captures_at(s, range.start) else { return template.to_string() };
+            return expand_template(template, |name| {
+                let m = match name.parse::<usize>() {
+                    Ok(n) => caps.get(n),
+                    Err(_) => caps.name(name),
+                };
+                m.map(|m| s[m.range()].to_string()).unwrap_or_default()
+            });
+        }
         let sh = self.shadow(s);
-        let a = sh.from.iter().position(|f| f.0 as usize >= range.start).unwrap_or(sh.text.len());
+        self.replacement_with_shadow(s, &sh, range, template)
+    }
+
+    fn replacement_with_shadow(&self, s: &str, sh: &Shadow, range: Range<usize>, template: &str) -> String {
+        let a = sh.from.partition_point(|f| (f.0 as usize) < range.start);
         let Some(caps) = self.re.captures_at(&sh.text, a) else { return template.to_string() };
-        let group = |name: &str| -> String {
+        expand_template(template, |name| {
             let m = match name.parse::<usize>() {
                 Ok(n) => caps.get(n),
                 Err(_) => caps.name(name),
@@ -298,46 +359,58 @@ impl Matcher {
                 s[r].to_string()
             })
             .unwrap_or_default()
-        };
-        let mut out = String::new();
-        let mut rest = template;
-        while let Some(i) = rest.find('$') {
-            out.push_str(&rest[..i]);
-            rest = &rest[i + 1..];
-            if let Some(r) = rest.strip_prefix('$') {
+        })
+    }
+}
+
+fn expand_template(template: &str, group: impl Fn(&str) -> String) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 1..];
+        if let Some(r) = rest.strip_prefix('$') {
+            out.push('$');
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix('{')
+            && let Some(end) = r.find('}')
+        {
+            out.push_str(&group(&r[..end]));
+            rest = &r[end + 1..];
+        } else {
+            let n = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            if n == 0 {
                 out.push('$');
-                rest = r;
-            } else if let Some(r) = rest.strip_prefix('{')
-                && let Some(end) = r.find('}')
-            {
-                out.push_str(&group(&r[..end]));
-                rest = &r[end + 1..];
             } else {
-                let n = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-                if n == 0 {
-                    out.push('$');
-                } else {
-                    out.push_str(&group(&rest[..n]));
-                    rest = &rest[n..];
-                }
+                out.push_str(&group(&rest[..n]));
+                rest = &rest[n..];
             }
         }
-        out.push_str(rest);
-        out
     }
+    out.push_str(rest);
+    out
 }
 
 /// Replaces every match in `d` and returns the changes, to
 /// record as one undo step. Within `within`, when given, only.
 pub fn replace_all(d: &mut Document, m: &Matcher, template: &str, within: Option<Range<Pos>>) -> Vec<Change> {
     let mut edits: Vec<(Range<Pos>, String)> = Vec::new();
+    let needs_expand = m.regex && template.contains('$');
     for (i, p) in d.paragraphs().iter().enumerate() {
-        for r in m.find_in(&p.text) {
+        let sh = if m.needs_shadow() { Some(m.shadow(&p.text)) } else { None };
+        let matches: Vec<Range<usize>> = match &sh {
+            Some(sh) => m.re.find_iter(&sh.text).filter(|x| !x.is_empty()).map(|x| sh.original(x.range())).collect(),
+            None => m.re.find_iter(&p.text).filter(|x| !x.is_empty()).map(|x| x.range()).collect(),
+        };
+        for r in matches {
             let range = Pos::new(i, r.start)..Pos::new(i, r.end);
             if within.as_ref().is_some_and(|w| range.start < w.start || range.end > w.end) {
                 continue;
             }
-            let with = m.replacement(&p.text, r.clone(), template);
+            let with = match (&sh, needs_expand) {
+                (Some(sh), true) => m.replacement_with_shadow(&p.text, sh, r.clone(), template),
+                _ => m.replacement(&p.text, r.clone(), template),
+            };
             if with != p.text[r] {
                 edits.push((range, with));
             }

@@ -19,7 +19,8 @@ impl Extents {
 
     fn rebuild(&mut self) {
         let n = self.values.len();
-        self.tree = vec![0.0; n + 1];
+        self.tree.clear();
+        self.tree.resize(n + 1, 0.0);
         for i in 1..=n {
             self.tree[i] += self.values[i - 1] as f64;
             let j = i + i.isolate_lowest_one();
@@ -84,7 +85,15 @@ impl Extents {
     }
 
     pub fn splice(&mut self, range: Range<usize>, values: impl IntoIterator<Item = f32>) {
-        self.values.splice(range, values);
+        let iter = values.into_iter();
+        let (lo, hi) = iter.size_hint();
+        if hi == Some(lo) && lo == range.len() {
+            for (i, v) in iter.enumerate() {
+                self.set(range.start + i, v);
+            }
+            return;
+        }
+        self.values.splice(range, iter);
         self.rebuild();
     }
 }
@@ -128,17 +137,25 @@ pub(crate) struct Row {
 
 impl Row {
     fn new(para: Arc<Paragraph>) -> Self {
-        let chars = para.text.chars().count() as u32;
+        let bytes = para.text.len();
+        let chars = if bytes <= 64 {
+            para.text.chars().count() as u32
+        } else if para.text.as_bytes()[0] < 0x80 {
+            bytes as u32
+        } else {
+            (bytes / 3).max(1) as u32
+        };
         Row { para, layout: None, measured: None, chars }
     }
 }
 
-const KEEP_LAID_OUT: usize = 400;
+const KEEP_LAID_OUT: usize = 160;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Splice {
     pub at: usize,
     pub removed: usize,
+    pub inserted: usize,
     pub old_extent: f32,
     pub new_extent: f32,
 }
@@ -148,6 +165,7 @@ pub(crate) struct Rows {
     ext: Extents,
     first: Vec<usize>,
     est: Estimate,
+    held: Vec<usize>,
 }
 
 impl Rows {
@@ -157,10 +175,11 @@ impl Rows {
         for (title, doc) in sources {
             first.push(rows.len());
             rows.push(Row::new(Arc::new(Paragraph::new(title))));
+            rows.reserve(doc.len());
             rows.extend(doc.paragraphs().iter().map(|p| Row::new(p.clone())));
         }
         first.push(rows.len());
-        let mut r = Rows { rows, ext: Extents::default(), first, est };
+        let mut r = Rows { rows, ext: Extents::default(), first, est, held: Vec::new() };
         r.ext = Extents::from_values(r.rows.iter().enumerate().map(|(i, row)| r.estimate(i, row)).collect());
         r
     }
@@ -171,12 +190,14 @@ impl Rows {
 
     pub fn invalidate(&mut self, est: Estimate) {
         self.est = est;
+        self.held.clear();
         for r in &mut self.rows {
             r.layout = None;
             r.measured = None;
         }
         let values = self.rows.iter().enumerate().map(|(i, row)| self.estimate(i, row)).collect();
-        self.ext = Extents::from_values(values);
+        self.ext.values = values;
+        self.ext.rebuild();
     }
 
     pub fn sources(&self) -> usize {
@@ -213,19 +234,34 @@ impl Rows {
 
     pub fn set_layout(&mut self, row: usize, l: Arc<ParagraphLayout>) {
         self.rows[row].measured = Some(l.extent());
+        if self.rows[row].layout.is_none() {
+            self.held.push(row);
+        }
         self.rows[row].layout = Some(l);
     }
 
+    /// Records the measured extent of an off-screen row without retaining its
+    /// glyph layout in memory.
+    pub fn set_measured(&mut self, row: usize, extent: f32) {
+        self.rows[row].measured = Some(extent);
+    }
+
     pub fn evict_layouts(&mut self, keep: Range<usize>, caret: usize) {
-        let held = self.rows.iter().filter(|r| r.layout.is_some()).count();
-        if held <= keep.len() + 1 + KEEP_LAID_OUT {
+        if self.held.len() <= keep.len() + 1 + KEEP_LAID_OUT {
             return;
         }
-        for (i, r) in self.rows.iter_mut().enumerate() {
-            if !keep.contains(&i) && i != caret && r.layout.is_some() && r.measured.is_some() {
-                r.layout = None;
+        let rows = &mut self.rows;
+        self.held.retain(|&i| {
+            let Some(r) = rows.get_mut(i) else { return false };
+            if r.layout.is_none() {
+                return false;
             }
-        }
+            if !keep.contains(&i) && i != caret && r.measured.is_some() {
+                r.layout = None;
+                return false;
+            }
+            true
+        });
     }
 
     pub fn start(&self, row: usize) -> f32 {
@@ -287,18 +323,60 @@ impl Rows {
         if removed == 0 && inserted == 0 {
             return None;
         }
+        self.apply_splice(src, prefix, removed, &new[prefix..prefix + inserted])
+    }
+
+    /// Fast path when a `Delta` already tells us which paragraph range changed.
+    pub fn sync_range(&mut self, src: usize, start: usize, removed: usize, inserted: &[Arc<Paragraph>]) -> Option<Splice> {
+        if removed == 0 && inserted.is_empty() {
+            return None;
+        }
+        self.apply_splice(src, start, removed, inserted)
+    }
+
+    fn apply_splice(
+        &mut self,
+        src: usize,
+        prefix: usize,
+        removed: usize,
+        inserted_paras: &[Arc<Paragraph>],
+    ) -> Option<Splice> {
+        let base = self.first[src] + 1;
+        let inserted = inserted_paras.len();
         let at = base + prefix;
         let old_extent = self.ext.start(at + removed) - self.ext.start(at);
-        let fresh: Vec<Row> = new[prefix..prefix + inserted].iter().map(|p| Row::new(p.clone())).collect();
+        let fresh: Vec<Row> = inserted_paras.iter().map(|p| Row::new(p.clone())).collect();
         let values: Vec<f32> = fresh.iter().map(|r| self.est.para(r.chars)).collect();
         let new_extent = values.iter().sum();
-        self.rows.splice(at..at + removed, fresh);
-        self.ext.splice(at..at + removed, values);
-        let delta = inserted as isize - removed as isize;
-        for f in &mut self.first[src + 1..] {
-            *f = (*f as isize + delta) as usize;
+        if removed == inserted {
+            for (slot, row) in self.rows[at..at + removed].iter_mut().zip(fresh) {
+                *slot = row;
+            }
+            for (i, v) in values.into_iter().enumerate() {
+                self.ext.set(at + i, v);
+            }
+        } else {
+            self.rows.splice(at..at + removed, fresh);
+            self.ext.splice(at..at + removed, values);
+            let delta = inserted as isize - removed as isize;
+            for f in &mut self.first[src + 1..] {
+                *f = (*f as isize + delta) as usize;
+            }
+            // Remap held indices past the splice; drop indices inside the removed span.
+            let mut write = 0;
+            for read in 0..self.held.len() {
+                let idx = self.held[read];
+                if idx < at {
+                    self.held[write] = idx;
+                    write += 1;
+                } else if idx >= at + removed {
+                    self.held[write] = (idx as isize + delta) as usize;
+                    write += 1;
+                }
+            }
+            self.held.truncate(write);
         }
-        Some(Splice { at, removed, old_extent, new_extent })
+        Some(Splice { at, removed, inserted, old_extent, new_extent })
     }
 }
 

@@ -12,7 +12,7 @@ use ruqoku_core::collections::{
     self, CollectionKind, CollectionRef, EvalData, EvalNeeds, RECENTLY_EDITED_LIMIT, Subject,
 };
 use ruqoku_core::count::{self, Counts};
-use ruqoku_core::doc::{Document, ParaKey, Paragraph};
+use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_core::images::ImageError;
 use ruqoku_core::project::{
     BodyFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason, Repair, Scan,
@@ -46,6 +46,8 @@ pub enum ProjectEvent {
     /// A document read in the background is open: panes waiting for
     /// it show it. The error says why it could not be read.
     Loaded(ItemId, Option<String>),
+    /// Several documents read in parallel finished loading in one batch.
+    BatchLoaded(Vec<(ItemId, Option<String>)>),
     PlainChanged(ItemId, TextKind, String),
     PlainSaved(ItemId),
     SnapshotTaken(ItemId, SnapshotInfo),
@@ -124,6 +126,11 @@ pub enum DocState {
 }
 
 const KEEP_HIDDEN: usize = 8;
+/// Soft raw-byte budget across hidden documents so switching among several
+/// multi-million-character documents does not pin hundreds of megabytes.
+const KEEP_HIDDEN_BYTES: usize = 8 * 1024 * 1024;
+/// Always keep at least two recently hidden documents for instant back-and-forth switching.
+const KEEP_HIDDEN_MIN: usize = 2;
 
 /// How often the open segment is appended to the history while it changes.
 const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -306,10 +313,17 @@ impl ProjectModel {
         m.pictures = picture_refs(&m.project);
         m.pages = page_refs(&m.project);
         m.batch_epoch = m.project.queue().fingerprints().epoch();
-        m.count_on_disk(cx);
-        if m.counts.reading.is_empty() {
-            let _ = m.manuscript_stats(cx);
-        }
+        // Defer disk counting by one turn so Workspace::new restores panes first,
+        // preventing restored documents from being read and parsed twice concurrently.
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.count_on_disk(cx);
+                if this.counts.reading.is_empty() {
+                    let _ = this.manuscript_stats(cx);
+                }
+            });
+        })
+        .detach();
         m.count_earlier_sessions(today, cx);
         m
     }
@@ -424,6 +438,7 @@ impl ProjectModel {
         self.docs.remove(id);
         self.doc_subs.remove(id);
         self.counts.open.remove(id);
+        self.counts.warnings.remove(id);
         self.counts.disk.remove(id);
         self.hidden.retain(|h| h != id);
         self.modified_times.remove(id);
@@ -671,6 +686,7 @@ impl ProjectModel {
                         return;
                     }
                     this.loading.remove(&item);
+                    let repairs = this.project.repairs().len();
                     let error = match r {
                         Ok(body) => {
                             if !this.docs.contains_key(&item) {
@@ -680,12 +696,123 @@ impl ProjectModel {
                         }
                         Err(e) => Some(e.message(cx.lang())),
                     };
+                    if this.project.repairs().len() != repairs {
+                        cx.emit(ProjectEvent::Repaired);
+                    }
                     cx.emit(ProjectEvent::Loaded(item, error));
                 });
             })
             .detach();
         }
         DocState::Loading
+    }
+
+    /// Loads many documents in parallel on the background executor (used by the
+    /// Continuous view), inserting all loaded models in one UI update and
+    /// emitting a single [`ProjectEvent::BatchLoaded`].
+    pub fn load_docs(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Vec<(ItemId, DocState)> {
+        let mut out = Vec::with_capacity(ids.len());
+        let mut to_read: Vec<(ItemId, u64, BodyFile)> = Vec::new();
+        for id in ids {
+            if let Some(m) = self.docs.get(id) {
+                out.push((id.clone(), DocState::Ready(m.clone())));
+                continue;
+            }
+            if !self.loading.contains_key(id) {
+                self.next_load += 1;
+                let token = self.next_load;
+                self.loading.insert(id.clone(), token);
+                to_read.push((id.clone(), token, self.project.body_file(id)));
+            }
+            out.push((id.clone(), DocState::Loading));
+        }
+        if to_read.len() == 1 {
+            let (item, token, file) = to_read.pop().unwrap();
+            let read = cx.background_spawn(async move { file.read() });
+            cx.spawn(async move |this, cx| {
+                let r = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.loading.get(&item).copied() != Some(token) {
+                        return;
+                    }
+                    this.loading.remove(&item);
+                    let repairs = this.project.repairs().len();
+                    let error = match r {
+                        Ok(body) => {
+                            if !this.docs.contains_key(&item) {
+                                this.insert_doc(&item, body.doc, body.invalid_utf8, cx);
+                            }
+                            None
+                        }
+                        Err(e) => Some(e.message(cx.lang())),
+                    };
+                    if this.project.repairs().len() != repairs {
+                        cx.emit(ProjectEvent::Repaired);
+                    }
+                    cx.emit(ProjectEvent::Loaded(item, error));
+                });
+            })
+            .detach();
+        } else if to_read.len() > 1 {
+            let read = cx.background_spawn(async move {
+                let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)).min(to_read.len());
+                let chunk_size = to_read.len().div_ceil(threads);
+                let mut chunks: Vec<Vec<(ItemId, u64, BodyFile)>> = Vec::with_capacity(threads);
+                let mut iter = to_read.into_iter();
+                loop {
+                    let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    chunks.push(chunk);
+                }
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = chunks
+                        .into_iter()
+                        .map(|chunk| {
+                            s.spawn(move || {
+                                chunk
+                                    .into_iter()
+                                    .map(|(id, token, file)| (id, token, file.read()))
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect::<Vec<_>>()
+                })
+            });
+            cx.spawn(async move |this, cx| {
+                let results = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    let repairs = this.project.repairs().len();
+                    let mut done = Vec::with_capacity(results.len());
+                    for (item, token, r) in results {
+                        if this.loading.get(&item).copied() != Some(token) {
+                            continue;
+                        }
+                        this.loading.remove(&item);
+                        let error = match r {
+                            Ok(body) => {
+                                if !this.docs.contains_key(&item) {
+                                    this.insert_doc(&item, body.doc, body.invalid_utf8, cx);
+                                }
+                                None
+                            }
+                            Err(e) => Some(e.message(cx.lang())),
+                        };
+                        done.push((item, error));
+                    }
+                    if this.project.repairs().len() != repairs {
+                        cx.emit(ProjectEvent::Repaired);
+                    }
+                    if !done.is_empty() {
+                        cx.emit(ProjectEvent::BatchLoaded(done));
+                    }
+                });
+            })
+            .detach();
+        }
+        out
     }
 
     fn insert_doc(&mut self, id: &ItemId, doc: Document, invalid_utf8: bool, cx: &mut Context<Self>) -> Entity<DocModel> {
@@ -718,12 +845,37 @@ impl ProjectModel {
 
     fn on_doc_edited(&mut self, item: &ItemId, delta: &Arc<Delta>, cx: &mut Context<Self>) {
         self.queue_text(item, cx);
-        self.counts.manuscript_stats = None;
+        let in_manuscript = self.project.in_manuscript(item)
+            && self.project.item(item).is_some_and(|i| i.include_in_export);
+        if let Some(m) = self.docs.get(item) {
+            let m = m.read(cx);
+            let version = m.buffer().version();
+            let doc = m.doc();
+            let slot = self.counts.open.entry(item.clone()).or_default();
+            let diff = slot.sync_with_delta(doc, delta, version);
+            if in_manuscript {
+                if let (Some(stats), Some((old_c, new_c))) = (&mut self.counts.manuscript_stats, diff) {
+                    stats.counts.no_whitespace = stats.counts.no_whitespace + new_c.no_whitespace - old_c.no_whitespace;
+                    stats.counts.all = stats.counts.all + new_c.all - old_c.all;
+                    stats.counts.paragraphs = stats.counts.paragraphs + new_c.paragraphs - old_c.paragraphs;
+                    stats.counts.paper_lines = stats.counts.paper_lines + new_c.paper_lines - old_c.paper_lines;
+                    self.counts.last_manuscript_stats = Some(*stats);
+                } else {
+                    self.counts.manuscript_stats = None;
+                }
+            }
+            if let Some(w) = self.counts.warnings.get_mut(item)
+                && w.version != version
+                && !w.apply_delta(delta, version)
+            {
+                self.counts.warnings.remove(item);
+            }
+        } else {
+            self.counts.manuscript_stats = None;
+        }
         self.touch_modified(item);
         let now = Timestamp::now();
         self.check_day_rollover(now, cx);
-        let in_manuscript = self.project.in_manuscript(item)
-            && self.project.item(item).is_some_and(|i| i.include_in_export);
         let revision = self.session.revision();
         self.session.record_delta(delta, in_manuscript, now.datetime().unix_timestamp());
         if self.session.revision() != revision {
@@ -962,13 +1114,22 @@ impl ProjectModel {
             self.docs.keys().filter(|id| !shown.contains(*id) && !self.hidden.contains(id)).cloned().collect();
         newly.sort();
         self.hidden.extend(newly);
-        while self.hidden.len() > KEEP_HIDDEN {
+        let doc_bytes = |id: &ItemId, docs: &HashMap<ItemId, Entity<DocModel>>| -> usize {
+            docs.get(id)
+                .map_or(0, |m| m.read(cx).doc().paragraphs().iter().map(|p| p.text.len()).sum())
+        };
+        let mut hidden_bytes: usize = self.hidden.iter().map(|id| doc_bytes(id, &self.docs)).sum();
+        while self.hidden.len() > KEEP_HIDDEN
+            || (self.hidden.len() > KEEP_HIDDEN_MIN && hidden_bytes > KEEP_HIDDEN_BYTES)
+        {
             let id = self.hidden.remove(0);
+            hidden_bytes = hidden_bytes.saturating_sub(doc_bytes(&id, &self.docs));
             self.queue_text(&id, cx);
             if let Some(c) = self.counts(&id, cx) {
                 self.counts.disk.insert(id.clone(), c);
             }
             self.counts.open.remove(&id);
+            self.counts.warnings.remove(&id);
             self.docs.remove(&id);
             self.doc_subs.remove(&id);
         }
@@ -1281,7 +1442,11 @@ impl ProjectModel {
     fn count_files(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
         let mut files: Vec<(ItemId, BodyFile)> = Vec::new();
         for id in ids {
-            if self.docs.contains_key(&id) || self.counts.disk.contains_key(&id) || self.counts.reading.contains(&id) {
+            if self.docs.contains_key(&id)
+                || self.loading.contains_key(&id)
+                || self.counts.disk.contains_key(&id)
+                || self.counts.reading.contains(&id)
+            {
                 continue;
             }
             let file = self.project.body_file(&id);
@@ -1292,13 +1457,31 @@ impl ProjectModel {
         }
         self.counts.reading.extend(files.iter().map(|(id, _)| id.clone()));
         let read = cx.background_spawn(async move {
-            files
-                .into_iter()
-                .map(|(id, f)| {
-                    let r = f.read().map(|b| (count::count_document(&b.doc), b.invalid_utf8));
-                    (id, r)
-                })
-                .collect::<Vec<_>>()
+            let count_one = |(id, f): (ItemId, BodyFile)| {
+                let r = f.read().map(|b| (count::count_document(&b.doc), b.invalid_utf8));
+                (id, r)
+            };
+            if files.len() < 8 {
+                return files.into_iter().map(count_one).collect::<Vec<_>>();
+            }
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)).min(files.len());
+            let chunk_size = files.len().div_ceil(threads);
+            let mut chunks: Vec<Vec<(ItemId, BodyFile)>> = Vec::with_capacity(threads);
+            let mut iter = files.into_iter();
+            loop {
+                let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
+                if chunk.is_empty() {
+                    break;
+                }
+                chunks.push(chunk);
+            }
+            std::thread::scope(|s| {
+                let handles: Vec<_> = chunks
+                    .into_iter()
+                    .map(|chunk| s.spawn(move || chunk.into_iter().map(count_one).collect::<Vec<_>>()))
+                    .collect();
+                handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+            })
         });
         cx.spawn(async move |this, cx| {
             let counted = read.await;
@@ -1339,11 +1522,16 @@ impl ProjectModel {
     /// count has it (None until then).
     pub fn counts(&mut self, id: &ItemId, cx: &App) -> Option<Counts> {
         if let Some(m) = self.docs.get(id) {
-            let b = m.read(cx).buffer();
+            let m = m.read(cx);
+            let b = m.buffer();
+            let version = b.version();
             let slot = self.counts.open.entry(id.clone()).or_default();
-            if slot.version != Some(b.version()) {
-                slot.recount(b.doc());
-                slot.version = Some(b.version());
+            if slot.version != Some(version) {
+                if let Some(delta) = m.last_delta() {
+                    slot.apply_delta_only(b.doc(), delta, version);
+                } else {
+                    slot.recount(b.doc(), version);
+                }
             }
             return Some(slot.total);
         }
@@ -1358,14 +1546,22 @@ impl ProjectModel {
         if closing.is_empty() {
             return 0;
         }
-        if let Some(((v, c), n)) = self.counts.warnings.get(id)
-            && *v == m.buffer().version()
-            && c == closing
+        let version = m.buffer().version();
+        if let Some(w) = self.counts.warnings.get_mut(id)
+            && w.closing == *closing
         {
-            return *n;
+            if w.version == version {
+                return w.total;
+            }
+            if let Some(delta) = m.last_delta()
+                && w.apply_delta(delta, version)
+            {
+                return w.total;
+            }
         }
-        let n = warnings::document_warnings(m.doc(), closing).len();
-        self.counts.warnings.insert(id.clone(), ((m.buffer().version(), closing.clone()), n));
+        let w = OpenWarnings::from_doc(m.doc(), closing, version);
+        let n = w.total;
+        self.counts.warnings.insert(id.clone(), w);
         n
     }
 
@@ -1876,29 +2072,129 @@ struct CountCache {
     open: HashMap<ItemId, OpenCounts>,
     manuscript_stats: Option<Stats>,
     last_manuscript_stats: Option<Stats>,
-    warnings: HashMap<ItemId, ((u64, Vec<char>), usize)>,
+    warnings: HashMap<ItemId, OpenWarnings>,
 }
 
 #[derive(Default)]
 struct OpenCounts {
     version: Option<u64>,
     total: Counts,
-    paras: HashMap<ParaKey, Counts>,
+    /// Last total accounted for in `manuscript_stats` (so incremental updates stay
+    /// exact even if `counts()` ran before `on_doc_edited`).
+    reported_total: Option<Counts>,
+    paras: Vec<Counts>,
 }
 
 impl OpenCounts {
-    fn recount(&mut self, doc: &Document) {
-        let mut old = std::mem::take(&mut self.paras);
+    fn recount(&mut self, doc: &Document, version: u64) {
+        self.paras.clear();
+        self.paras.reserve(doc.len());
         let mut total = Counts::default();
         for p in doc.paragraphs() {
-            let k = ParaKey::new(p);
-            let c = match old.remove(&k) {
-                Some(c) => c,
-                None => count::count_paragraph(p),
-            };
+            let c = count::count_paragraph(p);
             total.add(&c);
-            self.paras.insert(k, c);
+            self.paras.push(c);
         }
         self.total = total;
+        self.version = Some(version);
+        if self.reported_total.is_none() {
+            self.reported_total = Some(total);
+        }
+    }
+
+    fn apply_delta_only(&mut self, doc: &Document, delta: &Delta, version: u64) {
+        if self.version == Some(delta.from) && version == delta.to {
+            for ch in delta.changes() {
+                if ch.start + ch.old.len() > self.paras.len() {
+                    self.recount(doc, version);
+                    return;
+                }
+                for old_c in &self.paras[ch.start..ch.start + ch.old.len()] {
+                    self.total.no_whitespace -= old_c.no_whitespace;
+                    self.total.all -= old_c.all;
+                    self.total.paragraphs -= old_c.paragraphs;
+                    self.total.paper_lines -= old_c.paper_lines;
+                }
+                let fresh: Vec<Counts> = ch.new.iter().map(|p| count::count_paragraph(p)).collect();
+                for c in &fresh {
+                    self.total.add(c);
+                }
+                if ch.old.len() == fresh.len() {
+                    for (slot, c) in self.paras[ch.start..ch.start + fresh.len()].iter_mut().zip(fresh) {
+                        *slot = c;
+                    }
+                } else {
+                    self.paras.splice(ch.start..ch.start + ch.old.len(), fresh);
+                }
+            }
+            self.version = Some(version);
+            return;
+        }
+        if self.version != Some(version) {
+            self.recount(doc, version);
+        }
+    }
+
+    fn sync_with_delta(&mut self, doc: &Document, delta: &Delta, version: u64) -> Option<(Counts, Counts)> {
+        let had = self.reported_total;
+        self.apply_delta_only(doc, delta, version);
+        let new_total = self.total;
+        self.reported_total = Some(new_total);
+        had.map(|old_total| (old_total, new_total))
+    }
+}
+
+struct OpenWarnings {
+    version: u64,
+    closing: Vec<char>,
+    total: usize,
+    paras: Vec<usize>,
+}
+
+impl OpenWarnings {
+    fn count_para(p: &Paragraph, closing: &[char], scratch: &mut Vec<warnings::Warning>) -> usize {
+        scratch.clear();
+        warnings::paragraph_warnings(&p.text, 0, closing, scratch);
+        scratch.len()
+    }
+
+    fn from_doc(doc: &Document, closing: &[char], version: u64) -> Self {
+        let mut scratch = Vec::new();
+        let mut paras = Vec::with_capacity(doc.len());
+        let mut total = 0;
+        for p in doc.paragraphs() {
+            let n = Self::count_para(p, closing, &mut scratch);
+            total += n;
+            paras.push(n);
+        }
+        OpenWarnings { version, closing: closing.to_vec(), total, paras }
+    }
+
+    fn apply_delta(&mut self, delta: &Delta, version: u64) -> bool {
+        if self.version != delta.from || version != delta.to {
+            return false;
+        }
+        let mut scratch = Vec::new();
+        for ch in delta.changes() {
+            if ch.start + ch.old.len() > self.paras.len() {
+                return false;
+            }
+            for &old_n in &self.paras[ch.start..ch.start + ch.old.len()] {
+                self.total -= old_n;
+            }
+            let fresh: Vec<usize> = ch.new.iter().map(|p| Self::count_para(p, &self.closing, &mut scratch)).collect();
+            for &n in &fresh {
+                self.total += n;
+            }
+            if ch.old.len() == fresh.len() {
+                for (slot, n) in self.paras[ch.start..ch.start + fresh.len()].iter_mut().zip(fresh) {
+                    *slot = n;
+                }
+            } else {
+                self.paras.splice(ch.start..ch.start + ch.old.len(), fresh);
+            }
+        }
+        self.version = version;
+        true
     }
 }

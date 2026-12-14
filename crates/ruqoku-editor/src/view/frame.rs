@@ -157,6 +157,43 @@ impl EditorView {
         }
     }
 
+    /// Measures an off-screen row's extent for the idle background pass
+    /// without retaining its glyph layout in memory.
+    fn measure_row(&mut self, row: usize, g: &Geom, engine: &Engine, cx: &App) {
+        match self.rows.locate(row) {
+            RowRef::Heading(src) => {
+                let title = self.rows.row(row).para.clone();
+                let band = g.band_before(src);
+                if !g.show_title || title.text.trim().is_empty() {
+                    self.rows.set_measured(row, band);
+                    self.set_row_extent(row, band);
+                    return;
+                }
+                let ext = engine.layout(&title, &g.title_style).extent();
+                self.rows.set_measured(row, ext);
+                self.set_row_extent(row, band + ext + g.style.pitch);
+            }
+            RowRef::Para(src, para) => {
+                if let Some(c) = self.composing.as_ref().filter(|c| c.src == src) {
+                    if c.comp.hides(para) {
+                        self.rows.set_measured(row, 0.0);
+                        self.set_row_extent(row, 0.0);
+                        return;
+                    }
+                    if c.comp.para == para {
+                        let l = self.composed_layout(row, g, engine, cx);
+                        self.set_row_extent(row, l.extent());
+                        return;
+                    }
+                }
+                let p = self.rows.row(row).para.clone();
+                let ext = engine.layout(&p, &g.style).extent();
+                self.rows.set_measured(row, ext);
+                self.set_row_extent(row, ext);
+            }
+        }
+    }
+
     fn cached_layout(&mut self, row: usize, f: impl FnOnce() -> ParagraphLayout) -> Arc<ParagraphLayout> {
         if let Some(l) = &self.rows.row(row).layout {
             return l.clone();
@@ -382,20 +419,20 @@ impl EditorView {
         let h = self.sel.head;
         let caret_row = self.rows.para_row(h.src, h.pos.para);
         let caret_layout = self.layout_row(caret_row, &g, &engine, cx);
-        let t0 = Instant::now();
         let mut pending = false;
-        while let Some(row) = self.rows.next_unlaid(self.idle_row) {
-            if t0.elapsed() > Duration::from_millis(3) {
-                pending = true;
-                break;
+        if self.last_input.elapsed() >= Duration::from_millis(80) && self.autoscroll.is_none() {
+            let t0 = Instant::now();
+            while let Some(row) = self.rows.next_unlaid(self.idle_row) {
+                if t0.elapsed() > Duration::from_millis(1) {
+                    pending = true;
+                    break;
+                }
+                self.measure_row(row, &g, &engine, cx);
+                self.idle_row = row + 1;
             }
-            self.layout_row(row, &g, &engine, cx);
-            self.idle_row = row + 1;
         }
-        if !pending {
-            let near = self.visible_rows(viewport);
-            self.rows.evict_layouts(near.start.saturating_sub(50)..near.end + 50, caret_row);
-        }
+        let near = self.visible_rows(viewport);
+        self.rows.evict_layouts(near.start.saturating_sub(40)..near.end + 40, caret_row);
         let caret_off = match &self.composing {
             Some(c) if c.src == h.src && c.comp.para == h.pos.para => {
                 let c = &c.comp;
@@ -495,15 +532,22 @@ impl EditorView {
             point(bounds.left() - px(g.style.size * 2.0), bounds.top() - px(g.style.size * 2.0)),
             point(bounds.right() + px(g.style.size * 2.0), bounds.bottom() + px(g.style.size * 2.0)),
         );
-        let fonts: HashMap<FaceId, FontId> = {
+        let reg_count = cx.global::<EditorConfig>().engine().fonts.face_count();
+        if self.fonts_cache.0 != reg_count
+            || g.style.chain.iter().any(|id| !self.fonts_cache.1.contains_key(id))
+        {
             let cfg = cx.global::<EditorConfig>();
-            g.style
+            let map: HashMap<FaceId, FontId> = g
+                .style
                 .chain
                 .iter()
-                .chain(cfg.engine().fonts.faces().iter().map(|f| &f.id))
-                .filter_map(|&id| config::font_id(cx, id).map(|fid| (id, fid)))
-                .collect()
-        };
+                .copied()
+                .chain(cfg.engine().fonts.faces().iter().map(|f| f.id))
+                .filter_map(|id| config::font_id(cx, id).map(|fid| (id, fid)))
+                .collect();
+            self.fonts_cache = (reg_count, Rc::new(map));
+        }
+        let fonts = Rc::clone(&self.fonts_cache.1);
         let scroll = self.scroll;
         let ctx = GlyphCtx { geom: &g, cull, fonts: &fonts, scroll };
         let pitch = g.style.pitch;

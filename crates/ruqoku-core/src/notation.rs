@@ -1,10 +1,15 @@
 //! Canonical notation: reading and writing body text.
 
+use std::borrow::Cow;
+
 use crate::doc::{Document, Mark, Paragraph, Span, SpanKind};
 use crate::text::{BAR, CLOSE_RUBY, OPEN_RUBY, is_bar, is_kanji};
 
 /// Parses one line (no line breaks) of canonical notation into a paragraph.
 pub fn read_paragraph(line: &str) -> Paragraph {
+    if !line.contains(OPEN_RUBY) {
+        return Paragraph::new(line);
+    }
     let (text, raw) = parse_raw(line);
     Paragraph::with_spans(text, raw.into_iter().map(|(s, _)| s).collect())
 }
@@ -135,20 +140,29 @@ fn consume_kanji_run(chars: &[(usize, char)], mut i: usize) -> usize {
     i
 }
 
-/// Writes one paragraph in canonical notation.
-pub fn write_paragraph(p: &Paragraph) -> String {
-    let mut out = String::with_capacity(p.text.len() + 16);
+fn write_literal(out: &mut String, s: &str) {
+    if !s.contains(OPEN_RUBY) {
+        out.push_str(s);
+        return;
+    }
+    let mut rest = s;
+    while let Some(i) = rest.find(OPEN_RUBY) {
+        out.push_str(&rest[..i]);
+        out.push(BAR);
+        out.push(OPEN_RUBY);
+        rest = &rest[i + OPEN_RUBY.len_utf8()..];
+    }
+    out.push_str(rest);
+}
+
+fn write_paragraph_into(p: &Paragraph, out: &mut String) {
+    if p.spans.is_empty() {
+        write_literal(out, &p.text);
+        return;
+    }
     let mut pos = 0;
-    let write_literal = |out: &mut String, s: &str| {
-        for c in s.chars() {
-            if c == OPEN_RUBY {
-                out.push(BAR);
-            }
-            out.push(c);
-        }
-    };
     for s in &p.spans {
-        write_literal(&mut out, &p.text[pos..s.start]);
+        write_literal(out, &p.text[pos..s.start]);
         let base = &p.text[s.start..s.end];
         match &s.kind {
             SpanKind::Ruby(r) => {
@@ -175,20 +189,43 @@ pub fn write_paragraph(p: &Paragraph) -> String {
         }
         pos = s.end;
     }
-    write_literal(&mut out, &p.text[pos..]);
+    write_literal(out, &p.text[pos..]);
+}
+
+/// Writes one paragraph in canonical notation.
+pub fn write_paragraph(p: &Paragraph) -> String {
+    let mut out = String::with_capacity(p.text.len() + p.spans.len() * 12);
+    write_paragraph_into(p, &mut out);
     out
+}
+
+fn normalize_line_endings_cow(s: &str) -> Cow<'_, str> {
+    let s = s.strip_prefix('\u{FEFF}').unwrap_or(s);
+    if !s.contains('\r') {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut bytes = s.as_bytes();
+    while let Some(i) = bytes.iter().position(|&b| b == b'\r') {
+        // Safety: `b'\r'` is ASCII so `i` is always a UTF-8 char boundary.
+        let prefix = std::str::from_utf8(&bytes[..i]).expect("valid utf8");
+        out.push_str(prefix);
+        out.push('\n');
+        bytes = if bytes.get(i + 1) == Some(&b'\n') { &bytes[i + 2..] } else { &bytes[i + 1..] };
+    }
+    out.push_str(std::str::from_utf8(bytes).expect("valid utf8"));
+    Cow::Owned(out)
 }
 
 /// Normalises line endings to `\n` and strips a UTF-8 byte-order mark.
 pub fn normalize_line_endings(s: &str) -> String {
-    let s = s.strip_prefix('\u{FEFF}').unwrap_or(s);
-    s.replace("\r\n", "\n").replace('\r', "\n")
+    normalize_line_endings_cow(s).into_owned()
 }
 
 /// Reads a whole body file. One trailing line feed is optional (files written
 /// by Ruqoku end with one).
 pub fn read_document(s: &str) -> Document {
-    let s = normalize_line_endings(s);
+    let s = normalize_line_endings_cow(s);
     let body = s.strip_suffix('\n').unwrap_or(&s);
     Document::from_paragraphs(body.split('\n').map(read_paragraph).collect())
 }
@@ -200,10 +237,11 @@ pub fn write_document_with(doc: &Document, blank: &[usize]) -> String {
     if doc.is_empty() {
         return String::new();
     }
-    let mut out = String::new();
+    let cap: usize = doc.paragraphs().iter().map(|p| p.text.len() + p.spans.len() * 12 + 1).sum();
+    let mut out = String::with_capacity(cap);
     for (i, p) in doc.paragraphs().iter().enumerate() {
         if !blank.contains(&i) {
-            out.push_str(&write_paragraph(p));
+            write_paragraph_into(p, &mut out);
         }
         out.push('\n');
     }
@@ -217,13 +255,21 @@ pub fn write_document(doc: &Document) -> String {
 /// Parses clipboard or imported plain text: line endings normalised,
 /// notation read.
 pub fn parse_fragment(s: &str) -> Vec<Paragraph> {
-    let s = normalize_line_endings(s);
+    let s = normalize_line_endings_cow(s);
     s.split('\n').map(read_paragraph).collect()
 }
 
 /// Writes a fragment as notation lines joined by `\n` (no trailing newline).
 pub fn write_fragment(paras: &[Paragraph]) -> String {
-    paras.iter().map(write_paragraph).collect::<Vec<_>>().join("\n")
+    let cap: usize = paras.iter().map(|p| p.text.len() + p.spans.len() * 12 + 1).sum();
+    let mut out = String::with_capacity(cap);
+    for (i, p) in paras.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        write_paragraph_into(p, &mut out);
+    }
+    out
 }
 
 #[cfg(test)]

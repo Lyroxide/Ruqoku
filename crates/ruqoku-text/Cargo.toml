@@ -35,3 +35,7 @@ tempfile.workspace = true
 [[bench]]
 name = "budgets"
 harness = false
+
+[[bench]]
+name = "stress"
+harness = false

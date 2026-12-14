@@ -12,12 +12,12 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use icu_properties::CodePointMapData;
 use icu_properties::props::VerticalOrientation;
-use icu_segmenter::LineSegmenter;
 use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness};
+use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 
 use ruqoku_core::doc::{ExplicitMark, Mark, Paragraph, SpanKind};
 use ruqoku_core::project::WritingMode;
@@ -178,26 +178,31 @@ pub struct ParagraphLayout {
 pub struct Engine {
     pub fonts: Arc<FontRegistry>,
     cache: Mutex<ShapeCache>,
-    tr_vertical_alternate: Mutex<HashMap<(FaceId, char), bool>>,
+    tr_vertical_alternate: RwLock<HashMap<(FaceId, char), bool>>,
 }
 
 impl Engine {
     pub fn new(fonts: Arc<FontRegistry>) -> Self {
-        Engine { fonts, cache: Mutex::new(ShapeCache::default()), tr_vertical_alternate: Mutex::new(HashMap::new()) }
+        Engine { fonts, cache: Mutex::new(ShapeCache::default()), tr_vertical_alternate: RwLock::new(HashMap::new()) }
     }
 
-    fn shape(&self, face: &Face, dir: Dir, text: &str) -> Arc<[SGlyph]> {
-        self.cache.lock().unwrap().shape(face, dir, text)
-    }
-
-    fn tr_has_alternate(&self, face: &Face, c: char) -> bool {
-        if let Some(&v) = self.tr_vertical_alternate.lock().unwrap().get(&(face.id, c)) {
+    fn tr_has_alternate_map<'a>(
+        &'a self,
+        read: &mut Option<std::sync::RwLockReadGuard<'a, HashMap<(FaceId, char), bool>>>,
+        face: &Face,
+        c: char,
+    ) -> bool {
+        if read.is_none() {
+            *read = Some(self.tr_vertical_alternate.read().unwrap());
+        }
+        if let Some(&v) = read.as_ref().unwrap().get(&(face.id, c)) {
             return v;
         }
+        *read = None;
         let nominal = face.glyph_for(c);
         let g = crate::shaping::shape(face, Dir::Ttb, c.encode_utf8(&mut [0; 4]));
         let v = g.len() == 1 && Some(g[0].glyph) != nominal;
-        self.tr_vertical_alternate.lock().unwrap().insert((face.id, c), v);
+        self.tr_vertical_alternate.write().unwrap().insert((face.id, c), v);
         v
     }
 
@@ -229,6 +234,7 @@ impl Engine {
         let n = bounds.len() - 1;
         let vertical = style.vertical();
         let vo = CodePointMapData::<VerticalOrientation>::new();
+        let mut tr_guard = None;
         let mut kinds: Vec<CK> = Vec::with_capacity(n);
         for i in 0..n {
             let g = &s[bounds[i]..bounds[i + 1]];
@@ -248,7 +254,11 @@ impl Engine {
                             if v == VerticalOrientation::Rotated {
                                 Orient::Sideways
                             } else if v == VerticalOrientation::TransformedRotated {
-                                if self.tr_has_alternate(&faces[fi], c) { Orient::Upright } else { Orient::Sideways }
+                                if self.tr_has_alternate_map(&mut tr_guard, &faces[fi], c) {
+                                    Orient::Upright
+                                } else {
+                                    Orient::Sideways
+                                }
                             } else {
                                 Orient::Upright
                             }
@@ -259,6 +269,7 @@ impl Engine {
             };
             kinds.push(k);
         }
+        drop(tr_guard);
         let mut tcy_groups: Vec<Range<usize>> = Vec::new();
         if vertical && tcy != Tcy::Off {
             let max = if tcy == Tcy::UpToThreeDigits { 3 } else { 2 };
@@ -310,8 +321,9 @@ impl Engine {
         }
 
         let mut adv = vec![0f32; n];
-        let mut glyphs: Vec<RelGlyph> = Vec::new();
+        let mut glyphs: Vec<RelGlyph> = Vec::with_capacity(n);
         let em = size;
+        let mut cache = self.cache.lock().unwrap();
         let mut i = 0;
         while i < n {
             match kinds[i] {
@@ -339,7 +351,7 @@ impl Engine {
                 }
                 CK::Tcy { group } => {
                     let r = tcy_groups[group as usize].clone();
-                    self.shape_tcy(s, &bounds, r.clone(), size, faces, &mut adv, &mut glyphs);
+                    shape_tcy(&mut cache, s, &bounds, r.clone(), size, faces, &mut adv, &mut glyphs);
                     i = r.end;
                 }
                 CK::Text { face, orient } => {
@@ -347,71 +359,89 @@ impl Engine {
                     let f = &faces[face as usize];
                     let dir = if vertical && orient == Orient::Upright { Dir::Ttb } else { Dir::Ltr };
                     let run_text = &s[bounds[i]..bounds[j]];
-                    let shaped = self.shape(f, dir, run_text);
+                    let shaped = cache.shape(f, dir, run_text);
                     place_run(f, dir, vertical, size, &shaped, &bounds, i, j, &mut adv, &mut glyphs);
                     i = j;
                 }
             }
         }
+        drop(cache);
         Shaped { bounds, kinds, adv, glyphs, tcy_groups }
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the caller's shaping buffers and parameters; a struct would exist only for this call"
-    )]
-    fn shape_tcy(
-        &self,
-        s: &str,
-        bounds: &[usize],
-        r: Range<usize>,
-        size: f32,
-        faces: &[Arc<Face>],
-        adv: &mut [f32],
-        glyphs: &mut Vec<RelGlyph>,
-    ) {
-        const TCY_CELL_FILL_RATIO: f32 = 0.95;
-        let t = &s[bounds[r.start]..bounds[r.end]];
-        let f = faces.iter().find(|f| f.covers(t)).unwrap_or(&faces[0]);
-        let shaped = self.shape(f, Dir::Ltr, t);
-        let s0 = size / f.upem;
-        let natural: f32 = shaped.iter().map(|g| g.x_advance).sum::<f32>() * s0;
-        let max_tcy_width = size * TCY_CELL_FILL_RATIO;
-        let k = if natural > max_tcy_width { max_tcy_width / natural } else { 1.0 };
-        let sk = s0 * k;
-        let gs = size * k;
-        let w = natural * k;
-        let baseline = size / 2.0 + (f.ascender + f.descender) / 2.0 * gs;
-        let mut pen = 0.0;
-        for g in shaped.iter() {
-            glyphs.push(RelGlyph {
-                cluster: r.start as u32,
-                kind: GlyphKind::Upright,
-                face: f.id,
-                glyph: g.glyph,
-                size: gs,
-                d_inline: baseline - g.y_offset * sk,
-                d_block: size / 2.0 + w / 2.0 - (pen + g.x_offset) * sk,
-            });
-            pen += g.x_advance;
-        }
-        adv[r.start] = size;
-        adv[r.start + 1..r.end].fill(0.0);
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the caller's shaping buffers and parameters; a struct would exist only for this call"
+)]
+fn shape_tcy(
+    cache: &mut ShapeCache,
+    s: &str,
+    bounds: &[usize],
+    r: Range<usize>,
+    size: f32,
+    faces: &[Arc<Face>],
+    adv: &mut [f32],
+    glyphs: &mut Vec<RelGlyph>,
+) {
+    const TCY_CELL_FILL_RATIO: f32 = 0.95;
+    let t = &s[bounds[r.start]..bounds[r.end]];
+    let f = faces.iter().find(|f| f.covers(t)).unwrap_or(&faces[0]);
+    let shaped = cache.shape(f, Dir::Ltr, t);
+    let s0 = size / f.upem;
+    let natural: f32 = shaped.iter().map(|g| g.x_advance).sum::<f32>() * s0;
+    let max_tcy_width = size * TCY_CELL_FILL_RATIO;
+    let k = if natural > max_tcy_width { max_tcy_width / natural } else { 1.0 };
+    let sk = s0 * k;
+    let gs = size * k;
+    let w = natural * k;
+    let baseline = size / 2.0 + (f.ascender + f.descender) / 2.0 * gs;
+    let mut pen = 0.0;
+    for g in shaped.iter() {
+        glyphs.push(RelGlyph {
+            cluster: r.start as u32,
+            kind: GlyphKind::Upright,
+            face: f.id,
+            glyph: g.glyph,
+            size: gs,
+            d_inline: baseline - g.y_offset * sk,
+            d_block: size / 2.0 + w / 2.0 - (pen + g.x_offset) * sk,
+        });
+        pen += g.x_advance;
+    }
+    adv[r.start] = size;
+    adv[r.start + 1..r.end].fill(0.0);
+}
+
+const ANCHOR_SHAPING_RUN_CLUSTERS: usize = 48;
 const SOFT_SHAPING_RUN_CLUSTERS: usize = 96;
 const MAX_SHAPING_RUN_CLUSTERS: usize = 256;
 
 fn next_text_run_end(s: &str, bounds: &[usize], kinds: &[CK], start: usize) -> usize {
     let mut j = start + 1;
     while j < kinds.len() && kinds[j] == kinds[start] && j - start < MAX_SHAPING_RUN_CLUSTERS {
-        if j - start >= SOFT_SHAPING_RUN_CLUSTERS && safe_cut(s, bounds, j) {
+        let len = j - start;
+        if len >= ANCHOR_SHAPING_RUN_CLUSTERS && anchor_cut(s, bounds, j) {
+            break;
+        }
+        if len >= SOFT_SHAPING_RUN_CLUSTERS && safe_cut(s, bounds, j) {
             break;
         }
         j += 1;
     }
     j
+}
+
+fn anchor_cut(s: &str, bounds: &[usize], j: usize) -> bool {
+    let prev = s[..bounds[j]].chars().next_back();
+    let next = s[bounds[j]..].chars().next();
+    match (prev, next) {
+        (
+            Some('。' | '、' | '！' | '？' | '」' | '』' | '）' | '　' | '…'),
+            Some(b),
+        ) => (b as u32) >= 0x3000,
+        _ => false,
+    }
 }
 
 fn safe_cut(s: &str, bounds: &[usize], j: usize) -> bool {
@@ -479,18 +509,21 @@ fn place_run(
     let mut per: Vec<(usize, &SGlyph)> = shaped.iter().map(|g| (cluster_of(g.cluster), g)).collect();
     per.sort_by_key(|(c, _)| *c);
     let advance = |g: &SGlyph| if dir == Dir::Ttb { -g.y_advance } else { g.x_advance };
-    let mut sums = vec![0f32; end - first];
-    for (c, g) in &per {
-        sums[c - first] += advance(g);
+    let len = end - first;
+    let mut sums = vec![0f32; len];
+    let mut has_glyph = vec![false; len];
+    for &(c, g) in &per {
+        let idx = c - first;
+        sums[idx] += advance(g);
+        has_glyph[idx] = true;
     }
-    let has_glyph: Vec<bool> = (first..end).map(|c| per.iter().any(|(k, _)| *k == c)).collect();
-    let owner = distribute_ligature_advances(first, end - first, s, &sums, &has_glyph, adv);
-    let mut pen_in: HashMap<usize, f32> = HashMap::new();
+    let owner = distribute_ligature_advances(first, len, s, &sums, &has_glyph, adv);
+    let mut pen_in = vec![0.0f32; len];
     let baseline = f.baseline_in_em() * size;
     let rot_baseline = size / 2.0 + (f.ascender + f.descender) / 2.0 * size;
     for (c, g) in per {
         let own = owner[c - first];
-        let pen = pen_in.entry(own).or_insert(0.0);
+        let pen = &mut pen_in[own - first];
         let (d_inline, d_block, kind) = match (vertical, dir) {
             (false, _) => ((*pen + g.x_offset) * s, baseline - g.y_offset * s, GlyphKind::Upright),
             (true, Dir::Ttb) => (-(-*pen + g.y_offset) * s, size / 2.0 - g.x_offset * s, GlyphKind::Upright),
@@ -585,6 +618,28 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
     let n = base.n();
     let ls = style.letter_spacing * style.size;
     let cadv = |i: usize| base.adv[i] + ls;
+    if rubies.is_empty() {
+        let mut units = Vec::with_capacity(n);
+        let mut i = 0;
+        while i < n {
+            match base.kinds[i] {
+                CK::Tab => {
+                    units.push(Unit::new(i..i + 1, 0.0, UKind::Tab));
+                    i += 1;
+                }
+                CK::Tcy { group } => {
+                    let r = base.tcy_groups[group as usize].clone();
+                    units.push(Unit::new(r.clone(), style.size + ls, UKind::Tcy));
+                    i = r.end;
+                }
+                _ => {
+                    units.push(Unit::new(i..i + 1, cadv(i), UKind::Plain));
+                    i += 1;
+                }
+            }
+        }
+        return units;
+    }
     let mut ruby_at: Vec<Option<RubySpan>> = vec![None; n];
     for (ri, (si, _)) in rubies.iter().enumerate() {
         let sp = &para.spans[*si];
@@ -764,11 +819,27 @@ fn tab_width(pen: f32, size: f32) -> f32 {
     next - pen
 }
 
-fn to_icu(s: Strictness) -> LineBreakStrictness {
+static LINE_STRICT: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| {
+    let mut opts = LineBreakOptions::default();
+    opts.strictness = Some(LineBreakStrictness::Strict);
+    LineSegmenter::new_auto(opts)
+});
+static LINE_NORMAL: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| {
+    let mut opts = LineBreakOptions::default();
+    opts.strictness = Some(LineBreakStrictness::Normal);
+    LineSegmenter::new_auto(opts)
+});
+static LINE_LOOSE: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| {
+    let mut opts = LineBreakOptions::default();
+    opts.strictness = Some(LineBreakStrictness::Loose);
+    LineSegmenter::new_auto(opts)
+});
+
+fn line_segmenter(s: Strictness) -> LineSegmenterBorrowed<'static> {
     match s {
-        Strictness::Strict => LineBreakStrictness::Strict,
-        Strictness::Normal => LineBreakStrictness::Normal,
-        Strictness::Loose => LineBreakStrictness::Loose,
+        Strictness::Strict => *LINE_STRICT,
+        Strictness::Normal => *LINE_NORMAL,
+        Strictness::Loose => *LINE_LOOSE,
     }
 }
 
@@ -777,9 +848,7 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
     if n == 0 {
         return vec![0];
     }
-    let mut opts = LineBreakOptions::default();
-    opts.strictness = Some(to_icu(style.strictness));
-    let icu: Vec<usize> = LineSegmenter::new_auto(opts).segment_str(s).collect();
+    let icu: Vec<usize> = line_segmenter(style.strictness).segment_str(s).collect();
     let byte_at = |u: usize| base.bounds[units[u].clusters.start];
     let allowed = |k: usize| -> bool {
         if k == 0 || k >= n {
@@ -1050,7 +1119,13 @@ fn position(
 
 fn tcy_block_range(glyphs: &[RelGlyph], cluster: usize, em_start: f32, em_size: f32) -> (f32, f32) {
     let center = em_start + em_size / 2.0;
-    let Some(max_d_block) = glyphs.iter().filter(|g| g.cluster as usize == cluster).map(|g| g.d_block).reduce(f32::max)
+    let target = cluster as u32;
+    let start = glyphs.partition_point(|g| g.cluster < target);
+    let Some(max_d_block) = glyphs[start..]
+        .iter()
+        .take_while(|g| g.cluster == target)
+        .map(|g| g.d_block)
+        .reduce(f32::max)
     else {
         return (center + em_size / 4.0, center - em_size / 4.0);
     };
@@ -1170,10 +1245,11 @@ impl ParagraphLayout {
     /// Inline extents per line of a byte range (selection and highlights).
     pub fn range_rects(&self, range: Range<usize>) -> Vec<(usize, f32, f32)> {
         let mut out: Vec<(usize, f32, f32)> = Vec::new();
-        for c in &self.clusters {
-            let (s, e) = (c.start as usize, c.end as usize);
-            if e <= range.start || s >= range.end {
-                continue;
+        let start = self.clusters.partition_point(|c| (c.end as usize) <= range.start);
+        for c in &self.clusters[start..] {
+            let s = c.start as usize;
+            if s >= range.end {
+                break;
             }
             match out.last_mut() {
                 Some(last) if last.0 == c.line as usize => {

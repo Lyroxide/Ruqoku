@@ -263,14 +263,26 @@ pub fn create_dir_durable(dir: &Path) -> io::Result<()> {
 
 /// Removes leftover temporary files of interrupted writes in `dir`.
 pub fn remove_stale_temps(dir: &Path) {
-    if let Ok(rd) = fs::read_dir(dir) {
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if n.starts_with('.') && n.ends_with(".tmp") {
-                let _ = fs::remove_file(e.path());
+    let _ = clean_stale_temps(dir);
+}
+
+/// Removes leftover temporary files in `dir` in a single directory scan,
+/// returning `true` if `dir` is now empty.
+pub fn clean_stale_temps(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else { return false };
+    let mut has_remaining = false;
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b".") && bytes.ends_with(b".tmp") {
+            if fs::remove_file(e.path()).is_err() {
+                has_remaining = true;
             }
+        } else {
+            has_remaining = true;
         }
     }
+    !has_remaining
 }
 
 /// Whether `dir` is a folder with nothing in it, as an interrupted

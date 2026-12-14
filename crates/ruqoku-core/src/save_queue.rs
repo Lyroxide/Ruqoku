@@ -324,6 +324,11 @@ impl Fingerprints {
         Ok(Some(Found { path: path.to_path_buf(), bytes: read.map(|(b, _)| b), seen }))
     }
 
+    /// Whether Ruqoku has ever recorded a fingerprint for `path`.
+    pub fn is_tracked(&self, path: &Path) -> bool {
+        self.lock().seen.contains_key(path)
+    }
+
     /// Takes what [`Self::peek`] found as what Ruqoku has read.
     pub fn take(&self, found: &Found) {
         self.set(&found.path, Some(found.seen.clone()));
@@ -335,18 +340,23 @@ impl Fingerprints {
     /// not taken for an edit.
     pub fn check(&self, path: &Path) -> OnDisk {
         let Some(seen) = self.lock().seen.get(path).cloned() else { return OnDisk::Unchanged };
-        let now = match fsx::read_with_meta(path) {
-            Ok(r) => Some(r),
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => Some(m),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(_) => return OnDisk::Unchanged,
         };
-        match (&seen, now) {
-            (Seen::Absent, None) => OnDisk::Unchanged,
-            (Seen::Absent, Some(_)) | (Seen::Present { .. }, None) => OnDisk::Changed,
-            (Seen::Present { len, modified, hash }, Some((bytes, meta))) => {
-                if *len == meta.len() && *modified == meta.modified().ok() {
-                    return OnDisk::Unchanged;
-                }
+        match (&seen, meta) {
+            (Seen::Absent, None) => return OnDisk::Unchanged,
+            (Seen::Absent, Some(_)) | (Seen::Present { .. }, None) => return OnDisk::Changed,
+            (Seen::Present { len, modified, .. }, Some(m)) if *len == m.len() && *modified == m.modified().ok() => {
+                return OnDisk::Unchanged;
+            }
+            (Seen::Present { hash, .. }, Some(_)) => {
+                let (bytes, meta) = match fsx::read_with_meta(path) {
+                    Ok(r) => r,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return OnDisk::Changed,
+                    Err(_) => return OnDisk::Unchanged,
+                };
                 if *blake3::hash(&bytes).as_bytes() == *hash {
                     self.note_read(path, Some((&bytes, &meta)));
                     OnDisk::Unchanged

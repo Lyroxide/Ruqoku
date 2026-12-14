@@ -64,11 +64,11 @@ pub(crate) fn set_language(lang: Lang, cx: &mut App) {
     menus::install(cx);
 }
 
-fn project_to_reopen(cx: &App) -> Option<PathBuf> {
+fn project_to_reopen(recent: &RecentList, cx: &App) -> Option<PathBuf> {
     if !cx.global::<EditorConfig>().settings().reopen_last {
         return None;
     }
-    RecentList::load().projects.first().filter(|p| RecentList::exists(p)).map(|p| p.path.clone())
+    recent.projects.first().filter(|p| RecentList::exists(p)).map(|p| p.path.clone())
 }
 
 impl RuqokuApp {
@@ -203,8 +203,11 @@ impl RuqokuApp {
                 let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
                 let mut recent = RecentList::load();
                 recent.touch(&root, &title, chars);
-                let _ = recent.save();
                 menus::set_recent(&recent, cx);
+                cx.background_spawn(async move {
+                    let _ = recent.save();
+                })
+                .detach();
                 self.screen_subs.clear();
                 self.screen_subs.push(cx.subscribe_in(
                     &ws,
@@ -621,29 +624,48 @@ pub(crate) fn interface_font(cx: &App) -> gpui_kit::Font {
 fn register_interface_cjk(cx: &mut App) {
     let Some(dir) = ruqoku_text::fonts::assets_dir().map(|d| d.join("fonts")) else { return };
     let Some(family) = ruqoku_text::fonts::BUNDLED.iter().find(|f| f.name == UI_CJK) else { return };
-    let data: Vec<std::borrow::Cow<'static, [u8]>> = family
-        .files
-        .iter()
-        .filter_map(|(_, file)| std::fs::read(dir.join(family.id).join(file)).ok())
-        // Its line box is the kanji's own, so Japanese sits level with the
-        // icons and Latin beside it rather than a pixel low.
-        .map(ruqoku_text::fonts::with_typo_line_metrics)
-        .map(std::borrow::Cow::Owned)
-        .collect();
+    let paths: Vec<PathBuf> = family.files.iter().map(|(_, file)| dir.join(family.id).join(file)).collect();
+    let data: Vec<std::borrow::Cow<'static, [u8]>> = std::thread::scope(|s| {
+        let handles: Vec<_> = paths
+            .into_iter()
+            .map(|p| {
+                s.spawn(move || {
+                    std::fs::read(p)
+                        .ok()
+                        // Its line box is the kanji's own, so Japanese sits level with the
+                        // icons and Latin beside it rather than a pixel low.
+                        .map(ruqoku_text::fonts::with_typo_line_metrics)
+                        .map(std::borrow::Cow::Owned)
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    });
     if let Err(e) = cx.text_system().add_fonts(data) {
         tracing::error!(error = %e, "the interface's Japanese face was not registered");
     }
     #[cfg(target_os = "linux")]
-    if !cx.text_system().all_font_names().iter().any(|name| name == "Noto Color Emoji") {
+    {
         let path = dir.join("..").join(ruqoku_text::fonts::EMOJI_FILE);
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                if let Err(e) = cx.text_system().add_fonts(vec![bytes.into()]) {
-                    tracing::warn!(error = %e, "could not register the fallback emoji font");
-                }
+        cx.defer(move |cx| {
+            if cx.text_system().all_font_names().iter().any(|name| name == "Noto Color Emoji") {
+                return;
             }
-            Err(e) => tracing::warn!(error = %e, "could not read the fallback emoji font"),
-        }
+            let read = cx.background_spawn(async move { std::fs::read(path) });
+            cx.spawn(async move |cx| match read.await {
+                Ok(bytes) => {
+                    let _ = cx.update(|cx| {
+                        if let Err(e) = cx.text_system().add_fonts(vec![bytes.into()]) {
+                            tracing::warn!(error = %e, "could not register the fallback emoji font");
+                        } else {
+                            cx.refresh_windows();
+                        }
+                    });
+                }
+                Err(e) => tracing::warn!(error = %e, "could not read the fallback emoji font"),
+            })
+            .detach();
+        });
     }
 }
 
@@ -837,12 +859,13 @@ pub fn run(project: Option<PathBuf>) {
         .detach();
         register_interface_cjk(cx);
         install_keymap(cx);
-        menus::set_recent(&RecentList::load(), cx);
+        let recent = RecentList::load();
+        menus::set_recent(&recent, cx);
         #[cfg(target_os = "linux")]
         theme::ask_system(cx);
         theme::apply(None, cx);
         crate::motion::follow_system(cx);
-        let reopen = project.or_else(|| opens.try_recv().ok()).or_else(|| project_to_reopen(cx));
+        let reopen = project.or_else(|| opens.try_recv().ok()).or_else(|| project_to_reopen(&recent, cx));
         let saved = reopen
             .as_deref()
             .and_then(Project::resolve)

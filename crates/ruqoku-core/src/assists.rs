@@ -153,16 +153,26 @@ impl Plan {
 }
 
 struct Work {
+    base: usize,
     doc: Document,
     changes: Vec<Change>,
 }
 
 impl Work {
-    fn new(doc: &Document) -> Self {
-        Work { doc: doc.clone(), changes: Vec::new() }
+    fn new(doc: &Document, paras: Range<usize>) -> Self {
+        let base = paras.start.min(doc.len().saturating_sub(1));
+        let end = paras.end.clamp(base + 1, doc.len());
+        let slice = doc.paragraphs()[base..end].to_vec();
+        Work { base, doc: Document::from_arcs(slice), changes: Vec::new() }
     }
     fn apply(&mut self, op: Op, tracked: &mut [(&mut Pos, bool)], pending: &mut [Pending]) {
-        let e = edit::replace(&mut self.doc, op.range, &op.frag, op.mode);
+        let base = self.base;
+        let local = Pos::new(op.range.start.para - base, op.range.start.off)..Pos::new(op.range.end.para - base, op.range.end.off);
+        let mut e = edit::replace(&mut self.doc, local, &op.frag, op.mode);
+        e.change.start += base;
+        e.range.start.para += base;
+        e.range.end.para += base;
+        e.inserted_end.para += base;
         for (p, after) in tracked.iter_mut() {
             **p = e.map(**p, *after);
         }
@@ -173,7 +183,7 @@ impl Work {
         self.changes.push(e.change);
     }
     fn para(&self, i: usize) -> &Paragraph {
-        self.doc.para(i)
+        self.doc.para(i - self.base)
     }
 }
 
@@ -210,7 +220,7 @@ pub fn on_insert(
         && single
         && let Some(close) = cfg.closing_for(first)
     {
-        let mut w = Work::new(doc);
+        let mut w = Work::new(doc, sel.start().para..sel.end().para + 1);
         let (mut s, mut e) = (sel.start(), sel.end());
         retain_containing(&mut st.pending, &(s..e));
         w.apply(Op::replace_text(s..s, input), &mut [(&mut s, true), (&mut e, true)], &mut st.pending);
@@ -252,7 +262,7 @@ pub fn on_insert(
 
     let ins = sel.start();
     let para_was_empty = sel.is_empty() && doc.para(ins.para).is_empty();
-    let mut w = Work::new(doc);
+    let mut w = Work::new(doc, sel.start().para..sel.end().para + 1);
     retain_containing(&mut st.pending, &sel.range());
     let mut caret = sel.start();
     w.apply(Op::replace_text(sel.range(), input), &mut [(&mut caret, true)], &mut st.pending);
@@ -373,8 +383,12 @@ fn find_construct(p: &Paragraph, caret: usize) -> Option<(Range<usize>, Paragrap
 }
 
 pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &AssistConfig) -> Plan {
+    if sel.is_empty() && sel.head == Pos::new(0, 0) {
+        return Plan::none(sel, state);
+    }
     let mut st = state.clone();
-    let mut w = Work::new(doc);
+    let base = sel.start().para.saturating_sub(1);
+    let mut w = Work::new(doc, base..sel.end().para + 1);
     if !sel.is_empty() {
         retain_containing(&mut st.pending, &sel.range());
         let mut c = sel.start();
@@ -382,9 +396,6 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
         return plan_simple(StepKind::Delete, w.changes, c, st);
     }
     let caret = sel.head;
-    if caret == Pos::new(0, 0) {
-        return Plan::none(sel, state);
-    }
     if cfg.bracket_pairing
         && let Some(i) = st.pending.iter().position(|p| p.close == caret && p.inner_start() == caret)
     {
@@ -434,7 +445,6 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
 
 pub fn on_delete(doc: &Document, sel: Selection, state: &AssistState) -> Plan {
     let mut st = state.clone();
-    let mut w = Work::new(doc);
     let range = if !sel.is_empty() {
         sel.range()
     } else {
@@ -451,6 +461,7 @@ pub fn on_delete(doc: &Document, sel: Selection, state: &AssistState) -> Plan {
             caret..Pos::new(caret.para, text::next_boundary(&para.text, caret.off))
         }
     };
+    let mut w = Work::new(doc, range.start.para..range.end.para + 1);
     retain_containing(&mut st.pending, &range);
     let mut c = range.start;
     w.apply(Op::delete(range), &mut [(&mut c, false)], &mut st.pending);
@@ -474,7 +485,7 @@ fn plan_simple(kind: StepKind, event: Vec<Change>, caret: Pos, st: AssistState) 
 pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, cfg: &AssistConfig) -> Plan {
     let mut st = state.clone();
     st.pending.clear();
-    let mut w = Work::new(doc);
+    let mut w = Work::new(doc, sel.start().para..sel.end().para + 1);
     let start = sel.start();
     let mut caret = start;
     w.apply(Op::replace_text(sel.range(), "\n"), &mut [(&mut caret, true)], &mut st.pending);
@@ -523,18 +534,21 @@ pub fn on_caret_leave(doc: &Document, left: usize, sel: Selection, state: &Assis
     if st.declined == Some(left) {
         st.declined = None;
     }
-    let mut w = Work::new(doc);
-    let (mut a, mut h) = (sel.anchor, sel.head);
-    if cfg.indent && st.provisional == Some(left) && left < doc.len() && doc.para(left).text == "\u{3000}" {
-        w.apply(
-            Op::delete(Pos::new(left, 0)..Pos::new(left, 3)),
-            &mut [(&mut a, true), (&mut h, true)],
-            &mut st.pending,
-        );
-    }
+    let need_erase =
+        cfg.indent && st.provisional == Some(left) && left < doc.len() && doc.para(left).text == "\u{3000}";
     if st.provisional == Some(left) {
         st.provisional = None;
     }
+    if !need_erase {
+        return Plan::none(sel, &st);
+    }
+    let mut w = Work::new(doc, left..left + 1);
+    let (mut a, mut h) = (sel.anchor, sel.head);
+    w.apply(
+        Op::delete(Pos::new(left, 0)..Pos::new(left, 3)),
+        &mut [(&mut a, true), (&mut h, true)],
+        &mut st.pending,
+    );
     Plan {
         event_kind: StepKind::Assist,
         event: Vec::new(),

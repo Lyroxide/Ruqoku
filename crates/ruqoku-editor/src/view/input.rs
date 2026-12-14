@@ -10,17 +10,17 @@ use ruqoku_core::text;
 use ruqoku_text::Affinity;
 
 use super::{By, Composing, DocPos, EditorView, ViewSelection};
-use crate::ime::{self, Composition, Target, Utf16Map};
+use crate::ime::{Composition, Target, Utf16Index, Utf16Map};
 
 impl EditorView {
     fn ime_src(&self) -> usize {
         self.composing.as_ref().map_or(self.sel.head.src, |c| c.src)
     }
 
-    fn fresh_lens16(&self, src: usize, cx: &App) -> Option<&[usize]> {
+    fn fresh_lens16(&self, src: usize, cx: &App) -> Option<&Utf16Index> {
         let m = self.model(src).read(cx);
         match &self.lens16 {
-            Some((s, v, l)) if *s == src && *v == m.buffer().version() && l.len() == m.doc().len() => Some(l),
+            Some((s, v, idx)) if *s == src && *v == m.buffer().version() && idx.len() == m.doc().len() => Some(idx),
             _ => None,
         }
     }
@@ -28,12 +28,13 @@ impl EditorView {
     fn utf16<'a>(&'a mut self, src: usize, composed: bool, cx: &'a App) -> Utf16Map<'a> {
         let doc = self.doc(src, cx);
         let version = self.model(src).read(cx).buffer().version();
-        let lens = match &self.lens16 {
-            Some((s, v, l)) if *s == src && *v == version && l.len() == doc.len() => l.as_slice(),
-            _ => &self.lens16.insert((src, version, ime::paragraph_lengths(doc))).2,
-        };
+        let fresh = matches!(&self.lens16, Some((s, v, idx)) if *s == src && *v == version && idx.len() == doc.len());
+        if !fresh {
+            self.lens16 = Some((src, version, Utf16Index::from_doc(doc)));
+        }
+        let index = &self.lens16.as_ref().unwrap().2;
         let comp = self.composing.as_ref().filter(|c| composed && c.src == src).map(|c| &c.comp);
-        Utf16Map::new(doc, lens, comp)
+        Utf16Map::from_index(doc, index, comp)
     }
 
     fn begin_spanning_composition(
@@ -106,14 +107,14 @@ impl EntityInputHandler for EditorView {
         let c = self.composing.as_ref()?;
         let doc = self.doc(c.src, cx);
         let counted;
-        let lens = match self.fresh_lens16(c.src, cx) {
+        let idx = match self.fresh_lens16(c.src, cx) {
             Some(l) => l,
             None => {
-                counted = ime::paragraph_lengths(doc);
+                counted = Utf16Index::from_doc(doc);
                 &counted
             }
         };
-        let m = Utf16Map::new(doc, lens, Some(&c.comp));
+        let m = Utf16Map::from_index(doc, idx, Some(&c.comp));
         Some(m.marked_to_u16(0)..m.marked_to_u16(c.comp.text.len()))
     }
 

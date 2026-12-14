@@ -259,6 +259,7 @@ impl Pane {
             }),
             cx.subscribe_in(&project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| match ev {
                 ProjectEvent::Loaded(id, error) => this.loaded(id, error.as_deref(), window, cx),
+                ProjectEvent::BatchLoaded(items) => this.batch_loaded(items, window, cx),
                 ProjectEvent::TextChanged(_) | ProjectEvent::Counted | ProjectEvent::PlainSaved(_) => {
                     if this.is_continuous() && this.collection().is_some() {
                         this.refresh_members(window, cx);
@@ -1573,12 +1574,13 @@ impl Pane {
             *members = wanted.clone();
         }
         self.pending.retain(|id| wanted.contains(id));
-        let mut ready: Vec<(ItemId, Entity<DocModel>)> = Vec::new();
-        for id in &wanted {
-            match self.project.update(cx, |m, cx| m.load_doc(id, cx)) {
-                DocState::Ready(m) => ready.push((id.clone(), m)),
+        let mut ready: Vec<(ItemId, Entity<DocModel>)> = Vec::with_capacity(wanted.len());
+        let states = self.project.update(cx, |m, cx| m.load_docs(&wanted, cx));
+        for (id, state) in states {
+            match state {
+                DocState::Ready(m) => ready.push((id, m)),
                 DocState::Loading => {
-                    self.pending.insert(id.clone());
+                    self.pending.insert(id);
                 }
             }
         }
@@ -1636,6 +1638,57 @@ impl Pane {
         let Some(e) = self.editor() else { return Vec::new() };
         let e = e.read(cx);
         (0..e.source_count()).map(|i| e.source(i).read(cx).item().clone()).collect()
+    }
+
+    fn batch_loaded(&mut self, items: &[(ItemId, Option<String>)], window: &mut Window, cx: &mut Context<Self>) {
+        let mut matched = false;
+        let continuous = self.is_continuous();
+        for (id, error) in items {
+            if !self.pending.remove(id) {
+                continue;
+            }
+            matched = true;
+            if let Some(e) = error {
+                let title = self.project.read(cx).project().item(id).map(|it| display_title(it, cx.lang()));
+                let msg = cx.t_args("doc.read_failed", &[("error", e.as_str())]);
+                let msg = match title {
+                    Some(t) if continuous => format!("{t}: {msg}"),
+                    _ => msg,
+                };
+                self.notices.update(cx, |n, cx| n.error(msg, cx));
+                if !continuous {
+                    self.pending_jump = None;
+                    self.content = PaneContent::Empty;
+                    self.content_subs.clear();
+                    cx.emit(PaneEvent::Changed);
+                    cx.notify();
+                    return;
+                }
+                self.unreadable.insert(id.clone());
+            } else if !continuous
+                && let DocState::Ready(model) = self.project.update(cx, |p, cx| p.load_doc(id, cx))
+            {
+                let focused = self.focus.contains_focused(window, cx);
+                self.show_editor(id.clone(), model, window, cx);
+                if focused && self.editor().is_some() {
+                    self.focus(window, cx);
+                }
+                return;
+            }
+        }
+        if !matched || !continuous {
+            return;
+        }
+        let focused = self.focus.contains_focused(window, cx);
+        if self.pending.is_empty() {
+            self.refresh_members(window, cx);
+            if self.editor().is_none() {
+                cx.emit(PaneEvent::Changed);
+            }
+        }
+        if focused && self.editor().is_some() {
+            self.focus(window, cx);
+        }
     }
 
     fn loaded(&mut self, id: &ItemId, error: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {

@@ -15,14 +15,15 @@ pub use element::{InvisibleKind, InvisibleMark};
 pub use find::{FindMatch, FindQuery};
 pub use pos::{DocPos, ViewSelection};
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyContext, MouseButton, Render, Role, Subscription, Window, div, prelude::*, rgb,
+    App, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId, IntoElement, KeyContext,
+    MouseButton, Render, Role, Subscription, Window, div, prelude::*, rgb,
 };
 
 use ruqoku_core::assists;
@@ -30,12 +31,13 @@ use ruqoku_core::buffer::Delta;
 use ruqoku_core::doc::{Document, ExplicitMark, Mark, Pos};
 use ruqoku_core::history::Selection;
 use ruqoku_core::project::WritingMode;
-use ruqoku_text::Affinity;
+use ruqoku_core::text;
+use ruqoku_text::{Affinity, FaceId};
 use ruqoku_text::layout::ParagraphLayout;
 
 use crate::actions::*;
 use crate::config::{EditorConfig, Translate};
-use crate::ime::Composition;
+use crate::ime::{Composition, Utf16Index};
 use crate::keymap::context;
 use crate::look::Look;
 use crate::model::{DocEvent, DocModel};
@@ -120,8 +122,10 @@ pub struct EditorView {
     layout_key: u64,
     idle_row: usize,
     geom: Option<Rc<Geom>>,
-    lens16: Option<(usize, u64, Vec<usize>)>,
+    lens16: Option<(usize, u64, Utf16Index)>,
+    fonts_cache: (usize, Rc<HashMap<FaceId, FontId>>),
     blink_on: bool,
+    is_focused: bool,
     last_input: Instant,
     selecting: Option<(Granularity, Range<DocPos>)>,
     ruby: Option<Entity<RubyPopover>>,
@@ -165,8 +169,12 @@ impl EditorView {
             this.autoscroll = Some(By::Host);
             cx.notify();
         }));
-        subs.push(cx.on_blur(&focus, window, |this: &mut Self, window, cx| this.on_blur(window, cx)));
+        subs.push(cx.on_blur(&focus, window, |this: &mut Self, window, cx| {
+            this.is_focused = false;
+            this.on_blur(window, cx);
+        }));
         subs.push(cx.on_focus(&focus, window, |this: &mut Self, _, cx| {
+            this.is_focused = true;
             this.blink_on = true;
             cx.notify();
         }));
@@ -188,8 +196,10 @@ impl EditorView {
             idle_row: 0,
             geom: None,
             lens16: None,
+            fonts_cache: (0, Rc::new(HashMap::new())),
             blink_on: true,
-            last_input: Instant::now(),
+            is_focused: false,
+            last_input: Instant::now() - BLINK,
             selecting: None,
             ruby: None,
             group: None,
@@ -243,12 +253,19 @@ impl EditorView {
                         this.sync(cx);
                         cx.notify();
                     }),
-                    cx.subscribe(d, move |this: &mut Self, _, ev: &DocEvent, cx| {
-                        if let DocEvent::Edited(delta) | DocEvent::Reset(delta) = ev {
+                    cx.subscribe(d, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
+                        DocEvent::Edited(delta) => {
+                            this.follow(src, delta, cx);
+                            this.sync_source_delta(src, delta, cx);
+                            this.sync(cx);
+                            cx.notify();
+                        }
+                        DocEvent::Reset(delta) => {
                             this.follow(src, delta, cx);
                             this.sync(cx);
                             cx.notify();
                         }
+                        _ => {}
                     }),
                 ]
             })
@@ -274,6 +291,9 @@ impl EditorView {
             loop {
                 cx.background_executor().timer(BLINK).await;
                 let Ok(()) = this.update(cx, |v: &mut EditorView, cx| {
+                    if !v.is_focused {
+                        return;
+                    }
                     let blink = cx.global::<EditorConfig>().settings().caret_blink;
                     if v.last_input.elapsed() < BLINK || !blink {
                         if !v.blink_on {
@@ -359,6 +379,44 @@ impl EditorView {
             .map(|p| &mut p.pos)
     }
 
+    fn sync_source_delta(&mut self, src: usize, delta: &Delta, cx: &App) {
+        if src >= self.sources.len() {
+            return;
+        }
+        let version = self.sources[src].model.read(cx).buffer().version();
+        if self.sources[src].version != delta.from || version != delta.to {
+            return;
+        }
+        self.sources[src].version = version;
+        self.restore_comp_rows();
+        let caret_row = self.rows.para_row(self.sel.head.src, self.sel.head.pos.para);
+        for ch in delta.changes() {
+            let anchor = self.anchor_row();
+            if let Some(s) = self.rows.sync_range(src, ch.start, ch.old.len(), &ch.new) {
+                if anchor.is_some_and(|a| s.at + s.removed <= a) {
+                    self.scroll += s.new_extent - s.old_extent;
+                }
+                if s.removed != 1 || s.inserted != 1 || s.at != caret_row {
+                    self.idle_row = self.idle_row.min(s.at);
+                }
+            }
+            if let Some((ls, lv, idx)) = &mut self.lens16
+                && *ls == src
+            {
+                idx.splice(ch.start..ch.start + ch.old.len(), ch.new.iter().map(|p| text::utf16_len(&p.text)));
+                *lv = version;
+            }
+        }
+        if let Some((ls, lv, _)) = &mut self.lens16
+            && *ls == src
+        {
+            *lv = version;
+        }
+        if self.composing.as_ref().is_some_and(|c| c.src == src) {
+            self.composing = None;
+        }
+    }
+
     fn sync(&mut self, cx: &App) {
         for src in 0..self.sources.len() {
             let m = self.sources[src].model.read(cx);
@@ -373,11 +431,14 @@ impl EditorView {
             self.sources[src].version = version;
             self.restore_comp_rows();
             let anchor = self.anchor_row();
+            let caret_row = self.rows.para_row(self.sel.head.src, self.sel.head.pos.para);
             if let Some(s) = self.rows.sync(src, doc) {
                 if anchor.is_some_and(|a| s.at + s.removed <= a) {
                     self.scroll += s.new_extent - s.old_extent;
                 }
-                self.idle_row = self.idle_row.min(s.at);
+                if s.removed != 1 || s.inserted != 1 || s.at != caret_row {
+                    self.idle_row = self.idle_row.min(s.at);
+                }
             }
             if self.composing.as_ref().is_some_and(|c| c.src == src) {
                 self.composing = None;
@@ -613,6 +674,7 @@ impl EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.is_focused = self.focus.is_focused(window);
         let vertical = self.mode == WritingMode::Vertical;
         let mut ctx = KeyContext::default();
         ctx.add(context::EDITOR);

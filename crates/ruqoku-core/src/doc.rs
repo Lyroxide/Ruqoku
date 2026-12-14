@@ -158,7 +158,9 @@ impl Paragraph {
 
     pub fn with_spans(text: impl Into<String>, spans: Vec<Span>) -> Self {
         let mut p = Paragraph { text: text.into(), spans };
-        p.normalize();
+        if !p.spans.is_empty() {
+            p.normalize();
+        }
         p
     }
 
@@ -194,6 +196,9 @@ impl Paragraph {
     /// single-mark ruby read as emphasis and touching same-mark
     /// emphasis merged.
     pub fn normalize(&mut self) {
+        if self.spans.is_empty() {
+            return;
+        }
         let text = &self.text;
         let len = text.len();
         let bounds = text::grapheme_boundaries(text);
@@ -223,8 +228,10 @@ impl Paragraph {
         }
         spans.sort_by_key(|s| s.start);
         let mut resolved: Vec<Span> = Vec::new();
+        let mut ruby_end = 0usize;
         for s in spans.iter().filter(|s| s.kind.is_ruby()) {
-            if resolved.iter().all(|r| s.end <= r.start || s.start >= r.end) {
+            if s.start >= ruby_end {
+                ruby_end = s.end;
                 resolved.push(s.clone());
             }
         }
@@ -250,7 +257,7 @@ impl Paragraph {
             emphases.extend(pieces);
         }
         resolved.extend(emphases);
-        let mut out: Vec<Span> = Vec::new();
+        let mut out: Vec<Span> = Vec::with_capacity(resolved.len());
         for s in resolved {
             let seg = &text[s.start..s.end];
             match &s.kind {
@@ -261,11 +268,9 @@ impl Paragraph {
                 }
                 SpanKind::Emphasis(m) => {
                     let mut run_start: Option<usize> = None;
-                    for w in bounds.windows(2) {
+                    let idx = bounds.partition_point(|&b| b < s.start);
+                    for w in bounds[idx..].windows(2) {
                         let (a, b) = (w[0], w[1]);
-                        if b <= s.start {
-                            continue;
-                        }
                         if a >= s.end {
                             break;
                         }
@@ -386,16 +391,16 @@ impl Pos {
     }
 }
 
-/// A document body: one or more paragraphs. Paragraphs are shared (`Arc`) so
-/// that snapshots for undo and saving are cheap.
+/// A document body: one or more paragraphs. Paragraphs and the paragraph list
+/// are shared (`Arc`) so that snapshots for undo and saving are O(1) to clone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
-    paras: Vec<Arc<Paragraph>>,
+    paras: Arc<Vec<Arc<Paragraph>>>,
 }
 
 impl Default for Document {
     fn default() -> Self {
-        Document { paras: vec![Arc::new(Paragraph::default())] }
+        Document { paras: Arc::new(vec![Arc::new(Paragraph::default())]) }
     }
 }
 
@@ -412,7 +417,7 @@ impl Document {
         if paras.is_empty() {
             paras.push(Arc::new(Paragraph::default()));
         }
-        Document { paras }
+        Document { paras: Arc::new(paras) }
     }
 
     /// A plain document from text with line feeds and no notation.
@@ -458,15 +463,23 @@ impl Document {
     }
 
     pub fn splice(&mut self, range: Range<usize>, new: Vec<Arc<Paragraph>>) {
-        self.paras.splice(range, new);
-        if self.paras.is_empty() {
-            self.paras.push(Arc::new(Paragraph::default()));
+        let paras = Arc::make_mut(&mut self.paras);
+        if range.len() == new.len() {
+            for (slot, p) in paras[range].iter_mut().zip(new) {
+                *slot = p;
+            }
+        } else {
+            paras.splice(range, new);
+        }
+        if paras.is_empty() {
+            paras.push(Arc::new(Paragraph::default()));
         }
     }
 
     /// Plain base text with paragraphs joined by `\n` (no notation).
     pub fn plain_text(&self) -> String {
-        let mut s = String::new();
+        let cap: usize = self.paras.iter().map(|p| p.text.len() + 1).sum();
+        let mut s = String::with_capacity(cap);
         for (i, p) in self.paras.iter().enumerate() {
             if i > 0 {
                 s.push('\n');

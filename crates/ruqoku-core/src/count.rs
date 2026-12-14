@@ -32,6 +32,21 @@ impl Counts {
 fn count_str(s: &str) -> (usize, usize) {
     let mut ns = 0;
     let mut all = 0;
+    for c in s.chars() {
+        if !text::is_simple_grapheme(c) {
+            return count_str_slow(s);
+        }
+        all += 1;
+        if !text::is_space(c) {
+            ns += 1;
+        }
+    }
+    (ns, all)
+}
+
+fn count_str_slow(s: &str) -> (usize, usize) {
+    let mut ns = 0;
+    let mut all = 0;
     for (_, g) in text::graphemes(s) {
         all += 1;
         if !text::is_whitespace_cluster(g) {
@@ -41,9 +56,13 @@ fn count_str(s: &str) -> (usize, usize) {
     (ns, all)
 }
 
+fn counts_of_str(s: &str) -> Counts {
+    let (ns, all) = count_str(s);
+    Counts { no_whitespace: ns, all, paragraphs: usize::from(!s.is_empty()), paper_lines: all.div_ceil(20).max(1) }
+}
+
 pub fn count_paragraph(p: &Paragraph) -> Counts {
-    let (ns, all) = count_str(&p.text);
-    Counts { no_whitespace: ns, all, paragraphs: usize::from(!p.text.is_empty()), paper_lines: all.div_ceil(20).max(1) }
+    counts_of_str(&p.text)
 }
 
 pub fn count_document(d: &Document) -> Counts {
@@ -62,7 +81,7 @@ pub fn count_range(d: &Document, a: Pos, b: Pos) -> Counts {
         let t = &d.para(i).text;
         let s = if i == a.para { a.off } else { 0 };
         let e = if i == b.para { b.off } else { t.len() };
-        c.add(&count_paragraph(&Paragraph::new(&t[s..e])));
+        c.add(&counts_of_str(&t[s..e]));
     }
     c
 }

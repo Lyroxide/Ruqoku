@@ -22,6 +22,7 @@ impl EditorView {
         let (r, delta) = self.sources[src].model.clone().update(cx, |m, cx| m.edit(cx, f));
         if let Some(d) = delta {
             self.follow(src, &d, cx);
+            self.sync_source_delta(src, &d, cx);
         }
         self.sync(cx);
         r

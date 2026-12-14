@@ -44,6 +44,7 @@ pub struct DocModel {
     buffer: Buffer,
     config: DocConfig,
     watch_from: Option<FirstEditWatch>,
+    last_delta: Option<Arc<Delta>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +75,13 @@ impl DocModel {
             buffer: Buffer::new(doc, read_only, sequence),
             config,
             watch_from: None,
+            last_delta: None,
         }
+    }
+
+    /// The delta of the most recent text change, if any.
+    pub fn last_delta(&self) -> Option<&Arc<Delta>> {
+        self.last_delta.as_ref()
     }
 
     pub fn item(&self) -> &ItemId {
@@ -186,6 +193,7 @@ impl DocModel {
         let r = f(&mut self.buffer);
         let delta = self.buffer.take_delta().map(Arc::new);
         if let Some(d) = &delta {
+            self.last_delta = Some(d.clone());
             if let Some(before) = before {
                 self.watch_from = None;
                 cx.emit(DocEvent::FirstEdit(before));

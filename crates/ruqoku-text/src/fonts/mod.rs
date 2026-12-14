@@ -353,6 +353,10 @@ impl FontRegistry {
         self.read().faces.values().cloned().collect()
     }
 
+    pub fn face_count(&self) -> usize {
+        self.read().faces.len()
+    }
+
     /// Loads the face of a family closest to `weight`, mapping its file the
     /// first time only. A failure is remembered too, until the
     /// family is added again.

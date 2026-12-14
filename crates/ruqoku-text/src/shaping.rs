@@ -30,17 +30,19 @@ pub enum Dir {
     Ttb,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Key {
-    face: FaceId,
-    dir: Dir,
-    text: Box<str>,
-}
+const DEFAULT_MAX_BYTES_PER_GEN: usize = 16 * 1024 * 1024;
+
+type Bucket = HashMap<Box<str>, Arc<[SGlyph]>>;
 
 pub struct ShapeCache {
-    young: HashMap<Key, Arc<[SGlyph]>>,
-    old: HashMap<Key, Arc<[SGlyph]>>,
+    young: HashMap<(FaceId, Dir), Bucket>,
+    old: HashMap<(FaceId, Dir), Bucket>,
+    young_entries: usize,
+    old_entries: usize,
+    young_bytes: usize,
     cap: usize,
+    max_bytes: usize,
+    buf: Buffer,
     pub hits: u64,
     pub misses: u64,
 }
@@ -51,37 +53,60 @@ impl Default for ShapeCache {
     }
 }
 
+fn entry_bytes(text_len: usize, glyphs_len: usize) -> usize {
+    text_len + glyphs_len * std::mem::size_of::<SGlyph>() + 64
+}
+
 impl ShapeCache {
     pub fn with_capacity(cap: usize) -> Self {
-        ShapeCache { young: HashMap::new(), old: HashMap::new(), cap, hits: 0, misses: 0 }
+        ShapeCache {
+            young: HashMap::new(),
+            old: HashMap::new(),
+            young_entries: 0,
+            old_entries: 0,
+            young_bytes: 0,
+            cap,
+            max_bytes: DEFAULT_MAX_BYTES_PER_GEN,
+            buf: Buffer::new(),
+            hits: 0,
+            misses: 0,
+        }
     }
 
     pub fn shape(&mut self, face: &Face, dir: Dir, text: &str) -> Arc<[SGlyph]> {
-        let key = Key { face: face.id, dir, text: text.into() };
-        if let Some(v) = self.young.get(&key) {
+        let bk = (face.id, dir);
+        if let Some(v) = self.young.get(&bk).and_then(|m| m.get(text)) {
             self.hits += 1;
             return v.clone();
         }
-        let v = match self.old.remove(&key) {
-            Some(v) => {
+        let (key, v) = match self.old.get_mut(&bk).and_then(|m| m.remove_entry(text)) {
+            Some((k, v)) => {
+                self.old_entries -= 1;
                 self.hits += 1;
-                v
+                (k, v)
             }
             None => {
                 self.misses += 1;
-                shape(face, dir, text).into()
+                let shaped: Arc<[SGlyph]> = shape_with_buf(face, dir, text, &mut self.buf).into();
+                (Box::<str>::from(text), shaped)
             }
         };
-        if self.young.len() >= self.cap {
+        let bytes = entry_bytes(key.len(), v.len());
+        if self.young_entries >= self.cap || self.young_bytes + bytes > self.max_bytes {
             self.old = std::mem::take(&mut self.young);
+            self.old_entries = self.young_entries;
+            self.young_entries = 0;
+            self.young_bytes = 0;
         }
-        self.young.insert(key, v.clone());
+        self.young.entry(bk).or_default().insert(key, v.clone());
+        self.young_entries += 1;
+        self.young_bytes += bytes;
         v
     }
 
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.young.len() + self.old.len()
+        self.young_entries + self.old_entries
     }
 }
 
@@ -91,11 +116,16 @@ fn japanese() -> Option<Language> {
 
 /// Shapes `text` with `face` in font units.
 pub fn shape(face: &Face, dir: Dir, text: &str) -> Vec<SGlyph> {
+    let mut buf = Buffer::new();
+    shape_with_buf(face, dir, text, &mut buf)
+}
+
+fn shape_with_buf(face: &Face, dir: Dir, text: &str, buf: &mut Buffer) -> Vec<SGlyph> {
     if text.is_empty() {
         return Vec::new();
     }
     let sf = ShaperFont::new(&face.font);
-    let mut buf = Buffer::new();
+    buf.clear();
     buf.push_str(text);
     buf.guess_segment_properties();
     buf.set_language(japanese());
@@ -113,7 +143,7 @@ pub fn shape(face: &Face, dir: Dir, text: &str) -> Vec<SGlyph> {
             &F
         }
     };
-    if harfrust::shape(&sf, &mut buf, ShapeOptions::new().features(features)).is_err() {
+    if harfrust::shape(&sf, buf, ShapeOptions::new().features(features)).is_err() {
         return Vec::new();
     }
     let infos = buf.glyph_infos();

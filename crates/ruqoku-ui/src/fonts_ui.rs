@@ -36,18 +36,27 @@ impl Global for SystemCatalogue {}
 /// unreadable or invalid font files.
 pub fn init_imported_fonts(cx: &mut App) {
     let dir = paths::fonts_dir();
-    let registry = cx.global::<EditorConfig>().engine().fonts.clone();
-    let problems = scan_imported_fonts(&dir, &registry);
-    if problems.is_empty() {
+    if !dir.is_dir() {
         return;
     }
-    let lang = cx.lang();
-    let state = cx.default_global::<SystemCatalogue>();
-    for p in problems {
-        let file = p.path.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-        let msg = lang.t_args("fonts.unreadable_startup", &[("file", &file)]);
-        state.pending_notices.push((msg, true));
-    }
+    let registry = cx.global::<EditorConfig>().engine().fonts.clone();
+    let task = cx.background_executor().spawn(async move { scan_imported_fonts(&dir, &registry) });
+    cx.spawn(async move |cx| {
+        let problems = task.await;
+        let _ = cx.update(|cx| {
+            if !problems.is_empty() {
+                let lang = cx.lang();
+                let state = cx.default_global::<SystemCatalogue>();
+                for p in problems {
+                    let file = p.path.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+                    let msg = lang.t_args("fonts.unreadable_startup", &[("file", &file)]);
+                    state.pending_notices.push((msg, true));
+                }
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 /// Starts a background scan of the OS system-font catalogue.

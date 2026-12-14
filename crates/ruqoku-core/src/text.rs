@@ -3,9 +3,11 @@
 //! Grapheme boundaries come from one place (ICU4X) so that the document
 //! model, counting and the text engine always agree on what a character is.
 
+use std::sync::LazyLock;
+
 use icu_properties::props::{BinaryProperty, Emoji, EmojiPresentation, Script};
 use icu_properties::{CodePointMapData, CodePointSetData};
-use icu_segmenter::{GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, WordSegmenter};
+use icu_segmenter::{GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, WordSegmenter, WordSegmenterBorrowed};
 
 pub const FULLWIDTH_SPACE: char = '\u{3000}';
 pub const BAR: char = '｜';
@@ -25,16 +27,71 @@ fn boundaries_after_start(s: &str) -> impl Iterator<Item = usize> + '_ {
 
 /// Byte offsets of every grapheme-cluster boundary in `s`, including 0 and `s.len()`.
 pub fn grapheme_boundaries(s: &str) -> Vec<usize> {
-    std::iter::once(0).chain(boundaries_after_start(s)).collect()
+    if s.is_empty() {
+        return vec![0];
+    }
+    let mut out = Vec::with_capacity(s.len() / 2 + 2);
+    for (i, c) in s.char_indices() {
+        if !is_simple_grapheme(c) {
+            out.clear();
+            out.push(0);
+            out.extend(boundaries_after_start(s));
+            return out;
+        }
+        out.push(i);
+    }
+    out.push(s.len());
+    out
+}
+
+static WORDS: LazyLock<WordSegmenterBorrowed<'static>> = LazyLock::new(|| WordSegmenter::new_auto(Default::default()));
+
+/// Characters guaranteed by UAX #29 to form standalone single-codepoint
+/// extended grapheme clusters whenever adjacent to another simple character.
+/// Excludes Control/CR/LF, Combining Marks (incl. U+3099/309A, U+FF9E/FF9F),
+/// Variation Selectors, ZWJ/ZWNJ, Regional Indicators, Hangul Jamo,
+/// Extended_Pictographic (incl. U+3030, U+303D), and Indic conjuncts.
+#[inline]
+pub(crate) fn is_simple_grapheme(c: char) -> bool {
+    let u = c as u32;
+    (0x0020..=0x007E).contains(&u)
+        || (0x2010..=0x2027).contains(&u)
+        || (0x2030..=0x203B).contains(&u)
+        || (0x3000..=0x3029).contains(&u)
+        || (0x3031..=0x303C).contains(&u)
+        || (0x303E..=0x3098).contains(&u)
+        || (0x309B..=0x30FF).contains(&u)
+        || (0x4E00..=0x9FFF).contains(&u)
+        || (0xFF01..=0xFF60).contains(&u)
+        || (0xFF61..=0xFF9D).contains(&u)
+}
+
+/// Finds a guaranteed grapheme boundary at or before `off` (typically O(1)
+/// bytes back) so local boundary queries do not scan from byte 0.
+#[inline]
+fn local_anchor(s: &str, off: usize) -> usize {
+    let mut pos = off.min(s.len());
+    while pos > 0 && !s.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    let mut iter = s[..pos].char_indices().rev();
+    let mut prev_simple = s[pos..].chars().next().is_some_and(is_simple_grapheme);
+    while let Some((i, c)) = iter.next() {
+        let simple = is_simple_grapheme(c);
+        if simple && prev_simple {
+            return i + c.len_utf8();
+        }
+        prev_simple = simple;
+    }
+    0
 }
 
 /// Byte offsets of every word boundary in `s`, including 0 and `s.len()`.
-/// The segmenter is built at each call: its constructor is not `const`.
 pub fn word_boundaries(s: &str) -> Vec<usize> {
     if s.is_empty() {
         return vec![0];
     }
-    WordSegmenter::new_auto(Default::default()).segment_str(s).collect()
+    WORDS.segment_str(s).collect()
 }
 
 /// Iterates over the grapheme clusters of `s` as `(start, cluster)`.
@@ -53,17 +110,74 @@ pub fn grapheme_count(s: &str) -> usize {
 
 /// The boundary before `off` (0 at the start; the end of `s` past it).
 pub fn prev_boundary(s: &str, off: usize) -> usize {
-    boundaries_after_start(s).take_while(|&b| b < off).last().unwrap_or(0)
+    if off == 0 {
+        return 0;
+    }
+    if off > s.len() {
+        return s.len();
+    }
+    let mut floored = off;
+    while floored > 0 && !s.is_char_boundary(floored) {
+        floored -= 1;
+    }
+    if floored == off
+        && let Some((i, c)) = s[..off].char_indices().next_back()
+        && is_simple_grapheme(c)
+        && (i == 0 || s[..i].chars().next_back().is_some_and(is_simple_grapheme))
+        && (off == s.len() || s[off..].chars().next().is_some_and(is_simple_grapheme))
+    {
+        return i;
+    }
+    let before_start = if floored > 0 { s[..floored].char_indices().next_back().map_or(0, |(i, _)| i) } else { 0 };
+    let anchor = local_anchor(s, before_start);
+    let rel = off - anchor;
+    let prev = boundaries_after_start(&s[anchor..]).take_while(|&b| b < rel).last().unwrap_or(0);
+    anchor + prev
 }
 
 /// The boundary strictly after `off` (or `s.len()`).
 pub fn next_boundary(s: &str, off: usize) -> usize {
-    boundaries_after_start(s).find(|&b| b > off).unwrap_or(s.len())
+    if off >= s.len() {
+        return s.len();
+    }
+    if s.is_char_boundary(off)
+        && let Some(c) = s[off..].chars().next()
+        && is_simple_grapheme(c)
+    {
+        let next = off + c.len_utf8();
+        if (off == 0 || s[..off].chars().next_back().is_some_and(is_simple_grapheme))
+            && (next == s.len() || s[next..].chars().next().is_some_and(is_simple_grapheme))
+        {
+            return next;
+        }
+    }
+    let anchor = local_anchor(s, off);
+    let rel = off - anchor;
+    match boundaries_after_start(&s[anchor..]).find(|&b| b > rel) {
+        Some(b) => anchor + b,
+        None => s.len(),
+    }
 }
 
 /// Rounds `off` down to a grapheme boundary.
 pub fn floor_boundary(s: &str, off: usize) -> usize {
-    boundaries_after_start(s).take_while(|&b| b <= off).last().unwrap_or(0)
+    if off == 0 {
+        return 0;
+    }
+    let clamped = off.min(s.len());
+    if clamped == s.len() {
+        return s.len();
+    }
+    if s.is_char_boundary(clamped)
+        && s[..clamped].chars().next_back().is_some_and(is_simple_grapheme)
+        && s[clamped..].chars().next().is_some_and(is_simple_grapheme)
+    {
+        return clamped;
+    }
+    let anchor = local_anchor(s, clamped);
+    let rel = clamped - anchor;
+    let found = boundaries_after_start(&s[anchor..]).take_while(|&b| b <= rel).last().unwrap_or(0);
+    anchor + found
 }
 
 #[cfg(test)]
@@ -76,7 +190,20 @@ pub fn ceil_boundary(s: &str, off: usize) -> usize {
 }
 
 pub fn is_boundary(s: &str, off: usize) -> bool {
-    off == 0 || boundaries_after_start(s).take_while(|&b| b <= off).any(|b| b == off)
+    if off == 0 || off == s.len() {
+        return true;
+    }
+    if off > s.len() || !s.is_char_boundary(off) {
+        return false;
+    }
+    if s[..off].chars().next_back().is_some_and(is_simple_grapheme)
+        && s[off..].chars().next().is_some_and(is_simple_grapheme)
+    {
+        return true;
+    }
+    let anchor = local_anchor(s, off);
+    let rel = off - anchor;
+    boundaries_after_start(&s[anchor..]).take_while(|&b| b <= rel).any(|b| b == rel)
 }
 
 /// Kanji: script Han, plus 〆 and ヶ.
@@ -405,5 +532,46 @@ mod tests {
         assert_eq!(utf16_len(s), 4);
         assert_eq!(utf16_to_byte(s, 3), 5);
         assert_eq!(byte_to_utf16(s, 5), 3);
+    }
+
+    #[test]
+    fn simple_grapheme_matches_icu4x() {
+        // Every codepoint marked simple must form its own grapheme cluster when
+        // placed beside any other simple char (tested against representative neighbours).
+        let probes = ['a', 'あ', '漢', '。', '　', '1', '#'];
+        let mut s = String::new();
+        for u in 0u32..=0xFFFF {
+            let Some(c) = char::from_u32(u) else { continue };
+            if !is_simple_grapheme(c) {
+                continue;
+            }
+            s.clear();
+            for &p in &probes {
+                s.push(p);
+                s.push(c);
+            }
+            s.push(c);
+            assert_eq!(
+                grapheme_count(&s),
+                probes.len() * 2 + 1,
+                "U+{u:04X} ({c:?}) joined with a simple neighbour in ICU4X"
+            );
+        }
+        // Mixed complex clusters embedded in simple text must match ICU4X at every byte offset.
+        let mixed = "　東京の空👍🏽a\u{0301}葛\u{E0100}か\u{3099}🇯🇵1\u{FE0F}\u{20E3}おわり。";
+        let b = grapheme_boundaries(mixed);
+        for off in 0..=mixed.len() + 1 {
+            let at = |o: usize| b.binary_search(&o);
+            let floor = match at(off.min(mixed.len())) {
+                Ok(_) => off.min(mixed.len()),
+                Err(i) => b[i - 1],
+            };
+            let prev = b.iter().copied().filter(|&x| x < off).last().unwrap_or(0);
+            let next = b.iter().copied().find(|&x| x > off).unwrap_or(mixed.len());
+            assert_eq!(floor_boundary(mixed, off), floor, "floor {off}");
+            assert_eq!(prev_boundary(mixed, off), prev, "prev {off}");
+            assert_eq!(next_boundary(mixed, off), next, "next {off}");
+            assert_eq!(is_boundary(mixed, off), at(off).is_ok(), "is_boundary {off}");
+        }
     }
 }

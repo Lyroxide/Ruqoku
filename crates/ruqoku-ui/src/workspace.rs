@@ -159,6 +159,7 @@ pub struct Workspace {
     reported: HashSet<&'static str>,
     rescued: HashMap<PathBuf, u64>,
     resizing: bool,
+    restoring: bool,
     window_save: Option<Task<()>>,
     copying: Option<Task<()>>,
     focus_mode: Option<focus_mode::FocusMode>,
@@ -243,7 +244,7 @@ impl Workspace {
                     ws.notices.update(cx, |n, cx| n.hover(false, cx));
                     cx.notify();
                 }
-                ProjectEvent::Counted | ProjectEvent::Loaded(..) => cx.notify(),
+                ProjectEvent::Counted | ProjectEvent::Loaded(..) | ProjectEvent::BatchLoaded(..) => cx.notify(),
                 ProjectEvent::TargetReached(which) => ws.on_target_reached(which, cx),
                 ProjectEvent::HistoryFailed(e) => {
                     let lang = cx.lang();
@@ -312,6 +313,7 @@ impl Workspace {
             reported: HashSet::new(),
             rescued: HashMap::new(),
             resizing: false,
+            restoring: true,
             window_save: None,
             copying: None,
             focus_mode: None,
@@ -325,6 +327,7 @@ impl Workspace {
                 pane.update(cx, |p, cx| p.restore(s, window, cx));
             }
         }
+        ws.restoring = false;
         ws.activated(window, cx);
         ws.restore_focus(window, cx);
         ws.load_report(cx);
@@ -540,7 +543,9 @@ impl Workspace {
                     self.remember_view(pane, cx);
                     self.activated(window, cx);
                 }
-                self.save_state(cx);
+                if !self.restoring {
+                    self.save_state(cx);
+                }
             }
             PaneEvent::SelectionChanged => {
                 if i == self.active {

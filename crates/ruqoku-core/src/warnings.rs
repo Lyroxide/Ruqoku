@@ -18,14 +18,29 @@ impl Warning {
 
 /// Finds every `。` immediately before one of `closing` in paragraph `i`.
 pub fn paragraph_warnings(text: &str, para: usize, closing: &[char], out: &mut Vec<Warning>) {
-    let mut prev: Option<(usize, char)> = None;
-    for (i, c) in text.char_indices() {
-        if let Some((pi, '。')) = prev
-            && closing.contains(&c)
-        {
-            out.push(Warning { para, start: pi, end: pi + '。'.len_utf8() });
+    if closing.is_empty() {
+        return;
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() < 4 {
+        return;
+    }
+    let mut i = 0;
+    let limit = bytes.len() - 3;
+    while i < limit {
+        // '。' in UTF-8 is [0xE3, 0x80, 0x82]. Checking 0x80 first skips
+        // Hiragana (0xE3 0x81..), Katakana (0xE3 0x82..0x83) and Kanji (0xE4..0xE9).
+        if bytes[i + 1] == 0x80 && bytes[i] == 0xE3 && bytes[i + 2] == 0x82 {
+            let after = i + 3;
+            if let Some(c) = text[after..].chars().next()
+                && closing.contains(&c)
+            {
+                out.push(Warning { para, start: i, end: after });
+            }
+            i = after;
+        } else {
+            i += 1;
         }
-        prev = Some((i, c));
     }
 }
 

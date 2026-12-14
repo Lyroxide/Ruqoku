@@ -349,7 +349,13 @@ impl Scanner {
                     let texts = w
                         .kinds
                         .iter()
-                        .filter_map(|k| Some(Reload::new(id.clone(), *k, peek(&dir.join(k.file_name()))?)))
+                        .filter_map(|k| {
+                            let p = dir.join(k.file_name());
+                            if everything && !self.seen.is_tracked(&p) {
+                                return None;
+                            }
+                            Some(Reload::new(id.clone(), *k, peek(&p)?))
+                        })
                         .collect();
                     ItemScan::Present { meta, texts }
                 };

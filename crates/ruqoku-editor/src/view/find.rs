@@ -36,16 +36,18 @@ pub(super) struct Find {
     pub(super) query: FindQuery,
     seen: Vec<(EntityId, u64)>,
     pub(super) matches: Vec<FindMatch>,
+    per_source: Vec<Vec<FindMatch>>,
     paras: HashMap<ParaKey, ParaMatches>,
 }
 
 impl Find {
     fn new(query: FindQuery) -> Self {
-        Find { query, seen: Vec::new(), matches: Vec::new(), paras: HashMap::new() }
+        Find { query, seen: Vec::new(), matches: Vec::new(), per_source: Vec::new(), paras: HashMap::new() }
     }
 
     pub(super) fn invalidate(&mut self) {
         self.seen.clear();
+        self.per_source.clear();
     }
 
     fn search(m: &Matcher, p: &Paragraph) -> ParaMatches {
@@ -81,26 +83,61 @@ impl EditorView {
         if f.seen == seen {
             return;
         }
-        let mut old = std::mem::take(&mut f.paras);
-        let mut matches = Vec::new();
         let within = f.query.within.clone();
-        for (src, s) in self.sources.iter().enumerate() {
-            for (i, p) in s.model.read(cx).doc().paragraphs().iter().enumerate() {
-                let key = ParaKey::new(p);
-                let found = match old.remove(&key) {
-                    Some(found) => found,
-                    None => Find::search(&f.query.matcher, p),
-                };
-                for (r, ruby) in found.iter() {
-                    let (start, end) = (DocPos::new(src, Pos::new(i, r.start)), DocPos::new(src, Pos::new(i, r.end)));
-                    if within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
-                        matches.push(FindMatch { start, end, ruby: *ruby });
+        let same_shape = f.per_source.len() == self.sources.len()
+            && f.seen.len() == seen.len()
+            && f.seen.iter().zip(&seen).all(|((a, _), (b, _))| a == b);
+        if !same_shape {
+            let mut old = std::mem::take(&mut f.paras);
+            f.per_source = Vec::with_capacity(self.sources.len());
+            for (src, s) in self.sources.iter().enumerate() {
+                let mut src_matches = Vec::new();
+                for (i, p) in s.model.read(cx).doc().paragraphs().iter().enumerate() {
+                    let key = ParaKey::new(p);
+                    let found = match old.remove(&key) {
+                        Some(found) => found,
+                        None => Find::search(&f.query.matcher, p),
+                    };
+                    for (r, ruby) in found.iter() {
+                        let (start, end) = (DocPos::new(src, Pos::new(i, r.start)), DocPos::new(src, Pos::new(i, r.end)));
+                        if within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
+                            src_matches.push(FindMatch { start, end, ruby: *ruby });
+                        }
+                    }
+                    f.paras.insert(key, found);
+                }
+                f.per_source.push(src_matches);
+            }
+        } else {
+            // Only re-search the source(s) whose buffer version actually changed.
+            for (src, s) in self.sources.iter().enumerate() {
+                if f.seen[src] == seen[src] {
+                    continue;
+                }
+                let mut src_matches = Vec::new();
+                for (i, p) in s.model.read(cx).doc().paragraphs().iter().enumerate() {
+                    let key = ParaKey::new(p);
+                    let found = f
+                        .paras
+                        .entry(key)
+                        .or_insert_with(|| Find::search(&f.query.matcher, p))
+                        .clone();
+                    for (r, ruby) in found.iter() {
+                        let (start, end) = (DocPos::new(src, Pos::new(i, r.start)), DocPos::new(src, Pos::new(i, r.end)));
+                        if within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
+                            src_matches.push(FindMatch { start, end, ruby: *ruby });
+                        }
                     }
                 }
-                f.paras.insert(key, found);
+                f.per_source[src] = src_matches;
             }
         }
-        f.matches = matches;
+        let total: usize = f.per_source.iter().map(Vec::len).sum();
+        f.matches.clear();
+        f.matches.reserve(total);
+        for sm in &f.per_source {
+            f.matches.extend(sm.iter().cloned());
+        }
         f.seen = seen;
     }
 

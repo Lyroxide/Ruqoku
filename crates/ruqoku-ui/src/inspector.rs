@@ -547,7 +547,7 @@ impl Inspector {
                 self.modified = Some((id.clone(), Some(Timestamp::now())));
                 cx.notify();
             }
-            ProjectEvent::Counted => cx.notify(),
+            ProjectEvent::Counted | ProjectEvent::Loaded(..) | ProjectEvent::BatchLoaded(..) => cx.notify(),
             ProjectEvent::SnapshotTaken(id, _) if self.one() == Some(id) => self.list_snapshots(window, cx),
             ProjectEvent::ThumbnailDone(id) | ProjectEvent::PictureChanged(id) if self.one() == Some(id) => cx.notify(),
             _ => {}

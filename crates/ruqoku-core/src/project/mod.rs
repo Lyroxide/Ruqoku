@@ -413,18 +413,20 @@ impl Project {
         dir.join(MANIFEST).is_file().then_some(dir)
     }
 
-    fn verify_manifest_compatible(root: &Path, lang: Lang) -> Result<(), OpenError> {
-        Manifest::from_toml(&fs::read_to_string(root.join(MANIFEST))?, lang)?;
-        Ok(())
+    fn read_and_verify_manifest(root: &Path, lang: Lang) -> Result<(Manifest, Vec<u8>, fs::Metadata), OpenError> {
+        let mpath = root.join(MANIFEST);
+        let (bytes, meta) = fsx::read_with_meta(&mpath)?;
+        let manifest = Manifest::from_toml(&String::from_utf8_lossy(&bytes), lang)?;
+        Ok((manifest, bytes, meta))
     }
 
     /// Opens a project, acquiring the single-writer lock. What
     /// loading repairs is named in `lang`.
     pub fn open(path: &Path, force_lock: bool, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        Self::verify_manifest_compatible(&root, lang)?;
+        let verified = Self::read_and_verify_manifest(&root, lang)?;
         let lock = lock::acquire(&root.join(".ruqoku").join("lock"), force_lock)?;
-        let mut p = Self::load(root, SaveQueue::new(), lang)?;
+        let mut p = Self::load(root, SaveQueue::new(), lang, Some(verified))?;
         p._lock = Some(lock);
         Ok(p)
     }
@@ -436,14 +438,21 @@ impl Project {
 
     fn open_unlocked_with(path: &Path, queue: SaveQueue, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        Self::verify_manifest_compatible(&root, lang)?;
-        Self::load(root, queue, lang)
+        let verified = Self::read_and_verify_manifest(&root, lang)?;
+        Self::load(root, queue, lang, Some(verified))
     }
 
-    fn load(root: PathBuf, queue: SaveQueue, lang: Lang) -> Result<Project, OpenError> {
+    fn load(
+        root: PathBuf,
+        queue: SaveQueue,
+        lang: Lang,
+        verified_manifest: Option<(Manifest, Vec<u8>, fs::Metadata)>,
+    ) -> Result<Project, OpenError> {
         let mut items: HashMap<ItemId, Item> = HashMap::new();
         let mut repairs = Vec::new();
-        for r in journal::recover(&root) {
+        let recovered = journal::recover(&root);
+        let journal_ran = !recovered.is_empty();
+        for r in recovered {
             let kind = match r.outcome {
                 RecoveryOutcome::Completed => RepairKind::OperationCompleted,
                 RecoveryOutcome::RolledBack => RepairKind::OperationRolledBack,
@@ -453,9 +462,18 @@ impl Project {
         }
         let seen = queue.fingerprints().clone();
         let mpath = root.join(MANIFEST);
-        let (mbytes, mmeta) = fsx::read_with_meta(&mpath)?;
-        let manifest = Manifest::from_toml(&String::from_utf8_lossy(&mbytes), lang)?;
-        seen.note_read(&mpath, Some((&mbytes, &mmeta)));
+        let manifest = match verified_manifest {
+            Some((manifest, mbytes, mmeta)) if !journal_ran => {
+                seen.note_read(&mpath, Some((&mbytes, &mmeta)));
+                manifest
+            }
+            _ => {
+                let (mbytes, mmeta) = fsx::read_with_meta(&mpath)?;
+                let manifest = Manifest::from_toml(&String::from_utf8_lossy(&mbytes), lang)?;
+                seen.note_read(&mpath, Some((&mbytes, &mmeta)));
+                manifest
+            }
+        };
         let cpath = root.join(COLLECTIONS);
         let collections = if fsx::is_redirection(&cpath) {
             repairs.push(Repair { item: COLLECTIONS.to_string(), kind: RepairKind::CollectionsUnreadable });
@@ -494,44 +512,107 @@ impl Project {
         let items_dir = root.join("items");
         fsx::remove_stale_temps(&root);
         if let Ok(rd) = fs::read_dir(&items_dir) {
+            let mut candidates: Vec<(PathBuf, String, ItemId)> = Vec::new();
             for e in rd.flatten() {
-                let path = e.path();
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with('.') {
                     continue;
                 }
-                if fsx::is_redirection(&path) {
-                    repairs.push(Repair { item: name.clone(), kind: RepairKind::Redirection });
-                    continue;
-                }
-                if !path.is_dir() {
+                let path = e.path();
+                let is_dir = match e.file_type() {
+                    Ok(ft) if ft.is_symlink() => {
+                        repairs.push(Repair { item: name, kind: RepairKind::Redirection });
+                        continue;
+                    }
+                    #[cfg(not(windows))]
+                    Ok(ft) => ft.is_dir(),
+                    _ => {
+                        if fsx::is_redirection(&path) {
+                            repairs.push(Repair { item: name, kind: RepairKind::Redirection });
+                            continue;
+                        }
+                        path.is_dir()
+                    }
+                };
+                if !is_dir {
                     continue;
                 }
                 let Some(id) = ItemId::parse(&name) else {
                     repairs.push(Repair { item: name, kind: RepairKind::InvalidName });
                     continue;
                 };
-                fsx::remove_stale_temps(&path);
-                if fsx::is_empty_dir(&path) {
-                    continue;
+                candidates.push((path, name, id));
+            }
+
+            enum LoadedItem {
+                Empty,
+                Ok { id: ItemId, name: String, item: Item, mismatch: bool },
+                Unreadable { id: ItemId, name: String },
+            }
+
+            let load_one = |seen: &Fingerprints, path: PathBuf, name: String, id: ItemId| -> LoadedItem {
+                if fsx::clean_stale_temps(&path) {
+                    return LoadedItem::Empty;
                 }
-                let meta = path.join("item.toml");
-                let parsed = if fsx::is_redirection(&meta) {
-                    Err("redirection".to_string())
-                } else {
-                    fsx::read_with_meta(&meta).map_err(|e| e.to_string()).and_then(|(bytes, m)| {
-                        seen.note_read(&meta, Some((&bytes, &m)));
-                        rescan::from_disk(&id, &String::from_utf8_lossy(&bytes)).map_err(|()| "unreadable".to_string())
-                    })
-                };
-                match parsed {
-                    Ok((it, mismatch)) => {
+                let meta_path = path.join("item.toml");
+                if fsx::is_redirection(&meta_path) {
+                    return LoadedItem::Unreadable { id, name };
+                }
+                match fsx::read_with_meta(&meta_path) {
+                    Ok((bytes, meta)) => {
+                        seen.note_read(&meta_path, Some((&bytes, &meta)));
+                        match rescan::from_disk(&id, &String::from_utf8_lossy(&bytes)) {
+                            Ok((item, mismatch)) => LoadedItem::Ok { id, name, item, mismatch },
+                            Err(()) => LoadedItem::Unreadable { id, name },
+                        }
+                    }
+                    Err(_) => LoadedItem::Unreadable { id, name },
+                }
+            };
+
+            let threads = if candidates.len() >= 64 {
+                std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8))
+            } else {
+                1
+            };
+            let loaded: Vec<LoadedItem> = if threads == 1 {
+                candidates.into_iter().map(|(p, n, id)| load_one(&seen, p, n, id)).collect()
+            } else {
+                let chunk_size = candidates.len().div_ceil(threads);
+                let mut chunks: Vec<Vec<(PathBuf, String, ItemId)>> = Vec::with_capacity(threads);
+                let mut iter = candidates.into_iter();
+                loop {
+                    let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    chunks.push(chunk);
+                }
+                let seen_ref = &seen;
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = chunks
+                        .into_iter()
+                        .map(|chunk| {
+                            s.spawn(move || {
+                                chunk.into_iter().map(|(p, n, id)| load_one(seen_ref, p, n, id)).collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+                })
+            };
+
+            items.reserve(loaded.len());
+            for entry in loaded {
+                match entry {
+                    LoadedItem::Empty => {}
+                    LoadedItem::Ok { id, name, item, mismatch } => {
                         if mismatch {
                             repairs.push(Repair { item: name, kind: RepairKind::IdMismatch });
                         }
-                        items.insert(id, it);
+                        items.insert(id, item);
                     }
-                    Err(_) => {
+                    LoadedItem::Unreadable { id, name } => {
                         unreadable.push(id);
                         repairs.push(Repair { item: name, kind: RepairKind::UnreadableMetadata });
                     }
