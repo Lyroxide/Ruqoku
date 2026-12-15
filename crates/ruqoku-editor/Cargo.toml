@@ -18,7 +18,7 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 # Inflates Aozora Bunko's EPUBs for the continuous bench.
 miniz_oxide.workspace = true
 
