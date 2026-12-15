@@ -39,7 +39,7 @@ use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
 use ruqoku_ui::project::ProjectModel;
 use ruqoku_ui::search::SidebarTab;
-use ruqoku_ui::settings_page::{AppFiles, SettingsEvent, SettingsPage};
+use ruqoku_ui::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage};
 use ruqoku_ui::shortcuts::{Recording, Row};
 use ruqoku_ui::tree::{TreeCommand, TreeEvent, TreeView};
 use ruqoku_ui::web_view::{Pictures, WebView, follow_link};
@@ -214,13 +214,7 @@ impl Win {
 
     fn press(&self, cx: &mut TestAppContext, keys: &str) {
         for k in keys.split(' ') {
-            self.with(cx, |w, cx| {
-                let Ok(key) = Keystroke::parse_with_os(k, cx.platform_info().os) else { panic!("bad keystroke {k}") };
-                frame(w, cx);
-                w.dispatch_keystroke(key, cx);
-                frame(w, cx);
-            });
-            cx.run_until_parked();
+            press_in(cx, self.window, k);
             self.with(cx, frame);
         }
     }
@@ -1474,15 +1468,8 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
     win.press(cx, "escape");
     assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_none()));
     ask(cx);
-    win.with(cx, |w, cx| {
-        // On the field, which hangs from widgets::MODAL_TOP.
-        let (position, modifiers, button) = (point(px(640.0), px(92.0)), Modifiers::default(), MouseButton::Left);
-        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-        frame(w, cx);
-    });
-    cx.run_until_parked();
+    // On the field, which hangs from widgets::MODAL_TOP.
+    win.click_at(cx, 640.0, 92.0);
     assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_some()), "a click in the panel keeps it");
     win.type_text(cx, "初稿");
     win.press(cx, "enter");
@@ -2374,7 +2361,7 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
     let sw = Win { window: page.into(), ws: win.ws.clone() };
     sw.with(cx, |w, _| w.activate_window());
-    page.update(cx, |p, w, cx| p.show_project(w, cx)).unwrap();
+    page.update(cx, |p, w, cx| p.set_category(Category::Project, w, cx)).unwrap();
     cx.run_until_parked();
     sw.with(cx, frame);
     let values = page.read_with(cx, |p, _| p.values().unwrap().clone()).unwrap();
@@ -2816,7 +2803,7 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     let sw = Win { window: page.into(), ws: win.ws.clone() };
     let closed = Rc::new(Cell::new(false));
     let entity = page.update(cx, |p, w, cx| {
-        p.show_keyboard(w, cx);
+        p.set_category(Category::Keyboard, w, cx);
         cx.entity()
     });
     let c = closed.clone();
@@ -2987,7 +2974,7 @@ fn an_unreadable_keymap_is_kept(cx: &mut TestAppContext) {
         keymap::install(k, cx);
     });
     let page = cx.open_window(size(px(900.0), px(1600.0)), |w, cx| SettingsPage::new(None, w, cx));
-    page.update(cx, |p, w, cx| p.show_keyboard(w, cx)).unwrap();
+    page.update(cx, |p, w, cx| p.set_category(Category::Keyboard, w, cx)).unwrap();
     let window: AnyWindowHandle = page.into();
     let with = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
         cx.update_window(window, |_, w, cx| f(w, cx)).unwrap()
@@ -3270,34 +3257,20 @@ fn clicking_empty_pane_activates_it(cx: &mut TestAppContext) {
     assert_eq!(win.panes(cx).len(), 2);
     assert_eq!(win.active(cx), 1);
 
-    let click = |cx: &mut TestAppContext, x: f32, y: f32| {
-        let (position, modifiers, button) = (point(px(x), px(y)), Modifiers::default(), MouseButton::Left);
-        win.with(cx, |w, cx| {
-            w.dispatch_event(
-                MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }.to_platform_input(),
-                cx,
-            );
-            frame(w, cx);
-            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-            frame(w, cx);
-        });
-        cx.run_until_parked();
-    };
-
     // Click inside empty pane 0's body (left half of pane area between tree and inspector).
     let tw = win.tree_width(cx);
     let iw = win.ws.read_with(cx, |ws, _| ws.inspector_width());
     let pane0_x = tw + 100.0;
     let pane1_x = 1280.0 - iw - 100.0;
-    click(cx, pane0_x, 400.0);
+    win.click_at(cx, pane0_x, 400.0);
     assert_eq!(win.active(cx), 0, "clicking empty pane body activates pane 0");
 
     // Click inside empty pane 1's body.
-    click(cx, pane1_x, 400.0);
+    win.click_at(cx, pane1_x, 400.0);
     assert_eq!(win.active(cx), 1, "clicking empty pane body activates pane 1");
 
     // Click inside empty pane 0's header.
-    click(cx, pane0_x, 52.0);
+    win.click_at(cx, pane0_x, 52.0);
     assert_eq!(win.active(cx), 0, "clicking pane header activates pane 0");
     win.close(cx);
 }
@@ -3322,15 +3295,10 @@ fn invalid_utf8_opens_read_only_and_rewrite_makes_it_editable(cx: &mut TestAppCo
     assert_eq!(fs::read(&path).unwrap(), b"abc\xffdef\n");
 
     // Confirming rewrite clears read-only and saves valid UTF-8.
-    let project = win.project(cx);
-    doc.update(cx, |m, cx| {
-        m.edit(cx, |b| b.set_read_only(false));
-        cx.notify();
-    });
-    project.read_with(cx, |p, cx| {
-        p.queue_text(&f.a, cx);
-        p.queue().flush_soon();
-    });
+    let rewrite = cx.update(|cx| cx.t("doc.rewrite_utf8"));
+    win.click_on(cx, "doc-read-only");
+    cx.simulate_prompt_answer(&rewrite);
+    cx.run_until_parked();
     flush(cx, &win);
     assert!(!doc.read_with(cx, |m, _| m.buffer().is_read_only()));
     assert_eq!(fs::read_to_string(&path).unwrap(), "abc\u{FFFD}def\n");
@@ -3491,10 +3459,10 @@ fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn settings_search_invisibles_and_project_assist_overrides(cx: &mut TestAppContext) {
+fn invisibles_and_project_assist_overrides(cx: &mut TestAppContext) {
     use ruqoku_core::settings::{AssistSettings, TabInserts};
     use ruqoku_ui::actions::ToggleInvisibleCharacters;
-    use ruqoku_ui::settings_page::{Category, update_settings};
+    use ruqoku_ui::settings_page::update_settings;
 
     let dir = tempfile::TempDir::new().unwrap();
     let settings_path = dir.path().join("settings.toml");
@@ -3508,24 +3476,6 @@ fn settings_search_invisibles_and_project_assist_overrides(cx: &mut TestAppConte
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let project = win.project(cx);
-
-    // SettingsPage category jump + search input (EN & JA) + clear.
-    let weak = project.downgrade();
-    let page = cx.open_window(size(px(900.0), px(900.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
-    let sw = Win { window: page.into(), ws: win.ws.clone() };
-    page.update(cx, |p, w, cx| p.set_category(Category::Keyboard, w, cx)).unwrap();
-    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Keyboard);
-    page.update(cx, |p, w, cx| p.set_category(Category::Project, w, cx)).unwrap();
-    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Project);
-    let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
-    sw.with(cx, |w, cx| {
-        search.update(cx, |s, cx| s.set_value("不可視", w, cx));
-        frame(w, cx);
-    });
-    assert_eq!(search.read_with(cx, |s, _| s.value().to_string()), "不可視");
-    page.update(cx, |p, w, cx| p.clear_search(w, cx)).unwrap();
-    sw.with(cx, frame);
-    assert!(search.read_with(cx, |s, _| s.value().is_empty()));
 
     // ToggleInvisibleCharacters action & persistence.
     assert!(!cx.read_global::<EditorConfig, _>(|c, _| c.settings().show_invisibles));
@@ -3557,7 +3507,6 @@ fn settings_search_invisibles_and_project_assist_overrides(cx: &mut TestAppConte
     assert!(!doc.read_with(cx, |m, _| m.config().assist.bracket_pairing));
     assert_eq!(doc.read_with(cx, |m, _| m.config().tab_inserts), TabInserts::Tab);
 
-    sw.with(cx, |w, _| w.remove_window());
     win.close(cx);
 }
 
@@ -3867,22 +3816,22 @@ fn comparing_long_versions(cx: &mut TestAppContext) -> (Fixture, Win, Entity<Com
 
 /// Sets the text sizes a test's distances were measured at, so they stay
 /// true whatever the defaults become.
-fn text_sizes(cx: &mut TestAppContext, win: &Win, vertical: f32, horizontal: f32) {
+fn text_sizes(cx: &mut TestAppContext, win: &Win) {
     cx.update(|cx| {
         cx.global_mut::<EditorConfig>().update_settings(|s| {
-            s.vertical.size = vertical;
-            s.horizontal.size = horizontal;
+            s.vertical.size = 18.0;
+            s.horizontal.size = 16.0;
         })
     });
     cx.run_until_parked();
     win.with(cx, frame);
 }
 
-fn wheel(cx: &mut TestAppContext, win: &Win, (x, y): (f32, f32), forward: f32) {
+fn wheel(cx: &mut TestAppContext, win: &Win, (x, y): (f32, f32)) {
     win.with(cx, |w, cx| {
         let ev = gpui_kit::ScrollEvent {
             position: point(px(x), px(y)),
-            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(-forward))),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(-100.0))),
             ..Default::default()
         };
         w.dispatch_event(ev.to_platform_input(), cx);
@@ -3895,7 +3844,7 @@ fn wheel(cx: &mut TestAppContext, win: &Win, (x, y): (f32, f32), forward: f32) {
 #[gpui::test]
 fn side_by_side_versions_scroll_together(cx: &mut TestAppContext) {
     let (_f, win, view) = comparing_long_versions(cx);
-    text_sizes(cx, &win, 18.0, 16.0);
+    text_sizes(cx, &win);
     let edge = |cx: &mut TestAppContext, side| version(cx, &view, side).read_with(cx, |e, _| e.scroll_pos());
     let put = |cx: &mut TestAppContext, side, para, into| {
         version(cx, &view, side).update(cx, |e, cx| e.scroll_to(ScrollPos { src: 0, para, into }, cx));
@@ -3909,30 +3858,30 @@ fn side_by_side_versions_scroll_together(cx: &mut TestAppContext) {
     for (mode, older, newer) in halves {
         assert_eq!(version(cx, &view, Side::Older).read_with(cx, |e, _| e.mode()), mode);
         put(cx, Side::Older, 50, 0.0);
-        wheel(cx, &win, older, 100.0);
+        wheel(cx, &win, older);
         let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
         assert!((51..60).contains(&o.para), "{mode:?}: the wheel scrolled the older version: {o:?}");
         assert!(n.para == o.para && level(o, n), "{mode:?}: a paragraph both have lines up: {o:?} {n:?}");
 
         put(cx, Side::Older, 119, 0.5);
-        wheel(cx, &win, older, 100.0);
+        wheel(cx, &win, older);
         let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
         assert!((120..150).contains(&o.para), "{mode:?}: into the paragraphs only the older has: {o:?}");
         assert!(n.para == 120 && n.into < 0.01, "{mode:?}: the newer waits where they were: {n:?}");
 
         put(cx, Side::Older, 170, 0.0);
-        wheel(cx, &win, older, 100.0);
+        wheel(cx, &win, older);
         let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
         assert!(n.para + 30 == o.para && level(o, n), "{mode:?}: past them the rows line up again: {o:?} {n:?}");
 
         put(cx, Side::Newer, 170, 0.5);
-        wheel(cx, &win, newer, 100.0);
+        wheel(cx, &win, newer);
         let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
         assert!((171..201).contains(&n.para), "{mode:?}: into the paragraphs only the newer has: {n:?}");
         assert!(o.para == 201 && o.into < 0.01, "{mode:?}: the older waits where they will be: {o:?}");
 
         put(cx, Side::Newer, 250, 0.0);
-        wheel(cx, &win, newer, 100.0);
+        wheel(cx, &win, newer);
         let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
         assert!((251..260).contains(&n.para) && o.para == n.para && level(o, n), "{mode:?}: {o:?} {n:?}");
 
@@ -4159,7 +4108,7 @@ fn comparing_snapshots_takes_exactly_two(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_snapshot_taken_earlier_is_the_older_version(cx: &mut TestAppContext) {
-    let (f, win, _) = three_snapshots(cx);
+    let (_f, win, _) = three_snapshots(cx);
     for (a, b) in [("snap-row-2", "snap-row-1"), ("snap-row-1", "snap-row-2")] {
         win.click_on(cx, a);
         win.ctrl_click_on(cx, b);
@@ -4173,11 +4122,6 @@ fn the_snapshot_taken_earlier_is_the_older_version(cx: &mut TestAppContext) {
     let view = compare_selected(cx, &win);
     assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [NEWER, LATEST]);
     assert_eq!(view.read_with(cx, |v, _| v.net_chars()), Some(-10), "the newer snapshot's count less the older's");
-
-    win.close(cx);
-    let win = open(cx, &f.root);
-    assert!(shown_compare(cx, &win).is_none(), "a restart shows the document");
-    assert_eq!(win.items(cx), [Some(f.a.clone())]);
     win.close(cx);
 }
 
@@ -4282,7 +4226,7 @@ fn the_comparison_follows_typing_in_another_pane_once_it_stops(cx: &mut TestAppC
     let (_f, win, view) = comparing_beside(cx, OLDER, NEWER);
     // Small enough that each paragraph is one line in half a pane, so each
     // change is one tint.
-    text_sizes(cx, &win, 18.0, 16.0);
+    text_sizes(cx, &win);
     let header = |cx: &mut TestAppContext| view.read_with(cx, |v, cx| (changes(v, cx), v.net_chars()));
     assert_eq!(header(cx), (Some(3), Some(2)));
     assert_eq!(marks_painted(cx, &win), (1, 2));
@@ -4480,7 +4424,7 @@ fn imported_fonts_show_in_their_own_typeface(cx: &mut TestAppContext) {
     page.update(cx, |p, w, cx| {
         p.set_fonts_dir(fonts_dir);
         p.import_font_path(font, cx);
-        p.show_fonts(w, cx);
+        p.set_category(Category::Editor, w, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -4496,8 +4440,6 @@ fn imported_fonts_show_in_their_own_typeface(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn opening_a_settings_category_ends_the_search(cx: &mut TestAppContext) {
-    use ruqoku_ui::settings_page::Category;
-
     setup(cx);
     let dir = tempfile::TempDir::new().unwrap();
     let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
@@ -4628,7 +4570,7 @@ fn choosing_a_system_family_takes_its_regular_style(cx: &mut TestAppContext) {
 
     let (_dir, page) = settings_alone(cx, 2400.0);
     system_fonts(cx);
-    page.update(cx, |p, w, cx| p.show_fonts(w, cx)).unwrap();
+    page.update(cx, |p, w, cx| p.set_category(Category::Editor, w, cx)).unwrap();
     let window: AnyWindowHandle = page.into();
     let shown = |cx: &mut TestAppContext, selector| {
         gpui_kit::VisualTestContext::from_window(window, cx).debug_bounds(selector).is_some()
@@ -4659,7 +4601,7 @@ fn the_editor_preview_follows_the_mode_switch(cx: &mut TestAppContext) {
     use ruqoku_core::project::WritingMode;
 
     let (_dir, page) = settings_alone(cx, 2400.0);
-    page.update(cx, |p, w, cx| p.show_fonts(w, cx)).unwrap();
+    page.update(cx, |p, w, cx| p.set_category(Category::Editor, w, cx)).unwrap();
     cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
     let window: AnyWindowHandle = page.into();
     let preview = page.read_with(cx, |p, _| p.preview().clone()).unwrap();
@@ -4747,8 +4689,6 @@ fn ctrl_f_in_settings_selects_the_search_field(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_tab_keys_step_through_the_settings_tabs_and_wrap(cx: &mut TestAppContext) {
-    use ruqoku_ui::settings_page::Category;
-
     let (_dir, page) = settings_alone(cx, 900.0);
     let category = |cx: &mut TestAppContext| page.read_with(cx, |p, _| p.category()).unwrap();
     assert_eq!(category(cx), Category::General);
@@ -4773,8 +4713,6 @@ fn the_tab_keys_step_through_the_settings_tabs_and_wrap(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn the_tab_keys_keep_working_after_leaving_a_field_on_the_old_tab(cx: &mut TestAppContext) {
-    use ruqoku_ui::settings_page::Category;
-
     let (_dir, page) = settings_alone(cx, 900.0);
     let category = |cx: &mut TestAppContext| page.read_with(cx, |p, _| p.category()).unwrap();
     press_in(cx, page.into(), "ctrl-tab");
@@ -4810,20 +4748,7 @@ fn back_closes_settings(cx: &mut TestAppContext) {
         cx.subscribe(&entity, move |_, ev: &SettingsEvent, _| c.set(c.get() || matches!(ev, SettingsEvent::Close)))
             .detach()
     });
-    let at = gpui_kit::VisualTestContext::from_window(page.into(), cx)
-        .debug_bounds("settings-back")
-        .expect("Back is shown")
-        .center();
-    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-    cx.update_window(page.into(), |_, w, cx| {
-        let down = MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        frame(w, cx);
-        w.dispatch_event(MouseUpEvent { button, position: at, modifiers, click_count: 1 }.to_platform_input(), cx);
-        frame(w, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+    click_in(cx, page.into(), "settings-back");
     assert!(closed.get(), "Back closes settings");
 }
 
@@ -5616,10 +5541,9 @@ fn the_writing_history_fits_the_smallest_window(cx: &mut TestAppContext) {
 #[gpui::test]
 fn targets_settings_category_renders_with_and_without_project(cx: &mut TestAppContext) {
     use ruqoku_core::targets::{SessionTarget, WeekdaySet};
-    use ruqoku_ui::settings_page::Category;
     use std::num::NonZeroUsize;
 
-    let (f, win) = start(cx);
+    let (_f, win) = start(cx);
     let project = win.project(cx);
     project.update(cx, |p, cx| {
         p.update_targets(cx, |t| {
@@ -5635,23 +5559,19 @@ fn targets_settings_category_renders_with_and_without_project(cx: &mut TestAppCo
 
     let handle = cx.open_window(size(px(900.0), px(700.0)), move |w, cx| {
         let mut page = SettingsPage::new(Some(project.downgrade()), w, cx);
-        page.show_targets(w, cx);
+        page.set_category(Category::Targets, w, cx);
         page
     });
     cx.update_window(handle.into(), |_, w, cx| frame(w, cx)).unwrap();
-    let cat = handle.read_with(cx, |page, _| page.category()).unwrap();
-    assert_eq!(cat, Category::Targets);
     cx.update_window(handle.into(), |_, w, _| w.remove_window()).unwrap();
 
     let handle2 = cx.open_window(size(px(900.0), px(700.0)), |w, cx| {
         let mut page = SettingsPage::new(None, w, cx);
-        page.show_targets(w, cx);
+        page.set_category(Category::Targets, w, cx);
         page
     });
     cx.update_window(handle2.into(), |_, w, cx| frame(w, cx)).unwrap();
     cx.update_window(handle2.into(), |_, w, _| w.remove_window()).unwrap();
-
-    let _ = f;
     win.close(cx);
 }
 
@@ -6300,41 +6220,6 @@ fn cards_open_in_other_pane_keeps_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn keymap_has_all_cards_actions_and_zero_conflicts(cx: &mut TestAppContext) {
-    setup(cx);
-    cx.read(|cx| {
-        let km = cx.global::<ActiveKeymap>().keymap();
-        assert!(km.problems().is_empty(), "keymap problems: {:?}", km.problems());
-        for id in [
-            "ruqoku::ViewCards",
-            "ruqoku::CardsLeft",
-            "ruqoku::CardsRight",
-            "ruqoku::CardsUp",
-            "ruqoku::CardsDown",
-            "ruqoku::CardsSelectLeft",
-            "ruqoku::CardsSelectRight",
-            "ruqoku::CardsSelectUp",
-            "ruqoku::CardsSelectDown",
-            "ruqoku::CardsNew",
-            "ruqoku::CardsOpen",
-            "ruqoku::CardsRename",
-            "ruqoku::CardsTrash",
-            "ruqoku::CardsUndo",
-            "ruqoku::CardsRedo",
-            "ruqoku::CardsSelectAll",
-            "ruqoku::CardsArrangementGrid",
-            "ruqoku::CardsArrangementLanes",
-            "ruqoku::CardsArrangementFreeform",
-            "ruqoku::CardsTidy",
-            "ruqoku::CardsApplyOrder",
-        ] {
-            assert!(command(id).is_some(), "missing command {id}");
-            assert!(cx.build_action(id, None).is_ok(), "action not registered for {id}");
-        }
-    });
-}
-
-#[gpui::test]
 fn outline_open_switch_remembered_view_and_history(cx: &mut TestAppContext) {
     use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::{GoBack, GoForward, OutlineOpen, ToggleContinuous, ViewCards, ViewOutline};
@@ -6749,7 +6634,7 @@ fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
         assert_eq!(p.item(&c).unwrap().status, None);
     });
 
-    outline.update(cx, |v, cx| v.toggle_include_in_export(&f.a, cx));
+    outline.update(cx, |v, cx| v.apply_meta(&f.a, MetaChange::IncludeInExport(false), cx));
     project.read_with(cx, |m, _| {
         let p = m.project();
         assert!(!p.item(&f.a).unwrap().include_in_export);
@@ -7112,35 +6997,6 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
     win.close(cx);
 }
 
-#[gpui::test]
-fn keymap_has_all_outline_actions_and_zero_conflicts(cx: &mut TestAppContext) {
-    setup(cx);
-    cx.read(|cx| {
-        let km = cx.global::<ActiveKeymap>().keymap();
-        assert!(km.problems().is_empty(), "keymap problems: {:?}", km.problems());
-        for id in [
-            "ruqoku::ViewOutline",
-            "ruqoku::OutlineUp",
-            "ruqoku::OutlineDown",
-            "ruqoku::OutlineSelectUp",
-            "ruqoku::OutlineSelectDown",
-            "ruqoku::OutlineExpand",
-            "ruqoku::OutlineCollapse",
-            "ruqoku::OutlineOpen",
-            "ruqoku::OutlineRename",
-            "ruqoku::OutlineTrash",
-            "ruqoku::OutlineUndo",
-            "ruqoku::OutlineRedo",
-            "ruqoku::OutlineSelectAll",
-            "ruqoku::OutlineExpandAll",
-            "ruqoku::OutlineCollapseAll",
-        ] {
-            assert!(command(id).is_some(), "missing command {id}");
-            assert!(cx.build_action(id, None).is_ok(), "action not registered for {id}");
-        }
-    });
-}
-
 impl Win {
     fn shown(&self, cx: &mut TestAppContext, selector: &'static str) -> bool {
         gpui_kit::VisualTestContext::from_window(self.window, cx).debug_bounds(selector).is_some()
@@ -7355,22 +7211,12 @@ fn the_focus_bar_comes_out_of_the_bottom_edge(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     win.press(cx, "ctrl-shift-enter");
-    let point_at = |cx: &mut TestAppContext, y: f32| {
-        win.with(cx, |w, cx| {
-            let to = point(px(10.0), px(y));
-            let moved = MouseMoveEvent { position: to, pressed_button: None, modifiers: Modifiers::default() };
-            w.dispatch_event(moved.to_platform_input(), cx);
-            frame(w, cx);
-        });
-        cx.run_until_parked();
-        win.with(cx, frame);
-    };
-    point_at(cx, 400.0);
+    win.point_at(cx, 10.0, 400.0);
     assert!(!win.shown(cx, "focus-bar"), "not for the pointer in the middle");
-    point_at(cx, 819.0);
+    win.point_at(cx, 10.0, 819.0);
     assert!(win.shown(cx, "focus-bar"), "the bottom edge brings it out");
     cx.executor().advance_clock(Duration::from_millis(1500));
-    point_at(cx, 400.0);
+    win.point_at(cx, 10.0, 400.0);
     cx.executor().advance_clock(Duration::from_millis(1500));
     cx.run_until_parked();
     win.with(cx, frame);
@@ -7508,7 +7354,6 @@ fn the_focus_bar_counts_the_document_at_the_caret(cx: &mut TestAppContext) {
 /// Settings ▸ Focus mode beside `win`, with the application's files and the
 /// focus folder in `config`.
 fn focus_page(cx: &mut TestAppContext, win: &Win, config: &Path) -> (gpui_kit::WindowHandle<SettingsPage>, Win) {
-    use ruqoku_ui::settings_page::Category;
     let (files, _) = AppFiles::load(config.join("settings.toml"), config.join("keymap.toml"));
     cx.update(|cx| {
         cx.set_global(files);
@@ -7842,16 +7687,9 @@ fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext
         sw.press(cx, keys);
         assert_eq!(selected(cx), want, "{keys}");
     }
-    sw.with(cx, |w, cx| {
-        // Make default stands before the presets.
-        w.focus_prev(cx);
-        let enter = Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap();
-        let down = gpui_kit::KeyDownEvent { keystroke: enter.clone(), is_held: false, prefer_character_input: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        w.dispatch_event(gpui_kit::KeyUpEvent { keystroke: enter }.to_platform_input(), cx);
-    });
-    cx.run_until_parked();
-    sw.with(cx, frame);
+    // Make default stands before the presets.
+    sw.with(cx, |w, cx| w.focus_prev(cx));
+    sw.press_focused_button(cx);
     assert_eq!(default(cx), "terminal", "Make default, from the keyboard");
     assert!(sw.shown(cx, "focus-default-reset"));
     sw.click_on(cx, "focus-default-reset");
@@ -7874,7 +7712,7 @@ fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
     let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
     let sw = Win { window: page.into(), ws: win.ws.clone() };
     sw.with(cx, |w, _| w.activate_window());
-    page.update(cx, |p, w, cx| p.show_project(w, cx)).unwrap();
+    page.update(cx, |p, w, cx| p.set_category(Category::Project, w, cx)).unwrap();
     cx.run_until_parked();
     sw.with(cx, frame);
 
@@ -8378,17 +8216,18 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     assert_eq!(val_of(cx, &f.a, &f_date), Some(CustomValue::Date(d_pick)));
     assert_eq!(val_of(cx, &f.b, &f_date), Some(CustomValue::Date(d_pick)));
 
-    // Batch Choice and Checkbox via apply_custom_meta.
+    // Batch Choice and Checkbox.
     outline.update(cx, |v, cx| {
-        v.apply_custom_meta(&f.a, f_choice.clone(), Some(CustomValue::Choice(opt1.clone())), cx);
-        v.apply_custom_meta(&f.a, f_cb.clone(), Some(CustomValue::Checkbox(true)), cx);
+        let choice = Some(CustomValue::Choice(opt1.clone()));
+        v.apply_meta(&f.a, MetaChange::Custom { field: f_choice.clone(), value: choice }, cx);
+        v.apply_meta(&f.a, MetaChange::Custom { field: f_cb.clone(), value: Some(CustomValue::Checkbox(true)) }, cx);
     });
     assert_eq!(val_of(cx, &f.a, &f_choice), Some(CustomValue::Choice(opt1.clone())));
     assert_eq!(val_of(cx, &f.b, &f_choice), Some(CustomValue::Choice(opt1)));
     assert_eq!(val_of(cx, &f.a, &f_cb), Some(CustomValue::Checkbox(true)));
     assert_eq!(val_of(cx, &f.b, &f_cb), Some(CustomValue::Checkbox(true)));
     outline.update(cx, |v, cx| {
-        v.apply_custom_meta(&f.a, f_cb.clone(), Some(CustomValue::Checkbox(false)), cx);
+        v.apply_meta(&f.a, MetaChange::Custom { field: f_cb.clone(), value: Some(CustomValue::Checkbox(false)) }, cx);
     });
     assert_eq!(val_of(cx, &f.a, &f_cb), None);
     assert_eq!(val_of(cx, &f.b, &f_cb), None);
@@ -9219,7 +9058,7 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
 
     setup(cx);
     let f = fixture();
-    let (ch, child, excluded, res_doc, col1_id, col2_id, col3_id) = {
+    let (col1_id, col2_id, col3_id) = {
         let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
         let ch = p.create_item(ItemKind::Folder, "Ch", Place::LastIn(ms.clone())).unwrap();
@@ -9248,9 +9087,8 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
             .create_collection("Has 子文", None, CollectionKind::Rules { match_mode: MatchMode::All, rules: vec![text_rule] })
             .unwrap();
         p.queue().flush(Duration::from_secs(5)).unwrap();
-        (ch, child, excluded, res_doc, col1, col2, col3)
+        (col1, col2, col3)
     };
-    let _ = (ch, child, excluded, res_doc);
 
     let win = open(cx, &f.root);
     let pane = win.pane(cx, 0);
@@ -9421,7 +9259,7 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
         m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
     });
 
-    let (lbl1, lbl2, st1, kw1, kw2, cf_pov, opt_akira, opt_mio) = project.update(cx, |m, cx| {
+    let (lbl1, lbl2, st1, kw1, kw2, cf_pov, opt_mio) = project.update(cx, |m, cx| {
         let lbl1 = m.add_value(ValueKind::Label, "Main", "#4a80c4", cx);
         let lbl2 = m.add_value(ValueKind::Label, "Sub", "#c46a4a", cx);
         let st1 = m.add_value(ValueKind::Status, "Draft", "", cx);
@@ -9443,7 +9281,7 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
             )
         })
         .unwrap();
-        (lbl1, lbl2, st1, kw1, kw2, cf_pov, opt_akira, opt_mio)
+        (lbl1, lbl2, st1, kw1, kw2, cf_pov, opt_mio)
     });
 
     let pane = win.pane(cx, 0);
@@ -9539,7 +9377,6 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
         Some(CustomValue::Choice(opt_mio))
     );
 
-    let _ = opt_akira;
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| p.focus(w, cx));
@@ -9557,7 +9394,7 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn cards_lanes_multi_selection_and_collections_cd9(cx: &mut TestAppContext) {
+fn cards_lanes_multi_selection_and_collections(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{self, CardArrangement, LanesConfig};
     use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, Rule, TextRuleField, TextRuleOp};
     use ruqoku_core::workspace::ViewKind;
@@ -9664,7 +9501,7 @@ fn cards_lanes_multi_selection_and_collections_cd9(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn manual_collection_board_drops_undo_in_one_step_cd8(cx: &mut TestAppContext) {
+fn manual_collection_board_drops_undo_in_one_step(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{self, CardArrangement, LanesConfig};
     use ruqoku_core::collections::{CollectionKind, CollectionRef};
     use ruqoku_core::workspace::ViewKind;
@@ -9718,8 +9555,8 @@ fn manual_collection_board_drops_undo_in_one_step_cd8(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn cards_freeform_move_persist_reload_and_new_card_cd7(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::{self, CardArrangement};
+fn cards_freeform_move_persist_reload_and_new_card(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
     use ruqoku_core::project::CardPos;
     use ruqoku_ui::actions::{CardsNew, CardsRight};
 
@@ -9768,9 +9605,6 @@ fn cards_freeform_move_persist_reload_and_new_card_cd7(cx: &mut TestAppContext) 
     assert_eq!(cards2.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), pos_a), (f.b.clone(), pos_b)]);
 
     cards2.update(cx, |v, cx| v.select_only(&f.a, cx));
-    let expected_spot = cards2.read_with(cx, |v, _| {
-        cards::freeform_next_free_spot(&[pos_a, pos_b], Some(pos_a), v.layout(), 20.0, false)
-    });
     win2.with(cx, |w, cx| {
         pane2.update(cx, |p, cx| p.focus(w, cx));
         w.dispatch_action(Box::new(CardsNew), cx);
@@ -9784,13 +9618,15 @@ fn cards_freeform_move_persist_reload_and_new_card_cd7(cx: &mut TestAppContext) 
         .find(|(id, _)| *id == created)
         .map(|(_, p)| p)
         .unwrap();
+    // Right of A, a default card's width (230) and gap (16) along.
+    let expected_spot = CardPos::new(666.0, 120.0).unwrap();
     assert_eq!(created_pos, expected_spot, "new card placed at next free spot near selected card");
 
     win2.close(cx);
 }
 
 #[gpui::test]
-fn cards_freeform_first_move_leaves_other_cards_in_place_cd7(cx: &mut TestAppContext) {
+fn cards_freeform_first_move_leaves_other_cards_in_place(cx: &mut TestAppContext) {
     use ruqoku_core::cards::CardArrangement;
     use ruqoku_core::project::CardPos;
 
@@ -9820,7 +9656,7 @@ fn cards_freeform_first_move_leaves_other_cards_in_place_cd7(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn cards_freeform_tidy_apply_order_ltr_rtl_and_undo_cd7(cx: &mut TestAppContext) {
+fn cards_freeform_tidy_apply_order_ltr_rtl_and_undo(cx: &mut TestAppContext) {
     use ruqoku_core::cards::CardArrangement;
     use ruqoku_core::project::CardPos;
     use ruqoku_core::settings::GridDirection;

@@ -2259,6 +2259,7 @@ impl Pane {
             .when(read_only, |d| {
                 d.child(
                     widgets::text_button("doc-read-only", lang.t("doc.read_only"))
+                        .debug_selector(|| "doc-read-only".into())
                         .ui_small()
                         .text_color(c.warning)
                         .aria_description(lang.t("doc.rewrite_utf8"))

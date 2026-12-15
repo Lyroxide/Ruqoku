@@ -1056,11 +1056,6 @@ impl OutlineView {
         cx.notify();
     }
 
-    pub fn toggle_include_in_export(&mut self, anchor: &ItemId, cx: &mut Context<Self>) {
-        let next = self.project.read(cx).project().item(anchor).is_some_and(|it| !it.include_in_export);
-        self.apply_meta(anchor, MetaChange::IncludeInExport(next), cx);
-    }
-
     pub fn start_title_edit(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(false, window, cx);
         let targets = self.batch_targets(id, cx);
@@ -1174,16 +1169,6 @@ impl OutlineView {
         self.apply_meta_to(&targets, MetaChange::AddKeyword(kw_id), cx);
         input.update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
-    }
-
-    pub fn apply_custom_meta(
-        &mut self,
-        anchor: &ItemId,
-        field: String,
-        value: Option<CustomValue>,
-        cx: &mut Context<Self>,
-    ) {
-        self.apply_meta(anchor, MetaChange::Custom { field, value }, cx);
     }
 
     pub fn start_custom_text_edit(

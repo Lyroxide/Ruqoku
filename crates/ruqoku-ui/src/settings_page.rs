@@ -642,22 +642,6 @@ impl SettingsPage {
         self.show(category, window, cx);
     }
 
-    pub fn show_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Category::Project, window, cx);
-    }
-
-    pub fn show_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Category::Keyboard, window, cx);
-    }
-
-    pub fn show_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Category::Editor, window, cx);
-    }
-
-    pub fn show_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Category::Targets, window, cx);
-    }
-
     pub fn font_search(&self) -> &Entity<InputState> {
         &self.font_search
     }
@@ -828,7 +812,7 @@ impl SettingsPage {
         &self.search
     }
 
-    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
     }
