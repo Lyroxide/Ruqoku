@@ -261,13 +261,8 @@ pub fn create_dir_durable(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes leftover temporary files of interrupted writes in `dir`.
-pub fn remove_stale_temps(dir: &Path) {
-    let _ = clean_stale_temps(dir);
-}
-
-/// Removes leftover temporary files in `dir` in a single directory scan,
-/// returning `true` if `dir` is now empty.
+/// Removes leftover temporary files of interrupted writes in `dir` in a
+/// single directory scan, returning `true` if `dir` is now empty.
 pub fn clean_stale_temps(dir: &Path) -> bool {
     let Ok(rd) = fs::read_dir(dir) else { return false };
     let mut has_remaining = false;

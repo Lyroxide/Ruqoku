@@ -426,7 +426,7 @@ impl Project {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
         let verified = Self::read_and_verify_manifest(&root, lang)?;
         let lock = lock::acquire(&root.join(".ruqoku").join("lock"), force_lock)?;
-        let mut p = Self::load(root, SaveQueue::new(), lang, Some(verified))?;
+        let mut p = Self::load(root, SaveQueue::new(), lang, verified)?;
         p._lock = Some(lock);
         Ok(p)
     }
@@ -439,14 +439,14 @@ impl Project {
     fn open_unlocked_with(path: &Path, queue: SaveQueue, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
         let verified = Self::read_and_verify_manifest(&root, lang)?;
-        Self::load(root, queue, lang, Some(verified))
+        Self::load(root, queue, lang, verified)
     }
 
     fn load(
         root: PathBuf,
         queue: SaveQueue,
         lang: Lang,
-        verified_manifest: Option<(Manifest, Vec<u8>, fs::Metadata)>,
+        verified: (Manifest, Vec<u8>, fs::Metadata),
     ) -> Result<Project, OpenError> {
         let mut items: HashMap<ItemId, Item> = HashMap::new();
         let mut repairs = Vec::new();
@@ -462,55 +462,43 @@ impl Project {
         }
         let seen = queue.fingerprints().clone();
         let mpath = root.join(MANIFEST);
-        let manifest = match verified_manifest {
-            Some((manifest, mbytes, mmeta)) if !journal_ran => {
-                seen.note_read(&mpath, Some((&mbytes, &mmeta)));
-                manifest
-            }
-            _ => {
-                let (mbytes, mmeta) = fsx::read_with_meta(&mpath)?;
-                let manifest = Manifest::from_toml(&String::from_utf8_lossy(&mbytes), lang)?;
-                seen.note_read(&mpath, Some((&mbytes, &mmeta)));
-                manifest
-            }
+        let (manifest, mbytes, mmeta) = if journal_ran {
+            let (bytes, meta) = fsx::read_with_meta(&mpath)?;
+            (Manifest::from_toml(&String::from_utf8_lossy(&bytes), lang)?, bytes, meta)
+        } else {
+            verified
         };
+        seen.note_read(&mpath, Some((&mbytes, &mmeta)));
         let cpath = root.join(COLLECTIONS);
         let collections = if fsx::is_redirection(&cpath) {
-            repairs.push(Repair { item: COLLECTIONS.to_string(), kind: RepairKind::CollectionsUnreadable });
-            CollectionsFile::default()
+            None
         } else {
             match fsx::read_with_meta(&cpath) {
                 Ok((bytes, meta)) => {
                     seen.note_read(&cpath, Some((&bytes, &meta)));
-                    match CollectionsFile::from_toml(&String::from_utf8_lossy(&bytes)) {
-                        Ok(cf) => cf,
-                        Err(e) => {
-                            tracing::warn!(error = %e, "collections.toml could not be read; starting empty");
-                            repairs.push(Repair {
-                                item: COLLECTIONS.to_string(),
-                                kind: RepairKind::CollectionsUnreadable,
-                            });
-                            CollectionsFile::default()
-                        }
-                    }
+                    CollectionsFile::from_toml(&String::from_utf8_lossy(&bytes))
+                        .inspect_err(
+                            |e| tracing::warn!(error = %e, "collections.toml could not be read; starting empty"),
+                        )
+                        .ok()
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     seen.note_read(&cpath, None);
-                    CollectionsFile::default()
+                    Some(CollectionsFile::default())
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "collections.toml could not be read; starting empty");
-                    repairs.push(Repair {
-                        item: COLLECTIONS.to_string(),
-                        kind: RepairKind::CollectionsUnreadable,
-                    });
-                    CollectionsFile::default()
+                    None
                 }
             }
-        };
+        }
+        .unwrap_or_else(|| {
+            repairs.push(Repair { item: COLLECTIONS.to_string(), kind: RepairKind::CollectionsUnreadable });
+            CollectionsFile::default()
+        });
         let mut unreadable: Vec<ItemId> = Vec::new();
         let items_dir = root.join("items");
-        fsx::remove_stale_temps(&root);
+        let _ = fsx::clean_stale_temps(&root);
         if let Ok(rd) = fs::read_dir(&items_dir) {
             let mut candidates: Vec<(PathBuf, String, ItemId)> = Vec::new();
             for e in rd.flatten() {
@@ -579,22 +567,16 @@ impl Project {
                 candidates.into_iter().map(|(p, n, id)| load_one(&seen, p, n, id)).collect()
             } else {
                 let chunk_size = candidates.len().div_ceil(threads);
-                let mut chunks: Vec<Vec<(PathBuf, String, ItemId)>> = Vec::with_capacity(threads);
-                let mut iter = candidates.into_iter();
-                loop {
-                    let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    chunks.push(chunk);
-                }
                 let seen_ref = &seen;
                 std::thread::scope(|s| {
-                    let handles: Vec<_> = chunks
-                        .into_iter()
+                    let handles: Vec<_> = candidates
+                        .chunks(chunk_size)
                         .map(|chunk| {
                             s.spawn(move || {
-                                chunk.into_iter().map(|(p, n, id)| load_one(seen_ref, p, n, id)).collect::<Vec<_>>()
+                                chunk
+                                    .iter()
+                                    .map(|(p, n, id)| load_one(seen_ref, p.clone(), n.clone(), id.clone()))
+                                    .collect::<Vec<_>>()
                             })
                         })
                         .collect();
@@ -836,7 +818,7 @@ impl Project {
         if name.is_empty() {
             return Err(StoreError::EmptyName);
         }
-        let color = normalize_collection_color(color);
+        let color = normalize_color(color.as_deref());
         let kind = match kind {
             CollectionKind::Manual { items } => {
                 let mut seen = HashSet::new();
@@ -877,7 +859,7 @@ impl Project {
             .iter()
             .position(|c| c.id == id)
             .ok_or(StoreError::UnknownValue)?;
-        let color = normalize_collection_color(color);
+        let color = normalize_color(color.as_deref());
         let kind = match kind {
             CollectionKind::Manual { items } => {
                 let mut seen = HashSet::new();
@@ -1265,10 +1247,6 @@ impl Project {
         Snapshots::new(self.item_dir(id), Arc::downgrade(&self.queue))
     }
 
-    pub fn read_body(&self, id: &ItemId) -> Result<Body, ReadError> {
-        self.body_file(id).read()
-    }
-
     fn read_text(&self, id: &ItemId, kind: TextKind) -> Result<Text, ReadError> {
         match kind {
             TextKind::Body => self.body_file(id).read().map(|b| Text::Body(b.doc)),
@@ -1472,6 +1450,6 @@ impl Project {
     }
 }
 
-fn normalize_collection_color(color: Option<String>) -> Option<String> {
-    color.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+fn normalize_color(color: Option<&str>) -> Option<String> {
+    color.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }

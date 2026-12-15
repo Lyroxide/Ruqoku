@@ -74,14 +74,7 @@ impl Operation {
     /// An operation under a journal record in `root`'s `.ruqoku/journal/`.
     /// `name` is what the record and the load report call it.
     pub fn journaled(root: &Path, name: &'static str) -> Operation {
-        Operation {
-            id: util::new_ulid(),
-            name,
-            items: Vec::new(),
-            root: Some(root.to_path_buf()),
-            steps: Vec::new(),
-            committed: false,
-        }
+        Operation { root: Some(root.to_path_buf()), ..Operation::ordered(name) }
     }
 
     /// Steps kept in order, with no record.

@@ -3,13 +3,13 @@
 //! with nothing outside the item's own folder loaded.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use super::Project;
 use super::commands::{Outcome, Place, StoreError};
+use super::images::read_capped;
 use super::item::{AssetName, Item, ItemId, ItemKind, WebPageRef};
 use crate::fsx;
 use crate::images;
@@ -64,25 +64,6 @@ impl WebPageSource {
     fn pending(&self, path: &Path) -> Option<Option<Vec<u8>>> {
         Some(self.queue.upgrade()?.pending(path)?.recoverable())
     }
-}
-
-/// A file of its own of at most `limit` bytes; the error says whether it
-/// was too large rather than missing.
-fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, bool> {
-    let file = File::open(path).map_err(|_| false)?;
-    let meta = file.metadata().map_err(|_| false)?;
-    if !meta.is_file() {
-        return Err(false);
-    }
-    if meta.len() > limit {
-        return Err(true);
-    }
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| false)?;
-    if bytes.len() as u64 > limit {
-        return Err(true);
-    }
-    Ok(bytes)
 }
 
 /// The pictures an earlier copy left in `assets` that `keep` does not

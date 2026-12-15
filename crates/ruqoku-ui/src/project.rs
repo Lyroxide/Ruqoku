@@ -1196,7 +1196,7 @@ impl ProjectModel {
     pub fn current_body(&self, id: &ItemId, cx: &App) -> Result<Document, ReadError> {
         match self.docs.get(id) {
             Some(m) => Ok(m.read(cx).doc().clone()),
-            None => self.project.read_body(id).map(|b| b.doc),
+            None => self.project.body_file(id).read().map(|b| b.doc),
         }
     }
 

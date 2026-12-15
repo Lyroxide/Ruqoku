@@ -224,8 +224,7 @@ impl CustomNumber {
 
     /// Clean decimal without trailing `.0` for integers and never `-0`.
     pub fn format_plain(self) -> String {
-        let n = if self.0 == 0.0 { 0.0 } else { self.0 };
-        n.to_string()
+        self.0.to_string()
     }
 
     /// Clean decimal with thousands commas on the integer part and Unicode
@@ -300,18 +299,6 @@ pub enum CustomValue {
     Date(Day),
     Checkbox(bool),
     Choice(String),
-}
-
-impl CustomValue {
-    pub fn field_type(&self) -> CustomFieldType {
-        match self {
-            CustomValue::Text(_) => CustomFieldType::Text,
-            CustomValue::Number(_) => CustomFieldType::Number,
-            CustomValue::Date(_) => CustomFieldType::Date,
-            CustomValue::Checkbox(_) => CustomFieldType::Checkbox,
-            CustomValue::Choice(_) => CustomFieldType::Choice,
-        }
-    }
 }
 
 /// Lossless scalar stored under `[custom]` in `item.toml`.

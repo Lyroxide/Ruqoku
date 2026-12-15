@@ -54,10 +54,10 @@ impl NewImage {
             return Err(ImageError::TooLarge { bytes: meta.len() });
         }
         let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let file = File::open(path).map_err(|_| ImageError::Missing)?;
         if !link {
-            return NewImage::copy(&title, read_capped(file)?);
+            return NewImage::copy(&title, read_picture(path)?);
         }
+        let file = File::open(path).map_err(|_| ImageError::Missing)?;
         images::probe_from(BufReader::with_capacity(HEAD, file))?;
         let path = std::path::absolute(path).map_err(|_| ImageError::Missing)?;
         Ok(NewImage { title, source: Source::Link(path) })
@@ -71,14 +71,28 @@ impl NewImage {
     }
 }
 
-fn read_capped(file: File) -> Result<Vec<u8>, ImageError> {
+/// A file of its own of at most `limit` bytes; the error says whether it
+/// was too large rather than missing.
+pub(super) fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, bool> {
+    let file = File::open(path).map_err(|_| false)?;
+    let meta = file.metadata().map_err(|_| false)?;
+    if !meta.is_file() {
+        return Err(false);
+    }
+    if meta.len() > limit {
+        return Err(true);
+    }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|_| ImageError::Missing)?;
-    let len = bytes.len() as u64;
-    if len > MAX_FILE_BYTES {
-        return Err(ImageError::TooLarge { bytes: len });
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| false)?;
+    if bytes.len() as u64 > limit {
+        return Err(true);
     }
     Ok(bytes)
+}
+
+fn read_picture(path: &Path) -> Result<Vec<u8>, ImageError> {
+    read_capped(path, MAX_FILE_BYTES)
+        .map_err(|big| if big { ImageError::TooLarge { bytes: MAX_FILE_BYTES + 1 } } else { ImageError::Missing })
 }
 
 /// Where an image item's picture is read from, resolved so that any thread
@@ -105,7 +119,7 @@ impl ImageSource {
             return Ok(bytes);
         }
         self.metadata()?;
-        read_capped(File::open(&self.path).map_err(|_| ImageError::Missing)?)
+        read_picture(&self.path)
     }
 
     /// A PNG thumbnail of the picture whose longer side is at most `max_side`

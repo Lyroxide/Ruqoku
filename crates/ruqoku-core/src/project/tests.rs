@@ -47,6 +47,12 @@ fn reopen(p: &Project) -> Project {
     Project::open_unlocked(p.root(), Lang::En).unwrap()
 }
 
+fn open_failing(dir: &Path, committer: impl fsx::Committer + 'static) -> Project {
+    let timing =
+        Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
+    Project::open_unlocked_with(dir, SaveQueue::with(timing, Box::new(committer)), Lang::En).unwrap()
+}
+
 fn titles(p: &Project, parent: &ItemId) -> Vec<String> {
     p.children(parent).iter().map(|c| p.item(c).unwrap().title.clone()).collect()
 }
@@ -161,10 +167,10 @@ fn robustness_on_load() {
     let recovered = p.recovered.clone().unwrap();
     assert!(p.children(&recovered).contains(&c));
     assert!(p.children(&recovered).contains(&orphan));
-    assert_eq!(p.read_body(&c).unwrap().doc.plain_text(), "残す");
+    assert_eq!(p.body_file(&c).read().unwrap().doc.plain_text(), "残す");
     let s = fs::read_to_string(dir.join("items").join(&orphan).join("item.toml")).unwrap();
     assert!(!s.contains(recovered.as_str()));
-    let body = p.read_body(&b).unwrap();
+    let body = p.body_file(&b).read().unwrap();
     assert_eq!(body.doc.plain_text(), "a\u{FFFD}b");
     assert!(body.invalid_utf8);
     p.body_loaded(&b, body.invalid_utf8);
@@ -450,7 +456,6 @@ fn history_depth() {
         r.unwrap();
         n += 1;
     }
-    assert!(n >= 100, "{n}");
     assert_eq!(n, 200);
     assert_eq!(p.item(&a).unwrap().title, "49");
 }
@@ -603,7 +608,7 @@ fn new_items_are_written() {
     flush(&p);
     assert!(dir.join("items").join(&a).join("item.toml").is_file());
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "一行目\n");
-    let body = Project::open_unlocked(&dir, Lang::En).unwrap().read_body(&a).unwrap();
+    let body = Project::open_unlocked(&dir, Lang::En).unwrap().body_file(&a).read().unwrap();
     assert_eq!(body.doc.plain_text(), "一行目");
 }
 
@@ -623,7 +628,7 @@ fn bodies_read_on_any_thread() {
     let id = text(&mut p, ItemKind::Text, "new", Place::LastIn(ms));
     flush(&p);
     assert!(!p.text_path(&id).exists());
-    assert_eq!(p.read_body(&id).unwrap().doc.plain_text(), "");
+    assert_eq!(p.body_file(&id).read().unwrap().doc.plain_text(), "");
 }
 
 #[test]
@@ -634,9 +639,7 @@ fn writes_go_through_the_queue() {
         }
         let (dir, p) = new_project(Template::Blank);
         drop(p);
-        let timing =
-            Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
-        let mut p = Project::open_unlocked_with(&dir, SaveQueue::with(timing, Box::new(fsx::FailAt(step))), Lang::En).unwrap();
+        let mut p = open_failing(&dir, fsx::FailAt(step));
         let ms = p.manifest().manuscript.clone();
         assert_eq!(p.rename(&ms, "x"), Err(StoreError::FixedRoot));
         let rs = p.manifest().research.clone();
@@ -843,9 +846,7 @@ fn a_snapshot_reads_before_it_is_written() {
     let (dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "初稿");
     drop(p);
-    let timing = Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
-    let failing = SaveQueue::with(timing, Box::new(fsx::FailAt(fsx::Step::CreateTemp)));
-    let p = Project::open_unlocked_with(&dir, failing, Lang::En).unwrap();
+    let p = open_failing(&dir, fsx::FailAt(fsx::Step::CreateTemp));
     let snap = p.take_snapshot(&a, &doc("初稿"), SnapshotKind::Manual, "", None);
     assert!(p.queue().flush(Duration::from_secs(5)).is_err());
     assert!(!p.snapshots(&a).body_path(&snap.id).exists());
@@ -983,17 +984,13 @@ fn assert_no_journal_leftovers(root: &Path) {
 fn crash_at_every_step<S, R>(
     setup: impl Fn() -> (Dir, S),
     run: impl Fn(&mut Project, &S) -> R,
-    verify: impl Fn(usize, &Project, &S, &R, bool) -> bool,
+    verify: impl Fn(usize, &Project, &S, &R) -> bool,
 ) {
     let mut saw_rolled_back = false;
     let mut saw_completed = false;
     for n in 0.. {
         let (dir, state) = setup();
-        let timing =
-            Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
-        let mut p =
-            Project::open_unlocked_with(&dir, SaveQueue::with(timing, Box::new(fsx::CrashAt::new(n))), Lang::En)
-                .unwrap();
+        let mut p = open_failing(&dir, fsx::CrashAt::new(n));
         let res = run(&mut p, &state);
         let crashed = p.queue().flush(Duration::from_secs(5)).is_err();
         drop(p);
@@ -1002,12 +999,12 @@ fn crash_at_every_step<S, R>(
         let kinds: Vec<RepairKind> = q.repairs().iter().map(|r| r.kind.clone()).collect();
         if !crashed {
             assert!(kinds.is_empty(), "clean finish should have no repairs: {kinds:?}");
-            assert!(verify(n, &q, &state, &res, true), "clean finish must be in after state");
+            assert!(verify(n, &q, &state, &res), "clean finish must be in after state");
             assert!(saw_rolled_back, "never hit a pre-commit crash");
             assert!(saw_completed, "never hit a post-commit crash");
             break;
         }
-        let is_after = verify(n, &q, &state, &res, false);
+        let is_after = verify(n, &q, &state, &res);
         if is_after {
             saw_completed = true;
             assert_eq!(kinds, [RepairKind::OperationCompleted], "step {n}");
@@ -1032,7 +1029,7 @@ fn interrupted_split_recovers() {
             (dir, a)
         },
         |p, a| p.split(a, &doc("一\n二"), Pos::new(1, 0), "B").unwrap().subject.unwrap(),
-        |n, q, a, b, _| match q.item(b) {
+        |n, q, a, b| match q.item(b) {
             Some(_) => {
                 assert_eq!((body(q, a), body(q, b)), ("一".into(), "二".into()), "step {n}");
                 true
@@ -1067,7 +1064,7 @@ fn interrupted_merge_recovers() {
             };
             p.merge(&plan, input).unwrap();
         },
-        |n, q, (a, b, d), _, _| {
+        |n, q, (a, b, d), _| {
             let ms = q.manifest().manuscript.clone();
             if q.in_trash(b) {
                 assert_eq!(titles(q, &ms), ["A"], "step {n}");
@@ -1106,7 +1103,7 @@ fn interrupted_restore_snapshot_recovers() {
             let saved = p.snapshots(a).read(snap).unwrap();
             p.restore_snapshot(a, &doc("改稿"), saved).unwrap();
         },
-        |n, q, (a, _), _, _| {
+        |n, q, (a, _), _| {
             let text = body(q, a);
             let snaps = q.snapshots(a).list();
             if text == "初稿" {
@@ -1139,7 +1136,7 @@ fn interrupted_empty_trash_recovers() {
         |p, _| {
             assert_eq!(p.empty_trash(), 2);
         },
-        |n, q, (a, b, keep), _, _| {
+        |n, q, (a, b, keep), _| {
             assert_eq!(body(q, keep), "残す", "step {n}");
             if q.item(a).is_none() {
                 assert!(q.item(b).is_none(), "step {n}");
@@ -1170,7 +1167,7 @@ fn interrupted_remove_value_recovers() {
         |p, (_, _, red)| {
             p.remove_value(ValueKind::Label, red).unwrap();
         },
-        |n, q, (a, b, red), _, _| {
+        |n, q, (a, b, red), _| {
             assert_eq!((body(q, a), body(q, b)), ("一".into(), "二".into()), "step {n}");
             if q.manifest().label(red).is_none() {
                 assert_eq!(q.item(a).unwrap().label, None, "step {n}");
@@ -1212,7 +1209,7 @@ fn interrupted_replace_in_project_recovers() {
             ];
             p.replace_in_project(&items).unwrap();
         },
-        |n, q, (a, b), _, _| {
+        |n, q, (a, b), _| {
             if body(q, a) == "犬が鳴く" {
                 assert_eq!(q.item(a).unwrap().title, "犬の章", "step {n}");
                 assert_eq!(q.plain_file(b, TextKind::Notes).read().unwrap(), "犬のメモ", "step {n}");
@@ -1254,7 +1251,7 @@ fn interrupted_rebalance_recovers() {
         |p, (first, _, c, _, _)| {
             p.move_items(std::slice::from_ref(c), Place::After(first.clone())).unwrap();
         },
-        |n, q, (first, second, c, t1, t2), _, _| {
+        |n, q, (first, second, c, t1, t2), _| {
             let ms = q.manifest().manuscript.clone();
             let children = q.children(&ms);
             assert_eq!((body(q, first), body(q, second), body(q, c)), ((*t1).into(), (*t2).into(), "三".into()), "step {n}");
@@ -1281,8 +1278,7 @@ fn multi_item_moves_are_journaled() {
     let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
     flush(&p);
     drop(p);
-    let timing = Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
-    let mut p = Project::open_unlocked_with(&dir, SaveQueue::with(timing, Box::new(fsx::CrashAt::new(3))), Lang::En).unwrap();
+    let mut p = open_failing(&dir, fsx::CrashAt::new(3));
     p.move_items(&[a.clone(), b.clone()], Place::LastIn(rs.clone())).unwrap();
     assert!(p.queue().flush(Duration::from_secs(5)).is_err());
     drop(p);
@@ -2098,7 +2094,6 @@ future_table = { nested = \"keep\" }
 #[test]
 fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     let (_dir, mut p) = new_project(Template::Blank);
-    let ms = p.manifest().manuscript.clone();
     let a = written(&mut p, "A", "本文A");
     let b = written(&mut p, "B", "本文B");
     let c = written(&mut p, "C", "本文C");
@@ -2264,7 +2259,6 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     assert!(!q.item(&dup_id).unwrap().custom.contains_key(&f_num));
     assert_eq!(q.item(&a).unwrap().custom.get(&f_text), Some(&CustomScalar::Str("一行目 二行目 三行目".into())));
     assert!(q.repairs().is_empty());
-    let _ = ms;
 }
 
 #[test]
@@ -2287,7 +2281,7 @@ fn interrupted_remove_custom_field_recovers() {
         |p, (_, _, field)| {
             p.remove_custom_field(field).unwrap();
         },
-        |n, q, (a, b, field), _, _| {
+        |n, q, (a, b, field), _| {
             assert_eq!((body(q, a), body(q, b)), ("一".into(), "二".into()), "step {n}");
             if q.manifest().custom_field(field).is_none() {
                 assert!(!q.item(a).unwrap().custom.contains_key(field), "step {n}");
@@ -2887,7 +2881,7 @@ fn interrupted_add_images_recovers() {
             let image = NewImage::copy("x", bytes.clone()).unwrap();
             p.add_images(vec![image], Place::LastIn(research.clone())).unwrap().subject.unwrap()
         },
-        |n, q, _, id, _| match q.item(id) {
+        |n, q, _, id| match q.item(id) {
             Some(it) => {
                 assert_eq!(it.image, copied_asset(), "step {n}");
                 assert_eq!(q.image_source(id).unwrap().read().unwrap(), bytes, "step {n}");
@@ -3281,7 +3275,7 @@ fn interrupted_capture_recovers() {
             (dir, id)
         },
         |p, id| p.apply_capture(id, saved_page("新", &[("001.png", new.clone())])).unwrap(),
-        |n, q, id, _, _| {
+        |n, q, id, _| {
             let page = q.web_page_source(id).unwrap().read_page().unwrap();
             let title = q.item(id).unwrap().webpage.clone().unwrap().page_title.unwrap();
             let assets = q.item_dir(id).join(web::ASSETS);

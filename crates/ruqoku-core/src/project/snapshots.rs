@@ -130,10 +130,6 @@ impl SnapshotInfo {
             id,
         }
     }
-
-    fn untitled(id: SnapshotId) -> SnapshotInfo {
-        SnapshotInfo { taken: id.taken(), kind: SnapshotKind::Manual, title: String::new(), reason: None, chars: 0, id }
-    }
 }
 
 /// One item's snapshots folder. Any thread can read it.
@@ -178,12 +174,9 @@ impl Snapshots {
             if fsx::is_redirection(&e.path()) {
                 continue;
             }
-            let desc = self.dir.join(format!("{id}.toml"));
-            let info = match (!fsx::is_redirection(&desc)).then(|| fs::read_to_string(&desc).ok()).flatten() {
-                Some(s) => SnapshotInfo::from_toml(id, &s),
-                None => SnapshotInfo::untitled(id),
-            };
-            out.push(info);
+            let desc = self.description_path(&id);
+            let text = if fsx::is_redirection(&desc) { None } else { fs::read_to_string(&desc).ok() };
+            out.push(SnapshotInfo::from_toml(id, &text.unwrap_or_default()));
         }
         out.sort_by(|a, b| b.id.cmp(&a.id));
         out

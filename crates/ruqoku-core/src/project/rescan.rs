@@ -111,22 +111,19 @@ impl Project {
         if let Some(f) = scan.collections
             && !busy(self, &self.root.join(COLLECTIONS))
         {
-            match f.bytes.as_deref() {
-                None => {
+            let parsed = match f.bytes.as_deref() {
+                None => Ok(CollectionsFile::default()),
+                Some(bytes) => CollectionsFile::from_toml(&String::from_utf8_lossy(bytes)),
+            };
+            match parsed {
+                Ok(cf) => {
                     seen.take(&f);
-                    self.collections.reload(CollectionsFile::default());
+                    self.collections.reload(cf);
                     out.tree = true;
                 }
-                Some(bytes) => match CollectionsFile::from_toml(&String::from_utf8_lossy(bytes)) {
-                    Ok(cf) => {
-                        seen.take(&f);
-                        self.collections.reload(cf);
-                        out.tree = true;
-                    }
-                    Err(_) => {
-                        tracing::warn!("collections.toml changed outside Ruqoku and cannot be read; it is not reloaded");
-                    }
-                },
+                Err(_) => {
+                    tracing::warn!("collections.toml changed outside Ruqoku and cannot be read; it is not reloaded");
+                }
             }
         }
         for (id, s) in scan.items {

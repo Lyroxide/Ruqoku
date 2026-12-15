@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use crate::doc::{Document, Paragraph, Pos, Span};
 use crate::edit::{self, Change, InsertMode};
-use crate::history::{AssistUndoInfo, Selection, StepKind};
+use crate::history::{Selection, StepKind};
 use crate::notation;
 use crate::text::{self, FULLWIDTH_SPACE};
 
@@ -135,7 +135,7 @@ pub struct Plan {
     pub assists: Vec<Change>,
     pub after: Selection,
     pub state: AssistState,
-    pub assist_info: AssistUndoInfo,
+    pub added_indent: Option<usize>,
 }
 
 impl Plan {
@@ -147,7 +147,7 @@ impl Plan {
             assists: Vec::new(),
             after: sel,
             state: state.clone(),
-            assist_info: AssistUndoInfo::default(),
+            added_indent: None,
         }
     }
 }
@@ -240,15 +240,7 @@ pub fn on_insert(
         if st.provisional == Some(s.para) {
             st.provisional = None;
         }
-        return Plan {
-            event_kind: kind,
-            event,
-            after_event,
-            assists: w.changes,
-            after,
-            state: st,
-            assist_info: AssistUndoInfo::default(),
-        };
+        return Plan { event_kind: kind, event, after_event, assists: w.changes, after, state: st, added_indent: None };
     }
 
     if cfg.bracket_pairing && sel.is_empty() && single {
@@ -271,7 +263,7 @@ pub fn on_insert(
     }
     let event = std::mem::take(&mut w.changes);
 
-    let mut info = AssistUndoInfo::default();
+    let mut added_indent = None;
     let both = input.chars().count() == 2 && cfg.closing_for(first) == Some(last);
     if cfg.bracket_pairing && both {
         let close = Pos::new(caret.para, caret.off - last.len_utf8());
@@ -329,7 +321,7 @@ pub fn on_insert(
             &mut [(&mut caret, true)],
             &mut st.pending,
         );
-        info.added_indent = Some(ins.para);
+        added_indent = Some(ins.para);
     }
 
     Plan {
@@ -339,7 +331,7 @@ pub fn on_insert(
         assists: w.changes,
         after: Selection::caret(caret),
         state: st,
-        assist_info: info,
+        added_indent,
     }
 }
 
@@ -416,7 +408,7 @@ pub fn on_backspace(doc: &Document, sel: Selection, state: &AssistState, cfg: &A
             assists: w.changes,
             after: Selection::caret(c),
             state: st,
-            assist_info: AssistUndoInfo::default(),
+            added_indent: None,
         };
     }
     let para = doc.para(caret.para);
@@ -476,7 +468,7 @@ fn plan_simple(kind: StepKind, event: Vec<Change>, caret: Pos, st: AssistState) 
         assists: Vec::new(),
         after: Selection::caret(caret),
         state: st,
-        assist_info: AssistUndoInfo::default(),
+        added_indent: None,
     }
 }
 
@@ -492,7 +484,7 @@ pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, c
     let event = std::mem::take(&mut w.changes);
     let after_event = Selection::caret(caret);
     let left = start.para;
-    let mut info = AssistUndoInfo::default();
+    let mut added_indent = None;
     let was_provisional = st.provisional == Some(left);
     st.provisional = None;
     st.declined = None;
@@ -512,7 +504,7 @@ pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, c
                 &mut st.pending,
             );
             st.provisional = Some(caret.para);
-            info.added_indent = Some(caret.para);
+            added_indent = Some(caret.para);
         }
     }
     Plan {
@@ -522,7 +514,7 @@ pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, c
         assists: w.changes,
         after: Selection::caret(caret),
         state: st,
-        assist_info: info,
+        added_indent,
     }
 }
 
@@ -556,7 +548,7 @@ pub fn on_caret_leave(doc: &Document, left: usize, sel: Selection, state: &Assis
         assists: w.changes,
         after: Selection::new(a, h),
         state: st,
-        assist_info: AssistUndoInfo::default(),
+        added_indent: None,
     }
 }
 

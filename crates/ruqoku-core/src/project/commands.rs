@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomScalar, CustomValue};
 use super::item::{CardPos, IndentAssist, Item, ItemId, ItemKind, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
-use super::{COLLECTIONS, Manifest, Project, TextKind};
+use super::{COLLECTIONS, Manifest, Project, TextKind, normalize_color};
 use crate::collections::CollectionKind;
 use crate::doc::{Document, Paragraph, Pos};
 use crate::journal::Operation;
@@ -1474,7 +1474,7 @@ impl Project {
         let opt = ChoiceOption {
             id: id.clone(),
             name: name.to_string(),
-            color: normalize_option_color(color),
+            color: normalize_color(color),
         };
         self.update_manifest(move |m| {
             if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
@@ -1528,7 +1528,7 @@ impl Project {
             }
             _ => return Err(StoreError::UnknownValue),
         };
-        let color = normalize_option_color(color);
+        let color = normalize_color(color);
         if opt.color == color {
             return Ok(());
         }
@@ -1843,10 +1843,6 @@ impl Project {
             .collect();
         Ok(self.finish(op, changed, undo, Outcome { subject: None, items: ids, texts }))
     }
-}
-
-fn normalize_option_color(color: Option<&str>) -> Option<String> {
-    color.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 fn split_at(d: &Document, at: Pos) -> (Document, Document) {

@@ -67,11 +67,11 @@ mod tests {
                 let it = p.item(id).unwrap();
                 assert!(it.status.is_some() && it.label.is_some() && it.target.is_some());
                 assert!(!p.plain_file(id, TextKind::Synopsis).read().unwrap().is_empty());
-                assert!(!p.read_body(id).unwrap().doc.para(0).text.is_empty());
+                assert!(!p.body_file(id).read().unwrap().doc.para(0).text.is_empty());
             }
             let first = &docs[0];
             assert_eq!(p.item(first).unwrap().title, lang.t("sample.ticket"));
-            let text = notation::write_document(&p.read_body(first).unwrap().doc);
+            let text = notation::write_document(&p.body_file(first).read().unwrap().doc);
             assert!(text.contains("《しおまち》") && text.contains("《《明日》》"));
             let note = &p.children(&p.manifest().research)[0];
             assert_eq!(p.item(note).unwrap().title, lang.t("sample.timetable"));
@@ -82,7 +82,7 @@ mod tests {
             assert!(matches!(create(), Err(CreateError::NotEmpty)));
             let reopened = Project::open(&root, false, Lang::En).unwrap();
             assert_eq!(reopened.item(first).unwrap().title, lang.t("sample.ticket"));
-            assert_eq!(reopened.read_body(first).unwrap().doc.para(0).text, "次の朝");
+            assert_eq!(reopened.body_file(first).read().unwrap().doc.para(0).text, "次の朝");
         }
     }
 }

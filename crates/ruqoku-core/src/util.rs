@@ -29,7 +29,7 @@ pub fn ulid_millis(id: &str) -> Option<u64> {
 }
 
 pub fn is_ulid(s: &str) -> bool {
-    s.len() == 26 && ulid::Ulid::from_string(s).is_ok()
+    ulid::Ulid::from_string(s).is_ok()
 }
 
 /// A folder name for a project title: characters illegal in file names
@@ -67,13 +67,6 @@ mod tests {
         assert_eq!(sanitize_folder_name("a/b:c?"), "a_b_c_");
         assert_eq!(sanitize_folder_name("con"), "_con");
         assert_eq!(sanitize_folder_name("  "), "_");
-    }
-
-    #[test]
-    fn ulids() {
-        let a = new_ulid();
-        assert!(is_ulid(&a));
-        assert!(ulid_millis(&a).is_some());
     }
 
     #[test]

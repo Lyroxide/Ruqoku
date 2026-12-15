@@ -398,33 +398,21 @@ impl Item {
                 d.remove("target");
             }
         }
-        if let Some(existing) = d.get("custom").cloned() {
-            let mut tbl = match existing {
-                TItem::Table(t) => t,
-                TItem::Value(toml_edit::Value::InlineTable(it)) => it.into_table(),
-                _ => Table::new(),
-            };
-            let removed: Vec<String> = tbl
-                .iter()
-                .filter(|(k, v)| CustomScalar::from_toml(v).is_some() && !self.custom.contains_key(*k))
-                .map(|(k, _)| k.to_string())
-                .collect();
-            for k in removed {
-                tbl.remove(&k);
-            }
-            for (k, v) in &self.custom {
-                tbl[k.as_str()] = v.to_toml();
-            }
-            if tbl.is_empty() {
-                d.remove("custom");
-            } else {
-                d["custom"] = TItem::Table(tbl);
-            }
-        } else if !self.custom.is_empty() {
-            let mut tbl = Table::new();
-            for (k, v) in &self.custom {
-                tbl[k.as_str()] = v.to_toml();
-            }
+        let mut tbl = d.get("custom").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
+        let removed: Vec<String> = tbl
+            .iter()
+            .filter(|(k, v)| CustomScalar::from_toml(v).is_some() && !self.custom.contains_key(*k))
+            .map(|(k, _)| k.to_string())
+            .collect();
+        for k in removed {
+            tbl.remove(&k);
+        }
+        for (k, v) in &self.custom {
+            tbl[k.as_str()] = v.to_toml();
+        }
+        if tbl.is_empty() {
+            d.remove("custom");
+        } else {
             d["custom"] = TItem::Table(tbl);
         }
         write_card_positions(&mut d, &self.card_positions);
@@ -561,74 +549,49 @@ fn parse_card_pos(tbl: &dyn toml_edit::TableLike) -> Option<CardPos> {
     CardPos::new(x, y)
 }
 
-fn build_card_table(positions: &BTreeMap<String, CardPos>) -> Table {
-    let mut tbl = Table::new();
-    tbl.set_implicit(true);
+fn write_card_positions(d: &mut DocumentMut, positions: &BTreeMap<String, CardPos>) {
+    let Some(mut tbl) =
+        d.get("card").cloned().and_then(|t| t.into_table().ok()).or_else(|| (!positions.is_empty()).then(Table::new))
+    else {
+        return;
+    };
+    let mut to_remove = Vec::new();
+    let mut strip_xy = Vec::new();
+    for (k, v) in tbl.iter() {
+        if positions.contains_key(k) {
+            continue;
+        }
+        if let Some(sub) = v.as_table_like()
+            && parse_card_pos(sub).is_some()
+        {
+            let has_other = sub.iter().any(|(sk, _)| sk != "x" && sk != "y");
+            if has_other {
+                strip_xy.push(k.to_string());
+            } else {
+                to_remove.push(k.to_string());
+            }
+        }
+    }
+    for k in to_remove {
+        tbl.remove(&k);
+    }
+    for k in strip_xy {
+        let mut sub = tbl.remove(&k).and_then(|t| t.into_table().ok()).unwrap_or_default();
+        sub.remove("x");
+        sub.remove("y");
+        tbl[k.as_str()] = TItem::Table(sub);
+    }
     for (k, pos) in positions {
-        let mut sub = Table::new();
+        let mut sub = tbl.get(k.as_str()).cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
         sub["x"] = value(pos.x());
         sub["y"] = value(pos.y());
         tbl[k.as_str()] = TItem::Table(sub);
     }
-    tbl
-}
-
-fn write_card_positions(d: &mut DocumentMut, positions: &BTreeMap<String, CardPos>) {
-    let existing = d.get("card").cloned();
-    let existing_tbl = match existing {
-        Some(TItem::Table(t)) => Some(t),
-        Some(TItem::Value(toml_edit::Value::InlineTable(it))) => Some(it.into_table()),
-        _ => None,
-    };
-    if let Some(mut tbl) = existing_tbl {
-        let mut to_remove = Vec::new();
-        let mut strip_xy = Vec::new();
-        for (k, v) in tbl.iter() {
-            if positions.contains_key(k) {
-                continue;
-            }
-            if let Some(sub) = v.as_table_like()
-                && parse_card_pos(sub).is_some()
-            {
-                let has_other = sub.iter().any(|(sk, _)| sk != "x" && sk != "y");
-                if has_other {
-                    strip_xy.push(k.to_string());
-                } else {
-                    to_remove.push(k.to_string());
-                }
-            }
-        }
-        for k in to_remove {
-            tbl.remove(&k);
-        }
-        for k in strip_xy {
-            let mut sub = match tbl.remove(&k) {
-                Some(TItem::Table(t)) => t,
-                Some(TItem::Value(toml_edit::Value::InlineTable(it))) => it.into_table(),
-                _ => Table::new(),
-            };
-            sub.remove("x");
-            sub.remove("y");
-            tbl[k.as_str()] = TItem::Table(sub);
-        }
-        for (k, pos) in positions {
-            let mut sub = match tbl.get(k.as_str()).cloned() {
-                Some(TItem::Table(t)) => t,
-                Some(TItem::Value(toml_edit::Value::InlineTable(it))) => it.into_table(),
-                _ => Table::new(),
-            };
-            sub["x"] = value(pos.x());
-            sub["y"] = value(pos.y());
-            tbl[k.as_str()] = TItem::Table(sub);
-        }
-        if tbl.is_empty() {
-            d.remove("card");
-        } else {
-            let all_tables = tbl.iter().all(|(_, v)| v.is_table());
-            tbl.set_implicit(all_tables);
-            d["card"] = TItem::Table(tbl);
-        }
-    } else if !positions.is_empty() {
-        d["card"] = TItem::Table(build_card_table(positions));
+    if tbl.is_empty() {
+        d.remove("card");
+    } else {
+        let all_tables = tbl.iter().all(|(_, v)| v.is_table());
+        tbl.set_implicit(all_tables);
+        d["card"] = TItem::Table(tbl);
     }
 }

@@ -197,24 +197,17 @@ impl Manifest {
     }
 
     pub fn fresh_custom_field_name(&self, base: &str) -> String {
-        (1..)
-            .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
-            .find(|name| self.custom_field_named(name).is_none())
-            .expect("a free name")
+        fresh(base, |name| self.custom_field_named(name).is_some())
     }
 
     pub fn fresh_choice_option_name(&self, field_id: &str, base: &str) -> String {
         let opts = self.custom_field(field_id).map(|f| f.kind.options()).unwrap_or(&[]);
-        (1..)
-            .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
-            .find(|name| !opts.iter().any(|o| o.name == *name))
-            .expect("a free name")
+        fresh(base, |name| opts.iter().any(|o| o.name == name))
     }
 
     pub fn fresh_choice_option_color(&self, field_id: &str) -> &'static str {
         let opts = self.custom_field(field_id).map(|f| f.kind.options()).unwrap_or(&[]);
-        let taken = |c: &str| opts.iter().any(|o| o.color.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(c)));
-        VALUE_COLORS.iter().find(|c| !taken(c)).copied().unwrap_or(VALUE_COLORS[opts.len() % VALUE_COLORS.len()])
+        free_color(&VALUE_COLORS, &opts.iter().map(|o| o.color.as_deref()).collect::<Vec<_>>())
     }
 
     /// The values of `kind` as (ID, name, colour), in order. Statuses have
@@ -245,19 +238,13 @@ impl Manifest {
     /// `base`, or the first of "`base` 2", "`base` 3"… that no value of
     /// `kind` is named.
     pub fn fresh_name(&self, kind: ValueKind, base: &str) -> String {
-        (1..)
-            .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
-            .find(|name| self.value_named(kind, name).is_none())
-            .expect("a free name")
+        fresh(base, |name| self.value_named(kind, name).is_some())
     }
 
     /// The colour a new label or keyword takes: the first of
     /// its [`value_colors`] that no value of `kind` has, else the next in turn.
     pub fn fresh_color(&self, kind: ValueKind) -> &'static str {
-        let palette = value_colors(kind);
-        let values = self.values(kind);
-        let taken = |c: &str| values.iter().any(|(_, _, v)| v.is_some_and(|v| v.eq_ignore_ascii_case(c)));
-        palette.iter().find(|c| !taken(c)).copied().unwrap_or(palette[values.len() % palette.len()])
+        free_color(value_colors(kind), &self.values(kind).iter().map(|v| v.2).collect::<Vec<_>>())
     }
 
     pub(super) fn to_toml(&self) -> String {
@@ -368,6 +355,20 @@ impl Manifest {
     }
 }
 
+/// `base`, or the first of "`base` 2", "`base` 3"… that is not `taken`.
+fn fresh(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..)
+        .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
+        .find(|name| !taken(name))
+        .expect("a free name")
+}
+
+/// The first of `palette` that no colour in `used` matches, else the next in turn.
+fn free_color(palette: &'static [&'static str], used: &[Option<&str>]) -> &'static str {
+    let taken = |c: &str| used.iter().any(|u| u.is_some_and(|u| u.eq_ignore_ascii_case(c)));
+    palette.iter().find(|c| !taken(c)).copied().unwrap_or(palette[used.len() % palette.len()])
+}
+
 fn named<T: serde::de::DeserializeOwned>(v: Option<&TItem>) -> Option<T> {
     v?.as_str().and_then(util::from_name)
 }
@@ -429,13 +430,10 @@ fn read_custom_fields(d: &DocumentMut) -> Vec<CustomField> {
         .filter_map(|(id, t)| {
             let field_type = CustomFieldType::from_toml_name(t.get("type")?.as_str()?)?;
             let name = t.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-            let kind = match field_type {
-                CustomFieldType::Text => CustomFieldKind::Text,
-                CustomFieldType::Number => CustomFieldKind::Number,
-                CustomFieldType::Date => CustomFieldKind::Date,
-                CustomFieldType::Checkbox => CustomFieldKind::Checkbox,
-                CustomFieldType::Choice => CustomFieldKind::Choice(read_choice_options(t)),
-            };
+            let mut kind = CustomFieldKind::from_type(field_type);
+            if let CustomFieldKind::Choice(opts) = &mut kind {
+                *opts = read_choice_options(t);
+            }
             Some(CustomField { id, name, kind })
         })
         .collect()

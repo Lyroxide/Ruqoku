@@ -90,13 +90,6 @@ impl StepKind {
     }
 }
 
-/// Bookkeeping an assist step needs when undone.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AssistUndoInfo {
-    /// The paragraph whose indent this step added; undoing declines it.
-    pub added_indent: Option<usize>,
-}
-
 /// Links the steps one action made in several documents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Group {
@@ -155,7 +148,8 @@ pub struct Step {
     pub changes: Vec<Change>,
     pub before: Selection,
     pub after: Selection,
-    pub assist: AssistUndoInfo,
+    /// The paragraph whose indent this step added; undoing declines it.
+    pub added_indent: Option<usize>,
     at: Instant,
     open: bool,
 }
@@ -239,9 +233,9 @@ impl History {
         changes: Vec<Change>,
         before: Selection,
         after: Selection,
-        assist: AssistUndoInfo,
+        added_indent: Option<usize>,
     ) -> Option<u64> {
-        self.record_at(kind, changes, before, after, assist, Instant::now())
+        self.record_at(kind, changes, before, after, added_indent, Instant::now())
     }
 
     pub fn record_at(
@@ -250,7 +244,7 @@ impl History {
         changes: Vec<Change>,
         before: Selection,
         after: Selection,
-        assist: AssistUndoInfo,
+        added_indent: Option<usize>,
         now: Instant,
     ) -> Option<u64> {
         let changes: Vec<Change> = changes.into_iter().filter(|c| !c.is_noop()).collect();
@@ -286,7 +280,7 @@ impl History {
             changes,
             before,
             after,
-            assist,
+            added_indent,
             at: now,
             open: kind == StepKind::Typing,
         });

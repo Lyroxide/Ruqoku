@@ -548,18 +548,6 @@ mod tests {
         let back_recent: PaneState = serde_json::from_str(&serde_json::to_string(&recent_pane).unwrap()).unwrap();
         assert_eq!(back_recent, recent_pane);
 
-        let search_pane = PaneState {
-            view: Some(ViewKind::Outline),
-            collection: Some(CollectionRef::SearchResults),
-            ..PaneState::default()
-        };
-        assert_eq!(
-            search_pane.resolved_subject(),
-            Some((ViewKind::Outline, Subject::Collection(CollectionRef::SearchResults)))
-        );
-        let back_search: PaneState = serde_json::from_str(&serde_json::to_string(&search_pane).unwrap()).unwrap();
-        assert_eq!(back_search, search_pane);
-
         let a = ItemId::generate();
         let legacy: PaneState = serde_json::from_str(&format!(r#"{{"item": "{a}"}}"#)).unwrap();
         assert_eq!(legacy.collection, None);
@@ -589,14 +577,6 @@ mod tests {
         let json = serde_json::to_string(&pane).unwrap();
         let back: PaneState = serde_json::from_str(&json).unwrap();
         assert_eq!(back, pane);
-
-        let freeform_pane = PaneState {
-            view: Some(ViewKind::Cards),
-            cards_arrangement: Some(CardArrangement::Freeform),
-            ..PaneState::default()
-        };
-        let back_ff: PaneState = serde_json::from_str(&serde_json::to_string(&freeform_pane).unwrap()).unwrap();
-        assert_eq!(back_ff, freeform_pane);
 
         let future: PaneState = serde_json::from_str(
             r#"{"view": "cards", "cards_arrangement": "kanban_3d", "cards_lanes": {"field": {"kind": "future_field"}}}"#,

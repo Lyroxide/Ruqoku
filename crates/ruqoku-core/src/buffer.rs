@@ -6,7 +6,7 @@ use std::ops::Range;
 use crate::assists::{AssistState, Plan};
 use crate::doc::{Document, Paragraph, Pos};
 use crate::edit::{self, Change, Edit, InsertMode, Replacement};
-use crate::history::{AssistUndoInfo, History, Selection, Sequence, StepKind};
+use crate::history::{History, Selection, Sequence, StepKind};
 
 /// The text changes only through the methods below, so that each change is
 /// recorded for undo, moves the assist state along and is reported once in
@@ -183,13 +183,7 @@ impl Buffer {
             return before;
         }
         self.apply_all(&plan.event);
-        if let Some(seq) = self.history.record(
-            plan.event_kind,
-            plan.event.clone(),
-            before,
-            plan.after_event,
-            AssistUndoInfo::default(),
-        ) {
+        if let Some(seq) = self.history.record(plan.event_kind, plan.event.clone(), before, plan.after_event, None) {
             self.applied(Cause::Edit { kind: plan.event_kind, seq }, plan.event);
         }
         self.apply_all(&plan.assists);
@@ -202,7 +196,7 @@ impl Buffer {
             plan.assists.clone(),
             plan.after_event,
             plan.after,
-            plan.assist_info,
+            plan.added_indent,
         ) {
             self.applied(Cause::Edit { kind: StepKind::Assist, seq }, plan.assists);
         }
@@ -246,7 +240,7 @@ impl Buffer {
                 self.assist.map_through(c);
             }
             self.history.close_group();
-            if let Some(seq) = self.history.record(kind, changes.clone(), before, after, AssistUndoInfo::default()) {
+            if let Some(seq) = self.history.record(kind, changes.clone(), before, after, None) {
                 self.history.close_group();
                 self.applied(Cause::Edit { kind, seq }, changes);
             }
@@ -265,7 +259,7 @@ impl Buffer {
             self.assist.map_through(c);
         }
         if step.kind == StepKind::Assist {
-            if let Some(p) = step.assist.added_indent {
+            if let Some(p) = step.added_indent {
                 self.assist.declined = Some(p);
                 if self.assist.provisional == Some(p) {
                     self.assist.provisional = None;
