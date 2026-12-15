@@ -6,10 +6,10 @@ use gpui_kit::{
     MouseButton, ParentElement, Render, Role, Styled, Subscription, Window, div, prelude::*, px,
 };
 
-use ruqoku_core::i18n;
+use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::display_title;
 use ruqoku_core::targets::{SessionTarget, Stats, TargetStatus};
-use ruqoku_core::timestamp;
+use ruqoku_core::timestamp::{self, Day};
 use ruqoku_editor::keymap::context::CHOOSER;
 use ruqoku_editor::{EditorConfig, Translate};
 
@@ -17,7 +17,7 @@ use crate::actions::ChooserCancel;
 use crate::pane::Pane;
 use crate::project::ProjectModel;
 use crate::scale::TypeScale;
-use crate::theme::{Chrome, chrome};
+use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,19 +75,30 @@ impl StatsPopover {
     }
 }
 
-fn status_percent(status: TargetStatus) -> u32 {
-    match status {
-        TargetStatus::Progress { percent, .. } | TargetStatus::Met { percent } | TargetStatus::Over { percent, .. } => {
-            percent
+/// The note under a deadline and whether it warns: passed, met, out of
+/// writing days, or the pace that meets it.
+pub(crate) fn deadline_note(
+    lang: Lang,
+    deadline: Day,
+    remaining_days: Option<usize>,
+    met: bool,
+    daily_needed: Option<usize>,
+) -> (String, bool) {
+    let date = timestamp::format_day(deadline);
+    match remaining_days {
+        None => (lang.t_args("target.deadline_passed", &[("date", &date)]), true),
+        Some(_) if met => (lang.t_args("target.deadline_met", &[("date", &date)]), false),
+        Some(0) => (lang.t_args("target.deadline_no_days", &[("date", &date)]), true),
+        Some(days) => {
+            let daily = daily_needed.unwrap_or(0);
+            (
+                lang.t_args(
+                    "target.deadline_pace",
+                    &[("date", &date), ("days", &i18n::format_int(days)), ("daily", &lang.format_chars(daily))],
+                ),
+                false,
+            )
         }
-    }
-}
-
-fn status_tone(status: TargetStatus, c: &Chrome) -> gpui_kit::Hsla {
-    match status {
-        TargetStatus::Over { .. } => c.warning,
-        TargetStatus::Met { .. } => c.success,
-        TargetStatus::Progress { .. } => c.muted,
     }
 }
 
@@ -222,30 +233,9 @@ impl Render for StatsPopover {
         if let Some(goal) = targets.manuscript.map(NonZeroUsize::get) {
             let cur = snap.manuscript.map_or(0, |s| s.counts.no_whitespace);
             let status = TargetStatus::progress(cur, goal, None);
-            let percent = status_percent(status);
-            let tone = status_tone(status, &c);
-            let deadline_note: Option<(String, bool)> = targets.deadline.map(|dl| {
-                let date = timestamp::format_day(dl);
-                match remaining_days {
-                    None => (lang.t_args("target.deadline_passed", &[("date", &date)]), true),
-                    Some(_) if cur >= goal => (lang.t_args("target.deadline_met", &[("date", &date)]), false),
-                    Some(0) => (lang.t_args("target.deadline_no_days", &[("date", &date)]), true),
-                    Some(days) => {
-                        let daily = daily_needed.unwrap_or(0);
-                        (
-                            lang.t_args(
-                                "target.deadline_pace",
-                                &[
-                                    ("date", &date),
-                                    ("days", &i18n::format_int(days)),
-                                    ("daily", &lang.format_chars(daily)),
-                                ],
-                            ),
-                            false,
-                        )
-                    }
-                }
-            });
+            let percent = status.percent();
+            let tone = widgets::target_tone(status, &c);
+            let dl_note = targets.deadline.map(|dl| deadline_note(lang, dl, remaining_days, cur >= goal, daily_needed));
             target_blocks.push(
                 div()
                     .flex()
@@ -268,7 +258,7 @@ impl Render for StatsPopover {
                             ),
                     )
                     .child(widgets::target_bar(status, None, 6.0, &c))
-                    .when_some(deadline_note, |d, (note, warn)| {
+                    .when_some(dl_note, |d, (note, warn)| {
                         d.child(div().ui_small().text_color(if warn { c.warning } else { c.muted }).child(note))
                     })
                     .into_any_element(),
@@ -284,8 +274,8 @@ impl Render for StatsPopover {
         let (session_readout, session_bar): (AnyElement, Option<AnyElement>) = match effective_session {
             Some(goal) => {
                 let status = TargetStatus::progress(session_net.max(0) as usize, goal, None);
-                let percent = status_percent(status);
-                let tone = status_tone(status, &c);
+                let percent = status.percent();
+                let tone = widgets::target_tone(status, &c);
                 let text = format!(
                     "{} / {} ({percent}%)",
                     widgets::format_signed_int(session_net),
@@ -363,8 +353,8 @@ impl Render for StatsPopover {
 
         if let Some((title, cur, dt)) = doc_target_info {
             let status = TargetStatus::progress(cur, dt.chars(), dt.max_chars());
-            let percent = status_percent(status);
-            let tone = status_tone(status, &c);
+            let percent = status.percent();
+            let tone = widgets::target_tone(status, &c);
             let over_note = match status {
                 TargetStatus::Over { max, .. } => {
                     Some(lang.t_args("target.over_limit", &[("max", &lang.format_chars(max))]))

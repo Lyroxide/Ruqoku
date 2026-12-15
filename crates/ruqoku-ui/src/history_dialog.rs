@@ -106,10 +106,6 @@ impl HistoryDialog {
         self.history.as_ref()
     }
 
-    pub fn today(&self) -> Day {
-        self.today
-    }
-
     pub fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
         self.period = period;
         cx.notify();

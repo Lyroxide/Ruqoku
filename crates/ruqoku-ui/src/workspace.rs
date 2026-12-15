@@ -189,7 +189,7 @@ impl Workspace {
         });
         let tab = state.inspector_tab.unwrap_or_default();
         let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, window, cx));
-        let collections = cx.new(|cx| CollectionsPanel::new(project.clone(), notices.clone(), window, cx));
+        let collections = cx.new(|cx| CollectionsPanel::new(project.clone(), notices.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(project.clone(), window, cx));
         let title_search = cx.new(|cx| text_input::InputState::new(window, cx));
         let tree_focus = tree.read(cx).focus_handle(cx);

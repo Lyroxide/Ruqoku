@@ -334,8 +334,12 @@ pub fn parse_hex(s: &str) -> Option<Hsla> {
     (s.len() == 7).then(|| rgb(v).into())
 }
 
-pub fn to_hex(c: Hsla) -> String {
+pub fn rgb_of(c: Hsla) -> u32 {
     let c = gpui_kit::Rgba::from(c);
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02X}{:02X}{:02X}", byte(c.r), byte(c.g), byte(c.b))
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b)
+}
+
+pub fn to_hex(c: Hsla) -> String {
+    format!("#{:06X}", rgb_of(c))
 }

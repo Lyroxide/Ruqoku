@@ -1709,7 +1709,7 @@ impl OutlineView {
                 OutlineColumn::Progress => {
                     if totals.total_target > 0 {
                         let status = TargetStatus::progress(totals.total_chars, totals.total_target, None);
-                        let (pct, tone) = target_percent_and_tone(status, c);
+                        let (pct, tone) = (status.percent(), widgets::target_tone(status, c));
                         cell = cell
                             .gap_1p5()
                             .child(div().flex_1().min_w(px(16.0)).max_w(px(64.0)).child(widgets::target_bar(status, None, 5.0, c)))
@@ -2147,7 +2147,9 @@ impl OutlineView {
                             .child(
                                 // A set status by its stage's figure and name, as on the cards.
                                 div().flex_1().min_w_0().flex().child(match rank {
-                                    Some(rank) => widgets::status_pill(c, text, rank, count).min_w_0().truncate(),
+                                    Some(rank) => {
+                                        widgets::status_pill(c, text, rank, count, px(12.0)).min_w_0().truncate()
+                                    }
                                     None => div().min_w_0().truncate().ui_small().text_color(unset).child(text),
                                 }),
                             )
@@ -2315,7 +2317,7 @@ impl OutlineView {
                 };
                 if let Some((chars, goal, max)) = measured {
                     let status = TargetStatus::progress(chars, goal, max);
-                    let (pct, tone) = target_percent_and_tone(status, c);
+                    let (pct, tone) = (status.percent(), widgets::target_tone(status, c));
                     // A chapter's share is set in weight like its counts.
                     let share = share_slot().ui_small().text_color(tone).child(format!("{pct}%"));
                     // The bar gives way in a narrow column, so the figure
@@ -2833,20 +2835,6 @@ impl OutlineView {
 /// and wide enough for "100%", so the column's digits line up.
 fn share_slot() -> gpui_kit::Div {
     div().flex_none().min_w(px(32.0)).text_right()
-}
-
-fn target_percent_and_tone(status: TargetStatus, c: &Chrome) -> (u32, gpui_kit::Hsla) {
-    let pct = match status {
-        TargetStatus::Progress { percent, .. }
-        | TargetStatus::Met { percent }
-        | TargetStatus::Over { percent, .. } => percent,
-    };
-    let tone = match status {
-        TargetStatus::Over { .. } => c.warning,
-        TargetStatus::Met { .. } => c.success,
-        TargetStatus::Progress { .. } => c.muted,
-    };
-    (pct, tone)
 }
 
 fn row_context_menu(

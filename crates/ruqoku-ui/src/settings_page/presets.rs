@@ -10,6 +10,7 @@ use ruqoku_editor::Look;
 use super::*;
 use crate::focus::{self as presets, update_presets};
 use crate::scale::TypeScale;
+use crate::theme::rgb_of;
 
 /// The fields of the user's preset being edited.
 pub(super) struct PresetEditor {
@@ -51,12 +52,6 @@ impl Colour {
 
 fn hsla_of(v: u32) -> Hsla {
     rgb(v).into()
-}
-
-fn rgb_of(c: Hsla) -> u32 {
-    let c = gpui_kit::Rgba::from(c);
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-    (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b)
 }
 
 /// The built-in presets' colours, offered first by every picker.
@@ -602,7 +597,7 @@ impl SettingsPage {
                     this.edit_preset(&preset, cx, |p| colour.set(p, default))
                 })
             }
-            None => Self::row(c, id, name, colour_value(c, id, colour.of(p).unwrap_or_else(paper_backdrop))),
+            None => Self::row(id, name, colour_value(c, id, colour.of(p).unwrap_or_else(paper_backdrop))),
         };
         Entry { terms: terms_of(&[key]), element }
     }
@@ -830,7 +825,7 @@ impl SettingsPage {
             Some(f) => value.font_family(SharedString::from(f)),
             None => value,
         };
-        Entry { terms: terms_of(&["settings.font"]), element: Self::row(c, "pfont", lang.t("settings.font"), value) }
+        Entry { terms: terms_of(&["settings.font"]), element: Self::row("pfont", lang.t("settings.font"), value) }
     }
 
     /// Settings ▸ Focus mode: the presets, a preview of the one shown, and
@@ -869,7 +864,7 @@ impl SettingsPage {
         };
         out.push(Entry {
             terms: terms_of(&["focus.name"]),
-            element: Self::row(c, "pname", lang.t("focus.name"), name_control),
+            element: Self::row("pname", lang.t("focus.name"), name_control),
         });
         out.push(Self::preset_colour(c, "focus.text_colour", "ptext", &p, Colour::Text, text.as_ref(), cx));
         out.push(Self::preset_colour(c, "focus.paper_colour", "ppaper", &p, Colour::Paper, sheet.as_ref(), cx));

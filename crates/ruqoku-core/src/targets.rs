@@ -269,6 +269,14 @@ impl TargetStatus {
             TargetStatus::Met { percent }
         }
     }
+
+    pub fn percent(self) -> u32 {
+        match self {
+            TargetStatus::Progress { percent, .. }
+            | TargetStatus::Met { percent }
+            | TargetStatus::Over { percent, .. } => percent,
+        }
+    }
 }
 
 /// Signed count excluding and including whitespace, stored as

@@ -17,7 +17,7 @@ use gpui_kit::{
     Styled, StyledImage, Subscription, WeakEntity, Window, canvas, div, img, point, prelude::*, px,
 };
 
-use ruqoku_core::cards::{self, CardArrangement, CardsBoardState, CardsLayout, GridMove, LanesConfig};
+use ruqoku_core::cards::{self, CardArrangement, CardsBoardState, CardsLayout, GridMove};
 use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n;
 use ruqoku_core::project::{CardPos, DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, display_title};
@@ -278,14 +278,6 @@ impl CardsView {
         }
     }
 
-    pub fn set_lanes_config(&mut self, lanes: LanesConfig, cx: &mut Context<Self>) {
-        if self.board.lanes != lanes {
-            let mut next = self.board.clone();
-            next.lanes = lanes;
-            self.set_board_state(next, cx);
-        }
-    }
-
     fn manual_collection_id(&self, cx: &App) -> Option<String> {
         let Subject::Collection(CollectionRef::User(id)) = &self.subject else {
             return None;
@@ -373,30 +365,17 @@ impl CardsView {
         cx.global::<EditorConfig>().settings().cards_direction == GridDirection::RightToLeft
     }
 
-    fn effective_viewport_width(&self) -> f32 {
-        let measured = self.viewport_width.get();
-        if measured > 0.0 {
-            return measured;
-        }
-        let sb = self.scroll.bounds().size.width.as_f32();
-        if sb > 0.0 {
-            return sb;
-        }
-        let fb = self.freeform_bounds.get().size.width.as_f32();
-        if fb > 0.0 { fb } else { FALLBACK_VIEWPORT_WIDTH }
-    }
-
-    fn effective_viewport_height(&self) -> f32 {
-        let measured = self.viewport_height.get();
-        if measured > 0.0 {
-            return measured;
-        }
-        let sb = self.scroll.bounds().size.height.as_f32();
-        if sb > 0.0 {
-            return sb;
-        }
-        let fb = self.freeform_bounds.get().size.height.as_f32();
-        if fb > 0.0 { fb } else { FALLBACK_VIEWPORT_HEIGHT }
+    /// The board's width and height: each as the viewport measured it, else
+    /// as the scroll area or the freeform canvas last had it, else a stand-in.
+    fn effective_viewport(&self) -> (f32, f32) {
+        let pick = |measured: f32, scroll: Pixels, freeform: Pixels, fallback: f32| {
+            [measured, scroll.as_f32(), freeform.as_f32()].into_iter().find(|&v| v > 0.0).unwrap_or(fallback)
+        };
+        let (scroll, freeform) = (self.scroll.bounds().size, self.freeform_bounds.get().size);
+        (
+            pick(self.viewport_width.get(), scroll.width, freeform.width, FALLBACK_VIEWPORT_WIDTH),
+            pick(self.viewport_height.get(), scroll.height, freeform.height, FALLBACK_VIEWPORT_HEIGHT),
+        )
     }
 
     /// The number of cards in each of the grid's runs.
@@ -407,13 +386,13 @@ impl CardsView {
     fn current_cols(&self) -> usize {
         let (card_w, _) = self.layout.card_size();
         let gap = self.layout.spacing.px();
-        cards::columns(self.effective_viewport_width(), card_w, gap, BOARD_PAD)
+        cards::columns(self.effective_viewport().0, card_w, gap, BOARD_PAD)
     }
 
     /// The grid's layout at the board's width: the cards widened to share
     /// the room the columns leave.
     fn grid_layout(&self) -> CardsLayout {
-        self.layout.filling(self.effective_viewport_width(), BOARD_PAD)
+        self.layout.filling(self.effective_viewport().0, BOARD_PAD)
     }
 
     fn refresh_cards(&mut self, cx: &mut Context<Self>) {
@@ -709,8 +688,44 @@ impl CardsView {
         }
     }
 
-    fn apply_rubber_band_indices(&mut self, indices: Vec<usize>, base: Vec<ItemId>, additive: bool, cx: &mut Context<Self>) {
-        let mut next: Vec<ItemId> = if additive { base } else { Vec::new() };
+    /// Starts a rubber band at `local`, adding to the selection when
+    /// secondary or shift is held and in place of it otherwise.
+    fn start_rubber_band(&mut self, ev: &MouseDownEvent, local: Point<Pixels>, cx: &mut Context<Self>) {
+        let additive = ev.modifiers.secondary(cx) || ev.modifiers.shift;
+        if !additive {
+            self.clear_selection(cx);
+        }
+        self.rubber_band = Some(RubberBand {
+            start: local,
+            current: local,
+            base: if additive { self.selection.clone() } else { Vec::new() },
+            additive,
+        });
+        cx.notify();
+    }
+
+    /// Stretches the rubber band to `local` and returns its two corners. It
+    /// drops the band once the left button is up.
+    fn drag_rubber_band(
+        &mut self,
+        ev: &MouseMoveEvent,
+        local: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Point<Pixels>, Point<Pixels>)> {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            if self.rubber_band.take().is_some() {
+                cx.notify();
+            }
+            return None;
+        }
+        let rb = self.rubber_band.as_mut()?;
+        rb.current = local;
+        Some((rb.start, rb.current))
+    }
+
+    fn apply_rubber_band_indices(&mut self, indices: Vec<usize>, cx: &mut Context<Self>) {
+        let Some(rb) = &self.rubber_band else { return };
+        let mut next: Vec<ItemId> = if rb.additive { rb.base.clone() } else { Vec::new() };
         for i in indices {
             if let Some(id) = self.cards.get(i)
                 && !next.contains(id)
@@ -885,17 +900,13 @@ impl CardsView {
         cx.notify();
     }
 
-    fn loaded_synopsis(&self, id: &ItemId) -> Option<String> {
-        self.texts.get(id).map(|t| t.synopsis.clone())
-    }
-
     pub fn start_synopsis_edit(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(false, window, cx);
         let p = self.project.read(cx).project();
         if p.item(id).is_none_or(|it| it.kind == ItemKind::Root) {
             return;
         }
-        let Some(original) = self.loaded_synopsis(id) else { return };
+        let Some(original) = self.texts.get(id).map(|t| t.synopsis.clone()) else { return };
         let placeholder = cx.t("inspector.synopsis_hint");
         let initial = original.clone();
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(initial));
@@ -1134,30 +1145,11 @@ impl CardsView {
         {
             return;
         }
-        let additive = ev.modifiers.secondary(cx) || ev.modifiers.shift;
-        if !additive {
-            self.clear_selection(cx);
-        }
-        self.rubber_band = Some(RubberBand {
-            start: local,
-            current: local,
-            base: if additive { self.selection.clone() } else { Vec::new() },
-            additive,
-        });
-        cx.notify();
+        self.start_rubber_band(ev, local, cx);
     }
 
     fn board_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if ev.pressed_button != Some(MouseButton::Left) {
-            if self.rubber_band.take().is_some() {
-                cx.notify();
-            }
-            return;
-        }
-        let local = self.board_local(ev.position);
-        let Some(rb) = &mut self.rubber_band else { return };
-        rb.current = local;
-        let (start, current, base, additive) = (rb.start, rb.current, rb.base.clone(), rb.additive);
+        let Some((start, current)) = self.drag_rubber_band(ev, self.board_local(ev.position), cx) else { return };
         let cols = self.current_cols();
         let rtl = Self::is_rtl(cx);
         let indices = cards::cards_in_rect(
@@ -1170,7 +1162,7 @@ impl CardsView {
             (start.x.as_f32(), start.y.as_f32()),
             (current.x.as_f32(), current.y.as_f32()),
         );
-        self.apply_rubber_band_indices(indices, base, additive, cx);
+        self.apply_rubber_band_indices(indices, cx);
         cx.notify();
     }
 
@@ -1247,13 +1239,8 @@ impl CardsView {
             && let Some(t) = target
         {
             let status = TargetStatus::progress(n, t.chars(), t.max_chars());
-            let tone = match status {
-                TargetStatus::Over { .. } => c.warning,
-                TargetStatus::Met { .. } => c.success,
-                TargetStatus::Progress { .. } => c.muted,
-            };
             let label = format!("{} / {}", i18n::format_int(n), i18n::format_int(t.chars()));
-            return (label, tone, status_name, Some(status));
+            return (label, widgets::target_tone(status, c), status_name, Some(status));
         }
         (i18n::format_int(n), c.muted, status_name, None)
     }
@@ -1692,7 +1679,7 @@ impl CardsView {
                     // The name in the footer's muted ink like the rest of it:
                     // the figure carries the stage, and the synopsis above
                     // stays the card's darkest text after its title.
-                    widgets::status_pill_at(c, st, rank, count, chip_size * 1.05)
+                    widgets::status_pill(c, st, rank, count, chip_size * 1.05)
                         .flex_none()
                         .min_w(chip_size * 5.0)
                         .justify_end()
@@ -1823,18 +1810,12 @@ impl CardsView {
             _ => None,
         };
         let card_el = self.render_card_box(id, CardDraw { rect: (x, y, w, h), scale: 1.0, drop_at, rtl }, c, cx)?;
-        let drop_bar = match drop_at {
-            Some(DropAt::Before) => {
-                let bx = if rtl { x + w + gap * 0.5 - 1.5 } else { x - gap * 0.5 - 1.5 };
-                Some(div().absolute().left(px(bx)).top(px(y)).w(px(3.0)).h(px(h)).rounded_full().bg(c.accent).into_any_element())
-            }
-            Some(DropAt::After) => {
-                let bx = if rtl { x - gap * 0.5 - 1.5 } else { x + w + gap * 0.5 - 1.5 };
-                Some(div().absolute().left(px(bx)).top(px(y)).w(px(3.0)).h(px(h)).rounded_full().bg(c.accent).into_any_element())
-            }
+        let bx = match drop_at {
+            Some(DropAt::Before) => Some(if rtl { x + w + gap * 0.5 - 1.5 } else { x - gap * 0.5 - 1.5 }),
+            Some(DropAt::After) => Some(if rtl { x - gap * 0.5 - 1.5 } else { x + w + gap * 0.5 - 1.5 }),
             _ => None,
         };
-        Some((card_el, drop_bar))
+        Some((card_el, bx.map(|bx| drop_bar(bx, y, h, c).into_any_element())))
     }
 
     fn render_grid(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
@@ -1866,7 +1847,7 @@ impl CardsView {
             if count > 0 {
                 let (lx, ly, lw, lh) = cards::grid_rect(&runs, count - 1, cols, card_w, card_h, gap, BOARD_PAD, rtl);
                 let bx = if rtl { lx - gap * 0.5 - 1.5 } else { lx + lw + gap * 0.5 - 1.5 };
-                Some(div().absolute().left(px(bx)).top(px(ly)).w(px(3.0)).h(px(lh)).rounded_full().bg(c.accent))
+                Some(drop_bar(bx, ly, lh, c))
             } else {
                 Some(div().absolute().inset(px(BOARD_PAD)).rounded(px(8.0)).border_2().border_color(c.accent))
             }
@@ -1892,7 +1873,7 @@ impl CardsView {
         // shared by both sides rather than pooled on one. Cards, and the
         // pointer through `board_local`, are placed within this board.
         let grid_w = BOARD_PAD * 2.0 + cols as f32 * card_w + cols.saturating_sub(1) as f32 * gap;
-        let inset = ((self.effective_viewport_width() - grid_w) / 2.0).max(0.0).floor();
+        let inset = ((self.effective_viewport().0 - grid_w) / 2.0).max(0.0).floor();
         let board = div()
             .absolute()
             .top_0()
@@ -2034,6 +2015,11 @@ fn card_context_menu(
 fn visible_viewport_size(bounds: Bounds<Pixels>, window: &Window) -> (f32, f32) {
     let visible = bounds.intersect(&window.content_mask().bounds);
     (visible.size.width.as_f32(), visible.size.height.as_f32())
+}
+
+/// The bar where dropped cards would land, its left edge at `x`.
+fn drop_bar(x: f32, y: f32, h: f32, c: &Chrome) -> Div {
+    div().absolute().left(px(x)).top(px(y)).w(px(3.0)).h(px(h)).rounded_full().bg(c.accent)
 }
 
 impl Render for CardsView {

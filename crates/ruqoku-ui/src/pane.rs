@@ -44,7 +44,7 @@ use crate::notices::Notices;
 use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
-use crate::widgets::{self, HoverPill, IconButton, KeyTipped};
+use crate::widgets::{self, HoverPill, IconButton};
 use gpui_kit::assets::IconName as AssetIcon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1943,16 +1943,8 @@ impl Pane {
         match doc_target {
             Some(target) => {
                 let status = TargetStatus::progress(total, target.chars(), target.max_chars());
-                let percent = match status {
-                    TargetStatus::Progress { percent, .. }
-                    | TargetStatus::Met { percent }
-                    | TargetStatus::Over { percent, .. } => percent,
-                };
-                let tone = match status {
-                    TargetStatus::Over { .. } => c.warning,
-                    TargetStatus::Met { .. } => c.success,
-                    TargetStatus::Progress { .. } => c.muted,
-                };
+                let percent = status.percent();
+                let tone = widgets::target_tone(status, c);
                 let counts_label = format!("{} / {}", i18n::format_int(total), lang.format_chars(target.chars()));
                 let pct_label = match status {
                     TargetStatus::Over { .. } => {

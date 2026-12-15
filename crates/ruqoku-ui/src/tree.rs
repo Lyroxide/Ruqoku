@@ -1275,12 +1275,7 @@ impl TreeView {
                     match m.counts(id, cx) {
                         Some(c) => {
                             let status = TargetStatus::progress(c.no_whitespace, t.chars(), t.max_chars());
-                            let percent = match status {
-                                TargetStatus::Progress { percent, .. }
-                                | TargetStatus::Met { percent }
-                                | TargetStatus::Over { percent, .. } => percent,
-                            };
-                            out.push(Some(RowBadge::Target { status, label: format!("{percent}%") }));
+                            out.push(Some(RowBadge::Target { status, label: format!("{}%", status.percent()) }));
                         }
                         None => {
                             unknown.push(id.clone());
@@ -1483,11 +1478,7 @@ impl TreeView {
                         d.child(div().flex_none().max_w(px(96.0)).truncate().ui_small().text_color(c.muted).child(text))
                     }
                     RowBadge::Target { status, label } => {
-                        let tone = match status {
-                            TargetStatus::Over { .. } => c.warning,
-                            TargetStatus::Met { .. } => c.success,
-                            TargetStatus::Progress { .. } => c.muted,
-                        };
+                        let tone = widgets::target_tone(status, &c);
                         d.child(
                             div()
                                 .flex_none()

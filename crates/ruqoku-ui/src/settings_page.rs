@@ -41,9 +41,10 @@ use crate::fonts_ui::{self, SystemCatalogue};
 use crate::project::ProjectModel;
 use crate::scale::{self, TypeScale};
 use crate::shortcuts::ShortcutEditor;
+use crate::stats_popover::deadline_note;
 use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
-use crate::widgets::{self, IconButton, KeyTipped};
+use crate::widgets::{self, IconButton};
 
 mod about;
 mod fonts;
@@ -321,6 +322,14 @@ fn modes(lang: Lang) -> Vec<(WritingMode, String)> {
     vec![(WritingMode::Vertical, lang.t("mode.vertical")), (WritingMode::Horizontal, lang.t("mode.horizontal"))]
 }
 
+fn tab_inserts(lang: Lang) -> Vec<(TabInserts, String)> {
+    vec![
+        (TabInserts::FullWidthSpace, lang.t("settings.tab_fullwidth")),
+        (TabInserts::Tab, lang.t("settings.tab_tab")),
+        (TabInserts::Nothing, lang.t("settings.tab_nothing")),
+    ]
+}
+
 impl SettingsPage {
     pub fn new(project: Option<WeakEntity<ProjectModel>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let s = cx.global::<EditorConfig>().settings().clone();
@@ -349,7 +358,7 @@ impl SettingsPage {
                     cx.notify();
                 }
             }),
-            fonts_ui::observe_catalogue(cx),
+            cx.observe_global::<SystemCatalogue>(|_, cx| cx.notify()),
             cx.observe_global::<crate::updates::UpdateCheck>(|_, cx| cx.notify()),
         ];
         subs.push(cx.subscribe(&pairs, |this: &mut Self, i, ev: &InputEvent, cx| {
@@ -653,10 +662,6 @@ impl SettingsPage {
         &self.font_search
     }
 
-    pub fn show_all_system_fonts(&self) -> bool {
-        self.show_all_system_fonts
-    }
-
     pub fn set_show_all_system_fonts(&mut self, all: bool, cx: &mut Context<Self>) {
         self.show_all_system_fonts = all;
         cx.notify();
@@ -668,18 +673,6 @@ impl SettingsPage {
 
     fn fonts_dir(&self) -> PathBuf {
         self.fonts_dir_override.clone().unwrap_or_else(paths::fonts_dir)
-    }
-
-    pub fn font_validation(&self) -> Option<&(String, Vec<(IssueSeverity, String)>)> {
-        self.font_validation.as_ref()
-    }
-
-    pub fn font_notice(&self) -> Option<&(String, bool)> {
-        self.font_notice.as_ref()
-    }
-
-    pub fn pending_collection_faces(&self) -> Option<Vec<(FaceInfo, bool)>> {
-        self.pending_collection.as_ref().map(|c| c.faces.clone())
     }
 
     pub fn toggle_collection_face(&mut self, index: usize, checked: bool, cx: &mut Context<Self>) {
@@ -1013,8 +1006,7 @@ impl SettingsPage {
 
     /// A setting's row: its label, and its control at the right, on the edge
     /// every control down the card ends on.
-    pub(crate) fn row(c: &Chrome, id: &str, label: String, control: impl IntoElement) -> AnyElement {
-        let _ = c;
+    pub(crate) fn row(id: &str, label: String, control: impl IntoElement) -> AnyElement {
         Self::row_full(id, label, None, control, None)
     }
 
@@ -1480,7 +1472,6 @@ impl SettingsPage {
                 "settings.fit",
             ]),
             element: Self::row(
-                c,
                 "emode",
                 lang.t("settings.mode_for"),
                 Self::choice("emode", modes(lang), mode, cx, |this, m, cx| this.set_mode(m, cx)),
@@ -1692,11 +1683,7 @@ impl SettingsPage {
         let lang = cx.lang();
         let a = cx.global::<EditorConfig>().settings().assists.clone();
         let def = AssistSettings::default();
-        let tabs = vec![
-            (TabInserts::FullWidthSpace, lang.t("settings.tab_fullwidth")),
-            (TabInserts::Tab, lang.t("settings.tab_tab")),
-            (TabInserts::Nothing, lang.t("settings.tab_nothing")),
-        ];
+        let tabs = tab_inserts(lang);
         let def_pairs = def.pairs.clone();
         let def_closing = def.warn_closing.clone();
         vec![
@@ -2002,28 +1989,14 @@ impl SettingsPage {
             let hint: Option<(String, bool)> = if self.deadline_invalid {
                 Some((lang.t("target.deadline_invalid"), true))
             } else if let Some(dl) = targets.deadline {
-                let date = timestamp::format_day(dl);
-                match (targets.manuscript, remaining_days, ms_count) {
-                    (_, None, _) => Some((lang.t_args("target.deadline_passed", &[("date", &date)]), true)),
-                    (Some(goal), Some(_), Some(cur)) if cur >= goal.get() => {
-                        Some((lang.t_args("target.deadline_met", &[("date", &date)]), false))
+                // With no manuscript goal there is no pace to give, only
+                // that the deadline has passed.
+                match targets.manuscript {
+                    None if remaining_days.is_some() => None,
+                    manuscript => {
+                        let met = manuscript.zip(ms_count).is_some_and(|(goal, count)| count >= goal.get());
+                        Some(deadline_note(lang, dl, remaining_days, met, daily_needed))
                     }
-                    (Some(_), Some(0), _) => Some((lang.t_args("target.deadline_no_days", &[("date", &date)]), true)),
-                    (Some(_), Some(days), _) => {
-                        let daily = daily_needed.unwrap_or(0);
-                        Some((
-                            lang.t_args(
-                                "target.deadline_pace",
-                                &[
-                                    ("date", &date),
-                                    ("days", &i18n::format_int(days)),
-                                    ("daily", &lang.format_chars(daily)),
-                                ],
-                            ),
-                            false,
-                        ))
-                    }
-                    _ => None,
                 }
             } else {
                 None
@@ -2196,23 +2169,16 @@ impl SettingsPage {
         if let Some(t) = &self.title {
             let name = lang.t("settings.project_title");
             let input = div().w(px(Self::TEXT_W)).child(Self::field(t).aria_label(name.clone()));
-            out.push(Entry {
-                terms: terms_of(&["settings.project_title"]),
-                element: Self::row(c, "ptitle", name, input),
-            });
+            out.push(Entry { terms: terms_of(&["settings.project_title"]), element: Self::row("ptitle", name, input) });
         }
         if let Some(a) = &self.author {
             let name = lang.t("settings.author");
             let input = div().w(px(Self::TEXT_W)).child(Self::field(a).aria_label(name.clone()));
-            out.push(Entry {
-                terms: terms_of(&["settings.author"]),
-                element: Self::row(c, "author", name, input),
-            });
+            out.push(Entry { terms: terms_of(&["settings.author"]), element: Self::row("author", name, input) });
         }
         out.push(Entry {
             terms: terms_of(&["settings.default_mode"]),
             element: Self::row(
-                c,
                 "pmode",
                 lang.t("settings.default_mode"),
                 Self::choice("pmode", modes(lang), m.default_mode, cx, |this, v, cx| {
@@ -2304,11 +2270,7 @@ impl SettingsPage {
             ),
         });
         if !m.use_app_assists {
-            let tabs = vec![
-                (TabInserts::FullWidthSpace, lang.t("settings.tab_fullwidth")),
-                (TabInserts::Tab, lang.t("settings.tab_tab")),
-                (TabInserts::Nothing, lang.t("settings.tab_nothing")),
-            ];
+            let tabs = tab_inserts(lang);
             out.push(Self::proj_assist_toggle(
                 c,
                 "settings.bracket_pairing",

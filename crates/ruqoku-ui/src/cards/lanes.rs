@@ -17,7 +17,7 @@ use crate::theme::{Chrome, parse_hex};
 use crate::widgets;
 use crate::tree::DraggedItems;
 
-use super::{CardDraw, CardDrop, CardsView, RubberBand};
+use super::{CardDraw, CardDrop, CardsView};
 
 const LANE_HEADER_WIDTH: f32 = 152.0;
 
@@ -63,7 +63,7 @@ impl CardsView {
         let avail_w = if viewport_w > 0.0 {
             viewport_w
         } else {
-            (self.effective_viewport_width() - LANE_HEADER_WIDTH).max(0.0)
+            (self.effective_viewport().0 - LANE_HEADER_WIDTH).max(0.0)
         };
         if avail_w > 0.0 {
             let off = self.lanes_scroll_x.offset();
@@ -134,68 +134,49 @@ impl CardsView {
             Vec::new()
         };
 
-        enum LaneDropMode {
-            Container(ItemId),
-            ManualCollection(String),
-            MetadataOnly,
-        }
-
-        let mode = if let Some(container) = self.container.clone() {
-            LaneDropMode::Container(container)
-        } else if let Some(col_id) = self.manual_collection_id(cx) {
-            LaneDropMode::ManualCollection(col_id)
-        } else {
-            LaneDropMode::MetadataOnly
-        };
-
-        match mode {
-            LaneDropMode::Container(container) => {
-                let place = slot.and_then(|s| self.lane_container_place(&container, s, items));
-                if place.is_some() || !meta_changes.is_empty() {
-                    match self
-                        .project
-                        .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(items, place, &meta_changes)))
-                    {
-                        Ok(()) => {
-                            self.refresh_cards(cx);
-                            self.select_kept(items, cx);
-                        }
-                        Err(e) => self.refused(e, cx),
-                    }
-                }
-            }
-            LaneDropMode::ManualCollection(col_id) => {
-                let order = slot.map_or_else(Vec::new, |s| {
-                    let moving_set: HashSet<&ItemId> = items.iter().collect();
-                    let insert_at = (0..s.min(self.cards.len()))
-                        .filter(|&i| !moving_set.contains(&self.cards[i]))
-                        .count();
-                    let current = self.project.read(cx).project().manual_collection_members(&col_id);
-                    collections::drop_order(&current, items, |_| Some(insert_at))
-                });
-                match self.project.update(cx, |p, cx| {
-                    p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &meta_changes))
-                }) {
-                    Ok(_) => {
+        if let Some(container) = self.container.clone() {
+            let place = slot.and_then(|s| self.lane_container_place(&container, s, items));
+            if place.is_some() || !meta_changes.is_empty() {
+                match self
+                    .project
+                    .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(items, place, &meta_changes)))
+                {
+                    Ok(()) => {
                         self.refresh_cards(cx);
                         self.select_kept(items, cx);
                     }
                     Err(e) => self.refused(e, cx),
                 }
             }
-            LaneDropMode::MetadataOnly => {
-                let on_board: Vec<ItemId> = items.iter().filter(|id| self.cards.contains(id)).cloned().collect();
-                if !on_board.is_empty() && !meta_changes.is_empty() {
-                    match self
-                        .project
-                        .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(&on_board, None, &meta_changes)))
-                    {
-                        Ok(()) => {
-                            self.refresh_cards(cx);
-                            self.select_kept(&on_board, cx);
-                        }
-                        Err(e) => self.refused(e, cx),
+        } else if let Some(col_id) = self.manual_collection_id(cx) {
+            let order = slot.map_or_else(Vec::new, |s| {
+                let moving_set: HashSet<&ItemId> = items.iter().collect();
+                let insert_at = (0..s.min(self.cards.len())).filter(|&i| !moving_set.contains(&self.cards[i])).count();
+                let current = self.project.read(cx).project().manual_collection_members(&col_id);
+                collections::drop_order(&current, items, |_| Some(insert_at))
+            });
+            match self
+                .project
+                .update(cx, |p, cx| p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &meta_changes)))
+            {
+                Ok(_) => {
+                    self.refresh_cards(cx);
+                    self.select_kept(items, cx);
+                }
+                Err(e) => self.refused(e, cx),
+            }
+        } else {
+            let on_board: Vec<ItemId> = items.iter().filter(|id| self.cards.contains(id)).cloned().collect();
+            if !on_board.is_empty() && !meta_changes.is_empty() {
+                match self
+                    .project
+                    .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(&on_board, None, &meta_changes)))
+                {
+                    Ok(()) => {
+                        self.refresh_cards(cx);
+                        self.select_kept(&on_board, cx);
                     }
+                    Err(e) => self.refused(e, cx),
                 }
             }
         }
@@ -245,30 +226,11 @@ impl CardsView {
         {
             return;
         }
-        let additive = ev.modifiers.secondary(cx) || ev.modifiers.shift;
-        if !additive {
-            self.clear_selection(cx);
-        }
-        self.rubber_band = Some(RubberBand {
-            start: local,
-            current: local,
-            base: if additive { self.selection.clone() } else { Vec::new() },
-            additive,
-        });
-        cx.notify();
+        self.start_rubber_band(ev, local, cx);
     }
 
     fn lanes_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if ev.pressed_button != Some(MouseButton::Left) {
-            if self.rubber_band.take().is_some() {
-                cx.notify();
-            }
-            return;
-        }
-        let local = self.lanes_board_local(ev.position);
-        let Some(rb) = &mut self.rubber_band else { return };
-        rb.current = local;
-        let (start, current, base, additive) = (rb.start, rb.current, rb.base.clone(), rb.additive);
+        let Some((start, current)) = self.drag_rubber_band(ev, self.lanes_board_local(ev.position), cx) else { return };
         let assignment = self.build_lanes_assignment(cx);
         let rtl = Self::is_rtl(cx);
         let indices = cards::lane_cards_in_rect(
@@ -279,7 +241,7 @@ impl CardsView {
             (start.x.as_f32(), start.y.as_f32()),
             (current.x.as_f32(), current.y.as_f32()),
         );
-        self.apply_rubber_band_indices(indices, base, additive, cx);
+        self.apply_rubber_band_indices(indices, cx);
         cx.notify();
     }
 
@@ -292,7 +254,7 @@ impl CardsView {
         let count = self.cards.len();
         let lane_count = assignment.lanes.len();
         let (board_w, board_h) = cards::lane_board_size(count, lane_count, self.layout, PAD);
-        let viewport_w = self.effective_viewport_width();
+        let viewport_w = self.effective_viewport().0;
         let viewport_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
         let avail_w = (viewport_w - LANE_HEADER_WIDTH).max(1.0);
         let total_h = board_h.max(viewport_h);
@@ -382,15 +344,8 @@ impl CardsView {
                     .h(px(board_h))
                     .bg(c.accent.opacity(0.35))
                     .into_any_element();
-                let bar = div()
-                    .absolute()
-                    .left(px(bx - 1.5))
-                    .top(px(target_lane as f32 * lane_h + 4.0))
-                    .w(px(3.0))
-                    .h(px((lane_h - 8.0).max(4.0)))
-                    .rounded_full()
-                    .bg(c.accent)
-                    .into_any_element();
+                let (top, h) = (target_lane as f32 * lane_h + 4.0, (lane_h - 8.0).max(4.0));
+                let bar = super::drop_bar(bx - 1.5, top, h, c).into_any_element();
                 vec![guide, bar]
             }
             _ => Vec::new(),

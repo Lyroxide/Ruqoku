@@ -424,7 +424,7 @@ impl ValueSettings {
         if kind != ValueKind::Keyword {
             let field = SettingsPage::field(&self.title_field(kind)).aria_label(lang.t("settings.field_title"));
             let field = div().w(px(SettingsPage::TEXT_W)).child(field);
-            out.push(SettingsPage::row(c, "field-title", lang.t("settings.field_title"), field));
+            out.push(SettingsPage::row("field-title", lang.t("settings.field_title"), field));
         }
         for i in 0..values.len() {
             out.push(self.render_value(kind, i, &values, &usage, c, cx));

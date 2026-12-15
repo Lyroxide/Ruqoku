@@ -44,6 +44,10 @@ pub trait IconButton {
     /// the command's live shortcut as key caps. It ends the chain, so set
     /// everything else on the button first.
     fn icon_key_tip(self, icon: impl Into<Icon>, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip;
+
+    /// Wraps `self` in a tooltip of `label` and the live shortcut of
+    /// `cmd_id`. It ends the chain, so set everything else first.
+    fn key_tip(self, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip;
 }
 
 impl IconButton for Button {
@@ -59,6 +63,18 @@ impl IconButton for Button {
             None => label.clone(),
         };
         self.icon(icon.into()).accessibility_label(name).key_tip(label, cmd_id, cx)
+    }
+
+    fn key_tip(mut self, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip {
+        let label = label.into();
+        let id = self.interactivity().element_id.clone().unwrap_or_else(|| ElementId::Name(label.clone()));
+        KeyTip {
+            id: ElementId::Name(format!("{id}-tip").into()),
+            trigger: self.into_any_element(),
+            label,
+            keys: shortcut(cx, cmd_id),
+            platform: key_platform(cx),
+        }
     }
 }
 
@@ -278,24 +294,6 @@ pub struct KeyTip {
     keys: Option<Keys>,
     platform: Platform,
 }
-
-pub trait KeyTipped: InteractiveElement + IntoElement + Sized {
-    /// Wraps `self` in a tooltip of `label` and the live shortcut of
-    /// `cmd_id`. It ends the chain, so set everything else first.
-    fn key_tip(mut self, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip {
-        let label = label.into();
-        let id = self.interactivity().element_id.clone().unwrap_or_else(|| ElementId::Name(label.clone()));
-        KeyTip {
-            id: ElementId::Name(format!("{id}-tip").into()),
-            trigger: self.into_any_element(),
-            label,
-            keys: shortcut(cx, cmd_id),
-            platform: key_platform(cx),
-        }
-    }
-}
-
-impl KeyTipped for Button {}
 
 #[derive(Default)]
 struct KeyTipState {
@@ -655,17 +653,6 @@ pub fn form_choices<V: 'static, T: Copy + PartialEq + 'static>(
     segmented(id, options, current, Span::Form, cx, on)
 }
 
-/// [`named_choices`] in body-size type, as [`form_choices`] is.
-pub fn form_named_choices<V: 'static, T: Copy + PartialEq + 'static>(
-    id: &str,
-    options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
-    current: T,
-    cx: &Context<V>,
-    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
-) -> Stateful<Div> {
-    segmented(id, options, current, Span::Form, cx, on)
-}
-
 /// [`form_choices`] at the settings page's size: segments on a track as
 /// tall as the page's other controls, their labels in the page's type.
 pub fn page_choices<V: 'static, T: Copy + PartialEq + 'static>(
@@ -679,7 +666,8 @@ pub fn page_choices<V: 'static, T: Copy + PartialEq + 'static>(
     segmented(id, options, current, Span::Page, cx, on)
 }
 
-/// [`named_choices`] at the settings page's size, as [`page_choices`] is.
+/// [`page_choices`] with a name for each segment, shown as its tooltip and
+/// read out in place of its label.
 pub fn page_named_choices<V: 'static, T: Copy + PartialEq + 'static>(
     id: &str,
     options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
@@ -700,7 +688,7 @@ pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
     let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
-    named_choices(id, options, current, cx, on)
+    segmented(id, options, current, Span::Chrome, cx, on)
 }
 
 /// [`choices`] spanning the width it is given, in body-size type: for a
@@ -716,16 +704,6 @@ pub fn wide_choices<V: 'static, T: Copy + PartialEq + 'static>(
 ) -> Stateful<Div> {
     let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
     segmented(id, options, current, Span::Wide, cx, on)
-}
-
-pub fn named_choices<V: 'static, T: Copy + PartialEq + 'static>(
-    id: &str,
-    options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
-    current: T,
-    cx: &Context<V>,
-    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
-) -> Stateful<Div> {
-    segmented(id, options, current, Span::Chrome, cx, on)
 }
 
 /// How a segmented control sits: in the chrome's control size, in a form's
@@ -1079,17 +1057,12 @@ fn status_step(rank: usize, last: usize) -> f32 {
     if between > 1 { (rank - 1) as f32 / (between - 1) as f32 } else { 1.0 }
 }
 
-/// The status at `rank` of `count` by name, led by its [`status_mark`], as
-/// a label is by its dot: no box around it, so a run of them reads as a
-/// column of words and not as a row of buttons. The name of a status in hand
-/// or done is set in the text's colour and not started in the muted one, so
-/// the glyph carries the stage and the word stays readable.
-pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize) -> Div {
-    status_pill_at(c, name, rank, count, px(12.0))
-}
-
-/// A [`status_pill`] whose glyph is `glyph` square, for type set at another size.
-pub fn status_pill_at(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize, glyph: Pixels) -> Div {
+/// The status at `rank` of `count` by name, led by its [`status_mark`]
+/// `glyph` square, as a label is by its dot: no box around it, so a run of
+/// them reads as a column of words and not as a row of buttons. The name of
+/// a status in hand or done is set in the text's colour and not started in
+/// the muted one, so the glyph carries the stage and the word stays readable.
+pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count: usize, glyph: Pixels) -> Div {
     let untouched = rank == 0 && count > 1;
     div()
         .flex()
@@ -1182,16 +1155,6 @@ pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
     .into()
 }
 
-/// The group holding a sidebar band's actions after its tabs: plain icon
-/// buttons behind a short rule, words on one side and figures on the other,
-/// so they read as tools and never as more tabs, nor, on a fill of their
-/// own, as a toggle held down.
-pub fn band_actions(c: &Chrome) -> Div {
-    // The rule keeps the run's own gap to the first icon, as one more of
-    // the run; whatever room the sidebar's width leaves lies before it.
-    trailing_icons(icon_run().child(group_rule(c)))
-}
-
 /// How far an icon button's glyph sits in from its box's edge.
 pub const ICON_INSET: f32 = 4.0;
 
@@ -1222,6 +1185,16 @@ pub fn group_rule(c: &Chrome) -> Div {
 /// a round dot or a card's stripe, so the two never read as one code.
 pub fn keyword_mark(color: Hsla, size: Pixels) -> Div {
     div().size(size).flex_none().rounded(size * 0.25).bg(color)
+}
+
+/// The colour of a target's figure: warning over its upper limit, success
+/// once met, and muted until then.
+pub fn target_tone(status: TargetStatus, c: &Chrome) -> Hsla {
+    match status {
+        TargetStatus::Over { .. } => c.warning,
+        TargetStatus::Met { .. } => c.success,
+        TargetStatus::Progress { .. } => c.muted,
+    }
 }
 
 /// Reusable target progress bar: moves from neutral to accent as it fills,
@@ -1516,48 +1489,13 @@ pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot
         .text_color(c.fg)
         .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
         .child(div().min_w_0().truncate().child(text.clone()));
-    field_select_showing(id, text, shown, cx)
-}
-
-/// A [`field_select`] for a status: its stage's figure beside its name, as
-/// the cards and the outline show it.
-pub fn field_select_status(id: impl Into<ElementId>, text: impl Into<SharedString>, rank: usize, count: usize, cx: &App) -> Button {
-    let c = crate::theme::chrome(cx);
-    let text = text.into();
-    let shown = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .min_w_0()
-        .text_color(c.fg)
-        .child(status_mark(&c, rank, count, px(12.0)))
-        .child(div().min_w_0().truncate().child(text.clone()));
-    field_select_showing(id, text, shown, cx)
-}
-
-/// A [`field_select`] with no value, showing `text` in the placeholder's
-/// tone as an empty text field does.
-pub fn field_select_unset(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> Button {
-    let c = crate::theme::chrome(cx);
-    let text = text.into();
-    let shown = div().min_w_0().truncate().text_color(c.muted).child(text.clone());
-    field_select_showing(id, text, shown, cx)
-}
-
-/// A [`field_select`] that shows `shown` for its value, named `text`.
-fn field_select_showing(
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-    shown: impl IntoElement,
-    cx: &App,
-) -> Button {
     let t = gpui_kit::component::ActiveTheme::theme(cx);
     button(id)
         .ghost()
         .small()
         .w_full()
         .dropdown_caret(true)
-        .accessibility_label(text.into())
+        .accessibility_label(text)
         // The fill and edge of the text inputs beside it, so one form has
         // one kind of field.
         .bg(t.input_background())

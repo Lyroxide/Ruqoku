@@ -10,7 +10,7 @@ use ruqoku_editor::Translate;
 use crate::theme::Chrome;
 use crate::tree::DraggedItems;
 
-use super::{BOARD_PAD, CardDraw, CardsView, FreeformInteraction, RubberBand};
+use super::{BOARD_PAD, CardDraw, CardsView, FreeformInteraction};
 
 impl CardsView {
     pub(super) fn resolve_freeform_positions(&self, cx: &App) -> Vec<CardPos> {
@@ -25,7 +25,7 @@ impl CardsView {
             FreeformBoard {
                 layout: self.layout,
                 pad: BOARD_PAD,
-                viewport_w: self.effective_viewport_width(),
+                viewport_w: self.effective_viewport().0,
                 rtl,
             },
         )
@@ -58,8 +58,8 @@ impl CardsView {
     }
 
     pub fn set_freeform_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        let anchor = (self.effective_viewport_width() * 0.5, self.effective_viewport_height() * 0.5);
-        self.zoom_freeform_around(zoom, anchor, cx);
+        let (vw, vh) = self.effective_viewport();
+        self.zoom_freeform_around(zoom, (vw * 0.5, vh * 0.5), cx);
     }
 
     pub fn zoom_freeform(&mut self, factor: f32, cx: &mut Context<Self>) {
@@ -74,8 +74,7 @@ impl CardsView {
 
     pub fn fit_freeform(&mut self, cx: &mut Context<Self>) {
         let positions = self.resolve_freeform_positions(cx);
-        let vw = self.effective_viewport_width();
-        let vh = self.effective_viewport_height();
+        let (vw, vh) = self.effective_viewport();
         let (pan_x, pan_y, zoom) = cards::freeform_fit_viewport(&positions, self.layout, (vw, vh), BOARD_PAD);
         self.freeform.pan = (pan_x, pan_y);
         self.freeform.zoom = zoom;
@@ -84,13 +83,6 @@ impl CardsView {
 
     pub fn freeform_pan(&self) -> (f32, f32) {
         self.freeform.pan
-    }
-
-    pub fn set_freeform_pan(&mut self, pan: (f32, f32), cx: &mut Context<Self>) {
-        if pan.0.is_finite() && pan.1.is_finite() {
-            self.freeform.pan = pan;
-            cx.notify();
-        }
     }
 
     pub fn move_freeform_cards(&mut self, moves: &[(ItemId, CardPos)], cx: &mut Context<Self>) {
@@ -169,8 +161,7 @@ impl CardsView {
     }
 
     pub(super) fn pan_freeform_pos_into_view(&mut self, pos: CardPos, cx: &mut Context<Self>) {
-        let vw = self.effective_viewport_width();
-        let vh = self.effective_viewport_height();
+        let (vw, vh) = self.effective_viewport();
         if vw <= 0.0 || vh <= 0.0 {
             return;
         }
@@ -249,17 +240,7 @@ impl CardsView {
         if cards::freeform_card_at_point(&positions, self.layout, board_pt).is_some() {
             return;
         }
-        let additive = ev.modifiers.secondary(cx) || ev.modifiers.shift;
-        if !additive {
-            self.clear_selection(cx);
-        }
-        self.rubber_band = Some(RubberBand {
-            start: local,
-            current: local,
-            base: if additive { self.selection.clone() } else { Vec::new() },
-            additive,
-        });
-        cx.notify();
+        self.start_rubber_band(ev, local, cx);
     }
 
     fn freeform_middle_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,21 +267,12 @@ impl CardsView {
             }
             return;
         }
-        if ev.pressed_button != Some(MouseButton::Left) {
-            if self.rubber_band.take().is_some() {
-                cx.notify();
-            }
-            return;
-        }
-        let local = self.freeform_local(ev.position);
-        let Some(rb) = &mut self.rubber_band else { return };
-        rb.current = local;
-        let (start, current, base, additive) = (rb.start, rb.current, rb.base.clone(), rb.additive);
+        let Some((start, current)) = self.drag_rubber_band(ev, self.freeform_local(ev.position), cx) else { return };
         let a_board = self.screen_to_board(start);
         let b_board = self.screen_to_board(current);
         let positions = self.resolve_freeform_positions(cx);
         let indices = cards::freeform_cards_in_rect(&positions, self.layout, a_board, b_board);
-        self.apply_rubber_band_indices(indices, base, additive, cx);
+        self.apply_rubber_band_indices(indices, cx);
         cx.notify();
     }
 
@@ -381,9 +353,8 @@ impl CardsView {
         let gap = self.layout.spacing.px();
         let rtl = Self::is_rtl(cx);
         let (bx, by) = ext_pos.unwrap_or_else(|| {
-            let cx_screen = self.effective_viewport_width() * 0.5;
-            let cy_screen = self.effective_viewport_height() * 0.5;
-            self.screen_to_board(point(px(cx_screen), px(cy_screen)))
+            let (vw, vh) = self.effective_viewport();
+            self.screen_to_board(point(px(vw * 0.5), px(vh * 0.5)))
         });
         let base_x = (bx - card_w * 0.5).round();
         let base_y = (by - card_h * 0.5).round();

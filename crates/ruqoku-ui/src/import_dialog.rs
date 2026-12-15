@@ -290,23 +290,13 @@ impl Render for ImportDialog {
         let error = self.choice.options().err();
         let current = self.current();
         let ready = current.is_some_and(|p| p.docs > 0) && error.is_none();
-        let summary = match (&error, current, &self.files) {
-            (Some(e), _, _) => lang.t(e.key()),
-            (None, Some(p), _) => lang.t_args(
+        let summary = match (&error, current.or(self.preview.as_ref())) {
+            (Some(e), _) => lang.t(e.key()),
+            (None, Some(p)) => lang.t_args(
                 "import.summary",
                 &[("n", &i18n::format_int(p.docs)), ("chars", &lang.format_chars(p.chars))],
             ),
-            (None, None, None) => lang.t("import.reading"),
-            (None, None, Some(_)) => self
-                .preview
-                .as_ref()
-                .map(|p| {
-                    lang.t_args(
-                        "import.summary",
-                        &[("n", &i18n::format_int(p.docs)), ("chars", &lang.format_chars(p.chars))],
-                    )
-                })
-                .unwrap_or_else(|| lang.t("import.reading")),
+            (None, None) => lang.t("import.reading"),
         };
         let rows = self.preview.as_ref().map_or(0, |p| p.rows.len());
         let list = uniform_list("import-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)))

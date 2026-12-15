@@ -22,6 +22,7 @@ use ruqoku_core::project::{
     CustomFieldKind, CustomNumber, ItemId, ItemKind, Manifest, Project, StoreError, VALUE_COLORS, display_title,
 };
 use ruqoku_core::timestamp::{self, Timestamp};
+use ruqoku_core::util;
 use ruqoku_core::workspace::ViewKind;
 use ruqoku_editor::{EditorConfig, Translate};
 
@@ -151,12 +152,7 @@ impl Focusable for CollectionsPanel {
 }
 
 impl CollectionsPanel {
-    pub fn new(
-        project: Entity<ProjectModel>,
-        notices: Entity<Notices>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(project: Entity<ProjectModel>, notices: Entity<Notices>, cx: &mut Context<Self>) -> Self {
         let subs = vec![
             cx.observe(&project, |this: &mut Self, _, cx| {
                 this.reconcile_selection(cx);
@@ -1378,26 +1374,6 @@ fn kind_label(kind: ItemKind, lang: Lang) -> String {
     })
 }
 
-fn kind_name(kind: ItemKind) -> &'static str {
-    match kind {
-        ItemKind::Text => "text",
-        ItemKind::Folder => "folder",
-        ItemKind::Image => "image",
-        ItemKind::Webpage => "webpage",
-        ItemKind::Root => "root",
-    }
-}
-
-fn parse_kind_name(s: &str) -> Option<ItemKind> {
-    match s {
-        "text" => Some(ItemKind::Text),
-        "folder" => Some(ItemKind::Folder),
-        "image" => Some(ItemKind::Image),
-        "webpage" => Some(ItemKind::Webpage),
-        _ => None,
-    }
-}
-
 fn containers_in_tree(project: &Project, lang: Lang) -> Vec<(ItemId, String)> {
     let trash = &project.manifest().trash;
     let mut out = Vec::new();
@@ -1438,16 +1414,14 @@ impl RuleRow {
                 };
                 (f, o, String::new(), value.clone())
             }
-            Rule::Label(op) => match op {
-                RefRuleOp::Is(v) => (RuleField::Label, RuleOp::Is, v.clone(), String::new()),
-                RefRuleOp::IsNot(v) => (RuleField::Label, RuleOp::IsNot, v.clone(), String::new()),
-                RefRuleOp::IsEmpty => (RuleField::Label, RuleOp::IsEmpty, String::new(), String::new()),
-            },
-            Rule::Status(op) => match op {
-                RefRuleOp::Is(v) => (RuleField::Status, RuleOp::Is, v.clone(), String::new()),
-                RefRuleOp::IsNot(v) => (RuleField::Status, RuleOp::IsNot, v.clone(), String::new()),
-                RefRuleOp::IsEmpty => (RuleField::Status, RuleOp::IsEmpty, String::new(), String::new()),
-            },
+            Rule::Label(op) | Rule::Status(op) => {
+                let f = if matches!(rule, Rule::Label(_)) { RuleField::Label } else { RuleField::Status };
+                match op {
+                    RefRuleOp::Is(v) => (f, RuleOp::Is, v.clone(), String::new()),
+                    RefRuleOp::IsNot(v) => (f, RuleOp::IsNot, v.clone(), String::new()),
+                    RefRuleOp::IsEmpty => (f, RuleOp::IsEmpty, String::new(), String::new()),
+                }
+            }
             Rule::Keywords(op) => match op {
                 KeywordsRuleOp::Includes(v) => (RuleField::Keywords, RuleOp::Includes, v.clone(), String::new()),
                 KeywordsRuleOp::NotIncludes(v) => (RuleField::Keywords, RuleOp::NotIncludes, v.clone(), String::new()),
@@ -1481,7 +1455,7 @@ impl RuleRow {
                     KindRuleOp::Is => RuleOp::Is,
                     KindRuleOp::IsNot => RuleOp::IsNot,
                 };
-                (RuleField::Kind, o, kind_name(*kind).to_string(), String::new())
+                (RuleField::Kind, o, util::name_of(kind), String::new())
             }
             Rule::Characters { op, value } => {
                 let o = match op {
@@ -1526,11 +1500,7 @@ impl RuleRow {
 
     fn reset_value_for_op(&mut self, m: &Manifest, window: &mut Window, cx: &mut Context<CollectionsPanel>) {
         match value_control_kind(&self.field, self.op, m) {
-            ValueKindControl::None => {
-                self.choice.clear();
-                self.input.update(cx, |s, cx| s.set_value("", window, cx));
-            }
-            ValueKindControl::Text => {
+            ValueKindControl::None | ValueKindControl::Text => {
                 self.choice.clear();
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
             }
@@ -1558,7 +1528,7 @@ impl RuleRow {
                 self.choice = m.keywords.first().map(|k| k.id.clone()).unwrap_or_default();
             }
             ValueKindControl::Kind => {
-                self.choice = kind_name(ItemKind::Text).to_string();
+                self.choice = util::name_of(&ItemKind::Text);
             }
             ValueKindControl::Location => {
                 self.choice = m.manuscript.as_str().to_string();
@@ -1592,23 +1562,14 @@ impl RuleRow {
                 };
                 Ok(Rule::Text { field, op, value: text })
             }
-            RuleField::Label => {
+            RuleField::Label | RuleField::Status => {
                 let op = match self.op {
                     RuleOp::Is if !self.choice.is_empty() => RefRuleOp::Is(self.choice.clone()),
                     RuleOp::IsNot if !self.choice.is_empty() => RefRuleOp::IsNot(self.choice.clone()),
                     RuleOp::IsEmpty => RefRuleOp::IsEmpty,
                     _ => return Err("collection.error.incomplete_rule"),
                 };
-                Ok(Rule::Label(op))
-            }
-            RuleField::Status => {
-                let op = match self.op {
-                    RuleOp::Is if !self.choice.is_empty() => RefRuleOp::Is(self.choice.clone()),
-                    RuleOp::IsNot if !self.choice.is_empty() => RefRuleOp::IsNot(self.choice.clone()),
-                    RuleOp::IsEmpty => RefRuleOp::IsEmpty,
-                    _ => return Err("collection.error.incomplete_rule"),
-                };
-                Ok(Rule::Status(op))
+                Ok(if self.field == RuleField::Label { Rule::Label(op) } else { Rule::Status(op) })
             }
             RuleField::Keywords => {
                 let op = match self.op {
@@ -1625,8 +1586,8 @@ impl RuleRow {
                     RuleOp::IsNot => KindRuleOp::IsNot,
                     _ => return Err("collection.error.incomplete_rule"),
                 };
-                let kind = parse_kind_name(&self.choice).ok_or("collection.error.incomplete_rule")?;
-                Ok(Rule::Kind { op, kind })
+                let kind = util::from_name::<ItemKind>(&self.choice).filter(|&k| k != ItemKind::Root);
+                Ok(Rule::Kind { op, kind: kind.ok_or("collection.error.incomplete_rule")? })
             }
             RuleField::Characters => {
                 let op = match self.op {
@@ -1686,20 +1647,15 @@ impl RuleRow {
                     (CustomFieldKind::Text, RuleOp::NotContains) => CustomRuleOp::NotContains(text),
                     (CustomFieldKind::Text, RuleOp::Equals) => CustomRuleOp::Equals(text),
                     (CustomFieldKind::Text, RuleOp::IsEmpty) => CustomRuleOp::IsEmpty,
-                    (CustomFieldKind::Number, RuleOp::Equals) => {
+                    (CustomFieldKind::Number, op @ (RuleOp::Equals | RuleOp::Gt | RuleOp::Lt)) => {
                         let trimmed = text.trim();
                         CustomNumber::parse(trimmed).ok_or("collection.error.invalid_number")?;
-                        CustomRuleOp::Equals(trimmed.to_string())
-                    }
-                    (CustomFieldKind::Number, RuleOp::Gt) => {
-                        let trimmed = text.trim();
-                        CustomNumber::parse(trimmed).ok_or("collection.error.invalid_number")?;
-                        CustomRuleOp::Gt(trimmed.to_string())
-                    }
-                    (CustomFieldKind::Number, RuleOp::Lt) => {
-                        let trimmed = text.trim();
-                        CustomNumber::parse(trimmed).ok_or("collection.error.invalid_number")?;
-                        CustomRuleOp::Lt(trimmed.to_string())
+                        let number = match op {
+                            RuleOp::Gt => CustomRuleOp::Gt,
+                            RuleOp::Lt => CustomRuleOp::Lt,
+                            _ => CustomRuleOp::Equals,
+                        };
+                        number(trimmed.to_string())
                     }
                     (CustomFieldKind::Number, RuleOp::IsEmpty) => CustomRuleOp::IsEmpty,
                     (CustomFieldKind::Date, RuleOp::Before) => {
@@ -1867,7 +1823,7 @@ fn render_rule_row(
             let options: Vec<(String, String, Option<gpui_kit::Hsla>)> =
                 [ItemKind::Text, ItemKind::Folder, ItemKind::Image, ItemKind::Webpage]
                     .into_iter()
-                    .map(|k| (kind_name(k).to_string(), kind_label(k, lang), None))
+                    .map(|k| (util::name_of(&k), kind_label(k, lang), None))
                     .collect();
             Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
         }

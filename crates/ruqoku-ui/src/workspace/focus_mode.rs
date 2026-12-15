@@ -23,7 +23,7 @@ use super::Workspace;
 use crate::focus;
 use crate::pane::Pane;
 use crate::theme::{Chrome, chrome};
-use crate::widgets::{self, IconButton, KeyTipped};
+use crate::widgets::{self, IconButton};
 
 /// How long the bar stays once the pointer stops.
 const LINGER: Duration = Duration::from_secs(2);

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use gpui_kit::{App, Context, Global, Subscription};
+use gpui_kit::{App, Global};
 
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
@@ -87,11 +87,6 @@ pub fn apply_system_catalogue(catalogue: SystemFontCatalogue, generation: Option
     }
     {
         let state = cx.default_global::<SystemCatalogue>();
-        if let Some(g) = generation
-            && g != state.generation
-        {
-            return;
-        }
         state.catalogue = catalogue;
         state.loading = false;
         state.loaded = true;
@@ -235,14 +230,9 @@ pub fn is_supported_font_file(path: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc"))
 }
 
-/// Ensures `SystemCatalogue` is observed by a view.
-pub fn observe_catalogue<V: 'static>(cx: &mut Context<V>) -> Subscription {
-    cx.observe_global::<SystemCatalogue>(|_, cx| cx.notify())
-}
-
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext, TestAppContext};
+    use gpui_kit::{AppContext, Subscription, TestAppContext};
 
     use super::*;
 

@@ -359,9 +359,9 @@ impl SettingsPage {
         });
         out.push(Entry {
             terms: terms_of(&["fonts.show_all_system", "fonts.section.system"]),
-            element: Self::row(c, &show_all_id, show_all, switch),
+            element: Self::row(&show_all_id, show_all, switch),
         });
-        out.extend(self.weight_entry(c, pre, &target, &current, cx));
+        out.extend(self.weight_entry(pre, &target, &current, cx));
         if let Some((name, issues)) = &self.font_validation {
             out.push(Entry {
                 terms: terms_of(&["settings.font"]),
@@ -375,7 +375,6 @@ impl SettingsPage {
     /// a writer can use.
     fn weight_entry(
         &self,
-        c: &Chrome,
         pre: &'static str,
         target: &FontTarget,
         current: &Option<FamilyId>,
@@ -402,6 +401,6 @@ impl SettingsPage {
         });
         let mut terms = terms_of(&["fonts.weight"]);
         terms.push(found.family.clone());
-        Some(Entry { terms, element: Self::row(c, &id, cx.t("fonts.weight"), control) })
+        Some(Entry { terms, element: Self::row(&id, cx.t("fonts.weight"), control) })
     }
 }

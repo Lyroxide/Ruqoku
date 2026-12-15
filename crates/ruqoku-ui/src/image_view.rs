@@ -26,7 +26,7 @@ use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
-use crate::widgets::{self, IconButton, KeyTipped};
+use crate::widgets::{self, IconButton};
 
 /// The zoom range, as device pixels per pixel of the picture.
 const ZOOM_RANGE: (f32, f32) = (0.02, 32.0);
@@ -168,14 +168,6 @@ impl ImageView {
     pub fn failure(&self) -> Option<(ImageError, bool)> {
         match self.load {
             Load::Failed { error, linked } => Some((error, linked && error == ImageError::Missing)),
-            _ => None,
-        }
-    }
-
-    /// The picture's size as it is turned, and the size it was reduced from.
-    pub fn picture_size(&self) -> Option<((u32, u32), Option<(u32, u32)>)> {
-        match &self.load {
-            Load::Shown(s) => Some((s.size, s.reduced_from)),
             _ => None,
         }
     }
