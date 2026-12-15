@@ -3311,50 +3311,58 @@ impl Pane {
                 .child(menu),
         );
         let editor_for_menu = editor.clone();
-        let editor_wrap = body().id("pane-editor-body").child(editor).context_menu(move |menu, _, cx| {
-            let lang = cx.lang();
-            let focus = editor_for_menu.read(cx).focus_handle(cx);
-            let has_sel = !editor_for_menu.read(cx).selection().is_empty();
-            let menu = menu.action_context(focus);
-            menu.item(
-                widgets::menu_item(lang.t("cmd.add_comment"), "rq_editor::AddComment", cx).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ruqoku_editor::actions::AddComment), cx);
-                }),
-            )
-            .item(
-                widgets::menu_item(lang.t("cmd.open_comments"), "ruqoku::OpenComments", cx).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(crate::actions::OpenComments), cx);
-                }),
-            )
-            .separator()
-            .item(
-                widgets::menu_item(lang.t("cmd.ruby"), "rq_editor::Ruby", cx).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ruqoku_editor::actions::Ruby), cx);
-                }),
-            )
-            .item(
-                widgets::menu_item(lang.t("cmd.emphasis"), "rq_editor::Emphasis", cx).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ruqoku_editor::actions::Emphasis), cx);
-                }),
-            )
-            .separator()
-            .item(
-                widgets::menu_item(lang.t("cmd.cut"), "rq_editor::Cut", cx).disabled(!has_sel).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ruqoku_editor::actions::Cut), cx);
-                }),
-            )
-            .item(
-                widgets::menu_item(lang.t("cmd.copy"), "rq_editor::Copy", cx).disabled(!has_sel).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ruqoku_editor::actions::Copy), cx);
-                }),
-            )
-            .item(
-                widgets::menu_item(lang.t("cmd.paste"), "rq_editor::Paste", cx).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ruqoku_editor::actions::Paste), cx);
-                }),
-            )
-        });
+        let editor_wrap = body()
+            .id("pane-editor-body")
+            .debug_selector(|| "pane-editor-body".into())
+            .child(editor)
+            .context_menu(move |menu, _, cx| {
+                use ruqoku_editor::actions as ed;
+                let lang = cx.lang();
+                let focus = editor_for_menu.read(cx).focus_handle(cx);
+                let has_sel = !editor_for_menu.read(cx).selection().is_empty();
+                let menu = menu.action_context(focus.clone());
+                menu.item(
+                    widgets::menu_item(lang.t("cmd.add_comment"), "rq_editor::AddComment", cx)
+                        .on_click(run_in_editor(&focus, ed::AddComment)),
+                )
+                .item(
+                    widgets::menu_item(lang.t("cmd.open_comments"), "ruqoku::OpenComments", cx)
+                        .on_click(run_in_editor(&focus, crate::actions::OpenComments)),
+                )
+                .separator()
+                .item(widgets::menu_item(lang.t("cmd.ruby"), "rq_editor::Ruby", cx).on_click(run_in_editor(&focus, ed::Ruby)))
+                .item(
+                    widgets::menu_item(lang.t("cmd.emphasis"), "rq_editor::Emphasis", cx)
+                        .on_click(run_in_editor(&focus, ed::Emphasis)),
+                )
+                .separator()
+                .item(
+                    widgets::menu_item(lang.t("cmd.cut"), "rq_editor::Cut", cx)
+                        .disabled(!has_sel)
+                        .on_click(run_in_editor(&focus, ed::Cut)),
+                )
+                .item(
+                    widgets::menu_item(lang.t("cmd.copy"), "rq_editor::Copy", cx)
+                        .disabled(!has_sel)
+                        .on_click(run_in_editor(&focus, ed::Copy)),
+                )
+                .item(widgets::menu_item(lang.t("cmd.paste"), "rq_editor::Paste", cx).on_click(run_in_editor(&focus, ed::Paste)))
+            });
         root.child(band(header)).children(find).child(editor_wrap)
+    }
+}
+
+/// A context menu click that runs `action` as if pressed in the editor. The
+/// open menu holds the focus and stands beside the editor, not inside it, so
+/// an action sent from there would never reach the editor's handlers.
+fn run_in_editor<A: gpui_kit::Action + Clone>(
+    focus: &FocusHandle,
+    action: A,
+) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
+    let focus = focus.clone();
+    move |_, window, cx| {
+        focus.focus(window, cx);
+        window.dispatch_action(Box::new(action.clone()), cx);
     }
 }
 

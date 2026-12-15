@@ -47,9 +47,14 @@ impl CommentPopover {
     ) -> Self {
         let placeholder = cx.t("comment.placeholder");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _window, cx| match ev {
+        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.confirm(cx),
             InputEvent::Change => cx.notify(),
+            // Focus that moves elsewhere in the window closes the box, or it
+            // would stay open over an editor that has put its shortcuts aside
+            // for it. GPUI also reports the window going to the background as
+            // a blur; the box stays open then, with what was typed.
+            InputEvent::Blur if window.is_window_active() => this.cancel(cx),
             InputEvent::Blur | InputEvent::Focus => {}
         })];
         CommentPopover { range, quote, input, anchor, done: false, _subs: subs }

@@ -925,6 +925,22 @@ fn synopsis_and_notes() {
 }
 
 #[test]
+fn unreadable_revision_notes_are_not_saved_over_unasked() {
+    use crate::comments::Comment;
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "あいうえお");
+    let path = p.item_dir(&a).join(COMMENTS_FILE);
+    let broken = "[[comments]]\nid = \"01\"\nstart_para = \"one\"\n";
+    fs::write(&path, broken).unwrap();
+    assert!(p.comments_file(&a).read().unwrap().is_empty());
+    let note = Comment::new(&doc("あいうえお"), Pos::new(0, 0)..Pos::new(0, "あい".len()), "見直す".into());
+    p.save_comments(&a, &[note]);
+    flush(&p);
+    assert_eq!(p.queue().conflicts(), [path.clone()]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+}
+
+#[test]
 fn external_change_is_not_overwritten() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "mine");

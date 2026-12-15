@@ -1,4 +1,4 @@
-use gpui_kit::{App, AppContext, ClipboardEntry, ClipboardItem, Context, Window};
+use gpui_kit::{App, AppContext, ClipboardEntry, ClipboardItem, Context, Focusable, Window};
 
 use ruqoku_core::assists::{self, Plan};
 use ruqoku_core::buffer::Buffer;
@@ -401,6 +401,11 @@ impl EditorView {
             self.hint("comment.one_document", cx);
             return;
         };
+        // A read-only text is a version shown for comparing, or a preview:
+        // nothing keeps its notes, so one written there would be lost.
+        if self.source(src).read(cx).buffer().is_read_only() {
+            return;
+        }
         let prev_sel = self.sel;
         let doc = self.doc(src, cx);
         let range = comments::anchor_range(doc, sel.range());
@@ -411,7 +416,12 @@ impl EditorView {
         let anchor = self.anchor_for(DocPos::new(src, range.end), cx);
         let model = self.source(src).clone();
         let pop = cx.new(|cx| CommentPopover::new(range, quote, anchor, window, cx));
-        cx.subscribe_in(&pop, window, move |this: &mut Self, _, ev: &CommentPopoverEvent, window, cx| {
+        cx.subscribe_in(&pop, window, move |this: &mut Self, popover, ev: &CommentPopoverEvent, window, cx| {
+            // Closed from inside (Enter, Esc, a press beside it) the editor
+            // takes the focus back; closed because the focus went elsewhere,
+            // it leaves the focus there.
+            let had_focus = popover.read(cx).focus_handle(cx).contains_focused(window, cx);
+            let refocus = had_focus || window.focused(cx).is_none() || this.focus.is_focused(window);
             match ev {
                 CommentPopoverEvent::Confirm(range, body) => {
                     let added = model.update(cx, |m, cx| m.add_comment(range.clone(), body.clone(), cx));
@@ -427,7 +437,9 @@ impl EditorView {
                 }
             }
             this.comment = None;
-            this.focus.focus(window, cx);
+            if refocus {
+                this.focus.focus(window, cx);
+            }
             cx.notify();
         })
         .detach();

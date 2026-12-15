@@ -292,7 +292,10 @@ pub struct CommentsFile {
 }
 
 impl CommentsFile {
-    /// Reads the revision notes; a missing file yields an empty list.
+    /// Reads the revision notes; a missing file yields an empty list. So
+    /// does a file that cannot be parsed, but the next notes saved over it
+    /// are held as a conflict, as over a file changed outside Ruqoku, so the
+    /// writer chooses before the file is replaced.
     pub fn read(&self) -> Result<Vec<Comment>, ReadError> {
         let bytes = match read_noted(&self.dir, &self.path, &self.queue, &self.seen)? {
             Read::Pending(c) => c.recoverable(),
@@ -306,6 +309,7 @@ impl CommentsFile {
             Ok(list) => Ok(list),
             Err(e) => {
                 tracing::warn!(path = %self.path.display(), error = %e, "could not parse comments.toml");
+                self.seen.note_read(&self.path, None);
                 Ok(Vec::new())
             }
         }

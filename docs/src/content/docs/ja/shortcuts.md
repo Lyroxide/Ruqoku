@@ -161,6 +161,7 @@ description: 鏤刻の初期設定のショートカットの一覧と、それ�
 | 入力補助なしで貼り付け | **Ctrl+Shift+V** | **Ctrl+Shift+V** |
 | ルビ | **Ctrl+R** | **Ctrl+R** |
 | 傍点 | **Ctrl+Shift+R**、**Ctrl+B** | **Ctrl+Shift+R**、**Ctrl+B** |
+| 推敲メモを追加 | **Ctrl+Alt+M** | **Ctrl+Alt+M** |
 | カーソル位置の警告を修正 | **Ctrl+.** | **Ctrl+.** |
 | 文字を拡大 | **Ctrl+=**、**Ctrl++** | **Ctrl+=**、**Ctrl++** |
 | 文字を縮小 | **Ctrl+-** | **Ctrl+-** |

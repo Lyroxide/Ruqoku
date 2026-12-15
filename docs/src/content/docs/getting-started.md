@@ -34,7 +34,7 @@ The project window has five parts: the title bar at the top, the project tree on
 
 ### The title bar
 
-On Windows and Linux, the seal of Ruqoku is at the left of the title bar, followed by the menus: **File**, **Edit**, **View**, **Document**, **Project**, **Window** and **Help**. On macOS, the same menus are in the menu bar at the top of the screen.
+On Windows and Linux, the seal of Ruqoku is at the left of the title bar, followed by the menus: **File**, **Edit**, **View**, **Document**, **Project**, **Window** and **Help**. On macOS, the same menus are in the menu bar at the top of the screen. On Windows and Linux, when the window is too narrow for the menus to clear the middle of the bar, they fold into one menu button beside the seal.
 
 In the middle is a search field that reads **Search Shiomachi Station**. Type a word there to search the whole project. Type `>` to run a command instead. [Find and search](../search/) explains the search.
 

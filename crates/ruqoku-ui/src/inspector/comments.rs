@@ -253,9 +253,11 @@ impl Inspector {
 
         let mut list = div().flex().flex_col().gap_2();
         if visible.is_empty() {
-            let key = if cx.platform_info().is_mac() { "⌘⌥M" } else { "Ctrl+Alt+M" };
+            // The live shortcut, as the writer may have changed it; the
+            // command's name where it has none.
+            let key = widgets::shortcut_label(cx, "rq_editor::AddComment").unwrap_or_else(|| lang.t("cmd.add_comment"));
             let msg = if total == 0 {
-                lang.t_args("inspector.no_comments", &[("key", key)])
+                lang.t_args("inspector.no_comments", &[("key", key.as_str())])
             } else {
                 lang.t("inspector.no_comments_filtered")
             };

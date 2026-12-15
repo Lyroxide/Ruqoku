@@ -310,13 +310,35 @@ pub fn map_through_delta(comments: &mut [Comment], delta: &Delta, doc: &Document
     for c in comments.iter_mut() {
         let (orig_s, orig_e) = (c.start, c.end);
         let (mut s, mut e) = (c.start, c.end);
+        // From a collapsed note to the end of text inserted at it, or within
+        // its phrase's length after it, as that stands after the edit:
+        // undoing the deletion of the phrase brings it back there. The
+        // narrowed replacement may put the insertion a little after the note.
+        let mut inserted: Option<(Pos, Pos)> = None;
         for rep in &reps {
+            if let Some((a, b)) = inserted {
+                inserted = Some(map_range(a, b, rep));
+            }
+            let at = rep.range.start;
+            if s == e
+                && at == rep.range.end
+                && at.para == s.para
+                && (s.off..=s.off + c.quote.len()).contains(&at.off)
+            {
+                inserted = Some((s, rep.inserted_end));
+            }
             (s, e) = map_range(s, e, rep);
         }
         s = doc.clamp(s);
         e = doc.clamp(e);
         if s > e {
             e = s;
+        }
+        if s == e
+            && let Some((a, b)) = inserted
+            && let Some((qs, qe)) = quote_within(doc, &c.quote, a..b)
+        {
+            (s, e) = (qs, qe);
         }
         if s != orig_s || e != orig_e {
             c.start = s;
@@ -373,6 +395,24 @@ pub fn reanchor_comments(comments: &mut [Comment], doc: &Document) -> bool {
         sort_comments(comments);
     }
     changed
+}
+
+/// Where `quote`, or the start a shortened quote keeps, first stands inside
+/// `range` of `doc`.
+fn quote_within(doc: &Document, quote: &str, range: Range<Pos>) -> Option<(Pos, Pos)> {
+    let (start, end) = normalized_range(doc, range);
+    let needles = [quote, quote.strip_suffix('…').unwrap_or(quote)];
+    for needle in needles.into_iter().filter(|n| !n.is_empty()) {
+        for p in start.para..=end.para {
+            let text = &doc.para(p).text;
+            let a = if p == start.para { start.off } else { 0 };
+            let b = if p == end.para { end.off } else { text.len() };
+            if let Some(off) = text.get(a..b).and_then(|t| t.find(needle)) {
+                return Some((Pos::new(p, a + off), Pos::new(p, a + off + needle.len())));
+            }
+        }
+    }
+    None
 }
 
 fn find_quote_near(doc: &Document, quote: &str, hint_para: usize) -> Option<(Pos, Pos)> {
@@ -513,5 +553,23 @@ mod tests {
         assert!(reanchor_comments(&mut comments, &doc2));
         assert_eq!(comments[0].start, Pos::new(2, off));
         assert_eq!(comments[0].end, Pos::new(2, off + "改札".len()));
+    }
+
+    #[test]
+    fn undoing_the_deletion_of_a_noted_phrase_brings_the_note_back() {
+        let mut buf = Buffer::new(read_document("あいうえお"), false, Sequence::new());
+        let (start, end) = (Pos::new(0, "あ".len()), Pos::new(0, "あいう".len()));
+        let mut comments = vec![Comment::new(buf.doc(), start..end, "見直す".into())];
+        let del = Selection::new(start, end);
+        buf.replace(StepKind::Delete, del.range(), &[Paragraph::default()], InsertMode::Typed, del);
+        let d = buf.take_delta().unwrap();
+        map_through_delta(&mut comments, &d, buf.doc());
+        assert_eq!(comments[0].range(), start..start);
+
+        buf.undo();
+        let d = buf.take_delta().unwrap();
+        assert!(map_through_delta(&mut comments, &d, buf.doc()));
+        assert_eq!(comments[0].range(), start..end);
+        assert_eq!(comments[0].quote, "いう");
     }
 }

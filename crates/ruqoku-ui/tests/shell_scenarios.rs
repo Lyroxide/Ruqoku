@@ -10918,3 +10918,58 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
 
     win.close(cx);
 }
+
+#[gpui::test]
+fn the_editor_menu_runs_its_commands_in_the_editor(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
+    let at = win.bounds_of(cx, "pane-editor-body").center();
+    win.with(cx, |w, cx| {
+        let (position, button) = (at, MouseButton::Right);
+        let down = MouseDownEvent { button, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        let up = MouseUpEvent { button, position, modifiers: Modifiers::default(), click_count: 1 };
+        w.dispatch_event(up.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    win.settle(cx);
+    // Add revision note leads the menu. The open menu holds the focus
+    // and stands beside the editor, so the command has to be sent from it.
+    win.press(cx, "down enter");
+    win.settle(cx);
+    assert!(win.shown(cx, "comment-popover"), "the menu's Add revision note opens the note box");
+    assert!(editor.read_with(cx, |e, _| e.comment_popover().is_some()));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_note_box_closes_when_the_focus_moves_on(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
+    win.press(cx, "ctrl-alt-m");
+    assert!(win.shown(cx, "comment-popover"));
+    // GPUI tells a window going to the background as a blur too; the box
+    // stays open over it, with what was typed.
+    gpui_kit::VisualTestContext::from_window(win.window, cx).deactivate_window();
+    win.settle(cx);
+    assert!(win.shown(cx, "comment-popover"), "the box stays open while the window is in the background");
+    win.with(cx, |w, _| w.activate_window());
+    win.settle(cx);
+    // Find takes the focus from the box: it closes rather than hide an
+    // editor that has put its shortcuts aside for it, and the find field
+    // keeps the focus.
+    win.press(cx, "ctrl-f");
+    win.settle(cx);
+    assert!(!win.shown(cx, "comment-popover"), "the box closes once the focus has left it");
+    assert!(editor.read_with(cx, |e, _| e.comment_popover().is_none()));
+    let (editor_focused, anything_focused) =
+        win.with(cx, |w, cx| (editor.read(cx).focus_handle(cx).is_focused(w), w.focused(cx).is_some()));
+    assert!(!editor_focused && anything_focused, "the find field keeps the focus");
+    win.close(cx);
+}

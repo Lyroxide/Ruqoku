@@ -1130,7 +1130,10 @@ impl ProjectModel {
                         m.update(cx, |m, cx| m.reset(doc, cx));
                     }
                     None if self.loading.remove(id).is_some() => {
-                        self.insert_doc(id, doc.clone(), false, Vec::new(), cx);
+                        // The load this replaces would have read the notes;
+                        // without them the next note saved would drop the rest.
+                        let comments = self.project.comments_file(id).read().unwrap_or_default();
+                        self.insert_doc(id, doc.clone(), false, comments, cx);
                         cx.emit(ProjectEvent::Loaded(id.clone(), None));
                     }
                     None => {

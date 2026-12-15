@@ -695,16 +695,22 @@ fn append_document_lines(
             Lang::En => "--- Revision notes ---".to_string(),
         });
         for (idx, c) in active.iter().enumerate() {
-            lines.push(format_endnote_line(idx + 1, c, lang));
+            lines.push(note_line(format_endnote_line(idx + 1, c, lang), profile, opts));
         }
     } else {
         for (pi, p) in d.paragraphs().iter().enumerate() {
             lines.push(convert_paragraph(p, profile, opts));
             for c in active.iter().filter(|c| c.start.para.min(last_para) == pi) {
-                lines.push(format_inline_comment(c, lang));
+                lines.push(note_line(format_inline_comment(c, lang), profile, opts));
             }
         }
     }
+}
+
+/// A note's line as plain text in the profile's notation, as a title's is:
+/// a `《` in its words or quote must not read as ruby on the site.
+fn note_line(line: String, profile: Profile, opts: &ExportOptions) -> String {
+    convert_paragraph(&Paragraph::new(line), profile, opts)
 }
 
 /// A file name from a template: `{n}`, `{title}` and `{parent}`

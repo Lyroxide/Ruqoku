@@ -161,6 +161,7 @@ These work while the caret is in the editor. In vertical writing, Up and Down mo
 | Paste without assists | **Ctrl+Shift+V** | **Ctrl+Shift+V** |
 | Ruby | **Ctrl+R** | **Ctrl+R** |
 | Emphasis dots | **Ctrl+Shift+R**, **Ctrl+B** | **Ctrl+Shift+R**, **Ctrl+B** |
+| Add revision note | **Ctrl+Alt+M** | **Ctrl+Alt+M** |
 | Quick fix for warning at caret | **Ctrl+.** | **Ctrl+.** |
 | Zoom in | **Ctrl+=**, **Ctrl++** | **Ctrl+=**, **Ctrl++** |
 | Zoom out | **Ctrl+-** | **Ctrl+-** |
