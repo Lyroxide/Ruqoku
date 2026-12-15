@@ -1260,6 +1260,7 @@ mod tests {
         let custom = CardsLayout { width: 280.0, aspect: CardAspect::FiveThree, spacing: CardSpacing::Wide, grown: 0.0 };
         let json = serde_json::to_string(&custom).unwrap();
         assert!(json.contains("\"five_three\"") && json.contains("\"wide\""), "{json}");
+        assert_eq!(serde_json::from_str::<CardsLayout>(&json).unwrap(), custom);
         let partial: CardsLayout = serde_json::from_str(r#"{"aspect": "one_one"}"#).unwrap();
         assert_eq!(partial, CardsLayout { aspect: CardAspect::OneOne, ..def });
     }

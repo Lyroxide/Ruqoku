@@ -25,7 +25,7 @@ use ruqoku_core::project::{
 };
 use ruqoku_core::search::{Matcher, Query, QueryOptions};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
-use ruqoku_core::workspace::{ComparePresentation, WindowState, WorkspaceState};
+use ruqoku_core::workspace::{ComparePresentation, ViewKind, WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::view::{DocPos, ViewSelection};
 use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, EditorView, FindQuery, ScrollPos, Translate};
@@ -3665,8 +3665,6 @@ fn an_unreadable_snapshot_says_why_it_cannot_be_compared(cx: &mut TestAppContext
 
 #[gpui::test]
 fn closing_the_compare_view_returns_to_the_document(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::ViewKind;
-
     let (f, win) = start_comparing(cx);
     win.press(cx, "down end");
     let caret = win.caret(cx, 0);
@@ -5578,7 +5576,6 @@ fn targets_settings_category_renders_with_and_without_project(cx: &mut TestAppCo
 #[gpui::test]
 fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{CardAspect, CardSpacing, CardsLayout};
-    use ruqoku_core::workspace::ViewKind;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -5683,7 +5680,6 @@ fn a_restored_view_of_several_items_has_them_chosen_in_the_tree(cx: &mut TestApp
 
 #[gpui::test]
 fn cards_view_switching_and_history(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::{GoBack, GoForward, ToggleContinuous, ViewCards};
 
     let (f, win) = start(cx);
@@ -5763,7 +5759,6 @@ fn cards_view_switching_and_history(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cards_back_returns_to_the_card_and_scroll_it_left(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::{CardsOpen, GoBack};
 
     let (_f, win) = start(cx);
@@ -6020,7 +6015,6 @@ fn cards_inline_editing_sync_and_standin(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cards_keyboard_create_trash_undo_and_open(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::{CardsNew, CardsOpen, CardsRedo, CardsTrash, CardsUndo};
 
     let (f, win) = start(cx);
@@ -6173,7 +6167,6 @@ fn cards_drag_reorder_nest_undo_and_multi_selection_guard(cx: &mut TestAppContex
 
 #[gpui::test]
 fn cards_open_in_other_pane_keeps_focus(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::CardsRight;
 
     let (f, win) = start(cx);
@@ -6221,7 +6214,6 @@ fn cards_open_in_other_pane_keeps_focus(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn outline_open_switch_remembered_view_and_history(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::{GoBack, GoForward, OutlineOpen, ToggleContinuous, ViewCards, ViewOutline};
 
     let (f, win) = start(cx);
@@ -6454,7 +6446,6 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
 #[gpui::test]
 fn outline_column_config_persists_across_reopen(cx: &mut TestAppContext) {
     use ruqoku_core::outline::{OutlineColumn, OutlineConfig};
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::SplitRight;
 
     let (f, win) = start(cx);
@@ -6909,7 +6900,6 @@ fn outline_drag_reorder_reparent_trash_and_undo(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::{OutlineDown, OutlineOpen, OutlineRename};
 
     let (f, win) = start(cx);
@@ -7173,7 +7163,6 @@ fn the_palette_opens_over_focus_mode(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn focus_mode_from_cards_opens_the_one_selected(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::ViewKind;
     let (f, win) = start(cx);
     let ms = win.manuscript(cx);
     let pane = win.pane(cx, 0);
@@ -8310,7 +8299,6 @@ fn cover_is_copied_and_character_portraits_follow_their_memos(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
     use ruqoku_core::collections::CollectionRef;
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::collections::CollectionsEvent;
 
     setup(cx);
@@ -8704,7 +8692,6 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
     use ruqoku_core::outline::OutlineColumn;
     use ruqoku_core::project::DropAt;
-    use ruqoku_core::workspace::ViewKind;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -8749,7 +8736,7 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     assert_eq!(cont_sources, vec![f.b.clone(), ch.clone(), f.a.clone()], "exact manual order, no descendants pulled in");
     assert_eq!(pane.update(cx, |p, cx| p.count(cx).0), 6, "B(2) + Ch(1) + A(3), without Child");
 
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_cards(w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Cards, w, cx)));
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Cards), Some(col_subject.clone())));
@@ -8798,7 +8785,7 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), ch.clone()]);
     assert!(project.read_with(cx, |m, _| m.project().item(&c_doc).is_some()));
 
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_outline(w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Outline, w, cx)));
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Outline), Some(col_subject.clone())));
@@ -8862,7 +8849,6 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
 fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContext) {
     use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, RefRuleOp, Rule, Subject};
     use ruqoku_core::project::DropAt;
-    use ruqoku_core::workspace::ViewKind;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -8902,7 +8888,7 @@ fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContex
     });
     assert_eq!(sources, vec![f.a.clone(), f.b.clone()]);
 
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_cards(w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Cards, w, cx)));
     cx.run_until_parked();
     win.with(cx, frame);
     let cards = pane.read_with(cx, |p, _| p.cards().expect("cards").clone());
@@ -8923,7 +8909,7 @@ fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContex
     project.update(cx, |m, cx| {
         m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::Status(Some(draft_id.clone())))).unwrap()
     });
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_outline(w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Outline, w, cx)));
     cx.run_until_parked();
     win.with(cx, frame);
     let outline = pane.read_with(cx, |p, _| p.outline().expect("outline").clone());
@@ -8958,7 +8944,6 @@ fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppContext) {
     use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
-    use ruqoku_core::workspace::ViewKind;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -8979,9 +8964,9 @@ fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppCont
     win.open_item(cx, &f.a);
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_collection(col_ref.clone(), ViewKind::Continuous, w, cx)));
     cx.run_until_parked();
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_cards(w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Cards, w, cx)));
     cx.run_until_parked();
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_outline(w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Outline, w, cx)));
     cx.run_until_parked();
     win.with(cx, frame);
 
@@ -9053,7 +9038,6 @@ fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppCont
 fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
     use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, Rule, TextRuleField, TextRuleOp};
     use ruqoku_core::export::{Scope, Split};
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::CopyPlainText;
 
     setup(cx);
@@ -9111,7 +9095,7 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
     );
 
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_cards(w, cx)));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Cards, w, cx)));
     cx.run_until_parked();
     win.with(cx, frame);
     win.with(cx, |w, cx| w.dispatch_action(Box::new(CopyPlainText), cx));
@@ -9174,7 +9158,6 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
 #[gpui::test]
 fn cards_arrangement_switching_and_workspace_persistence(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{CardArrangement, CardsBoardState, LaneField, LanesConfig};
-    use ruqoku_core::workspace::ViewKind;
     use ruqoku_ui::actions::{CardsArrangementFreeform, CardsArrangementGrid, CardsArrangementLanes};
 
     let (f, win) = start(cx);
@@ -9397,7 +9380,6 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
 fn cards_lanes_multi_selection_and_collections(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{self, CardArrangement, LanesConfig};
     use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, Rule, TextRuleField, TextRuleOp};
-    use ruqoku_core::workspace::ViewKind;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -9504,7 +9486,6 @@ fn cards_lanes_multi_selection_and_collections(cx: &mut TestAppContext) {
 fn manual_collection_board_drops_undo_in_one_step(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{self, CardArrangement, LanesConfig};
     use ruqoku_core::collections::{CollectionKind, CollectionRef};
-    use ruqoku_core::workspace::ViewKind;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -9780,7 +9761,6 @@ fn cards_freeform_multi_selection_manual_collection_and_zoom_fit(cx: &mut TestAp
     use ruqoku_core::cards::CardArrangement;
     use ruqoku_core::collections::{CollectionKind, CollectionRef};
     use ruqoku_core::project::CardPos;
-    use ruqoku_core::workspace::ViewKind;
 
     let (f, win) = start(cx);
     let project = win.project(cx);

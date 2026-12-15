@@ -1634,7 +1634,7 @@ mod tests {
         let l = e.layout(&Paragraph::new("fi"), &st);
         assert_eq!(l.clusters.len(), 2);
         let (c0, c1) = (l.clusters[0], l.clusters[1]);
-        assert!(c0.inline1 > c0.inline0, "{c0:?}");
+        assert!(c0.inline1 > c0.inline0 && c1.inline0 > c0.inline0, "{c0:?} {c1:?}");
         assert!(close(c0.inline1 - c0.inline0, c1.inline1 - c1.inline0), "{c0:?} {c1:?}");
     }
 

@@ -158,7 +158,7 @@ impl Utf16Index {
 
     /// Paragraph containing UTF-16 offset `u` in the uncomposed document.
     pub fn para_at(&self, u: usize) -> usize {
-        self.tree.at(u as isize)
+        self.tree.at(isize::try_from(u).unwrap_or(isize::MAX))
     }
 
     pub fn set(&mut self, i: usize, new_len: usize) {

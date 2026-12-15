@@ -943,20 +943,10 @@ impl Pane {
         cx.notify();
     }
 
-    /// `Mod+2`: Cards of the same subject.
-    pub fn view_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.view_board(ViewKind::Cards, window, cx);
-    }
-
-    /// `Mod+3`: Outline of the same subject.
-    pub fn view_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.view_board(ViewKind::Outline, window, cx);
-    }
-
     /// `Mod+2` or `Mod+3`: from another view opens Cards or Outline, as
     /// `kind` says, of the same subject; from Editor opens it of `[id]` if
     /// container, else of the parent container with `id` selected.
-    pub(crate) fn view_board(&mut self, kind: ViewKind, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn view_board(&mut self, kind: ViewKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.view_kind() == Some(kind) {
             self.focus(window, cx);
             return;
