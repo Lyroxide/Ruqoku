@@ -48,6 +48,10 @@ ruby.err.forbidden: {en: "The selection contains characters that cannot take rub
 ruby.err.select_first: {en: "Select the text to add ruby to", ja: "ルビを付ける文字を選択してください"}
 ruby.err.invalid: {en: "Ruby text cannot contain line breaks or 《》｜", ja: "ルビに改行や《》｜は使えません"}
 ruby.title: {en: "Ruby", ja: "ルビ"}
+comment.title: {en: "Revision note", ja: "推敲メモ"}
+comment.placeholder: {en: "e.g. Plant foreshadowing here, check tone…", ja: "例：ここで伏線を張る、口調を直す…"}
+comment.hint: {en: "Enter to add · Esc to cancel", ja: "Enterで追加・Escで閉じる"}
+comment.one_document: {en: "Revision notes stay within one document", ja: "推敲メモは1つの文書の中で付けてください"}
 ruby.placeholder: {en: "Reading", ja: "読み"}
 ruby.remove: {en: "Remove ruby", ja: "ルビを削除"}
 emphasis.skipped_ruby: {en: "Text with ruby was left without emphasis", ja: "ルビ付きの文字には傍点を付けませんでした"}
@@ -394,6 +398,12 @@ export.titles: {en: "Titles", ja: "タイトル"}
 export.titles.omit: {en: "Omit", ja: "書かない"}
 export.titles.file: {en: "File’s title as its first line", ja: "ファイルのタイトルを先頭行に"}
 export.titles.every: {en: "Every document’s title", ja: "文書ごとのタイトル"}
+export.comments: {en: "Revision notes", ja: "推敲メモ"}
+export.comments.omit: {en: "Omit", ja: "含めない"}
+export.comments.inline_open: {en: "After each paragraph (open)", ja: "段落の後に挿入（未完了のみ）"}
+export.comments.inline_all: {en: "After each paragraph (all)", ja: "段落の後に挿入（すべて）"}
+export.comments.endnotes_open: {en: "At end of document (open)", ja: "文書の末尾にまとめる（未完了のみ）"}
+export.comments.endnotes_all: {en: "At end of document (all)", ja: "文書の末尾にまとめる（すべて）"}
 export.separator: {en: "Blank lines between", ja: "区切りの空行"}
 export.line: {en: "Line", ja: "区切り線"}
 export.line_presets: {en: "Common lines", ja: "よく使う区切り線"}
@@ -607,6 +617,7 @@ cmd.paste_without_assists: {en: "Paste without assists", ja: "入力補助なし
 cmd.copy_plain_reading: {en: "Copy selection as plain text", ja: "選択範囲をプレーンテキストでコピー"}
 cmd.ruby: {en: "Ruby", ja: "ルビ"}
 cmd.emphasis: {en: "Emphasis dots", ja: "傍点"}
+cmd.add_comment: {en: "Add revision note", ja: "推敲メモを追加"}
 cmd.mark_standard: {en: "Emphasis: standard", ja: "傍点：標準"}
 cmd.mark_sesame_filled: {en: "Emphasis: filled sesame", ja: "傍点：黒ゴマ"}
 cmd.mark_sesame_open: {en: "Emphasis: open sesame", ja: "傍点：白ゴマ"}
@@ -723,6 +734,7 @@ cmd.open_targets: {en: "Targets", ja: "目標"}
 cmd.open_statistics: {en: "Statistics", ja: "統計"}
 cmd.open_writing_history: {en: "Writing history", ja: "執筆履歴"}
 cmd.reset_session: {en: "Reset session", ja: "セッションをリセット"}
+cmd.open_comments: {en: "Revision notes", ja: "推敲メモ"}
 cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
 cmd.about: {en: "About Ruqoku", ja: "鏤刻について"}
 cmd.guide: {en: "User guide", ja: "使い方ガイド"}
@@ -964,6 +976,18 @@ inspector.toggle: {en: "Show or hide the inspector", ja: "インスペクタの�
 cmd.toggle_inspector: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}
 inspector.synopsis: {en: "Synopsis", ja: "あらすじ"}
 inspector.details: {en: "Details", ja: "詳細"}
+inspector.comments: {en: "Comments", ja: "コメント"}
+inspector.comments_all: {en: "All", ja: "すべて"}
+inspector.comments_open: {en: "Open", ja: "未完了"}
+inspector.comments_resolved: {en: "Resolved", ja: "解決済"}
+inspector.no_comments: {en: "No revision notes yet. Select a phrase and press {key} to anchor one.", ja: "推敲メモはまだありません。箇所を選んで {key} を押すと位置に紐づけて残せます。"}
+inspector.no_comments_filtered: {en: "No revision notes match this filter", ja: "この絞り込みに一致する推敲メモはありません"}
+inspector.no_comments_here: {en: "Revision notes are kept for documents", ja: "推敲メモは文書ごとに保存されます"}
+inspector.comment_empty_line: {en: "(Empty line)", ja: "（空行）"}
+inspector.comment_done_badge: {en: "Resolved", ja: "解決済"}
+inspector.resolve_comment: {en: "Mark as resolved", ja: "解決済みにする"}
+inspector.reopen_comment: {en: "Reopen", ja: "未完了に戻す"}
+inspector.edit_comment: {en: "Edit note", ja: "メモを編集"}
 inspector.memos: {en: "Memos", ja: "メモ"}
 inspector.add_memo: {en: "Add memo", ja: "メモを追加"}
 inspector.memo_hint: {en: "Write a memo", ja: "メモを書く"}

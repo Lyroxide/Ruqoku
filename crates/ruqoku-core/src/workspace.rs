@@ -231,15 +231,17 @@ pub enum InspectorTab {
     #[default]
     #[serde(alias = "synopsis", alias = "metadata")]
     Details,
+    Comments,
     Snapshots,
 }
 
 impl InspectorTab {
-    pub const ALL: [InspectorTab; 2] = [InspectorTab::Details, InspectorTab::Snapshots];
+    pub const ALL: [InspectorTab; 3] = [InspectorTab::Details, InspectorTab::Comments, InspectorTab::Snapshots];
 
     pub fn key(self) -> &'static str {
         match self {
             InspectorTab::Details => "inspector.details",
+            InspectorTab::Comments => "inspector.comments",
             InspectorTab::Snapshots => "inspector.snapshots",
         }
     }

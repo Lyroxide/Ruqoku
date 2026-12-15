@@ -35,7 +35,7 @@ pub use item::{
     AssetName, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, TrashInfo, WebPageRef, display_title,
 };
 pub use manifest::{KEYWORD_COLORS, Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS, value_colors};
-pub use rescan::{Reload, Rescan, Scan, Scanner};
+pub use rescan::{CommentsReload, Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
 pub use webpages::WebPageSource;
 pub use crate::targets::{DocumentTarget, ProjectTargets};
@@ -43,6 +43,7 @@ pub use crate::targets::{DocumentTarget, ProjectTargets};
 use crate::collections::{
     Collection, CollectionKind, CollectionsFile, LocationRuleOp, MatchMode, RefRuleOp, Rule,
 };
+use crate::comments::{self, Comment};
 use crate::count;
 use crate::doc::Document;
 use crate::fsx;
@@ -59,6 +60,7 @@ use crate::workspace::WorkspaceState;
 pub const FORMAT: i64 = 1;
 pub const MANIFEST: &str = "project.ruqoku";
 pub const COLLECTIONS: &str = "collections.toml";
+pub const COMMENTS_FILE: &str = "comments.toml";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -277,6 +279,36 @@ impl PlainFile {
             Read::File(b) => b,
         };
         Ok(bytes.map(|b| notation::normalize_line_endings(&String::from_utf8_lossy(&b))).unwrap_or_default())
+    }
+}
+
+/// An item's anchored revision notes (`comments.toml`), readable on any thread.
+#[derive(Clone)]
+pub struct CommentsFile {
+    dir: PathBuf,
+    path: PathBuf,
+    queue: Weak<SaveQueue>,
+    seen: Fingerprints,
+}
+
+impl CommentsFile {
+    /// Reads the revision notes; a missing file yields an empty list.
+    pub fn read(&self) -> Result<Vec<Comment>, ReadError> {
+        let bytes = match read_noted(&self.dir, &self.path, &self.queue, &self.seen)? {
+            Read::Pending(c) => c.recoverable(),
+            Read::File(b) => b,
+        };
+        let Some(bytes) = bytes else {
+            return Ok(Vec::new());
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        match comments::from_toml(&text) {
+            Ok(list) => Ok(list),
+            Err(e) => {
+                tracing::warn!(path = %self.path.display(), error = %e, "could not parse comments.toml");
+                Ok(Vec::new())
+            }
+        }
     }
 }
 
@@ -1239,6 +1271,23 @@ impl Project {
     /// An item's snapshots, to list and read on a background thread.
     pub fn snapshots(&self, id: &ItemId) -> Snapshots {
         Snapshots::new(self.item_dir(id), Arc::downgrade(&self.queue))
+    }
+
+    /// An item's anchored revision notes (`comments.toml`), readable on any thread.
+    pub fn comments_file(&self, id: &ItemId) -> CommentsFile {
+        let dir = self.item_dir(id);
+        CommentsFile {
+            path: dir.join(COMMENTS_FILE),
+            dir,
+            queue: Arc::downgrade(&self.queue),
+            seen: self.queue.fingerprints().clone(),
+        }
+    }
+
+    /// Queues an item's revision notes (`comments.toml`). An empty list removes the file.
+    pub fn save_comments(&self, id: &ItemId, list: &[Comment]) {
+        let serialized = comments::to_toml(list);
+        self.queue.plain_changed(&self.item_dir(id).join(COMMENTS_FILE), Folder::Item { create: false }, &serialized);
     }
 
     fn read_text(&self, id: &ItemId, kind: TextKind) -> Result<Text, ReadError> {

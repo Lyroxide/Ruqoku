@@ -6,6 +6,7 @@ pub mod assists;
 pub mod buffer;
 pub mod cards;
 pub mod collections;
+pub mod comments;
 pub mod compare;
 pub mod count;
 pub mod doc;

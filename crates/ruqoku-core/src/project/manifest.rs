@@ -162,6 +162,7 @@ impl Manifest {
             separator_line: self.separator_line.clone(),
             crlf: false,
             bom: false,
+            comments: crate::export::CommentExport::Omit,
         }
     }
 

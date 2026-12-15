@@ -503,9 +503,95 @@ pub fn header(c: &Chrome, title: String, close: Button) -> Div {
         .child(close)
 }
 
-/// A window's title bar, a band as tall as the panels' headers, holding
-/// `parts` in a row. Its first icon's glyph stands over the sidebar's text,
-/// as far in from the edge as the last icon's is from the other.
+/// Minimum breathing room between the centred title-bar element and the
+/// controls on either side.
+const TITLE_BAR_GAP: f32 = 12.0;
+
+struct TitleBarInsets {
+    /// Distance from the window's left edge to GPUI Kit's `#bar` content start.
+    left_inset: f32,
+    /// Distance from GPUI Kit's `#bar` content end to the window's right edge.
+    right_inset: f32,
+    /// Left padding applied to `start` inside `#bar`.
+    start_pad: f32,
+    /// Total width reserved at the right edge of the window by window controls.
+    right_controls: f32,
+}
+
+fn title_bar_insets(window: &Window) -> TitleBarInsets {
+    #[cfg(target_os = "linux")]
+    {
+        let fullscreen_pad = if window.is_fullscreen() {
+            gpui_kit::rems(0.75).to_pixels(window.rem_size()).as_f32()
+        } else {
+            0.0
+        };
+        TitleBarInsets {
+            left_inset: fullscreen_pad,
+            right_inset: 0.0,
+            start_pad: if window.is_fullscreen() { 0.0 } else { 7.0 },
+            right_controls: 3.0 * WINDOW_CONTROL_W,
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let controls = window.window_controls();
+        let count = usize::from(controls.minimize) + usize::from(controls.maximize) + 1;
+        let right = count as f32 * 34.0;
+        TitleBarInsets {
+            left_inset: 0.0,
+            right_inset: right,
+            start_pad: 7.0,
+            right_controls: right,
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        TitleBarInsets {
+            left_inset: 0.0,
+            right_inset: 0.0,
+            start_pad: if window.is_fullscreen() { 12.0 } else { 80.0 },
+            right_controls: 0.0,
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = window;
+        TitleBarInsets { left_inset: 0.0, right_inset: 0.0, start_pad: 7.0, right_controls: 0.0 }
+    }
+}
+
+/// Computes `(width, compact_menus)` for a centred search field in the title
+/// bar so that it stays centred on the window at every resolution without
+/// covering the menus on the left or the controls on the right.
+pub fn title_bar_search_layout(
+    ideal_w: f32,
+    min_with_menus: f32,
+    min_w: f32,
+    end_w: f32,
+    window: &Window,
+    cx: &App,
+) -> (f32, bool) {
+    let viewport_w = window.viewport_size().width.as_f32();
+    if viewport_w <= 0.0 {
+        return (ideal_w, false);
+    }
+    let insets = title_bar_insets(window);
+    let half = viewport_w / 2.0;
+    let max_for_right = (2.0 * (half - end_w - insets.right_controls - TITLE_BAR_GAP)).floor();
+    let full_start_right = insets.left_inset + insets.start_pad + crate::menus::title_bar_start_width(window, cx);
+    let max_for_menus = (2.0 * (half - full_start_right - TITLE_BAR_GAP)).floor();
+    if max_for_menus >= min_with_menus {
+        (ideal_w.min(max_for_menus).min(max_for_right).max(min_w), false)
+    } else {
+        (ideal_w.min(max_for_right).max(min_w), true)
+    }
+}
+
+/// A window's title bar, a band as tall as the panels' headers, with `middle`
+/// centred horizontally on the window regardless of how wide the controls on
+/// either side are. Its first icon's glyph stands over the sidebar's text, as
+/// far in from the edge as the last icon's is from the other.
 ///
 /// On Linux the window's minimize, maximize and close buttons stand at its
 /// far right on every screen, whatever the compositor offers: a tiling
@@ -513,29 +599,79 @@ pub fn header(c: &Chrome, title: String, close: Button) -> Div {
 /// decorations, would otherwise leave the window with no way to close it
 /// by pointer. GPUI Kit's own buttons stay on Windows, where the system
 /// hit-tests them, and macOS keeps its traffic lights.
-pub fn title_bar(parts: impl IntoIterator<Item = AnyElement>) -> gpui_kit::component::TitleBar {
-    let bar = gpui_kit::component::TitleBar::new().h(px(BAND)).pl(px(7.0));
+pub fn title_bar_centered(
+    middle: impl IntoElement,
+    compact: bool,
+    end: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::component::TitleBar {
+    let insets = title_bar_insets(window);
+    let start = crate::menus::title_bar_start(compact, window, cx);
+    let end_group = div()
+        .flex_none()
+        .h_full()
+        .flex()
+        .items_center()
+        .child(div().flex().items_center().gap_1().pr_2().child(end))
+        .when(cfg!(target_os = "linux"), |d| d.child(WindowControls));
+    let middle_layer = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(-insets.left_inset))
+        .right(px(-insets.right_inset))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(middle);
     // GPUI Kit's bar never shrinks below what it holds, so the row asks for
     // no width of its own: wide parts would otherwise widen the bar past the
     // window's edge and push the buttons after them out of sight.
-    let row = div().flex_1().w_0().h_full().flex().items_center().children(parts);
+    let row = div()
+        .relative()
+        .flex_1()
+        .w_0()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(div().flex_none().h_full().flex().items_center().pl(px(insets.start_pad)).child(start))
+        .child(end_group)
+        .child(middle_layer);
+    let bar = gpui_kit::component::TitleBar::new().h(px(BAND)).pl_0();
     if cfg!(target_os = "linux") {
-        bar.window_controls(false).child(row).child(WindowControls)
+        bar.window_controls(false).child(row)
     } else {
         bar.child(row)
     }
 }
 
-/// A title bar of three parts: `start`, the seal and the menus; `middle`,
-/// centred while the sides leave room; and `end`, the bar's controls. Each
-/// side keeps the width of what it holds, so the middle moves off centre
-/// rather than cover the menus, and stands a clear step from them.
-pub fn title_bar_with(start: impl IntoElement, middle: impl IntoElement, end: impl IntoElement) -> gpui_kit::component::TitleBar {
-    title_bar([
-        div().flex_1().flex().items_center().pr_6().child(start).into_any_element(),
-        middle.into_any_element(),
-        div().flex_1().flex().justify_end().items_center().gap_1().pl_6().pr_2().child(end).into_any_element(),
-    ])
+/// A title bar with a centred screen title, collapsing the menus into a
+/// compact button if a narrow window would bring them into the title.
+pub fn title_bar_with(
+    title: impl Into<SharedString>,
+    end: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::component::TitleBar {
+    let title: SharedString = title.into();
+    let viewport_w = window.viewport_size().width.as_f32();
+    let compact = if viewport_w > 0.0 {
+        let insets = title_bar_insets(window);
+        let mut style = window.text_style();
+        style.font_family = crate::app::UI_CJK.into();
+        style.font_weight = FontWeight::BOLD;
+        let line = window
+            .text_system()
+            .shape_line(title.clone(), scale::BODY, &[style.to_run(title.len())], None);
+        let title_w = line.width.as_f32().ceil();
+        let full_start_right = insets.left_inset + insets.start_pad + crate::menus::title_bar_start_width(window, cx);
+        full_start_right + TITLE_BAR_GAP > viewport_w / 2.0 - title_w / 2.0
+    } else {
+        false
+    };
+    title_bar_centered(title_bar_title(title), compact, end, window, cx)
 }
 
 /// The width of each of the window's buttons at the title bar's end.
@@ -616,7 +752,7 @@ fn window_control(
 /// The name of the screen a title bar stands over, for its middle: in bold,
 /// so where it has to stand beside the menus it isn't read as one of them.
 pub fn title_bar_title(text: impl Into<SharedString>) -> Div {
-    strong(div().flex_none().ui_body().child(text.into()))
+    strong(div().debug_selector(|| "title-bar-title".into()).flex_none().ui_body().child(text.into()))
 }
 
 /// The × in a dialog's title bar; give it the dialog's cancel action.

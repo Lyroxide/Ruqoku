@@ -645,6 +645,57 @@ impl EditorView {
             if src == 0 && comp.is_none() {
                 self.changes.paint(&mut f, i, &self.rows.row(row).para, &l, pb, &ctx);
             }
+            if comp.is_none() {
+                let comments = self.source(src).read(cx).comments();
+                let para_len = self.rows.row(row).para.text.len();
+                for c in comments {
+                    let is_active = self.active_comment.as_deref() == Some(c.id.as_str());
+                    if (c.resolved && !is_active) || !c.touches_para(i) {
+                        continue;
+                    }
+                    let mut wash: Hsla = rgb(if dark { 0xD4A017 } else { 0xE8B931 }).into();
+                    wash.a = if is_active {
+                        if dark { 0.30 } else { 0.32 }
+                    } else if dark {
+                        0.16
+                    } else {
+                        0.17
+                    };
+                    let mut underline: Hsla = rgb(if dark { 0xE6B422 } else { 0xC48A00 }).into();
+                    underline.a = if is_active { 0.95 } else { 0.72 };
+                    if c.start == c.end {
+                        let caret = l.caret(c.start.off.min(para_len), ruqoku_text::Affinity::Downstream);
+                        let (_, e1) = l.line_em(caret.line);
+                        let b = pb + e1 + 2.0;
+                        let half = (g.style.size * 0.22).max(3.0);
+                        f.lines.push(super::element::Stroke {
+                            from: g.point((caret.inline - half).max(0.0), b, scroll),
+                            to: g.point(caret.inline + half, b, scroll),
+                            thickness: if is_active { 3.5 } else { 2.5 },
+                            color: underline,
+                            wavy: false,
+                        });
+                    } else {
+                        let a = if i == c.start.para { c.start.off.min(para_len) } else { 0 };
+                        let b_off = if i == c.end.para { c.end.off.min(para_len) } else { para_len };
+                        if a < b_off {
+                            for (line, i0, i1) in l.range_rects(a..b_off) {
+                                let b0 = pb + line as f32 * pitch;
+                                f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), wash));
+                                let (_, e1) = l.line_em(line);
+                                let ul = pb + e1 + 2.0;
+                                f.lines.push(super::element::Stroke {
+                                    from: g.point(i0, ul, scroll),
+                                    to: g.point(i1, ul, scroll),
+                                    thickness: if is_active { 2.0 } else { 1.4 },
+                                    color: underline,
+                                    wavy: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             if self.composing.is_none() && !self.sel.is_empty() && self.sel.touches(src) {
                 let r = self.range_in(src, cx);
                 if i >= r.start.para && i <= r.end.para {

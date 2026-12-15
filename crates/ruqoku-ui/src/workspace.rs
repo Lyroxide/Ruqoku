@@ -224,6 +224,10 @@ impl Workspace {
                 InspectorEvent::Changed => ws.save_state(cx),
                 InspectorEvent::FloatingChanged => cx.notify(),
                 InspectorEvent::Compare { item, versions } => ws.compare_versions(item, versions, window, cx),
+                InspectorEvent::JumpComment { item, comment_id, range } => {
+                    ws.jump_comment(item, comment_id.clone(), range.clone(), window, cx);
+                }
+                InspectorEvent::AddComment(item) => ws.add_comment_for(item, window, cx),
             }),
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
@@ -254,6 +258,7 @@ impl Workspace {
                 ProjectEvent::Captured(id, outcome) => ws.captured(id, *outcome, cx),
                 ProjectEvent::PlainChanged(..)
                 | ProjectEvent::PlainSaved(_)
+                | ProjectEvent::CommentsChanged(_)
                 | ProjectEvent::SnapshotTaken(..)
                 | ProjectEvent::PictureChanged(_)
                 | ProjectEvent::PageChanged(_)
@@ -549,6 +554,12 @@ impl Workspace {
                     self.inspect_result = None;
                     self.mark_picked(cx);
                     self.update_inspector(window, cx);
+                }
+            }
+            PaneEvent::ActiveCommentChanged(cid) => {
+                if i == self.active {
+                    let cid = cid.clone();
+                    self.inspector.update(cx, |ins, cx| ins.set_active_comment(cid, cx));
                 }
             }
             PaneEvent::SplitRight => self.split(i, layout::Dir::Right, window, cx),
@@ -1011,6 +1022,41 @@ impl Workspace {
         });
     }
 
+    pub fn jump_comment(
+        &mut self,
+        item: &ItemId,
+        comment_id: String,
+        range: std::ops::Range<ruqoku_core::doc::Pos>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.active_pane().clone();
+        if !pane.read(cx).shows(item) {
+            if !self.project.read(cx).project().is_document(item) {
+                return;
+            }
+            pane.update(cx, |p, cx| p.open(item, window, cx));
+        }
+        pane.update(cx, |p, cx| {
+            p.jump_to_comment(item, comment_id, range, cx);
+            p.focus(window, cx);
+        });
+    }
+
+    fn add_comment_for(&mut self, item: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane().clone();
+        if !pane.read(cx).shows(item) {
+            if !self.project.read(cx).project().is_document(item) {
+                return;
+            }
+            pane.update(cx, |p, cx| p.open(item, window, cx));
+        }
+        pane.update(cx, |p, cx| {
+            p.focus(window, cx);
+            p.open_comment_popover(window, cx);
+        });
+    }
+
     fn on_tree_event(&mut self, _: &Entity<TreeView>, ev: &TreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             TreeEvent::Open { item, focus } => {
@@ -1228,6 +1274,14 @@ impl Workspace {
         if !self.state.inspector_visible && self.inspector_focused(window, cx) {
             self.restore_focus(window, cx);
         }
+        self.save_state(cx);
+        cx.notify();
+    }
+
+    fn open_comments(&mut self, _: &OpenComments, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_for_chrome(window, cx);
+        self.state.inspector_visible = true;
+        self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Comments, window, cx));
         self.save_state(cx);
         cx.notify();
     }

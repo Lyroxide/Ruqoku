@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
@@ -55,6 +55,8 @@ pub enum PaneEvent {
     Changed,
     /// The selection inside a Cards view changed.
     SelectionChanged,
+    /// The revision note under the editor's caret changed.
+    ActiveCommentChanged(Option<String>),
     SplitRight,
     SplitDown,
     Close,
@@ -175,7 +177,10 @@ pub struct Pane {
     pending: HashSet<ItemId>,
     unreadable: HashSet<ItemId>,
     pending_jump: Option<(ItemId, Range<Pos>)>,
+    pending_comment: Option<String>,
+    pending_add_comment: bool,
     pending_caret: Option<(ItemId, CaretState)>,
+    last_active_comment: Option<String>,
     mode: Option<WritingMode>,
     zoom: f32,
     carets: HashMap<ItemId, CaretState>,
@@ -259,7 +264,10 @@ impl Pane {
             pending: HashSet::new(),
             unreadable: HashSet::new(),
             pending_jump: None,
+            pending_comment: None,
+            pending_add_comment: false,
             pending_caret: None,
+            last_active_comment: None,
             mode: state.mode,
             zoom: if state.zoom > 0.0 { state.zoom.clamp(0.5, 3.0) } else { 1.0 },
             carets: state.carets.clone(),
@@ -707,6 +715,8 @@ impl Pane {
         self.pending.clear();
         self.unreadable.clear();
         self.pending_jump = None;
+        self.pending_comment = None;
+        self.pending_add_comment = false;
         self.pending_caret = None;
         self.commit_title(false, window, cx);
         self.commit_target(false, window, cx);
@@ -1436,6 +1446,13 @@ impl Pane {
                 if let Some((id, range)) = self.pending_jump.take() {
                     self.select_in(&id, range, cx);
                 }
+                if let Some(cid) = self.pending_comment.take() {
+                    e.update(cx, |e, cx| e.set_active_comment(Some(cid), cx));
+                }
+                if self.pending_add_comment {
+                    self.pending_add_comment = false;
+                    e.update(cx, |e, cx| e.open_comment_popover(window, cx));
+                }
             }
             None => self.show_continuous_editor(models, window, cx),
         }
@@ -1466,6 +1483,8 @@ impl Pane {
                 self.notices.update(cx, |n, cx| n.error(msg, cx));
                 if !continuous {
                     self.pending_jump = None;
+                    self.pending_comment = None;
+                    self.pending_add_comment = false;
                     self.clear_content(cx);
                     cx.notify();
                     return;
@@ -1476,7 +1495,12 @@ impl Pane {
             {
                 let focused = self.focus.contains_focused(window, cx);
                 self.show_editor(id.clone(), model, window, cx);
-                if focused && self.editor().is_some() {
+                if self.pending_add_comment {
+                    self.pending_add_comment = false;
+                    if let Some(e) = self.editor().cloned() {
+                        e.update(cx, |e, cx| e.open_comment_popover(window, cx));
+                    }
+                } else if focused && self.editor().is_some() {
                     self.focus(window, cx);
                 }
                 return;
@@ -1624,13 +1648,24 @@ impl Pane {
         if let Some((id, range)) = self.pending_jump.take() {
             self.select_in(&id, range, cx);
         }
+        if let Some(cid) = self.pending_comment.take()
+            && let Some(e) = self.editor().cloned()
+        {
+            e.update(cx, |e, cx| e.set_active_comment(Some(cid), cx));
+        }
         cx.emit(PaneEvent::Changed);
         cx.notify();
     }
 
     fn caret_moved(&mut self, cx: &mut Context<Self>) {
-        let Some(e) = self.editor() else { return };
+        let Some(e) = self.editor().cloned() else { return };
         let id = e.read(cx).caret_source().read(cx).item().clone();
+        let at_caret = e.read(cx).comment_at_caret(cx).map(|(_, cid)| cid);
+        if at_caret != self.last_active_comment {
+            self.last_active_comment = at_caret.clone();
+            e.update(cx, |e, cx| e.set_active_comment(at_caret.clone(), cx));
+            cx.emit(PaneEvent::ActiveCommentChanged(at_caret));
+        }
         let changed = match &mut self.content {
             PaneContent::Editor { item, .. } => {
                 let c = *item != id;
@@ -1768,6 +1803,32 @@ impl Pane {
             return true;
         }
         false
+    }
+
+    /// Jumps to a revision note's anchored phrase and highlights it.
+    pub fn jump_to_comment(&mut self, id: &ItemId, comment_id: String, range: Range<Pos>, cx: &mut Context<Self>) -> bool {
+        let ok = self.select_in(id, range, cx);
+        if let Some(e) = self.editor().cloned() {
+            self.last_active_comment = Some(comment_id.clone());
+            e.update(cx, |e, cx| e.set_active_comment(Some(comment_id), cx));
+        } else if ok {
+            self.pending_comment = Some(comment_id);
+        }
+        ok
+    }
+
+    /// Opens the inline revision-note popover in the editor (or queues it while
+    /// the document finishes loading).
+    pub fn open_comment_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.editor().cloned() {
+            e.update(cx, |e, cx| e.open_comment_popover(window, cx));
+        } else if !self.pending.is_empty() {
+            self.pending_add_comment = true;
+        }
+    }
+
+    pub fn comment_at_caret(&self, cx: &App) -> Option<(ItemId, String)> {
+        self.editor()?.read(cx).comment_at_caret(cx)
     }
 
     pub fn reveal(&mut self, id: &ItemId, cx: &mut Context<Self>) {
@@ -3249,7 +3310,51 @@ impl Pane {
                 .child(view_switch)
                 .child(menu),
         );
-        root.child(band(header)).children(find).child(body().child(editor))
+        let editor_for_menu = editor.clone();
+        let editor_wrap = body().id("pane-editor-body").child(editor).context_menu(move |menu, _, cx| {
+            let lang = cx.lang();
+            let focus = editor_for_menu.read(cx).focus_handle(cx);
+            let has_sel = !editor_for_menu.read(cx).selection().is_empty();
+            let menu = menu.action_context(focus);
+            menu.item(
+                widgets::menu_item(lang.t("cmd.add_comment"), "rq_editor::AddComment", cx).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ruqoku_editor::actions::AddComment), cx);
+                }),
+            )
+            .item(
+                widgets::menu_item(lang.t("cmd.open_comments"), "ruqoku::OpenComments", cx).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::actions::OpenComments), cx);
+                }),
+            )
+            .separator()
+            .item(
+                widgets::menu_item(lang.t("cmd.ruby"), "rq_editor::Ruby", cx).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ruqoku_editor::actions::Ruby), cx);
+                }),
+            )
+            .item(
+                widgets::menu_item(lang.t("cmd.emphasis"), "rq_editor::Emphasis", cx).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ruqoku_editor::actions::Emphasis), cx);
+                }),
+            )
+            .separator()
+            .item(
+                widgets::menu_item(lang.t("cmd.cut"), "rq_editor::Cut", cx).disabled(!has_sel).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ruqoku_editor::actions::Cut), cx);
+                }),
+            )
+            .item(
+                widgets::menu_item(lang.t("cmd.copy"), "rq_editor::Copy", cx).disabled(!has_sel).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ruqoku_editor::actions::Copy), cx);
+                }),
+            )
+            .item(
+                widgets::menu_item(lang.t("cmd.paste"), "rq_editor::Paste", cx).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ruqoku_editor::actions::Paste), cx);
+                }),
+            )
+        });
+        root.child(band(header)).children(find).child(editor_wrap)
     }
 }
 

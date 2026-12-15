@@ -124,11 +124,7 @@ impl Render for Guide {
         let title = cx.t("cmd.guide");
         // The bar's end is the window's own buttons, so the way back to
         // where the guide was opened stands over its topics.
-        let bar = crate::widgets::title_bar_with(
-            crate::menus::title_bar_start(window, cx),
-            crate::widgets::title_bar_title(title.clone()),
-            div(),
-        );
+        let bar = crate::widgets::title_bar_with(title.clone(), div(), window, cx);
         let back = crate::widgets::button("guide-back")
             .ghost()
             .small()

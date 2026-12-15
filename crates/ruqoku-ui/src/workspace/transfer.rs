@@ -402,7 +402,7 @@ impl Workspace {
             let it = p.item(&id)?;
             let text = it.kind.has_text() && it.include_in_export;
             if text && !texts.contains_key(&id) {
-                texts.insert(id.clone(), model.export_text(&id, cx));
+                texts.insert(id.clone(), (model.export_text(&id, cx), model.export_comments(&id, cx)));
             }
             let parent = it.parent.as_ref().map(&title).unwrap_or_default();
             Some(ScopeMember { title: title(&id), parent, depth, exportable_text: text, id })
@@ -428,7 +428,7 @@ impl Workspace {
         opts.crlf = cfg!(target_os = "windows");
         let files = Files { split: Split::TopLevel, template: export::DEFAULT_TEMPLATE.into(), titles: Titles::Omit };
         let choice = export_dialog::Choice { scope: initial, profile, files, opts };
-        let texts: Vec<_> = texts.into_iter().collect();
+        let texts: Vec<_> = texts.into_iter().map(|(id, (t, c))| (id, t, c)).collect();
         let dialog = cx.new(|cx| ExportDialog::new(scopes, collection_labels, texts, choice, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, dialog, ev: &ExportEvent, window, cx| match ev {
             ExportEvent::Choose(pending) => ws.choose_export_folder(dialog.clone(), pending.clone(), window, cx),

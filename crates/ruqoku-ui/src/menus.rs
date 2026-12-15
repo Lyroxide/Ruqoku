@@ -101,6 +101,7 @@ const EDIT_ITEMS: &[Entry] = &[
     Entry::Separator,
     cmd("cmd.ruby", || Box::new(ed::Ruby)),
     cmd("cmd.emphasis", || Box::new(ed::Emphasis)),
+    cmd("cmd.add_comment", || Box::new(ed::AddComment)),
     cmd("cmd.format_indentation", || Box::new(ed::FormatIndentation)),
     cmd("cmd.quick_fix", || Box::new(ed::QuickFix)),
 ];
@@ -136,6 +137,7 @@ const VIEW_ITEMS: &[Entry] = &[
 const DOCUMENT_ITEMS: &[Entry] = &[
     cmd("cmd.take_snapshot", || Box::new(TakeSnapshot)),
     cmd("cmd.take_snapshot_titled", || Box::new(TakeSnapshotTitled)),
+    cmd("cmd.open_comments", || Box::new(OpenComments)),
     cmd("cmd.open_snapshots", || Box::new(OpenSnapshots)),
     cmd("cmd.next_change", || Box::new(NextChange)),
     cmd("cmd.previous_change", || Box::new(PreviousChange)),
@@ -277,10 +279,39 @@ fn recent_native_items(cx: &App) -> Vec<MenuItem> {
     out
 }
 
+/// The width [`title_bar_start`] takes when all menus sit along the bar.
+pub fn title_bar_start_width(window: &Window, cx: &App) -> f32 {
+    let seal = crate::scale::CONTROL.as_f32();
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (window, cx);
+        seal
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let style = window.text_style();
+        let size = crate::scale::BODY;
+        let text = window.text_system();
+        let lang = cx.lang();
+        let menus: f32 = TOP_MENUS
+            .iter()
+            .map(|top| {
+                let label: gpui_kit::SharedString = lang.t(top.label_key).into();
+                let line = text.shape_line(label.clone(), size, &[style.to_run(label.len())], None);
+                // `widgets::tool` pads each side by 8 px (`px_2`).
+                line.width.as_f32().ceil() + 16.0
+            })
+            .sum();
+        seal + 4.0 + menus
+    }
+}
+
 /// The start of every title bar: the seal, then on Windows and Linux the
-/// application's menus, File to Help, along the bar. On
-/// macOS the system's menu bar holds the menus, so the seal stands alone.
-pub fn title_bar_start(window: &mut Window, cx: &mut App) -> Div {
+/// application's menus, File to Help, along the bar — or a single menu button
+/// when `compact` is set so a narrow window keeps its centred title or search
+/// field clear of them. On macOS the system's menu bar holds the menus, so the
+/// seal stands alone.
+pub fn title_bar_start(compact: bool, window: &mut Window, cx: &mut App) -> Div {
     let seal = div()
         .id("tb-seal")
         .role(Role::Image)
@@ -296,21 +327,25 @@ pub fn title_bar_start(window: &mut Window, cx: &mut App) -> Div {
     let bar = div().flex_none().flex().items_center().gap_1().child(seal);
     #[cfg(target_os = "macos")]
     {
-        let _ = window;
+        let _ = (compact, window);
         bar
     }
     #[cfg(not(target_os = "macos"))]
-    bar.child(window.use_keyed_state("menu-bar", cx, |_, _| popup::MenuBar::default()))
+    if compact {
+        bar.child(popup::menu_button(cx))
+    } else {
+        bar.child(window.use_keyed_state("menu-bar", cx, |_, _| popup::MenuBar::default()))
+    }
 }
 
 /// The menus along the title bar, where there is no menu bar of the system's.
 #[cfg(not(target_os = "macos"))]
 mod popup {
     use gpui_kit::base::actions::{SelectLeft, SelectRight};
-    use gpui_kit::component::Selectable;
-    use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+    use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+    use gpui_kit::component::{IconName, Selectable};
     use gpui_kit::{
-        Anchor, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable, InteractiveElement,
+        Anchor, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable, InteractiveElement,
         IntoElement, MouseButton, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
         Window, anchored, deferred, div, prelude::FluentBuilder, px,
     };
@@ -320,7 +355,37 @@ mod popup {
 
     use super::{Entry, TOP_MENUS};
     use crate::actions::OpenRecentProject;
-    use crate::widgets;
+    use crate::widgets::{self, IconButton};
+
+    pub(super) fn menu_button(cx: &App) -> AnyElement {
+        let tip = cx.t("menu.app");
+        div()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .child(
+                widgets::bar_icon("tb-menu")
+                    .debug_selector(|| "menu-bar-compact".into())
+                    .icon_tip(IconName::Menu, tip)
+                    .dropdown_menu(|mut menu, window, cx| {
+                        let context = window.focused(cx);
+                        if let Some(prev) = context.clone() {
+                            menu = menu.action_context(prev);
+                        }
+                        let lang = cx.lang();
+                        for top in TOP_MENUS {
+                            let items = top.items;
+                            let context = context.clone();
+                            menu = menu.submenu(lang.t(top.label_key), window, cx, move |sub, window, cx| {
+                                build_popup_entries(sub, items, context.clone(), window, cx)
+                            });
+                        }
+                        menu
+                    }),
+            )
+            .into_any_element()
+    }
 
     /// Which menu is open, if any. A press on a menu's name opens it and a
     /// press on it again closes it; while one is open, the name under the
@@ -350,11 +415,11 @@ mod popup {
             let (items, name) = (top.items, cx.t(top.label_key));
             let context = self.action_context.clone();
             let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                let menu = match context {
+                let menu = match context.clone() {
                     Some(handle) => menu.action_context(handle),
                     None => menu,
                 };
-                build_popup_entries(menu.accessibility_label(name), items, window, cx)
+                build_popup_entries(menu.accessibility_label(name), items, context, window, cx)
             });
             menu.focus_handle(cx).focus(window, cx);
             // The menu closes itself on Escape, a command or a press outside
@@ -462,6 +527,7 @@ mod popup {
     fn build_popup_entries(
         mut menu: PopupMenu,
         entries: &'static [Entry],
+        context: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
@@ -469,8 +535,19 @@ mod popup {
         for entry in entries {
             match entry {
                 Entry::Command { label_key, action, checked, .. } => {
-                    let action = (action)();
-                    let mut item = widgets::menu_item(lang.t(label_key), action.name(), cx).action(action);
+                    let cmd_id = (action)().name();
+                    let action = *action;
+                    let context = context.clone();
+                    // Dispatch through `on_click` rather than `PopupMenuItem::action`:
+                    // GPUI Kit draws its own plain-text shortcut next to any item that
+                    // carries an action, which would duplicate `widgets::menu_item`'s
+                    // key caps.
+                    let mut item = widgets::menu_item(lang.t(label_key), cmd_id, cx).on_click(move |_, window, cx| {
+                        if let Some(handle) = &context {
+                            handle.focus(window, cx);
+                        }
+                        window.dispatch_action(action(), cx);
+                    });
                     if let Some(f) = checked {
                         item = item.checked(f(cx));
                     }
@@ -478,8 +555,9 @@ mod popup {
                 }
                 Entry::Submenu { label_key, items } => {
                     let items = *items;
+                    let context = context.clone();
                     menu = menu.submenu(lang.t(label_key), window, cx, move |sub, window, cx| {
-                        build_popup_entries(sub, items, window, cx)
+                        build_popup_entries(sub, items, context.clone(), window, cx)
                     });
                 }
                 Entry::Recent => {

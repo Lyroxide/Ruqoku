@@ -36,6 +36,7 @@ use ruqoku_text::{Affinity, FaceId};
 use ruqoku_text::layout::ParagraphLayout;
 
 use crate::actions::*;
+use crate::comment::CommentPopover;
 use crate::config::{EditorConfig, Translate};
 use crate::ime::{Composition, Utf16Index};
 use crate::keymap::context;
@@ -129,6 +130,8 @@ pub struct EditorView {
     last_input: Instant,
     selecting: Option<(Granularity, Range<DocPos>)>,
     ruby: Option<Entity<RubyPopover>>,
+    comment: Option<Entity<CommentPopover>>,
+    active_comment: Option<String>,
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
     find: Option<find::Find>,
     changes: changes::Changes,
@@ -201,6 +204,8 @@ impl EditorView {
             last_input: Instant::now() - BLINK,
             selecting: None,
             ruby: None,
+            comment: None,
+            active_comment: None,
             group: None,
             find: None,
             changes: changes::Changes::default(),
@@ -463,6 +468,34 @@ impl EditorView {
         self.sel
     }
 
+    pub fn active_comment(&self) -> Option<&str> {
+        self.active_comment.as_deref()
+    }
+
+    pub fn set_active_comment(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.active_comment != id {
+            self.active_comment = id;
+            cx.notify();
+        }
+    }
+
+    /// The first comment covering the caret in the caret's document, if any.
+    pub fn comment_at_caret(&self, cx: &App) -> Option<(ruqoku_core::project::ItemId, String)> {
+        let h = self.sel.head;
+        let m = self.source(h.src).read(cx);
+        let found = m
+            .comments()
+            .iter()
+            .find(|c| !c.resolved && c.contains_pos(h.pos))
+            .or_else(|| m.comments().iter().find(|c| c.contains_pos(h.pos)))?;
+        Some((m.item().clone(), found.id.clone()))
+    }
+
+    /// The inline revision-note popover while it is open.
+    pub fn comment_popover(&self) -> Option<&Entity<CommentPopover>> {
+        self.comment.as_ref()
+    }
+
     /// The selection's part in each document it touches, in order.
     pub fn selected_ranges(&self, cx: &App) -> Vec<(usize, Range<Pos>)> {
         if self.sel.is_empty() {
@@ -666,12 +699,14 @@ impl Render for EditorView {
         self.is_focused = self.focus.is_focused(window);
         let vertical = self.mode == WritingMode::Vertical;
         let mut ctx = KeyContext::default();
-        ctx.add(context::EDITOR);
-        if vertical {
-            ctx.add(context::VERTICAL);
-        }
-        if self.composing.is_some() {
-            ctx.add(context::COMPOSING);
+        if self.ruby.is_none() && self.comment.is_none() {
+            ctx.add(context::EDITOR);
+            if vertical {
+                ctx.add(context::VERTICAL);
+            }
+            if self.composing.is_some() {
+                ctx.add(context::COMPOSING);
+            }
         }
         let dark = cx.global::<EditorConfig>().dark();
         let s = cx.global::<EditorConfig>().settings();
@@ -732,6 +767,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::copy_plain_reading))
             .on_action(cx.listener(Self::ruby))
             .on_action(cx.listener(Self::emphasis))
+            .on_action(cx.listener(Self::add_comment_action))
             .on_action(cx.listener(|v, _: &MarkStandard, _, cx| v.set_mark(Mark::Standard, cx)))
             .on_action(
                 cx.listener(|v, _: &MarkSesameFilled, _, cx| {
@@ -783,6 +819,9 @@ impl Render for EditorView {
             .on_scroll(cx.listener(Self::on_scroll))
             .child(EditorElement { view: cx.entity() });
         if let Some(p) = &self.ruby {
+            root = root.child(p.clone());
+        }
+        if let Some(p) = &self.comment {
             root = root.child(p.clone());
         }
         root

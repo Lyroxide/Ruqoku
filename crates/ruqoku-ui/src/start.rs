@@ -544,11 +544,12 @@ pub(crate) fn screen(start: &Entity<StartScreen>, window: &mut Window, cx: &mut 
     let mist: Hsla = gpui_kit::rgb(0xa3b5bf).into();
     // The main window's, so the bar holds still as a project opens.
     let title_bar = widgets::title_bar_with(
-        menus::title_bar_start(window, cx),
-        widgets::title_bar_title(cx.t("app.name")),
+        cx.t("app.name"),
         crate::widgets::bar_icon("start-settings")
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
             .icon_key_tip(IconName::Settings, cx.t("settings.title"), "ruqoku::OpenSettings", cx),
+        window,
+        cx,
     );
     div().size_full().flex().flex_col().bg(c.bg).text_color(c.fg).child(title_bar).child(
         div()
@@ -728,4 +729,61 @@ fn language_on_the_start_screen_and_during_creation(cx: &mut gpui_kit::TestAppCo
     choose(cx, Lang::Ja);
     queue.flush(Duration::from_secs(5)).unwrap();
     assert_eq!(AppSettings::load_from(&path).0.language, Some(Lang::Ja));
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn start_screen_title_is_centred_at_every_resolution(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::size;
+    use ruqoku_core::settings::AppSettings;
+    use ruqoku_editor::{EditorConfig, keymap};
+    use ruqoku_text::fonts::FontRegistry;
+
+    struct Host(Entity<StartScreen>);
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            screen(&self.0, window, cx)
+        }
+    }
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let settings = AppSettings { language: Some(Lang::Ja), ..AppSettings::default() };
+        cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
+        keymap::install_defaults(cx);
+    });
+    for &width in &[1920.0_f32, 1280.0, 960.0] {
+        let win = cx.open_window(size(px(width), px(720.0)), |_, cx| {
+            let start = cx.new(|cx| StartScreen {
+                recent: RecentList::default(),
+                form: None,
+                focus: cx.focus_handle(),
+            });
+            Host(start)
+        });
+        cx.update_window(win.into(), |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let mut view = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+        let title = view.debug_bounds("title-bar-title").expect("start screen title drawn");
+        let mid = title.center().x.as_f32();
+        assert!(
+            (mid - width / 2.0).abs() <= 1.0,
+            "start screen title centred at {width}px: centre={mid}, expected={}",
+            width / 2.0
+        );
+        let left_edge = view
+            .debug_bounds("menu-bar-compact")
+            .or_else(|| view.debug_bounds("menu-bar-name-6"))
+            .expect("menu bar drawn")
+            .right();
+        assert!(
+            left_edge <= title.left(),
+            "start screen title clears menus at {width}px: left_edge={left_edge:?}, title.left={:?}",
+            title.left()
+        );
+        cx.update_window(win.into(), |_, w, _| w.remove_window()).unwrap();
+    }
 }

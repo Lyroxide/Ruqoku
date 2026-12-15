@@ -49,6 +49,7 @@ Every item in the tree has a folder in `items/`: documents, folders, pictures, w
 | `text.txt` | The body of a document or a folder. |
 | `synopsis.txt` | The synopsis, as plain text. |
 | `notes.txt` | The notes, as plain text. A web page keeps your notes here too. |
+| `comments.toml` | Anchored revision notes (comments) for the document, with their position, quote, text, timestamp and resolved state. |
 | `snapshots/` | Snapshots. For each one, `<ID>.txt` holds the text and `<ID>.toml` its title, time, kind and character count. |
 | `asset.png`, `asset.jpg` or another picture file | A picture copied into the project with **File > Import image…**. |
 | `page.html` and `assets/` | A web page saved for reading offline, and its pictures. |

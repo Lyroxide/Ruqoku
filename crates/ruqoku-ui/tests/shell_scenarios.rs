@@ -10731,3 +10731,190 @@ fn a_command_buttons_tooltip_shows_its_keys_as_caps(cx: &mut TestAppContext) {
     assert!(!win.shown(cx, "key-tip"), "gone when the pointer leaves");
     win.close(cx);
 }
+
+#[gpui::test]
+fn the_title_bar_stays_centred_at_any_resolution(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let files_dir = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(files_dir.path().join("settings.toml"), files_dir.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+
+    for &lang in &[Lang::En, Lang::Ja] {
+        cx.update(|cx| {
+            let mut s = cx.global::<EditorConfig>().settings().clone();
+            s.language = Some(lang);
+            install(s, cx);
+        });
+        for &width in &[1920.0_f32, 1280.0, 960.0] {
+            let win = open_sized(cx, &f.root, size(px(width), px(720.0)));
+            let field = win.bounds_of(cx, "title-search");
+            let mid = field.center().x.as_f32();
+            assert!(
+                (mid - width / 2.0).abs() <= 1.0,
+                "search bar centred at {width}px ({lang:?}): centre={mid}, expected={}",
+                width / 2.0
+            );
+            let right_icon = win.bounds_of(cx, "tb-tree-tip");
+            assert!(
+                field.right() <= right_icon.left(),
+                "search bar clears right controls at {width}px ({lang:?})"
+            );
+            let left_edge = if win.shown(cx, "menu-bar-compact") {
+                win.bounds_of(cx, "menu-bar-compact").right()
+            } else {
+                win.bounds_of(cx, "menu-bar-name-6").right()
+            };
+            assert!(
+                left_edge <= field.left(),
+                "search bar clears left menus at {width}px ({lang:?}): left_edge={left_edge:?}, field.left={:?}",
+                field.left()
+            );
+            win.close(cx);
+        }
+
+        // Titled screens (Settings, Start, Guide) centre their title too.
+        for &width in &[1920.0_f32, 1280.0, 960.0] {
+            let page = cx.open_window(size(px(width), px(720.0)), |w, cx| SettingsPage::new(None, w, cx));
+            let win: gpui_kit::AnyWindowHandle = page.into();
+            win.update(cx, |_, w, cx| frame(w, cx)).unwrap();
+            let mut vcx = gpui_kit::VisualTestContext::from_window(win, cx);
+            let title = vcx.debug_bounds("title-bar-title").expect("title drawn");
+            let mid = title.center().x.as_f32();
+            assert!(
+                (mid - width / 2.0).abs() <= 1.0,
+                "title centred at {width}px ({lang:?}): centre={mid}, expected={}",
+                width / 2.0
+            );
+            let left_edge = vcx
+                .debug_bounds("menu-bar-compact")
+                .or_else(|| vcx.debug_bounds("menu-bar-name-6"))
+                .expect("menu bar drawn")
+                .right();
+            assert!(
+                left_edge <= title.left(),
+                "title clears left menus at {width}px ({lang:?}): left_edge={left_edge:?}, title.left={:?}",
+                title.left()
+            );
+            win.update(cx, |_, w, _| w.remove_window()).unwrap();
+        }
+    }
+}
+
+#[gpui::test]
+fn the_title_bar_menus_draw_shortcuts_only_as_key_caps(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let b = win.bounds_of(cx, "menu-bar-name-0");
+    win.click_at(cx, b.center().x.as_f32(), b.center().y.as_f32());
+    assert!(win.shown(cx, "menu-bar-open-0"), "File menu opens");
+    for cap in ["key-cap-Ctrl", "key-cap-O", "key-cap-N", "key-cap-S"] {
+        assert!(win.shown(cx, cap), "key cap {cap} is shown");
+    }
+    for dup in ["kbd:ctrl-o", "kbd:ctrl-n", "kbd:ctrl-s"] {
+        assert!(!win.shown(cx, dup), "duplicate plain-text shortcut {dup} must not be shown");
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
+    use ruqoku_core::export::CommentExport;
+    use ruqoku_core::workspace::InspectorTab;
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+
+    // Replace body of document `a` with two Japanese paragraphs.
+    let model = win.project(cx).read_with(cx, |p, _| p.open_doc(&f.a).cloned().unwrap());
+    win.with(cx, |_, cx| {
+        model.update(cx, |m, cx| {
+            m.reset(notation::read_document("潮待駅のホームに立つと、潮の匂いがした。\n「まだ間に合う」"), cx);
+        });
+    });
+    win.settle(cx);
+
+    // Select "潮待駅" and press Ctrl+Alt+M to open the inline revision-note popover.
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
+    let phrase_end = "潮待駅".len();
+    win.with(cx, |w, cx| {
+        editor.update(cx, |e, cx| {
+            e.select_range(0, Pos::new(0, 0)..Pos::new(0, phrase_end), cx);
+        });
+        frame(w, cx);
+    });
+    win.press(cx, "ctrl-alt-m");
+    assert!(win.shown(cx, "comment-popover"), "Ctrl+Alt+M opens the inline revision-note popover");
+
+    // Type a revision note and press Enter; focus returns to the editor and prose is untouched.
+    let pop_input = editor.read_with(cx, |e, cx| e.comment_popover().unwrap().read(cx).input().clone());
+    win.with(cx, |w, cx| {
+        pop_input.update(cx, |s, cx| s.set_value("ここで伏線を張る", w, cx));
+        frame(w, cx);
+    });
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(!win.shown(cx, "comment-popover"), "Enter commits and closes the popover");
+    assert!(
+        win.with(cx, |w, cx| editor.read(cx).focus_handle(cx).is_focused(w)),
+        "focus returns to the editor right after adding a revision note"
+    );
+    let prose = model.read_with(cx, |m, _| m.doc().plain_text());
+    assert_eq!(prose, "潮待駅のホームに立つと、潮の匂いがした。\n「まだ間に合う」", "prose is unpolluted");
+    let comments = model.read_with(cx, |m, _| m.comments().to_vec());
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].quote, "潮待駅");
+    assert_eq!(comments[0].body, "ここで伏線を張る");
+    assert!(!comments[0].resolved);
+
+    // Switch Inspector to the Comments tab and verify the card appears.
+    win.ws(cx, |ws, w, cx| {
+        ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx));
+    });
+    win.settle(cx);
+    assert!(win.shown(cx, "comment-card-0"), "revision note card is listed in Comments tab");
+
+    // Move the caret to the second paragraph, then click the comment card to jump back to its exact spot.
+    win.with(cx, |w, cx| {
+        editor.update(cx, |e, cx| e.jump_to(DocPos::new(0, Pos::new(1, 0)), cx));
+        frame(w, cx);
+    });
+    assert_eq!(editor.read_with(cx, |e, _| e.selection().head.pos.para), 1);
+    win.click_on(cx, "comment-card-0");
+    win.settle(cx);
+    let sel = editor.read_with(cx, |e, _| e.selection());
+    assert_eq!(sel.start().pos, Pos::new(0, 0), "clicking comment jumps to exact start");
+    assert_eq!(sel.end().pos, Pos::new(0, phrase_end), "clicking comment selects exact anchored phrase");
+
+    // Open Export dialog and verify self-proofreading export includes the revision note when enabled.
+    win.press(cx, "ctrl-shift-e");
+    win.settle(cx);
+    let dialog = win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned().expect("export dialog open"));
+    // Default (Omit) leaves revision notes out.
+    let omitted = dialog.read_with(cx, |d, _| d.opening().unwrap().join("\n"));
+    assert!(!omitted.contains("ここで伏線を張る"), "default export omits revision notes");
+
+    // Choosing InlineOpen includes the revision note in the live preview.
+    win.with(cx, |_, cx| {
+        dialog.update(cx, |d, cx| d.choose(cx, |c| c.opts.comments = CommentExport::InlineOpen));
+    });
+    win.settle(cx);
+    let with_notes = dialog.read_with(cx, |d, _| d.opening().unwrap().join("\n"));
+    assert!(with_notes.contains("ここで伏線を張る"), "self-proofreading export includes revision note: {with_notes}");
+
+    // Resolving the comment hides it from InlineOpen when flushed.
+    win.press(cx, "escape");
+    win.settle(cx);
+    win.click_on(cx, "comment-resolve-0");
+    win.settle(cx);
+    assert!(model.read_with(cx, |m, _| m.comments()[0].resolved), "resolve toggle marks TODO done");
+
+    // Flush save queue and verify comments.toml persisted beside text.txt.
+    win.project(cx).read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
+    let saved = f.root.join("items").join(&f.a).join("comments.toml");
+    assert!(saved.exists(), "comments.toml is saved beside text.txt");
+    let raw = std::fs::read_to_string(&saved).unwrap();
+    assert!(raw.contains("ここで伏線を張る") && raw.contains("resolved = true"), "{raw}");
+
+    win.close(cx);
+}

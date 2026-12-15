@@ -2,6 +2,7 @@ use gpui_kit::{App, AppContext, ClipboardEntry, ClipboardItem, Context, Window};
 
 use ruqoku_core::assists::{self, Plan};
 use ruqoku_core::buffer::Buffer;
+use ruqoku_core::comments;
 use ruqoku_core::doc::{Mark, Paragraph, Pos};
 use ruqoku_core::edit::{self, Edit, InsertMode, RubyTarget};
 use ruqoku_core::history::{self, Group, Selection, StepKind};
@@ -14,6 +15,7 @@ use ruqoku_text::Affinity;
 
 use super::{DocPos, EditorEvent, EditorView, ViewSelection};
 use crate::actions::*;
+use crate::comment::{CommentPopover, CommentPopoverEvent};
 use crate::config::Translate;
 use crate::ruby::{RubyPopover, RubyPopoverEvent};
 
@@ -382,6 +384,56 @@ impl EditorView {
             Some(Err(e)) => self.hint(e.key(), cx),
             None => {}
         }
+    }
+
+    pub(super) fn add_comment_action(&mut self, _: &AddComment, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_comment_popover(window, cx);
+    }
+
+    /// Opens the inline revision-note popover anchored to the current selection
+    /// (or the sentence at the caret when nothing is selected). Focus returns
+    /// to the editor immediately once the note is saved or cancelled.
+    pub fn open_comment_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing.is_some() {
+            return;
+        }
+        let Some((src, sel)) = self.sel.in_one() else {
+            self.hint("comment.one_document", cx);
+            return;
+        };
+        let prev_sel = self.sel;
+        let doc = self.doc(src, cx);
+        let range = comments::anchor_range(doc, sel.range());
+        let quote = comments::extract_quote(doc, range.clone());
+        if range.start < range.end {
+            self.sel = ViewSelection::local(src, Selection::new(range.start, range.end));
+        }
+        let anchor = self.anchor_for(DocPos::new(src, range.end), cx);
+        let model = self.source(src).clone();
+        let pop = cx.new(|cx| CommentPopover::new(range, quote, anchor, window, cx));
+        cx.subscribe_in(&pop, window, move |this: &mut Self, _, ev: &CommentPopoverEvent, window, cx| {
+            match ev {
+                CommentPopoverEvent::Confirm(range, body) => {
+                    let added = model.update(cx, |m, cx| m.add_comment(range.clone(), body.clone(), cx));
+                    this.active_comment = Some(added.id);
+                    if let Some(src) = this.sources.iter().position(|s| s.model == model) {
+                        // Place caret at the end of the anchored range so drafting continues smoothly.
+                        this.sel = ViewSelection::local(src, Selection::caret(added.end));
+                        this.touch(cx);
+                    }
+                }
+                CommentPopoverEvent::Cancel => {
+                    this.sel = prev_sel;
+                }
+            }
+            this.comment = None;
+            this.focus.focus(window, cx);
+            cx.notify();
+        })
+        .detach();
+        pop.update(cx, |p, cx| p.focus(window, cx));
+        self.comment = Some(pop);
+        cx.notify();
     }
 
     pub(super) fn emphasis(&mut self, _: &Emphasis, _: &mut Window, cx: &mut Context<Self>) {

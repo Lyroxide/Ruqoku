@@ -24,7 +24,6 @@ use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, Workspace, Workspace
 use crate::actions::*;
 use crate::app;
 use crate::finder::FinderKind;
-use crate::menus;
 use crate::motion;
 use crate::scale::TypeScale;
 use crate::search::SidebarTab;
@@ -39,14 +38,18 @@ impl Workspace {
         let title = self.title(cx);
         let tree_visible = self.state.tree_visible;
         let inspector_visible = self.state.inspector_visible;
-        // Centred while the two sides leave room, each side at least
-        // as wide as what it holds, and narrowed before either is cut. A
-        // press in it edits the text rather than moving the window.
+        // Four icon controls (24 px), two hairline dividers with 4 px margins (9 px),
+        // six 4 px gaps, and 8 px trailing padding.
+        const END_CONTROLS_W: f32 = 146.0;
+        let (search_w, compact_menus) =
+            widgets::title_bar_search_layout(320.0, 220.0, 160.0, END_CONTROLS_W, window, cx);
+        // Centred on the window at every resolution. A press in it edits the
+        // text rather than moving the window.
         let empty = self.title_search.read(cx).value().is_empty();
         let search = div()
+            .debug_selector(|| "title-search".into())
             .relative()
-            .w(px(320.0))
-            .min_w(px(160.0))
+            .w(px(search_w))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // The field reports Enter and passes it on; taken here, so that
             // it is not typed as text over a selection.
@@ -57,69 +60,60 @@ impl Workspace {
                     .aria_label(self.title_label(cx)),
             )
             .when(empty, |d| d.child(self.title_hint(title, cx)));
-        widgets::title_bar([
-            div().flex_1().flex().items_center().pr_2().child(menus::title_bar_start(window, cx)).into_any_element(),
-            search.into_any_element(),
-            div()
-                .flex_1()
-                .flex()
-                .justify_end()
-                .items_center()
-                .gap_1()
-                .pl_2()
-                .pr_2()
-                .child(
-                    crate::widgets::bar_icon("tb-tree")
-                        .toggled(tree_visible)
-                        .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx)))
-                        .icon_key_tip(
-                            Icon::empty().path(if tree_visible { app::PANEL_LEFT_SHOWN } else { app::PANEL_LEFT }),
-                            lang.t("tree.toggle"),
-                            "ruqoku::ToggleTree",
-                            cx,
-                        ),
-                )
-                .child(
-                    crate::widgets::bar_icon("tb-inspector")
-                        .toggled(inspector_visible)
-                        .on_click(
-                            cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
-                        )
-                        .icon_key_tip(
-                            Icon::empty().path(if inspector_visible {
-                                app::PANEL_RIGHT_SHOWN
-                            } else {
-                                app::PANEL_RIGHT
-                            }),
-                            lang.t("inspector.toggle"),
-                            "ruqoku::ToggleInspector",
-                            cx,
-                        ),
-                )
-                // The two panels' switches, then the app's own, then
-                // the way out of the project, each group parted.
-                .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
-                .child(
-                    crate::widgets::bar_icon("tb-settings")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings)))
-                        .icon_key_tip(IconName::Settings, lang.t("settings.title"), "ruqoku::OpenSettings", cx),
-                )
-                .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
-                .child(
-                    // Leaving the project, drawn as a way out: a folder
-                    // would read as opening one.
-                    crate::widgets::bar_icon("tb-close")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close)))
-                        .icon_key_tip(
-                            Icon::from(gpui_kit::assets::IconName::LogOut),
-                            lang.t("project.close"),
-                            "ruqoku::CloseProject",
-                            cx,
-                        ),
-                )
-                .into_any_element(),
-        ])
-        .into_any_element()
+        let end = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                crate::widgets::bar_icon("tb-tree")
+                    .toggled(tree_visible)
+                    .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx)))
+                    .icon_key_tip(
+                        Icon::empty().path(if tree_visible { app::PANEL_LEFT_SHOWN } else { app::PANEL_LEFT }),
+                        lang.t("tree.toggle"),
+                        "ruqoku::ToggleTree",
+                        cx,
+                    ),
+            )
+            .child(
+                crate::widgets::bar_icon("tb-inspector")
+                    .toggled(inspector_visible)
+                    .on_click(
+                        cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
+                    )
+                    .icon_key_tip(
+                        Icon::empty().path(if inspector_visible {
+                            app::PANEL_RIGHT_SHOWN
+                        } else {
+                            app::PANEL_RIGHT
+                        }),
+                        lang.t("inspector.toggle"),
+                        "ruqoku::ToggleInspector",
+                        cx,
+                    ),
+            )
+            // The two panels' switches, then the app's own, then
+            // the way out of the project, each group parted.
+            .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
+            .child(
+                crate::widgets::bar_icon("tb-settings")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings)))
+                    .icon_key_tip(IconName::Settings, lang.t("settings.title"), "ruqoku::OpenSettings", cx),
+            )
+            .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
+            .child(
+                // Leaving the project, drawn as a way out: a folder
+                // would read as opening one.
+                crate::widgets::bar_icon("tb-close")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close)))
+                    .icon_key_tip(
+                        Icon::from(gpui_kit::assets::IconName::LogOut),
+                        lang.t("project.close"),
+                        "ruqoku::CloseProject",
+                        cx,
+                    ),
+            );
+        widgets::title_bar_centered(search, compact_menus, end, window, cx).into_any_element()
     }
 
     /// The empty search field's placeholder, drawn over it: the field
@@ -609,6 +603,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|ws, _: &TakeSnapshotTitled, w, cx| ws.ask_snapshot_title(w, cx)))
             .on_action(cx.listener(Self::toggle_inspector))
+            .on_action(cx.listener(Self::open_comments))
             .on_action(cx.listener(Self::open_snapshots))
             .on_action(cx.listener(|_, _: &OpenTargets, _, cx| cx.emit(WorkspaceEvent::OpenTargets)))
             .on_action(cx.listener(|ws, _: &OpenStatistics, window, cx| ws.toggle_statistics(window, cx)))

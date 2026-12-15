@@ -232,6 +232,21 @@ Japanese manuscripts usually leave out a `。` just before a closing bracket, as
 
 To turn the warnings off, turn off **Settings > Writing > Warn about 。 before a closing bracket**. **Closing brackets to watch** sets the brackets, `」』` by default.
 
+## Revision notes
+
+To leave a timestamped revision TODO on a phrase or sentence without putting notes inside your prose:
+
+1. Select a phrase or sentence, or place the caret inside a sentence.
+2. Press **Ctrl+Alt+M** (**Option+Command+M** on macOS), choose **Edit > Add revision note**, or right-click in the editor and choose **Add revision note**.
+3. Type the note (for example, "Plant foreshadowing here" or "Check tone") and press **Enter**. Focus returns to the editor right away so you can keep drafting.
+
+Press **Esc** or click outside the box to cancel.
+
+- Anchored phrases are softly highlighted in the editor, and the anchors follow your text as you edit or undo.
+- Open the inspector's **Comments** tab (or choose **Document > Revision notes**) to browse every revision note in reading order, filter by **All**, **Open** or **Resolved**, edit a note, mark it resolved, or delete it.
+- Click any note in the list to jump straight to its anchored phrase in the editor.
+- Revision notes are saved beside the document in `comments.toml` and never modify `text.txt`. To include them in a self-proofreading export, choose **Revision notes** in **File > Export…**. See [Copying and exporting](../export/).
+
 ## Show invisible characters
 
 Choose **View > Show or hide invisible characters** to draw faint marks for characters you can't see. The menu item has a check mark while the marks are shown.

@@ -1,8 +1,11 @@
 //! Export profiles and copy for posting.
 
+use crate::comments::Comment;
 use crate::count;
 use crate::doc::{Document, Mark, Paragraph, SpanKind};
+use crate::i18n::Lang;
 use crate::text::{self, BAR, OPEN_RUBY};
+use crate::timestamp::Timestamp;
 use crate::util;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -56,6 +59,54 @@ impl Site {
     }
 }
 
+/// Whether and how anchored revision notes are included in exported text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentExport {
+    #[default]
+    Omit,
+    InlineOpen,
+    InlineAll,
+    EndnotesOpen,
+    EndnotesAll,
+}
+
+impl CommentExport {
+    pub const ALL: [CommentExport; 5] = [
+        CommentExport::Omit,
+        CommentExport::InlineOpen,
+        CommentExport::InlineAll,
+        CommentExport::EndnotesOpen,
+        CommentExport::EndnotesAll,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            CommentExport::Omit => "export.comments.omit",
+            CommentExport::InlineOpen => "export.comments.inline_open",
+            CommentExport::InlineAll => "export.comments.inline_all",
+            CommentExport::EndnotesOpen => "export.comments.endnotes_open",
+            CommentExport::EndnotesAll => "export.comments.endnotes_all",
+        }
+    }
+
+    pub fn includes_any(self) -> bool {
+        self != CommentExport::Omit
+    }
+
+    fn includes(self, c: &Comment) -> bool {
+        match self {
+            CommentExport::Omit => false,
+            CommentExport::InlineOpen | CommentExport::EndnotesOpen => !c.resolved,
+            CommentExport::InlineAll | CommentExport::EndnotesAll => true,
+        }
+    }
+
+    fn is_endnotes(self) -> bool {
+        matches!(self, CommentExport::EndnotesOpen | CommentExport::EndnotesAll)
+    }
+}
+
 /// Project options that affect conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportOptions {
@@ -65,6 +116,7 @@ pub struct ExportOptions {
     pub separator_line: String,
     pub crlf: bool,
     pub bom: bool,
+    pub comments: CommentExport,
 }
 
 impl Default for ExportOptions {
@@ -76,6 +128,7 @@ impl Default for ExportOptions {
             separator_line: String::new(),
             crlf: false,
             bom: false,
+            comments: CommentExport::Omit,
         }
     }
 }
@@ -424,6 +477,8 @@ pub struct Member<'a> {
     /// Its text; None for an item without text, or with "Include in
     /// export" off.
     pub doc: Option<&'a Document>,
+    /// Anchored revision notes of this document.
+    pub comments: &'a [Comment],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -441,6 +496,17 @@ pub struct OutFile {
 /// split says, and each file named by the template. Empty documents are
 /// skipped, and so is a file left with no text.
 pub fn export_files(members: &[Member], profile: Profile, opts: &ExportOptions, files: &Files) -> Vec<OutFile> {
+    export_files_in(members, profile, opts, files, Lang::En)
+}
+
+/// Like [`export_files`], formatting any included revision notes in `lang`.
+pub fn export_files_in(
+    members: &[Member],
+    profile: Profile,
+    opts: &ExportOptions,
+    files: &Files,
+    lang: Lang,
+) -> Vec<OutFile> {
     let text = |i: usize| members[i].doc.filter(|d| !d.is_empty());
     let level = files.split.level();
     let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -471,7 +537,7 @@ pub fn export_files(members: &[Member], profile: Profile, opts: &ExportOptions, 
             if files.titles == Titles::Every {
                 lines.extend([title_line(members[i].title), String::new()]);
             }
-            lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
+            append_document_lines(&mut lines, d, members[i].comments, profile, opts, lang);
             problems.extend(check_document(i, d, profile, opts));
             chars += count::count_document(d).no_whitespace;
         }
@@ -485,6 +551,160 @@ pub fn export_files(members: &[Member], profile: Profile, opts: &ExportOptions, 
         out.push(OutFile { name, text: finish(&lines, opts), chars, problems });
     }
     out
+}
+
+fn format_export_time(t: Timestamp) -> String {
+    let dt = t.to_local();
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", dt.year(), u8::from(dt.month()), dt.day(), dt.hour(), dt.minute())
+}
+
+fn single_line_body(body: &str) -> String {
+    body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" / ")
+}
+
+fn format_inline_comment(c: &Comment, lang: Lang) -> String {
+    let time = format_export_time(c.created);
+    let body = single_line_body(&c.body);
+    match lang {
+        Lang::Ja => {
+            let tag = if c.resolved { "解決済" } else { "推敲メモ" };
+            if c.quote.is_empty() {
+                format!("【{tag}】{body}（{time}）")
+            } else {
+                format!("【{tag}】「{}」— {body}（{time}）", c.quote)
+            }
+        }
+        Lang::En => {
+            let tag = if c.resolved { "Done" } else { "TODO" };
+            if c.quote.is_empty() {
+                format!("[{tag}] {body} ({time})")
+            } else {
+                format!("[{tag}] \"{}\" — {body} ({time})", c.quote)
+            }
+        }
+    }
+}
+
+fn format_endnote_marker(num: usize, lang: Lang) -> String {
+    match lang {
+        Lang::Ja => format!("[※{num}]"),
+        Lang::En => format!("[{num}]"),
+    }
+}
+
+fn format_endnote_line(num: usize, c: &Comment, lang: Lang) -> String {
+    let time = format_export_time(c.created);
+    let body = single_line_body(&c.body);
+    let para = c.start.para + 1;
+    let marker = format_endnote_marker(num, lang);
+    match lang {
+        Lang::Ja => {
+            let status = if c.resolved { "[解決済] " } else { "" };
+            if c.quote.is_empty() {
+                format!("{marker} {status}P{para} — {body}（{time}）")
+            } else {
+                format!("{marker} {status}P{para}「{}」— {body}（{time}）", c.quote)
+            }
+        }
+        Lang::En => {
+            let status = if c.resolved { "[Done] " } else { "" };
+            if c.quote.is_empty() {
+                format!("{marker} {status}P{para} — {body} ({time})")
+            } else {
+                format!("{marker} {status}P{para} \"{}\" — {body} ({time})", c.quote)
+            }
+        }
+    }
+}
+
+fn convert_paragraph_with_markers(
+    p: &Paragraph,
+    profile: Profile,
+    opts: &ExportOptions,
+    markers: &[(usize, String)],
+) -> String {
+    if markers.is_empty() {
+        return convert_paragraph(p, profile, opts);
+    }
+    let mut sorted: Vec<(usize, &str)> = markers
+        .iter()
+        .map(|(off, m)| {
+            let mut o = (*off).min(p.text.len());
+            while o > 0 && !p.text.is_char_boundary(o) {
+                o -= 1;
+            }
+            // Never split a ruby or emphasis span; place marker right after it.
+            if let Some(s) = p.spans.iter().find(|s| s.start < o && o < s.end) {
+                o = s.end;
+            }
+            (o, m.as_str())
+        })
+        .collect();
+    sorted.sort_by_key(|(o, _)| *o);
+
+    let mut out = String::with_capacity(p.text.len() + sorted.len() * 8);
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+    while i < sorted.len() {
+        let pos = sorted[i].0;
+        if pos > cursor {
+            out.push_str(&convert_paragraph(&p.slice(cursor..pos), profile, opts));
+            cursor = pos;
+        }
+        while i < sorted.len() && sorted[i].0 == pos {
+            out.push_str(sorted[i].1);
+            i += 1;
+        }
+    }
+    if cursor < p.text.len() {
+        out.push_str(&convert_paragraph(&p.slice(cursor..p.text.len()), profile, opts));
+    }
+    out
+}
+
+fn append_document_lines(
+    lines: &mut Vec<String>,
+    d: &Document,
+    comments: &[Comment],
+    profile: Profile,
+    opts: &ExportOptions,
+    lang: Lang,
+) {
+    let active: Vec<&Comment> = comments.iter().filter(|c| opts.comments.includes(c)).collect();
+    if active.is_empty() {
+        lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
+        return;
+    }
+    let last_para = d.paragraphs().len().saturating_sub(1);
+    if opts.comments.is_endnotes() {
+        for (pi, p) in d.paragraphs().iter().enumerate() {
+            let markers: Vec<(usize, String)> = active
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.end.para.min(last_para) == pi)
+                .map(|(idx, c)| {
+                    let off = if c.end.para == pi { c.end.off } else { p.text.len() };
+                    (off, format_endnote_marker(idx + 1, lang))
+                })
+                .collect();
+            lines.push(convert_paragraph_with_markers(p, profile, opts, &markers));
+        }
+        lines.push(String::new());
+        lines.push(match lang {
+            Lang::Ja => "--- 推敲メモ ---".to_string(),
+            Lang::En => "--- Revision notes ---".to_string(),
+        });
+        for (idx, c) in active.iter().enumerate() {
+            lines.push(format_endnote_line(idx + 1, c, lang));
+        }
+    } else {
+        for (pi, p) in d.paragraphs().iter().enumerate() {
+            lines.push(convert_paragraph(p, profile, opts));
+            for c in active.iter().filter(|c| c.start.para.min(last_para) == pi) {
+                lines.push(format_inline_comment(c, lang));
+            }
+        }
+    }
 }
 
 /// A file name from a template: `{n}`, `{title}` and `{parent}`
@@ -604,7 +824,13 @@ mod tests {
             ("短編", "作品", 1, Some(5)),
         ];
         rows.iter()
-            .map(|&(title, parent, depth, doc)| Member { title, parent, depth, doc: doc.map(|i| &docs[i]) })
+            .map(|&(title, parent, depth, doc)| Member {
+                title,
+                parent,
+                depth,
+                doc: doc.map(|i| &docs[i]),
+                comments: &[],
+            })
             .collect()
     }
 
@@ -664,7 +890,7 @@ mod tests {
         let f = export_files(&members[1..5], Profile::PlainText, &o, &files(Split::One, "{n}", Titles::Every));
         assert_eq!(f[0].text, "第一章\n\n序\n\n＊\n\n第一話\n\nあ\n\n＊\n\n場面\n\nい\n\n＊\n\n第二話\n\nう");
         let doc = read_document("本文");
-        let m = [Member { title: "《序》", parent: "", depth: 0, doc: Some(&doc) }];
+        let m = [Member { title: "《序》", parent: "", depth: 0, doc: Some(&doc), comments: &[] }];
         let f = export_files(&m, Profile::Kakuyomu, &o, &files(Split::One, "{n}", Titles::File));
         assert_eq!(f[0].text, "｜《序》\n\n本文");
     }
@@ -679,7 +905,8 @@ mod tests {
         assert!(long.len() <= MAX_NAME && long.starts_with("01_長長") && long.ends_with("長.txt"), "{long}");
         assert_eq!(file_name(&format!(".{}x", " ".repeat(199)), "01", "", ""), "_", "still a name once shortened");
         let docs: Vec<Document> = (0..100).map(|i| read_document(&format!("本文{i}"))).collect();
-        let m: Vec<Member> = docs.iter().map(|d| Member { title: "同じ", parent: "", depth: 1, doc: Some(d) }).collect();
+        let m: Vec<Member> =
+            docs.iter().map(|d| Member { title: "同じ", parent: "", depth: 1, doc: Some(d), comments: &[] }).collect();
         let o = ExportOptions::default();
         let f = export_files(&m, Profile::PlainText, &o, &files(Split::PerDocument, "{title}.txt", Titles::Omit));
         assert_eq!((f[0].name.as_str(), f[1].name.as_str(), f[99].name.as_str()), ("同じ.txt", "同じ (2).txt", "同じ (100).txt"));
@@ -717,5 +944,67 @@ mod tests {
         assert_eq!(convert_documents(&[&a, &e, &b], Profile::PlainText, &o).0, "あ\n\nい");
         let o = ExportOptions { separator_line: "＊＊＊".into(), crlf: true, ..Default::default() };
         assert_eq!(convert_documents(&[&a, &b], Profile::PlainText, &o).0, "あ\r\n\r\n＊＊＊\r\n\r\nい");
+    }
+
+    #[test]
+    fn self_proofreading_export_includes_revision_notes() {
+        use crate::doc::Pos;
+        let doc = read_document("｜潮待駅《しおまちえき》に降りた。\n「まだ間に合う」");
+        let ts = Timestamp::parse("2026-12-15T00:00:00Z").unwrap();
+        let c1 = Comment::with_timestamp(
+            &doc,
+            Pos::new(0, 0)..Pos::new(0, "潮待駅".len()),
+            "ここで伏線を張る".into(),
+            ts,
+        );
+        let mut c2 = Comment::with_timestamp(
+            &doc,
+            Pos::new(1, 0)..Pos::new(1, "「まだ間に合う」".len()),
+            "口調を直す".into(),
+            ts,
+        );
+        c2.resolved = true;
+        let comments = [c1, c2];
+        let members = [Member { title: "第一話", parent: "", depth: 1, doc: Some(&doc), comments: &comments }];
+        let f_cfg = files(Split::One, "{n}.txt", Titles::Omit);
+
+        // Omit leaves prose completely clean.
+        let omitted = export_files_in(&members, Profile::PlainText, &ExportOptions::default(), &f_cfg, Lang::Ja);
+        assert_eq!(omitted[0].text, "潮待駅に降りた。\n「まだ間に合う」");
+
+        // InlineOpen includes only unresolved comments right after their paragraph.
+        let inline_open = export_files_in(
+            &members,
+            Profile::PlainText,
+            &ExportOptions { comments: CommentExport::InlineOpen, ..Default::default() },
+            &f_cfg,
+            Lang::Ja,
+        );
+        assert!(inline_open[0].text.contains("【推敲メモ】「潮待駅」— ここで伏線を張る"));
+        assert!(!inline_open[0].text.contains("口調を直す"));
+
+        // InlineAll includes resolved comments too.
+        let inline_all = export_files_in(
+            &members,
+            Profile::PlainText,
+            &ExportOptions { comments: CommentExport::InlineAll, ..Default::default() },
+            &f_cfg,
+            Lang::Ja,
+        );
+        assert!(inline_all[0].text.contains("【解決済】「「まだ間に合う」」— 口調を直す"));
+
+        // Endnotes place markers in the prose without breaking ruby notation, and list notes at the end.
+        let endnotes = export_files_in(
+            &members,
+            Profile::Kakuyomu,
+            &ExportOptions { comments: CommentExport::EndnotesAll, ..Default::default() },
+            &f_cfg,
+            Lang::Ja,
+        );
+        assert!(endnotes[0].text.starts_with("｜潮待駅《しおまちえき》[※1]に降りた。"));
+        assert!(endnotes[0].text.contains("--- 推敲メモ ---"));
+        assert!(endnotes[0].text.contains("[※1] P1「潮待駅」— ここで伏線を張る"));
+        assert!(endnotes[0].text.contains("[※2] [解決済] P2「「まだ間に合う」」— 口調を直す"));
+        assert_eq!(endnotes[0].chars, count::count_document(&doc).no_whitespace);
     }
 }

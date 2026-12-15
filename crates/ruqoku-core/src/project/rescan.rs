@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::item::Item;
-use super::{COLLECTIONS, ItemId, MANIFEST, Manifest, Project, Repair, RepairKind, Text, TextKind};
+use super::{COLLECTIONS, COMMENTS_FILE, ItemId, MANIFEST, Manifest, Project, Repair, RepairKind, Text, TextKind};
 use crate::collections::CollectionsFile;
+use crate::comments::{self, Comment};
 use crate::fsx;
 use crate::i18n::Lang;
 use crate::notation;
@@ -33,6 +34,7 @@ enum ItemScan {
     Present {
         meta: Meta,
         texts: Vec<Reload>,
+        comments: Option<CommentsReload>,
     },
 }
 
@@ -56,6 +58,14 @@ pub struct Reload {
     found: Found,
 }
 
+/// Revision notes (`comments.toml`) that changed on disk outside Ruqoku.
+#[derive(Debug)]
+pub struct CommentsReload {
+    pub id: ItemId,
+    pub comments: Vec<Comment>,
+    found: Found,
+}
+
 #[derive(Debug, Default)]
 pub struct Rescan {
     /// Items or project settings changed: the tree is shown afresh.
@@ -64,6 +74,8 @@ pub struct Rescan {
     pub removed: Vec<ItemId>,
     /// Texts to reload where they are open.
     pub texts: Vec<Reload>,
+    /// Revision notes to reload where open or inspected.
+    pub comments: Vec<CommentsReload>,
     /// Repairs not reported before, for the report.
     pub repairs: Vec<Repair>,
 }
@@ -72,11 +84,12 @@ pub struct Rescan {
 struct Want {
     meta: bool,
     kinds: Vec<TextKind>,
+    comments: bool,
 }
 
 impl Want {
     fn all() -> Want {
-        Want { meta: true, kinds: TextKind::ALL.to_vec() }
+        Want { meta: true, kinds: TextKind::ALL.to_vec(), comments: true }
     }
 }
 
@@ -147,7 +160,7 @@ impl Project {
                         out.tree = true;
                     }
                 }
-                ItemScan::Present { meta, texts } => {
+                ItemScan::Present { meta, texts, comments } => {
                     let read = match meta {
                         Meta::Unchanged => None,
                         _ if busy(self, &meta_path) => None,
@@ -174,6 +187,11 @@ impl Project {
                         }
                     }
                     out.texts.extend(texts.into_iter().filter(|r| !busy(self, &dir.join(r.kind.file_name()))));
+                    if let Some(c) = comments
+                        && !busy(self, &dir.join(COMMENTS_FILE))
+                    {
+                        out.comments.push(c);
+                    }
                 }
             }
         }
@@ -190,6 +208,11 @@ impl Project {
 
     /// Takes a reloaded text as read: the next write goes over it.
     pub fn take_reload(&self, r: &Reload) {
+        self.queue.fingerprints().take(&r.found);
+    }
+
+    /// Takes reloaded revision notes as read: the next write goes over them.
+    pub fn take_comments_reload(&self, r: &CommentsReload) {
         self.queue.fingerprints().take(&r.found);
     }
 
@@ -305,6 +328,7 @@ impl Scanner {
             match file {
                 None => *w = Want::all(),
                 Some("item.toml") => w.meta = true,
+                Some(COMMENTS_FILE) => w.comments = true,
                 Some(f) => {
                     if let Some(k) = TextKind::from_file_name(f)
                         && !w.kinds.contains(&k)
@@ -325,7 +349,7 @@ impl Scanner {
         };
         let items = wanted
             .into_iter()
-            .filter(|(_, w)| w.meta || !w.kinds.is_empty())
+            .filter(|(_, w)| w.meta || !w.kinds.is_empty() || w.comments)
             .map(|(id, w)| {
                 let dir = items_dir.join(&id);
                 let s = if fsx::is_redirection(&dir) {
@@ -354,7 +378,29 @@ impl Scanner {
                             Some(Reload::new(id.clone(), *k, peek(&p)?))
                         })
                         .collect();
-                    ItemScan::Present { meta, texts }
+                    let comments = if w.comments {
+                        let p = dir.join(COMMENTS_FILE);
+                        if everything && !self.seen.is_tracked(&p) {
+                            None
+                        } else {
+                            peek(&p).and_then(|found| {
+                                let parsed = match found.bytes.as_deref() {
+                                    None => Ok(Vec::new()),
+                                    Some(b) => comments::from_toml(&String::from_utf8_lossy(b)),
+                                };
+                                match parsed {
+                                    Ok(list) => Some(CommentsReload { id: id.clone(), comments: list, found }),
+                                    Err(e) => {
+                                        tracing::warn!(error = %e, "comments.toml changed outside Ruqoku and cannot be read");
+                                        None
+                                    }
+                                }
+                            })
+                        }
+                    } else {
+                        None
+                    };
+                    ItemScan::Present { meta, texts, comments }
                 };
                 (id, s)
             })

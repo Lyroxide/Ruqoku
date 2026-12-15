@@ -34,6 +34,7 @@ gpui_kit::actions!(
         OpenStatistics,
         OpenWritingHistory,
         ResetSession,
+        OpenComments,
         OpenSnapshots,
         EmptyTrash,
         Duplicate,

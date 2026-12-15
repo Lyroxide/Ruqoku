@@ -751,6 +751,7 @@ pub const SEAL_MARK: &str = "ruqoku/seal-mark.svg";
 pub const PANEL_LEFT: &str = "ruqoku/panel-left.svg";
 pub(crate) const FOLD: &str = "ruqoku/fold.svg";
 pub(crate) const MEMOS: &str = "ruqoku/memos.svg";
+pub(crate) const COMMENT: &str = "ruqoku/comment.svg";
 pub(crate) const SNAPSHOT: &str = "ruqoku/snapshot.svg";
 pub const PANEL_LEFT_SHOWN: &str = "ruqoku/panel-left-shown.svg";
 pub const PANEL_RIGHT: &str = "ruqoku/panel-right.svg";
@@ -769,6 +770,7 @@ impl AssetSource for AppAssets {
             PANEL_LEFT => Some(include_bytes!("../../../assets/icons/panel-left.svg")),
             FOLD => Some(include_bytes!("../../../assets/icons/fold.svg")),
             MEMOS => Some(include_bytes!("../../../assets/icons/memos.svg")),
+            COMMENT => Some(include_bytes!("../../../assets/icons/comment.svg")),
             SNAPSHOT => Some(include_bytes!("../../../assets/icons/snapshot.svg")),
             PANEL_LEFT_SHOWN => Some(include_bytes!("../../../assets/icons/panel-left-shown.svg")),
             PANEL_RIGHT => Some(include_bytes!("../../../assets/icons/panel-right.svg")),
@@ -1007,7 +1009,7 @@ mod tests {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path} is not bundled");
         }
-        for path in [SEAL, ENSO, SEAL_SPRAY, SHORE, MAPLE, SHIOMACHI] {
+        for path in [SEAL, ENSO, SEAL_SPRAY, SHORE, MAPLE, SHIOMACHI, COMMENT] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
         }
     }

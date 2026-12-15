@@ -45,6 +45,7 @@ gpui_kit::actions!(
         CopyPlainReading,
         Ruby,
         Emphasis,
+        AddComment,
         MarkStandard,
         MarkSesameFilled,
         MarkSesameOpen,

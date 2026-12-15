@@ -11,12 +11,14 @@ use ruqoku_core::buffer::Delta;
 use ruqoku_core::collections::{
     self, CollectionKind, CollectionRef, EvalData, EvalNeeds, RECENTLY_EDITED_LIMIT, Subject,
 };
+use ruqoku_core::comments::Comment;
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_core::images::ImageError;
 use ruqoku_core::project::{
-    Body, BodyFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason, Repair, Scan,
-    Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef, display_title,
+    Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason,
+    Repair, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
+    display_title,
 };
 use ruqoku_core::save_queue::{SaveQueue, WriteError};
 use ruqoku_core::settings::AssistSettings;
@@ -50,6 +52,7 @@ pub enum ProjectEvent {
     BatchLoaded(Vec<(ItemId, Option<String>)>),
     PlainChanged(ItemId, TextKind, String),
     PlainSaved(ItemId),
+    CommentsChanged(ItemId),
     SnapshotTaken(ItemId, SnapshotInfo),
     TargetReached(ReachedTarget),
     /// A history line could not be written; it is tried again later. Sent
@@ -664,7 +667,7 @@ impl ProjectModel {
     /// is told by [`ProjectEvent::Loaded`].
     pub fn load_docs(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Vec<(ItemId, DocState)> {
         let mut out = Vec::with_capacity(ids.len());
-        let mut to_read: Vec<(ItemId, u64, BodyFile)> = Vec::new();
+        let mut to_read: Vec<(ItemId, u64, BodyFile, CommentsFile)> = Vec::new();
         for id in ids {
             if let Some(m) = self.docs.get(id) {
                 out.push((id.clone(), DocState::Ready(m.clone())));
@@ -674,13 +677,17 @@ impl ProjectModel {
                 self.next_load += 1;
                 let token = self.next_load;
                 self.loading.insert(id.clone(), token);
-                to_read.push((id.clone(), token, self.project.body_file(id)));
+                to_read.push((id.clone(), token, self.project.body_file(id), self.project.comments_file(id)));
             }
             out.push((id.clone(), DocState::Loading));
         }
         if to_read.len() == 1 {
-            let (item, token, file) = to_read.pop().unwrap();
-            let read = cx.background_spawn(async move { file.read() });
+            let (item, token, file, cfile) = to_read.pop().unwrap();
+            let read = cx.background_spawn(async move {
+                let body = file.read()?;
+                let comments = cfile.read().unwrap_or_default();
+                Ok::<_, ReadError>((body, comments))
+            });
             cx.spawn(async move |this, cx| {
                 let r = read.await;
                 let _ = this.update(cx, |this, cx| {
@@ -695,7 +702,13 @@ impl ProjectModel {
             .detach();
         } else if to_read.len() > 1 {
             let read = cx.background_spawn(async move {
-                par_map(to_read, |(id, token, file): (ItemId, u64, BodyFile)| (id, token, file.read()))
+                par_map(
+                    to_read,
+                    |(id, token, file, cfile): (ItemId, u64, BodyFile, CommentsFile)| {
+                        let r = file.read().map(|b| (b, cfile.read().unwrap_or_default()));
+                        (id, token, r)
+                    },
+                )
             });
             cx.spawn(async move |this, cx| {
                 let results = read.await;
@@ -726,7 +739,7 @@ impl ProjectModel {
         &mut self,
         item: &ItemId,
         token: u64,
-        r: Result<Body, ReadError>,
+        r: Result<(Body, Vec<Comment>), ReadError>,
         cx: &mut Context<Self>,
     ) -> Option<Option<String>> {
         if self.loading.get(item).copied() != Some(token) {
@@ -734,9 +747,9 @@ impl ProjectModel {
         }
         self.loading.remove(item);
         Some(match r {
-            Ok(body) => {
+            Ok((body, comments)) => {
                 if !self.docs.contains_key(item) {
-                    self.insert_doc(item, body.doc, body.invalid_utf8, cx);
+                    self.insert_doc(item, body.doc, body.invalid_utf8, comments, cx);
                 }
                 None
             }
@@ -744,16 +757,23 @@ impl ProjectModel {
         })
     }
 
-    fn insert_doc(&mut self, id: &ItemId, doc: Document, invalid_utf8: bool, cx: &mut Context<Self>) -> Entity<DocModel> {
+    fn insert_doc(
+        &mut self,
+        id: &ItemId,
+        doc: Document,
+        invalid_utf8: bool,
+        comments: Vec<Comment>,
+        cx: &mut Context<Self>,
+    ) -> Entity<DocModel> {
         self.project.body_loaded(id, invalid_utf8);
         let config = self.config_for(id, cx);
         let title = self.title_of(id, cx);
         let sequence = self.project.sequence().clone();
-        let model = cx.new(|_| DocModel::new(id.clone(), title, doc, invalid_utf8, config, sequence));
+        let model = cx.new(|_| DocModel::new(id.clone(), title, doc, invalid_utf8, config, sequence).with_comments(comments));
         let locked = self.project.is_locked(id);
         model.update(cx, |m, cx| m.set_locked(locked, cx));
         let item = id.clone();
-        let sub = cx.subscribe(&model, move |this: &mut Self, _, ev: &DocEvent, cx| match ev {
+        let sub = cx.subscribe(&model, move |this: &mut Self, model, ev: &DocEvent, cx| match ev {
             DocEvent::FirstEdit(before) => this.first_edit(&item, before.clone(), cx),
             DocEvent::Edited(delta) => this.on_doc_edited(&item, delta, cx),
             DocEvent::Reset(_) => {
@@ -762,6 +782,10 @@ impl ProjectModel {
                 this.reseed_doc_target(&item, cx);
                 this.reseed_manuscript_if_complete(cx);
                 cx.emit(ProjectEvent::TextChanged(item.clone()));
+            }
+            DocEvent::CommentsChanged => {
+                this.project.save_comments(&item, model.read(cx).comments());
+                cx.emit(ProjectEvent::CommentsChanged(item.clone()));
             }
             DocEvent::Flush => this.project.queue().flush_soon(),
         });
@@ -935,6 +959,14 @@ impl ProjectModel {
             self.touch_modified(&t.id);
             cx.emit(ProjectEvent::TextChanged(t.id.clone()));
         }
+        for c in &r.comments {
+            self.project.take_comments_reload(c);
+            if let Some(m) = self.docs.get(&c.id).cloned() {
+                let list = c.comments.clone();
+                m.update(cx, |m, cx| m.reload_comments(list, cx));
+            }
+            cx.emit(ProjectEvent::CommentsChanged(c.id.clone()));
+        }
         self.check_files(cx);
         for id in std::mem::take(&mut self.touched) {
             if self.pages.contains_key(&id) {
@@ -1098,7 +1130,7 @@ impl ProjectModel {
                         m.update(cx, |m, cx| m.reset(doc, cx));
                     }
                     None if self.loading.remove(id).is_some() => {
-                        self.insert_doc(id, doc.clone(), false, cx);
+                        self.insert_doc(id, doc.clone(), false, Vec::new(), cx);
                         cx.emit(ProjectEvent::Loaded(id.clone(), None));
                     }
                     None => {
@@ -1562,6 +1594,21 @@ impl ProjectModel {
         ExportText::Open(Document::from_paragraphs(paras))
     }
 
+    /// A document's revision notes as export takes them, readable on any thread.
+    pub fn export_comments(&self, id: &ItemId, cx: &App) -> ExportComments {
+        match self.docs.get(id) {
+            Some(m) => ExportComments::Open(m.read(cx).comments().to_vec()),
+            None => ExportComments::File(self.project.comments_file(id)),
+        }
+    }
+
+    /// Saves revision notes for a document (used when editing notes of a document
+    /// not currently open in any editor pane).
+    pub fn save_comments(&mut self, id: &ItemId, list: &[Comment], cx: &mut Context<Self>) {
+        self.project.save_comments(id, list);
+        cx.emit(ProjectEvent::CommentsChanged(id.clone()));
+    }
+
     pub fn set_search_results(&mut self, items: Vec<ItemId>, cx: &mut Context<Self>) {
         if self.search_results != items {
             self.search_results = items;
@@ -1983,6 +2030,20 @@ impl ExportText {
         match self {
             ExportText::Open(d) => Ok(d),
             ExportText::File(f) => f.read().map(|b| b.doc),
+        }
+    }
+}
+
+pub enum ExportComments {
+    Open(Vec<Comment>),
+    File(CommentsFile),
+}
+
+impl ExportComments {
+    pub fn read(self) -> Vec<Comment> {
+        match self {
+            ExportComments::Open(list) => list,
+            ExportComments::File(f) => f.read().unwrap_or_default(),
         }
     }
 }

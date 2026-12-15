@@ -1,3 +1,4 @@
+mod comments;
 mod memos;
 
 use std::collections::{HashMap, HashSet};
@@ -44,6 +45,14 @@ pub enum InspectorEvent {
         item: ItemId,
         versions: Versions,
     },
+    /// A revision note in the Comments tab was clicked to jump to its anchor.
+    JumpComment {
+        item: ItemId,
+        comment_id: String,
+        range: Range<ruqoku_core::doc::Pos>,
+    },
+    /// "Add revision note" was pressed from the Comments tab.
+    AddComment(ItemId),
 }
 
 struct PendingReveal {
@@ -68,6 +77,7 @@ pub struct Inspector {
     synopsis: Entity<TextareaState>,
     notes: Entity<TextareaState>,
     memos: memos::Memos,
+    comments: comments::CommentsState,
     scroll: gpui_kit::ScrollHandle,
     texts_of: Option<ItemId>,
     reveal: Option<PendingReveal>,
@@ -168,6 +178,7 @@ impl Inspector {
             synopsis,
             notes,
             memos: memos::Memos::default(),
+            comments: comments::CommentsState::default(),
             scroll: gpui_kit::ScrollHandle::new(),
             texts_of: None,
             reveal: None,
@@ -461,6 +472,7 @@ impl Inspector {
         self.listed_at = None;
         self.restored = None;
         self.date_picker = None;
+        self.reset_comments();
         self.sync_target_inputs(window, cx);
         self.sync_custom_inputs(false, window, cx);
         self.load_texts(window, cx);
@@ -487,6 +499,11 @@ impl Inspector {
                 let members = self.project.read(cx).project().members(&ids);
                 self.project.update(cx, |m, cx| m.ensure_counted(&members, cx));
                 self.load_modified(cx);
+            }
+            InspectorTab::Comments => {
+                if self.comments.of.as_ref() != self.one() {
+                    self.load_comments(window, cx);
+                }
             }
             InspectorTab::Snapshots => {
                 if self.snapshots_of.as_ref() != self.one() {
@@ -524,7 +541,22 @@ impl Inspector {
                 self.modified = Some((id.clone(), Some(Timestamp::now())));
                 cx.notify();
             }
-            ProjectEvent::Counted | ProjectEvent::Loaded(..) | ProjectEvent::BatchLoaded(..) => cx.notify(),
+            ProjectEvent::Counted => cx.notify(),
+            ProjectEvent::Loaded(id, None) if self.one() == Some(id) => {
+                if self.tab == InspectorTab::Comments {
+                    self.load_comments(window, cx);
+                }
+                cx.notify();
+            }
+            ProjectEvent::BatchLoaded(items)
+                if self.tab == InspectorTab::Comments
+                    && self.one().is_some_and(|one| items.iter().any(|(id, err)| id == one && err.is_none())) =>
+            {
+                self.load_comments(window, cx);
+                cx.notify();
+            }
+            ProjectEvent::Loaded(..) | ProjectEvent::BatchLoaded(..) => cx.notify(),
+            ProjectEvent::CommentsChanged(id) if self.one() == Some(id) => self.load_comments(window, cx),
             ProjectEvent::SnapshotTaken(id, _) if self.one() == Some(id) => self.list_snapshots(window, cx),
             ProjectEvent::ThumbnailDone(id) | ProjectEvent::PictureChanged(id) if self.one() == Some(id) => cx.notify(),
             _ => {}
@@ -1730,10 +1762,14 @@ impl Render for Inspector {
             tabs = tabs.child(widgets::panel_tab(
                 widgets::button(SharedString::from(format!("insp-tab-{}", t.key())))
                     .small()
-                    .icon(Icon::new(match t {
-                        InspectorTab::Details => gpui_kit::assets::IconName::NotebookPen,
-                        InspectorTab::Snapshots => gpui_kit::assets::IconName::FileClock,
-                    }).small())
+                    .icon(
+                        match t {
+                            InspectorTab::Details => Icon::new(gpui_kit::assets::IconName::NotebookPen),
+                            InspectorTab::Comments => Icon::empty().path(crate::app::COMMENT),
+                            InspectorTab::Snapshots => Icon::new(gpui_kit::assets::IconName::FileClock),
+                        }
+                        .small(),
+                    )
                     .label(lang.t(t.key()))
                     .role(Role::RadioButton)
                     .toggled(tab == t)
@@ -1744,6 +1780,7 @@ impl Render for Inspector {
         }
         let body = match tab {
             InspectorTab::Details => self.render_details(window, cx),
+            InspectorTab::Comments => self.render_comments(cx),
             InspectorTab::Snapshots => self.render_snapshots(cx),
         };
         let remaining = crate::motion::change("inspector-tab", Some(tab), crate::motion::PANEL, window, cx);

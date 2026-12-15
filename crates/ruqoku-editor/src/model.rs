@@ -1,10 +1,12 @@
+use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::{Context, EventEmitter};
 
 use ruqoku_core::assists::AssistConfig;
 use ruqoku_core::buffer::{Buffer, Delta};
-use ruqoku_core::doc::Document;
+use ruqoku_core::comments::{self, Comment};
+use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::history::Sequence;
 use ruqoku_core::project::ItemId;
 use ruqoku_core::settings::TabInserts;
@@ -43,6 +45,7 @@ pub struct DocModel {
     title: String,
     buffer: Buffer,
     config: DocConfig,
+    comments: Vec<Comment>,
     watch_from: Option<FirstEditWatch>,
     last_delta: Option<Arc<Delta>>,
 }
@@ -51,6 +54,9 @@ pub struct DocModel {
 pub enum DocEvent {
     Edited(Arc<Delta>),
     Reset(Arc<Delta>),
+    /// Anchored revision notes changed (added, edited, resolved, deleted, or
+    /// shifted by a text edit).
+    CommentsChanged,
     /// The first edit since the moment [`DocModel::watch_first_edit`] gave
     /// is about to be told, with the text before it. Replacing the whole text from
     /// outside does not count.
@@ -74,9 +80,78 @@ impl DocModel {
             title: title.into(),
             buffer: Buffer::new(doc, read_only, sequence),
             config,
+            comments: Vec::new(),
             watch_from: None,
             last_delta: None,
         }
+    }
+
+    pub fn with_comments(mut self, mut list: Vec<Comment>) -> Self {
+        comments::reanchor_comments(&mut list, self.buffer.doc());
+        comments::sort_comments(&mut list);
+        self.comments = list;
+        self
+    }
+
+    pub fn comments(&self) -> &[Comment] {
+        &self.comments
+    }
+
+    /// Replaces the comment list after an external file reload without
+    /// queueing a write back to disk.
+    pub fn reload_comments(&mut self, mut list: Vec<Comment>, cx: &mut Context<Self>) {
+        comments::reanchor_comments(&mut list, self.buffer.doc());
+        comments::sort_comments(&mut list);
+        if self.comments != list {
+            self.comments = list;
+            cx.notify();
+        }
+    }
+
+    pub fn add_comment(&mut self, range: Range<Pos>, body: String, cx: &mut Context<Self>) -> Comment {
+        let comment = Comment::new(self.buffer.doc(), range, body);
+        self.comments.push(comment.clone());
+        comments::sort_comments(&mut self.comments);
+        cx.emit(DocEvent::CommentsChanged);
+        cx.notify();
+        comment
+    }
+
+    pub fn update_comment(&mut self, id: &str, body: String, cx: &mut Context<Self>) -> bool {
+        let Some(c) = self.comments.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        if c.body == body {
+            return false;
+        }
+        c.body = body;
+        cx.emit(DocEvent::CommentsChanged);
+        cx.notify();
+        true
+    }
+
+    pub fn set_comment_resolved(&mut self, id: &str, resolved: bool, cx: &mut Context<Self>) -> bool {
+        let Some(c) = self.comments.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        if c.resolved == resolved {
+            return false;
+        }
+        c.resolved = resolved;
+        cx.emit(DocEvent::CommentsChanged);
+        cx.notify();
+        true
+    }
+
+    pub fn remove_comment(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let before = self.comments.len();
+        self.comments.retain(|c| c.id != id);
+        if self.comments.len() == before {
+            return false;
+        }
+        cx.emit(DocEvent::CommentsChanged);
+        cx.notify();
+        true
     }
 
     /// The delta of the most recent text change, if any.
@@ -194,6 +269,11 @@ impl DocModel {
         let delta = self.buffer.take_delta().map(Arc::new);
         if let Some(d) = &delta {
             self.last_delta = Some(d.clone());
+            let comments_moved = if writing {
+                comments::map_through_delta(&mut self.comments, d, self.buffer.doc())
+            } else {
+                comments::reanchor_comments(&mut self.comments, self.buffer.doc())
+            };
             if let Some(before) = before {
                 self.watch_from = None;
                 cx.emit(DocEvent::FirstEdit(before));
@@ -202,6 +282,9 @@ impl DocModel {
                 cx.emit(DocEvent::Edited(d.clone()));
             } else {
                 cx.emit(DocEvent::Reset(d.clone()));
+            }
+            if comments_moved {
+                cx.emit(DocEvent::CommentsChanged);
             }
             cx.notify();
         }

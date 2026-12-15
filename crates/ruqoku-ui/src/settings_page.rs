@@ -2814,11 +2814,7 @@ impl Render for SettingsPage {
             // The ground the cards stand a step above.
             .bg(c.surround)
             .text_color(c.fg)
-            .child(widgets::title_bar_with(
-                crate::menus::title_bar_start(window, cx),
-                widgets::title_bar_title(lang.t("settings.title")),
-                div(),
-            ))
+            .child(widgets::title_bar_with(lang.t("settings.title"), div(), window, cx))
             .child(header)
             .child(body)
     }

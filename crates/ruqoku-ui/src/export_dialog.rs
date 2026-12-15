@@ -12,8 +12,9 @@ use gpui_kit::{
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use ruqoku_core::comments::Comment;
 use ruqoku_core::doc::Document;
-use ruqoku_core::export::{self, ExportOptions, Files, Member, OutFile, Profile, Scope, Split, Titles};
+use ruqoku_core::export::{self, CommentExport, ExportOptions, Files, Member, OutFile, Profile, Scope, Split, Titles};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::ItemId;
 use ruqoku_editor::Translate;
@@ -22,7 +23,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 use crate::actions::*;
 use crate::notices::Jump;
 use crate::posting::{problem_line, problem_text};
-use crate::project::ExportText;
+use crate::project::{ExportComments, ExportText};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets;
@@ -66,7 +67,7 @@ pub enum ExportEvent {
     Cancel,
 }
 
-type Texts = HashMap<ItemId, Result<Document, String>>;
+type Texts = HashMap<ItemId, (Result<Document, String>, Vec<Comment>)>;
 
 struct Preview {
     generation: u64,
@@ -123,7 +124,7 @@ impl ExportDialog {
     pub fn new(
         scopes: Vec<(Scope, Vec<ScopeMember>)>,
         collections: Vec<(String, String)>,
-        texts: Vec<(ItemId, ExportText)>,
+        texts: Vec<(ItemId, ExportText, ExportComments)>,
         choice: Choice,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -159,7 +160,10 @@ impl ExportDialog {
         }
         let lang = cx.lang();
         let read = cx.background_spawn(async move {
-            texts.into_iter().map(|(id, t)| (id, t.read().map_err(|e| e.message(lang)))).collect::<Texts>()
+            texts
+                .into_iter()
+                .map(|(id, t, c)| (id, (t.read().map_err(|e| e.message(lang)), c.read())))
+                .collect::<Texts>()
         });
         let making = cx.spawn(async move |this, cx| {
             let texts = read.await;
@@ -406,19 +410,19 @@ fn make_files(members: &[ScopeMember], texts: &Texts, choice: &Choice, lang: Lan
     let mut docs = Vec::with_capacity(members.len());
     for m in members {
         docs.push(match texts.get(&m.id).filter(|_| m.exportable_text) {
-            Some(Ok(d)) => Some(d),
-            Some(Err(e)) => {
+            Some((Ok(d), comments)) => (Some(d), comments.as_slice()),
+            Some((Err(e), _)) => {
                 return Err(lang.t_args("export.read_failed", &[("title", &m.title), ("error", e)]));
             }
-            None => None,
+            None => (None, &[][..]),
         });
     }
     let members: Vec<Member> = members
         .iter()
         .zip(docs)
-        .map(|(m, doc)| Member { title: &m.title, parent: &m.parent, depth: m.depth, doc })
+        .map(|(m, (doc, comments))| Member { title: &m.title, parent: &m.parent, depth: m.depth, doc, comments })
         .collect();
-    Ok(export::export_files(&members, choice.profile, &choice.opts, &choice.files))
+    Ok(export::export_files_in(&members, choice.profile, &choice.opts, &choice.files, lang))
 }
 
 impl Render for ExportDialog {
@@ -606,6 +610,13 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.titles = v),
         );
+        let comments = widgets::menu_choice(
+            "export-comments",
+            CommentExport::ALL.map(|c| (c, lang.t(c.key()))).to_vec(),
+            self.choice.opts.comments,
+            cx,
+            |this, v, _, cx| this.choose(cx, |choice| choice.opts.comments = v),
+        );
         // A count and two encodings are settled once and seldom revisited:
         // menus like the fields around them, so the scope above is the one
         // choice laid out in full.
@@ -731,6 +742,7 @@ impl Render for ExportDialog {
                 group("export.group.text")
                     .child(row("export.profile", menu(profile)))
                     .child(row("export.titles", menu(titles)))
+                    .child(row("export.comments", menu(comments)))
                     // The blank lines and the line between documents, each
                     // on its own row of the one grid, as wide as the fields
                     // above them so the form keeps one right edge.
