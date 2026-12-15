@@ -9,7 +9,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use read_fonts::types::Tag;
 use read_fonts::{FileRef, FontRef};
 
 use ruqoku_core::font::FamilyId;
@@ -55,7 +54,6 @@ pub struct SystemFontEntry {
     pub face_index: u32,
     /// Named instance index in `fvar` when this style comes from a variable font.
     pub named_instance: Option<u32>,
-    pub is_variable: bool,
     pub has_jp_coverage: bool,
     pub readable: Result<(), SystemFontError>,
 }
@@ -192,52 +190,31 @@ impl SystemFontCatalogue {
             .collect()
     }
 
-    /// Finds a readable entry matching `family` and (optionally) `style`.
-    pub fn find(&self, family: &str, style: Option<&str>) -> Option<&SystemFontEntry> {
-        let matches: Vec<&SystemFontEntry> =
-            self.entries.iter().filter(|e| e.is_readable() && e.family.eq_ignore_ascii_case(family)).collect();
-        if matches.is_empty() {
-            return None;
-        }
-        if let Some(style) = style.map(str::trim).filter(|s| !s.is_empty())
-            && let Some(exact) = matches.iter().find(|e| e.style.eq_ignore_ascii_case(style))
-        {
-            return Some(*exact);
-        }
-        matches
-            .into_iter()
-            .min_by_key(|e| (e.weight.abs_diff(400), !e.style.eq_ignore_ascii_case("Regular")))
-    }
-
-    /// Builds a [`Family`] for a [`FamilyId::System`] directly from its stored
-    /// `(family, style)`. Returns `None` for non-system IDs or if the
-    /// family is not installed/readable.
+    /// Builds a [`Family`] for a [`FamilyId::System`] from its stored
+    /// `(family, style)`, pointing directly at the installed system font files
+    /// (never copied, as system fonts are often licensed for one computer
+    /// only). With a style, the family pins to the readable entry of that
+    /// style, or else to the one nearest 400; without one, it holds every
+    /// readable style. Returns `None` for non-system IDs or if the family is
+    /// not installed/readable.
     pub fn family_for_id(&self, id: &FamilyId) -> Option<Family> {
         let (family, style) = id.system_family()?;
-        self.family_for(id.clone(), family, style)
-    }
-
-    /// Builds a [`Family`] pointing directly at the installed system font files
-    /// (never copied, as system fonts are often licensed for one computer
-    /// only). When `style` is given and found, the family pins
-    /// directly to that chosen style; otherwise all readable styles of the
-    /// family are included.
-    pub fn family_for(&self, id: FamilyId, family: &str, style: Option<&str>) -> Option<Family> {
-        let style = style.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(style) = style {
-            let entry = self.find(family, Some(style))?;
+        let matches: Vec<&SystemFontEntry> =
+            self.entries.iter().filter(|e| e.is_readable() && e.family.eq_ignore_ascii_case(family)).collect();
+        let first = *matches.first()?;
+        if let Some(style) = style.map(str::trim).filter(|s| !s.is_empty()) {
+            let entry = matches.iter().find(|e| e.style.eq_ignore_ascii_case(style)).or_else(|| {
+                matches.iter().min_by_key(|e| (e.weight.abs_diff(400), !e.style.eq_ignore_ascii_case("Regular")))
+            })?;
             return Some(Family {
-                id,
+                id: id.clone(),
                 name: entry.family.clone(),
                 class: entry.class,
                 faces: vec![entry.to_face_source()],
             });
         }
-        let matches: Vec<&SystemFontEntry> =
-            self.entries.iter().filter(|e| e.is_readable() && e.family.eq_ignore_ascii_case(family)).collect();
-        let first = *matches.first()?;
         Some(Family {
-            id,
+            id: id.clone(),
             name: first.family.clone(),
             class: first.class,
             faces: matches.into_iter().map(SystemFontEntry::to_face_source).collect(),
@@ -288,7 +265,6 @@ fn unreadable_entry(path: PathBuf, err: SystemFontError) -> SystemFontEntry {
         path,
         face_index: 0,
         named_instance: None,
-        is_variable: false,
         has_jp_coverage: false,
         readable: Err(err),
     }
@@ -340,14 +316,12 @@ fn probe_face(path: &Path, fref: &FontRef<'_>, face_index: u32, out: &mut Vec<Sy
             path: path.to_path_buf(),
             face_index,
             named_instance: None,
-            is_variable: false,
             has_jp_coverage: false,
             readable: Err(SystemFontError::NoOutlines),
         });
         return;
     }
     let has_jp = jis::has_japanese_coverage(fref);
-    let is_variable = fref.table_data(Tag::new(b"fvar")).is_some();
     let instances = named_instances_of(fref);
     if !instances.is_empty() {
         for inst in instances {
@@ -364,7 +338,6 @@ fn probe_face(path: &Path, fref: &FontRef<'_>, face_index: u32, out: &mut Vec<Sy
                 path: path.to_path_buf(),
                 face_index,
                 named_instance: Some(inst.index),
-                is_variable: true,
                 has_jp_coverage: has_jp,
                 readable: Ok(()),
             });
@@ -379,7 +352,6 @@ fn probe_face(path: &Path, fref: &FontRef<'_>, face_index: u32, out: &mut Vec<Sy
             path: path.to_path_buf(),
             face_index,
             named_instance: None,
-            is_variable,
             has_jp_coverage: has_jp,
             readable: Ok(()),
         });
@@ -477,7 +449,6 @@ mod tests {
             path: PathBuf::from("/fonts/test.otf"),
             face_index: 0,
             named_instance: None,
-            is_variable: false,
             has_jp_coverage: true,
             readable,
         }

@@ -398,12 +398,10 @@ fn bundled_fonts_pass_vertical_checks() {
         for &(w, file) in fam.files {
             let path = fonts_root.join(fam.id).join(file);
             let v = validate_file_face(&path, 0).unwrap_or_else(|e| panic!("{}: {e}", fam.id));
-            assert!(v.is_clean(), "{} failed font validation: {v:?}", fam.id);
             assert!(v.issues().is_empty(), "{} had issues: {:?}", fam.id, v.issues());
             let id = r.load(&bundled(fam.id), w).unwrap_or_else(|e| panic!("{}: {e}", fam.id));
             let f = r.face(id);
             assert_eq!(f.weight, w, "{}", fam.id);
-            assert!(f.has_vert, "{} lacks vert/vrt2", fam.id);
             assert!(f.has_vmtx, "{} lacks vmtx", fam.id);
         }
     }
@@ -423,8 +421,6 @@ fn validation_reports_refusals_warnings_and_notes() {
     assert!(!v.has_vert);
     assert!(!v.has_vmtx);
     assert!(!v.is_variable);
-    assert!(v.has_warnings());
-    assert!(v.has_notes());
     assert_eq!(v.issues(), [FontIssue::NoVerticalAlternates, FontIssue::NoVerticalMetrics]);
     assert_eq!(FontIssue::NoVerticalAlternates.severity(), IssueSeverity::Warning);
     assert_eq!(FontIssue::NoVerticalMetrics.severity(), IssueSeverity::Note);
@@ -432,13 +428,11 @@ fn validation_reports_refusals_warnings_and_notes() {
     let latin = latin_only_font(&base, "Latin Only");
     let v = validate_face(&latin, 0).unwrap();
     assert!(!v.has_jp_coverage);
-    assert!(v.missing_jp_count > 2_900);
     assert!(v.issues().contains(&FontIssue::MissingJapanese));
 
     let var = synthetic_variable_ttf(&base, "Var Gothic");
     let v = validate_face(&var, 0).unwrap();
     assert!(v.is_variable);
-    assert!(!v.has_warnings());
     assert_eq!(v.issues(), [FontIssue::VariableFont]);
     assert_eq!(FontIssue::VariableFont.severity(), IssueSeverity::Note);
 }
@@ -450,7 +444,7 @@ fn variable_font_pins_named_instance_and_bakes_static_font() {
     let var_bytes = synthetic_variable_ttf(&base, "Var Gothic");
     let path = dir.file("VarGothic.ttf", &var_bytes);
 
-    let instances = named_instances_in(&var_bytes, 0).unwrap();
+    let instances = face::named_instances_of(&FontRef::new(&var_bytes).unwrap());
     assert_eq!(
         instances,
         [
@@ -513,8 +507,7 @@ fn a_cff2_variable_font_style_is_drawn_and_spaced_as_its_named_instance() {
     let bytes = synthetic_variable_cff2("Var Mincho");
     let path = dir.file("VarMincho.otf", &bytes);
     let id = FamilyId::Imported("Var Mincho".into());
-    let faces = named_instances_in(&bytes, 0)
-        .unwrap()
+    let faces = face::named_instances_of(&FontRef::new(&bytes).unwrap())
         .into_iter()
         .map(|inst| FaceSource {
             path: path.clone(),
@@ -602,9 +595,8 @@ fn imported_fonts_import_scan_and_remove() {
     let summaries = import_font_file(&ttc, fonts_dir.path(), Some(&[1]), &r).unwrap();
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].family, "Noto Sans JP");
-    assert_eq!(summaries[0].face_count, 1);
-    assert!(summaries[0].validation.is_clean());
-    let imported_id = summaries[0].id.clone();
+    assert!(summaries[0].validation.issues().is_empty());
+    let imported_id = FamilyId::Imported(summaries[0].family.clone());
     assert_eq!(r.face(r.load(&imported_id, 400).unwrap()).weight, 700, "only bold face was imported");
 
     // Corrupt file alongside imported font is skipped with a problem on startup scan.
@@ -612,7 +604,7 @@ fn imported_fonts_import_scan_and_remove() {
     let r2 = registry();
     let problems = scan_imported_fonts(fonts_dir.path(), &r2);
     assert_eq!(problems.len(), 1);
-    assert_eq!(problems[0].error, FontError::NotAFont);
+    assert!(problems[0].ends_with("corrupt.ttf"), "{problems:?}");
     assert_eq!(r2.face(r2.load(&imported_id, 400).unwrap()).weight, 700, "manifest preserved collection selection");
 
     // Removing deletes the copied file and falls back to default.
@@ -642,7 +634,7 @@ fn importing_one_face_again_keeps_the_whole_collection_after_restart() {
     assert_eq!(imported_weights(&r, &id), [400, 700]);
 
     let restarted = registry();
-    assert_eq!(scan_imported_fonts(fonts_dir.path(), &restarted), []);
+    assert_eq!(scan_imported_fonts(fonts_dir.path(), &restarted), Vec::<PathBuf>::new());
     assert_eq!(imported_weights(&restarted, &id), [400, 700]);
 }
 
@@ -672,7 +664,7 @@ fn a_removal_the_fonts_folder_refuses_keeps_the_family_until_retried() {
     remove_imported_family(&id, fonts_dir.path(), &r).unwrap();
     assert!(!r.has_family(&id));
     let restarted = registry();
-    assert_eq!(scan_imported_fonts(fonts_dir.path(), &restarted), []);
+    assert_eq!(scan_imported_fonts(fonts_dir.path(), &restarted), Vec::<PathBuf>::new());
     assert!(!restarted.has_family(&id));
     assert!(!fonts_dir.path().join("NotoPair.ttc").exists());
 }
@@ -691,7 +683,7 @@ fn removing_a_family_keeps_the_faces_other_families_share_with_it() {
 
     remove_imported_family(&gothic_id, fonts_dir.path(), &r).unwrap();
     let restarted = registry();
-    assert_eq!(scan_imported_fonts(fonts_dir.path(), &restarted), []);
+    assert_eq!(scan_imported_fonts(fonts_dir.path(), &restarted), Vec::<PathBuf>::new());
     let imported = |r: &FontRegistry| {
         r.families().into_iter().filter(|f| matches!(f.id, FamilyId::Imported(_))).map(|f| f.id).collect::<Vec<_>>()
     };
@@ -709,7 +701,7 @@ fn a_font_file_a_removal_could_not_delete_stays_hidden_until_the_next_removal() 
     let gothic = src_dir.file("Gothic.ttf", &bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf"));
 
     let r = registry();
-    assert_eq!(scan_imported_fonts(fonts_dir.path(), &r), []);
+    assert_eq!(scan_imported_fonts(fonts_dir.path(), &r), Vec::<PathBuf>::new());
     assert!(!r.has_family(&FamilyId::Imported("Klee One".into())));
 
     import_font_file(&gothic, fonts_dir.path(), None, &r).unwrap();
@@ -749,22 +741,21 @@ fn bundled_files_describe_themselves() {
 fn chain_order() {
     let r = registry();
     let family = |c: &[FaceId]| c.iter().map(|&id| r.face(id).family.to_string()).collect::<Vec<_>>();
-    let c = r.chain(&bundled("biz-udgothic"), WritingMode::Vertical, 400);
+    let c = r.chain(&bundled("biz-udgothic"), None, 400);
     assert_eq!(family(&c), ["biz-udgothic", "noto-sans-jp", "noto-serif-jp"]);
-    let c = r.chain(&bundled("klee-one"), WritingMode::Horizontal, 400);
+    let c = r.chain(&bundled("klee-one"), None, 400);
     assert_eq!(family(&c), ["klee-one", "noto-serif-jp", "noto-sans-jp"]);
-    let c = r.chain(&bundled("noto-sans-jp"), WritingMode::Horizontal, 400);
+    let c = r.chain(&bundled("noto-sans-jp"), None, 400);
     assert_eq!(family(&c), ["noto-sans-jp", "noto-serif-jp"]);
 }
 
 #[test]
-fn missing_family_falls_back_to_the_mode_default() {
+fn missing_family_falls_back_to_the_default() {
     let r = registry();
     let gone = system_id("Nowhere Mincho");
     assert_eq!(r.load(&gone, 400), Err(FontError::UnknownFamily));
     let family = |c: &[FaceId]| c.iter().map(|&id| r.face(id).family.to_string()).collect::<Vec<_>>();
-    assert_eq!(family(&r.chain(&gone, WritingMode::Vertical, 400)), ["noto-serif-jp", "noto-sans-jp"]);
-    assert_eq!(family(&r.chain(&gone, WritingMode::Horizontal, 400)), ["noto-serif-jp", "noto-sans-jp"]);
+    assert_eq!(family(&r.chain(&gone, None, 400)), ["noto-serif-jp", "noto-sans-jp"]);
 }
 
 #[test]
@@ -788,14 +779,14 @@ fn collection_faces_are_extracted() {
     for f in [&a, &b] {
         assert!(matches!(FileRef::new(&f.data), Ok(FileRef::Font(_))), "extracted from the collection");
         assert_eq!(family_name_in(&f.data), f.private_name);
-        assert!(f.has_vert && f.has_vmtx && f.glyph_for('漢').is_some());
+        assert!(f.has_vmtx && validate_face(&f.data, 0).unwrap().has_vert && f.glyph_for('漢').is_some());
     }
     let bundled_bold = r.face(r.load(&bundled("noto-sans-jp"), 700).unwrap());
     assert_ne!(bundled_bold.private_name, b.private_name);
     assert_eq!(b.char_advance('W', 100.0), bundled_bold.char_advance('W', 100.0));
     let family = |c: &[FaceId]| c.iter().map(|&id| r.face(id).family.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        family(&r.chain(&fam.id, WritingMode::Vertical, 400)),
+        family(&r.chain(&fam.id, None, 400)),
         ["imported:Noto Sans JP", "noto-sans-jp", "noto-serif-jp"]
     );
 }
@@ -808,14 +799,14 @@ fn removed_families_leave_chains_and_keep_their_faces() {
     let r = registry();
     r.add_family(fam.clone()).unwrap();
     let id = r.load(&fam.id, 400).unwrap();
-    assert_eq!(r.chain(&fam.id, WritingMode::Vertical, 400)[0], id);
+    assert_eq!(r.chain(&fam.id, None, 400)[0], id);
     assert_eq!(r.take_unregistered().iter().filter(|f| f.id == id).count(), 1);
 
     assert_eq!(r.remove_family(&fam.id), Ok(fam.clone()));
     assert_eq!(r.remove_family(&fam.id), Err(FontError::UnknownFamily));
     assert_eq!(r.load(&fam.id, 400), Err(FontError::UnknownFamily));
     let serif = r.load(&bundled("noto-serif-jp"), 400).unwrap();
-    assert_eq!(r.chain(&fam.id, WritingMode::Vertical, 400)[0], serif);
+    assert_eq!(r.chain(&fam.id, None, 400)[0], serif);
     assert!(r.families().iter().all(|f| f.id != fam.id));
     assert_eq!(r.face(id).family, fam.id);
 
@@ -880,7 +871,7 @@ fn unusable_files_are_reported() {
         let id = system_id(name);
         assert_eq!(r.load(&id, 400), Err(err), "{name}");
         let mincho = r.load(&bundled("noto-serif-jp"), 400).unwrap();
-        assert_eq!(r.chain(&id, WritingMode::Horizontal, 400)[0], mincho, "{name}");
+        assert_eq!(r.chain(&id, None, 400)[0], mincho, "{name}");
     }
     assert_eq!(faces_in(b"not a font at all"), Err(FontError::NotAFont));
 

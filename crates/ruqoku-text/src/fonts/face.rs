@@ -77,8 +77,6 @@ impl FontIssue {
 pub struct FontValidation {
     /// True if all hiragana, katakana, and JIS level-1 kanji are covered.
     pub has_jp_coverage: bool,
-    /// How many characters from hiragana, katakana, and JIS level-1 kanji are missing.
-    pub missing_jp_count: usize,
     /// True if the GSUB table has `vert` or `vrt2`.
     pub has_vert: bool,
     /// True if the `vmtx` table is present.
@@ -88,18 +86,6 @@ pub struct FontValidation {
 }
 
 impl FontValidation {
-    pub fn has_warnings(&self) -> bool {
-        !self.has_jp_coverage || !self.has_vert
-    }
-
-    pub fn has_notes(&self) -> bool {
-        !self.has_vmtx || self.is_variable
-    }
-
-    pub fn is_clean(&self) -> bool {
-        !self.has_warnings() && !self.has_notes()
-    }
-
     /// All warnings and notes, warnings first.
     pub fn issues(&self) -> Vec<FontIssue> {
         let mut out = Vec::new();
@@ -137,10 +123,8 @@ pub(super) fn validate_font_ref(fref: &FontRef<'_>) -> Result<FontValidation, Fo
     if !has_outlines(fref) {
         return Err(FontError::NoOutlines);
     }
-    let missing_jp_count = jis::missing_japanese_count(fref);
     Ok(FontValidation {
-        has_jp_coverage: missing_jp_count == 0,
-        missing_jp_count,
+        has_jp_coverage: jis::has_japanese_coverage(fref),
         has_vert: has_feature(fref, &[b"vert", b"vrt2"]),
         has_vmtx: fref.table_data(Tag::new(b"vmtx")).is_some(),
         is_variable: fref.table_data(Tag::new(b"fvar")).is_some(),
@@ -154,12 +138,6 @@ pub struct NamedInstanceInfo {
     pub index: u32,
     pub style: String,
     pub weight: u16,
-}
-
-/// Lists the named instances of a variable font face, or an empty vector for a static font.
-pub fn named_instances_in(bytes: &[u8], index: u32) -> Result<Vec<NamedInstanceInfo>, FontError> {
-    let fref = FontRef::from_index(bytes, index).map_err(|_| FontError::NotAFont)?;
-    Ok(named_instances_of(&fref))
 }
 
 pub(super) fn named_instances_of(fref: &FontRef<'_>) -> Vec<NamedInstanceInfo> {
@@ -253,7 +231,6 @@ pub struct Face {
     /// Ascender and descender of the em box as fractions of the em (descender negative).
     pub ascender: f32,
     pub descender: f32,
-    pub has_vert: bool,
     pub has_vmtx: bool,
 }
 
@@ -276,7 +253,6 @@ pub(super) struct ParsedFace {
     upem: f32,
     ascender: f32,
     descender: f32,
-    has_vert: bool,
     has_vmtx: bool,
 }
 
@@ -292,7 +268,6 @@ impl ParsedFace {
             upem: self.upem,
             ascender: self.ascender,
             descender: self.descender,
-            has_vert: self.has_vert,
             has_vmtx: self.has_vmtx,
         }
     }
@@ -308,7 +283,6 @@ impl Face {
         let raw_standalone = standalone(&original, &private_name)?;
         let (data, font, weight) = pin_if_variable(&original, raw_standalone, &private_name, key.instance)?;
         let fref = FontRef::new(data.as_slice()).map_err(|_| FontError::NotAFont)?;
-        let has_vert = has_feature(&fref, &[b"vert", b"vrt2"]);
         let has_vmtx = fref.table_data(Tag::new(b"vmtx")).is_some();
         let upem = font.units_per_em() as f32;
         let m = font.metrics();
@@ -324,7 +298,6 @@ impl Face {
             upem,
             ascender: asc / upem,
             descender: desc / upem,
-            has_vert,
             has_vmtx,
         })
     }

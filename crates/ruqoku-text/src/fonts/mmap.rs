@@ -45,9 +45,3 @@ impl Deref for MappedFile {
         }
     }
 }
-
-impl AsRef<[u8]> for MappedFile {
-    fn as_ref(&self) -> &[u8] {
-        self
-    }
-}

@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod config;
+mod fenwick;
 pub mod ime;
 pub mod keymap;
 pub mod look;

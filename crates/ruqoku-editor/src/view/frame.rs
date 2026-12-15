@@ -20,6 +20,7 @@ use super::geom::Geom;
 use super::rows::{Estimate, RowRef};
 use super::{By, DocPos, EditorEvent, EditorView};
 use crate::config::{self, EditorConfig};
+use crate::ime::Composition;
 use crate::look::Look;
 
 /// What a look's dimming leaves at full ink in the caret's paragraph.
@@ -50,6 +51,17 @@ impl EditorView {
             .collect()
     }
 
+    /// The invisible-character marks a frame painted at `bounds` draws.
+    /// Tests read them; painting never calls it.
+    pub fn invisible_marks(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<InvisibleMark> {
+        self.prepare_frame(bounds, window, cx).invisibles.into_iter().map(|d| d.mark).collect()
+    }
+
     /// The text's style, the margin around it, and with a look the paper
     /// beside it on either side.
     fn compute_style(&self, cfg: &EditorConfig, bounds: Bounds<Pixels>) -> (Style, f32, f32) {
@@ -64,10 +76,8 @@ impl EditorView {
             l.size.unwrap_or(ap.size) * (h / 1000.0).min(w / 1600.0).clamp(1.0, 1.6)
         };
         let size = (look.map_or(ap.size, screen) * self.zoom).round().max(4.0);
-        let chain = match look.and_then(|l| l.family.as_ref()) {
-            Some(f) => cfg.font_chain_for(f, self.mode, 400),
-            None => cfg.font_chain(self.mode, 400),
-        };
+        let family = look.and_then(|l| l.family.as_ref()).unwrap_or(&ap.font);
+        let chain = cfg.font_chain(family, 400);
         let margin = (size * 2.0).max(24.0);
         let pad = look.map_or(0.0, |l| l.margin * size);
         let avail = match self.mode {
@@ -232,10 +242,14 @@ impl EditorView {
         self.composing.as_ref().is_some_and(|c| c.src == src && c.comp.hides(para))
     }
 
+    /// The composition in paragraph `para` of `src`, if there is one.
+    fn comp_at(&self, src: usize, para: usize) -> Option<&Composition> {
+        self.composing.as_ref().filter(|c| c.src == src && c.comp.para == para).map(|c| &c.comp)
+    }
+
     pub(super) fn layout_offset(&self, src: usize, p: Pos) -> usize {
-        match &self.composing {
-            Some(c) if c.src == src && c.comp.para == p.para => {
-                let c = &c.comp;
+        match self.comp_at(src, p.para) {
+            Some(c) => {
                 if p.off <= c.range.start {
                     p.off
                 } else if p.off >= c.range.end {
@@ -244,7 +258,7 @@ impl EditorView {
                     c.range.start
                 }
             }
-            _ => p.off,
+            None => p.off,
         }
     }
 
@@ -433,12 +447,9 @@ impl EditorView {
         }
         let near = self.visible_rows(viewport);
         self.rows.evict_layouts(near.start.saturating_sub(40)..near.end + 40, caret_row);
-        let caret_off = match &self.composing {
-            Some(c) if c.src == h.src && c.comp.para == h.pos.para => {
-                let c = &c.comp;
-                c.range.start + c.selected.as_ref().map(|s| s.end).unwrap_or(c.text.len()).min(c.text.len())
-            }
-            _ => self.layout_offset(h.src, h.pos),
+        let caret_off = match self.comp_at(h.src, h.pos.para) {
+            Some(c) => c.range.start + c.selected.as_ref().map(|s| s.end).unwrap_or(c.text.len()).min(c.text.len()),
+            None => self.layout_offset(h.src, h.pos),
         };
         let caret = caret_layout.as_ref().map(|l| l.caret(caret_off, self.aff));
         let (for_writer, shown) = (self.autoscroll == Some(By::Writer), self.scroll);
@@ -469,11 +480,8 @@ impl EditorView {
             Some(Dimming::Paragraph) => Some(Lit::Paragraph),
             Some(Dimming::Line) => Some(caret.as_ref().map_or(Lit::Paragraph, |c| Lit::Line(c.line as u32))),
             Some(Dimming::Sentence) => {
-                let composed = self
-                    .composing
-                    .as_ref()
-                    .filter(|c| c.src == h.src && c.comp.para == h.pos.para)
-                    .map(|c| c.comp.composed_paragraph(self.doc(h.src, cx)).0.text);
+                let composed =
+                    self.comp_at(h.src, h.pos.para).map(|c| c.composed_paragraph(self.doc(h.src, cx)).0.text);
                 let text = composed.as_deref().unwrap_or(&self.rows.row(caret_row).para.text);
                 Some(Lit::Text(ruqoku_core::text::sentence_at(text, caret_off)))
             }
@@ -586,6 +594,7 @@ impl EditorView {
                 RowRef::Para(src, i) => (src, i),
             };
             let Some(l) = self.layout_row(row, &g, &engine, cx) else { continue };
+            let comp = self.comp_at(src, i);
             let caret_para = (src, i) == (h.src, h.pos.para);
             let ink_of = |glyph: &PGlyph| {
                 let cluster = l.clusters.get(glyph.cluster as usize);
@@ -602,17 +611,12 @@ impl EditorView {
             if show_invisibles || show_fullwidth_spaces {
                 let mut faint = secondary_c;
                 faint.a = if dark { 0.45 } else { 0.42 };
-                let composed = self
-                    .composing
-                    .as_ref()
-                    .filter(|c| c.src == src && c.comp.para == i)
-                    .map(|c| c.comp.composed_paragraph(self.doc(src, cx)).0.text);
+                let composed = comp.map(|c| c.composed_paragraph(self.doc(src, cx)).0.text);
                 let text = composed.as_deref().unwrap_or(&self.rows.row(row).para.text);
                 emit_invisibles(&mut f, &l, text, pb, faint, show_invisibles, &g, cull, scroll);
             }
-            let composed_here = self.composing.as_ref().is_some_and(|c| c.src == src && c.comp.para == i);
             if let Some(fd) = &self.find
-                && !composed_here
+                && comp.is_none()
             {
                 let ms = &fd.matches;
                 let mut k = ms.partition_point(|m| m.start < DocPos::new(src, Pos::new(i, 0)));
@@ -638,7 +642,7 @@ impl EditorView {
                     k += 1;
                 }
             }
-            if src == 0 && !composed_here {
+            if src == 0 && comp.is_none() {
                 self.changes.paint(&mut f, i, &self.rows.row(row).para, &l, pb, &ctx);
             }
             if self.composing.is_none() && !self.sel.is_empty() && self.sel.touches(src) {
@@ -658,36 +662,26 @@ impl EditorView {
                     }
                 }
             }
-            if let Some(c) = self.composing.as_ref().filter(|c| c.src == src && c.comp.para == i) {
-                let c = &c.comp;
+            if let Some(c) = comp {
                 let base = c.range.start;
                 let em_end_off = 1.5;
-                for (line, i0, i1) in l.range_rects(base..base + c.text.len()) {
-                    let (_, e1) = l.line_em(line);
-                    let b = pb + e1 + em_end_off;
-                    f.lines.push(super::element::Stroke {
-                        from: g.point(i0, b, scroll),
-                        to: g.point(i1, b, scroll),
-                        thickness: 1.0,
-                        color: ink_c,
-                        wavy: false,
-                    });
-                }
-                if let Some(s) = c.selected.as_ref().filter(|s| s.end > s.start) {
-                    for (line, i0, i1) in l.range_rects(base + s.start..base + s.end) {
+                // The marked text underlined, and the clause being converted more heavily.
+                let selected = c.selected.clone().filter(|s| s.end > s.start).map(|s| (s, 2.5));
+                for (r, thickness) in std::iter::once((0..c.text.len(), 1.0)).chain(selected) {
+                    for (line, i0, i1) in l.range_rects(base + r.start..base + r.end) {
                         let (_, e1) = l.line_em(line);
                         let b = pb + e1 + em_end_off;
                         f.lines.push(super::element::Stroke {
                             from: g.point(i0, b, scroll),
                             to: g.point(i1, b, scroll),
-                            thickness: 2.5,
+                            thickness,
                             color: ink_c,
                             wavy: false,
                         });
                     }
                 }
             } else {
-                let closing = &self.model(src).read(cx).config().warn_closing;
+                let closing = &self.source(src).read(cx).config().warn_closing;
                 if !closing.is_empty() {
                     let mut ws = Vec::new();
                     warnings::paragraph_warnings(&self.rows.row(row).para.text, i, closing, &mut ws);
@@ -718,11 +712,6 @@ impl EditorView {
                 None => g.rect(c.inline - w / 2.0, c.inline + w / 2.0, pb + c.block0, pb + c.block1, scroll),
             };
             f.caret = Some((r, to_hsla(accent)));
-        }
-        if f.invisibles.is_empty() {
-            self.last_invisibles.clear();
-        } else {
-            self.last_invisibles = f.invisibles.iter().map(|d| d.mark).collect();
         }
         f
     }

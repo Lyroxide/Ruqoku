@@ -4593,7 +4593,6 @@ fn system_fonts(cx: &mut TestAppContext) {
         path: file(path),
         face_index: 0,
         named_instance: None,
-        is_variable: false,
         has_jp_coverage: true,
         readable: Ok(()),
     };

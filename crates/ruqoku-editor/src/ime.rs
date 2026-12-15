@@ -10,6 +10,8 @@ use std::ops::Range;
 use ruqoku_core::doc::{Document, Paragraph, Pos, Span};
 use ruqoku_core::text::{byte_to_utf16, utf16_len, utf16_to_byte};
 
+use crate::fenwick::Fenwick;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Composition {
     pub para: usize,
@@ -45,6 +47,13 @@ impl Composition {
             }
             None => "",
         }
+    }
+
+    /// The UTF-16 length of the composed paragraph, given the `uncomposed` one.
+    fn composed_len(&self, doc: &Document, uncomposed: usize) -> usize {
+        let t = &doc.para(self.para).text;
+        let (a, b) = self.bounds(t);
+        uncomposed - utf16_len(&t[a..b]) + utf16_len(&self.text) + utf16_len(self.tail(doc))
     }
 
     /// The composed paragraph used for layout, and the marked range within it.
@@ -112,118 +121,52 @@ pub enum Target {
     Marked(usize),
 }
 
-/// Fenwick-indexed per-paragraph UTF-16 lengths, supporting O(log P) prefix
-/// sums, O(log P) reverse lookup and O(log P) single-paragraph updates.
+/// Per-paragraph UTF-16 lengths, supporting O(log P) prefix sums, O(log P)
+/// reverse lookup and O(log P) single-paragraph updates.
 #[derive(Clone, Debug)]
 pub struct Utf16Index {
-    lens: Vec<usize>,
-    /// Fenwick tree storing `lens[i] + 1` (each paragraph plus its `\n` separator).
-    tree: Vec<usize>,
-    total_with_sep: usize,
+    /// Each paragraph's length plus its `\n` separator.
+    tree: Fenwick<isize>,
 }
 
 impl Utf16Index {
     pub fn from_doc(doc: &Document) -> Self {
-        Self::from_lengths(paragraph_lengths(doc))
-    }
-
-    pub fn from_lengths(lens: Vec<usize>) -> Self {
-        let mut idx = Utf16Index { lens, tree: Vec::new(), total_with_sep: 0 };
-        idx.rebuild();
-        idx
-    }
-
-    fn rebuild(&mut self) {
-        let n = self.lens.len();
-        self.tree.clear();
-        self.tree.resize(n + 1, 0);
-        let mut total = 0;
-        for i in 1..=n {
-            let v = self.lens[i - 1] + 1;
-            total += v;
-            self.tree[i] += v;
-            let j = i + i.isolate_lowest_one();
-            if j <= n {
-                let t = self.tree[i];
-                self.tree[j] += t;
-            }
-        }
-        self.total_with_sep = total;
+        Utf16Index { tree: Fenwick::new(doc.paragraphs().iter().map(|p| utf16_len(&p.text) as isize + 1).collect()) }
     }
 
     pub fn len(&self) -> usize {
-        self.lens.len()
+        self.tree.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lens.is_empty()
+        self.tree.len() == 0
     }
 
     pub fn para_len(&self, i: usize) -> usize {
-        self.lens[i]
+        self.tree.get(i) as usize - 1
     }
 
     /// Total UTF-16 length of the uncomposed document.
     pub fn total_utf16(&self) -> usize {
-        self.total_with_sep.saturating_sub(1)
+        self.start(self.len()).saturating_sub(1)
     }
 
     /// UTF-16 start offset of paragraph `i` in the uncomposed document.
     pub fn start(&self, i: usize) -> usize {
-        let mut s = 0;
-        let mut k = i.min(self.lens.len());
-        while k > 0 {
-            s += self.tree[k];
-            k -= k.isolate_lowest_one();
-        }
-        s
+        self.tree.start(i) as usize
     }
 
     /// Paragraph containing UTF-16 offset `u` in the uncomposed document.
     pub fn para_at(&self, u: usize) -> usize {
-        let n = self.lens.len();
-        if n == 0 {
-            return 0;
-        }
-        let mut pos = 0;
-        let mut rem = u;
-        let mut step = 1usize << (usize::BITS - 1 - n.leading_zeros());
-        while step > 0 {
-            if pos + step <= n && self.tree[pos + step] <= rem {
-                pos += step;
-                rem -= self.tree[pos];
-            }
-            step >>= 1;
-        }
-        pos.min(n - 1)
+        self.tree.at(u as isize)
     }
 
     pub fn set(&mut self, i: usize, new_len: usize) {
-        let old = self.lens[i];
-        if old == new_len {
-            return;
-        }
-        self.lens[i] = new_len;
-        let delta = new_len as isize - old as isize;
-        self.total_with_sep = (self.total_with_sep as isize + delta) as usize;
-        let mut k = i + 1;
-        while k < self.tree.len() {
-            self.tree[k] = (self.tree[k] as isize + delta) as usize;
-            k += k.isolate_lowest_one();
-        }
+        self.tree.set(i, new_len as isize + 1);
     }
 
     pub fn splice(&mut self, range: Range<usize>, new_lens: impl IntoIterator<Item = usize>) {
-        let iter = new_lens.into_iter();
-        let (lo, hi) = iter.size_hint();
-        if hi == Some(lo) && lo == range.len() {
-            for (i, v) in iter.enumerate() {
-                self.set(range.start + i, v);
-            }
-            return;
-        }
-        self.lens.splice(range, iter);
-        self.rebuild();
+        self.tree.splice(range, new_lens.into_iter().map(|l| l as isize + 1));
     }
 }
 
@@ -242,11 +185,6 @@ pub struct Utf16Map<'a> {
     total: usize,
 }
 
-/// UTF-16 lengths of the document's paragraphs (cache this per buffer version).
-pub fn paragraph_lengths(doc: &Document) -> Vec<usize> {
-    doc.paragraphs().iter().map(|p| utf16_len(&p.text)).collect()
-}
-
 impl<'a> Utf16Map<'a> {
     pub fn from_index(doc: &'a Document, index: &'a Utf16Index, comp: Option<&'a Composition>) -> Self {
         let base_total = index.total_utf16();
@@ -263,7 +201,7 @@ impl<'a> Utf16Map<'a> {
             };
         };
         let comp_start = index.start(c.para);
-        let comp_len = Self::composed_len(doc, Some(c), c.para, index.para_len(c.para));
+        let comp_len = c.composed_len(doc, index.para_len(c.para));
         let comp_last = c.through.map_or(c.para, |e| e.para).min(index.len().saturating_sub(1));
         let orig_span = index.start(comp_last + 1) - comp_start;
         let new_span = comp_len + 1;
@@ -291,17 +229,6 @@ impl<'a> Utf16Map<'a> {
         } else {
             let orig = (u as isize - self.comp_delta).max(0) as usize;
             self.index.para_at(orig).max((self.comp_last + 1).min(self.index.len().saturating_sub(1)))
-        }
-    }
-
-    fn composed_len(doc: &Document, comp: Option<&Composition>, i: usize, l: usize) -> usize {
-        match comp {
-            Some(c) if c.para == i => {
-                let t = &doc.para(i).text;
-                let (a, b) = c.bounds(t);
-                l - utf16_len(&t[a..b]) + utf16_len(&c.text) + utf16_len(c.tail(doc))
-            }
-            _ => l,
         }
     }
 

@@ -279,15 +279,3 @@ pub(crate) fn has_japanese_coverage(font: &FontRef<'_>) -> bool {
         && (KATAKANA_START..=KATAKANA_END).all(|cp| has_glyph(&cmap, cp))
         && JIS_LEVEL_1.iter().all(|&cp| has_glyph(&cmap, u32::from(cp)))
 }
-
-/// Counts how many characters of hiragana, katakana, and JIS level-1 kanji are missing from `font`.
-pub(crate) fn missing_japanese_count(font: &FontRef<'_>) -> usize {
-    let total = (HIRAGANA_END - HIRAGANA_START + 1) as usize
-        + (KATAKANA_END - KATAKANA_START + 1) as usize
-        + JIS_LEVEL_1.len();
-    let Ok(cmap) = font.cmap() else { return total };
-    let missing_hira = (HIRAGANA_START..=HIRAGANA_END).filter(|&cp| !has_glyph(&cmap, cp)).count();
-    let missing_kata = (KATAKANA_START..=KATAKANA_END).filter(|&cp| !has_glyph(&cmap, cp)).count();
-    let missing_kanji = JIS_LEVEL_1.iter().filter(|&&cp| !has_glyph(&cmap, u32::from(cp))).count();
-    missing_hira + missing_kata + missing_kanji
-}

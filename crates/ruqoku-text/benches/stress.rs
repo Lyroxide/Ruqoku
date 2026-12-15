@@ -51,7 +51,7 @@ fn report(name: &str, samples: &[Duration]) {
 fn style(e: &Engine, mode: WritingMode) -> Style {
     Style {
         mode,
-        chain: e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), mode, 400),
+        chain: e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), None, 400),
         size: 18.0,
         pitch: 32.0,
         letter_spacing: 0.0,

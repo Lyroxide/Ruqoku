@@ -48,7 +48,7 @@ pub fn init_imported_fonts(cx: &mut App) {
                 let lang = cx.lang();
                 let state = cx.default_global::<SystemCatalogue>();
                 for p in problems {
-                    let file = p.path.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+                    let file = p.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
                     let msg = lang.t_args("fonts.unreadable_startup", &[("file", &file)]);
                     state.pending_notices.push((msg, true));
                 }

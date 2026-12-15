@@ -45,7 +45,7 @@ use crate::ruby::RubyPopover;
 
 use element::EditorElement;
 use geom::Geom;
-use rows::{Estimate, Rows};
+use rows::{Estimate, Rows, Splice};
 
 #[derive(Clone, Debug)]
 pub enum EditorEvent {
@@ -133,7 +133,6 @@ pub struct EditorView {
     find: Option<find::Find>,
     changes: changes::Changes,
     look: Option<Look>,
-    last_invisibles: Vec<InvisibleMark>,
     a11y: a11y::Cache,
     source_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -169,9 +168,9 @@ impl EditorView {
             this.autoscroll = Some(By::Host);
             cx.notify();
         }));
-        subs.push(cx.on_blur(&focus, window, |this: &mut Self, window, cx| {
+        subs.push(cx.on_blur(&focus, window, |this: &mut Self, _, cx| {
             this.is_focused = false;
-            this.on_blur(window, cx);
+            this.on_blur(cx);
         }));
         subs.push(cx.on_focus(&focus, window, |this: &mut Self, _, cx| {
             this.is_focused = true;
@@ -206,7 +205,6 @@ impl EditorView {
             find: None,
             changes: changes::Changes::default(),
             look: None,
-            last_invisibles: Vec::new(),
             a11y: a11y::Cache::default(),
             source_subs: Vec::new(),
             _subs: subs,
@@ -324,10 +322,6 @@ impl EditorView {
         &self.sources[self.sel.head.src].model
     }
 
-    fn model(&self, src: usize) -> &Entity<DocModel> {
-        &self.sources[src].model
-    }
-
     fn doc<'a>(&self, src: usize, cx: &'a App) -> &'a Document {
         self.sources[src].model.read(cx).doc()
     }
@@ -393,18 +387,12 @@ impl EditorView {
         for ch in delta.changes() {
             let anchor = self.anchor_row();
             if let Some(s) = self.rows.sync_range(src, ch.start, ch.old.len(), &ch.new) {
-                if anchor.is_some_and(|a| s.at + s.removed <= a) {
-                    self.scroll += s.new_extent - s.old_extent;
-                }
-                if s.removed != 1 || s.inserted != 1 || s.at != caret_row {
-                    self.idle_row = self.idle_row.min(s.at);
-                }
+                self.after_splice(s, anchor, caret_row);
             }
-            if let Some((ls, lv, idx)) = &mut self.lens16
+            if let Some((ls, _, idx)) = &mut self.lens16
                 && *ls == src
             {
                 idx.splice(ch.start..ch.start + ch.old.len(), ch.new.iter().map(|p| text::utf16_len(&p.text)));
-                *lv = version;
             }
         }
         if let Some((ls, lv, _)) = &mut self.lens16
@@ -433,16 +421,22 @@ impl EditorView {
             let anchor = self.anchor_row();
             let caret_row = self.rows.para_row(self.sel.head.src, self.sel.head.pos.para);
             if let Some(s) = self.rows.sync(src, doc) {
-                if anchor.is_some_and(|a| s.at + s.removed <= a) {
-                    self.scroll += s.new_extent - s.old_extent;
-                }
-                if s.removed != 1 || s.inserted != 1 || s.at != caret_row {
-                    self.idle_row = self.idle_row.min(s.at);
-                }
+                self.after_splice(s, anchor, caret_row);
             }
             if self.composing.as_ref().is_some_and(|c| c.src == src) {
                 self.composing = None;
             }
+        }
+    }
+
+    /// Keeps the text at the view's leading edge in place when rows above it
+    /// change, and has the idle pass measure new rows unless only the caret's changed.
+    fn after_splice(&mut self, s: Splice, anchor: Option<usize>, caret_row: usize) {
+        if anchor.is_some_and(|a| s.at + s.removed <= a) {
+            self.scroll += s.new_extent - s.old_extent;
+        }
+        if s.removed != 1 || s.inserted != 1 || s.at != caret_row {
+            self.idle_row = self.idle_row.min(s.at);
         }
     }
 
@@ -563,11 +557,6 @@ impl EditorView {
         self.zoom
     }
 
-    /// The invisible-character marks emitted in the last painted frame.
-    pub fn invisible_marks(&self) -> &[InvisibleMark] {
-        &self.last_invisibles
-    }
-
     pub fn look(&self) -> Option<&Look> {
         self.look.as_ref()
     }
@@ -619,11 +608,11 @@ impl EditorView {
         Some(self.anchor_for(p, cx))
     }
 
-    fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_composition(window, cx);
+    fn on_blur(&mut self, cx: &mut Context<Self>) {
+        self.commit_composition(cx);
         let h = self.sel.head;
         self.caret_leave(h.src, h.pos.para, cx);
-        self.model(h.src).update(cx, |m, cx| {
+        self.source(h.src).update(cx, |m, cx| {
             m.close_group();
             cx.emit(DocEvent::Flush);
         });
@@ -642,7 +631,7 @@ impl EditorView {
         let old = self.sel.head;
         self.sel = sel;
         self.aff = aff;
-        self.model(old.src).update(cx, |m, _| m.close_group());
+        self.source(old.src).update(cx, |m, _| m.close_group());
         if (sel.head.src, sel.head.pos.para) != (old.src, old.pos.para) {
             self.caret_leave(old.src, old.pos.para, cx);
         }
@@ -658,7 +647,7 @@ impl EditorView {
         if src >= self.sources.len() {
             return;
         }
-        let m = self.model(src).read(cx);
+        let m = self.source(src).read(cx);
         if !m.buffer().is_editable() || para >= m.doc().len() {
             return;
         }

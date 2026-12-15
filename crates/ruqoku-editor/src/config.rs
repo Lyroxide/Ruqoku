@@ -7,20 +7,8 @@ use read_fonts::model::glyph::outline::{DrawOptions, PathSink};
 
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
-use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::AppSettings;
 use ruqoku_text::{Engine, Face, FaceId, FontRegistry};
-
-#[derive(Default)]
-pub struct FontBridge {
-    ids: HashMap<FaceId, FontId>,
-}
-
-impl FontBridge {
-    pub fn font_id(&self, face: FaceId) -> Option<FontId> {
-        self.ids.get(&face).copied()
-    }
-}
 
 /// A rotated glyph as an alpha-mask SVG, with its ink box in font units.
 pub struct RotatedGlyph {
@@ -34,7 +22,7 @@ pub struct RotatedGlyph {
 
 #[derive(Default)]
 struct RenderCaches {
-    fonts: FontBridge,
+    fonts: HashMap<FaceId, FontId>,
     rotated: HashMap<(FaceId, u32), Option<Arc<RotatedGlyph>>>,
 }
 
@@ -82,17 +70,11 @@ impl EditorConfig {
         &self.engine
     }
 
-    /// Resolves the active font fallback chain for `mode`, honoring any style
-    /// stored on a [`FamilyId::System`].
-    pub fn font_chain(&self, mode: WritingMode, weight: u16) -> Vec<FaceId> {
-        self.font_chain_for(&self.settings.appearance(mode).font, mode, weight)
-    }
-
-    /// Resolves the fallback chain for an explicit `family`, honoring any style
-    /// stored on a [`FamilyId::System`].
-    pub fn font_chain_for(&self, family: &FamilyId, mode: WritingMode, weight: u16) -> Vec<FaceId> {
+    /// Resolves the fallback chain for `family`, honoring any style stored
+    /// on a [`FamilyId::System`].
+    pub fn font_chain(&self, family: &FamilyId, weight: u16) -> Vec<FaceId> {
         let style = family.system_family().and_then(|(_, s)| s);
-        self.engine.fonts.chain_style(family, style, mode, weight)
+        self.engine.fonts.chain(family, style, weight)
     }
 
     pub fn dark(&self) -> bool {
@@ -105,7 +87,7 @@ impl EditorConfig {
 }
 
 pub fn font_id(cx: &App, face: FaceId) -> Option<FontId> {
-    cx.try_global::<RenderCaches>().and_then(|c| c.fonts.font_id(face))
+    cx.try_global::<RenderCaches>().and_then(|c| c.fonts.get(&face).copied())
 }
 
 pub trait Translate {
@@ -180,7 +162,7 @@ pub fn register_pending_fonts(cx: &mut App) {
     let caches = cx.default_global::<RenderCaches>();
     for (face, id, ok, reason) in results {
         if ok {
-            caches.fonts.ids.insert(face.id, id);
+            caches.fonts.insert(face.id, id);
         } else {
             tracing::error!(family = %face.family, %reason, "font failed verification");
         }

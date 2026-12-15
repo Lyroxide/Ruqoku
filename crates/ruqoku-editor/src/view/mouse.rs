@@ -11,7 +11,7 @@ use super::{EditorEvent, EditorView, Granularity, ViewSelection};
 
 impl EditorView {
     pub(super) fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_composition(window, cx);
+        self.commit_composition(cx);
         self.focus.focus(window, cx);
         if ev.button == MouseButton::Middle {
             #[cfg(target_os = "linux")]
@@ -28,7 +28,7 @@ impl EditorView {
         }
         let titles = self.sources.len() > 1 && self.geom.as_ref().is_some_and(|g| g.show_title);
         let heading = if titles { self.heading_at(ev.position, cx) } else { None };
-        let heading_item = heading.map(|src| self.model(src).read(cx).item().clone());
+        let heading_item = heading.map(|src| self.source(src).read(cx).item().clone());
         if ev.click_count == 2
             && let Some(item) = heading_item
         {

@@ -655,50 +655,36 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
         if let Some(RubySpan { span, ruby: ri, end }) = ruby_at[i] {
             let rs = &rubies[ri].1;
             let base_adv: f32 = (i..end).map(cadv).sum();
-            let ruby_adv: f32 = rs.adv.iter().sum();
-            let unit = base_adv.max(ruby_adv);
             // A reading too long for the line is squeezed or cut, never the base.
-            if base_adv <= style.line_length || end - i < 2 {
-                let fit = fit_ruby(&rs.adv, 0..rs.n(), style.line_length);
+            let parts = if base_adv <= style.line_length || end - i < 2 {
+                1
+            } else {
+                let unit = base_adv.max(rs.adv.iter().sum());
+                ((unit / style.line_length).ceil() as usize).clamp(2, end - i)
+            };
+            let nb = end - i;
+            let nr = rs.n();
+            let mut r0 = 0;
+            for p in 0..parts {
+                let b0 = i + nb * p / parts;
+                let b1 = i + nb * (p + 1) / parts;
+                let r1 = if p + 1 == parts { nr } else { (nr * (b1 - i) / nb).max(r0) };
+                let badv: f32 = (b0..b1).map(cadv).sum();
+                let fit = fit_ruby(&rs.adv, r0..r1, style.line_length);
                 units.push(Unit::new(
-                    i..end,
-                    base_adv.max(fit.advance),
+                    b0..b1,
+                    badv.max(fit.advance),
                     UKind::Ruby {
                         span,
                         ruby: ri,
                         part: fit.part,
-                        base_adv,
+                        base_adv: badv,
                         ruby_adv: fit.advance,
                         compress: fit.compress,
                         truncated: fit.truncated,
                     },
                 ));
-            } else {
-                let parts = ((unit / style.line_length).ceil() as usize).clamp(2, end - i);
-                let nb = end - i;
-                let nr = rs.n();
-                let mut r0 = 0;
-                for p in 0..parts {
-                    let b0 = i + nb * p / parts;
-                    let b1 = i + nb * (p + 1) / parts;
-                    let r1 = if p + 1 == parts { nr } else { (nr * (b1 - i) / nb).max(r0) };
-                    let badv: f32 = (b0..b1).map(cadv).sum();
-                    let fit = fit_ruby(&rs.adv, r0..r1, style.line_length);
-                    units.push(Unit::new(
-                        b0..b1,
-                        badv.max(fit.advance),
-                        UKind::Ruby {
-                            span,
-                            ruby: ri,
-                            part: fit.part,
-                            base_adv: badv,
-                            ruby_adv: fit.advance,
-                            compress: fit.compress,
-                            truncated: fit.truncated,
-                        },
-                    ));
-                    r0 = r1;
-                }
+                r0 = r1;
             }
             i = end;
             continue;
@@ -1274,7 +1260,7 @@ mod tests {
     }
 
     fn style(e: &Engine, mode: WritingMode, chars: f32) -> Style {
-        let chain = e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), mode, 400);
+        let chain = e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), None, 400);
         Style {
             mode,
             chain,
@@ -1642,10 +1628,14 @@ mod tests {
     fn ligature_carets_divide_evenly() {
         let e = engine();
         let mut st = style(&e, WritingMode::Horizontal, 40.0);
-        st.chain = e.fonts.chain(&FamilyId::Bundled("noto-sans-jp".into()), WritingMode::Horizontal, 400);
+        st.chain = e.fonts.chain(&FamilyId::Bundled("noto-sans-jp".into()), None, 400);
+        let face = e.fonts.face(st.chain[0]);
+        assert_eq!(crate::shaping::shape(&face, Dir::Ltr, "fi").len(), 1, "the face joins fi into one glyph");
         let l = e.layout(&Paragraph::new("fi"), &st);
         assert_eq!(l.clusters.len(), 2);
-        assert!(l.clusters[1].inline0 > l.clusters[0].inline0);
+        let (c0, c1) = (l.clusters[0], l.clusters[1]);
+        assert!(c0.inline1 > c0.inline0, "{c0:?}");
+        assert!(close(c0.inline1 - c0.inline0, c1.inline1 - c1.inline0), "{c0:?} {c1:?}");
     }
 
     #[test]

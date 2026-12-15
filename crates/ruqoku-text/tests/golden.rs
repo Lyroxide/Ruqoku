@@ -46,7 +46,7 @@ fn corpus() -> Vec<(String, String)> {
 fn style(e: &Engine, mode: WritingMode) -> Style {
     Style {
         mode,
-        chain: e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), mode, 400),
+        chain: e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), None, 400),
         size: 20.0,
         pitch: 36.0,
         letter_spacing: 0.0,

@@ -87,50 +87,33 @@ impl EditorView {
         let same_shape = f.per_source.len() == self.sources.len()
             && f.seen.len() == seen.len()
             && f.seen.iter().zip(&seen).all(|((a, _), (b, _))| a == b);
+        // Other documents shown: search them all, keeping only the paragraphs still shown.
+        let mut old = if same_shape { HashMap::new() } else { std::mem::take(&mut f.paras) };
         if !same_shape {
-            let mut old = std::mem::take(&mut f.paras);
-            f.per_source = Vec::with_capacity(self.sources.len());
-            for (src, s) in self.sources.iter().enumerate() {
-                let mut src_matches = Vec::new();
-                for (i, p) in s.model.read(cx).doc().paragraphs().iter().enumerate() {
-                    let key = ParaKey::new(p);
-                    let found = match old.remove(&key) {
-                        Some(found) => found,
-                        None => Find::search(&f.query.matcher, p),
-                    };
-                    for (r, ruby) in found.iter() {
-                        let (start, end) = (DocPos::new(src, Pos::new(i, r.start)), DocPos::new(src, Pos::new(i, r.end)));
-                        if within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
-                            src_matches.push(FindMatch { start, end, ruby: *ruby });
-                        }
-                    }
-                    f.paras.insert(key, found);
-                }
-                f.per_source.push(src_matches);
-            }
-        } else {
+            f.per_source = vec![Vec::new(); self.sources.len()];
+        }
+        for (src, s) in self.sources.iter().enumerate() {
             // Only re-search the source(s) whose buffer version actually changed.
-            for (src, s) in self.sources.iter().enumerate() {
-                if f.seen[src] == seen[src] {
-                    continue;
-                }
-                let mut src_matches = Vec::new();
-                for (i, p) in s.model.read(cx).doc().paragraphs().iter().enumerate() {
-                    let key = ParaKey::new(p);
-                    let found = f
-                        .paras
-                        .entry(key)
-                        .or_insert_with(|| Find::search(&f.query.matcher, p))
-                        .clone();
-                    for (r, ruby) in found.iter() {
-                        let (start, end) = (DocPos::new(src, Pos::new(i, r.start)), DocPos::new(src, Pos::new(i, r.end)));
-                        if within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
-                            src_matches.push(FindMatch { start, end, ruby: *ruby });
-                        }
+            if same_shape && f.seen[src] == seen[src] {
+                continue;
+            }
+            let mut src_matches = Vec::new();
+            for (i, p) in s.model.read(cx).doc().paragraphs().iter().enumerate() {
+                let key = ParaKey::new(p);
+                let reused = if same_shape { None } else { old.remove(&key) };
+                let found = f
+                    .paras
+                    .entry(key)
+                    .or_insert_with(|| reused.unwrap_or_else(|| Find::search(&f.query.matcher, p)))
+                    .clone();
+                for (r, ruby) in found.iter() {
+                    let (start, end) = (DocPos::new(src, Pos::new(i, r.start)), DocPos::new(src, Pos::new(i, r.end)));
+                    if within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
+                        src_matches.push(FindMatch { start, end, ruby: *ruby });
                     }
                 }
-                f.per_source[src] = src_matches;
             }
+            f.per_source[src] = src_matches;
         }
         let total: usize = f.per_source.iter().map(Vec::len).sum();
         f.matches.clear();
@@ -233,10 +216,10 @@ impl EditorView {
         let (matcher, within) = (f.query.matcher.clone(), f.query.within.clone());
         let (Some(&(first, _)), Some(&(last, _))) = (per.first(), per.last()) else { return 0 };
         if per.len() > 1 {
-            let sequence = self.model(first).read(cx).buffer().history().sequence().clone();
+            let sequence = self.source(first).read(cx).buffer().history().sequence().clone();
             let g = Group::new(&sequence, per.len());
             for &(src, _) in &per {
-                self.model(src).update(cx, |m, _| m.set_group(Some(g)));
+                self.source(src).update(cx, |m, _| m.set_group(Some(g)));
             }
             self.group = Some((g, first..=last));
         }

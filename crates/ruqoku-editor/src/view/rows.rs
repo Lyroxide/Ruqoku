@@ -4,62 +4,31 @@ use std::sync::Arc;
 use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_text::layout::ParagraphLayout;
 
+use crate::fenwick::Fenwick;
+
+/// Row extents, summed in `f64`.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Extents {
-    values: Vec<f32>,
-    tree: Vec<f64>,
-}
+pub(crate) struct Extents(Fenwick<f64>);
 
 impl Extents {
-    pub fn from_values(values: Vec<f32>) -> Self {
-        let mut e = Extents { values, tree: Vec::new() };
-        e.rebuild();
-        e
-    }
-
-    fn rebuild(&mut self) {
-        let n = self.values.len();
-        self.tree.clear();
-        self.tree.resize(n + 1, 0.0);
-        for i in 1..=n {
-            self.tree[i] += self.values[i - 1] as f64;
-            let j = i + i.isolate_lowest_one();
-            if j <= n {
-                let t = self.tree[i];
-                self.tree[j] += t;
-            }
-        }
+    pub fn from_values(values: impl IntoIterator<Item = f32>) -> Self {
+        Extents(Fenwick::new(values.into_iter().map(f64::from).collect()))
     }
 
     pub fn len(&self) -> usize {
-        self.values.len()
+        self.0.len()
     }
 
     pub fn get(&self, i: usize) -> f32 {
-        self.values[i]
+        self.0.get(i) as f32
     }
 
     pub fn set(&mut self, i: usize, v: f32) {
-        let d = v as f64 - self.values[i] as f64;
-        if d == 0.0 {
-            return;
-        }
-        self.values[i] = v;
-        let mut k = i + 1;
-        while k < self.tree.len() {
-            self.tree[k] += d;
-            k += k.isolate_lowest_one();
-        }
+        self.0.set(i, v.into());
     }
 
     pub fn start(&self, i: usize) -> f32 {
-        let mut s = 0.0;
-        let mut k = i.min(self.len());
-        while k > 0 {
-            s += self.tree[k];
-            k -= k.isolate_lowest_one();
-        }
-        s as f32
+        self.0.start(i) as f32
     }
 
     pub fn total(&self) -> f32 {
@@ -67,34 +36,11 @@ impl Extents {
     }
 
     pub fn at(&self, offset: f32) -> usize {
-        let n = self.len();
-        if n == 0 {
-            return 0;
-        }
-        let mut pos = 0;
-        let mut rem = offset as f64;
-        let mut step = 1usize << (usize::BITS - 1 - n.leading_zeros());
-        while step > 0 {
-            if pos + step <= n && self.tree[pos + step] <= rem {
-                pos += step;
-                rem -= self.tree[pos];
-            }
-            step >>= 1;
-        }
-        pos.min(n - 1)
+        self.0.at(offset.into())
     }
 
     pub fn splice(&mut self, range: Range<usize>, values: impl IntoIterator<Item = f32>) {
-        let iter = values.into_iter();
-        let (lo, hi) = iter.size_hint();
-        if hi == Some(lo) && lo == range.len() {
-            for (i, v) in iter.enumerate() {
-                self.set(range.start + i, v);
-            }
-            return;
-        }
-        self.values.splice(range, iter);
-        self.rebuild();
+        self.0.splice(range, values.into_iter().map(f64::from));
     }
 }
 
@@ -180,7 +126,7 @@ impl Rows {
         }
         first.push(rows.len());
         let mut r = Rows { rows, ext: Extents::default(), first, est, held: Vec::new() };
-        r.ext = Extents::from_values(r.rows.iter().enumerate().map(|(i, row)| r.estimate(i, row)).collect());
+        r.ext = Extents::from_values(r.rows.iter().enumerate().map(|(i, row)| r.estimate(i, row)));
         r
     }
 
@@ -195,9 +141,7 @@ impl Rows {
             r.layout = None;
             r.measured = None;
         }
-        let values = self.rows.iter().enumerate().map(|(i, row)| self.estimate(i, row)).collect();
-        self.ext.values = values;
-        self.ext.rebuild();
+        self.ext = Extents::from_values(self.rows.iter().enumerate().map(|(i, row)| self.estimate(i, row)));
     }
 
     pub fn sources(&self) -> usize {

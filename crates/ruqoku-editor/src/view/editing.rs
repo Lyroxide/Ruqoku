@@ -29,10 +29,10 @@ impl EditorView {
     }
 
     fn clear_trailing_docs_in_undo_group(&mut self, start: DocPos, end: DocPos, cx: &mut Context<Self>) {
-        let sequence = self.model(start.src).read(cx).buffer().history().sequence().clone();
+        let sequence = self.source(start.src).read(cx).buffer().history().sequence().clone();
         let g = Group::new(&sequence, end.src - start.src + 1);
         for src in start.src..=end.src {
-            self.model(src).update(cx, |m, _| m.set_group(Some(g)));
+            self.source(src).update(cx, |m, _| m.set_group(Some(g)));
         }
         self.group = Some((g, start.src..=end.src));
         for src in (start.src + 1..=end.src).rev() {
@@ -76,7 +76,7 @@ impl EditorView {
     ) {
         let crossed = self.sel.in_one().is_none();
         let Some((src, sel)) = self.collapse_cross_doc_selection_for_edit(cx) else { return };
-        let m = self.model(src).read(cx);
+        let m = self.source(src).read(cx);
         let unwrapped;
         let cfg = if crossed {
             unwrapped = assists::AssistConfig { wrap_selection: false, ..m.config().assist.clone() };
@@ -92,10 +92,10 @@ impl EditorView {
     pub(super) fn end_group(&mut self, cx: &mut Context<Self>) {
         let Some((g, range)) = self.group.take() else { return };
         let members: Vec<usize> =
-            range.clone().filter(|&src| self.model(src).read(cx).buffer().history().in_group(g.id)).collect();
+            range.clone().filter(|&src| self.source(src).read(cx).buffer().history().in_group(g.id)).collect();
         for src in range {
             let n = members.len() as u32;
-            self.model(src).update(cx, |m, _| {
+            self.source(src).update(cx, |m, _| {
                 m.set_group(None);
                 m.retag_group(g.id, n);
             });
@@ -183,7 +183,7 @@ impl EditorView {
     fn history_turn(&self, redo: bool, cx: &App) -> Vec<usize> {
         let tops: Vec<_> = (0..self.sources.len())
             .map(|src| {
-                let h = self.model(src).read(cx).buffer().history();
+                let h = self.source(src).read(cx).buffer().history();
                 if redo { h.redo_top() } else { h.undo_top() }
             })
             .collect();
@@ -283,9 +283,9 @@ impl EditorView {
         let Some((src, before, _)) = self.replace_selection(StepKind::Paste, &frag, InsertMode::Paste, cx) else {
             return;
         };
-        if count > 1 && self.model(src).read(cx).config().indent_pasted {
+        if count > 1 && self.source(src).read(cx).config().indent_pasted {
             let start_para = before.start().para;
-            let sup = self.model(src).read(cx).config().assist.indent_suppressing.clone();
+            let sup = self.source(src).read(cx).config().assist.indent_suppressing.clone();
             let Some((_, at)) = self.sel.in_one() else { return };
             let after = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Assist, at, |d| {
@@ -344,7 +344,7 @@ impl EditorView {
         );
         let base = self.doc(src, cx).para(target.para).text[target.range.clone()].to_string();
         let anchor = self.anchor_for(DocPos::new(src, Pos::new(target.para, target.range.end)), cx);
-        let model = self.model(src).clone();
+        let model = self.source(src).clone();
         let pop = cx.new(|cx| RubyPopover::new(target, base, anchor, window, cx));
         cx.subscribe_in(&pop, window, move |this: &mut Self, _, ev: &RubyPopoverEvent, window, cx| {
             match ev {
@@ -424,7 +424,7 @@ impl EditorView {
 
     pub(super) fn quick_fix(&mut self, _: &QuickFix, _: &mut Window, cx: &mut Context<Self>) {
         let h = self.sel.head;
-        let m = self.model(h.src).read(cx);
+        let m = self.source(h.src).read(cx);
         if m.config().warn_closing.is_empty() {
             return;
         }
@@ -445,7 +445,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         for src in 0..self.sources.len() {
-            let closing = self.model(src).read(cx).config().warn_closing.clone();
+            let closing = self.source(src).read(cx).config().warn_closing.clone();
             if closing.is_empty() {
                 continue;
             }
@@ -470,7 +470,7 @@ impl EditorView {
         let n = self.sources.len();
         for k in 0..=n {
             let src = (h.src + k) % n;
-            let m = self.model(src).read(cx);
+            let m = self.source(src).read(cx);
             let ws = warnings::document_warnings(m.doc(), &m.config().warn_closing);
             let found = if k == 0 {
                 ws.iter().find(|w| w.pos() > h.pos).copied()
@@ -495,7 +495,7 @@ impl EditorView {
         let mut total = None;
         for (src, range) in parts {
             let (sup, text, item) = {
-                let m = self.model(src).read(cx);
+                let m = self.source(src).read(cx);
                 (m.config().assist.indent_suppressing.clone(), m.doc().clone(), m.item().clone())
             };
             let whole = range.start == 0 && range.end >= text.len();

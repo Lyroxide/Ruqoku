@@ -25,18 +25,15 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use read_fonts::FontRef;
 
 use ruqoku_core::font::FamilyId;
-use ruqoku_core::project::WritingMode;
 
 use face::{ContentKey, resolve_named_instance};
 use mmap::MappedFile;
 
 pub use face::{
     Face, FaceInfo, FontIssue, FontValidation, IssueSeverity, NamedInstanceInfo, faces_in, faces_in_file, is_ignorable,
-    named_instances_in, validate_face, validate_file_face,
+    validate_face, validate_file_face,
 };
-pub use imported::{
-    FontProblem, ImportedFaceSummary, import_font_file, remove_imported_family, scan_imported_fonts,
-};
+pub use imported::{ImportedFaceSummary, import_font_file, remove_imported_family, scan_imported_fonts};
 pub use system::{SystemFontCatalogue, SystemFontEntry, SystemFontError, SystemFontFamily};
 
 /// A loaded face. Ids are never reused, so caches may key on them.
@@ -423,21 +420,10 @@ impl FontRegistry {
     }
 
     /// The primary face and the fallback chain for a family: the
-    /// family's face, the bundled Noto face of its class, then the other
-    /// Noto face. A family that is missing or cannot be loaded is replaced
-    /// by the default for the writing mode.
-    pub fn chain(&self, family: &FamilyId, mode: WritingMode, weight: u16) -> Vec<FaceId> {
-        self.chain_style(family, None, mode, weight)
-    }
-
-    /// Style-aware variant of [`Self::chain`].
-    pub fn chain_style(
-        &self,
-        family: &FamilyId,
-        style: Option<&str>,
-        _mode: WritingMode,
-        weight: u16,
-    ) -> Vec<FaceId> {
+    /// family's face matching `style` if given, else closest to `weight`,
+    /// the bundled Noto face of its class, then the other Noto face. A
+    /// family that is missing or cannot be loaded is replaced by the default.
+    pub fn chain(&self, family: &FamilyId, style: Option<&str>, weight: u16) -> Vec<FaceId> {
         let default = FamilyId::default();
         let primary = self
             .load_style(family, style, weight)

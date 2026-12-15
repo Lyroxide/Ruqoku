@@ -1234,8 +1234,12 @@ fn invisible_characters_in_both_modes(cx: &mut TestAppContext) {
         });
         let ed = open(cx, std::slice::from_ref(&m), mode);
         let marks = |cx: &mut TestAppContext| -> Vec<InvisibleMark> {
-            ed.with(cx, frame);
-            ed.view.read_with(cx, |v, _| v.invisible_marks().to_vec())
+            let v = ed.view.clone();
+            ed.with(cx, |w, cx| {
+                frame(w, cx);
+                let bounds = Bounds::new(Point::default(), size(px(SIZE.0), px(SIZE.1)));
+                v.update(cx, |v, cx| v.invisible_marks(bounds, w, cx))
+            })
         };
         assert!(marks(cx).is_empty(), "{mode:?}: default off emits no marks");
 

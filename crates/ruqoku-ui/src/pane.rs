@@ -1914,7 +1914,7 @@ impl Pane {
             return;
         }
         let id = e.read(cx).caret_source().read(cx).item().clone();
-        e.update(cx, |e, cx| e.commit_composition(window, cx));
+        e.update(cx, |e, cx| e.commit_composition(cx));
         self.project.read(cx).queue_text(&id, cx);
     }
 

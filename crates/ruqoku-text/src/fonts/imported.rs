@@ -15,20 +15,10 @@ use super::{FaceSource, Family, FontClass, FontError, FontRegistry};
 
 const MANIFEST_FILE: &str = "imported.toml";
 
-/// A font file in the imported fonts folder that could not be loaded.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FontProblem {
-    pub path: PathBuf,
-    pub error: FontError,
-}
-
 /// Summary of an imported family returned by [`import_font_file`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportedFaceSummary {
-    pub id: FamilyId,
     pub family: String,
-    pub path: PathBuf,
-    pub face_count: usize,
     pub validation: FontValidation,
 }
 
@@ -109,18 +99,15 @@ impl ImportedManifest {
 }
 
 /// Scans `dir` (`paths::fonts_dir()`) at startup, registers every valid
-/// imported family in `registry`, and returns any unreadable or invalid font
-/// files so the UI can notify the writer without blocking startup.
-pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<FontProblem> {
-    let mut problems = Vec::new();
+/// imported family in `registry`, and returns the paths of any unreadable or
+/// invalid font files so the UI can notify the writer without blocking startup.
+pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<PathBuf> {
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return problems,
-        Err(e) => {
-            problems.push(FontProblem { path: dir.to_path_buf(), error: FontError::Unreadable(e.kind()) });
-            return problems;
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => return vec![dir.to_path_buf()],
     };
+    let mut problems = Vec::new();
     let manifest = ImportedManifest::load(dir);
     let mut files: Vec<PathBuf> = rd
         .flatten()
@@ -145,7 +132,7 @@ pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<FontProbl
             }
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "skipping unreadable imported font");
-                problems.push(FontProblem { path, error });
+                problems.push(path);
             }
         }
     }
@@ -210,7 +197,6 @@ pub fn import_font_file(
     let mut summaries = Vec::with_capacity(collected.len());
     for (name, class, mut new_faces, validation) in collected {
         let id = FamilyId::Imported(name.clone());
-        let face_count = new_faces.len();
         // Merge with any existing faces for the same imported family from other files.
         if let Some(existing) = registry.family(&id) {
             let mut merged: Vec<FaceSource> = existing
@@ -221,9 +207,8 @@ pub fn import_font_file(
             merged.append(&mut new_faces);
             new_faces = merged;
         }
-        let family = Family { id: id.clone(), name: name.clone(), class, faces: new_faces };
-        registry.add_family(family)?;
-        summaries.push(ImportedFaceSummary { id, family: name, path: dest.clone(), face_count, validation });
+        registry.add_family(Family { id, name: name.clone(), class, faces: new_faces })?;
+        summaries.push(ImportedFaceSummary { family: name, validation });
     }
     Ok(summaries)
 }
@@ -379,7 +364,6 @@ fn collect_faces_from_bytes(
 fn combine_validations(a: &FontValidation, b: &FontValidation) -> FontValidation {
     FontValidation {
         has_jp_coverage: a.has_jp_coverage && b.has_jp_coverage,
-        missing_jp_count: a.missing_jp_count.max(b.missing_jp_count),
         has_vert: a.has_vert && b.has_vert,
         has_vmtx: a.has_vmtx && b.has_vmtx,
         is_variable: a.is_variable || b.is_variable,

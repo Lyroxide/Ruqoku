@@ -18,7 +18,7 @@ impl EditorView {
     }
 
     fn fresh_lens16(&self, src: usize, cx: &App) -> Option<&Utf16Index> {
-        let m = self.model(src).read(cx);
+        let m = self.source(src).read(cx);
         match &self.lens16 {
             Some((s, v, idx)) if *s == src && *v == m.buffer().version() && idx.len() == m.doc().len() => Some(idx),
             _ => None,
@@ -27,9 +27,8 @@ impl EditorView {
 
     fn utf16<'a>(&'a mut self, src: usize, composed: bool, cx: &'a App) -> Utf16Map<'a> {
         let doc = self.doc(src, cx);
-        let version = self.model(src).read(cx).buffer().version();
-        let fresh = matches!(&self.lens16, Some((s, v, idx)) if *s == src && *v == version && idx.len() == doc.len());
-        if !fresh {
+        if self.fresh_lens16(src, cx).is_none() {
+            let version = self.source(src).read(cx).buffer().version();
             self.lens16 = Some((src, version, Utf16Index::from_doc(doc)));
         }
         let index = &self.lens16.as_ref().unwrap().2;
@@ -53,7 +52,7 @@ impl EditorView {
         }
     }
 
-    pub fn commit_composition(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn commit_composition(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = self.composing.take() {
             self.sel = Self::comp_target(&c);
             self.insert_text(&c.comp.text, true, cx);
@@ -119,7 +118,7 @@ impl EntityInputHandler for EditorView {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_composition(window, cx);
+        self.commit_composition(cx);
         window.notify_text_input_changed(&self.focus);
     }
 
