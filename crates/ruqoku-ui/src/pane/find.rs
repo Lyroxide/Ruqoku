@@ -147,7 +147,7 @@ impl Pane {
         }
         let Some(bar) = &mut self.find else { return };
         bar.linked = true;
-        bar.opts = query.options();
+        bar.opts = query.opts;
         bar.within = false;
         bar.scope = None;
         let q = bar.query.clone();
@@ -172,7 +172,7 @@ impl Pane {
         let Some(bar) = &mut self.find else { return };
         let text = bar.query.read(cx).value().to_string();
         bar.applied = text.clone();
-        let built = Matcher::new(&bar.opts.into_query(text));
+        let built = Matcher::new(&Query { text, opts: bar.opts });
         bar.error = match &built {
             Err(e @ QueryError::Invalid(_)) => Some(e.key()),
             _ => None,

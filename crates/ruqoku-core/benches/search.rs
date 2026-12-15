@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::notation;
 use ruqoku_core::project::{ItemKind, Place, Project, Template, TextKind, WritingMode};
-use ruqoku_core::search::{self, BATCH, Field, Matcher, PARALLEL, Query, TextSource};
+use ruqoku_core::search::{self, BATCH, Field, Matcher, PARALLEL, Query, QueryOptions, TextSource};
 
 const CHARS: usize = 1_000_000;
 const ITEMS: usize = 2_000;
@@ -114,12 +114,14 @@ fn main() -> ExitCode {
     let t = Instant::now();
     let p = project(dir.path());
     println!("A project of {ITEMS} documents and {CHARS} characters, written in {:.1} s", t.elapsed().as_secs_f64());
+    let kana_ruby = QueryOptions { fold_kana: true, include_ruby: true, ..QueryOptions::default() };
+    let regex = QueryOptions { regex: true, ..QueryOptions::default() };
     let queries = [
         ("a frequent word", Query::new("人間")),
         ("only in the last document", Query::new("鳩時計")),
         ("no match", Query::new("犬小屋")),
-        ("fold kana, include ruby", Query { fold_kana: true, include_ruby: true, ..Query::new("うま") }),
-        ("a regular expression", Query { regex: true, ..Query::new("「[^」]*」") }),
+        ("fold kana, include ruby", Query { text: "うま".into(), opts: kana_ruby }),
+        ("a regular expression", Query { text: "「[^」]*」".into(), opts: regex }),
     ];
     const RUNS: usize = 5;
     let (first_budget, done_budget) = (Duration::from_millis(100), Duration::from_millis(500));

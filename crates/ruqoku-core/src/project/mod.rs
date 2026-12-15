@@ -1028,17 +1028,16 @@ impl Project {
         *id == self.manifest.manuscript || *id == self.manifest.research || *id == self.manifest.trash
     }
 
+    /// The parent of `id`, its parent and so on, nearest first. A parent
+    /// cycle ends the walk once it is as long as there are items.
+    pub fn ancestors(&self, id: &ItemId) -> impl Iterator<Item = &ItemId> {
+        let parent = |id: &ItemId| self.items.get(id).and_then(|i| i.parent.as_ref());
+        std::iter::successors(parent(id), move |&p| parent(p)).take(self.items.len())
+    }
+
     pub fn root_of(&self, id: &ItemId) -> Option<ItemId> {
-        let mut cur = self.items.get(id)?;
-        let mut guard = 0;
-        while let Some(p) = &cur.parent {
-            cur = self.items.get(p)?;
-            guard += 1;
-            if guard > self.items.len() {
-                return None;
-            }
-        }
-        Some(cur.id.clone())
+        let root = self.items.get(self.ancestors(id).last().unwrap_or(id))?;
+        root.parent.is_none().then(|| root.id.clone())
     }
 
     pub fn in_manuscript(&self, id: &ItemId) -> bool {
@@ -1051,15 +1050,8 @@ impl Project {
 
     /// The breadcrumb path from the root to the item.
     pub fn path_titles(&self, id: &ItemId, lang: Lang) -> Vec<String> {
-        let mut v = Vec::new();
-        let mut cur = self.items.get(id);
-        while let Some(it) = cur {
-            v.push(display_title(it, lang));
-            cur = it.parent.as_ref().and_then(|p| self.items.get(p));
-            if v.len() > self.items.len() {
-                break;
-            }
-        }
+        let path = std::iter::once(id).chain(self.ancestors(id)).map_while(|i| self.items.get(i));
+        let mut v: Vec<String> = path.map(|it| display_title(it, lang)).collect();
         v.reverse();
         v
     }

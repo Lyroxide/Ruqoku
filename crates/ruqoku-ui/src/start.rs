@@ -412,7 +412,7 @@ impl StartScreen {
                 )
                 .child(self.recent_list(cx))
         };
-        let mincho = fonts_ui::ensure_gpui_family(&FamilyId::default_for(WritingMode::Vertical), cx);
+        let mincho = fonts_ui::ensure_gpui_family(&FamilyId::default(), cx);
         div()
             .min_h_0()
             .flex()

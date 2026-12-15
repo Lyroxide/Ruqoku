@@ -329,7 +329,7 @@ mod tests {
         let mut pane = PaneState { item: Some(id.clone()), ..PaneState::default() };
         pane.carets.insert(id, CaretState { para: 2, off: 3, scroll: 10.0 });
         let mut layout = Layout::single(pane.clone());
-        layout.split(0, crate::layout::Axis::Column, PaneState::default()).unwrap();
+        layout.split_at(0, crate::layout::Dir::Down, PaneState::default()).unwrap();
         s.layout = Some(layout);
         let back: WorkspaceState = serde_json::from_slice(&s.to_bytes()).unwrap();
         assert_eq!(back, s);

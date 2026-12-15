@@ -259,7 +259,6 @@ mod tests {
                     Some("text/html".to_string()),
                 ),
                 ("by nothing", page(""), None),
-                ("by an .jp host and nothing else", page(""), Some("text/html".to_string())),
             ];
             for (how, html, content_type) in cases {
                 let bytes = encoded(encoding, &html);

@@ -103,7 +103,7 @@ fn make_pictures(pictures: Pictures) -> MadePictures {
 
 /// Reads text files for import. Run off the UI thread.
 fn read_texts(paths: Vec<PathBuf>, numbered_title: String) -> ReadTexts {
-    let options = import::Options::default().with_numbered_title(numbered_title);
+    let options = import::Options { numbered_title, ..Default::default() };
     paths
         .into_iter()
         .map(|path| {

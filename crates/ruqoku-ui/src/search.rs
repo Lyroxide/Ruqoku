@@ -299,7 +299,7 @@ impl SearchPanel {
         let text = self.query.read(cx).value().to_string();
         cx.emit(SearchEvent::Searched(text.clone()));
         self.error = None;
-        let query = self.opts.into_query(text);
+        let query = Query { text, opts: self.opts };
         let matcher = match Matcher::new(&query) {
             Ok(m) => m,
             Err(e) => {

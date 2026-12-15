@@ -195,13 +195,6 @@ impl Default for ProjectTargets {
 }
 
 impl ProjectTargets {
-    pub fn is_default(&self) -> bool {
-        self.manuscript.is_none()
-            && self.deadline.is_none()
-            && self.writing_days == WeekdaySet::ALL
-            && self.session.is_none()
-    }
-
     /// Writing days in `today..=deadline`, or `None` when no deadline is set or it has passed.
     pub fn remaining_writing_days(&self, today: Day) -> Option<usize> {
         let deadline = self.deadline?;
@@ -326,10 +319,6 @@ impl DualUnsigned {
     pub fn saturating_sub(&mut self, other: DualUnsigned) {
         self.no_whitespace = self.no_whitespace.saturating_sub(other.no_whitespace);
         self.all = self.all.saturating_sub(other.all);
-    }
-
-    pub fn is_zero(self) -> bool {
-        self.no_whitespace == 0 && self.all == 0
     }
 }
 
@@ -731,10 +720,6 @@ pub struct TargetNoticeTracker {
 }
 
 impl TargetNoticeTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn seed_manuscript(&mut self, current: usize, target: Option<usize>) {
         seed_slot(&mut self.manuscript, current, target);
     }
@@ -756,31 +741,22 @@ impl TargetNoticeTracker {
     }
 
     pub fn seed_doc(&mut self, id: &ItemId, current: usize, target: Option<usize>) {
-        match target {
-            Some(t) if t > 0 && (current >= t || self.docs.get(id) == Some(&t)) => {
-                self.docs.insert(id.clone(), t);
-            }
-            _ => {
-                self.docs.remove(id);
-            }
-        }
+        self.doc_slot(id, |s| seed_slot(s, current, target));
     }
 
     pub fn check_doc(&mut self, id: &ItemId, current: usize, target: Option<usize>) -> bool {
-        let Some(t) = target.filter(|&t| t > 0) else {
-            self.docs.remove(id);
-            return false;
-        };
-        if self.docs.get(id) == Some(&t) {
-            return false;
+        self.doc_slot(id, |s| check_slot(s, current, target))
+    }
+
+    /// Runs `f` on the document's entry in `docs` as a slot.
+    fn doc_slot<R>(&mut self, id: &ItemId, f: impl FnOnce(&mut Option<usize>) -> R) -> R {
+        let mut slot = self.docs.get(id).copied();
+        let r = f(&mut slot);
+        match slot {
+            Some(t) => _ = self.docs.insert(id.clone(), t),
+            None => _ = self.docs.remove(id),
         }
-        if current >= t {
-            self.docs.insert(id.clone(), t);
-            true
-        } else {
-            self.docs.remove(id);
-            false
-        }
+        r
     }
 }
 
@@ -869,7 +845,7 @@ mod tests {
             writing_days: no_sun,
             session: Some(SessionTarget::Daily),
         };
-        assert!(!pt.is_default());
+        assert_ne!(pt, ProjectTargets::default());
         assert_eq!(pt.remaining_writing_days(mon), Some(6));
         assert_eq!(pt.daily_needed(0, mon), Some(1667));
         assert_eq!(pt.effective_session(0, mon), Some(1667));
@@ -1248,7 +1224,7 @@ mod tests {
 
     #[test]
     fn target_notice_tracker_fires_once_and_resets_when_raised() {
-        let mut tracker = TargetNoticeTracker::new();
+        let mut tracker = TargetNoticeTracker::default();
         tracker.seed_manuscript(5000, Some(3000));
         assert!(!tracker.check_manuscript(5000, Some(3000)));
         assert!(!tracker.check_manuscript(5500, Some(3000)));

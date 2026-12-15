@@ -229,15 +229,9 @@ impl<T> Layout<T> {
         Layout { root: Some(self.root().map_ref(&mut f)) }
     }
 
-    /// Splits pane `i`: it keeps its place as the first side and `new` takes
-    /// the second, half each. Refused, handing `new` back, when
-    /// there are already [`MAX_PANES`] panes or no pane `i`. Returns the new
-    /// pane's number.
-    pub fn split(&mut self, i: usize, axis: Axis, new: T) -> Result<usize, T> {
-        self.split_at(i, if axis == Axis::Row { Dir::Right } else { Dir::Down }, new)
-    }
-
-    /// Insert a new pane on any edge of an existing one.
+    /// Insert a new pane on any edge of an existing one, half each. Refused,
+    /// handing `new` back, when there are already [`MAX_PANES`] panes or no
+    /// pane `i`. Returns the new pane's number.
     pub fn split_at(&mut self, i: usize, edge: Dir, new: T) -> Result<usize, T> {
         if self.count() >= MAX_PANES || i >= self.count() {
             return Err(new);
@@ -345,11 +339,11 @@ mod tests {
     #[test]
     fn splits_make_a_grid_and_stop_at_four() {
         let mut l = Layout::single('a');
-        assert_eq!(l.split(0, Axis::Row, 'b'), Ok(1));
-        assert_eq!(l.split(0, Axis::Column, 'c'), Ok(1));
-        assert_eq!(l.split(2, Axis::Column, 'd'), Ok(3));
+        assert_eq!(l.split_at(0, Dir::Right, 'b'), Ok(1));
+        assert_eq!(l.split_at(0, Dir::Down, 'c'), Ok(1));
+        assert_eq!(l.split_at(2, Dir::Down, 'd'), Ok(3));
         assert_eq!(l.panes(), [&'a', &'c', &'b', &'d']);
-        assert_eq!(l.split(0, Axis::Row, 'e'), Err('e'));
+        assert_eq!(l.split_at(0, Dir::Right, 'e'), Err('e'));
         let r = l.rects();
         assert_eq!(r[1], Rect { x: 0.0, y: 0.5, w: 0.5, h: 0.5 });
         assert_eq!(r[3], Rect { x: 0.5, y: 0.5, w: 0.5, h: 0.5 });
@@ -388,8 +382,8 @@ mod tests {
     #[test]
     fn removing_gives_the_space_to_the_sibling() {
         let mut l = Layout::single(1);
-        l.split(0, Axis::Row, 2).unwrap();
-        l.split(1, Axis::Column, 3).unwrap();
+        l.split_at(0, Dir::Right, 2).unwrap();
+        l.split_at(1, Dir::Down, 3).unwrap();
         assert_eq!(l.remove(1), Some(2));
         assert_eq!(l.panes(), [&1, &3]);
         assert_eq!(l.rects()[1], Rect { x: 0.5, y: 0.0, w: 0.5, h: 1.0 });
@@ -401,8 +395,8 @@ mod tests {
     #[test]
     fn neighbours_prefer_the_most_shared_edge() {
         let mut l = Layout::single('a');
-        l.split(0, Axis::Row, 'b').unwrap();
-        l.split(1, Axis::Column, 'c').unwrap();
+        l.split_at(0, Dir::Right, 'b').unwrap();
+        l.split_at(1, Dir::Down, 'c').unwrap();
         l.set_ratio(&[true], 0.7);
         assert_eq!(l.neighbour(0, Dir::Right), Some(1));
         l.set_ratio(&[true], 0.3);
@@ -412,8 +406,8 @@ mod tests {
     #[test]
     fn saved_layouts_round_trip_and_are_sanitized() {
         let mut l = Layout::single(0u8);
-        l.split(0, Axis::Row, 1).unwrap();
-        l.split(1, Axis::Column, 2).unwrap();
+        l.split_at(0, Dir::Right, 1).unwrap();
+        l.split_at(1, Dir::Down, 2).unwrap();
         l.set_ratio(&[], 0.3);
         let s = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<Layout<u8>>(&s).unwrap(), l);

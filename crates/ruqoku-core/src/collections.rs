@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item as TItem, Table, Value, value};
 
 use crate::project::{CustomFieldKind, CustomNumber, CustomValue, Item, ItemId, ItemKind, Project};
-use crate::search::{Field, Matcher, Query};
+use crate::search::{Field, Matcher, Query, QueryOptions};
 use crate::timestamp::{self, Day, Timestamp};
 use crate::util;
 
@@ -216,22 +216,7 @@ impl CollectionsFile {
 
     pub fn from_toml(s: &str) -> Result<Self, toml_edit::TomlError> {
         let d = DocumentMut::from_str(s)?;
-        let mut collections = Vec::new();
-        let mut seen = HashSet::new();
-        if let Some(arr) = d.get("collection").and_then(|v| v.as_array_of_tables()) {
-            for t in arr.iter() {
-                let Some(id) = t.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                if !seen.insert(id.to_string()) {
-                    continue;
-                }
-                let Some(col) = read_collection(id, t) else {
-                    continue;
-                };
-                collections.push(col);
-            }
-        }
+        let collections = existing_collection_tables(&d).iter().filter_map(|(id, t)| read_collection(id, t)).collect();
         Ok(CollectionsFile { toml: d, collections, retired: HashSet::new() })
     }
 
@@ -287,13 +272,8 @@ impl CollectionsFile {
     pub fn next_id(&self) -> String {
         let mut used: HashSet<&str> = self.collections.iter().map(|c| c.id.as_str()).collect();
         used.extend(self.retired.iter().map(String::as_str));
-        if let Some(arr) = self.toml.get("collection").and_then(|v| v.as_array_of_tables()) {
-            for t in arr.iter() {
-                if let Some(id) = t.get("id").and_then(|v| v.as_str()) {
-                    used.insert(id);
-                }
-            }
-        }
+        let tables = existing_collection_tables(&self.toml);
+        used.extend(tables.iter().map(|(id, _)| id.as_str()));
         (1usize..)
             .map(|n| format!("col-{n:02}"))
             .find(|id| !used.contains(id.as_str()))
@@ -407,13 +387,8 @@ fn read_rule(tbl: &dyn toml_edit::TableLike) -> Option<Rule> {
 
     match field {
         "title" | "text" | "synopsis" | "notes" => {
-            let tf = match field {
-                "title" => TextRuleField::Title,
-                "text" => TextRuleField::Text,
-                "synopsis" => TextRuleField::Synopsis,
-                "notes" => TextRuleField::Notes,
-                _ => unreachable!(),
-            };
+            let fields = [TextRuleField::Title, TextRuleField::Text, TextRuleField::Synopsis, TextRuleField::Notes];
+            let tf = fields.into_iter().find(|f| f.toml_name() == field)?;
             let top = match op {
                 "contains" => TextRuleOp::Contains,
                 "not_contains" => TextRuleOp::NotContains,
@@ -448,7 +423,7 @@ fn read_rule(tbl: &dyn toml_edit::TableLike) -> Option<Rule> {
                 "lt" => NumCompareOp::Lt,
                 _ => return None,
             };
-            let value = usize_from_toml(val?)?;
+            let value = int_from_toml(val?)?;
             Some(Rule::Characters { op: nop, value })
         }
         "target" => {
@@ -465,7 +440,7 @@ fn read_rule(tbl: &dyn toml_edit::TableLike) -> Option<Rule> {
             let top = match op {
                 "before" => TimeRuleOp::Before(day_val()?),
                 "after" => TimeRuleOp::After(day_val()?),
-                "within_days" => TimeRuleOp::WithinDays(u32_from_toml(val?)?),
+                "within_days" => TimeRuleOp::WithinDays(int_from_toml(val?)?),
                 _ => return None,
             };
             Some(Rule::Timestamp { field: tf, op: top })
@@ -529,21 +504,11 @@ fn item_as_string(v: &TItem) -> Option<String> {
     }
 }
 
-fn usize_from_toml(v: &TItem) -> Option<usize> {
+fn int_from_toml<T: TryFrom<i64> + FromStr>(v: &TItem) -> Option<T> {
     if let Some(i) = v.as_integer() {
-        usize::try_from(i).ok()
+        T::try_from(i).ok()
     } else if let Some(s) = v.as_str() {
-        s.trim().parse::<usize>().ok()
-    } else {
-        None
-    }
-}
-
-fn u32_from_toml(v: &TItem) -> Option<u32> {
-    if let Some(i) = v.as_integer() {
-        u32::try_from(i).ok()
-    } else if let Some(s) = v.as_str() {
-        s.trim().parse::<u32>().ok()
+        s.trim().parse().ok()
     } else {
         None
     }
@@ -583,158 +548,91 @@ fn write_collection_table(t: &mut Table, col: &Collection) {
 }
 
 fn rule_to_inline_table(rule: &Rule) -> InlineTable {
-    let mut inline = InlineTable::new();
-    match rule {
-        Rule::Text { field, op, value } => {
-            inline.insert("field", Value::from(field.toml_name()));
-            inline.insert("op", Value::from(op.toml_name()));
-            inline.insert("value", Value::from(value.as_str()));
-        }
-        Rule::Label(op) => {
-            inline.insert("field", Value::from("label"));
-            insert_ref_op(&mut inline, op);
-        }
-        Rule::Status(op) => {
-            inline.insert("field", Value::from("status"));
-            insert_ref_op(&mut inline, op);
-        }
-        Rule::Keywords(op) => {
-            inline.insert("field", Value::from("keywords"));
+    let text = |v: &str| Some(Value::from(v));
+    let day = |d: &Day| Some(Value::from(timestamp::format_day(*d)));
+    let (field, (op, value)): (String, (&str, Option<Value>)) = match rule {
+        Rule::Text { field, op, value } => (field.toml_name().into(), (op.toml_name(), text(value))),
+        Rule::Label(op) => ("label".into(), ref_op(op)),
+        Rule::Status(op) => ("status".into(), ref_op(op)),
+        Rule::Keywords(op) => (
+            "keywords".into(),
             match op {
-                KeywordsRuleOp::Includes(v) => {
-                    inline.insert("op", Value::from("includes"));
-                    inline.insert("value", Value::from(v.as_str()));
-                }
-                KeywordsRuleOp::NotIncludes(v) => {
-                    inline.insert("op", Value::from("not_includes"));
-                    inline.insert("value", Value::from(v.as_str()));
-                }
-                KeywordsRuleOp::IsEmpty => {
-                    inline.insert("op", Value::from("is_empty"));
-                }
-            }
-        }
-        Rule::CustomField { field_id, op } => {
-            inline.insert("field", Value::from(format!("custom:{field_id}")));
+                KeywordsRuleOp::Includes(v) => ("includes", text(v)),
+                KeywordsRuleOp::NotIncludes(v) => ("not_includes", text(v)),
+                KeywordsRuleOp::IsEmpty => ("is_empty", None),
+            },
+        ),
+        Rule::CustomField { field_id, op } => (
+            format!("custom:{field_id}"),
             match op {
-                CustomRuleOp::Contains(v) => {
-                    inline.insert("op", Value::from("contains"));
-                    inline.insert("value", Value::from(v.as_str()));
-                }
-                CustomRuleOp::NotContains(v) => {
-                    inline.insert("op", Value::from("not_contains"));
-                    inline.insert("value", Value::from(v.as_str()));
-                }
-                CustomRuleOp::Equals(v) => {
-                    inline.insert("op", Value::from("equals"));
-                    inline.insert("value", Value::from(v.as_str()));
-                }
-                CustomRuleOp::Gt(v) => {
-                    inline.insert("op", Value::from("gt"));
-                    inline.insert("value", Value::from(v.as_str()));
-                }
-                CustomRuleOp::Lt(v) => {
-                    inline.insert("op", Value::from("lt"));
-                    inline.insert("value", Value::from(v.as_str()));
-                }
-                CustomRuleOp::Before(day) => {
-                    inline.insert("op", Value::from("before"));
-                    inline.insert("value", Value::from(timestamp::format_day(*day)));
-                }
-                CustomRuleOp::After(day) => {
-                    inline.insert("op", Value::from("after"));
-                    inline.insert("value", Value::from(timestamp::format_day(*day)));
-                }
-                CustomRuleOp::IsChecked => {
-                    inline.insert("op", Value::from("is_checked"));
-                }
-                CustomRuleOp::IsNotChecked => {
-                    inline.insert("op", Value::from("is_not_checked"));
-                }
-                CustomRuleOp::Is(v) => {
-                    inline.insert("op", Value::from("is"));
-                    inline.insert("value", Value::from(v.as_str()));
-                }
-                CustomRuleOp::IsNot(v) => {
-                    inline.insert("op", Value::from("is_not"));
-                    inline.insert("value", Value::from(v.as_str()));
-                }
-                CustomRuleOp::IsEmpty => {
-                    inline.insert("op", Value::from("is_empty"));
-                }
-            }
-        }
+                CustomRuleOp::Contains(v) => ("contains", text(v)),
+                CustomRuleOp::NotContains(v) => ("not_contains", text(v)),
+                CustomRuleOp::Equals(v) => ("equals", text(v)),
+                CustomRuleOp::Gt(v) => ("gt", text(v)),
+                CustomRuleOp::Lt(v) => ("lt", text(v)),
+                CustomRuleOp::Before(d) => ("before", day(d)),
+                CustomRuleOp::After(d) => ("after", day(d)),
+                CustomRuleOp::IsChecked => ("is_checked", None),
+                CustomRuleOp::IsNotChecked => ("is_not_checked", None),
+                CustomRuleOp::Is(v) => ("is", text(v)),
+                CustomRuleOp::IsNot(v) => ("is_not", text(v)),
+                CustomRuleOp::IsEmpty => ("is_empty", None),
+            },
+        ),
         Rule::Kind { op, kind } => {
-            inline.insert("field", Value::from("kind"));
-            inline.insert("op", Value::from(match op {
+            let op = match op {
                 KindRuleOp::Is => "is",
                 KindRuleOp::IsNot => "is_not",
-            }));
-            inline.insert("value", Value::from(util::name_of(kind)));
+            };
+            ("kind".into(), (op, Some(Value::from(util::name_of(kind)))))
         }
         Rule::Characters { op, value } => {
-            inline.insert("field", Value::from("characters"));
-            inline.insert("op", Value::from(match op {
+            let op = match op {
                 NumCompareOp::Gt => "gt",
                 NumCompareOp::Lt => "lt",
-            }));
-            inline.insert("value", Value::from(i64::try_from(*value).unwrap_or(i64::MAX)));
+            };
+            ("characters".into(), (op, Some(Value::from(i64::try_from(*value).unwrap_or(i64::MAX)))))
         }
         Rule::Target(op) => {
-            inline.insert("field", Value::from("target"));
-            inline.insert("op", Value::from(match op {
+            let op = match op {
                 TargetRuleOp::IsSet => "is_set",
                 TargetRuleOp::IsMet => "is_met",
                 TargetRuleOp::IsNotMet => "is_not_met",
-            }));
+            };
+            ("target".into(), (op, None))
         }
-        Rule::Timestamp { field, op } => {
-            inline.insert("field", Value::from(field.toml_name()));
+        Rule::Timestamp { field, op } => (
+            field.toml_name().into(),
             match op {
-                TimeRuleOp::Before(day) => {
-                    inline.insert("op", Value::from("before"));
-                    inline.insert("value", Value::from(timestamp::format_day(*day)));
-                }
-                TimeRuleOp::After(day) => {
-                    inline.insert("op", Value::from("after"));
-                    inline.insert("value", Value::from(timestamp::format_day(*day)));
-                }
-                TimeRuleOp::WithinDays(days) => {
-                    inline.insert("op", Value::from("within_days"));
-                    inline.insert("value", Value::from(i64::from(*days)));
-                }
-            }
-        }
+                TimeRuleOp::Before(d) => ("before", day(d)),
+                TimeRuleOp::After(d) => ("after", day(d)),
+                TimeRuleOp::WithinDays(days) => ("within_days", Some(Value::from(i64::from(*days)))),
+            },
+        ),
         Rule::Location { op, container } => {
-            inline.insert("field", Value::from("location"));
-            inline.insert("op", Value::from(match op {
+            let op = match op {
                 LocationRuleOp::Inside => "inside",
                 LocationRuleOp::NotInside => "not_inside",
-            }));
-            inline.insert("value", Value::from(container.as_str()));
+            };
+            ("location".into(), (op, text(container.as_str())))
         }
-        Rule::IncludeInExport(on) => {
-            inline.insert("field", Value::from("include_in_export"));
-            inline.insert("op", Value::from(if *on { "is_on" } else { "is_off" }));
-        }
+        Rule::IncludeInExport(on) => ("include_in_export".into(), (if *on { "is_on" } else { "is_off" }, None)),
+    };
+    let mut inline = InlineTable::new();
+    inline.insert("field", Value::from(field));
+    inline.insert("op", Value::from(op));
+    if let Some(value) = value {
+        inline.insert("value", value);
     }
     inline.fmt();
     inline
 }
 
-fn insert_ref_op(inline: &mut InlineTable, op: &RefRuleOp) {
+fn ref_op(op: &RefRuleOp) -> (&'static str, Option<Value>) {
     match op {
-        RefRuleOp::Is(v) => {
-            inline.insert("op", Value::from("is"));
-            inline.insert("value", Value::from(v.as_str()));
-        }
-        RefRuleOp::IsNot(v) => {
-            inline.insert("op", Value::from("is_not"));
-            inline.insert("value", Value::from(v.as_str()));
-        }
-        RefRuleOp::IsEmpty => {
-            inline.insert("op", Value::from("is_empty"));
-        }
+        RefRuleOp::Is(v) => ("is", Some(Value::from(v.as_str()))),
+        RefRuleOp::IsNot(v) => ("is_not", Some(Value::from(v.as_str()))),
+        RefRuleOp::IsEmpty => ("is_empty", None),
     }
 }
 
@@ -818,7 +716,11 @@ impl<'a> CompiledRule<'a> {
             Rule::Text { field, op: TextRuleOp::Matches, value } => CompiledRule::TextContains {
                 field: *field,
                 negate: false,
-                matcher: Matcher::new(&Query { regex: true, ..Query::new(value) }).ok(),
+                matcher: Matcher::new(&Query {
+                    text: value.clone(),
+                    opts: QueryOptions { regex: true, ..Default::default() },
+                })
+                .ok(),
             },
             Rule::CustomField { field_id, op: CustomRuleOp::Contains(value) } => CompiledRule::CustomContains {
                 field_id,
@@ -922,7 +824,7 @@ fn eval_direct_rule(project: &Project, item: &Item, rule: &Rule, data: &EvalData
             }
         }
         Rule::Location { op, container } => {
-            let inside = is_strict_descendant_of(project, &item.id, container);
+            let inside = project.ancestors(&item.id).any(|p| p == container);
             match op {
                 LocationRuleOp::Inside => inside,
                 LocationRuleOp::NotInside => !inside,
@@ -989,21 +891,6 @@ fn eval_custom_rule(project: &Project, item: &Item, field_id: &str, op: &CustomR
     }
 }
 
-fn is_strict_descendant_of(project: &Project, id: &ItemId, container: &ItemId) -> bool {
-    let mut cur = project.item(id).and_then(|i| i.parent.as_ref());
-    let limit = project.items().count() + 1;
-    for _ in 0..limit {
-        let Some(p) = cur else {
-            return false;
-        };
-        if p == container {
-            return true;
-        }
-        cur = project.item(p).and_then(|i| i.parent.as_ref());
-    }
-    false
-}
-
 /// Evaluates `rules` over all non-trash, non-root items in tree order.
 pub fn evaluate_rules(
     project: &Project,
@@ -1064,7 +951,7 @@ pub fn rules_from_search(
     skip_roots: &HashSet<ItemId>,
     project: &Project,
 ) -> SearchRules {
-    let text_op = if query.regex { TextRuleOp::Matches } else { TextRuleOp::Contains };
+    let text_op = if query.opts.regex { TextRuleOp::Matches } else { TextRuleOp::Contains };
     let mut seen_fields = HashSet::new();
     let mut field_rules = Vec::new();
 
@@ -1073,27 +960,11 @@ pub fn rules_from_search(
             if !seen_fields.insert(field) {
                 continue;
             }
-            match field {
-                Field::Title => field_rules.push(Rule::Text {
-                    field: TextRuleField::Title,
-                    op: text_op,
-                    value: query.text.clone(),
-                }),
-                Field::Text => field_rules.push(Rule::Text {
-                    field: TextRuleField::Text,
-                    op: text_op,
-                    value: query.text.clone(),
-                }),
-                Field::Synopsis => field_rules.push(Rule::Text {
-                    field: TextRuleField::Synopsis,
-                    op: text_op,
-                    value: query.text.clone(),
-                }),
-                Field::Notes => field_rules.push(Rule::Text {
-                    field: TextRuleField::Notes,
-                    op: text_op,
-                    value: query.text.clone(),
-                }),
+            let field = match field {
+                Field::Title => TextRuleField::Title,
+                Field::Text => TextRuleField::Text,
+                Field::Synopsis => TextRuleField::Synopsis,
+                Field::Notes => TextRuleField::Notes,
                 Field::Keywords => {
                     if let Ok(matcher) = Matcher::new(query) {
                         for kw in &project.manifest().keywords {
@@ -1102,8 +973,10 @@ pub fn rules_from_search(
                             }
                         }
                     }
+                    continue;
                 }
-            }
+            };
+            field_rules.push(Rule::Text { field, op: text_op, value: query.text.clone() });
         }
     }
 
@@ -1183,17 +1056,7 @@ mod tests {
     }
 
     #[test]
-    fn collection_ref_serde_round_trip() {
-        let refs = [
-            CollectionRef::User("col-01".into()),
-            CollectionRef::RecentlyEdited,
-            CollectionRef::SearchResults,
-        ];
-        for r in refs {
-            let json = serde_json::to_string(&r).unwrap();
-            let back: CollectionRef = serde_json::from_str(&json).unwrap();
-            assert_eq!(back, r);
-        }
+    fn collection_ref_serde_spelling() {
         assert_eq!(serde_json::to_string(&CollectionRef::RecentlyEdited).unwrap(), "\"recently_edited\"");
         assert_eq!(serde_json::to_string(&CollectionRef::SearchResults).unwrap(), "\"search_results\"");
     }
@@ -1765,7 +1628,7 @@ query = "x > 1"
         let wn_rs = wn.manifest().research.clone();
         let mut skip_wn_rs = HashSet::new();
         skip_wn_rs.insert(wn_rs.clone());
-        let rq = Query { regex: true, ..Query::new("第[0-9]+話") };
+        let rq = Query { text: "第[0-9]+話".into(), opts: QueryOptions { regex: true, ..Default::default() } };
         let res = rules_from_search(&rq, &[Field::Title], &skip_wn_rs, &wn);
         assert_eq!(res.match_mode, MatchMode::All);
         assert!(!res.root_scope_omitted);

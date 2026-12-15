@@ -29,18 +29,8 @@ pub enum OutlineColumn {
 impl Serialize for OutlineColumn {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
-            OutlineColumn::Title => s.serialize_str("title"),
-            OutlineColumn::Label => s.serialize_str("label"),
-            OutlineColumn::Status => s.serialize_str("status"),
-            OutlineColumn::Keywords => s.serialize_str("keywords"),
-            OutlineColumn::Chars => s.serialize_str("chars"),
-            OutlineColumn::TotalChars => s.serialize_str("total_chars"),
-            OutlineColumn::Target => s.serialize_str("target"),
-            OutlineColumn::Progress => s.serialize_str("progress"),
-            OutlineColumn::IncludeInExport => s.serialize_str("include_in_export"),
-            OutlineColumn::Created => s.serialize_str("created"),
-            OutlineColumn::Modified => s.serialize_str("modified"),
             OutlineColumn::Custom(id) => s.collect_str(&format_args!("custom:{id}")),
+            _ => s.serialize_str(self.name()),
         }
     }
 }
@@ -48,22 +38,12 @@ impl Serialize for OutlineColumn {
 impl<'de> Deserialize<'de> for OutlineColumn {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        match s.as_str() {
-            "title" => Ok(OutlineColumn::Title),
-            "label" => Ok(OutlineColumn::Label),
-            "status" => Ok(OutlineColumn::Status),
-            "keywords" => Ok(OutlineColumn::Keywords),
-            "chars" => Ok(OutlineColumn::Chars),
-            "total_chars" => Ok(OutlineColumn::TotalChars),
-            "target" => Ok(OutlineColumn::Target),
-            "progress" => Ok(OutlineColumn::Progress),
-            "include_in_export" => Ok(OutlineColumn::IncludeInExport),
-            "created" => Ok(OutlineColumn::Created),
-            "modified" => Ok(OutlineColumn::Modified),
-            _ => match s.strip_prefix("custom:") {
-                Some(id) if !id.is_empty() => Ok(OutlineColumn::Custom(Arc::from(id))),
-                _ => Err(serde::de::Error::custom(format!("unknown outline column: {s:?}"))),
-            },
+        if let Some(col) = OutlineColumn::ALL.into_iter().find(|c| c.name() == s) {
+            return Ok(col);
+        }
+        match s.strip_prefix("custom:") {
+            Some(id) if !id.is_empty() => Ok(OutlineColumn::Custom(Arc::from(id))),
+            _ => Err(serde::de::Error::custom(format!("unknown outline column: {s:?}"))),
         }
     }
 }
@@ -82,6 +62,24 @@ impl OutlineColumn {
         OutlineColumn::Created,
         OutlineColumn::Modified,
     ];
+
+    /// The name a built-in column is stored by; empty for a custom column.
+    fn name(&self) -> &'static str {
+        match self {
+            OutlineColumn::Title => "title",
+            OutlineColumn::Label => "label",
+            OutlineColumn::Status => "status",
+            OutlineColumn::Keywords => "keywords",
+            OutlineColumn::Chars => "chars",
+            OutlineColumn::TotalChars => "total_chars",
+            OutlineColumn::Target => "target",
+            OutlineColumn::Progress => "progress",
+            OutlineColumn::IncludeInExport => "include_in_export",
+            OutlineColumn::Created => "created",
+            OutlineColumn::Modified => "modified",
+            OutlineColumn::Custom(_) => "",
+        }
+    }
 
     pub fn custom_id(&self) -> Option<&str> {
         match self {
@@ -163,10 +161,6 @@ impl OutlineColumn {
         matches!(self, OutlineColumn::Title)
     }
 
-    pub fn is_right_aligned(&self) -> bool {
-        matches!(self, OutlineColumn::Chars | OutlineColumn::TotalChars | OutlineColumn::Target)
-    }
-
     pub fn is_right_aligned_for(&self, custom_fields: &[CustomField]) -> bool {
         match self {
             OutlineColumn::Chars | OutlineColumn::TotalChars | OutlineColumn::Target => true,
@@ -193,11 +187,6 @@ impl OutlineColumn {
             OutlineColumn::Modified => "outline.col.modified",
             OutlineColumn::Custom(_) => "",
         }
-    }
-
-    fn clamp_width(&self, width: f32) -> f32 {
-        let w = if width.is_finite() { width } else { self.default_width() };
-        w.clamp(self.min_width(), self.max_width())
     }
 
     fn clamp_width_for(&self, width: f32, custom_fields: &[CustomField]) -> f32 {
@@ -271,39 +260,28 @@ impl OutlineConfig {
     /// visible, valid custom columns preserved, and missing built-in columns
     /// appended in canonical order.
     pub fn sanitized(&self) -> OutlineConfig {
-        let mut seen = HashSet::with_capacity(OutlineColumn::ALL.len() + self.columns.len());
-        let mut columns = Vec::with_capacity(OutlineColumn::ALL.len() + self.columns.len());
-        for spec in &self.columns {
-            if matches!(&spec.column, OutlineColumn::Custom(id) if id.is_empty()) {
-                continue;
-            }
-            if !seen.insert(spec.column.clone()) {
-                continue;
-            }
-            columns.push(ColumnSpec {
-                column: spec.column.clone(),
-                visible: if spec.column.is_required() { true } else { spec.visible },
-                width: spec.column.clamp_width(spec.width),
-            });
-        }
-        for col in OutlineColumn::ALL {
-            if seen.insert(col.clone()) {
-                columns.push(ColumnSpec::default_for(col));
-            }
-        }
-        OutlineConfig { columns, show_synopsis: self.show_synopsis }
+        self.normalized(None)
     }
 
     /// Returns a normalized configuration reconciled against `custom_fields`:
     /// deleted custom fields are dropped, and missing custom fields are
     /// appended hidden with type-appropriate default widths.
     pub fn sanitized_for(&self, custom_fields: &[CustomField]) -> OutlineConfig {
-        let valid_custom: HashSet<&str> = custom_fields.iter().map(|f| f.id.as_str()).collect();
-        let mut seen = HashSet::with_capacity(OutlineColumn::ALL.len() + custom_fields.len());
-        let mut columns = Vec::with_capacity(OutlineColumn::ALL.len() + custom_fields.len());
+        self.normalized(Some(custom_fields))
+    }
+
+    /// [`Self::sanitized`], or [`Self::sanitized_for`] the fields given.
+    fn normalized(&self, fields: Option<&[CustomField]>) -> OutlineConfig {
+        let known = fields.unwrap_or(&[]);
+        let keep = |id: &str| match fields {
+            Some(f) => f.iter().any(|c| c.id == id),
+            None => !id.is_empty(),
+        };
+        let mut seen = HashSet::with_capacity(OutlineColumn::ALL.len() + self.columns.len());
+        let mut columns = Vec::with_capacity(OutlineColumn::ALL.len() + self.columns.len());
         for spec in &self.columns {
             if let OutlineColumn::Custom(id) = &spec.column
-                && !valid_custom.contains(id.as_ref())
+                && !keep(id)
             {
                 continue;
             }
@@ -313,7 +291,7 @@ impl OutlineConfig {
             columns.push(ColumnSpec {
                 column: spec.column.clone(),
                 visible: if spec.column.is_required() { true } else { spec.visible },
-                width: spec.column.clamp_width_for(spec.width, custom_fields),
+                width: spec.column.clamp_width_for(spec.width, known),
             });
         }
         for col in OutlineColumn::ALL {
@@ -321,26 +299,18 @@ impl OutlineConfig {
                 columns.push(ColumnSpec::default_for(col));
             }
         }
-        for field in custom_fields {
+        for field in known {
             let col = OutlineColumn::Custom(Arc::from(field.id.as_str()));
             if seen.insert(col.clone()) {
-                let width = col.default_width_for(custom_fields);
+                let width = col.default_width_for(known);
                 columns.push(ColumnSpec { column: col, visible: false, width });
             }
         }
         OutlineConfig { columns, show_synopsis: self.show_synopsis }
     }
 
-    pub fn visible_columns(&self) -> Vec<ColumnSpec> {
-        self.sanitized().columns.into_iter().filter(|c| c.visible).collect()
-    }
-
     pub fn visible_columns_for(&self, custom_fields: &[CustomField]) -> Vec<ColumnSpec> {
         self.sanitized_for(custom_fields).columns.into_iter().filter(|c| c.visible).collect()
-    }
-
-    pub fn total_width(&self) -> f32 {
-        self.visible_columns().iter().map(|c| c.width).sum()
     }
 
     pub fn toggle_column(&mut self, col: OutlineColumn) {
@@ -361,7 +331,7 @@ impl OutlineConfig {
     pub fn set_width(&mut self, col: OutlineColumn, width: f32) {
         *self = self.sanitized();
         if let Some(spec) = self.columns.iter_mut().find(|c| c.column == col) {
-            spec.width = col.clamp_width(width);
+            spec.width = col.clamp_width_for(width, &[]);
         }
     }
 
@@ -627,27 +597,11 @@ fn resolve_subject(project: &Project, subject: &[ItemId]) -> (Vec<ItemId>, Optio
             let ordered: Vec<ItemId> =
                 project.in_tree_order(many).into_iter().filter(|id| !project.in_trash(id)).collect();
             let selected: HashSet<&ItemId> = ordered.iter().collect();
-            let roots = ordered.iter().filter(|id| !has_ancestor_in(project, id, &selected)).cloned().collect();
+            let roots =
+                ordered.iter().filter(|id| !project.ancestors(id).any(|p| selected.contains(p))).cloned().collect();
             (roots, None)
         }
     }
-}
-
-fn has_ancestor_in(project: &Project, id: &ItemId, selected: &HashSet<&ItemId>) -> bool {
-    let mut cur = project.item(id).and_then(|i| i.parent.as_ref());
-    let mut steps = 0usize;
-    let limit = project.items().count() + 1;
-    while let Some(p) = cur {
-        if selected.contains(p) {
-            return true;
-        }
-        steps += 1;
-        if steps > limit {
-            return false;
-        }
-        cur = project.item(p).and_then(|i| i.parent.as_ref());
-    }
-    false
 }
 
 fn build_node(
@@ -909,7 +863,7 @@ mod tests {
         let def = OutlineConfig::default();
         assert!(def.show_synopsis);
         assert_eq!(def.columns.len(), OutlineColumn::ALL.len());
-        let visible: Vec<OutlineColumn> = def.visible_columns().into_iter().map(|c| c.column).collect();
+        let visible: Vec<OutlineColumn> = def.columns.iter().filter(|c| c.visible).map(|c| c.column.clone()).collect();
         assert_eq!(
             visible,
             vec![
@@ -921,15 +875,12 @@ mod tests {
                 OutlineColumn::Progress,
             ]
         );
-        assert_eq!(def.total_width(), 280.0 + 120.0 + 100.0 + 88.0 + 88.0 + 120.0);
+        let width: f32 = def.columns.iter().filter(|c| c.visible).map(|c| c.width).sum();
+        assert_eq!(width, 280.0 + 120.0 + 100.0 + 88.0 + 88.0 + 120.0);
         for col in OutlineColumn::ALL {
             assert!(col.label_key().starts_with("outline.col."));
             assert!(col.default_width() >= col.min_width() && col.default_width() <= col.max_width());
             assert_eq!(col.is_required(), col == OutlineColumn::Title);
-            assert_eq!(
-                col.is_right_aligned(),
-                matches!(col, OutlineColumn::Chars | OutlineColumn::TotalChars | OutlineColumn::Target)
-            );
         }
 
         let json = r#"{
@@ -961,11 +912,12 @@ mod tests {
 
         let mut cfg = OutlineConfig::default();
         cfg.toggle_column(OutlineColumn::Title);
-        assert!(cfg.visible_columns().iter().any(|c| c.column == OutlineColumn::Title), "Title cannot be hidden");
+        let shown = |cfg: &OutlineConfig, col: OutlineColumn| cfg.columns.iter().any(|c| c.column == col && c.visible);
+        assert!(shown(&cfg, OutlineColumn::Title), "Title cannot be hidden");
         cfg.toggle_column(OutlineColumn::Label);
-        assert!(!cfg.visible_columns().iter().any(|c| c.column == OutlineColumn::Label));
+        assert!(!shown(&cfg, OutlineColumn::Label));
         cfg.toggle_column(OutlineColumn::Keywords);
-        assert!(cfg.visible_columns().iter().any(|c| c.column == OutlineColumn::Keywords));
+        assert!(shown(&cfg, OutlineColumn::Keywords));
 
         cfg.set_width(OutlineColumn::Title, 50.0);
         assert_eq!(cfg.columns[0].width, 140.0);

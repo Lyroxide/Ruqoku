@@ -74,10 +74,6 @@ impl Default for HttpFetch {
 }
 
 impl HttpFetch {
-    pub fn new() -> HttpFetch {
-        HttpFetch::default()
-    }
-
     /// `builder` has no cookie store: the library is built without one.
     fn with(builder: ureq::AgentBuilder) -> HttpFetch {
         HttpFetch { agent: builder.redirects(0).timeout_connect(CONNECT_TIME).build() }
@@ -86,14 +82,9 @@ impl HttpFetch {
     fn request(&self, url: &WebUrl, deadline: Instant) -> ureq::Request {
         self.agent
             .request_url("GET", url.url())
-            .set("User-Agent", &user_agent())
+            .set("User-Agent", concat!("Ruqoku/", env!("CARGO_PKG_VERSION")))
             .timeout(deadline.saturating_duration_since(Instant::now()))
     }
-}
-
-/// What Ruqoku calls itself on the network, and nothing more.
-pub fn user_agent() -> String {
-    format!("Ruqoku/{}", env!("CARGO_PKG_VERSION"))
 }
 
 impl Fetch for HttpFetch {

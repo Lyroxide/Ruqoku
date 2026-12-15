@@ -13,7 +13,7 @@ use ruqoku_core::i18n::Lang;
 use ruqoku_core::notation;
 use ruqoku_core::project::{ItemId, Project};
 use ruqoku_core::save_queue::Fingerprints;
-use ruqoku_core::search::{Matcher, Query};
+use ruqoku_core::search::{Matcher, Query, QueryOptions};
 use ruqoku_core::warnings;
 
 fn rss_kb() -> (u64, u64) {
@@ -213,7 +213,8 @@ fn main() -> ExitCode {
         .collect();
     report("search::Matcher::find_in plain (3.1M chars)", &search_plain);
 
-    let m_fold = Matcher::new(&Query { fold_kana: true, fold_width: true, ..Query::new("とうきょう") }).unwrap();
+    let fold = QueryOptions { fold_kana: true, fold_width: true, ..QueryOptions::default() };
+    let m_fold = Matcher::new(&Query { text: "とうきょう".into(), opts: fold }).unwrap();
     let search_fold: Vec<_> = (0..5)
         .map(|_| {
             let t = Instant::now();

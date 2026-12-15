@@ -19,6 +19,25 @@ pub fn from_name<T: DeserializeOwned>(name: &str) -> Option<T> {
     T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name)).ok()
 }
 
+/// `template` with each placeholder of `vars`, such as `{n}`, replaced by its
+/// value. Values are not read for placeholders, and any other `{` is kept.
+pub(crate) fn fill(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let (value, len) = match vars.iter().find(|(k, _)| rest.starts_with(*k)) {
+            Some((k, v)) => (*v, k.len()),
+            None => ("{", 1),
+        };
+        out.push_str(value);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn new_ulid() -> String {
     ulid::Ulid::new().to_string()
 }

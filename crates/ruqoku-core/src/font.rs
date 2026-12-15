@@ -7,8 +7,6 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::project::WritingMode;
-
 /// A font family the editor can use, named by where it comes from.
 ///
 /// In `settings.toml` it is one string: the id of a bundled family
@@ -32,15 +30,17 @@ const IMPORTED: &str = "imported:";
 const SYSTEM: &str = "system:";
 const STYLE_SEP: &str = "::";
 
-impl FamilyId {
-    /// The bundled default for a writing mode, and the fallback when
-    /// the chosen family is missing. Both modes start in Mincho, the
-    /// face a novel is printed in, so switching direction keeps the prose's
-    /// look; each can still be given its own face.
-    pub fn default_for(_mode: WritingMode) -> FamilyId {
+impl Default for FamilyId {
+    /// The bundled default for both writing modes, and the fallback when the
+    /// chosen family is missing. Both modes start in Mincho, the face a novel
+    /// is printed in, so switching direction keeps the prose's look; each can
+    /// still be given its own face.
+    fn default() -> FamilyId {
         FamilyId::Bundled("noto-serif-jp".into())
     }
+}
 
+impl FamilyId {
     /// Constructs a [`FamilyId::System`], treating an empty style as `None`.
     pub fn system(family: impl Into<String>, style: Option<impl Into<String>>) -> FamilyId {
         let style = style.map(Into::into).filter(|s| !s.is_empty());
@@ -126,8 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_per_mode() {
-        assert_eq!(FamilyId::default_for(WritingMode::Vertical).to_string(), "noto-serif-jp");
-        assert_eq!(FamilyId::default_for(WritingMode::Horizontal).to_string(), "noto-serif-jp");
+    fn the_default_is_noto_serif_jp() {
+        assert_eq!(FamilyId::default().to_string(), "noto-serif-jp");
     }
 }

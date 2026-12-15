@@ -722,7 +722,7 @@ mod tests {
 
         let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
         let mut m = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja);
-        assert!(m.targets.is_default());
+        assert_eq!(m.targets, ProjectTargets::default());
         let initial = m.to_toml();
         assert!(!initial.contains("[targets]"), "{initial}");
 

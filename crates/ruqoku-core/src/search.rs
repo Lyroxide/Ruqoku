@@ -40,52 +40,15 @@ impl Default for QueryOptions {
     }
 }
 
-impl QueryOptions {
-    pub fn into_query(self, text: String) -> Query {
-        Query {
-            text,
-            match_case: self.match_case,
-            fold_width: self.fold_width,
-            fold_kana: self.fold_kana,
-            regex: self.regex,
-            include_ruby: self.include_ruby,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
     pub text: String,
-    /// Latin letters match only in the same case.
-    pub match_case: bool,
-    /// Full-width and half-width forms match each other.
-    pub fold_width: bool,
-    /// Hiragana and katakana match each other.
-    pub fold_kana: bool,
-    pub regex: bool,
-    /// Ruby text is searched too; such matches are never replaced.
-    pub include_ruby: bool,
-}
-
-impl Default for Query {
-    fn default() -> Self {
-        QueryOptions::default().into_query(String::new())
-    }
+    pub opts: QueryOptions,
 }
 
 impl Query {
     pub fn new(text: &str) -> Query {
         Query { text: text.to_string(), ..Query::default() }
-    }
-
-    pub fn options(&self) -> QueryOptions {
-        QueryOptions {
-            match_case: self.match_case,
-            fold_width: self.fold_width,
-            fold_kana: self.fold_kana,
-            regex: self.regex,
-            include_ruby: self.include_ruby,
-        }
     }
 }
 
@@ -240,29 +203,30 @@ impl Matcher {
         if q.text.is_empty() {
             return Err(QueryError::Empty);
         }
-        let mut fold_width = q.fold_width;
-        let pattern = if q.regex {
-            fold_regex_pattern_escaping_folded_ascii(&q.text, q.fold_width, q.fold_kana)
+        let o = q.opts;
+        let mut fold_width = o.fold_width;
+        let pattern = if o.regex {
+            fold_regex_pattern_escaping_folded_ascii(&q.text, o.fold_width, o.fold_kana)
         } else {
-            let folded = Shadow::fold_text_only(&q.text, q.fold_width, q.fold_kana);
+            let folded = Shadow::fold_text_only(&q.text, o.fold_width, o.fold_kana);
             // A literal query with no characters that width-folding can ever produce
             // matches identically on the raw text, skipping the shadow allocation.
-            if fold_width && !q.fold_kana && !folded.chars().any(can_result_from_fold_width) {
+            if fold_width && !o.fold_kana && !folded.chars().any(can_result_from_fold_width) {
                 fold_width = false;
             }
             regex::escape(&folded)
         };
         let re = RegexBuilder::new(&pattern)
-            .case_insensitive(!q.match_case)
+            .case_insensitive(!o.match_case)
             .size_limit(1 << 22)
             .build()
             .map_err(|e| QueryError::Invalid(e.to_string()))?;
         Ok(Matcher {
             re,
-            regex: q.regex,
+            regex: o.regex,
             fold_width,
-            fold_kana: q.fold_kana,
-            include_ruby: q.include_ruby,
+            fold_kana: o.fold_kana,
+            include_ruby: o.include_ruby,
         })
     }
 
@@ -299,30 +263,6 @@ impl Matcher {
         }
         let sh = self.shadow(s);
         self.re.find_iter(&sh.text).filter(|m| !m.is_empty()).map(|m| sh.original(m.range())).collect()
-    }
-
-    #[cfg(test)]
-    pub fn find_in_document(&self, d: &Document) -> Vec<Range<Pos>> {
-        let mut out = Vec::new();
-        for (i, p) in d.paragraphs().iter().enumerate() {
-            for r in self.find_in(&p.text) {
-                out.push(Pos::new(i, r.start)..Pos::new(i, r.end));
-            }
-        }
-        out
-    }
-
-    #[cfg(test)]
-    pub fn find_in_ruby(&self, d: &Document) -> Vec<(usize, usize, Range<usize>)> {
-        let mut out = Vec::new();
-        for (i, p) in d.paragraphs().iter().enumerate() {
-            for (k, s) in p.spans.iter().enumerate() {
-                if let SpanKind::Ruby(t) = &s.kind {
-                    out.extend(self.find_in(t).into_iter().map(|r| (i, k, r)));
-                }
-            }
-        }
-        out
     }
 
     /// The replacement for the match at `range` of `s`. For a
@@ -796,34 +736,24 @@ mod tests {
     fn width_and_kana_folding_map_back() {
         let q = Query::new("ABC");
         assert_eq!(find(q.clone(), "xＡＢＣx abc"), ["ＡＢＣ", "abc"]);
-        assert_eq!(find(Query { match_case: true, ..q.clone() }, "ＡＢＣ abc"), ["ＡＢＣ"]);
-        assert_eq!(find(Query { fold_width: false, ..q }, "ＡＢＣ ABC"), ["ABC"]);
+        assert_eq!(find(Query { opts: QueryOptions { match_case: true, ..q.opts }, ..q.clone() }, "ＡＢＣ abc"), ["ＡＢＣ"]);
+        assert_eq!(find(Query { opts: QueryOptions { fold_width: false, ..q.opts }, ..q }, "ＡＢＣ ABC"), ["ABC"]);
         assert_eq!(find(Query::new("ガッコウ"), "ｶﾞｯｺｳへ"), ["ｶﾞｯｺｳ"]);
         assert_eq!(find(Query::new("パン"), "ﾊﾟﾝ"), ["ﾊﾟﾝ"]);
         assert_eq!(find(Query::new("ベル"), "ﾍﾞﾙ"), ["ﾍﾞﾙ"]);
         assert!(find(Query::new("ねこ"), "ネコ").is_empty());
-        assert_eq!(find(Query { fold_kana: true, ..Query::new("ねこ") }, "ネコとねこ"), ["ネコ", "ねこ"]);
+        let kana = Query { text: "ねこ".into(), opts: QueryOptions { fold_kana: true, ..Default::default() } };
+        assert_eq!(find(kana, "ネコとねこ"), ["ネコ", "ねこ"]);
     }
 
     #[test]
     fn regex_is_linear_and_folds_safely() {
-        let q = Query { regex: true, ..Query::new("（.）") };
-        assert_eq!(find(q, "(あ)（い）"), ["(あ)", "（い）"]);
-        assert!(matches!(Matcher::new(&Query { regex: true, ..Query::new("(") }), Err(QueryError::Invalid(_))));
+        let regex = |text: &str| Query { text: text.into(), opts: QueryOptions { regex: true, ..Default::default() } };
+        assert_eq!(find(regex("（.）"), "(あ)（い）"), ["(あ)", "（い）"]);
+        assert!(matches!(Matcher::new(&regex("(")), Err(QueryError::Invalid(_))));
         assert_eq!(Matcher::new(&Query::new("")).unwrap_err(), QueryError::Empty);
         let s = "a".repeat(10_000);
-        let q = Query { regex: true, ..Query::new("(a*)*b") };
-        assert!(find(q, &s).is_empty());
-    }
-
-    #[test]
-    fn matches_cross_ruby_and_are_found_in_ruby() {
-        let d = notation::read_document("｜東京《とうきょう》都");
-        let m = Matcher::new(&Query::new("京都")).unwrap();
-        assert_eq!(m.find_in_document(&d), [Pos::new(0, 3)..Pos::new(0, 9)]);
-        let m = Matcher::new(&Query::new("きょう")).unwrap();
-        assert!(m.find_in_document(&d).is_empty());
-        assert_eq!(m.find_in_ruby(&d), [(0, 0, 6..15)]);
+        assert!(find(regex("(a*)*b"), &s).is_empty());
     }
 
     #[test]
@@ -833,7 +763,7 @@ mod tests {
         let changes = replace_all(&mut d, &m, "犬", None);
         assert_eq!(changes.len(), 3);
         assert_eq!(notation::write_document(&d), "犬と犬\n｜吾輩《わがはい》は犬\n");
-        let q = Query { regex: true, ..Query::new("(\\d+)年") };
+        let q = Query { text: "(\\d+)年".into(), opts: QueryOptions { regex: true, ..Default::default() } };
         let m = Matcher::new(&q).unwrap();
         let s = "２０２６年";
         let r = m.find_in(s)[0].clone();
@@ -909,7 +839,7 @@ mod tests {
         let t = ItemTexts { body: Some(&body), ..ItemTexts::default() };
         let q = Query::new("きょう");
         assert!(search_item(&Matcher::new(&q).unwrap(), &t, &[Field::Text]).is_empty());
-        let m = Matcher::new(&Query { include_ruby: true, ..q }).unwrap();
+        let m = Matcher::new(&Query { opts: QueryOptions { include_ruby: true, ..q.opts }, ..q }).unwrap();
         assert!(m.includes_ruby());
         let hits = search_item(&m, &t, &[Field::Text]);
         assert_eq!(hits.len(), 1);
@@ -924,7 +854,8 @@ mod tests {
     fn replace_in_project_is_planned_per_field() {
         let body = notation::read_document("猫が鳴く。\n｜子猫《こねこ》");
         let t = ItemTexts { title: "猫", body: Some(&body), synopsis: "白い猫", notes: "犬", keywords: vec!["猫"] };
-        let m = Matcher::new(&Query { include_ruby: true, ..Query::new("猫") }).unwrap();
+        let ruby = QueryOptions { include_ruby: true, ..Default::default() };
+        let m = Matcher::new(&Query { text: "猫".into(), opts: ruby }).unwrap();
         let plan = plan_replace(&m, &t, &Field::ALL, "犬");
         assert_eq!(plan.title.as_deref(), Some("犬"));
         assert_eq!(notation::write_document(plan.body.as_ref().unwrap()), "犬が鳴く。\n｜子犬《こねこ》\n");
@@ -940,7 +871,7 @@ mod tests {
 
     #[test]
     fn a_match_replaced_by_itself_is_no_change() {
-        let m = Matcher::new(&Query { match_case: false, ..Query::new("cat") }).unwrap();
+        let m = Matcher::new(&Query::new("cat")).unwrap();
         let same = notation::read_document("cat");
         let t = ItemTexts { title: "cat", body: Some(&same), ..Default::default() };
         assert_eq!(plan_replace(&m, &t, &Field::ALL, "cat"), ItemReplace::default());

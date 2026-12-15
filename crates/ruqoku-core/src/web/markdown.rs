@@ -237,18 +237,13 @@ impl<'a> Walk<'a> {
             "del" | "s" => to.wrap("<del>", "</del>", |to| self.inline_children(i, to)),
             "u" => to.wrap("<u>", "</u>", |to| self.inline_children(i, to)),
             "mark" => to.wrap("<mark>", "</mark>", |to| self.inline_children(i, to)),
-            "code" | "kbd" | "samp" => {
+            "code" | "kbd" | "samp" | "pre" => {
                 let mut code = String::new();
                 self.raw_text(i, &mut code);
                 to.code(&code);
             }
             "ruby" => self.ruby(i, to),
             "rp" => {}
-            "pre" => {
-                let mut code = String::new();
-                self.raw_text(i, &mut code);
-                to.code(&code);
-            }
             _ => self.inline_children(i, to),
         }
     }

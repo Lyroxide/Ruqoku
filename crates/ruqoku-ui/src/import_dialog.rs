@@ -157,7 +157,8 @@ impl ImportDialog {
         self.generation += 1;
         cx.notify();
         let Some(files) = self.files.clone() else { return };
-        let Ok(options) = self.choice.options_with_title(cx.t("import.numbered_title")) else { return };
+        let numbered_title = cx.t("import.numbered_title");
+        let Ok(options) = self.choice.options().map(|o| import::Options { numbered_title, ..o }) else { return };
         let generation = self.generation;
         let read = cx.background_spawn(async move { read_all(&files, &options) });
         self.reading = cx.spawn(async move |this, cx| {

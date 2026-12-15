@@ -23,7 +23,7 @@ use gpui_kit::{
 use ruqoku_core::i18n;
 use ruqoku_core::images;
 use ruqoku_core::project::{ItemId, TextKind, WebPageRef, WebPageSource, display_title};
-use ruqoku_core::search::{Matcher, QueryOptions};
+use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::web::{self, PageError, PageMarkdown, WebUrl};
 use ruqoku_editor::Translate;
 use ruqoku_editor::actions::{ZoomIn, ZoomOut, ZoomReset};
@@ -505,7 +505,7 @@ impl WebView {
         if query == bar.query && rendered == bar.searched {
             return;
         }
-        let found = |r: &RenderedText| match Matcher::new(&QueryOptions::default().into_query(query.clone())) {
+        let found = |r: &RenderedText| match Matcher::new(&Query::new(&query)) {
             Ok(m) => m.find_in(r.as_str()),
             Err(_) => Vec::new(),
         };

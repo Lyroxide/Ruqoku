@@ -435,10 +435,10 @@ impl FontRegistry {
         &self,
         family: &FamilyId,
         style: Option<&str>,
-        mode: WritingMode,
+        _mode: WritingMode,
         weight: u16,
     ) -> Vec<FaceId> {
-        let default = FamilyId::default_for(mode);
+        let default = FamilyId::default();
         let primary = self
             .load_style(family, style, weight)
             .ok()

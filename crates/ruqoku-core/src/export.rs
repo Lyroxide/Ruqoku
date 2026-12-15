@@ -331,8 +331,6 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const BASE: [Scope; 3] = [Scope::Manuscript, Scope::Selection, Scope::Document];
-
     pub fn key(&self) -> &'static str {
         match self {
             Scope::Manuscript => "export.scope.manuscript",
@@ -493,24 +491,7 @@ pub fn export_files(members: &[Member], profile: Profile, opts: &ExportOptions, 
 /// replaced, and characters a file name cannot hold replaced too.
 pub fn file_name(template: &str, n: &str, title: &str, parent: &str) -> String {
     let part = |s: &str| if s.trim().is_empty() { String::new() } else { util::sanitize_folder_name(s) };
-    let mut out = String::new();
-    let mut rest = template;
-    while let Some(i) = rest.find('{') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let (value, len) = if rest.starts_with("{n}") {
-            (n.to_string(), 3)
-        } else if rest.starts_with("{title}") {
-            (part(title), 7)
-        } else if rest.starts_with("{parent}") {
-            (part(parent), 8)
-        } else {
-            ("{".to_string(), 1)
-        };
-        out.push_str(&value);
-        rest = &rest[len..];
-    }
-    out.push_str(rest);
+    let out = util::fill(template, &[("{n}", n), ("{title}", &part(title)), ("{parent}", &part(parent))]);
     let name = util::sanitize_folder_name(&out);
     if name.len() <= MAX_NAME {
         return name;

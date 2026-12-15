@@ -269,7 +269,8 @@ fn overrides_round_trip() {
     let tmp = tempfile::TempDir::new().unwrap();
     let dir = tmp.path().join("config");
     let path = dir.join("keymap.toml");
-    o.save_to(&path).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&path, o.text()).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("# mine") && text.contains("[future]"), "{text}");
     let (back, p) = Overrides::load_from(&path);
@@ -287,8 +288,7 @@ fn overrides_round_trip() {
     assert!(bound(&k, "rq_editor::Ruby", Scope::Tree).is_empty());
     assert!(bound(&k, "ruqoku::TreeUndo", Scope::Tree).is_empty());
     back.reset(undo);
-    back.save_to(&path).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = back.text();
     assert!(!text.contains("[tree]") && !text.contains("[editor]") && text.contains("[future]"), "{text}");
     back.reset_all();
     assert!(back.is_empty());

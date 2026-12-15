@@ -288,7 +288,7 @@ impl ProjectModel {
             history_unsaved: BTreeMap::new(),
             history_failed: false,
             history_write: Task::ready(()),
-            notice_tracker: TargetNoticeTracker::new(),
+            notice_tracker: TargetNoticeTracker::default(),
             manuscript_seeded: false,
             watcher: None,
             scanning: false,
@@ -1296,7 +1296,7 @@ impl ProjectModel {
             let fetch = network(cx);
             self.fetching += 1;
             let flag = cancel.clone();
-            let work = cx.background_spawn(async move { web::capture(&url, &*fetch, &Limits::RS12, &flag) });
+            let work = cx.background_spawn(async move { web::capture(&url, &*fetch, &Limits::CAPTURE, &flag) });
             cx.spawn(async move |this, cx| {
                 let captured = work.await;
                 let _ = this.update(cx, |m, cx| m.captured(id, cancel, captured, cx));

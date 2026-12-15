@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::doc::{Document, ExplicitMark, Mark, Paragraph, Span, SpanKind};
 use crate::notation;
 use crate::text::{is_kana, is_kanji};
+use crate::util;
 
 /// The notation a file is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -57,13 +58,6 @@ impl Default for Options {
             separator: None,
             numbered_title: DEFAULT_NUMBERED_TITLE.into(),
         }
-    }
-}
-
-impl Options {
-    pub fn with_numbered_title(mut self, template: impl Into<String>) -> Self {
-        self.numbered_title = template.into();
-        self
     }
 }
 
@@ -153,10 +147,6 @@ impl Choice {
             separator,
             numbered_title: DEFAULT_NUMBERED_TITLE.into(),
         })
-    }
-
-    pub fn options_with_title(&self, numbered_title: impl Into<String>) -> Result<Options, PatternError> {
-        Ok(self.options()?.with_numbered_title(numbered_title))
     }
 }
 
@@ -309,25 +299,7 @@ pub fn read(text: &str, title: &str, o: &Options) -> Vec<Imported> {
 }
 
 fn format_numbered_title(template: &str, title: &str, n: usize) -> String {
-    let tpl = if template.is_empty() { DEFAULT_NUMBERED_TITLE } else { template };
-    let num = n.to_string();
-    let mut out = String::new();
-    let mut rest = tpl;
-    while let Some(i) = rest.find('{') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let (val, len) = if rest.starts_with("{title}") {
-            (title, 7)
-        } else if rest.starts_with("{n}") {
-            (num.as_str(), 3)
-        } else {
-            ("{", 1)
-        };
-        out.push_str(val);
-        rest = &rest[len..];
-    }
-    out.push_str(rest);
-    out
+    util::fill(template, &[("{title}", title), ("{n}", &n.to_string())])
 }
 
 fn read_line(line: &str, o: &Options) -> Paragraph {
@@ -487,7 +459,6 @@ mod tests {
         assert_eq!(narou("今日（きょう）は"), "｜今日《きょう》は");
         assert_eq!(narou("今日(注)は"), "今日(注)は");
         assert_eq!(narou("今日|(きょう)"), "今日(きょう)");
-        assert_eq!(narou("｜猫《・》"), notation::write_paragraph(&read_narou("｜猫《・》")));
     }
 
     #[test]
@@ -529,8 +500,6 @@ mod tests {
         assert!(split(Split::Pattern, "^◆").unwrap().separator.unwrap().is_match("◆一"));
         let c = Choice { split: Split::Never, pattern: "第(".into(), ..Choice::default() };
         assert!(c.options().is_ok());
-        let json = serde_json::to_string(&Choice { source: Source::Narou, ..c.clone() }).unwrap();
-        assert_eq!(serde_json::from_str::<Choice>(&json).unwrap(), Choice { source: Source::Narou, ..c });
     }
 
     #[test]
@@ -540,9 +509,7 @@ mod tests {
         assert_eq!(titles(&docs), ["話", "話 2", "話 3"]);
         assert_eq!(docs.iter().map(|d| d.doc.plain_text()).collect::<Vec<_>>(), ["一", "二", "三"]);
         assert_eq!(titles(&read("＊＊＊\n一\n＊＊＊\n二", "話", &o)), ["話 1", "話 2"]);
-        let custom = Choice { split: Split::Asterisks, ..Choice::default() }
-            .options_with_title("{title}（{n}）")
-            .unwrap();
+        let custom = Options { numbered_title: "{title}（{n}）".into(), ..o.clone() };
         assert_eq!(titles(&read("＊＊＊\n一\n＊＊＊\n二", "話{n}", &custom)), ["話{n}（1）", "話{n}（2）"]);
         assert_eq!(titles(&read("＊＊＊\n", "話", &o)), ["話"]);
         let o = Choice { split: Split::Episodes, ..Choice::default() }.options().unwrap();

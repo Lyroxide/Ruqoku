@@ -36,7 +36,7 @@ impl WebPageSource {
         let bytes = match self.pending(&path) {
             Some(bytes) => bytes.ok_or(PageError::Missing)?,
             None if fsx::is_redirection(&self.dir) || fsx::is_redirection(&path) => return Err(PageError::Redirected),
-            None => read_capped(&path, Limits::RS12.page_bytes)
+            None => read_capped(&path, Limits::CAPTURE.page_bytes)
                 .map_err(|too_large| if too_large { PageError::TooLarge } else { PageError::Missing })?,
         };
         Ok(web::sanitize_saved_page(&web::decode(&bytes, None, None)))
@@ -53,7 +53,7 @@ impl WebPageSource {
         let bytes = match self.pending(&path) {
             Some(bytes) => bytes?,
             None if [&self.dir, &assets, &path].into_iter().any(|p| fsx::is_redirection(p)) => return None,
-            None => read_capped(&path, Limits::RS12.image_bytes).ok()?,
+            None => read_capped(&path, Limits::CAPTURE.image_bytes).ok()?,
         };
         images::probe(&bytes).ok()?;
         Some(bytes)

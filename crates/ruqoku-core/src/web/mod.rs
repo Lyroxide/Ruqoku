@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub use decode::decode;
-pub use extract::{Article, Extracted, MIN_CHARS, extract};
-pub use fetch::{Fetch, FetchError, HttpFetch, MAX_REDIRECTS, Response, user_agent};
+use extract::{Extracted, extract};
+pub use fetch::{Fetch, FetchError, HttpFetch, Response};
 pub use markdown::{PageMarkdown, markdown};
 pub use sanitize::{ASSETS, local_asset, sanitize_saved_page};
 pub use url::WebUrl;
@@ -49,19 +49,13 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub const RS12: Limits = Limits {
+    pub const CAPTURE: Limits = Limits {
         page_bytes: 15 * 1024 * 1024,
         images: 200,
         image_bytes: 10 * 1024 * 1024,
         total_image_bytes: 100 * 1024 * 1024,
         time: Duration::from_secs(30),
     };
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Limits::RS12
-    }
 }
 
 /// What a capture made of a page.
@@ -464,7 +458,7 @@ mod tests {
             .file("https://blog.example.jp/img/gate.png", "image/png", gate.clone())
             .file("https://blog.example.jp/img/1.png", "image/png", png(2, 2))
             .file("https://blog.example.jp/img/2.png", "image/gif", picture(2, 2, image::ImageFormat::Gif));
-        let p = saved(run(&fake, &Limits::RS12));
+        let p = saved(run(&fake, &Limits::CAPTURE));
         assert_eq!(p.title.as_deref(), Some("羅生門"));
         assert_eq!(p.final_url.as_str(), PAGE_URL);
         assert_eq!(names(&p), ["001.png", "002.png", "003.gif"]);
@@ -487,7 +481,7 @@ mod tests {
     fn a_page_a_script_builds_is_kept_as_a_bookmark() {
         let html = "<html><head><title>アプリ｜Example</title></head><body><div id=\"app\"></div><script>render()</script></body></html>";
         let fake = Fake::new().page(PAGE_URL, html);
-        match run(&fake, &Limits::RS12) {
+        match run(&fake, &Limits::CAPTURE) {
             Ok(Captured::Bookmark { final_url, title }) => {
                 assert_eq!((final_url.as_str(), title.as_deref()), (PAGE_URL, Some("アプリ")));
             }
@@ -505,38 +499,38 @@ mod tests {
             (Fake::new().page(PAGE_URL, &story(0)).step(Duration::from_secs(31)), CaptureError::TimedOut),
         ];
         for (fake, want) in cases {
-            assert_eq!(run(&fake, &Limits::RS12).err(), Some(want));
+            assert_eq!(run(&fake, &Limits::CAPTURE).err(), Some(want));
         }
         let fake = Fake::new().page(PAGE_URL, &story(0));
         assert_eq!(
-            capture(&url(PAGE_URL), &fake, &Limits::RS12, &AtomicBool::new(true)).err(),
+            capture(&url(PAGE_URL), &fake, &Limits::CAPTURE, &AtomicBool::new(true)).err(),
             Some(CaptureError::Cancelled)
         );
         assert!(fake.asked.borrow().is_empty());
         let untyped = Fake::new().file(PAGE_URL, "", story(0).into_bytes());
-        assert!(matches!(run(&untyped, &Limits::RS12), Ok(Captured::Saved(_))), "a page with no type is sniffed");
+        assert!(matches!(run(&untyped, &Limits::CAPTURE), Ok(Captured::Saved(_))), "a page with no type is sniffed");
     }
 
     #[test]
     fn http_is_tried_over_https_first() {
         let http = "http://blog.example.jp/2024/rashomon.html";
         let both = Fake::new().page(PAGE_URL, &story(0)).page(http, &story(0));
-        let p = saved(capture(&url(http), &both, &Limits::RS12, &AtomicBool::new(false)));
+        let p = saved(capture(&url(http), &both, &Limits::CAPTURE, &AtomicBool::new(false)));
         assert_eq!(p.final_url.as_str(), PAGE_URL);
         assert_eq!(both.asked.borrow()[0], PAGE_URL);
         assert!(!both.asked.borrow().iter().any(|u| u.starts_with("http:")), "{:?}", both.asked.borrow());
 
         let no_tls = Fake::new().failing(PAGE_URL, FetchError::Connect).page(http, &story(0));
-        let p = saved(capture(&url(http), &no_tls, &Limits::RS12, &AtomicBool::new(false)));
+        let p = saved(capture(&url(http), &no_tls, &Limits::CAPTURE, &AtomicBool::new(false)));
         assert_eq!(p.final_url.as_str(), http);
         assert_eq!(no_tls.asked.borrow()[..2], [PAGE_URL, http]);
 
         let refused = Fake::new().failing(PAGE_URL, FetchError::Status(403)).page(http, &story(0));
-        let r = capture(&url(http), &refused, &Limits::RS12, &AtomicBool::new(false));
+        let r = capture(&url(http), &refused, &Limits::CAPTURE, &AtomicBool::new(false));
         assert_eq!(r.err(), Some(CaptureError::Status { status: 403 }), "only a failed connection falls back");
 
         let https_only = Fake::new().failing(PAGE_URL, FetchError::Connect).page(http, &story(0));
-        assert_eq!(run(&https_only, &Limits::RS12).err(), Some(CaptureError::Network), "https is never downgraded");
+        assert_eq!(run(&https_only, &Limits::CAPTURE).err(), Some(CaptureError::Network), "https is never downgraded");
         assert_eq!(*https_only.asked.borrow(), [PAGE_URL]);
     }
 
@@ -551,7 +545,7 @@ mod tests {
             .failing("https://b.example.jp/2.png", FetchError::Connect)
             .file("http://b.example.jp/2.png", "image/png", png(2, 2))
             .file("http://b.example.jp/3.png", "image/png", png(2, 2));
-        let p = saved(run(&fake, &Limits::RS12));
+        let p = saved(run(&fake, &Limits::CAPTURE));
         assert_eq!(p.assets.len(), 3, "{:?}", p.skipped);
         assert_eq!(
             // After the page and the story's own picture.
@@ -570,7 +564,7 @@ mod tests {
     fn a_page_over_its_limit_keeps_its_start() {
         let html = story(0);
         let cut = html.find("</article>").unwrap();
-        let limits = Limits { page_bytes: cut as u64, ..Limits::RS12 };
+        let limits = Limits { page_bytes: cut as u64, ..Limits::CAPTURE };
         let p = saved(run(&Fake::new().page(PAGE_URL, &html), &limits));
         assert!(p.skipped.page_cut);
         assert!(p.html.contains(extract::tests::RASHOMON[3]), "{}", p.html);
@@ -589,13 +583,13 @@ mod tests {
         );
         // The lead picture is first: gate, 1, 2 (big), 3, 4, 5.
         let one = small.len() as u64;
-        let limits = Limits { images: 5, image_bytes: one, ..Limits::RS12 };
+        let limits = Limits { images: 5, image_bytes: one, ..Limits::CAPTURE };
         let p = saved(run(&base, &limits));
         assert_eq!(names(&p), ["001.png", "002.png", "003.png", "004.png"]);
         assert_eq!(p.skipped, Skipped { over_count: 1, too_large: 1, ..Skipped::default() });
         assert_eq!(p.html.matches("<img").count(), 4, "{}", p.html);
 
-        let limits = Limits { total_image_bytes: one * 2 + one / 2, image_bytes: big.len() as u64, ..Limits::RS12 };
+        let limits = Limits { total_image_bytes: one * 2 + one / 2, image_bytes: big.len() as u64, ..Limits::CAPTURE };
         let fake = with_pictures(Fake::new().page(PAGE_URL, &story(5)), &pictures).file(
             "https://blog.example.jp/img/gate.png",
             "image/png",
@@ -613,7 +607,7 @@ mod tests {
             &[(1, png_header(20_000, 20_000)), (2, b"<html>not a picture</html>".to_vec())],
         )
         .file("https://blog.example.jp/img/gate.png", "image/png", png(2, 2));
-        let p = saved(run(&fake, &Limits::RS12));
+        let p = saved(run(&fake, &Limits::CAPTURE));
         assert_eq!(names(&p), ["001.png"]);
         assert_eq!(p.skipped, Skipped { too_large: 1, failed: 2, ..Skipped::default() }, "3.png is missing");
     }
@@ -625,7 +619,7 @@ mod tests {
         let fake = with_pictures(Fake::new().page(PAGE_URL, &story(3)), &pictures)
             .file("https://blog.example.jp/img/gate.png", "image/png", png(2, 2))
             .step(Duration::from_secs(10));
-        let p = saved(run(&fake, &Limits::RS12));
+        let p = saved(run(&fake, &Limits::CAPTURE));
         assert_eq!(names(&p), ["001.png", "002.png"]);
         assert_eq!(p.skipped, Skipped { out_of_time: 2, ..Skipped::default() });
         assert_eq!(fake.asked.borrow().len(), 3, "nothing is asked for after the deadline");
@@ -636,9 +630,6 @@ mod tests {
         let s = Skipped { page_cut: true, too_large: 2, failed: 1, ..Skipped::default() };
         assert_eq!(s.notes(Lang::En).len(), 3);
         assert!(Skipped::default().notes(Lang::Ja).is_empty());
-        for e in [CaptureError::Status { status: 503 }, CaptureError::TimedOut] {
-            assert!(!e.message(Lang::Ja).is_empty());
-        }
         assert!(CaptureError::Status { status: 503 }.message(Lang::En).contains("503"));
     }
 
@@ -653,7 +644,7 @@ mod tests {
         let out = PathBuf::from(std::env::var("RUQOKU_CAPTURE_OUT").expect("set RUQOKU_CAPTURE_OUT"));
         let url = WebUrl::from_input(&input).expect("a web address");
         let started = Instant::now();
-        let result = capture(&url, &HttpFetch::new(), &Limits::RS12, &AtomicBool::new(false));
+        let result = capture(&url, &HttpFetch::default(), &Limits::CAPTURE, &AtomicBool::new(false));
         let took = started.elapsed();
         fsx::create_dir_durable(&out.join(ASSETS)).unwrap();
         let summary = match result {

@@ -98,12 +98,6 @@ impl SpanKind {
     pub fn is_ruby(&self) -> bool {
         matches!(self, SpanKind::Ruby(_))
     }
-    pub fn mark(&self) -> Option<Mark> {
-        match self {
-            SpanKind::Emphasis(m) => Some(*m),
-            _ => None,
-        }
-    }
 }
 
 /// A span over a range of a paragraph's base text, in byte offsets.

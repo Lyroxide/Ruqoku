@@ -23,7 +23,7 @@ use ruqoku_core::project::{
     DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotId, SnapshotInfo, SnapshotKind, Template,
     TextKind, ValueKind, WritingMode,
 };
-use ruqoku_core::search::{Matcher, Query};
+use ruqoku_core::search::{Matcher, Query, QueryOptions};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
 use ruqoku_core::workspace::{ComparePresentation, WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
@@ -1687,7 +1687,7 @@ fn readings_are_found_but_not_replaced(cx: &mut TestAppContext) {
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
-    let query = Query { include_ruby: true, ..Query::new("ねこ") };
+    let query = Query { text: "ねこ".into(), opts: QueryOptions { include_ruby: true, ..Default::default() } };
     let found = editor.update(cx, |e, cx| {
         e.set_find(Some(FindQuery { matcher: Matcher::new(&query).unwrap(), within: None }), cx);
         e.matches(cx).iter().map(|m| (m.start.pos.off, m.end.pos.off, m.ruby)).collect::<Vec<_>>()
@@ -6603,8 +6603,8 @@ fn outline_column_config_persists_across_reopen(cx: &mut TestAppContext) {
     assert_eq!(expected.columns[0].column, OutlineColumn::Status);
     assert_eq!(expected.columns[1].column, OutlineColumn::Title);
     assert_eq!(expected.columns[1].width, 360.0);
-    assert!(expected.visible_columns().iter().any(|c| c.column == OutlineColumn::Keywords));
-    assert!(!expected.visible_columns().iter().any(|c| c.column == OutlineColumn::Label));
+    assert!(expected.columns.iter().any(|c| c.column == OutlineColumn::Keywords && c.visible));
+    assert!(!expected.columns.iter().any(|c| c.column == OutlineColumn::Label && c.visible));
     // Synced to the other pane too.
     assert_eq!(pane1.read_with(cx, |p, _| p.outline_config().clone()), expected);
 

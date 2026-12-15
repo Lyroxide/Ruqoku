@@ -180,7 +180,6 @@ pub fn floor_boundary(s: &str, off: usize) -> usize {
     anchor + found
 }
 
-#[cfg(test)]
 pub fn ceil_boundary(s: &str, off: usize) -> usize {
     let off = off.min(s.len());
     if off == 0 {

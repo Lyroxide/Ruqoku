@@ -49,14 +49,6 @@ impl Overrides {
         Overrides::load_from(&Overrides::path())
     }
 
-    #[cfg(test)]
-    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        crate::fsx::write_atomic(path, self.doc.to_string().as_bytes())
-    }
-
     pub fn is_empty(&self) -> bool {
         self.doc.is_empty()
     }

@@ -461,16 +461,7 @@ pub fn ruby_target(doc: &Document, sel: Range<Pos>) -> Result<RubyTarget, SpanCo
 /// Applies (or with empty `ruby`, removes) ruby over a target.
 pub fn apply_ruby(doc: &mut Document, target: &RubyTarget, ruby: &str) -> Result<Change, SpanCommandError> {
     let p = doc.para(target.para);
-    let bounds = text::grapheme_boundaries(&p.text);
-    let snap_floor = |o: usize| match bounds.binary_search(&o.min(p.text.len())) {
-        Ok(_) => o.min(p.text.len()),
-        Err(i) => bounds[i - 1],
-    };
-    let snap_ceil = |o: usize| match bounds.binary_search(&o.min(p.text.len())) {
-        Ok(_) => o.min(p.text.len()),
-        Err(i) => bounds[i],
-    };
-    let r = snap_floor(target.range.start)..snap_ceil(target.range.end);
+    let r = text::floor_boundary(&p.text, target.range.start)..text::ceil_boundary(&p.text, target.range.end);
     if !p.text[r.clone()].chars().all(allowed_in_ruby_base) {
         return Err(SpanCommandError::ForbiddenCharacter);
     }

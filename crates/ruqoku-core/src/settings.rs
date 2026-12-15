@@ -255,7 +255,7 @@ impl ModeAppearance {
     pub fn default_for(mode: WritingMode) -> Self {
         match mode {
             WritingMode::Vertical => ModeAppearance {
-                font: FamilyId::default_for(mode),
+                font: FamilyId::default(),
                 size: 20.0,
                 line_spacing: 1.8,
                 letter_spacing: 0.0,
@@ -263,7 +263,7 @@ impl ModeAppearance {
                 line_length: 40,
             },
             WritingMode::Horizontal => ModeAppearance {
-                font: FamilyId::default_for(mode),
+                font: FamilyId::default(),
                 size: 18.0,
                 line_spacing: 2.0,
                 letter_spacing: 0.0,

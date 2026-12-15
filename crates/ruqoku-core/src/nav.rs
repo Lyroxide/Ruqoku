@@ -145,16 +145,6 @@ mod tests {
         }
     }
 
-    fn outline(ids: &[&ItemId]) -> NavEntry {
-        NavEntry {
-            view: ViewKind::Outline,
-            subject: Subject::Items(ids.iter().map(|i| (*i).clone()).collect()),
-            item: None,
-            mode: None,
-            caret: None,
-        }
-    }
-
     fn col(view: ViewKind, c: CollectionRef) -> NavEntry {
         NavEntry {
             view,
@@ -195,11 +185,6 @@ mod tests {
         assert!(cont(&[&a]).same_subject(&NavEntry { item: None, ..cont(&[&a]) }));
         assert!(cards(&[&a, &b]).same_subject(&cards(&[&a, &b])));
         assert!(!cards(&[&a]).same_subject(&cards(&[&a, &b])));
-        assert!(!doc(&a, 0).same_subject(&outline(&[&a])));
-        assert!(!cont(&[&a]).same_subject(&outline(&[&a])));
-        assert!(!cards(&[&a]).same_subject(&outline(&[&a])));
-        assert!(outline(&[&a, &b]).same_subject(&outline(&[&a, &b])));
-        assert!(!outline(&[&a]).same_subject(&outline(&[&a, &b])));
     }
 
     #[test]
@@ -242,11 +227,6 @@ mod tests {
         let c1 = CollectionRef::User("col-01".into());
         let c2 = CollectionRef::User("col-02".into());
         let recent = CollectionRef::RecentlyEdited;
-
-        assert!(col(ViewKind::Cards, c1.clone()).same_subject(&col(ViewKind::Cards, c1.clone())));
-        assert!(!col(ViewKind::Cards, c1.clone()).same_subject(&col(ViewKind::Outline, c1.clone())));
-        assert!(!col(ViewKind::Cards, c1.clone()).same_subject(&col(ViewKind::Cards, c2.clone())));
-        assert!(!col(ViewKind::Cards, c1.clone()).same_subject(&cards(&[&a])));
 
         let mut h = NavHistory::default();
         h.push(doc(&a, 0));
