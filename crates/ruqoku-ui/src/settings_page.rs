@@ -1974,7 +1974,7 @@ impl SettingsPage {
         let ms_count = p.update(cx, |m, cx| m.manuscript_count(cx));
         let remaining_days = p.read(cx).remaining_writing_days(cx);
         let daily_needed = p.update(cx, |m, cx| m.daily_needed(cx));
-        let session_count = p.read(cx).session_count(cx);
+        let session_count = p.read(cx).session_count();
 
         if let Some(ms_in) = self.ms_target.clone() {
             let ms_reset = ms_in.clone();

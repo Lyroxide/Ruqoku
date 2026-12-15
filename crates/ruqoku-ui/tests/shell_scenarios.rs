@@ -1714,14 +1714,14 @@ fn replacing_one_match_is_writing_and_replace_all_is_not(cx: &mut TestAppContext
     editor.update(cx, |e, cx| e.set_find(Some(FindQuery { matcher: Matcher::new(&query).unwrap(), within: None }), cx));
     assert!(editor.update(cx, |e, cx| e.replace_match(0, "犬犬", cx)));
     cx.run_until_parked();
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 1);
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 1);
     assert_eq!(project.read_with(cx, |p, _| p.session().added().no_whitespace), 2);
 
     assert_eq!(editor.update(cx, |e, cx| e.replace_all("狐", cx)), 2);
     cx.run_until_parked();
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "犬犬と狐と狐");
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 1, "replace all is left out");
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 1, "replace all is left out");
     win.close(cx);
 }
 
@@ -5230,43 +5230,43 @@ fn session_ledger_tracks_edits_undo_redo_non_writing_and_reset(cx: &mut TestAppC
     });
 
     win.open_item(cx, &f.a);
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 0);
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 0);
 
     win.type_text(cx, "abcd");
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 4);
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 4);
     assert_eq!(project.read_with(cx, |p, _| p.session().added().no_whitespace), 4);
 
     win.press(cx, "backspace");
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 3);
     assert_eq!(project.read_with(cx, |p, _| p.session().deleted().no_whitespace), 1);
 
     win.with(cx, |w, cx| {
         w.dispatch_action(Box::new(Undo), cx);
         frame(w, cx);
     });
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 4);
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 4);
     win.with(cx, |w, cx| {
         w.dispatch_action(Box::new(Redo), cx);
         frame(w, cx);
     });
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 3);
 
     win.with(cx, |w, cx| {
         w.dispatch_action(Box::new(FormatIndentation), cx);
         frame(w, cx);
     });
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 3);
 
     win.open_item(cx, &research_doc);
     win.type_text(cx, "xy");
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 3);
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 3);
     assert_eq!(project.read_with(cx, |p, _| p.session().other_net().no_whitespace), 2);
 
     win.with(cx, |w, cx| {
         w.dispatch_action(Box::new(ResetSession), cx);
         frame(w, cx);
     });
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 0);
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 0);
     assert_eq!(project.read_with(cx, |p, _| p.session().added().no_whitespace), 0);
     assert_eq!(project.read_with(cx, |p, _| p.session().other_net().no_whitespace), 0);
     let notices = win.ws.read_with(cx, |ws, cx| ws.notices().read(cx).list().len());
@@ -7254,7 +7254,7 @@ fn typing_in_focus_mode_edits_and_counts(cx: &mut TestAppContext) {
     assert!(win.in_focus_mode(cx));
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "一二三ab");
-    assert_eq!(project.read_with(cx, |p, cx| p.session_count(cx)), 2, "the session counts it");
+    assert_eq!(project.read_with(cx, |p, _| p.session_count()), 2, "the session counts it");
 
     win.press(cx, "ctrl-f");
     assert!(win.in_focus_mode(cx), "find opens in focus mode");

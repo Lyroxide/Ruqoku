@@ -398,35 +398,28 @@ impl Workspace {
             (export::Scope::Document, Vec::from_iter(document)),
         ];
         let mut texts = HashMap::new();
+        let mut member = |id: ItemId, depth| {
+            let it = p.item(&id)?;
+            let text = it.kind.has_text() && it.include_in_export;
+            if text && !texts.contains_key(&id) {
+                texts.insert(id.clone(), model.export_text(&id, cx));
+            }
+            let parent = it.parent.as_ref().map(&title).unwrap_or_default();
+            Some(ScopeMember { title: title(&id), parent, depth, exportable_text: text, id })
+        };
         let mut scopes = Vec::new();
         for (scope, subject) in subjects {
             if subject.is_empty() {
                 continue;
             }
-            let mut members = Vec::new();
-            for (id, depth) in p.members_at_depth(&subject).into_iter().filter(|(id, _)| p.in_manuscript(id)) {
-                let Some(it) = p.item(&id) else { continue };
-                let text = it.kind.has_text() && it.include_in_export;
-                if text && !texts.contains_key(&id) {
-                    texts.insert(id.clone(), model.export_text(&id, cx));
-                }
-                let parent = it.parent.as_ref().map(&title).unwrap_or_default();
-                members.push(ScopeMember { title: title(&id), parent, depth, exportable_text: text, id });
-            }
+            let at_depth = p.members_at_depth(&subject).into_iter().filter(|(id, _)| p.in_manuscript(id));
+            let members: Vec<_> = at_depth.filter_map(|(id, depth)| member(id, depth)).collect();
             scopes.push((scope, members));
         }
         let mut collection_labels = Vec::with_capacity(user_collections.len());
         for (col_id, col_name, raw_members) in user_collections {
-            let mut members = Vec::new();
-            for id in raw_members.into_iter().filter(|id| p.in_manuscript(id)) {
-                let Some(it) = p.item(&id) else { continue };
-                let text = it.kind.has_text() && it.include_in_export;
-                if text && !texts.contains_key(&id) {
-                    texts.insert(id.clone(), model.export_text(&id, cx));
-                }
-                let parent = it.parent.as_ref().map(&title).unwrap_or_default();
-                members.push(ScopeMember { title: title(&id), parent, depth: 1, exportable_text: text, id });
-            }
+            let in_manuscript = raw_members.into_iter().filter(|id| p.in_manuscript(id));
+            let members: Vec<_> = in_manuscript.filter_map(|id| member(id, 1)).collect();
             scopes.push((export::Scope::Collection(col_id.clone()), members));
             collection_labels.push((col_id, col_name));
         }

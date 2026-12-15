@@ -794,7 +794,9 @@ impl Project {
         }
     }
 
-    fn is_collectible(&self, id: &ItemId) -> bool {
+    /// Whether `id` can go in a collection: an item that is no root and
+    /// not in the trash.
+    pub fn is_collectible(&self, id: &ItemId) -> bool {
         self.items.get(id).is_some_and(|it| it.kind != ItemKind::Root) && !self.in_trash(id)
     }
 

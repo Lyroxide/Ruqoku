@@ -36,7 +36,7 @@ use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::{chrome, parse_hex};
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, IconButton, act};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeCommand {
@@ -697,11 +697,7 @@ impl TreeView {
 
     pub fn trash(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
-        let ids: Vec<ItemId> = ids
-            .iter()
-            .filter(|id| p.item(id).is_some_and(|i| i.kind != ItemKind::Root) && !p.in_trash(id))
-            .cloned()
-            .collect();
+        let ids: Vec<ItemId> = ids.iter().filter(|id| p.is_collectible(id)).cloned().collect();
         if ids.is_empty() {
             return;
         }
@@ -1161,12 +1157,6 @@ impl TreeView {
         self.expansion_changed(cx);
     }
 
-    fn on_cursor(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &ItemId, &mut Context<Self>)) {
-        if let Some(s) = self.cursor.clone() {
-            f(self, &s, cx);
-        }
-    }
-
     fn set_meta(&mut self, ids: &[ItemId], change: MetaChange, cx: &mut Context<Self>) {
         if let Err(e) = self.command(cx, |p| p.set_meta(ids, change)) {
             self.refused(e, cx);
@@ -1183,11 +1173,7 @@ impl TreeView {
         let (name, collectible): (String, Vec<ItemId>) = {
             let p = self.project.read(cx).project();
             let name = p.collection(col_id).map(|c| c.name.clone()).unwrap_or_default();
-            let items = ids
-                .iter()
-                .filter(|id| p.item(id).is_some_and(|i| i.kind != ItemKind::Root) && !p.in_trash(id))
-                .cloned()
-                .collect();
+            let items = ids.iter().filter(|id| p.is_collectible(id)).cloned().collect();
             (name, items)
         };
         if collectible.is_empty() {
@@ -1211,11 +1197,7 @@ impl TreeView {
         let base = cx.t("collection.new_name");
         let (name, collectible): (String, Vec<ItemId>) = {
             let p = self.project.read(cx).project();
-            let items: Vec<ItemId> = ids
-                .iter()
-                .filter(|id| p.item(id).is_some_and(|i| i.kind != ItemKind::Root) && !p.in_trash(id))
-                .cloned()
-                .collect();
+            let items: Vec<ItemId> = ids.iter().filter(|id| p.is_collectible(id)).cloned().collect();
             let existing: HashSet<&str> = p.collections().iter().map(|c| c.name.as_str()).collect();
             let name = if !existing.contains(base.as_str()) {
                 base
@@ -1586,16 +1568,6 @@ impl TreeView {
     }
 }
 
-fn act(
-    tree: &WeakEntity<TreeView>,
-    f: impl Fn(&mut TreeView, &mut Window, &mut Context<TreeView>) + 'static,
-) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    let tree = tree.clone();
-    move |_, window, cx| {
-        let _ = tree.update(cx, |t, cx| f(t, window, cx));
-    }
-}
-
 fn context_menu(
     tree: &WeakEntity<TreeView>,
     id: &ItemId,
@@ -1659,11 +1631,7 @@ fn context_menu(
     let status_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
     let panes: Vec<String> = t.read(cx).panes.as_ref().map(|f| f(cx)).unwrap_or_default();
     let dir = p.item_dir(id);
-    let collectible: Vec<ItemId> = targets
-        .iter()
-        .filter(|t| p.item(t).is_some_and(|i| i.kind != ItemKind::Root) && !p.in_trash(t))
-        .cloned()
-        .collect();
+    let collectible: Vec<ItemId> = targets.iter().filter(|t| p.is_collectible(t)).cloned().collect();
     let manuals: Vec<(String, String, Option<gpui_kit::Hsla>)> = p
         .collections()
         .iter()
@@ -2010,7 +1978,9 @@ impl Render for TreeView {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|this, _: &TreeRename, window, cx| {
-                this.on_cursor(cx, |this, s, cx| this.start_rename(s, window, cx))
+                if let Some(s) = this.cursor.clone() {
+                    this.start_rename(&s, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &TreeTrash, _, cx| {
                 let ids = this.selection(cx);

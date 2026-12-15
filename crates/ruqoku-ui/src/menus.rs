@@ -13,11 +13,6 @@ use crate::actions::*;
 enum Entry {
     Command {
         label_key: &'static str,
-        #[cfg_attr(
-            target_os = "macos",
-            allow(dead_code, reason = "macOS's menu bar shows shortcuts itself; only the in-window menu reads it")
-        )]
-        cmd_id: &'static str,
         action: fn() -> Box<dyn Action>,
         os_action: Option<OsAction>,
         checked: Option<fn(&App) -> bool>,
@@ -35,26 +30,16 @@ struct TopMenu {
     items: &'static [Entry],
 }
 
-const fn cmd(label_key: &'static str, cmd_id: &'static str, action: fn() -> Box<dyn Action>) -> Entry {
-    Entry::Command { label_key, cmd_id, action, os_action: None, checked: None }
+const fn cmd(label_key: &'static str, action: fn() -> Box<dyn Action>) -> Entry {
+    Entry::Command { label_key, action, os_action: None, checked: None }
 }
 
-const fn os_cmd(
-    label_key: &'static str,
-    cmd_id: &'static str,
-    action: fn() -> Box<dyn Action>,
-    os_action: OsAction,
-) -> Entry {
-    Entry::Command { label_key, cmd_id, action, os_action: Some(os_action), checked: None }
+const fn os_cmd(label_key: &'static str, action: fn() -> Box<dyn Action>, os_action: OsAction) -> Entry {
+    Entry::Command { label_key, action, os_action: Some(os_action), checked: None }
 }
 
-const fn toggle_cmd(
-    label_key: &'static str,
-    cmd_id: &'static str,
-    action: fn() -> Box<dyn Action>,
-    checked: fn(&App) -> bool,
-) -> Entry {
-    Entry::Command { label_key, cmd_id, action, os_action: None, checked: Some(checked) }
+const fn toggle_cmd(label_key: &'static str, action: fn() -> Box<dyn Action>, checked: fn(&App) -> bool) -> Entry {
+    Entry::Command { label_key, action, os_action: None, checked: Some(checked) }
 }
 
 fn typewriter_on(cx: &App) -> bool {
@@ -66,138 +51,138 @@ fn invisibles_on(cx: &App) -> bool {
 }
 
 const COPY_AS_ITEMS: &[Entry] = &[
-    cmd("cmd.copy_kakuyomu", "ruqoku::CopyKakuyomu", || Box::new(CopyKakuyomu)),
-    cmd("cmd.copy_narou", "ruqoku::CopyNarou", || Box::new(CopyNarou)),
-    cmd("cmd.copy_plain_readings", "ruqoku::CopyPlainReadings", || Box::new(CopyPlainReadings)),
-    cmd("cmd.copy_plain_text", "ruqoku::CopyPlainText", || Box::new(CopyPlainText)),
+    cmd("cmd.copy_kakuyomu", || Box::new(CopyKakuyomu)),
+    cmd("cmd.copy_narou", || Box::new(CopyNarou)),
+    cmd("cmd.copy_plain_readings", || Box::new(CopyPlainReadings)),
+    cmd("cmd.copy_plain_text", || Box::new(CopyPlainText)),
 ];
 
 const FILE_ITEMS: &[Entry] = &[
-    cmd("cmd.new_project", "ruqoku::NewProject", || Box::new(NewProject)),
-    cmd("cmd.open_project", "ruqoku::OpenProject", || Box::new(OpenProject)),
+    cmd("cmd.new_project", || Box::new(NewProject)),
+    cmd("cmd.open_project", || Box::new(OpenProject)),
     Entry::Recent,
     Entry::Separator,
-    cmd("cmd.new_document", "ruqoku::NewDocument", || Box::new(NewDocument)),
-    cmd("cmd.new_folder", "ruqoku::NewFolder", || Box::new(NewFolder)),
+    cmd("cmd.new_document", || Box::new(NewDocument)),
+    cmd("cmd.new_folder", || Box::new(NewFolder)),
     Entry::Separator,
-    cmd("cmd.import_text_files", "ruqoku::ImportTextFiles", || Box::new(ImportTextFiles)),
-    cmd("cmd.import_image", "ruqoku::ImportImage", || Box::new(ImportImage)),
-    cmd("cmd.link_image", "ruqoku::LinkImage", || Box::new(LinkImage)),
-    cmd("cmd.add_web_page", "ruqoku::AddWebPage", || Box::new(AddWebPage)),
-    cmd("cmd.export", "ruqoku::Export", || Box::new(Export)),
-    cmd("cmd.copy_for_posting", "ruqoku::CopyForPosting", || Box::new(CopyForPosting)),
+    cmd("cmd.import_text_files", || Box::new(ImportTextFiles)),
+    cmd("cmd.import_image", || Box::new(ImportImage)),
+    cmd("cmd.link_image", || Box::new(LinkImage)),
+    cmd("cmd.add_web_page", || Box::new(AddWebPage)),
+    cmd("cmd.export", || Box::new(Export)),
+    cmd("cmd.copy_for_posting", || Box::new(CopyForPosting)),
     Entry::Submenu { label_key: "menu.copy_as", items: COPY_AS_ITEMS },
     Entry::Separator,
-    cmd("cmd.save_now", "ruqoku::SaveNow", || Box::new(SaveNow)),
-    cmd("cmd.take_snapshot", "ruqoku::TakeSnapshot", || Box::new(TakeSnapshot)),
-    cmd("cmd.take_snapshot_titled", "ruqoku::TakeSnapshotTitled", || Box::new(TakeSnapshotTitled)),
+    cmd("cmd.save_now", || Box::new(SaveNow)),
+    cmd("cmd.take_snapshot", || Box::new(TakeSnapshot)),
+    cmd("cmd.take_snapshot_titled", || Box::new(TakeSnapshotTitled)),
     Entry::Separator,
-    cmd("cmd.open_settings", "ruqoku::OpenSettings", || Box::new(OpenSettings)),
-    cmd("cmd.close_project", "ruqoku::CloseProject", || Box::new(CloseProject)),
-    cmd("cmd.quit", "ruqoku::Quit", || Box::new(Quit)),
+    cmd("cmd.open_settings", || Box::new(OpenSettings)),
+    cmd("cmd.close_project", || Box::new(CloseProject)),
+    cmd("cmd.quit", || Box::new(Quit)),
 ];
 
 const EDIT_ITEMS: &[Entry] = &[
-    os_cmd("cmd.undo", "rq_editor::Undo", || Box::new(ed::Undo), OsAction::Undo),
-    os_cmd("cmd.redo", "rq_editor::Redo", || Box::new(ed::Redo), OsAction::Redo),
+    os_cmd("cmd.undo", || Box::new(ed::Undo), OsAction::Undo),
+    os_cmd("cmd.redo", || Box::new(ed::Redo), OsAction::Redo),
     Entry::Separator,
-    os_cmd("cmd.cut", "rq_editor::Cut", || Box::new(ed::Cut), OsAction::Cut),
-    os_cmd("cmd.copy", "rq_editor::Copy", || Box::new(ed::Copy), OsAction::Copy),
-    os_cmd("cmd.paste", "rq_editor::Paste", || Box::new(ed::Paste), OsAction::Paste),
-    cmd("cmd.paste_without_assists", "rq_editor::PasteWithoutAssists", || Box::new(ed::PasteWithoutAssists)),
-    cmd("cmd.copy_plain_reading", "rq_editor::CopyPlainReading", || Box::new(ed::CopyPlainReading)),
-    os_cmd("cmd.select_all", "rq_editor::SelectAll", || Box::new(ed::SelectAll), OsAction::SelectAll),
+    os_cmd("cmd.cut", || Box::new(ed::Cut), OsAction::Cut),
+    os_cmd("cmd.copy", || Box::new(ed::Copy), OsAction::Copy),
+    os_cmd("cmd.paste", || Box::new(ed::Paste), OsAction::Paste),
+    cmd("cmd.paste_without_assists", || Box::new(ed::PasteWithoutAssists)),
+    cmd("cmd.copy_plain_reading", || Box::new(ed::CopyPlainReading)),
+    os_cmd("cmd.select_all", || Box::new(ed::SelectAll), OsAction::SelectAll),
     Entry::Separator,
-    cmd("cmd.find", "ruqoku::Find", || Box::new(Find)),
-    cmd("cmd.replace", "ruqoku::Replace", || Box::new(Replace)),
-    cmd("cmd.find_next", "ruqoku::FindNext", || Box::new(FindNext)),
-    cmd("cmd.find_previous", "ruqoku::FindPrevious", || Box::new(FindPrevious)),
-    cmd("cmd.find_in_project", "ruqoku::FindInProject", || Box::new(FindInProject)),
+    cmd("cmd.find", || Box::new(Find)),
+    cmd("cmd.replace", || Box::new(Replace)),
+    cmd("cmd.find_next", || Box::new(FindNext)),
+    cmd("cmd.find_previous", || Box::new(FindPrevious)),
+    cmd("cmd.find_in_project", || Box::new(FindInProject)),
     Entry::Separator,
-    cmd("cmd.ruby", "rq_editor::Ruby", || Box::new(ed::Ruby)),
-    cmd("cmd.emphasis", "rq_editor::Emphasis", || Box::new(ed::Emphasis)),
-    cmd("cmd.format_indentation", "rq_editor::FormatIndentation", || Box::new(ed::FormatIndentation)),
-    cmd("cmd.quick_fix", "rq_editor::QuickFix", || Box::new(ed::QuickFix)),
+    cmd("cmd.ruby", || Box::new(ed::Ruby)),
+    cmd("cmd.emphasis", || Box::new(ed::Emphasis)),
+    cmd("cmd.format_indentation", || Box::new(ed::FormatIndentation)),
+    cmd("cmd.quick_fix", || Box::new(ed::QuickFix)),
 ];
 
 const VIEW_ITEMS: &[Entry] = &[
-    cmd("cmd.toggle_continuous", "ruqoku::ToggleContinuous", || Box::new(ToggleContinuous)),
-    cmd("cmd.view_cards", "ruqoku::ViewCards", || Box::new(ViewCards)),
-    cmd("cmd.view_outline", "ruqoku::ViewOutline", || Box::new(ViewOutline)),
-    cmd("cmd.toggle_writing_mode", "rq_editor::ToggleWritingMode", || Box::new(ed::ToggleWritingMode)),
+    cmd("cmd.toggle_continuous", || Box::new(ToggleContinuous)),
+    cmd("cmd.view_cards", || Box::new(ViewCards)),
+    cmd("cmd.view_outline", || Box::new(ViewOutline)),
+    cmd("cmd.toggle_writing_mode", || Box::new(ed::ToggleWritingMode)),
     Entry::Separator,
-    cmd("cmd.toggle_tree", "ruqoku::ToggleTree", || Box::new(ToggleTree)),
-    cmd("cmd.show_collections", "ruqoku::ShowCollections", || Box::new(ShowCollections)),
-    cmd("cmd.toggle_inspector", "ruqoku::ToggleInspector", || Box::new(ToggleInspector)),
+    cmd("cmd.toggle_tree", || Box::new(ToggleTree)),
+    cmd("cmd.show_collections", || Box::new(ShowCollections)),
+    cmd("cmd.toggle_inspector", || Box::new(ToggleInspector)),
     Entry::Separator,
-    cmd("cmd.split_right", "ruqoku::SplitRight", || Box::new(SplitRight)),
-    cmd("cmd.split_down", "ruqoku::SplitDown", || Box::new(SplitDown)),
-    cmd("cmd.close_pane", "ruqoku::ClosePane", || Box::new(ClosePane)),
-    cmd("cmd.toggle_lock_pane", "ruqoku::ToggleLockPane", || Box::new(ToggleLockPane)),
+    cmd("cmd.split_right", || Box::new(SplitRight)),
+    cmd("cmd.split_down", || Box::new(SplitDown)),
+    cmd("cmd.close_pane", || Box::new(ClosePane)),
+    cmd("cmd.toggle_lock_pane", || Box::new(ToggleLockPane)),
     Entry::Separator,
-    cmd("cmd.toggle_focus_mode", "ruqoku::ToggleFocusMode", || Box::new(ToggleFocusMode)),
+    cmd("cmd.toggle_focus_mode", || Box::new(ToggleFocusMode)),
     Entry::Separator,
-    cmd("cmd.zoom_in", "rq_editor::ZoomIn", || Box::new(ed::ZoomIn)),
-    cmd("cmd.zoom_out", "rq_editor::ZoomOut", || Box::new(ed::ZoomOut)),
-    cmd("cmd.zoom_reset", "rq_editor::ZoomReset", || Box::new(ed::ZoomReset)),
+    cmd("cmd.zoom_in", || Box::new(ed::ZoomIn)),
+    cmd("cmd.zoom_out", || Box::new(ed::ZoomOut)),
+    cmd("cmd.zoom_reset", || Box::new(ed::ZoomReset)),
     Entry::Separator,
-    toggle_cmd("cmd.toggle_typewriter", "ruqoku::ToggleTypewriterScrolling", || Box::new(ToggleTypewriterScrolling), typewriter_on),
-    toggle_cmd("cmd.toggle_invisibles", "ruqoku::ToggleInvisibleCharacters", || Box::new(ToggleInvisibleCharacters), invisibles_on),
+    toggle_cmd("cmd.toggle_typewriter", || Box::new(ToggleTypewriterScrolling), typewriter_on),
+    toggle_cmd("cmd.toggle_invisibles", || Box::new(ToggleInvisibleCharacters), invisibles_on),
     Entry::Separator,
-    cmd("cmd.quick_open", "ruqoku::QuickOpen", || Box::new(QuickOpen)),
-    cmd("cmd.command_palette", "ruqoku::CommandPalette", || Box::new(CommandPalette)),
+    cmd("cmd.quick_open", || Box::new(QuickOpen)),
+    cmd("cmd.command_palette", || Box::new(CommandPalette)),
 ];
 
 const DOCUMENT_ITEMS: &[Entry] = &[
-    cmd("cmd.take_snapshot", "ruqoku::TakeSnapshot", || Box::new(TakeSnapshot)),
-    cmd("cmd.take_snapshot_titled", "ruqoku::TakeSnapshotTitled", || Box::new(TakeSnapshotTitled)),
-    cmd("cmd.open_snapshots", "ruqoku::OpenSnapshots", || Box::new(OpenSnapshots)),
-    cmd("cmd.next_change", "ruqoku::NextChange", || Box::new(NextChange)),
-    cmd("cmd.previous_change", "ruqoku::PreviousChange", || Box::new(PreviousChange)),
-    cmd("cmd.other_version", "ruqoku::OtherVersion", || Box::new(OtherVersion)),
-    cmd("cmd.toggle_side_by_side", "ruqoku::ToggleSideBySide", || Box::new(ToggleSideBySide)),
+    cmd("cmd.take_snapshot", || Box::new(TakeSnapshot)),
+    cmd("cmd.take_snapshot_titled", || Box::new(TakeSnapshotTitled)),
+    cmd("cmd.open_snapshots", || Box::new(OpenSnapshots)),
+    cmd("cmd.next_change", || Box::new(NextChange)),
+    cmd("cmd.previous_change", || Box::new(PreviousChange)),
+    cmd("cmd.other_version", || Box::new(OtherVersion)),
+    cmd("cmd.toggle_side_by_side", || Box::new(ToggleSideBySide)),
     Entry::Separator,
-    cmd("cmd.split_at_caret", "ruqoku::SplitAtCaret", || Box::new(SplitAtCaret)),
-    cmd("cmd.split_with_title", "ruqoku::SplitWithTitle", || Box::new(SplitWithTitle)),
-    cmd("cmd.merge", "ruqoku::Merge", || Box::new(Merge)),
+    cmd("cmd.split_at_caret", || Box::new(SplitAtCaret)),
+    cmd("cmd.split_with_title", || Box::new(SplitWithTitle)),
+    cmd("cmd.merge", || Box::new(Merge)),
     Entry::Separator,
-    cmd("cmd.duplicate", "ruqoku::Duplicate", || Box::new(Duplicate)),
-    cmd("cmd.convert_item", "ruqoku::ConvertItem", || Box::new(ConvertItem)),
-    cmd("cmd.toggle_lock_document", "ruqoku::ToggleLockDocument", || Box::new(ToggleLockDocument)),
-    cmd("cmd.tree_trash", "ruqoku::TreeTrash", || Box::new(TreeTrash)),
+    cmd("cmd.duplicate", || Box::new(Duplicate)),
+    cmd("cmd.convert_item", || Box::new(ConvertItem)),
+    cmd("cmd.toggle_lock_document", || Box::new(ToggleLockDocument)),
+    cmd("cmd.tree_trash", || Box::new(TreeTrash)),
 ];
 
 const PROJECT_ITEMS: &[Entry] = &[
-    cmd("cmd.open_project_settings", "ruqoku::OpenProjectSettings", || Box::new(OpenProjectSettings)),
-    cmd("cmd.open_targets", "ruqoku::OpenTargets", || Box::new(OpenTargets)),
-    cmd("cmd.open_statistics", "ruqoku::OpenStatistics", || Box::new(OpenStatistics)),
-    cmd("cmd.open_writing_history", "ruqoku::OpenWritingHistory", || Box::new(OpenWritingHistory)),
-    cmd("cmd.reset_session", "ruqoku::ResetSession", || Box::new(ResetSession)),
-    cmd("cmd.open_snapshots", "ruqoku::OpenSnapshots", || Box::new(OpenSnapshots)),
+    cmd("cmd.open_project_settings", || Box::new(OpenProjectSettings)),
+    cmd("cmd.open_targets", || Box::new(OpenTargets)),
+    cmd("cmd.open_statistics", || Box::new(OpenStatistics)),
+    cmd("cmd.open_writing_history", || Box::new(OpenWritingHistory)),
+    cmd("cmd.reset_session", || Box::new(ResetSession)),
+    cmd("cmd.open_snapshots", || Box::new(OpenSnapshots)),
     Entry::Separator,
-    cmd("cmd.empty_trash", "ruqoku::EmptyTrash", || Box::new(EmptyTrash)),
+    cmd("cmd.empty_trash", || Box::new(EmptyTrash)),
 ];
 
 const WINDOW_ITEMS: &[Entry] = &[
-    cmd("cmd.focus_pane_left", "ruqoku::FocusPaneLeft", || Box::new(FocusPaneLeft)),
-    cmd("cmd.focus_pane_right", "ruqoku::FocusPaneRight", || Box::new(FocusPaneRight)),
-    cmd("cmd.focus_pane_up", "ruqoku::FocusPaneUp", || Box::new(FocusPaneUp)),
-    cmd("cmd.focus_pane_down", "ruqoku::FocusPaneDown", || Box::new(FocusPaneDown)),
-    cmd("cmd.swap_pane_left", "ruqoku::SwapPaneLeft", || Box::new(SwapPaneLeft)),
-    cmd("cmd.swap_pane_right", "ruqoku::SwapPaneRight", || Box::new(SwapPaneRight)),
-    cmd("cmd.swap_pane_up", "ruqoku::SwapPaneUp", || Box::new(SwapPaneUp)),
-    cmd("cmd.swap_pane_down", "ruqoku::SwapPaneDown", || Box::new(SwapPaneDown)),
+    cmd("cmd.focus_pane_left", || Box::new(FocusPaneLeft)),
+    cmd("cmd.focus_pane_right", || Box::new(FocusPaneRight)),
+    cmd("cmd.focus_pane_up", || Box::new(FocusPaneUp)),
+    cmd("cmd.focus_pane_down", || Box::new(FocusPaneDown)),
+    cmd("cmd.swap_pane_left", || Box::new(SwapPaneLeft)),
+    cmd("cmd.swap_pane_right", || Box::new(SwapPaneRight)),
+    cmd("cmd.swap_pane_up", || Box::new(SwapPaneUp)),
+    cmd("cmd.swap_pane_down", || Box::new(SwapPaneDown)),
     Entry::Separator,
-    cmd("cmd.go_back", "ruqoku::GoBack", || Box::new(GoBack)),
-    cmd("cmd.go_forward", "ruqoku::GoForward", || Box::new(GoForward)),
-    cmd("cmd.previous_document", "ruqoku::PreviousDocument", || Box::new(PreviousDocument)),
-    cmd("cmd.next_document", "ruqoku::NextDocument", || Box::new(NextDocument)),
+    cmd("cmd.go_back", || Box::new(GoBack)),
+    cmd("cmd.go_forward", || Box::new(GoForward)),
+    cmd("cmd.previous_document", || Box::new(PreviousDocument)),
+    cmd("cmd.next_document", || Box::new(NextDocument)),
 ];
 
 const HELP_ITEMS: &[Entry] = &[
-    cmd("cmd.guide", "ruqoku::UserGuide", || Box::new(UserGuide)),
-    cmd("cmd.open_keyboard_shortcuts", "ruqoku::OpenKeyboardShortcuts", || Box::new(OpenKeyboardShortcuts)),
-    cmd("cmd.about", "ruqoku::About", || Box::new(About)),
+    cmd("cmd.guide", || Box::new(UserGuide)),
+    cmd("cmd.open_keyboard_shortcuts", || Box::new(OpenKeyboardShortcuts)),
+    cmd("cmd.about", || Box::new(About)),
 ];
 
 const TOP_MENUS: &[TopMenu] = &[
@@ -483,8 +468,9 @@ mod popup {
         let lang = cx.lang();
         for entry in entries {
             match entry {
-                Entry::Command { label_key, cmd_id, action, checked, .. } => {
-                    let mut item = widgets::menu_item(lang.t(label_key), cmd_id, cx).action((action)());
+                Entry::Command { label_key, action, checked, .. } => {
+                    let action = (action)();
+                    let mut item = widgets::menu_item(lang.t(label_key), action.name(), cx).action(action);
                     if let Some(f) = checked {
                         item = item.checked(f(cx));
                     }

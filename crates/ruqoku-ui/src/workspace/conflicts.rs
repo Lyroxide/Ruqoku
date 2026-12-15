@@ -285,6 +285,12 @@ impl Workspace {
         self.recovery.iter().map(|(r, d)| (&r.id, d)).collect()
     }
 
+    fn close_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.compare = None;
+        self.restore_focus(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn render_compare(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cmp = self.compare.as_ref()?;
         let lang = cx.lang();
@@ -316,13 +322,13 @@ impl Workspace {
                     })),
             )
             .child(div().flex_1())
-            .child(widgets::button("compare-close").ghost().small().label(lang.t("conflict.close")).on_click(cx.listener(
-                |ws, _, window, cx| {
-                    ws.compare = None;
-                    ws.restore_focus(window, cx);
-                    cx.notify();
-                },
-            )));
+            .child(
+                widgets::button("compare-close")
+                    .ghost()
+                    .small()
+                    .label(lang.t("conflict.close"))
+                    .on_click(cx.listener(|ws, _, window, cx| ws.close_conflict(window, cx))),
+            );
         let content = div()
             .flex()
             .flex_col()
@@ -337,27 +343,15 @@ impl Workspace {
             .key_context(CHOOSER)
             .track_focus(&focus)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| keep_keyboard_in(&focus_panel, window, cx))
-            .on_action(cx.listener(|ws, _: &ChooserCancel, window, cx| {
-                ws.compare = None;
-                ws.restore_focus(window, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &Escape, window, cx| {
-                ws.compare = None;
-                ws.restore_focus(window, cx);
-                cx.notify();
-            }));
+            .on_action(cx.listener(|ws, _: &ChooserCancel, window, cx| ws.close_conflict(window, cx)))
+            .on_action(cx.listener(|ws, _: &Escape, window, cx| ws.close_conflict(window, cx)));
         Some(
             widgets::modal(
                 "compare-backdrop",
                 widgets::MODAL_TOP,
                 true,
                 true,
-                cx.listener(|ws, _, window, cx| {
-                    ws.compare = None;
-                    ws.restore_focus(window, cx);
-                    cx.notify();
-                }),
+                cx.listener(|ws, _, window, cx| ws.close_conflict(window, cx)),
                 panel,
             )
             .into_any_element(),

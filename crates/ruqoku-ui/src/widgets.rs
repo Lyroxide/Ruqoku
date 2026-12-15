@@ -4,10 +4,10 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, Bounds, Context, Div, ElementId, Entity, FontWeight, Global, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton, PromptLevel, Render, RenderOnce, Rgba,
-    Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window,
-    deferred, div, prelude::*, px, relative,
+    AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Global, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton, PromptLevel,
+    Render, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
+    Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px, relative,
 };
 
 use std::time::Instant;
@@ -16,7 +16,7 @@ use gpui_kit::base::{TooltipDefaults, TooltipPositioner};
 use gpui_kit::component::tooltip::Tooltip;
 use ruqoku_core::i18n;
 use ruqoku_core::keymap::{Keys, Platform};
-use ruqoku_core::project::MetaChange;
+use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue, MetaChange};
 use ruqoku_core::targets::{TargetStatus, Weekday};
 pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
 use ruqoku_editor::keymap::ActiveKeymap;
@@ -229,6 +229,18 @@ fn capitals_shift(inner: f32, cap: f32, ascent: f32, descent: f32, scale: f32) -
     let drawn = round(((inner - ascent - descent) / 2.0 + ascent) * scale);
     let centred = round((inner * scale + (cap * scale).ceil()) / 2.0);
     (centred - drawn) / scale
+}
+
+/// A click handler, as a menu item takes, that runs `f` on `view` while it
+/// lives.
+pub fn act<V: 'static>(
+    view: &WeakEntity<V>,
+    f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let view = view.clone();
+    move |_, window, cx| {
+        let _ = view.update(cx, |v, cx| f(v, window, cx));
+    }
 }
 
 /// A popup menu item showing `label` and, when bound, the live shortcut for
@@ -1244,6 +1256,22 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
         fill.w(px(0.0))
     };
     track.child(fill)
+}
+
+/// A custom field's value as typed in its input: `Some(None)` when the input
+/// is blank and `None` when it does not parse. Text keeps what was typed;
+/// a number or a date is read trimmed.
+pub fn parse_custom_input(t: CustomFieldType, raw: &str) -> Option<Option<CustomValue>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(None);
+    }
+    match t {
+        CustomFieldType::Text => Some(Some(CustomValue::Text(raw.to_string()))),
+        CustomFieldType::Number => CustomNumber::parse(trimmed).map(|n| Some(CustomValue::Number(n))),
+        CustomFieldType::Date => ruqoku_core::timestamp::parse_day(trimmed).map(|d| Some(CustomValue::Date(d))),
+        CustomFieldType::Checkbox | CustomFieldType::Choice => None,
+    }
 }
 
 /// Parses a non-negative integer from user input, accepting ASCII or full-width digits

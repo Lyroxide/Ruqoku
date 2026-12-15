@@ -18,8 +18,8 @@ use gpui_kit::{
 
 use ruqoku_core::i18n;
 use ruqoku_core::project::{
-    CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomValue, Item, ItemId, ItemKind, MetaChange,
-    Project, SnapshotId, SnapshotInfo, SnapshotKind, StoreError, TextKind, ValueKind, display_title,
+    CustomField, CustomFieldKind, CustomFieldType, CustomValue, Item, ItemId, ItemKind, MetaChange, Project,
+    SnapshotId, SnapshotInfo, SnapshotKind, StoreError, TextKind, display_title,
 };
 use ruqoku_core::targets::{DocumentTarget, TargetStatus};
 use ruqoku_core::timestamp::{self, Day, Month, Timestamp};
@@ -316,33 +316,10 @@ impl Inspector {
         else {
             return;
         };
-        let parsed: Option<Option<CustomValue>> = match field_type {
-            CustomFieldType::Text => {
-                if raw.trim().is_empty() {
-                    Some(None)
-                } else {
-                    Some(Some(CustomValue::Text(raw.clone())))
-                }
-            }
-            CustomFieldType::Number => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    Some(None)
-                } else {
-                    CustomNumber::parse(trimmed).map(|n| Some(CustomValue::Number(n)))
-                }
-            }
-            CustomFieldType::Date => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    Some(None)
-                } else {
-                    timestamp::parse_day(trimmed).map(|d| Some(CustomValue::Date(d)))
-                }
-            }
-            CustomFieldType::Checkbox | CustomFieldType::Choice => return,
-        };
-        let Some(value) = parsed else {
+        if matches!(field_type, CustomFieldType::Checkbox | CustomFieldType::Choice) {
+            return;
+        }
+        let Some(value) = widgets::parse_custom_input(field_type, &raw) else {
             self.sync_custom_inputs(false, window, cx);
             return;
         };
@@ -687,15 +664,7 @@ impl Inspector {
         if name.is_empty() {
             return;
         }
-        let existing =
-            self.project.read(cx).project().manifest().value_named(ValueKind::Keyword, &name).map(str::to_string);
-        let id = match existing {
-            Some(id) => id,
-            None => {
-                let color = self.project.read(cx).project().manifest().fresh_color(ValueKind::Keyword);
-                self.project.update(cx, |m, cx| m.add_value(ValueKind::Keyword, &name, color, cx))
-            }
-        };
+        let id = self.project.update(cx, |m, cx| m.keyword_named(&name, cx));
         self.add_keyword(id, window, cx);
     }
 

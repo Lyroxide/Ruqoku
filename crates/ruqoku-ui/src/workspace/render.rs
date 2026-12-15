@@ -16,7 +16,7 @@ use ruqoku_core::save_queue::SaveStatus;
 use ruqoku_core::layout::{self, Node};
 use ruqoku_core::keymap::{Keys, Platform};
 use ruqoku_core::targets::TargetStatus;
-use ruqoku_core::workspace::WorkspaceState;
+use ruqoku_core::workspace::{ViewKind, WorkspaceState};
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
@@ -344,7 +344,7 @@ impl Workspace {
     /// The session's characters, and its progress to the session target.
     pub(super) fn session_readout(&mut self, c: &Chrome, cx: &mut Context<Self>) -> (String, Option<gpui_kit::Div>) {
         let lang = cx.lang();
-        let session_count = self.project.read(cx).session_count(cx);
+        let session_count = self.project.read(cx).session_count();
         let session_target = self.project.update(cx, |p, cx| p.effective_session_target(cx)).filter(|&t| t > 0);
         match session_target {
             Some(goal) => (
@@ -635,8 +635,8 @@ impl Render for Workspace {
                 ws.toggle_lock(&items, cx);
             }))
             .on_action(cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.toggle_continuous(w, cx)))
-            .on_action(cx.listener(|ws, _: &ViewCards, w, cx| ws.view_cards(w, cx)))
-            .on_action(cx.listener(|ws, _: &ViewOutline, w, cx| ws.view_outline(w, cx)))
+            .on_action(cx.listener(|ws, _: &ViewCards, w, cx| ws.view_board(ViewKind::Cards, w, cx)))
+            .on_action(cx.listener(|ws, _: &ViewOutline, w, cx| ws.view_board(ViewKind::Outline, w, cx)))
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
             .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))
             .on_action(cx.listener(|ws, _: &Find, w, cx| ws.find(false, w, cx)))

@@ -15,7 +15,7 @@ use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_core::images::ImageError;
 use ruqoku_core::project::{
-    BodyFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason, Repair, Scan,
+    Body, BodyFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason, Repair, Scan,
     Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef, display_title,
 };
 use ruqoku_core::save_queue::{SaveQueue, WriteError};
@@ -209,34 +209,6 @@ impl Daily {
     }
 }
 
-/// Whether the appends a closing project waits for are done, and who waits.
-#[derive(Default)]
-struct Done(std::sync::Mutex<(bool, Option<std::task::Waker>)>);
-
-impl Done {
-    fn poll(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
-        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if s.0 {
-            return std::task::Poll::Ready(());
-        }
-        s.1 = Some(cx.waker().clone());
-        std::task::Poll::Pending
-    }
-}
-
-/// Marks the appends done when they end, or are dropped with the project.
-struct SetOnDrop(Arc<Done>);
-
-impl Drop for SetOnDrop {
-    fn drop(&mut self) {
-        let mut s = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
-        s.0 = true;
-        if let Some(w) = s.1.take() {
-            w.wake();
-        }
-    }
-}
-
 impl EventEmitter<ProjectEvent> for ProjectModel {}
 
 impl ProjectModel {
@@ -398,6 +370,17 @@ impl ProjectModel {
         self.values(cx, |p| p.add_value(kind, name, color))
     }
 
+    /// The id of the keyword called `name`, added in a fresh colour when
+    /// there is none.
+    pub fn keyword_named(&mut self, name: &str, cx: &mut Context<Self>) -> String {
+        let manifest = self.project.manifest();
+        if let Some(id) = manifest.value_named(ValueKind::Keyword, name) {
+            return id.to_string();
+        }
+        let color = manifest.fresh_color(ValueKind::Keyword);
+        self.add_value(ValueKind::Keyword, name, color, cx)
+    }
+
     /// Changes the project's labels, statuses or keywords: those that
     /// change only the manifest leave the item revision as it was, so
     /// whoever shows them is told here.
@@ -466,7 +449,7 @@ impl ProjectModel {
         &self.session
     }
 
-    pub fn session_count(&self, _cx: &App) -> i64 {
+    pub fn session_count(&self) -> i64 {
         self.session.manuscript_net().no_whitespace
     }
 
@@ -524,7 +507,7 @@ impl ProjectModel {
         } else {
             // The daily amount changed with the day: one the kept session already meets is no crossing.
             let target = self.effective_session_target(cx).filter(|&t| t > 0);
-            self.notice_tracker.seed_session(self.session_count(cx), target);
+            self.notice_tracker.seed_session(self.session_count(), target);
         }
         cx.notify();
         restarted
@@ -616,14 +599,17 @@ impl ProjectModel {
     /// Appends after it still follow them, should the close be called off.
     pub fn finish_history(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.record_history(cx);
-        let done = Arc::new(Done::default());
-        let set = SetOnDrop(done.clone());
+        // The receiver wakes once the sender is gone: when the appends end,
+        // or when they are dropped with the project.
+        let (set, done) = async_channel::bounded::<()>(1);
         let previous = std::mem::replace(&mut self.history_write, Task::ready(()));
         self.history_write = cx.spawn(async move |_, _| {
             previous.await;
             drop(set);
         });
-        cx.background_spawn(std::future::poll_fn(move |cx| done.poll(cx)))
+        cx.background_spawn(async move {
+            let _ = done.recv().await;
+        })
     }
 
     /// The writing history, read on the background executor, with
@@ -661,7 +647,7 @@ impl ProjectModel {
     fn reseed_project_targets(&mut self, cx: &App) {
         self.reseed_manuscript_if_complete(cx);
         let sess_target = self.effective_session_target(cx).filter(|&t| t > 0);
-        let sess_count = self.session_count(cx);
+        let sess_count = self.session_count();
         self.notice_tracker.seed_session(sess_count, sess_target);
     }
 
@@ -669,47 +655,13 @@ impl ProjectModel {
     /// background executor and [`ProjectEvent::Loaded`] tells when it is,
     /// so a manuscript of hundreds of documents never stalls the interface.
     pub fn load_doc(&mut self, id: &ItemId, cx: &mut Context<Self>) -> DocState {
-        if let Some(m) = self.docs.get(id) {
-            return DocState::Ready(m.clone());
-        }
-        if !self.loading.contains_key(id) {
-            self.next_load += 1;
-            let token = self.next_load;
-            self.loading.insert(id.clone(), token);
-            let file = self.project.body_file(id);
-            let read = cx.background_spawn(async move { file.read() });
-            let item = id.clone();
-            cx.spawn(async move |this, cx| {
-                let r = read.await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.loading.get(&item).copied() != Some(token) {
-                        return;
-                    }
-                    this.loading.remove(&item);
-                    let repairs = this.project.repairs().len();
-                    let error = match r {
-                        Ok(body) => {
-                            if !this.docs.contains_key(&item) {
-                                this.insert_doc(&item, body.doc, body.invalid_utf8, cx);
-                            }
-                            None
-                        }
-                        Err(e) => Some(e.message(cx.lang())),
-                    };
-                    if this.project.repairs().len() != repairs {
-                        cx.emit(ProjectEvent::Repaired);
-                    }
-                    cx.emit(ProjectEvent::Loaded(item, error));
-                });
-            })
-            .detach();
-        }
-        DocState::Loading
+        self.load_docs(std::slice::from_ref(id), cx).pop().map_or(DocState::Loading, |(_, state)| state)
     }
 
     /// Loads many documents in parallel on the background executor (used by the
     /// Continuous view), inserting all loaded models in one UI update and
-    /// emitting a single [`ProjectEvent::BatchLoaded`].
+    /// emitting a single [`ProjectEvent::BatchLoaded`]. A lone document read
+    /// is told by [`ProjectEvent::Loaded`].
     pub fn load_docs(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Vec<(ItemId, DocState)> {
         let mut out = Vec::with_capacity(ids.len());
         let mut to_read: Vec<(ItemId, u64, BodyFile)> = Vec::new();
@@ -732,20 +684,8 @@ impl ProjectModel {
             cx.spawn(async move |this, cx| {
                 let r = read.await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.loading.get(&item).copied() != Some(token) {
-                        return;
-                    }
-                    this.loading.remove(&item);
                     let repairs = this.project.repairs().len();
-                    let error = match r {
-                        Ok(body) => {
-                            if !this.docs.contains_key(&item) {
-                                this.insert_doc(&item, body.doc, body.invalid_utf8, cx);
-                            }
-                            None
-                        }
-                        Err(e) => Some(e.message(cx.lang())),
-                    };
+                    let Some(error) = this.take_loaded(&item, token, r, cx) else { return };
                     if this.project.repairs().len() != repairs {
                         cx.emit(ProjectEvent::Repaired);
                     }
@@ -755,31 +695,7 @@ impl ProjectModel {
             .detach();
         } else if to_read.len() > 1 {
             let read = cx.background_spawn(async move {
-                let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)).min(to_read.len());
-                let chunk_size = to_read.len().div_ceil(threads);
-                let mut chunks: Vec<Vec<(ItemId, u64, BodyFile)>> = Vec::with_capacity(threads);
-                let mut iter = to_read.into_iter();
-                loop {
-                    let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    chunks.push(chunk);
-                }
-                std::thread::scope(|s| {
-                    let handles: Vec<_> = chunks
-                        .into_iter()
-                        .map(|chunk| {
-                            s.spawn(move || {
-                                chunk
-                                    .into_iter()
-                                    .map(|(id, token, file)| (id, token, file.read()))
-                                    .collect::<Vec<_>>()
-                            })
-                        })
-                        .collect();
-                    handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect::<Vec<_>>()
-                })
+                par_map(to_read, |(id, token, file): (ItemId, u64, BodyFile)| (id, token, file.read()))
             });
             cx.spawn(async move |this, cx| {
                 let results = read.await;
@@ -787,20 +703,9 @@ impl ProjectModel {
                     let repairs = this.project.repairs().len();
                     let mut done = Vec::with_capacity(results.len());
                     for (item, token, r) in results {
-                        if this.loading.get(&item).copied() != Some(token) {
-                            continue;
+                        if let Some(error) = this.take_loaded(&item, token, r, cx) {
+                            done.push((item, error));
                         }
-                        this.loading.remove(&item);
-                        let error = match r {
-                            Ok(body) => {
-                                if !this.docs.contains_key(&item) {
-                                    this.insert_doc(&item, body.doc, body.invalid_utf8, cx);
-                                }
-                                None
-                            }
-                            Err(e) => Some(e.message(cx.lang())),
-                        };
-                        done.push((item, error));
                     }
                     if this.project.repairs().len() != repairs {
                         cx.emit(ProjectEvent::Repaired);
@@ -813,6 +718,30 @@ impl ProjectModel {
             .detach();
         }
         out
+    }
+
+    /// Takes in a document read under `token`, unless a later read of it
+    /// replaced that one: then `None`, else the read's error, if any.
+    fn take_loaded(
+        &mut self,
+        item: &ItemId,
+        token: u64,
+        r: Result<Body, ReadError>,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<String>> {
+        if self.loading.get(item).copied() != Some(token) {
+            return None;
+        }
+        self.loading.remove(item);
+        Some(match r {
+            Ok(body) => {
+                if !self.docs.contains_key(item) {
+                    self.insert_doc(item, body.doc, body.invalid_utf8, cx);
+                }
+                None
+            }
+            Err(e) => Some(e.message(cx.lang())),
+        })
     }
 
     fn insert_doc(&mut self, id: &ItemId, doc: Document, invalid_utf8: bool, cx: &mut Context<Self>) -> Entity<DocModel> {
@@ -894,7 +823,7 @@ impl ProjectModel {
         }
 
         let session_target = self.effective_session_target(cx).filter(|&t| t > 0);
-        let session_count = self.session_count(cx);
+        let session_count = self.session_count();
         if self.notice_tracker.check_session(session_count, session_target)
             && notify
             && let Some(target) = session_target
@@ -1464,24 +1393,7 @@ impl ProjectModel {
             if files.len() < 8 {
                 return files.into_iter().map(count_one).collect::<Vec<_>>();
             }
-            let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)).min(files.len());
-            let chunk_size = files.len().div_ceil(threads);
-            let mut chunks: Vec<Vec<(ItemId, BodyFile)>> = Vec::with_capacity(threads);
-            let mut iter = files.into_iter();
-            loop {
-                let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
-                if chunk.is_empty() {
-                    break;
-                }
-                chunks.push(chunk);
-            }
-            std::thread::scope(|s| {
-                let handles: Vec<_> = chunks
-                    .into_iter()
-                    .map(|chunk| s.spawn(move || chunk.into_iter().map(count_one).collect::<Vec<_>>()))
-                    .collect();
-                handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-            })
+            par_map(files, count_one)
         });
         cx.spawn(async move |this, cx| {
             let counted = read.await;
@@ -1611,19 +1523,7 @@ impl ProjectModel {
             Subject::Items(ids) => self.export_texts_of(ids, cx),
             Subject::Collection(col) => {
                 let members = self.collection_members(col, cx);
-                let mut out = Vec::new();
-                for id in members {
-                    if !self.project.in_manuscript(&id) {
-                        continue;
-                    }
-                    let Some(it) = self.project.item(&id) else { continue };
-                    if !it.kind.has_text() || !it.include_in_export {
-                        continue;
-                    }
-                    let text = self.export_text(&id, cx);
-                    out.push((id, text));
-                }
-                out
+                self.exportable(members, cx)
             }
         }
     }
@@ -1632,16 +1532,20 @@ impl ProjectModel {
     /// items in the manuscript and included in export. Open documents are
     /// taken as they are now.
     pub fn export_texts_of(&self, subject: &[ItemId], cx: &App) -> Vec<(ItemId, ExportText)> {
-        let mut out = Vec::new();
-        for id in self.project.members(subject).into_iter().filter(|id| self.project.in_manuscript(id)) {
-            let Some(it) = self.project.item(&id) else { continue };
-            if !it.kind.has_text() || !it.include_in_export {
-                continue;
-            }
-            let text = self.export_text(&id, cx);
-            out.push((id, text));
-        }
-        out
+        self.exportable(self.project.members(subject), cx)
+    }
+
+    /// The texts of `ids`, in their order, keeping only items in the
+    /// manuscript and included in export.
+    fn exportable(&self, ids: impl IntoIterator<Item = ItemId>, cx: &App) -> Vec<(ItemId, ExportText)> {
+        let p = &self.project;
+        ids.into_iter()
+            .filter(|id| p.in_manuscript(id) && p.item(id).is_some_and(|it| it.kind.has_text() && it.include_in_export))
+            .map(|id| {
+                let text = self.export_text(&id, cx);
+                (id, text)
+            })
+            .collect()
     }
 
     /// A document's text as export takes it, to read on any thread: an open
@@ -1746,11 +1650,7 @@ impl ProjectModel {
     }
 
     fn visible_search_results(&self) -> Vec<ItemId> {
-        self.search_results
-            .iter()
-            .filter(|id| self.project.item(id).is_some_and(|i| i.kind != ItemKind::Root) && !self.project.in_trash(id))
-            .cloned()
-            .collect()
+        self.search_results.iter().filter(|id| self.project.is_collectible(id)).cloned().collect()
     }
 
     fn evaluate_rule_collection(
@@ -2049,6 +1949,28 @@ fn non_trash_items(project: &Project) -> Vec<ItemId> {
 
 fn doc_plain_text(doc: &Document) -> String {
     doc.paragraphs().iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+/// Maps `f` over `items` in order, splitting them in runs over up to eight
+/// threads. `items` must not be empty.
+fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)).min(items.len());
+    let chunk_size = items.len().div_ceil(threads);
+    let mut chunks: Vec<Vec<T>> = Vec::with_capacity(threads);
+    let mut iter = items.into_iter();
+    loop {
+        let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        chunks.push(chunk);
+    }
+    let f = &f;
+    std::thread::scope(|s| {
+        let handles: Vec<_> =
+            chunks.into_iter().map(|chunk| s.spawn(move || chunk.into_iter().map(f).collect::<Vec<_>>())).collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    })
 }
 
 pub enum ExportText {

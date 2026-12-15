@@ -32,7 +32,7 @@ use crate::project::{ProjectEvent, ProjectModel, Thumb};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
-use crate::widgets;
+use crate::widgets::{self, act};
 
 use self::apply_order::OrderPreview;
 
@@ -950,11 +950,7 @@ impl CardsView {
 
     fn trash(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
-        let ids: Vec<ItemId> = ids
-            .iter()
-            .filter(|id| p.item(id).is_some_and(|i| i.kind != ItemKind::Root) && !p.in_trash(id))
-            .cloned()
-            .collect();
+        let ids: Vec<ItemId> = ids.iter().filter(|id| p.is_collectible(id)).cloned().collect();
         if ids.is_empty() {
             return;
         }
@@ -1942,16 +1938,6 @@ impl CardsView {
             .track_scroll(&self.scroll)
             .child(content)
             .into_any_element()
-    }
-}
-
-fn act(
-    view: &WeakEntity<CardsView>,
-    f: impl Fn(&mut CardsView, &mut Window, &mut Context<CardsView>) + 'static,
-) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    let view = view.clone();
-    move |_, window, cx| {
-        let _ = view.update(cx, |v, cx| f(v, window, cx));
     }
 }
 

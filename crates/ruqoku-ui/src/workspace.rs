@@ -41,7 +41,7 @@ use crate::history_dialog::{HistoryDialog, HistoryEvent};
 use crate::import_dialog::ImportDialog;
 use crate::inspector::{Inspector, InspectorEvent};
 use crate::notices::{Jump, NoticeAction, NoticeEvent, Notices};
-use crate::pane::{Pane, PaneEvent};
+use crate::pane::{Pane, PaneEvent, collection_name, is_container};
 use crate::placement;
 use crate::posting::Chooser;
 use crate::project::{ProjectEvent, ProjectModel, ReachedTarget};
@@ -480,11 +480,7 @@ impl Workspace {
                 let pane = s.pane.read(cx);
                 match pane.pane_subject() {
                     None => None,
-                    Some(Subject::Collection(col)) => match col {
-                        CollectionRef::RecentlyEdited => Some(lang.t("collection.recently_edited")),
-                        CollectionRef::SearchResults => Some(lang.t("collection.search_results")),
-                        CollectionRef::User(id) => p.collection(&id).map(|c| c.name.clone()),
-                    },
+                    Some(Subject::Collection(col)) => collection_name(&col, p, lang),
                     Some(Subject::Items(items)) => match items.as_slice() {
                         [] => None,
                         [one] => title(one),
@@ -677,9 +673,33 @@ impl Workspace {
         self.open_item(i, id, focus, true, window, cx);
     }
 
-    fn open_from_tree(&mut self, i: usize, id: &ItemId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let scrolls = cx.global::<EditorConfig>().settings().tree_click_scrolls;
-        self.open_item(i, id, focus, scrolls, window, cx);
+    /// Opens `item`, picked in the tree or the collections panel, in an
+    /// unlocked pane. A locked active pane that already shows it keeps it.
+    fn open_from_sidebar(
+        &mut self,
+        item: &ItemId,
+        focus: bool,
+        scrolls: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.project.read(cx).project().opens_in_pane(item) {
+            return;
+        }
+        let pane = self.active_pane().clone();
+        let here = {
+            let p = pane.read(cx);
+            p.is_locked() && p.subject() == std::slice::from_ref(item)
+        };
+        if here {
+            if focus {
+                pane.update(cx, |p, cx| p.focus(window, cx));
+            }
+            return;
+        }
+        let Some(i) = self.unlocked_pane(window, cx) else { return };
+        self.open_item(i, item, focus, scrolls, window, cx);
+        self.activate_pane(i, window, cx);
     }
 
     fn open_item(
@@ -776,7 +796,8 @@ impl Workspace {
 
     fn open_in_next(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(next) = self.next_unlocked(window, cx) else { return };
-        self.open_from_tree(next, id, false, window, cx);
+        let scrolls = cx.global::<EditorConfig>().settings().tree_click_scrolls;
+        self.open_item(next, id, false, scrolls, window, cx);
         self.active = next;
         self.activated(window, cx);
         self.save_state(cx);
@@ -830,10 +851,12 @@ impl Workspace {
         pane.update(cx, |p, cx| p.toggle_view(window, cx));
     }
 
-    fn view_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `Mod+2` or `Mod+3`: the active pane in Cards or Outline, as `kind`
+    /// says. An empty pane shows the tree's selection, or the manuscript.
+    fn view_board(&mut self, kind: ViewKind, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
         if pane.read(cx).view_kind().is_some() {
-            pane.update(cx, |p, cx| p.view_cards(window, cx));
+            pane.update(cx, |p, cx| p.view_board(kind, window, cx));
             return;
         }
         let selected = self.tree.read(cx).selection(cx);
@@ -843,25 +866,7 @@ impl Workspace {
             selected
         };
         pane.update(cx, |p, cx| {
-            p.open_cards(subject, window, cx);
-            p.focus(window, cx);
-        });
-    }
-
-    fn view_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.active_pane().clone();
-        if pane.read(cx).view_kind().is_some() {
-            pane.update(cx, |p, cx| p.view_outline(window, cx));
-            return;
-        }
-        let selected = self.tree.read(cx).selection(cx);
-        let subject = if selected.is_empty() {
-            vec![self.project.read(cx).project().manifest().manuscript.clone()]
-        } else {
-            selected
-        };
-        pane.update(cx, |p, cx| {
-            p.open_outline(subject, window, cx);
+            p.open_board(kind, subject, None, window, cx);
             p.focus(window, cx);
         });
     }
@@ -1009,23 +1014,8 @@ impl Workspace {
     fn on_tree_event(&mut self, _: &Entity<TreeView>, ev: &TreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             TreeEvent::Open { item, focus } => {
-                if !self.project.read(cx).project().opens_in_pane(item) {
-                    return;
-                }
-                let pane = self.active_pane().clone();
-                let here = {
-                    let p = pane.read(cx);
-                    p.is_locked() && p.subject() == std::slice::from_ref(item)
-                };
-                if here {
-                    if *focus {
-                        pane.update(cx, |p, cx| p.focus(window, cx));
-                    }
-                    return;
-                }
-                let Some(i) = self.unlocked_pane(window, cx) else { return };
-                self.open_from_tree(i, item, *focus, window, cx);
-                self.activate_pane(i, window, cx);
+                let scrolls = cx.global::<EditorConfig>().settings().tree_click_scrolls;
+                self.open_from_sidebar(item, *focus, scrolls, window, cx);
             }
             TreeEvent::OpenInNext(item) => self.open_in_next(item, window, cx),
             TreeEvent::OpenIn { items, target } => self.open_in_pane(items.clone(), *target, window, cx),
@@ -1079,25 +1069,7 @@ impl Workspace {
                 self.show_sidebar(SidebarTab::Tree, window, cx);
                 self.tree.update(cx, |tree, cx| tree.show_root(id, window, cx));
             }
-            CollectionsEvent::OpenItem { item, focus } => {
-                if !self.project.read(cx).project().opens_in_pane(item) {
-                    return;
-                }
-                let pane = self.active_pane().clone();
-                let here = {
-                    let p = pane.read(cx);
-                    p.is_locked() && p.subject() == std::slice::from_ref(item)
-                };
-                if here {
-                    if *focus {
-                        pane.update(cx, |p, cx| p.focus(window, cx));
-                    }
-                    return;
-                }
-                let Some(i) = self.unlocked_pane(window, cx) else { return };
-                self.open_in(i, item, *focus, window, cx);
-                self.activate_pane(i, window, cx);
-            }
+            CollectionsEvent::OpenItem { item, focus } => self.open_from_sidebar(item, *focus, true, window, cx),
             CollectionsEvent::OpenInNext(item) => self.open_in_next(item, window, cx),
             CollectionsEvent::OpenCollection { collection, view } => {
                 let Some(i) = self.unlocked_pane(window, cx) else { return };
@@ -1520,10 +1492,6 @@ impl Workspace {
         .detach();
     }
 
-}
-
-fn is_container(p: &Project, id: &ItemId) -> bool {
-    p.item(id).is_some_and(|it| it.kind != ItemKind::Text || !p.children(id).is_empty())
 }
 
 fn make_slot(

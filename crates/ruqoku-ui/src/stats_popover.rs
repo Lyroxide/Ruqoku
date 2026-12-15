@@ -99,7 +99,7 @@ impl Render for StatsPopover {
 
         let snap = self.snapshot(cx);
         let targets = self.project.read(cx).project().manifest().targets.clone();
-        let session_net = self.project.read(cx).session_count(cx);
+        let session_net = self.project.read(cx).session_count();
         let (other_net, added, deleted, active_secs) = {
             let s = self.project.read(cx).session();
             (
