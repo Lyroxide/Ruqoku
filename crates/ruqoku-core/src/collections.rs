@@ -1172,7 +1172,7 @@ query = "x > 1"
     }
 
     #[test]
-    fn evaluate_rules_covers_all_cl3_fields_operators_match_modes_and_trash() {
+    fn evaluate_rules_covers_all_fields_operators_match_modes_and_trash() {
         let dir = tempfile::tempdir().unwrap();
         let root = Project::create(dir.path(), "Novel", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
         let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
@@ -1642,7 +1642,7 @@ query = "x > 1"
     }
 
     #[test]
-    fn web_novel_template_creates_unfinished_collection_cl8() {
+    fn web_novel_template_creates_unfinished_collection() {
         for (lang, expected_name) in [(Lang::Ja, "未完成"), (Lang::En, "Unfinished")] {
             let dir = tempfile::tempdir().unwrap();
             let root = Project::create(dir.path(), "WebNovel", Template::WebNovel, WritingMode::Vertical, lang).unwrap();
@@ -1687,7 +1687,7 @@ query = "x > 1"
     }
 
     #[test]
-    fn manual_collections_crud_trash_restore_and_permanent_delete_cl1_cl6() {
+    fn manual_collections_crud_trash_restore_and_permanent_delete() {
         let dir = tempfile::tempdir().unwrap();
         let root = Project::create(dir.path(), "Manual", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
         let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();

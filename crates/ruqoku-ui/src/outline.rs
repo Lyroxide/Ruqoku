@@ -1079,7 +1079,6 @@ impl OutlineView {
         self.begin_edit(id, editable, EditKind::Keywords, String::new(), window, cx);
     }
 
-    /// The batch targets of `id` that are not roots.
     fn batch_non_roots(&mut self, id: &ItemId, cx: &mut Context<Self>) -> Vec<ItemId> {
         let targets = self.batch_targets(id, cx);
         let p = self.project.read(cx).project();

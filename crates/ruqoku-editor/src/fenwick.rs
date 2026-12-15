@@ -64,8 +64,8 @@ impl<T: Copy + Default + PartialOrd + AddAssign + SubAssign + Sub<Output = T>> F
         s
     }
 
-    /// The last value that starts at or before `offset`: past the end, the
-    /// last value; before the start, or with no values, 0.
+    /// The index of the last value that starts at or before `offset`: past
+    /// the end, the last index; before the start, or with no values, 0.
     pub fn at(&self, offset: T) -> usize {
         let n = self.len();
         if n == 0 {
