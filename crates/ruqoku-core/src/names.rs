@@ -8,7 +8,9 @@
 //! segmenter finds it standing as a word, so that 空 is found in 空は but
 //! not in 空気; a longer name counts wherever it occurs, so that 太郎 is
 //! found in 太郎さん. Where names start at one place the longest wins, 蒼井空
-//! over 蒼井.
+//! over 蒼井. A match never starts or ends inside a character: it takes in
+//! the variation selectors after it, and a name whose last character a
+//! dakuten or another mark joins is not found there.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -212,6 +214,32 @@ fn clause_bounds(text: &str, range: &Range<usize>) -> Range<usize> {
         }
     }
     start..end
+}
+
+/// Variation selectors, which choose a glyph for the character before them
+/// without making it another character. Names often carry one on a kanji
+/// that has variant forms.
+fn is_variation_selector(c: char) -> bool {
+    matches!(c, '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// `range` of `text` made to cover whole characters: carried over the
+/// variation selectors that follow it, so that a name and its ruby take
+/// the glyph the prose asks for. None where the range starts inside a
+/// character, or where something else joins its last character, such as a
+/// dakuten, which makes ハク into ハグ. [`text::is_boundary`] decides from
+/// the two characters beside an offset when both are plain, as in most
+/// prose, so the segmenter runs only beside a combining or rare character.
+fn whole_characters(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    if !text::is_boundary(text, range.start) {
+        return None;
+    }
+    if text::is_boundary(text, range.end) {
+        return Some(range);
+    }
+    let rest = &text[range.end..];
+    let end = range.end + rest.len() - rest.trim_start_matches(is_variation_selector).len();
+    (end > range.end && text::is_boundary(text, end)).then_some(range.start..end)
 }
 
 #[derive(Default)]
@@ -424,7 +452,7 @@ impl NameIndex {
             while let Some(m) = re.find_at(&shadow.text, at) {
                 at = m.end();
                 let spelling = &self.spellings[m.as_str()];
-                let range = shadow.original(m.range());
+                let Some(range) = whole_characters(text, shadow.original(m.range())) else { continue };
                 if spelling.short && !words.is_word(text, &range) {
                     continue;
                 }
@@ -434,7 +462,7 @@ impl NameIndex {
             while let Some(m) = re.find_at(text, at) {
                 at = m.end();
                 let spelling = &self.spellings[m.as_str()];
-                let range = m.range();
+                let Some(range) = whole_characters(text, m.range()) else { continue };
                 if spelling.short && !words.is_word(text, &range) {
                     continue;
                 }
@@ -530,6 +558,27 @@ mod tests {
         let index = c.index();
         let text = "空は青空を見た。空気が澄む。「空！」太郎さんとKは空さんを待った。野だが居ない。";
         assert_eq!(found(&index, text), ["空", "空", "太郎", "K", "空", "野だ"]);
+    }
+
+    #[test]
+    fn a_name_covers_whole_characters() {
+        let mut c = Cast::new();
+        c.page("綾辻", None, &[]);
+        c.page("ハク", None, &[]);
+        c.page("🇯🇵代表", None, &[]);
+        let index = c.index();
+        assert_eq!(
+            found(&index, "綾辻\u{E0100}と綾辻\u{FE00}と綾辻。"),
+            ["綾辻\u{E0100}", "綾辻\u{FE00}", "綾辻"],
+            "a variation selector picks a glyph of the same name"
+        );
+        assert_eq!(found(&index, "ハクとハク\u{3099}。"), ["ハク"], "a dakuten makes another name");
+        assert_eq!(
+            found(&index, "ﾊｸとﾊｸ\u{3099}と綾辻\u{E0100}。"),
+            ["ﾊｸ", "綾辻\u{E0100}"],
+            "and where half-width forms are folded"
+        );
+        assert_eq!(found(&index, "🇺🇯🇵代表と🇯🇵代表。"), ["🇯🇵代表"], "a flag that starts inside another");
     }
 
     #[test]

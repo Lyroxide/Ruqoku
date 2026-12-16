@@ -2,10 +2,12 @@
 //! where the writer inserts it, and where a document still lacks the ruby
 //! its names should carry.
 //!
-//! A place carries a name's ruby when one ruby lies over exactly the name
-//! and reads as the name's own. Under [`RubyRule::First`] the rule calls for
-//! the ruby at a place unless an earlier place in the same document, which
-//! names it in the same spelling, carries it already. Ruby is only ever
+//! A place carries a name's ruby when ruby lies over exactly the name and
+//! reads as the name's own: one ruby over all of it, or rubies side by side,
+//! such as one over each kanji, whose readings joined are the name's.
+//! Under [`RubyRule::First`] the rule calls for the ruby at a place unless
+//! an earlier place in the same document, which names it in the same
+//! spelling, carries it already. Ruby is only ever
 //! added: a name that carries other ruby keeps it, and one that carries
 //! emphasis is left as it is, since ruby and emphasis marks share a side.
 
@@ -63,11 +65,7 @@ fn carried(p: &Paragraph, range: &Range<usize>, ruby: &str) -> Carried {
     let over = &p.spans[start..end];
     match over {
         [] => Carried::Nothing,
-        [s] if s.range() == *range => match &s.kind {
-            SpanKind::Ruby(r) if r == ruby => Carried::Its,
-            SpanKind::Emphasis(_) => Carried::Emphasis,
-            SpanKind::Ruby(_) => Carried::Other(range.clone(), notation::write_paragraph(&p.slice(range.clone()))),
-        },
+        _ if reads(over, range, ruby) => Carried::Its,
         _ if over.iter().all(|s| !s.kind.is_ruby()) => Carried::Emphasis,
         _ => {
             let lo = over.first().map_or(range.start, |s| s.start).min(range.start);
@@ -75,6 +73,24 @@ fn carried(p: &Paragraph, range: &Range<usize>, ruby: &str) -> Carried {
             Carried::Other(lo..hi, notation::write_paragraph(&p.slice(lo..hi)))
         }
     }
+}
+
+/// Whether `over`, the spans that lie over `range`, are ruby side by side
+/// that start where it starts and end where it ends, reading `ruby` when
+/// their readings are joined: one ruby over the whole name, or one over
+/// each of its kanji. Spans never overlap, so emphasis among them leaves
+/// part of the range without ruby.
+fn reads(over: &[Span], range: &Range<usize>, ruby: &str) -> bool {
+    let (mut at, mut rest) = (range.start, ruby);
+    for s in over {
+        let SpanKind::Ruby(r) = &s.kind else { return false };
+        let Some(after) = rest.strip_prefix(r.as_str()) else { return false };
+        if s.start != at {
+            return false;
+        }
+        (at, rest) = (s.end, after);
+    }
+    at == range.end && rest.is_empty()
 }
 
 /// The ruby the names of `m` are written with: the one their pages give,
@@ -98,15 +114,17 @@ pub fn written(index: &NameIndex, doc: &Document, at: Pos, name: &Name, rule: Ru
         return with_ruby();
     }
     let at = doc.clamp(at);
+    // A place that carries the ruby begins with a ruby whose reading begins
+    // the name's, all of it or the first kanji's part, so a paragraph with
+    // no such ruby is passed over without looking for names in it.
     let earlier = doc.paragraphs()[..=at.para].iter().enumerate().any(|(i, p)| {
-        p.spans
-            .iter()
-            .any(|s| matches!(&s.kind, SpanKind::Ruby(r) if r == ruby) && (i < at.para || s.end <= at.off))
-            && index.find(&p.text).iter().any(|m| {
-                (i < at.para || m.range.end <= at.off)
-                    && m.names.iter().any(|n| n.text == name.text)
-                    && matches!(carried(p, &m.range, ruby), Carried::Its)
-            })
+        p.spans.iter().any(|s| {
+            matches!(&s.kind, SpanKind::Ruby(r) if ruby.starts_with(r.as_str())) && (i < at.para || s.end <= at.off)
+        }) && index.find(&p.text).iter().any(|m| {
+            (i < at.para || m.range.end <= at.off)
+                && m.names.iter().any(|n| n.text == name.text)
+                && matches!(carried(p, &m.range, ruby), Carried::Its)
+        })
     });
     if earlier { Paragraph::new(name.text.as_str()) } else { with_ruby() }
 }
@@ -344,6 +362,67 @@ mod tests {
         apply(&mut all, &every);
         assert!(review(&index, &all, RubyRule::Every).iter().all(|p| p.kind != PlaceKind::Missing));
         assert_eq!(write_paragraph(all.para(2)), "｜天《あま》と《《蒼穹》》。");
+    }
+
+    #[test]
+    fn ruby_over_each_kanji_that_reads_as_the_name_is_its_own() {
+        let mut c = Cast::new();
+        c.page("蒼井空", "あおいそら", true, &[]);
+        let index = c.index();
+        let s = |s: &str| s.to_string();
+
+        let doc = read_document("｜蒼井《あおい》｜空《そら》が来た。\n蒼井空は笑った。");
+        assert!(review(&index, &doc, RubyRule::First).is_empty(), "the first place carries it, so the second needs none");
+        let every = review(&index, &doc, RubyRule::Every);
+        assert_eq!(kinds(&doc, &every), [(1, s("蒼井空"), s("あおいそら"))]);
+        let mut all = doc.clone();
+        assert_eq!(apply(&mut all, &every), 1);
+        assert!(review(&index, &all, RubyRule::Every).is_empty());
+        assert_eq!(
+            insert(&index, "｜蒼井《あおい》｜空《そら》が来た。|", "蒼井空", RubyRule::First),
+            "｜蒼井《あおい》｜空《そら》が来た。蒼井空"
+        );
+
+        for (text, other) in [
+            ("｜蒼井《あおい》空が来た。", "｜蒼井《あおい》空"),
+            ("｜蒼井《あおい》｜空《くう》が来た。", "｜蒼井《あおい》｜空《くう》"),
+            ("｜蒼井《あおい》｜空が《そらが》来た。", "｜蒼井《あおい》｜空が《そらが》"),
+            ("｜蒼井《あおい》《《空》》が来た。", "｜蒼井《あおい》《《空》》"),
+        ] {
+            let doc = read_document(text);
+            let places = review(&index, &doc, RubyRule::First);
+            assert_eq!(kinds(&doc, &places), [(0, s("蒼井空"), format!("≠{other}"))], "{text}");
+            assert_eq!(
+                insert(&index, &format!("{text}|"), "蒼井空", RubyRule::First),
+                format!("{text}｜蒼井空《あおいそら》"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_takes_ruby_over_the_variation_selector_after_it() {
+        let mut c = Cast::new();
+        c.page("綾辻", "あやつじ", true, &[]);
+        c.page("ｶﾞﾛｳ", "がろう", false, &[]);
+        let index = c.index();
+        let s = |s: &str| s.to_string();
+        let name = "綾辻\u{E0100}";
+        let doc = read_document(&format!("{name}が来た。\nｶﾞﾛｳと{name}。\n綾辻\u{3099}と綾辻。"));
+        let places = review(&index, &doc, RubyRule::Every);
+        assert_eq!(
+            kinds(&doc, &places),
+            [(0, s(name), s("あやつじ")), (1, s(name), s("あやつじ")), (2, s("綾辻"), s("あやつじ"))],
+            "a dakuten makes another character, which is not the name"
+        );
+        let mut applied = doc.clone();
+        assert_eq!(apply(&mut applied, &places), 3);
+        assert_eq!(
+            write_document(&applied),
+            format!("｜{name}《あやつじ》が来た。\nｶﾞﾛｳと｜{name}《あやつじ》。\n綾辻\u{3099}と｜綾辻《あやつじ》。\n")
+        );
+        assert!(review(&index, &applied, RubyRule::Every).is_empty(), "applying again finds nothing");
+        assert!(review(&index, &applied, RubyRule::First).is_empty());
     }
 
     #[test]
