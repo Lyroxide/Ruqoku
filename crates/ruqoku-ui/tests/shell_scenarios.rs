@@ -11864,11 +11864,11 @@ fn the_editor_menu_runs_its_commands_in_the_editor(cx: &mut TestAppContext) {
         frame(w, cx);
     });
     win.settle(cx);
-    // Add revision note leads the menu. The open menu holds the focus
-    // and stands beside the editor, so the command has to be sent from it.
+    // Add note leads the menu. The open menu holds the focus and stands
+    // beside the editor, so the command has to be sent from it.
     win.press(cx, "down enter");
     win.settle(cx);
-    assert!(win.shown(cx, "comment-popover"), "the menu's Add revision note opens the note box");
+    assert!(win.shown(cx, "comment-popover"), "the menu's Add note opens the note box");
     assert!(editor.read_with(cx, |e, _| e.comment_popover().is_some()));
     win.close(cx);
 }
@@ -11899,5 +11899,67 @@ fn the_note_box_closes_when_the_focus_moves_on(cx: &mut TestAppContext) {
     let (editor_focused, anything_focused) =
         win.with(cx, |w, cx| (editor.read(cx).focus_handle(cx).is_focused(w), w.focused(cx).is_some()));
     assert!(!editor_focused && anything_focused, "the find field keeps the focus");
+    win.close(cx);
+}
+
+/// The note box adds a revision note unless told otherwise. Tab turns it to
+/// foreshadowing and back, and a click on a kind chooses it; neither takes
+/// the focus from the field or what was typed in it.
+#[gpui::test]
+fn the_note_box_chooses_the_kind_of_note(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::Kind;
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    let model = win.project(cx).read_with(cx, |p, _| p.open_doc(&f.a).cloned().unwrap());
+    win.with(cx, |_, cx| model.update(cx, |m, cx| m.reset(notation::read_document("鍵は引き出しにある。"), cx)));
+    win.settle(cx);
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
+    win.with(cx, |w, cx| {
+        editor.update(cx, |e, cx| e.select_range(0, Pos::new(0, 0)..Pos::new(0, "鍵".len()), cx));
+        frame(w, cx);
+    });
+    win.press(cx, "ctrl-alt-m");
+    let pop = editor.read_with(cx, |e, _| e.comment_popover().cloned().expect("the note box"));
+    let input = pop.read_with(cx, |p, _| p.input().clone());
+    let kind = |cx: &mut TestAppContext| pop.read_with(cx, |p, _| p.kind().clone());
+    let kept = |cx: &mut TestAppContext| {
+        let focused = win.with(cx, |w, cx| input.read(cx).focus_handle(cx).is_focused(w));
+        let typed = input.read_with(cx, |s, _| s.value().to_string());
+        focused && typed == "地下室の鍵"
+    };
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    // What a screen reader is told of each kind: its name and whether it is chosen.
+    let chosen = |cx: &mut TestAppContext| -> Vec<(String, String)> {
+        let tree = win.a11y(cx);
+        let field = |aria: &str, key: &str| {
+            let line = aria.lines().find(|l| l.trim_start().starts_with(&format!("\"{key}\":")));
+            line.map(|l| l.split_once(':').unwrap().1.trim().trim_end_matches(',').to_string()).unwrap_or_default()
+        };
+        let arias = tree.split("\"aria\": {").skip(1).map(|s| s.split('}').next().unwrap());
+        let radios = arias.filter(|a| field(a, "role") == "\"RadioButton\"");
+        radios.map(|a| (field(a, "label"), field(a, "toggled"))).collect()
+    };
+    assert_eq!(kind(cx), Kind::REVISION, "a revision note unless told otherwise");
+    win.type_text(cx, "地下室の鍵");
+    win.press(cx, "tab");
+    assert_eq!(kind(cx), Kind::FORESHADOWING, "Tab turns it to foreshadowing");
+    assert!(kept(cx), "the field keeps the focus and the text");
+    let radios = chosen(cx);
+    let told = |label: &str, toggled: &str| (format!("\"{label}\""), format!("\"{toggled}\""));
+    assert!(radios.contains(&told("Revision note", "False")), "{radios:?}");
+    assert!(radios.contains(&told("Foreshadowing", "True")), "a screen reader is told the kind: {radios:?}");
+    win.press(cx, "shift-tab");
+    assert_eq!(kind(cx), Kind::REVISION, "and back");
+    win.click_on(cx, "comment-kind-foreshadowing");
+    assert_eq!(kind(cx), Kind::FORESHADOWING, "a click chooses the kind");
+    assert!(win.shown(cx, "comment-popover") && kept(cx), "the box stays open with the focus in its field");
+    win.press(cx, "enter");
+    win.settle(cx);
+    let notes = model.read_with(cx, |m, _| m.comments().to_vec());
+    assert_eq!(notes.len(), 1);
+    assert_eq!((&notes[0].kind, notes[0].body.as_str()), (&Kind::FORESHADOWING, "地下室の鍵"));
+    assert_eq!(model.read_with(cx, |m, _| m.doc().plain_text()), "鍵は引き出しにある。", "the prose is untouched");
     win.close(cx);
 }

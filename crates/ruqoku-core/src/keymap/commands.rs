@@ -213,6 +213,12 @@ pub static COMMANDS: &[Command] = &[
         Scope::RubyPopover,
         &[(Scope::RubyPopover, Any, "escape")],
     ),
+    hidden(
+        "rq_editor::NextNoteKind",
+        "cmd.next_note_kind",
+        Scope::RubyPopover,
+        &[(Scope::RubyPopover, Any, "tab"), (Scope::RubyPopover, Any, "shift-tab")],
+    ),
     shown("rq_editor::QuickFix", "cmd.quick_fix", E, &[(E, Any, "secondary-.")]),
     shown("rq_editor::RemoveAllPeriodWarnings", "cmd.remove_all_period_warnings", E, &[]),
     shown("rq_editor::FormatIndentation", "cmd.format_indentation", E, &[]),

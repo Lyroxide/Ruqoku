@@ -48,10 +48,13 @@ ruby.err.forbidden: {en: "The selection contains characters that cannot take rub
 ruby.err.select_first: {en: "Select the text to add ruby to", ja: "ルビを付ける文字を選択してください"}
 ruby.err.invalid: {en: "Ruby text cannot contain line breaks or 《》｜", ja: "ルビに改行や《》｜は使えません"}
 ruby.title: {en: "Ruby", ja: "ルビ"}
-comment.title: {en: "Revision note", ja: "推敲メモ"}
-comment.placeholder: {en: "e.g. Plant foreshadowing here, check tone…", ja: "例：ここで伏線を張る、口調を直す…"}
-comment.hint: {en: "Enter to add · Esc to cancel", ja: "Enterで追加・Escで閉じる"}
-comment.one_document: {en: "Revision notes stay within one document", ja: "推敲メモは1つの文書の中で付けてください"}
+comment.kind: {en: "Kind of note", ja: "メモの種類"}
+comment.kind_revision: {en: "Revision note", ja: "推敲メモ"}
+comment.kind_foreshadowing: {en: "Foreshadowing", ja: "伏線"}
+comment.placeholder: {en: "e.g. Check the tone, add a description…", ja: "例：口調を直す、描写を足す…"}
+comment.placeholder_foreshadowing: {en: "e.g. The key opens the cellar later", ja: "例：この鍵は後で地下室を開ける"}
+comment.hint: {en: "Enter to add · Tab for the kind · Esc to cancel", ja: "Enterで追加・Tabで種類・Escで閉じる"}
+comment.one_document: {en: "A note stays within one document", ja: "メモは1つの文書の中で付けてください"}
 ruby.placeholder: {en: "Reading", ja: "読み"}
 ruby.remove: {en: "Remove ruby", ja: "ルビを削除"}
 emphasis.skipped_ruby: {en: "Text with ruby was left without emphasis", ja: "ルビ付きの文字には傍点を付けませんでした"}
@@ -627,7 +630,7 @@ cmd.paste_without_assists: {en: "Paste without assists", ja: "入力補助なし
 cmd.copy_plain_reading: {en: "Copy selection as plain text", ja: "選択範囲をプレーンテキストでコピー"}
 cmd.ruby: {en: "Ruby", ja: "ルビ"}
 cmd.emphasis: {en: "Emphasis dots", ja: "傍点"}
-cmd.add_comment: {en: "Add revision note", ja: "推敲メモを追加"}
+cmd.add_comment: {en: "Add note", ja: "メモを追加"}
 cmd.mark_standard: {en: "Emphasis: standard", ja: "傍点：標準"}
 cmd.mark_sesame_filled: {en: "Emphasis: filled sesame", ja: "傍点：黒ゴマ"}
 cmd.mark_sesame_open: {en: "Emphasis: open sesame", ja: "傍点：白ゴマ"}
@@ -640,6 +643,7 @@ cmd.mark_double_circle_open: {en: "Emphasis: open double circle", ja: "傍点：
 cmd.mark_triangle_filled: {en: "Emphasis: filled triangle", ja: "傍点：黒三角"}
 cmd.mark_triangle_open: {en: "Emphasis: open triangle", ja: "傍点：白三角"}
 cmd.cancel_popover: {en: "Close without applying", ja: "適用せずに閉じる"}
+cmd.next_note_kind: {en: "Switch the note's kind", ja: "メモの種類を切り替える"}
 cmd.quick_fix: {en: "Quick fix for warning at caret", ja: "カーソル位置の警告を修正"}
 cmd.remove_all_period_warnings: {en: "Remove every 。 before a closing bracket", ja: "閉じ括弧の前の「。」をすべて削除"}
 cmd.format_indentation: {en: "Format paragraph indentation", ja: "段落の字下げを整える"}
@@ -768,7 +772,7 @@ scope.cards: {en: "Cards", ja: "カード"}
 scope.outline: {en: "Outline", ja: "アウトライン"}
 scope.chooser: {en: "Lists", ja: "一覧"}
 scope.settings: {en: "Settings", ja: "設定"}
-scope.ruby_popover: {en: "Ruby box", ja: "ルビ入力欄"}
+scope.ruby_popover: {en: "Ruby and note boxes", ja: "ルビ・メモの入力欄"}
 scope.compare: {en: "Compare view", ja: "比較表示"}
 
 # Panes, documents and finding

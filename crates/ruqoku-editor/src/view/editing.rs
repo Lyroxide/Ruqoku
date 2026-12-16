@@ -404,8 +404,9 @@ impl EditorView {
         self.open_comment_popover(window, cx);
     }
 
-    /// Opens the inline revision-note popover anchored to the current selection
-    /// (or the sentence at the caret when nothing is selected). Focus returns
+    /// Opens the note box anchored to the current selection (or the
+    /// sentence at the caret when nothing is selected), to add a revision
+    /// note or foreshadowing. Focus returns
     /// to the editor immediately once the note is saved or cancelled.
     pub fn open_comment_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.composing.is_some() {
@@ -437,8 +438,9 @@ impl EditorView {
             let had_focus = popover.read(cx).focus_handle(cx).contains_focused(window, cx);
             let refocus = had_focus || window.focused(cx).is_none() || this.focus.is_focused(window);
             match ev {
-                CommentPopoverEvent::Confirm(range, body) => {
-                    let added = model.update(cx, |m, cx| m.add_comment(range.clone(), body.clone(), cx));
+                CommentPopoverEvent::Confirm(range, kind, body) => {
+                    let (kind, body) = (kind.clone(), body.clone());
+                    let added = model.update(cx, |m, cx| m.add_comment(range.clone(), kind, body, cx));
                     this.active_comment = Some(added.id);
                     if let Some(src) = this.sources.iter().position(|s| s.model == model) {
                         // Place caret at the end of the anchored range so drafting continues smoothly.

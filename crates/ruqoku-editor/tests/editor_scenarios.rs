@@ -2158,6 +2158,108 @@ fn name_underlines_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
     }
 }
 
+impl Ed {
+    /// The solid strokes along the lines, short of a whole line, in reading
+    /// order: where each starts and ends along its line, its colour, and
+    /// whether a wash spans the same stretch behind it.
+    fn underlines(&self, cx: &mut TestAppContext, mode: WritingMode) -> Vec<(f32, f32, gpui_kit::Hsla, bool)> {
+        self.with(cx, |w, cx| {
+            frame(w, cx);
+            let k = w.scale_factor();
+            let quads: Vec<(f32, f32, f32, gpui_kit::Hsla)> = w
+                .painted_quads()
+                .iter()
+                .filter_map(|q| {
+                    let b = q.bounds;
+                    let (x, y, wd, h) = (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k);
+                    let (from, along, across) = match mode {
+                        WritingMode::Horizontal => (x, wd, h),
+                        WritingMode::Vertical => (y, h, wd),
+                    };
+                    Some((from, along, across, q.background.as_solid()?))
+                })
+                .collect();
+            let mut lines: Vec<_> = quads
+                .iter()
+                .filter(|&&(_, along, across, _)| across <= 3.0 && (6.0..300.0).contains(&along))
+                .map(|&(from, along, _, color)| {
+                    let washed = quads.iter().any(|&(f, a, across, _)| {
+                        across > 10.0 && (f - from).abs() < 1.0 && (f + a - from - along).abs() < 1.0
+                    });
+                    (from, from + along, color, washed)
+                })
+                .collect();
+            lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            lines
+        })
+    }
+}
+
+/// Each kind of note marks its phrase in a colour of its own, apart from
+/// the others and from a name's dots, and the new kinds read on light and
+/// dark paper. A link is underlined without a wash, and a name inside it
+/// goes undotted.
+#[gpui::test]
+fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::{Kind, Target};
+    use ruqoku_core::doc::Pos;
+    setup(cx);
+    let mut c = Cast::new();
+    c.page("東京", &[]);
+    c.page("鍵", &[]);
+    let text = "東京で修正した。その鍵が伏線になる。";
+    let m = model(cx, text, plain_assists());
+    let at = |s: &str| {
+        let a = text.find(s).unwrap();
+        Pos::new(0, a)..Pos::new(0, a + s.len())
+    };
+    let link = Kind::Link(Target::Document(ItemId::parse("elsewhere").unwrap()));
+    m.update(cx, |m, cx| {
+        m.add_comment(at("修正"), Kind::REVISION, "口調".into(), cx);
+        m.add_comment(at("その鍵"), link, String::new(), cx);
+        m.add_comment(at("伏線"), Kind::FORESHADOWING, "後で開く".into(), cx);
+    });
+    let hue_apart = |a: gpui_kit::Hsla, b: gpui_kit::Hsla| {
+        let d = (a.h - b.h).abs();
+        d.min(1.0 - d) * 360.0
+    };
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.set_names(cx, c.index());
+        assert_eq!(ed.underlined(cx), found(&[(0, "東京")]), "{mode:?}: the name the link covers is not dotted");
+        for dark in [false, true] {
+            cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
+            let paper = srgb(ed.paper(cx));
+            let lines = ed.underlines(cx, mode);
+            let [revision, link, foreshadowing] = &lines[..] else {
+                panic!("{mode:?} dark {dark}: one underline per note, not {lines:?}")
+            };
+            assert!(revision.3 && foreshadowing.3, "{mode:?} dark {dark}: notes wash their phrases");
+            assert!(!link.3, "{mode:?} dark {dark}: a link is underlined alone");
+            let dot = ed.with(cx, |w, cx| {
+                frame(w, cx);
+                let k = w.scale_factor();
+                let quads = w.painted_quads();
+                let tiny = |s: gpui_kit::Size<gpui_kit::ScaledPixels>| s.width.0 / k <= 2.0 && s.height.0 / k <= 2.0;
+                let mut dots = quads.iter().filter(|q| tiny(q.bounds.size));
+                dots.find_map(|q| q.background.as_solid()).expect("a name's dots")
+            });
+            let marks = [("revision", revision.2), ("link", link.2), ("foreshadowing", foreshadowing.2), ("name", dot)];
+            for (i, (a, x)) in marks.iter().enumerate() {
+                for (b, y) in &marks[i + 1..] {
+                    let apart = hue_apart(*x, *y);
+                    assert!(apart >= 30.0, "{mode:?} dark {dark}: {a} and {b} are only {apart}° apart");
+                }
+            }
+            for (what, line) in [("link", link.2), ("foreshadowing", foreshadowing.2)] {
+                let on: [f32; 3] = std::array::from_fn(|k| paper[k] * (1.0 - line.a) + srgb(line)[k] * line.a);
+                let c = contrast(on, paper);
+                assert!(c >= 3.0, "{mode:?} dark {dark}: the {what} underline has a contrast of only {c}");
+            }
+        }
+    }
+}
+
 /// What the editor told its owner about names.
 #[derive(Debug, PartialEq)]
 enum Told {

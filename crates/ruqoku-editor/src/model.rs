@@ -54,8 +54,8 @@ pub struct DocModel {
 pub enum DocEvent {
     Edited(Arc<Delta>),
     Reset(Arc<Delta>),
-    /// Anchored revision notes changed (added, edited, resolved, deleted, or
-    /// shifted by a text edit).
+    /// Anchored notes changed (added, edited, resolved, of another kind,
+    /// deleted, or shifted by a text edit).
     CommentsChanged,
     /// The first edit since the moment [`DocModel::watch_first_edit`] gave
     /// is about to be told, with the text before it. Replacing the whole text from
@@ -108,8 +108,8 @@ impl DocModel {
         }
     }
 
-    pub fn add_comment(&mut self, range: Range<Pos>, body: String, cx: &mut Context<Self>) -> Comment {
-        let comment = Comment::new(self.buffer.doc(), range, Kind::REVISION, body);
+    pub fn add_comment(&mut self, range: Range<Pos>, kind: Kind, body: String, cx: &mut Context<Self>) -> Comment {
+        let comment = Comment::new(self.buffer.doc(), range, kind, body);
         self.comments.push(comment.clone());
         comments::sort_comments(&mut self.comments);
         cx.emit(DocEvent::CommentsChanged);
@@ -130,13 +130,28 @@ impl DocModel {
         true
     }
 
-    pub fn set_comment_resolved(&mut self, id: &str, resolved: bool, cx: &mut Context<Self>) -> bool {
+    /// Resolves or reopens a revision note, or pays off or reopens a
+    /// foreshadowing note.
+    pub fn set_comment_done(&mut self, id: &str, done: bool, cx: &mut Context<Self>) -> bool {
         let Some(c) = self.comments.iter_mut().find(|c| c.id == id) else {
             return false;
         };
-        if !c.set_done(resolved) {
+        if !c.set_done(done) {
             return false;
         }
+        cx.emit(DocEvent::CommentsChanged);
+        cx.notify();
+        true
+    }
+
+    pub fn set_comment_kind(&mut self, id: &str, kind: Kind, cx: &mut Context<Self>) -> bool {
+        let Some(c) = self.comments.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        if c.kind == kind {
+            return false;
+        }
+        c.kind = kind;
         cx.emit(DocEvent::CommentsChanged);
         cx.notify();
         true

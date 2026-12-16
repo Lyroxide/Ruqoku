@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Bounds, Context, FontId, Hsla, Pixels, Point, Window, point, px, rgb};
 
+use ruqoku_core::comments::Comment;
 use ruqoku_core::doc::Pos;
 use ruqoku_core::focus::Dimming;
 use ruqoku_core::project::WritingMode;
@@ -22,6 +23,7 @@ use super::{By, DocPos, EditorEvent, EditorView};
 use crate::config::{self, EditorConfig};
 use crate::ime::Composition;
 use crate::look::Look;
+use crate::note_ink;
 
 /// What a look's dimming leaves at full ink in the caret's paragraph.
 enum Lit {
@@ -653,7 +655,18 @@ impl EditorView {
                 }
             }
             if let Some(found) = &names {
-                super::names::emit_names(&mut f, found, src, i, &l, pb, &ctx);
+                // A name a link covers is drawn, pointed at and opened as the link.
+                let para_len = self.rows.row(row).para.text.len();
+                let links = link_spans(self.source(src).read(cx).comments(), i, para_len);
+                if links.is_empty() {
+                    super::names::emit_names(&mut f, found, src, i, &l, pb, &ctx);
+                } else {
+                    let free = |m: &&ruqoku_core::names::NameMatch| {
+                        !links.iter().any(|r| r.start < m.range.end && m.range.start < r.end)
+                    };
+                    let found: Vec<_> = found.iter().filter(free).cloned().collect();
+                    super::names::emit_names(&mut f, &found, src, i, &l, pb, &ctx);
+                }
             }
             if src == 0 && comp.is_none() {
                 self.changes.paint(&mut f, i, &self.rows.row(row).para, &l, pb, &ctx);
@@ -666,16 +679,36 @@ impl EditorView {
                     if (c.done() == Some(true) && !is_active) || !c.touches_para(i) {
                         continue;
                     }
-                    let mut wash: Hsla = rgb(if dark { 0xD4A017 } else { 0xE8B931 }).into();
-                    wash.a = if is_active {
-                        if dark { 0.30 } else { 0.32 }
-                    } else if dark {
-                        0.16
+                    let wash = note_ink::wash(&c.kind, dark).map(|mut w| {
+                        w.a = if is_active {
+                            if dark { 0.30 } else { 0.32 }
+                        } else if dark {
+                            0.16
+                        } else {
+                            0.17
+                        };
+                        w
+                    });
+                    // A link is underlined alone, more heavily than a note,
+                    // and with a wave once what it points at is gone.
+                    let link = c.target().is_some();
+                    let broken = link && self.broken_links.contains(&c.id);
+                    let mut underline = note_ink::line(&c.kind, dark);
+                    underline.a = if broken {
+                        0.6
+                    } else if is_active {
+                        0.95
+                    } else if link {
+                        0.85
                     } else {
-                        0.17
+                        0.72
                     };
-                    let mut underline: Hsla = rgb(if dark { 0xE6B422 } else { 0xC48A00 }).into();
-                    underline.a = if is_active { 0.95 } else { 0.72 };
+                    let thickness = match (link, is_active) {
+                        (true, true) => 2.4,
+                        (true, false) => 1.8,
+                        (false, true) => 2.0,
+                        (false, false) => 1.4,
+                    };
                     if c.start == c.end {
                         let caret = l.caret(c.start.off.min(para_len), ruqoku_text::Affinity::Downstream);
                         let (_, e1) = l.line_em(caret.line);
@@ -694,15 +727,17 @@ impl EditorView {
                         if a < b_off {
                             for (line, i0, i1) in l.range_rects(a..b_off) {
                                 let b0 = pb + line as f32 * pitch;
-                                f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), wash));
+                                if let Some(wash) = wash {
+                                    f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), wash));
+                                }
                                 let (_, e1) = l.line_em(line);
                                 let ul = pb + e1 + 2.0;
                                 f.lines.push(super::element::Stroke {
                                     from: g.point(i0, ul, scroll),
                                     to: g.point(i1, ul, scroll),
-                                    thickness: if is_active { 2.0 } else { 1.4 },
+                                    thickness,
                                     color: underline,
-                                    wavy: false,
+                                    wavy: broken,
                                 });
                             }
                         }
@@ -779,6 +814,20 @@ impl EditorView {
         }
         f
     }
+}
+
+/// The parts of paragraph `para`, `len` bytes long, that links among
+/// `notes` cover.
+fn link_spans(notes: &[Comment], para: usize, len: usize) -> Vec<Range<usize>> {
+    notes
+        .iter()
+        .filter(|c| c.target().is_some() && c.start < c.end && c.touches_para(para))
+        .map(|c| {
+            let a = if c.start.para == para { c.start.off.min(len) } else { 0 };
+            let b = if c.end.para == para { c.end.off.min(len) } else { len };
+            a..b
+        })
+        .collect()
 }
 
 fn inset(a: f32, b: f32, pad: f32) -> (f32, f32) {

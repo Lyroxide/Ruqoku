@@ -6,6 +6,7 @@ pub mod ime;
 pub mod keymap;
 pub mod look;
 pub mod model;
+pub mod note_ink;
 pub mod ruby;
 pub mod scale;
 pub mod view;

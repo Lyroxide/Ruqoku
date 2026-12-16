@@ -65,6 +65,7 @@ gpui_kit::actions!(
         ZoomReset,
         ToggleWritingMode,
         CancelPopover,
+        NextNoteKind,
         ShowCharacterPalette,
     ]
 );

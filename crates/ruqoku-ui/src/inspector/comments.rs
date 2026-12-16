@@ -109,7 +109,7 @@ impl Inspector {
         };
         if let Some(doc) = self.project.read(cx).open_doc(&item_id).cloned() {
             doc.update(cx, |m, cx| {
-                m.set_comment_resolved(comment_id, next, cx);
+                m.set_comment_done(comment_id, next, cx);
             });
             self.comments.list = doc.read(cx).comments().to_vec();
         } else {

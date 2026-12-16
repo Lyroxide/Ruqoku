@@ -17,7 +17,7 @@ pub use find::{FindMatch, FindQuery};
 pub use names::{NameAt, NameMark};
 pub use pos::{DocPos, ViewSelection};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -144,6 +144,8 @@ pub struct EditorView {
     ruby: Option<Entity<RubyPopover>>,
     comment: Option<Entity<CommentPopover>>,
     active_comment: Option<String>,
+    /// The links, by their notes' ids, whose targets are gone or in the Trash.
+    broken_links: Arc<HashSet<String>>,
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
     find: Option<find::Find>,
     changes: changes::Changes,
@@ -226,6 +228,7 @@ impl EditorView {
             ruby: None,
             comment: None,
             active_comment: None,
+            broken_links: Arc::default(),
             group: None,
             find: None,
             changes: changes::Changes::default(),
@@ -498,6 +501,14 @@ impl EditorView {
     pub fn set_active_comment(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.active_comment != id {
             self.active_comment = id;
+            cx.notify();
+        }
+    }
+
+    /// Draws the links of `broken`, by their notes' ids, as broken.
+    pub fn set_broken_links(&mut self, broken: Arc<HashSet<String>>, cx: &mut Context<Self>) {
+        if self.broken_links != broken {
+            self.broken_links = broken;
             cx.notify();
         }
     }
