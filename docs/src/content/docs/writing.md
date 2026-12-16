@@ -31,7 +31,7 @@ The font, size, line spacing, letter spacing and line length are set separately 
 Use your system's Japanese input method, and convert and confirm as you do in other programs.
 
 - The text you are converting appears at the caret, in the document's font and direction, with a thin underline. The part being converted has a thick underline when your input method reports it.
-- The candidate window opens beside the text, in both directions.
+- In horizontal writing the candidate window opens below the line. In vertical writing it opens below the text you are converting, or above it when the screen has no room below, and moves down as the text grows.
 - Text you are composing is not part of the document until you confirm it. Typing assists act once, when you confirm.
 - A click in the text confirms the composition where it is.
 

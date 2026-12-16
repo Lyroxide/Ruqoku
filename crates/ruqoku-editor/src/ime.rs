@@ -117,7 +117,8 @@ impl Composition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Doc(Pos),
-    /// A byte offset inside the marked text.
+    /// A byte offset into the marked text. Its end counts too: the caret
+    /// there stands after the marked text even when it replaces nothing.
     Marked(usize),
 }
 
@@ -287,7 +288,7 @@ impl<'a> Utf16Map<'a> {
                 let lm = utf16_len(&c.text);
                 if local <= la {
                     Target::Doc(Pos::new(p, utf16_to_byte(t, local)))
-                } else if local < la + lm {
+                } else if local <= la + lm {
                     Target::Marked(utf16_to_byte(&c.text, local - la))
                 } else if let Some(e) = c.through {
                     let tail = c.tail(self.doc);
@@ -368,9 +369,21 @@ mod tests {
         assert_eq!(m.len(), 4 + 1 + 4);
         assert_eq!(m.text(0..4), "あかんじ");
         assert_eq!(m.u16_to_target(2), Target::Marked("か".len()));
-        assert_eq!(m.u16_to_target(4), Target::Doc(Pos::new(0, 6)));
+        assert_eq!(m.u16_to_target(4), Target::Marked("かんじ".len()));
+        assert_eq!(m.u16_to_target(5), Target::Doc(Pos::new(1, 0)));
         assert_eq!(m.pos_to_u16(Pos::new(1, 0)), 5);
         assert_eq!(m.marked_to_u16(0), 1);
+    }
+
+    #[test]
+    fn inserted_marked_text_ends_after_itself() {
+        let doc = notation::read_document("前後");
+        let idx = Utf16Index::from_doc(&doc);
+        let c = Composition { para: 0, range: 3..3, through: None, text: "にほん".into(), selected: None };
+        let m = Utf16Map::from_index(&doc, &idx, Some(&c));
+        assert_eq!(m.u16_to_target(1), Target::Doc(Pos::new(0, 3)));
+        assert_eq!(m.u16_to_target(4), Target::Marked("にほん".len()));
+        assert_eq!(m.u16_to_target(5), Target::Doc(Pos::new(0, 6)));
     }
 
     #[test]
@@ -395,7 +408,7 @@ mod tests {
         assert_eq!(m.text(0..6), "aXd\nef");
         assert_eq!(m.text(0..3), "aXd");
         assert_eq!(m.u16_to_target(1), Target::Doc(Pos::new(0, 1)));
-        assert_eq!(m.u16_to_target(2), Target::Doc(Pos::new(1, 1)));
+        assert_eq!(m.u16_to_target(2), Target::Marked(1));
         assert_eq!(m.u16_to_target(3), Target::Doc(Pos::new(1, 2)));
         assert_eq!(m.u16_to_target(4), Target::Doc(Pos::new(2, 0)));
         assert_eq!(m.pos_to_u16(Pos::new(1, 2)), 3);

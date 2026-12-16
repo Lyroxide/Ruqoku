@@ -203,6 +203,10 @@ impl Element for EditorElement {
         let (f, hitbox) = state;
         let focus = self.view.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
+        let focused = focus.is_focused(window);
+        if self.view.update(cx, |v, cx| v.ime_anchor_moved(bounds.origin, focused, cx)) {
+            window.invalidate_character_coordinates();
+        }
         window.set_cursor_style(
             if f.vertical { gpui_kit::CursorStyle::IBeamCursorForVerticalLayout } else { gpui_kit::CursorStyle::IBeam },
             hitbox,

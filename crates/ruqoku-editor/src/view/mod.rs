@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId, IntoElement, KeyContext,
-    MouseButton, Render, Role, Subscription, Window, div, prelude::*, rgb,
+    App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId, IntoElement, KeyContext,
+    MouseButton, Pixels, Point, Render, Role, Subscription, Window, div, prelude::*, rgb,
 };
 
 use ruqoku_core::assists;
@@ -118,6 +118,9 @@ pub struct EditorView {
     scroll: f32,
     autoscroll: Option<By>,
     composing: Option<Composing>,
+    /// The element's origin, the caret's box and the composition when the
+    /// platform last placed the input method's panel.
+    ime_anchor: Option<(Point<Pixels>, Option<Bounds<Pixels>>, Option<Composition>)>,
     comp_layout: Option<(Composition, usize, Arc<ParagraphLayout>)>,
     comp_rows: Vec<usize>,
     layout_key: u64,
@@ -192,6 +195,7 @@ impl EditorView {
             scroll: 0.0,
             autoscroll: Some(By::Host),
             composing: None,
+            ime_anchor: None,
             comp_layout: None,
             comp_rows: Vec::new(),
             layout_key: 0,

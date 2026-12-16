@@ -88,6 +88,16 @@ impl Ime<'_> {
     fn selected_text_range(&mut self, cx: &mut App) -> Option<UTF16Selection> {
         self.handler.selected_text_range(false, self.window, cx)
     }
+
+    /// Where the platform opens its panel: GPUI's own pick from the
+    /// handler's answers, as on Wayland.
+    fn panel_bounds(&mut self, cx: &mut App) -> Bounds<Pixels> {
+        let marked = self.handler.marked_text_range(self.window, cx);
+        let sel = self.handler.selected_text_range(true, self.window, cx).expect("a selection");
+        let (h, w) = (&mut self.handler, &mut *self.window);
+        gpui_kit::PlatformInputHandler::compute_ime_candidate_bounds(marked, &sel, |r| h.bounds_for_range(r, w, cx))
+            .expect("the panel's bounds")
+    }
 }
 
 struct Ed {
@@ -441,6 +451,84 @@ fn composition_over_a_selection_spanning_paragraphs(cx: &mut TestAppContext) {
     ed.ime(cx, |i, cx| i.commit_text("Y", cx));
     assert_eq!(text(cx, &m), "aYd\nef");
     assert_eq!(ed.caret(cx), (0, 2));
+}
+
+#[gpui::test]
+fn the_caret_after_inserted_marked_text_is_reported_after_it(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "前後", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.press(cx, "right");
+    let reported = ed.ime(cx, |i, cx| {
+        i.compose_text("かな", Some(6..6), cx);
+        let s = i.selected_text_range(cx).unwrap();
+        assert_eq!(s.range, 3..3);
+        i.handler.bounds_for_range(3..3, i.window, cx).unwrap()
+    });
+    ed.ime(cx, |i, cx| i.commit_text("かな", cx));
+    assert_eq!(reported, ed.caret_rect(cx));
+}
+
+#[gpui::test]
+fn the_input_method_panel_clears_vertical_marked_text(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "前後", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    ed.press(cx, "down");
+    let words = ["に", "にほ", "にほん"];
+    let mut panels: Vec<_> = words
+        .iter()
+        .map(|t| {
+            ed.ime(cx, |i, cx| {
+                i.compose_text(t, Some(t.len()..t.len()), cx);
+                i.panel_bounds(cx)
+            })
+        })
+        .collect();
+    // The input method converting the first character as a clause of its own.
+    panels.push(ed.ime(cx, |i, cx| {
+        i.compose_text("二ほん", Some(0.."二".len()), cx);
+        i.panel_bounds(cx)
+    }));
+    ed.ime(cx, |i, cx| i.commit_text("にほん", cx));
+    // The caret's box at each place the marked text ran through.
+    let mut boxes = vec![ed.caret_rect(cx)];
+    for _ in words {
+        ed.press(cx, "up");
+        boxes.insert(0, ed.caret_rect(cx));
+    }
+    for (k, panel) in panels.iter().enumerate() {
+        let after = boxes[(k + 1).min(words.len())];
+        // Windows keeps only a point halfway down the left edge, which must lie past the text.
+        let want = if cfg!(target_os = "windows") { after } else { boxes[0].union(&after) };
+        assert_eq!(*panel, want, "panel {k}: the marked text and the caret after it, so the panel clears both");
+    }
+}
+
+#[gpui::test]
+fn the_platform_hears_when_the_caret_or_composition_moves(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "前後", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    // Asking for the panel's place takes a next-frame callback; count those.
+    let next = |cx: &mut TestAppContext| {
+        ed.with(cx, |w, cx| {
+            frame(w, cx);
+            w.simulate_next_frame(cx)
+        })
+    };
+    next(cx);
+    assert_eq!(next(cx), 0, "nothing moved");
+    ed.ime(cx, |i, cx| i.compose_text("に", Some(3..3), cx));
+    assert_eq!(next(cx), 1, "composing");
+    assert_eq!(next(cx), 0, "nothing moved");
+    ed.ime(cx, |i, cx| i.compose_text("にほ", Some(6..6), cx));
+    assert_eq!(next(cx), 1, "the marked text grew");
+    ed.ime(cx, |i, cx| i.commit_text("日本", cx));
+    assert_eq!(next(cx), 1, "committed");
+    ed.press(cx, "down");
+    assert_eq!(next(cx), 1, "the caret moved");
+    assert_eq!(next(cx), 0, "nothing moved");
 }
 
 #[gpui::test]

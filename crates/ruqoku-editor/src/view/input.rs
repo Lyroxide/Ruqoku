@@ -71,6 +71,44 @@ impl EditorView {
         let pb = self.rows.start(self.rows.para_row(src, p.para));
         Some(g.rect(c.inline, c.inline + g.style.size, pb + c.block0, pb + c.block1, self.scroll))
     }
+
+    /// Where the input method's panel goes in vertical writing. Platforms
+    /// open it below the rectangle they are given, or above it when the
+    /// screen has no room below. Below a single character it would cover the
+    /// marked text running down the column, so this is the whole marked text
+    /// with the caret's box after it, and the panel clears both.
+    fn vertical_composition_bounds(&mut self, src: usize, c: &Composition, cx: &App) -> Option<Bounds<Pixels>> {
+        let (a, b) = (c.range.start, c.range.start + c.text.len());
+        let end = self.rect_for_pos(src, Pos::new(c.para, a), b, cx)?;
+        // GPUI on Windows keeps only the point halfway down the rectangle's
+        // left edge, and the panel opens there: that point must be past the
+        // marked text, not in the middle of it.
+        if cfg!(target_os = "windows") {
+            return Some(end);
+        }
+        let g = self.geom.clone()?;
+        let l = self.layout_of(src, c.para, cx)?;
+        let pb = self.rows.start(self.rows.para_row(src, c.para));
+        Some(l.range_rects(a..b).into_iter().fold(end, |r, (line, i0, i1)| {
+            let (b0, b1) = l.line_em(line);
+            r.union(&g.rect(i0, i1, pb + b0, pb + b1, self.scroll))
+        }))
+    }
+
+    /// Whether the caret or the composition moved on screen since the last
+    /// frame, so the platform must place the input method's panel again.
+    /// Windows places it only when told, or else leaves it where the
+    /// composition began; macOS asks the editor for its place again.
+    pub(super) fn ime_anchor_moved(&mut self, origin: Point<Pixels>, focused: bool, cx: &App) -> bool {
+        if !focused {
+            self.ime_anchor = None;
+            return false;
+        }
+        let h = self.sel.head;
+        let caret = self.rect_for_pos(h.src, h.pos, self.layout_offset(h.src, h.pos), cx);
+        let anchor = (origin, caret, self.composing.as_ref().map(|c| c.comp.clone()));
+        self.ime_anchor.replace(anchor.clone()) != Some(anchor)
+    }
 }
 
 impl EntityInputHandler for EditorView {
@@ -204,6 +242,11 @@ impl EntityInputHandler for EditorView {
     ) -> Option<Bounds<Pixels>> {
         let src = self.ime_src();
         let comp = self.composing.as_ref().filter(|c| c.src == src).map(|c| c.comp.clone());
+        if let Some(c) = &comp
+            && self.geom.as_ref()?.mode == WritingMode::Vertical
+        {
+            return self.vertical_composition_bounds(src, c, cx);
+        }
         let (start, end) = match (&comp, comp.as_ref().and_then(|c| c.selected.clone())) {
             (Some(c), Some(s)) if s.end > s.start => (Target::Marked(s.start), Target::Marked(s.end.min(c.text.len()))),
             _ => {
