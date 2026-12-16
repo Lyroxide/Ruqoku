@@ -1020,6 +1020,7 @@ inspector.alias_hint: {en: "Alias", ja: "別名"}
 inspector.reading_hint: {en: "Reading", ja: "読み"}
 inspector.add_alias: {en: "Add alias", ja: "別名を追加"}
 inspector.remove_alias: {en: "Remove alias", ja: "別名を削除"}
+inspector.name_ruby: {en: "Write the reading as ruby", ja: "読みをルビにする"}
 name_card.about: {en: "About {name}", ja: "{name}について"}
 name_card.none_at_caret: {en: "No name at the caret", ja: "カーソル位置に名前はありません"}
 inspector.snapshots: {en: "Snapshots", ja: "スナップショット"}

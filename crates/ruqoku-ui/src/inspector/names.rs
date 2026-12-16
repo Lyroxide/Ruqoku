@@ -1,6 +1,6 @@
 //! The Names section of a name page's details: how its title reads, the
-//! other names it goes by with their readings, and whether it is
-//! recognised at all.
+//! other names it goes by with their readings, which of them are written
+//! with their reading as ruby, and whether the page is recognised at all.
 
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::switch::Switch;
@@ -11,6 +11,7 @@ use super::*;
 struct AliasFields {
     text: Entity<InputState>,
     reading: Entity<InputState>,
+    ruby: bool,
     _subs: [Subscription; 4],
 }
 
@@ -18,6 +19,7 @@ pub(super) struct NamesState {
     /// The page the fields show.
     of: Option<ItemId>,
     reading: Entity<InputState>,
+    ruby: bool,
     aliases: Vec<AliasFields>,
     _sub: Subscription,
 }
@@ -26,7 +28,7 @@ impl NamesState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Inspector>) -> NamesState {
         let reading = cx.new(|cx| InputState::new(window, cx));
         let _sub = cx.subscribe_in(&reading, window, Inspector::on_name_field);
-        NamesState { of: None, reading, aliases: Vec::new(), _sub }
+        NamesState { of: None, reading, ruby: false, aliases: Vec::new(), _sub }
     }
 
     fn fields(&self) -> impl Iterator<Item = &Entity<InputState>> {
@@ -78,6 +80,7 @@ impl Inspector {
             });
         };
         put(&self.names.reading.clone(), names.reading.as_deref().unwrap_or(""), window, cx);
+        self.names.ruby = names.ruby;
         self.names.aliases.truncate(names.aliases.len());
         while self.names.aliases.len() < names.aliases.len() {
             let fields = self.alias_fields(window, cx);
@@ -87,6 +90,9 @@ impl Inspector {
         for ((text, reading), alias) in fields.iter().zip(&names.aliases) {
             put(text, &alias.text, window, cx);
             put(reading, alias.reading.as_deref().unwrap_or(""), window, cx);
+        }
+        for (fields, alias) in self.names.aliases.iter_mut().zip(&names.aliases) {
+            fields.ruby = alias.ruby;
         }
     }
 
@@ -99,7 +105,7 @@ impl Inspector {
             cx.subscribe_in(&text, window, Self::on_name_field),
             cx.subscribe_in(&reading, window, Self::on_name_field),
         ];
-        AliasFields { text, reading, _subs }
+        AliasFields { text, reading, ruby: false, _subs }
     }
 
     fn on_name_field(&mut self, _: &Entity<InputState>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -115,16 +121,15 @@ impl Inspector {
         let Some(id) = self.names.of.clone() else { return };
         let Some(now) = self.project.read(cx).project().item(&id).map(|it| it.names.clone()) else { return };
         let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
-        let ruby = |i: usize| now.aliases.get(i).is_some_and(|a| a.ruby);
-        let aliases = self.names.aliases.iter().enumerate().map(|(i, a)| Alias {
+        let aliases = self.names.aliases.iter().map(|a| Alias {
             text: value(&a.text),
             reading: Some(value(&a.reading)),
-            ruby: ruby(i),
+            ruby: a.ruby,
         });
         let names = PageNames {
             off: now.off,
             reading: Some(value(&self.names.reading)),
-            ruby: now.ruby,
+            ruby: self.names.ruby,
             aliases: aliases.collect(),
         };
         let names = names.tidy();
@@ -134,6 +139,20 @@ impl Inspector {
         if !self.names_focused(window, cx) {
             self.sync_names(window, cx);
         }
+    }
+
+    /// Writes the reading of the title, or of alias `alias`, as ruby or
+    /// not, with what the fields hold.
+    fn set_ruby(&mut self, alias: Option<usize>, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match alias {
+            None => self.names.ruby = on,
+            Some(i) => match self.names.aliases.get_mut(i) {
+                Some(a) => a.ruby = on,
+                None => return,
+            },
+        }
+        self.commit_names(window, cx);
+        cx.notify();
     }
 
     fn add_alias(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -181,7 +200,32 @@ impl Inspector {
                         .on_click(cx.listener(|this, on: &bool, _, cx| this.recognise_page(*on, cx))),
                 ),
             );
-        let reading = Input::new(&self.names.reading).small().aria_label(lang.t("inspector.title_reading"));
+        let ruby_toggle = |id: SharedString, alias: Option<usize>, on: bool, cx: &mut Context<Self>| {
+            widgets::button(id.clone())
+                .debug_selector(move || id.to_string())
+                .ghost()
+                .small()
+                .px_0()
+                .w(px(32.0))
+                .label("《》")
+                .selected(on)
+                .toggled(on)
+                .text_color(if on { widgets::chosen_ink(c) } else { widgets::off_ink(c) })
+                .accessibility_label(lang.t("inspector.name_ruby"))
+                .on_click(cx.listener(move |this, _, window, cx| this.set_ruby(alias, !on, window, cx)))
+                .tip(lang.t("inspector.name_ruby"))
+        };
+        let reading = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.names.reading).small().aria_label(lang.t("inspector.title_reading"))),
+            )
+            .child(ruby_toggle("insp-names-ruby".into(), None, self.names.ruby, cx));
         let mut aliases = div().flex().flex_col().gap_1();
         for (i, a) in self.names.aliases.iter().enumerate() {
             let remove = widgets::button(SharedString::from(format!("insp-alias-x-{i}")))
@@ -210,6 +254,7 @@ impl Inspector {
                             .min_w_0()
                             .child(Input::new(&a.reading).small().aria_label(lang.t("inspector.alias_reading"))),
                     )
+                    .child(ruby_toggle(format!("insp-alias-ruby-{i}").into(), Some(i), a.ruby, cx))
                     .child(remove),
             );
         }

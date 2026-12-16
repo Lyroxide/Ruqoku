@@ -2218,7 +2218,7 @@ fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext)
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.with(cx, frame);
     let json = win.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
-    for label in ["Recognise this page's names", "Title reading", "Aliases", "Add alias"] {
+    for label in ["Recognise this page's names", "Title reading", "Write the reading as ruby", "Aliases", "Add alias"] {
         assert!(json.contains(&format!("\"label\": \"{label}\"")), "{label} is named for assistive technology");
     }
     let project = win.project(cx);
@@ -2242,6 +2242,12 @@ fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext)
     win.type_text(cx, "かのじょ");
     win.press(cx, "enter");
     assert_eq!(names(cx).aliases, [alias("彼女", Some("かのじょ"))]);
+    win.click_on(cx, "insp-alias-ruby-0");
+    win.click_on(cx, "insp-names-ruby");
+    let ruby = |cx: &mut TestAppContext| (names(cx).ruby, names(cx).aliases[0].ruby);
+    assert_eq!(ruby(cx), (true, true), "the title and the alias each write their reading as ruby");
+    win.click_on(cx, "insp-alias-ruby-0");
+    assert_eq!(ruby(cx), (true, false), "and are switched apart");
 
     win.click_on(cx, "insp-names-add");
     assert_eq!(inspector.read_with(cx, |i, _| i.alias_inputs().len()), 2);
@@ -2259,7 +2265,7 @@ fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext)
     assert_eq!(win.underlined(cx, 0), ["東京", "彼女"]);
 
     win.click_on(cx, "insp-alias-x-0");
-    let want = PageNames { reading: Some("とうきょう".into()), ..PageNames::default() };
+    let want = PageNames { reading: Some("とうきょう".into()), ruby: true, ..PageNames::default() };
     assert_eq!(names(cx), want);
     assert_eq!(win.underlined(cx, 0), ["東京"]);
     flush(cx, &win);
