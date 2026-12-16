@@ -27,6 +27,7 @@ pub mod keymap;
 pub mod layout;
 pub mod lock;
 pub mod log_file;
+pub mod name_ruby;
 pub mod names;
 pub mod nav;
 pub mod notation;
