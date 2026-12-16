@@ -138,7 +138,7 @@ impl ProjectModel {
     }
 
     /// The documents outside the Trash, the Manuscript's first.
-    fn documents_in_order(&self) -> Vec<ItemId> {
+    pub(super) fn documents_in_order(&self) -> Vec<ItemId> {
         let p = &self.project;
         let m = p.manifest();
         let roots = std::iter::once(m.manuscript.clone())

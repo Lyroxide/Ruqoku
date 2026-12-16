@@ -631,6 +631,7 @@ cmd.copy_plain_reading: {en: "Copy selection as plain text", ja: "選択範囲�
 cmd.ruby: {en: "Ruby", ja: "ルビ"}
 cmd.emphasis: {en: "Emphasis dots", ja: "傍点"}
 cmd.add_comment: {en: "Add note", ja: "メモを追加"}
+cmd.add_link: {en: "Link to…", ja: "リンク先を選ぶ…"}
 cmd.mark_standard: {en: "Emphasis: standard", ja: "傍点：標準"}
 cmd.mark_sesame_filled: {en: "Emphasis: filled sesame", ja: "傍点：黒ゴマ"}
 cmd.mark_sesame_open: {en: "Emphasis: open sesame", ja: "傍点：白ゴマ"}
@@ -1019,9 +1020,28 @@ inspector.comments: {en: "Comments", ja: "コメント"}
 inspector.comments_all: {en: "All", ja: "すべて"}
 inspector.comments_open: {en: "Open", ja: "未完了"}
 inspector.comments_resolved: {en: "Resolved", ja: "解決済"}
+inspector.comments_paid_off: {en: "Paid off", ja: "回収済"}
+inspector.foreshadowing_open: {en: "Open", ja: "未回収"}
+inspector.kind_revision: {en: "Revision notes", ja: "推敲メモ"}
+inspector.kind_foreshadowing: {en: "Foreshadowing", ja: "伏線"}
+inspector.kind_links: {en: "Links", ja: "リンク"}
 inspector.no_comments: {en: "No revision notes yet. Select a phrase and press {key} to anchor one.", ja: "推敲メモはまだありません。箇所を選んで {key} を押すと位置に紐づけて残せます。"}
-inspector.no_comments_filtered: {en: "No revision notes match this filter", ja: "この絞り込みに一致する推敲メモはありません"}
-inspector.no_comments_here: {en: "Revision notes are kept for documents", ja: "推敲メモは文書ごとに保存されます"}
+inspector.no_foreshadowing: {en: "No foreshadowing yet. Select a phrase, press {key}, then Tab to plant one.", ja: "伏線はまだありません。箇所を選んで {key} を押し、Tabで伏線に切り替えると張れます。"}
+inspector.no_links: {en: "No links yet. Select a phrase and press {key} to link it to a document or to foreshadowing.", ja: "リンクはまだありません。箇所を選んで {key} を押すと、文書や伏線へつなげられます。"}
+inspector.no_comments_filtered: {en: "No notes match this filter", ja: "この絞り込みに一致するメモはありません"}
+inspector.no_comments_here: {en: "Notes are kept for documents", ja: "メモは文書ごとに保存されます"}
+inspector.link: {en: "Link", ja: "リンク"}
+inspector.follow_link: {en: "Follow link", ja: "リンク先を開く"}
+inspector.payoffs: {en: "Payoffs", ja: "回収箇所"}
+inspector.no_payoffs: {en: "No payoff yet", ja: "まだ回収されていません"}
+inspector.paid_off_badge: {en: "Paid off", ja: "回収済"}
+inspector.pay_off: {en: "Mark as paid off", ja: "回収済みにする"}
+inspector.reopen_foreshadowing: {en: "Reopen", ja: "未回収に戻す"}
+inspector.to_foreshadowing: {en: "Make it foreshadowing", ja: "伏線にする"}
+inspector.to_revision: {en: "Make it a revision note", ja: "推敲メモにする"}
+link.to_note: {en: "{quote} in {title}", ja: "{title}の{quote}"}
+link.trashed: {en: "{title} is in the Trash", ja: "{title}はゴミ箱にあります"}
+link.gone: {en: "What this link pointed at no longer exists", ja: "リンク先はもうありません"}
 inspector.comment_empty_line: {en: "(Empty line)", ja: "（空行）"}
 inspector.comment_done_badge: {en: "Resolved", ja: "解決済"}
 inspector.resolve_comment: {en: "Mark as resolved", ja: "解決済みにする"}

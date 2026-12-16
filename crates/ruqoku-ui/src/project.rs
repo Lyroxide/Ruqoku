@@ -35,8 +35,11 @@ use ruqoku_core::writing_history::{self, Segment, WritingHistory};
 use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, FirstEditWatch, Translate};
 
 mod appearances;
+mod notes;
 
 use appearances::Appearances;
+use notes::NoteIndex;
+pub use notes::{LinkFrom, Planted};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReachedTarget {
@@ -180,6 +183,7 @@ pub struct ProjectModel {
     rule_eval_cache: HashMap<String, RuleEvalEntry>,
     rule_eval_pending: HashMap<String, RuleKey>,
     appearances: Appearances,
+    notes: NoteIndex,
     /// Thumbnails asked for, with the request that made each.
     thumbs: HashMap<ItemId, (u64, Thumb)>,
     /// Each image item's picture reference as last seen, to tell when it changes.
@@ -290,6 +294,7 @@ impl ProjectModel {
             rule_eval_cache: HashMap::new(),
             rule_eval_pending: HashMap::new(),
             appearances: Appearances::default(),
+            notes: NoteIndex::default(),
             thumbs: HashMap::new(),
             pictures: HashMap::new(),
             pages: HashMap::new(),
@@ -458,6 +463,7 @@ impl ProjectModel {
         self.modified_times.remove(id);
         self.search_results.retain(|s| s != id);
         self.forget_cast(id);
+        self.forget_notes(id);
         self.eval_gen += 1;
     }
 
@@ -815,6 +821,7 @@ impl ProjectModel {
             }
             DocEvent::CommentsChanged => {
                 this.project.save_comments(&item, model.read(cx).comments());
+                this.notes_changed(&item, cx);
                 cx.emit(ProjectEvent::CommentsChanged(item.clone()));
             }
             DocEvent::Flush => this.project.queue().flush_soon(),
@@ -997,6 +1004,7 @@ impl ProjectModel {
                 let list = c.comments.clone();
                 m.update(cx, |m, cx| m.reload_comments(list, cx));
             }
+            self.notes_changed(&c.id, cx);
             cx.emit(ProjectEvent::CommentsChanged(c.id.clone()));
         }
         self.check_files(cx);
@@ -1644,6 +1652,7 @@ impl ProjectModel {
     /// not currently open in any editor pane).
     pub fn save_comments(&mut self, id: &ItemId, list: &[Comment], cx: &mut Context<Self>) {
         self.project.save_comments(id, list);
+        self.notes_changed(id, cx);
         cx.emit(ProjectEvent::CommentsChanged(id.clone()));
     }
 

@@ -8,15 +8,17 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
-use ruqoku_core::comments::{self, Comment};
+use ruqoku_core::comments::{self, Comment, Kind, Target};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n::{self, Lang};
-use ruqoku_core::project::ItemId;
-use ruqoku_editor::Translate;
+use ruqoku_core::links::Reach;
+use ruqoku_core::project::{ItemId, display_title};
+use ruqoku_editor::{EditorConfig, Translate, note_ink};
 
 use super::{Inspector, InspectorEvent};
+use crate::project::LinkFrom;
 use crate::scale::TypeScale;
-use crate::theme::chrome;
+use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,6 +27,39 @@ pub(super) enum CommentFilter {
     All,
     Open,
     Resolved,
+}
+
+/// The kind of note the tab lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum KindFilter {
+    #[default]
+    Revision,
+    Foreshadowing,
+    Links,
+}
+
+impl KindFilter {
+    const ALL: [KindFilter; 3] = [KindFilter::Revision, KindFilter::Foreshadowing, KindFilter::Links];
+
+    fn of(kind: &Kind) -> KindFilter {
+        match kind {
+            Kind::Revision { .. } => KindFilter::Revision,
+            Kind::Foreshadowing { .. } => KindFilter::Foreshadowing,
+            Kind::Link(_) => KindFilter::Links,
+        }
+    }
+
+    fn holds(self, c: &Comment) -> bool {
+        KindFilter::of(&c.kind) == self
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            KindFilter::Revision => "inspector.kind_revision",
+            KindFilter::Foreshadowing => "inspector.kind_foreshadowing",
+            KindFilter::Links => "inspector.kind_links",
+        }
+    }
 }
 
 struct EditingComment {
@@ -39,6 +74,7 @@ pub(super) struct CommentsState {
     pub of: Option<ItemId>,
     reading: Option<Task<()>>,
     filter: CommentFilter,
+    kind: KindFilter,
     editing: Option<EditingComment>,
     pub active: Option<String>,
 }
@@ -48,8 +84,12 @@ impl Inspector {
         &self.comments.list
     }
 
+    /// Marks note `id` as the one at the caret, listing its kind.
     pub fn set_active_comment(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.comments.active != id {
+            if let Some(c) = id.as_ref().and_then(|id| self.comments.list.iter().find(|c| c.id == *id)) {
+                self.comments.kind = KindFilter::of(&c.kind);
+            }
             self.comments.active = id;
             cx.notify();
         }
@@ -115,6 +155,31 @@ impl Inspector {
         } else {
             if let Some(c) = self.comments.list.iter_mut().find(|c| c.id == comment_id) {
                 c.set_done(next);
+            }
+            let list = self.comments.list.clone();
+            self.project.update(cx, |p, cx| p.save_comments(&item_id, &list, cx));
+        }
+        cx.notify();
+    }
+
+    /// Turns a revision note into foreshadowing or back, keeping whether it
+    /// was done.
+    fn switch_comment_kind(&mut self, comment_id: &str, cx: &mut Context<Self>) {
+        let Some(item_id) = self.one().cloned() else { return };
+        let Some(next) = self.comments.list.iter().find(|c| c.id == comment_id).and_then(|c| match c.kind {
+            Kind::Revision { resolved } => Some(Kind::Foreshadowing { paid_off: resolved }),
+            Kind::Foreshadowing { paid_off } => Some(Kind::Revision { resolved: paid_off }),
+            Kind::Link(_) => None,
+        }) else {
+            return;
+        };
+        self.comments.kind = KindFilter::of(&next);
+        if let Some(doc) = self.project.read(cx).open_doc(&item_id).cloned() {
+            doc.update(cx, |m, cx| m.set_comment_kind(comment_id, next, cx));
+            self.comments.list = doc.read(cx).comments().to_vec();
+        } else {
+            if let Some(c) = self.comments.list.iter_mut().find(|c| c.id == comment_id) {
+                c.kind = next;
             }
             let list = self.comments.list.clone();
             self.project.update(cx, |p, cx| p.save_comments(&item_id, &list, cx));
@@ -209,15 +274,32 @@ impl Inspector {
         if !self.project.read(cx).project().is_document(&item_id) {
             return super::note(lang.t("inspector.no_comments_here"), &c);
         }
+        let dark = cx.global::<EditorConfig>().dark();
 
         let total = self.comments.list.len();
-        let open_count = self.comments.list.iter().filter(|cm| cm.done() != Some(true)).count();
-        let resolved_count = total - open_count;
+        let kind = self.comments.kind;
+        let of_kind: Vec<&Comment> = self.comments.list.iter().filter(|cm| kind.holds(cm)).collect();
+        let open_count = of_kind.iter().filter(|cm| cm.done() == Some(false)).count();
+        let done_count = of_kind.iter().filter(|cm| cm.done() == Some(true)).count();
 
+        let kind_pill = |which: KindFilter, cx: &mut Context<Self>| {
+            let count = self.comments.list.iter().filter(|cm| which.holds(cm)).count();
+            widgets::button(SharedString::from(format!("comment-kind-{which:?}")))
+                .debug_selector(move || format!("kind-filter-{which:?}"))
+                .ghost()
+                .small()
+                .toggled(kind == which)
+                .label(format!("{} ({})", lang.t(which.label_key()), i18n::format_int(count)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.comments.kind = which;
+                    cx.notify();
+                }))
+        };
         let filter = self.comments.filter;
         let filter_pill = |which: CommentFilter, label: String, count: usize, cx: &mut Context<Self>| {
             let chosen = filter == which;
             widgets::button(SharedString::from(format!("comment-filter-{which:?}")))
+                .debug_selector(move || format!("state-filter-{which:?}"))
                 .ghost()
                 .small()
                 .toggled(chosen)
@@ -227,37 +309,45 @@ impl Inspector {
                     cx.notify();
                 }))
         };
+        let row = || div().flex_none().flex().flex_wrap().items_center().gap_1();
         let filter_bar = (total > 0).then(|| {
-            div()
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .child(filter_pill(CommentFilter::All, lang.t("inspector.comments_all"), total, cx))
-                .child(filter_pill(CommentFilter::Open, lang.t("inspector.comments_open"), open_count, cx))
-                .child(filter_pill(CommentFilter::Resolved, lang.t("inspector.comments_resolved"), resolved_count, cx))
+            let kinds = KindFilter::ALL.into_iter().fold(row(), |r, k| r.child(kind_pill(k, cx)));
+            // A link has no state: it is listed whole.
+            let states = (kind != KindFilter::Links).then(|| {
+                let (open, done) = match kind {
+                    KindFilter::Foreshadowing => ("inspector.foreshadowing_open", "inspector.comments_paid_off"),
+                    _ => ("inspector.comments_open", "inspector.comments_resolved"),
+                };
+                row()
+                    .child(filter_pill(CommentFilter::All, lang.t("inspector.comments_all"), of_kind.len(), cx))
+                    .child(filter_pill(CommentFilter::Open, lang.t(open), open_count, cx))
+                    .child(filter_pill(CommentFilter::Resolved, lang.t(done), done_count, cx))
+            });
+            div().flex_none().flex().flex_col().gap_1().child(kinds).children(states)
         });
 
-        let visible: Vec<Comment> = self
-            .comments
-            .list
+        let visible: Vec<Comment> = of_kind
             .iter()
-            .filter(|cm| match filter {
-                CommentFilter::All => true,
-                CommentFilter::Open => cm.done() != Some(true),
-                CommentFilter::Resolved => cm.done() == Some(true),
+            .filter(|cm| match (filter, cm.done()) {
+                (_, None) | (CommentFilter::All, _) => true,
+                (CommentFilter::Open, Some(done)) => !done,
+                (CommentFilter::Resolved, Some(done)) => done,
             })
-            .cloned()
+            .map(|cm| (*cm).clone())
             .collect();
 
         let mut list = div().flex().flex_col().gap_2();
         if visible.is_empty() {
             // The live shortcut, as the writer may have changed it; the
             // command's name where it has none.
-            let key = widgets::shortcut_label(cx, "rq_editor::AddComment").unwrap_or_else(|| lang.t("cmd.add_comment"));
-            let msg = if total == 0 {
-                lang.t_args("inspector.no_comments", &[("key", key.as_str())])
+            let (action, name, empty) = match kind {
+                KindFilter::Links => ("ruqoku::AddLink", "cmd.add_link", "inspector.no_links"),
+                KindFilter::Foreshadowing => ("rq_editor::AddComment", "cmd.add_comment", "inspector.no_foreshadowing"),
+                KindFilter::Revision => ("rq_editor::AddComment", "cmd.add_comment", "inspector.no_comments"),
+            };
+            let key = widgets::shortcut_label(cx, action).unwrap_or_else(|| lang.t(name));
+            let msg = if of_kind.is_empty() {
+                lang.t_args(empty, &[("key", key.as_str())])
             } else {
                 lang.t("inspector.no_comments_filtered")
             };
@@ -266,6 +356,11 @@ impl Inspector {
 
         let editing_id = self.comments.editing.as_ref().map(|e| e.id.clone());
         let editing_input = self.comments.editing.as_ref().map(|e| e.input.clone());
+        // The links that point at notes here: the payoffs of its foreshadowing.
+        let arriving = match kind {
+            KindFilter::Foreshadowing => self.project.update(cx, |m, cx| m.links_arriving(&item_id, cx)),
+            _ => Vec::new(),
+        };
 
         for (i, cm) in visible.iter().enumerate() {
             let active = self.comments.active.as_deref() == Some(cm.id.as_str());
@@ -273,6 +368,7 @@ impl Inspector {
             let jump_id = cm.id.clone();
             let jump_range = cm.range();
             let toggle_id = cm.id.clone();
+            let switch_id = cm.id.clone();
             let edit_id = cm.id.clone();
             let del_id = cm.id.clone();
             let when = lang.format_timestamp(cm.created);
@@ -280,41 +376,120 @@ impl Inspector {
             let quote = if cm.quote.is_empty() {
                 lang.t("inspector.comment_empty_line")
             } else {
-                match lang {
-                    Lang::Ja => format!("「{}」", cm.quote),
-                    Lang::En => format!("“{}”", cm.quote),
-                }
+                quoted(&cm.quote, lang)
             };
             let resolved = cm.done() == Some(true);
-            let amber: gpui_kit::Hsla = gpui_kit::rgb(0xC48A00).into();
+            let foreshadowing = matches!(cm.kind, Kind::Foreshadowing { .. });
+            let ink = note_ink::line(&cm.kind, dark);
             let body_el = if is_editing
                 && let Some(input) = editing_input.clone()
             {
-                div()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit_comment(cx)))
-                    .child(Input::new(&input).small().aria_label(lang.t("inspector.edit_comment")))
-                    .into_any_element()
+                Some(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit_comment(cx)))
+                        .child(Input::new(&input).small().aria_label(lang.t("inspector.edit_comment")))
+                        .into_any_element(),
+                )
             } else {
-                div()
-                    .ui_body()
-                    .text_color(if resolved { c.muted } else { c.fg })
-                    .child(cm.body.clone())
-                    .into_any_element()
+                (!cm.body.is_empty()).then(|| {
+                    div()
+                        .ui_body()
+                        .text_color(if resolved { c.muted } else { c.fg })
+                        .child(cm.body.clone())
+                        .into_any_element()
+                })
             };
-            let resolve_tip =
-                if resolved { lang.t("inspector.reopen_comment") } else { lang.t("inspector.resolve_comment") };
-            let resolve_icon = if resolved {
-                Icon::new(gpui_kit::assets::IconName::RotateCcw)
+            let target = cm.target().cloned();
+            let end = target.as_ref().map(|t| self.link_end(t, i, &c, cx));
+            let payoffs = foreshadowing.then(|| {
+                let pays_off = |t: &&LinkFrom| t.link.target().and_then(|t| t.note()) == Some(cm.id.as_str());
+                let mine: Vec<&LinkFrom> = arriving.iter().filter(pays_off).collect();
+                self.payoffs(&mine, i, &c, cx)
+            });
+            let done_badge = match cm.kind {
+                Kind::Foreshadowing { .. } => "inspector.paid_off_badge",
+                _ => "inspector.comment_done_badge",
+            };
+            let (resolve_tip, resolve_icon) = match (foreshadowing, resolved) {
+                (_, true) => (
+                    lang.t(if foreshadowing { "inspector.reopen_foreshadowing" } else { "inspector.reopen_comment" }),
+                    Icon::new(gpui_kit::assets::IconName::RotateCcw),
+                ),
+                (true, false) => (lang.t("inspector.pay_off"), Icon::new(IconName::Check)),
+                (false, false) => (lang.t("inspector.resolve_comment"), Icon::new(IconName::Check)),
+            };
+            let kind_label = match cm.kind {
+                Kind::Revision { .. } => lang.t("comment.kind_revision"),
+                Kind::Foreshadowing { .. } => lang.t("comment.kind_foreshadowing"),
+                Kind::Link(_) => lang.t("inspector.link"),
+            };
+            let mut actions = div()
+                .flex()
+                .flex_none()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            if let Some(target) = target.clone() {
+                actions = actions.child(
+                    widgets::button(SharedString::from(format!("cm-f-{}", cm.id)))
+                        .debug_selector(move || format!("comment-follow-{i}"))
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(InspectorEvent::Follow(target.clone()))))
+                        .icon_tip(gpui_kit::assets::IconName::ArrowUpRight, lang.t("inspector.follow_link")),
+                );
             } else {
-                Icon::new(IconName::Check)
-            };
+                let switch_tip =
+                    lang.t(if foreshadowing { "inspector.to_revision" } else { "inspector.to_foreshadowing" });
+                actions = actions
+                    .child(
+                        widgets::button(SharedString::from(format!("cm-k-{}", cm.id)))
+                            .debug_selector(move || format!("comment-switch-{i}"))
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| this.switch_comment_kind(&switch_id, cx)))
+                            .icon_tip(gpui_kit::assets::IconName::ArrowRightLeft, switch_tip),
+                    )
+                    .child(
+                        widgets::button(SharedString::from(format!("cm-r-{}", cm.id)))
+                            .debug_selector(move || format!("comment-resolve-{i}"))
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_comment_resolved(&toggle_id, cx);
+                            }))
+                            .icon_tip(resolve_icon, resolve_tip),
+                    );
+            }
+            actions = actions
+                .child(
+                    widgets::button(SharedString::from(format!("cm-e-{}", cm.id)))
+                        .debug_selector(move || format!("comment-edit-{i}"))
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_edit_comment(edit_id.clone(), window, cx);
+                        }))
+                        .icon_tip(gpui_kit::assets::IconName::PenLine, lang.t("inspector.edit_comment")),
+                )
+                .child(
+                    widgets::button(SharedString::from(format!("cm-d-{}", cm.id)))
+                        .debug_selector(move || format!("comment-delete-{i}"))
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.delete_comment(del_id.clone(), cx);
+                        }))
+                        .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete")),
+                );
             list = list.child(
                 div()
                     .id(SharedString::from(format!("comment-{}", cm.id)))
                     .debug_selector(move || format!("comment-card-{i}"))
                     .role(Role::Button)
-                    .aria_label(format!("{para_badge} {quote}: {}", cm.body))
+                    .aria_label(match cm.body.as_str() {
+                        "" => format!("{kind_label} {para_badge} {quote}"),
+                        body => format!("{kind_label} {para_badge} {quote}: {body}"),
+                    })
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -344,8 +519,8 @@ impl Inspector {
                                     .py(px(1.0))
                                     .rounded_sm()
                                     .ui_small()
-                                    .bg(if resolved { c.hover } else { amber.opacity(0.18) })
-                                    .text_color(if resolved { c.muted } else { amber })
+                                    .bg(if resolved { c.hover } else { ink.opacity(0.18) })
+                                    .text_color(if resolved { c.muted } else { ink })
                                     .child(para_badge),
                             )
                             .child(
@@ -358,61 +533,19 @@ impl Inspector {
                                     .child(quote),
                             )
                             .when(resolved, |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .ui_small()
-                                        .text_color(c.muted)
-                                        .child(lang.t("inspector.comment_done_badge")),
-                                )
+                                d.child(div().flex_none().ui_small().text_color(c.muted).child(lang.t(done_badge)))
                             }),
                     )
-                    .child(body_el)
+                    .children(body_el)
+                    .children(end)
+                    .children(payoffs)
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
                             .child(div().flex_1().min_w_0().truncate().ui_small().text_color(c.muted).child(when))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .child(
-                                        widgets::button(SharedString::from(format!("cm-r-{}", cm.id)))
-                                            .debug_selector(move || format!("comment-resolve-{i}"))
-                                            .ghost()
-                                            .small()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_comment_resolved(&toggle_id, cx);
-                                            }))
-                                            .icon_tip(resolve_icon, resolve_tip),
-                                    )
-                                    .child(
-                                        widgets::button(SharedString::from(format!("cm-e-{}", cm.id)))
-                                            .debug_selector(move || format!("comment-edit-{i}"))
-                                            .ghost()
-                                            .small()
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.start_edit_comment(edit_id.clone(), window, cx);
-                                            }))
-                                            .icon_tip(
-                                                gpui_kit::assets::IconName::PenLine,
-                                                lang.t("inspector.edit_comment"),
-                                            ),
-                                    )
-                                    .child(
-                                        widgets::button(SharedString::from(format!("cm-d-{}", cm.id)))
-                                            .debug_selector(move || format!("comment-delete-{i}"))
-                                            .ghost()
-                                            .small()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.delete_comment(del_id.clone(), cx);
-                                            }))
-                                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete")),
-                                    ),
-                            ),
+                            .child(actions),
                     ),
             );
         }
@@ -442,5 +575,101 @@ impl Inspector {
             .child(div().flex_none().h(px(1.0)).bg(c.border))
             .child(list)
             .into_any_element()
+    }
+
+    /// Where the link of card `i` points, or why it points nowhere.
+    fn link_end(&mut self, target: &Target, i: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let (reach, note) = self.project.update(cx, |m, cx| m.end_of(target, cx));
+        let p = self.project.read(cx).project();
+        let title = p.item(target.doc()).map(|it| display_title(it, lang)).unwrap_or_default();
+        let (text, color) = match reach {
+            Reach::Whole => match &note {
+                Some(n) => {
+                    let quote = quoted(&n.quote, lang);
+                    (lang.t_args("link.to_note", &[("quote", &quote), ("title", &title)]), c.fg)
+                }
+                None => (title, c.fg),
+            },
+            Reach::Trashed => (lang.t_args("link.trashed", &[("title", &title)]), c.warning),
+            Reach::Gone => (lang.t("link.gone"), c.warning),
+        };
+        use gpui_kit::assets::IconName::{Link, Unlink};
+        let icon = if reach.is_broken() { Unlink } else { Link };
+        div()
+            .id(SharedString::from(format!("comment-target-{i}")))
+            .debug_selector(move || format!("comment-target-{i}"))
+            .role(Role::Label)
+            .aria_label(text.clone())
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .min_w_0()
+            .ui_small()
+            .text_color(color)
+            .child(Icon::new(icon).small())
+            .child(div().min_w_0().flex_1().truncate().child(text))
+            .into_any_element()
+    }
+
+    /// The links that pay off the foreshadowing of card `i`, each opening
+    /// beside the text at its phrase.
+    fn payoffs(&mut self, links: &[&LinkFrom], i: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let p = self.project.read(cx).project();
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .ui_small()
+            .text_color(c.muted)
+            .child(lang.t("inspector.payoffs"))
+            .child(widgets::count_badge(links.len(), c));
+        let mut rows = div()
+            .id(SharedString::from(format!("comment-payoffs-{i}")))
+            .debug_selector(move || format!("comment-payoffs-{i}"))
+            .role(Role::Group)
+            .aria_label(format!("{} {}", lang.t("inspector.payoffs"), i18n::format_int(links.len())))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(heading);
+        if links.is_empty() {
+            rows = rows.child(div().ui_small().text_color(c.muted).child(lang.t("inspector.no_payoffs")));
+        }
+        for (k, t) in links.iter().enumerate() {
+            let title = p.item(&t.doc).map(|it| display_title(it, lang)).unwrap_or_default();
+            let text = format!("{}　{title}", quoted(&t.link.quote, lang));
+            let target = Target::Note { doc: t.doc.clone(), note: t.link.id.clone() };
+            rows = rows.child(
+                widgets::button(SharedString::from(format!("payoff-{i}-{k}")))
+                    .debug_selector(move || format!("payoff-{i}-{k}"))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .accessibility_label(text.clone())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(Icon::new(gpui_kit::assets::IconName::CornerDownRight).small().text_color(c.muted))
+                            .child(div().flex_1().min_w_0().ui_small().truncate().child(text)),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(InspectorEvent::Follow(target.clone())))),
+            );
+        }
+        rows.into_any_element()
+    }
+}
+
+/// `text` in the quotation marks of `lang`.
+pub(super) fn quoted(text: &str, lang: Lang) -> String {
+    match lang {
+        Lang::Ja => format!("「{text}」"),
+        Lang::En => format!("“{text}”"),
     }
 }

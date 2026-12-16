@@ -234,6 +234,7 @@ impl Workspace {
                 InspectorEvent::AddComment(item) => ws.add_comment_for(item, window, cx),
                 InspectorEvent::OpenInOther { item, range } => ws.open_beside(item, range.clone(), window, cx),
                 InspectorEvent::Select { item, range } => ws.select_text(item, range.clone(), window, cx),
+                InspectorEvent::Follow(target) => ws.follow_link(ws.active, target, window, cx),
             }),
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
@@ -824,6 +825,38 @@ impl Workspace {
         let Some(i) = self.open_in_other_pane(self.active, item, window, cx) else { return };
         if let (Some(range), Some(pane)) = (range, self.pane_at(i)) {
             pane.update(cx, |p, cx| p.select_in(item, range, cx));
+        }
+    }
+
+    /// Opens what `target` points at in the pane beside pane `source`: a
+    /// document at its top, a note at its place. A broken link says why it
+    /// leads nowhere instead.
+    pub(crate) fn follow_link(
+        &mut self,
+        source: usize,
+        target: &ruqoku_core::comments::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ruqoku_core::links::Reach;
+        let reach = self.project.update(cx, |m, cx| m.reach(target, cx));
+        let broken = match reach {
+            Reach::Whole => None,
+            Reach::Trashed => {
+                let p = self.project.read(cx).project();
+                let title = p.item(target.doc()).map(|it| display_title(it, cx.lang())).unwrap_or_default();
+                Some(cx.t_args("link.trashed", &[("title", &title)]))
+            }
+            Reach::Gone => Some(cx.t("link.gone")),
+        };
+        if let Some(msg) = broken {
+            self.notices.update(cx, |n, cx| n.text(msg, cx));
+            return;
+        }
+        let doc = target.doc();
+        let Some(i) = self.open_in_other_pane(source, doc, window, cx) else { return };
+        if let (Some(note), Some(pane)) = (target.note(), self.pane_at(i)) {
+            pane.update(cx, |p, cx| p.go_to_note(doc, note.to_string(), cx));
         }
     }
 

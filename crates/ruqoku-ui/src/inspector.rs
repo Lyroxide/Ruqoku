@@ -53,7 +53,7 @@ pub enum InspectorEvent {
         comment_id: String,
         range: Range<ruqoku_core::doc::Pos>,
     },
-    /// "Add revision note" was pressed from the Comments tab.
+    /// "Add note" was pressed from the Comments tab.
     AddComment(ItemId),
     /// A place in the Related tab, or a name page there, opens in the
     /// other pane: `item`, with `range` of its text selected.
@@ -66,6 +66,8 @@ pub enum InspectorEvent {
         item: ItemId,
         range: Range<ruqoku_core::doc::Pos>,
     },
+    /// A link, or a place a link stands, opens in the other pane.
+    Follow(ruqoku_core::comments::Target),
 }
 
 struct PendingReveal {

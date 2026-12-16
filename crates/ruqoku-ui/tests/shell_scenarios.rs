@@ -11902,6 +11902,147 @@ fn the_note_box_closes_when_the_focus_moves_on(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// The range of `s` in the one paragraph `text`.
+fn phrase(text: &str, s: &str) -> std::ops::Range<Pos> {
+    let at = text.find(s).unwrap_or_else(|| panic!("no {s} in {text}"));
+    Pos::new(0, at)..Pos::new(0, at + s.len())
+}
+
+const PLANTED_IN_A: &str = "夕暮れに古い鍵を拾った。";
+const PAID_OFF_IN_B: &str = "鍵を回すと扉が開いた。第一話を思い出す。";
+
+/// A, as the files hold it: a revision note at 夕暮れ and foreshadowing at
+/// 古い鍵. B pays the foreshadowing off at 鍵を回す and at 扉, and links to
+/// A as a whole at 第一話. Gives the foreshadowing note and B's links.
+fn plant(f: &Fixture) -> (ruqoku_core::comments::Comment, Vec<ruqoku_core::comments::Comment>) {
+    use ruqoku_core::comments::{Comment, Kind, Target, sort_comments};
+    set_texts(f, PLANTED_IN_A, PAID_OFF_IN_B);
+    let (a, b) = (notation::read_document(PLANTED_IN_A), notation::read_document(PAID_OFF_IN_B));
+    let setup = Comment::new(&a, phrase(PLANTED_IN_A, "古い鍵"), Kind::FORESHADOWING, "地下室の鍵".into());
+    let revision = Comment::new(&a, phrase(PLANTED_IN_A, "夕暮れ"), Kind::REVISION, "描写を足す".into());
+    let to_setup = Kind::Link(Target::Note { doc: f.a.clone(), note: setup.id.clone() });
+    let to_a = Kind::Link(Target::Document(f.a.clone()));
+    let links = vec![
+        Comment::new(&b, phrase(PAID_OFF_IN_B, "鍵を回す"), to_setup.clone(), String::new()),
+        Comment::new(&b, phrase(PAID_OFF_IN_B, "扉"), to_setup, String::new()),
+        Comment::new(&b, phrase(PAID_OFF_IN_B, "第一話"), to_a, String::new()),
+    ];
+    let mut in_a = vec![revision, setup.clone()];
+    sort_comments(&mut in_a);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.save_comments(&f.a, &in_a);
+    p.save_comments(&f.b, &links);
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    (setup, links)
+}
+
+/// The Comments tab lists one kind of note at a time, each counted, and its
+/// states counted within it. A foreshadowing note lists the links that pay
+/// it off, read from documents that are not open, and kept up to date as
+/// their notes change; each opens beside it at its phrase.
+#[gpui::test]
+fn foreshadowing_lists_its_payoffs_in_the_comments_tab(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::Kind;
+    use ruqoku_core::workspace::InspectorTab;
+    setup(cx);
+    let f = fixture();
+    let (_, links) = plant(&f);
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx)));
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    for said in ["Revision notes (1)", "Foreshadowing (1)", "Links (0)", "All (1)", "Open (1)", "Resolved (0)"] {
+        assert!(tree.contains(said), "the tab says {said}");
+    }
+    assert!(tree.contains("描写を足す") && !tree.contains("地下室の鍵"), "revision notes are listed first, alone");
+
+    win.click_on(cx, "kind-filter-Foreshadowing");
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    for said in ["All (1)", "Open (1)", "Paid off (0)", "地下室の鍵", "Payoffs 2", "“鍵を回す”　B", "“扉”　B"] {
+        assert!(tree.contains(said), "the foreshadowing card says {said}");
+    }
+    assert!(!tree.contains("描写を足す"));
+
+    win.click_on(cx, "payoff-0-1");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())], "the payoff opens beside");
+    let door = phrase(PAID_OFF_IN_B, "扉");
+    let beside = win.pane(cx, 1);
+    assert_eq!(selected(cx, &beside), ((0, door.start.off), (0, door.end.off)), "at its phrase");
+
+    // B is open now: a payoff taken away there is told once its notes rest.
+    let b = win.doc(cx, 1);
+    win.with(cx, |_, cx| b.update(cx, |m, cx| m.remove_comment(&links[0].id, cx)));
+    win.wait(cx, 600);
+    let tree = win.a11y(cx);
+    assert!(tree.contains("Payoffs 1") && !tree.contains("“鍵を回す”"), "the payoff taken away goes");
+
+    win.click_on(cx, "comment-resolve-0");
+    win.settle(cx);
+    let a = win.doc(cx, 0);
+    let kinds = |cx: &mut TestAppContext| {
+        a.read_with(cx, |m, _| m.comments().iter().map(|c| c.kind.clone()).collect::<Vec<_>>())
+    };
+    assert_eq!(kinds(cx), [Kind::REVISION, Kind::Foreshadowing { paid_off: true }]);
+    assert!(win.a11y(cx).contains("Paid off (1)"), "resolving foreshadowing pays it off");
+
+    win.click_on(cx, "comment-switch-0");
+    win.settle(cx);
+    assert_eq!(kinds(cx), [Kind::REVISION, Kind::Revision { resolved: true }], "a note can change its kind");
+    let tree = win.a11y(cx);
+    assert!(tree.contains("Revision notes (2)") && tree.contains("Resolved (1)"), "and is listed with its new kind");
+    win.close(cx);
+}
+
+/// A link's card says where it points: the note's phrase and document, or
+/// the document. It is broken while its document is in the Trash, and says
+/// so rather than open, and whole again once the document is restored;
+/// followed, it opens beside at the note.
+#[gpui::test]
+fn a_link_breaks_in_the_trash_and_mends_on_restore(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::InspectorTab;
+    setup(cx);
+    let f = fixture();
+    plant(&f);
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.b);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx)));
+    win.click_on(cx, "kind-filter-Links");
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    assert!(tree.contains("Links (3)") && tree.contains("“古い鍵” in A"), "a link names the note it points at");
+
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(std::slice::from_ref(&f.a))).unwrap());
+    win.settle(cx);
+    assert!(win.a11y(cx).contains("A is in the Trash"), "a link into the Trash is broken");
+    win.click_on(cx, "comment-follow-0");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.b.clone())], "a broken link opens nothing");
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let told = notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>());
+    assert_eq!(told, ["A is in the Trash"], "and says why");
+
+    project.update(cx, |m, cx| m.command(cx, |p| p.restore_from_trash(&f.a)).unwrap());
+    win.settle(cx);
+    assert!(win.a11y(cx).contains("“古い鍵” in A"), "whole again once restored");
+    win.click_on(cx, "comment-follow-0");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())], "followed, it opens beside");
+    let key = phrase(PLANTED_IN_A, "古い鍵");
+    let beside = win.pane(cx, 1);
+    assert_eq!(selected(cx, &beside), ((0, key.start.off), (0, key.end.off)), "at the note it points at");
+    win.close(cx);
+}
+
 /// The note box adds a revision note unless told otherwise. Tab turns it to
 /// foreshadowing and back, and a click on a kind chooses it; neither takes
 /// the focus from the field or what was typed in it.

@@ -177,6 +177,8 @@ pub struct Pane {
     pending: HashSet<ItemId>,
     unreadable: HashSet<ItemId>,
     pending_jump: Option<(ItemId, Range<Pos>)>,
+    /// A note to go to once its document, being read, is shown.
+    pending_note: Option<(ItemId, String)>,
     pending_comment: Option<String>,
     pending_add_comment: bool,
     pending_caret: Option<(ItemId, CaretState)>,
@@ -270,6 +272,7 @@ impl Pane {
             pending: HashSet::new(),
             unreadable: HashSet::new(),
             pending_jump: None,
+            pending_note: None,
             pending_comment: None,
             pending_add_comment: false,
             pending_caret: None,
@@ -723,6 +726,7 @@ impl Pane {
         self.pending.clear();
         self.unreadable.clear();
         self.pending_jump = None;
+        self.pending_note = None;
         self.pending_comment = None;
         self.pending_add_comment = false;
         self.pending_caret = None;
@@ -1459,6 +1463,9 @@ impl Pane {
                 if let Some((id, range)) = self.pending_jump.take() {
                     self.select_in(&id, range, cx);
                 }
+                if let Some((id, note)) = self.pending_note.take() {
+                    self.go_to_note(&id, note, cx);
+                }
                 if let Some(cid) = self.pending_comment.take() {
                     e.update(cx, |e, cx| e.set_active_comment(Some(cid), cx));
                 }
@@ -1496,6 +1503,7 @@ impl Pane {
                 self.notices.update(cx, |n, cx| n.error(msg, cx));
                 if !continuous {
                     self.pending_jump = None;
+                    self.pending_note = None;
                     self.pending_comment = None;
                     self.pending_add_comment = false;
                     self.clear_content(cx);
@@ -1697,6 +1705,9 @@ impl Pane {
         if let Some((id, range)) = self.pending_jump.take() {
             self.select_in(&id, range, cx);
         }
+        if let Some((id, note)) = self.pending_note.take() {
+            self.go_to_note(&id, note, cx);
+        }
         if let Some(cid) = self.pending_comment.take()
             && let Some(e) = self.editor().cloned()
         {
@@ -1864,6 +1875,20 @@ impl Pane {
             self.pending_comment = Some(comment_id);
         }
         ok
+    }
+
+    /// Selects note `note` of `id` where it stands now, once the document
+    /// is shown. A note no longer there leaves the document where it opened.
+    pub fn go_to_note(&mut self, id: &ItemId, note: String, cx: &mut Context<Self>) -> bool {
+        if let (Some(src), Some(e)) = (self.source_of(id, cx), self.editor().cloned()) {
+            let range = e.read(cx).source(src).read(cx).comments().iter().find(|c| c.id == note).map(|c| c.range());
+            return range.is_some_and(|range| self.jump_to_comment(id, note, range, cx));
+        }
+        if !self.pending.is_empty() && self.shows(id) {
+            self.pending_note = Some((id.clone(), note));
+            return true;
+        }
+        false
     }
 
     /// Opens the inline revision-note popover in the editor (or queues it while
