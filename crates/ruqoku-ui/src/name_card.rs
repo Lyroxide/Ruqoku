@@ -195,6 +195,16 @@ impl NameCard {
         NameCard { project, window: window.window_handle(), state: State::Hidden, closed_at: None, keys: None }
     }
 
+    /// Whether the card is currently shown on screen.
+    pub fn is_shown(&self) -> bool {
+        matches!(self.state, State::Shown(_))
+    }
+
+    /// Whether the card is shown or waiting to appear.
+    pub fn is_active(&self) -> bool {
+        !matches!(self.state, State::Hidden)
+    }
+
     /// What brought the card up and the pages on it, while it is up.
     pub fn shown(&self) -> Option<(ShownBy, &[PageSummary])> {
         match &self.state {

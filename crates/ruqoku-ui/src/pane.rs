@@ -246,6 +246,7 @@ impl Pane {
                 NameCardEvent::Open(page) => cx.emit(PaneEvent::OpenInOther(page.clone())),
                 NameCardEvent::Follow(target) => cx.emit(PaneEvent::Follow(target.clone())),
             }),
+            cx.observe(&name_card, |_, _, cx| cx.notify()),
             cx.on_focus(&focus, window, |this: &mut Self, window, cx| {
                 if let Some(h) = this.content_focus(cx) {
                     h.focus(window, cx);
@@ -1601,7 +1602,9 @@ impl Pane {
     }
 
     fn close_name_card(&mut self, cx: &mut Context<Self>) {
-        self.name_card.update(cx, |card, cx| card.close(cx));
+        if self.name_card.read(cx).is_active() {
+            self.name_card.update(cx, |card, cx| card.close(cx));
+        }
     }
 
     /// The link or the name at the editor's caret, or a hint that there is none.
@@ -1632,6 +1635,16 @@ impl Pane {
     /// at nothing.
     fn mark_broken_links(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor().cloned() else { return };
+        let has_links = {
+            let e = editor.read(cx);
+            (0..e.source_count()).any(|i| e.source(i).read(cx).comments().iter().any(|c| c.target().is_some()))
+        };
+        if !has_links {
+            if !editor.read(cx).broken_links().is_empty() {
+                editor.update(cx, |e, cx| e.set_broken_links(std::sync::Arc::default(), cx));
+            }
+            return;
+        }
         let targets: Vec<(String, ruqoku_core::comments::Target)> = {
             let e = editor.read(cx);
             (0..e.source_count())
@@ -3253,7 +3266,8 @@ impl Pane {
                         .child(bar),
                 )
             });
-            return root.child(body().child(editor)).children(find).child(self.name_card.clone());
+            let card = self.name_card.read(cx).is_shown().then(|| self.name_card.clone());
+            return root.child(body().child(editor)).children(find).children(card);
         }
         let menu = self.pane_menu(cx);
         // Beside the active pane, the others' headers sit back.
@@ -3484,7 +3498,8 @@ impl Pane {
                 )
                 .item(widgets::menu_item(lang.t("cmd.paste"), "rq_editor::Paste", cx).on_click(run_in_editor(&focus, ed::Paste)))
             });
-        root.child(band(header)).children(find).child(editor_wrap).child(self.name_card.clone())
+        let card = self.name_card.read(cx).is_shown().then(|| self.name_card.clone());
+        root.child(band(header)).children(find).child(editor_wrap).children(card)
     }
 }
 
