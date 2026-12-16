@@ -168,6 +168,15 @@ These work while the caret is in the editor. In vertical writing, Up and Down mo
 | Reset zoom | **Ctrl+0** | **Ctrl+0** |
 | Close the find bar | **Esc** | **Esc** |
 
+### Names
+
+| Command | Horizontal writing | Vertical writing |
+|---|---|---|
+| Look up name | **Ctrl+I** | **Ctrl+I** |
+| Open name's page | **Ctrl+Enter** | **Ctrl+Enter** |
+
+While a name's card is open, **Esc** closes it. See [Names](../names/).
+
 ### On macOS
 
 On macOS, these editor shortcuts differ from the tables above in more than Command and Option. The editor's other shortcuts follow the general rule.

@@ -1,6 +1,6 @@
 ---
 title: Names
-description: Mark the folders that hold your characters and places, give each name its reading and aliases, and see the names underlined in your text.
+description: Mark the folders that hold your characters and places, give each name its reading and aliases, see the names underlined in your text, and look up or open a name's page from where it appears.
 ---
 
 A long story has many names. Keep a page for each character, place or thing in a folder, mark the folder, and Ruqoku underlines every name from those pages wherever it appears in your text. The text itself never changes.
@@ -49,6 +49,34 @@ A name is underlined with a row of faint blue dots beside its line, on the side 
 The underline is drawn on the screen only. It is not saved in `text.txt`, and copying and exporting leave it out.
 
 To hide the underlines, or show them again, choose **View > Show or hide name underlines**. The menu item has a check mark while they are shown. The command is also in the command palette, **Ctrl+Shift+P**. **Settings > Editor > Underline names** sets the same thing. See [Settings](../settings/).
+
+## Look up a name
+
+Rest the pointer on an underlined name, and after a moment a card shows the page the name stands for. The card sits below the name's line in horizontal writing and beside its column in vertical writing, never over the name. It shows:
+
+- the page's title and its reading
+- the page's other names
+- its label and status, if it has them
+- its synopsis, or the first lines of its text if the synopsis is empty
+- each custom field that has a value
+
+When two pages share a name, the card shows both, the page whose title it is first. [Planning](../planning/) describes synopses, labels, statuses and custom fields.
+
+You can move the pointer onto the card to scroll it or click a title. The card closes when the pointer leaves both the name and the card, and when you scroll, click elsewhere or press a key. It doesn't appear while you are converting text with your input method, while you drag to select text, or while the ruby box or a revision note's box is open. The card never takes the keyboard focus, and the caret stays where it was.
+
+To look up the name at the caret, press **Ctrl+I** (**Command+I** on macOS), or choose **Look up name** in the command palette. The card appears beside the caret at once. Press **Esc** to close it and go on typing where you were. A screen reader reads out the page's title and can read the rest of the card. If there is no name at the caret, Ruqoku says **No name at the caret**.
+
+## Open a name's page
+
+There are three ways to open the page a name stands for:
+
+- **Ctrl+click** an underlined name (**Command+click** on macOS). A click without **Ctrl** only places the caret.
+- In a name's card, click the page's title.
+- Press **Ctrl+Enter** (**Command+Enter** on macOS), or choose **Open name's page** in the command palette, to open the page of the name at the caret.
+
+The page opens in the next pane, as with **Alt+click** in the tree. With only one pane, Ruqoku makes a new one on the right. See [Panes](../panes/). When a name stands for two pages, **Ctrl+click** and **Ctrl+Enter** open the page whose title it is before a page it is an alias of, and otherwise the page higher in the tree.
+
+While the underlines are hidden, resting the pointer on a name shows no card, and **Ctrl+click** only places the caret. **Ctrl+I** and **Ctrl+Enter** still work.
 
 ## How names are saved
 

@@ -34,6 +34,7 @@ Other ways to open an item in another pane:
 - **Alt+click** a row in the tree, or click it with the middle button. The item opens in the next pane. With only one pane, Ruqoku makes a new one on the right.
 - Right-click a row and choose **Open in**, then a pane by its number and title, or **New pane**.
 - In Quick open, press **Alt+Enter**. See below.
+- In the editor, **Ctrl+click** an underlined name to open its page, or press **Ctrl+Enter** for the name at the caret. See [Names](../names/).
 - In Cards and Outline, right-click a card or row and choose **Open in other pane**. Or turn on **Open selection in other pane** in the pane menu, and selecting a single card or row opens it in the other pane. See [Views](../views/).
 
 Opening several items at once in a pane shows them together in the Continuous view.
