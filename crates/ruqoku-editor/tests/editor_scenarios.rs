@@ -18,7 +18,7 @@ use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::settings::{AppSettings, BoundaryStyle};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{
-    DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, NameMark,
+    DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, NameAt, NameMark,
     ScrollPos, ViewSelection,
 };
 use ruqoku_text::fonts::FontClass;
@@ -2155,5 +2155,233 @@ fn name_underlines_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
             let contrast = contrast(on, paper);
             assert!(contrast >= 3.0, "dark {dark}: {dot:?} has a contrast of only {contrast} with the paper");
         }
+    }
+}
+
+/// What the editor told its owner about names.
+#[derive(Debug, PartialEq)]
+enum Told {
+    Pointed(Option<NameAt>),
+    Open(NameAt),
+}
+
+impl Ed {
+    fn listen_for_names(&self, cx: &mut TestAppContext) -> std::rc::Rc<std::cell::RefCell<Vec<Told>>> {
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = told.clone();
+        cx.update(|cx| {
+            cx.subscribe(&self.view, move |_, ev: &EditorEvent, _| match ev {
+                EditorEvent::NamePointed(at) => seen.borrow_mut().push(Told::Pointed(at.clone())),
+                EditorEvent::OpenName(at) => seen.borrow_mut().push(Told::Open(at.clone())),
+                _ => {}
+            })
+            .detach()
+        });
+        told
+    }
+
+    /// Where the first document's text from `range`, in UTF-16 units, is
+    /// drawn, if on one line.
+    fn text_bounds(&self, cx: &mut TestAppContext, range: std::ops::Range<usize>) -> Bounds<Pixels> {
+        self.ime(cx, |ime, cx| ime.handler.bounds_for_range(range, ime.window, cx).expect("the text's bounds"))
+    }
+
+    /// Moves the pointer to `position`, holding `button`.
+    fn point(&self, cx: &mut TestAppContext, position: Point<Pixels>, button: Option<MouseButton>) {
+        self.with(cx, |w, cx| {
+            let ev = gpui_kit::MouseMoveEvent { position, pressed_button: button, modifiers: Modifiers::default() };
+            w.dispatch_event(ev.to_platform_input(), cx);
+            frame(w, cx);
+        });
+    }
+
+    fn click_with(&self, cx: &mut TestAppContext, position: Point<Pixels>, modifiers: Modifiers) {
+        self.with(cx, |w, cx| {
+            let (button, click_count) = (MouseButton::Left, 1);
+            let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            frame(w, cx);
+            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count }.to_platform_input(), cx);
+            frame(w, cx);
+        });
+    }
+
+    fn spelled(&self, cx: &mut TestAppContext, at: &NameAt) -> String {
+        self.view.read_with(cx, |v, cx| {
+            v.source(at.start.src).read(cx).doc().para(at.start.pos.para).text[at.start.pos.off..at.end.pos.off]
+                .to_string()
+        })
+    }
+
+    fn name_at_caret(&self, cx: &mut TestAppContext) -> Option<NameAt> {
+        self.view.update(cx, |v, cx| v.name_at_caret(cx))
+    }
+}
+
+fn encloses(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
+    let e = px(0.5);
+    outer.left() <= inner.left() + e
+        && outer.right() >= inner.right() - e
+        && outer.top() <= inner.top() + e
+        && outer.bottom() >= inner.bottom() - e
+}
+
+#[gpui::test]
+fn resting_the_pointer_on_a_name_tells_the_owner_which_name_and_where(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    let girl = c.page("転校生", &["彼女"]);
+    let tokyo = c.page("東京", &[]);
+    let m = model(cx, EPISODE, plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.set_names(cx, c.index());
+        let told = ed.listen_for_names(cx);
+        let name = ed.text_bounds(cx, 6..9);
+        ed.point(cx, name.center(), None);
+        let [Told::Pointed(Some(at))] = &told.take()[..] else { panic!("{mode:?}: one name pointed at") };
+        assert_eq!((ed.spelled(cx, at), at.pages(), at.mode), ("転校生".into(), vec![girl.clone()], mode));
+        let underline = ed.name_marks(cx).into_iter().find(|m| m.start == at.start).expect("its underline").bounds;
+        assert!(encloses(at.anchor, name), "{mode:?}: {:?} leaves the name {name:?} clear", at.anchor);
+        assert!(encloses(at.anchor, underline), "{mode:?}: {:?} leaves the underline {underline:?} clear", at.anchor);
+
+        ed.point(cx, gpui_kit::point(name.left() + name.size.width / 4.0, name.top() + name.size.height / 4.0), None);
+        assert!(told.take().is_empty(), "{mode:?}: moving along the name tells nothing new");
+        let (plain, tokyos) = (ed.text_bounds(cx, 10..12).center(), ed.text_bounds(cx, 0..2).center());
+        ed.point(cx, plain, None);
+        assert_eq!(told.take(), [Told::Pointed(None)], "{mode:?}: off the name");
+        ed.point(cx, tokyos, None);
+        let [Told::Pointed(Some(at))] = &told.take()[..] else { panic!("{mode:?}: a name with ruby") };
+        assert_eq!((ed.spelled(cx, at), at.pages()), ("東京".into(), vec![tokyo.clone()]));
+    }
+}
+
+#[gpui::test]
+fn no_name_is_pointed_at_while_composing_dragging_or_adding_ruby(cx: &mut TestAppContext) {
+    setup(cx);
+    // The ruby box is drawn with GPUI Kit's inputs.
+    cx.update(gpui_kit::init);
+    let mut c = Cast::new();
+    c.page("転校生", &[]);
+    let m = model(cx, EPISODE, plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.set_names(cx, c.index());
+    let told = ed.listen_for_names(cx);
+    let (name, plain) = (ed.text_bounds(cx, 6..9).center(), ed.text_bounds(cx, 10..12).center());
+
+    ed.press(cx, "ctrl-end");
+    ed.ime(cx, |ime, cx| ime.compose_text("あ", None, cx));
+    ed.point(cx, name, None);
+    assert!(told.take().is_empty(), "while text is composed");
+    ed.ime(cx, |ime, cx| ime.commit_text("あ", cx));
+    ed.point(cx, name, None);
+    assert!(matches!(&told.take()[..], [Told::Pointed(Some(_))]), "once it is committed");
+    ed.point(cx, plain, None);
+    told.take();
+
+    ed.with(cx, |w, cx| {
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: plain,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    ed.point(cx, name, Some(MouseButton::Left));
+    assert!(told.take().is_empty(), "while a selection is dragged");
+    ed.with(cx, |w, cx| {
+        let up =
+            MouseUpEvent { button: MouseButton::Left, position: name, modifiers: Modifiers::default(), click_count: 1 };
+        w.dispatch_event(up.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    ed.point(cx, plain, None);
+    told.take();
+
+    ed.select(cx, (0, 1, 3), (0, 1, 9));
+    ed.press(cx, "ctrl-r");
+    ed.point(cx, name, None);
+    assert!(told.take().is_empty(), "while the ruby box is open");
+    ed.press(cx, "escape");
+    ed.point(cx, name + gpui_kit::point(px(1.0), px(0.0)), None);
+    assert!(matches!(&told.take()[..], [Told::Pointed(Some(_))]), "once it is closed");
+}
+
+#[gpui::test]
+fn a_secondary_click_on_a_name_asks_for_its_page_and_leaves_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    let girl = c.page("転校生", &[]);
+    let m = model(cx, EPISODE, plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.set_names(cx, c.index());
+        let told = ed.listen_for_names(cx);
+        let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+        let name = ed.text_bounds(cx, 6..9).center();
+        ed.select(cx, (0, 1, 3), (0, 1, 3));
+        ed.click_with(cx, name, secondary);
+        let [Told::Open(at)] = &told.take()[..] else { panic!("{mode:?}: the page asked for") };
+        assert_eq!((ed.spelled(cx, at), at.pages()), ("転校生".into(), vec![girl.clone()]));
+        assert_eq!(ed.caret(cx), (1, 3), "{mode:?}: the caret stays where it was");
+
+        ed.click(cx, name);
+        assert!(told.take().is_empty(), "{mode:?}: a plain click asks for nothing");
+        let (para, off) = ed.caret(cx);
+        assert!(para == 0 && (18..=27).contains(&off), "{mode:?}: a plain click places the caret, at {off}");
+
+        settings(cx, |s| s.underline_names = false);
+        ed.with(cx, frame);
+        ed.point(cx, name + gpui_kit::point(px(1.0), px(1.0)), None);
+        ed.select(cx, (0, 1, 3), (0, 1, 3));
+        ed.click_with(cx, name, secondary);
+        assert!(told.take().is_empty(), "{mode:?}: with the underlines hidden, the pointer means no name");
+        assert_eq!(ed.caret(cx).0, 0, "{mode:?}: and the click places the caret");
+        settings(cx, |s| s.underline_names = true);
+    }
+}
+
+#[gpui::test]
+fn the_name_at_the_caret_is_found_whether_underlined_or_not(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    let hirota = c.page("広田", &["先生"]);
+    let teacher = c.page("先生", &[]);
+    let m = model(cx, "僕は先生に会った。", plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.set_names(cx, c.index());
+        ed.select(cx, (0, 0, 9), (0, 0, 9));
+        let at = ed.name_at_caret(cx).expect("the name the caret is in");
+        assert_eq!(ed.spelled(cx, &at), "先生");
+        assert_eq!(at.pages(), [teacher.clone(), hirota.clone()], "the page titled so first");
+        let (caret, a) = (ed.caret_rect(cx), at.anchor);
+        let at_caret = match mode {
+            WritingMode::Horizontal => {
+                (a.left() - caret.left()).abs() < px(1.5) && a.top() <= caret.top() && a.bottom() >= caret.bottom()
+            }
+            WritingMode::Vertical => {
+                (a.top() - caret.top()).abs() < px(1.5) && a.left() <= caret.left() && a.right() >= caret.right()
+            }
+        };
+        assert!(at_caret, "{mode:?}: {a:?} is not across the line at the caret {caret:?}");
+
+        for (off, what) in [(6, "just before"), (12, "just after")] {
+            ed.select(cx, (0, 0, off), (0, 0, off));
+            assert!(ed.name_at_caret(cx).is_some(), "{mode:?}: the caret {what} the name");
+        }
+        ed.select(cx, (0, 0, 3), (0, 0, 3));
+        assert_eq!(ed.name_at_caret(cx), None, "{mode:?}: away from any name");
+
+        settings(cx, |s| s.underline_names = false);
+        ed.select(cx, (0, 0, 9), (0, 0, 9));
+        assert!(ed.name_at_caret(cx).is_some(), "{mode:?}: with the underlines hidden");
+        settings(cx, |s| s.underline_names = true);
+        ed.ime(cx, |ime, cx| ime.compose_text("あ", None, cx));
+        assert_eq!(ed.name_at_caret(cx), None, "{mode:?}: while text is composed");
+        ed.ime(cx, |ime, cx| ime.commit_text("", cx));
     }
 }

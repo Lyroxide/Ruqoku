@@ -187,7 +187,11 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> (Frame, Hitbox) {
         let visible = bounds.intersect(&window.content_mask().bounds);
-        let frame = self.view.update(cx, |v, cx| v.prepare_frame(visible, window, cx));
+        let frame = self.view.update(cx, |v, cx| {
+            let f = v.prepare_frame(visible, window, cx);
+            v.painted_names.clone_from(&f.names);
+            f
+        });
         if frame.pending_layout {
             window.request_animation_frame();
         }

@@ -1587,6 +1587,12 @@ impl Pane {
             EditorEvent::Scrolled => {}
             EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
             EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
+            EditorEvent::NamePointed(_) => {}
+            EditorEvent::OpenName(at) => {
+                if let Some(page) = at.pages().into_iter().next() {
+                    cx.emit(PaneEvent::OpenInOther(page));
+                }
+            }
             EditorEvent::Snapshot { item, before, reason } => {
                 self.project.update(cx, |p, cx| p.auto_snapshot(item, before, *reason, cx));
             }

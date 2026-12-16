@@ -14,7 +14,7 @@ mod rows;
 
 pub use element::{InvisibleKind, InvisibleMark};
 pub use find::{FindMatch, FindQuery};
-pub use names::NameMark;
+pub use names::{NameAt, NameMark};
 pub use pos::{DocPos, ViewSelection};
 
 use std::collections::HashMap;
@@ -64,6 +64,12 @@ pub enum EditorEvent {
     Scrolled,
     HeadingClicked(ruqoku_core::project::ItemId),
     OpenAlone(ruqoku_core::project::ItemId),
+    /// The pointer came to rest on a name the text underlines, or left the
+    /// one it rested on (`None`).
+    NamePointed(Option<NameAt>),
+    /// The writer clicked a name the text underlines with the secondary
+    /// modifier held, to open its page.
+    OpenName(NameAt),
     /// A command changed all of a document: `before` is to be kept as an
     /// automatic snapshot.
     Snapshot {
@@ -143,6 +149,11 @@ pub struct EditorView {
     changes: changes::Changes,
     /// The names underlined in the prose.
     names: Arc<NameIndex>,
+    /// The names the last frame painted underlined, which the pointer is
+    /// tested against.
+    painted_names: Vec<NameMark>,
+    /// The name the pointer rests on, as last told.
+    pointed: Option<NameAt>,
     look: Option<Look>,
     a11y: a11y::Cache,
     source_subs: Vec<Subscription>,
@@ -219,6 +230,8 @@ impl EditorView {
             find: None,
             changes: changes::Changes::default(),
             names: Arc::new(NameIndex::default()),
+            painted_names: Vec::new(),
+            pointed: None,
             look: None,
             a11y: a11y::Cache::default(),
             source_subs: Vec::new(),
@@ -826,6 +839,11 @@ impl Render for EditorView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_hover(cx.listener(|v, hovered: &bool, _, cx| {
+                if !*hovered {
+                    v.point_at_name(None, cx);
+                }
+            }))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(EditorElement { view: cx.entity() });
         if let Some(p) = &self.ruby {

@@ -26,6 +26,13 @@ impl EditorView {
         if ev.button != MouseButton::Left {
             return;
         }
+        if ev.click_count == 1
+            && ev.modifiers.secondary(cx)
+            && let Some(at) = self.name_under(ev.position)
+        {
+            cx.emit(EditorEvent::OpenName(at));
+            return;
+        }
         let titles = self.sources.len() > 1 && self.geom.as_ref().is_some_and(|g| g.show_title);
         let heading = if titles { self.heading_at(ev.position, cx) } else { None };
         let heading_item = heading.map(|src| self.source(src).read(cx).item().clone());
@@ -72,7 +79,10 @@ impl EditorView {
     }
 
     pub(super) fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((gr, origin)) = self.selecting.clone() else { return };
+        let Some((gr, origin)) = self.selecting.clone() else {
+            self.point_at_name(ev.pressed_button.is_none().then_some(ev.position), cx);
+            return;
+        };
         if ev.pressed_button != Some(MouseButton::Left) {
             self.selecting = None;
             return;

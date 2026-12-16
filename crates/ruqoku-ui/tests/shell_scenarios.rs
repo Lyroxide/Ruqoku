@@ -7227,6 +7227,42 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
 }
 
 impl Win {
+    /// The middle of where pane `i` draws the first `text` in its first
+    /// paragraph.
+    fn on_text(&self, cx: &mut TestAppContext, i: usize, text: &str) -> gpui_kit::Point<gpui_kit::Pixels> {
+        use gpui_kit::EntityInputHandler;
+        let editor = self.pane(cx, i).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
+        let para = editor.read_with(cx, |e, cx| e.source(0).read(cx).doc().para(0).text.clone());
+        let at = para.find(text).unwrap_or_else(|| panic!("no {text} in {para}"));
+        let start = para[..at].encode_utf16().count();
+        let range = start..start + text.encode_utf16().count();
+        let b = self.with(cx, |w, cx| editor.update(cx, |e, cx| e.bounds_for_range(range, Bounds::default(), w, cx)));
+        b.expect("the text's bounds").center()
+    }
+}
+
+#[gpui::test]
+fn a_ctrl_click_on_a_name_opens_its_page_in_the_other_pane(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京から来た", "四五");
+    let (_, pages) = name_pages(&f, &["東京"]);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    let spot = win.on_text(cx, 0, "東京");
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    win.click_at_with(cx, spot.x.as_f32(), spot.y.as_f32(), secondary);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(pages[0].clone())]);
+    assert_eq!(win.caret(cx, 0), (0, 18), "the caret stays where it was");
+
+    win.click_at(cx, spot.x.as_f32(), spot.y.as_f32());
+    assert_eq!(win.items(cx).len(), 2, "a plain click opens nothing");
+    assert!(win.caret(cx, 0).1 <= 6, "it places the caret in the name");
+    win.close(cx);
+}
+
+impl Win {
     fn shown(&self, cx: &mut TestAppContext, selector: &'static str) -> bool {
         gpui_kit::VisualTestContext::from_window(self.window, cx).debug_bounds(selector).is_some()
     }
