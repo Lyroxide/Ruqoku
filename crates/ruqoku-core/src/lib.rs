@@ -2,6 +2,7 @@
 //! typing assists, counting, export, project storage and settings.
 //! Nothing here depends on the UI framework.
 
+pub mod appearances;
 pub mod assists;
 pub mod buffer;
 pub mod cards;
