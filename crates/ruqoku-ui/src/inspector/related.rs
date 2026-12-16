@@ -132,7 +132,7 @@ impl Inspector {
     fn render_appearances(&mut self, page: &ItemId, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let found = self.project.update(cx, |m, cx| m.appearances_of(page, cx));
-        for (doc, cast) in &found {
+        for (doc, cast) in found.iter() {
             if self.related.open.contains(doc) {
                 self.load_excerpts(doc, page, cast.clone(), cx);
             }

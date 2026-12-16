@@ -292,7 +292,7 @@ fn link_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &mut App) -> Vec
     let planted = project.update(cx, |m, cx| m.foreshadowing(cx));
     let p = project.read(cx).project();
     let kind = lang.t("comment.kind_foreshadowing");
-    let notes = planted.into_iter().filter_map(|f| {
+    let notes = planted.iter().filter_map(|f| {
         let title = display_title(p.item(&f.doc)?, lang);
         let label = crate::inspector::quoted(&f.note.quote, lang);
         Some(Entry {
@@ -301,7 +301,7 @@ fn link_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &mut App) -> Vec
             detail: format!("{kind}　{title}"),
             keys: None,
             label,
-            target: Target::Link(LinkTarget::Note { doc: f.doc, note: f.note.id }),
+            target: Target::Link(LinkTarget::Note { doc: f.doc.clone(), note: f.note.id.clone() }),
         })
     });
     let docs = item_entries(project, lang, cx).into_iter().filter_map(|mut e| match e.target {

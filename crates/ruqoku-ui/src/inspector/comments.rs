@@ -359,9 +359,9 @@ impl Inspector {
         let editing_id = self.comments.editing.as_ref().map(|e| e.id.clone());
         let editing_input = self.comments.editing.as_ref().map(|e| e.input.clone());
         // The links that point at notes here: the payoffs of its foreshadowing.
-        let arriving = match kind {
+        let arriving: std::sync::Arc<[LinkFrom]> = match kind {
             KindFilter::Foreshadowing => self.project.update(cx, |m, cx| m.links_arriving(&item_id, cx)),
-            _ => Vec::new(),
+            _ => std::sync::Arc::from([]),
         };
 
         for (i, cm) in visible.iter().enumerate() {

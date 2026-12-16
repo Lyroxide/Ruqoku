@@ -180,6 +180,10 @@ pub struct ProjectModel {
     modified_seeded: bool,
     modified_scanning: bool,
     eval_gen: u64,
+    /// Moves on when manifest definitions or forgotten items change without a tree revision bump.
+    manifest_gen: u64,
+    /// Non-trash documents in binder order (Manuscript first), cached per `project.revision()`.
+    doc_order: Option<(u64, Arc<[ItemId]>)>,
     rule_eval_cache: HashMap<String, RuleEvalEntry>,
     rule_eval_pending: HashMap<String, RuleKey>,
     appearances: Appearances,
@@ -291,6 +295,8 @@ impl ProjectModel {
             modified_seeded: false,
             modified_scanning: false,
             eval_gen: 0,
+            manifest_gen: 0,
+            doc_order: None,
             rule_eval_cache: HashMap::new(),
             rule_eval_pending: HashMap::new(),
             appearances: Appearances::default(),
@@ -465,12 +471,14 @@ impl ProjectModel {
         self.forget_cast(id);
         self.forget_notes(id);
         self.eval_gen += 1;
+        self.manifest_gen += 1;
     }
 
     pub fn update_manifest(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Manifest)) {
         self.project.update_manifest(f);
         self.counts.manuscript_stats = None;
         self.eval_gen += 1;
+        self.manifest_gen += 1;
         self.sync_docs(cx);
         self.reseed_doc_targets(cx);
         self.reseed_project_targets(cx);
@@ -1019,6 +1027,7 @@ impl ProjectModel {
             self.modified_times.retain(|id, _| self.project.item(id).is_some());
             self.modified_seeded = false;
             self.eval_gen += 1;
+            self.manifest_gen += 1;
             self.rebuild_names();
             self.sync_docs(cx);
             self.counts.manuscript_stats = None;
@@ -1765,8 +1774,10 @@ impl ProjectModel {
     }
 
     fn rule_key(&self, rules: &[collections::Rule]) -> RuleKey {
-        let casts = if EvalNeeds::for_rules(rules).casts { self.casts_version() } else { 0 };
-        (self.project.revision(), self.eval_gen, casts)
+        let needs = EvalNeeds::for_rules(rules);
+        let epoch = if needs.needs_disk() { self.eval_gen } else { self.manifest_gen };
+        let casts = if needs.casts { self.casts_membership_version() } else { 0 };
+        (self.project.revision(), epoch, casts)
     }
 
     /// Reads what rule-based collections need from files, for those whose
@@ -1940,7 +1951,7 @@ impl ProjectModel {
                     return;
                 };
                 let needs = EvalNeeds::for_rules(rules);
-                let casts = if needs.casts { m.casts_version() } else { 0 };
+                let casts = if needs.casts { m.casts_membership_version() } else { 0 };
                 let mut eval_data = EvalData {
                     texts,
                     synopses,

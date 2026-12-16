@@ -39,6 +39,15 @@ pub(super) struct Appearances {
     waiting: Vec<async_channel::Sender<()>>,
     /// Moves on whenever a cast changes.
     version: u64,
+    /// Moves on only when the set of pages a document names changes (which is
+    /// all `Rule::Names` collections depend on).
+    membership_version: u64,
+    /// `(project.revision(), names.stamp())` for which every non-trash document
+    /// has already been checked/queued by `ask_all_casts`.
+    asked_all: Option<(u64, u64)>,
+    /// Cached `appearances_of(page)` results keyed by `(project.revision(), version)`.
+    by_page_at: (u64, u64),
+    by_page: HashMap<ItemId, Arc<[(ItemId, Arc<Cast>)]>>,
 }
 
 /// A document's cast, found with the names of stamp `stamp`.
@@ -58,14 +67,24 @@ impl ProjectModel {
     /// The documents whose text names `page`, the Manuscript's first in its
     /// order and then the rest of the binder's, each with its cast. Casts not
     /// found yet are looked for, and [`Self::finding_names`] says so.
-    pub fn appearances_of(&mut self, page: &ItemId, cx: &mut Context<Self>) -> Vec<(ItemId, Arc<Cast>)> {
+    pub fn appearances_of(&mut self, page: &ItemId, cx: &mut Context<Self>) -> Arc<[(ItemId, Arc<Cast>)]> {
         let order = self.documents_in_order();
-        self.ask_casts(&order, cx);
+        self.ask_all_casts(&order, cx);
+        let key = (self.project.revision(), self.appearances.version);
+        if self.appearances.by_page_at != key {
+            self.appearances.by_page.clear();
+            self.appearances.by_page_at = key;
+        }
+        if let Some(cached) = self.appearances.by_page.get(page) {
+            return cached.clone();
+        }
         let found = &self.appearances.found;
-        order
-            .into_iter()
-            .filter_map(|id| found.get(&id).filter(|f| f.cast.names(page)).map(|f| (id, f.cast.clone())))
-            .collect()
+        let list: Arc<[(ItemId, Arc<Cast>)]> = order
+            .iter()
+            .filter_map(|id| found.get(id).filter(|f| f.cast.names(page)).map(|f| (id.clone(), f.cast.clone())))
+            .collect();
+        self.appearances.by_page.insert(page.clone(), list.clone());
+        list
     }
 
     /// The name pages the text of `doc` names, once found.
@@ -83,14 +102,14 @@ impl ProjectModel {
     /// Every document's cast found so far, outside the Trash, asking for the rest.
     pub(super) fn casts(&mut self, cx: &mut Context<Self>) -> HashMap<ItemId, Arc<Cast>> {
         let order = self.documents_in_order();
-        self.ask_casts(&order, cx);
+        self.ask_all_casts(&order, cx);
         let found = &self.appearances.found;
-        order.into_iter().filter_map(|id| found.get(&id).map(|f| (id, f.cast.clone()))).collect()
+        order.iter().filter_map(|id| found.get(id).map(|f| (id.clone(), f.cast.clone()))).collect()
     }
 
-    /// Moves on whenever a cast changes.
-    pub(super) fn casts_version(&self) -> u64 {
-        self.appearances.version
+    /// Moves on whenever the set of pages any document names changes.
+    pub(super) fn casts_membership_version(&self) -> u64 {
+        self.appearances.membership_version
     }
 
     /// Closes once every cast asked for is found; `None` when none is
@@ -106,10 +125,10 @@ impl ProjectModel {
     /// again once the text rests for [`QUIET`].
     pub(super) fn body_changed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         let a = &mut self.appearances;
-        *a.edits.entry(id.clone()).or_default() += 1;
         if !a.found.contains_key(id) && !a.queued.contains(id) && a.look.is_none() {
             return;
         }
+        *a.edits.entry(id.clone()).or_default() += 1;
         a.changed.insert(id.clone());
         a.rest = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUIET).await;
@@ -120,8 +139,10 @@ impl ProjectModel {
     pub(super) fn forget_cast(&mut self, id: &ItemId) {
         let a = &mut self.appearances;
         a.changed.remove(id);
+        a.asked_all = None;
         if a.found.remove(id).is_some() {
             a.version += 1;
+            a.membership_version += 1;
         }
     }
 
@@ -137,13 +158,31 @@ impl ProjectModel {
         self.look_through(cx);
     }
 
-    /// The documents outside the Trash, the Manuscript's first.
-    pub(super) fn documents_in_order(&self) -> Vec<ItemId> {
+    /// The documents outside the Trash, the Manuscript's first, cached per
+    /// project revision so repeated inspector redraws never re-walk the tree.
+    pub(super) fn documents_in_order(&mut self) -> Arc<[ItemId]> {
+        let rev = self.project.revision();
+        if let Some((cached_rev, order)) = &self.doc_order
+            && *cached_rev == rev
+        {
+            return order.clone();
+        }
         let p = &self.project;
         let m = p.manifest();
         let roots = std::iter::once(m.manuscript.clone())
             .chain(p.roots().into_iter().filter(|r| *r != m.manuscript && *r != m.trash));
-        roots.flat_map(|r| p.subtree(&r)).filter(|id| p.is_document(id)).collect()
+        let order: Arc<[ItemId]> = roots.flat_map(|r| p.subtree(&r)).filter(|id| p.is_document(id)).collect();
+        self.doc_order = Some((rev, order.clone()));
+        order
+    }
+
+    fn ask_all_casts(&mut self, docs: &[ItemId], cx: &mut Context<Self>) {
+        let key = (self.project.revision(), self.names.stamp());
+        if self.appearances.asked_all == Some(key) {
+            return;
+        }
+        self.ask_casts(docs, cx);
+        self.appearances.asked_all = Some(key);
     }
 
     /// Looks through those of `docs` with no cast for the current names.
@@ -223,16 +262,41 @@ impl ProjectModel {
         let current = self.names.stamp() == stamp;
         let a = &mut self.appearances;
         let mut changed = false;
+        let mut membership_changed = false;
         for (id, edit, cast) in found {
             if !current || a.edits.get(&id).copied().unwrap_or(0) != edit || !self.project.is_document(&id) {
                 continue;
             }
-            changed |= a.found.get(&id).is_none_or(|f| *f.cast != cast);
+            if let Some(prev) = a.found.get(&id) {
+                if *prev.cast != cast {
+                    changed = true;
+                    if !same_page_set(&prev.cast, &cast) {
+                        membership_changed = true;
+                    }
+                }
+            } else {
+                changed = true;
+                membership_changed = true;
+            }
             a.found.insert(id, Found { stamp, cast: Arc::new(cast) });
+        }
+        if membership_changed {
+            a.membership_version += 1;
         }
         if changed {
             a.version += 1;
             cx.notify();
         }
     }
+}
+
+fn same_page_set(a: &Cast, b: &Cast) -> bool {
+    let mut ap: Vec<&ItemId> = a.pages().map(|(id, _)| id).collect();
+    let mut bp: Vec<&ItemId> = b.pages().map(|(id, _)| id).collect();
+    if ap.len() != bp.len() {
+        return false;
+    }
+    ap.sort_unstable();
+    bp.sort_unstable();
+    ap == bp
 }

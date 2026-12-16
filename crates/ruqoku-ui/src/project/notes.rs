@@ -36,6 +36,16 @@ pub(super) struct NoteIndex {
     filling: bool,
     /// Moves on whenever a document's notes read differ from before.
     version: u64,
+    /// `project.revision()` for which every non-trash document was already asked.
+    asked_all: Option<u64>,
+    /// Derived link & foreshadowing views cached per `(project.revision(), version)`.
+    derived: Option<((u64, u64), DerivedNotes)>,
+}
+
+#[derive(Default)]
+struct DerivedNotes {
+    arriving: HashMap<ItemId, Arc<[LinkFrom]>>,
+    foreshadowing: Arc<[Planted]>,
 }
 
 /// A document's notes to read on any thread: an open one's as they are
@@ -71,21 +81,29 @@ impl ProjectModel {
 
     /// The links in documents outside the Trash that point at `doc` or at a
     /// note in it, in the binder's order.
-    pub fn links_arriving(&mut self, doc: &ItemId, cx: &mut Context<Self>) -> Vec<LinkFrom> {
-        self.with_every_note(cx, |notes| notes.arriving(doc).iter().map(link_from).collect())
+    pub fn links_arriving(&mut self, doc: &ItemId, cx: &mut Context<Self>) -> Arc<[LinkFrom]> {
+        self.ensure_derived_notes(cx);
+        self.notes
+            .derived
+            .as_ref()
+            .and_then(|(_, d)| d.arriving.get(doc).cloned())
+            .unwrap_or_else(|| Arc::from([]))
     }
 
     /// The links that point at note `note` of `doc`: its payoffs.
     pub fn payoffs_of(&mut self, doc: &ItemId, note: &str, cx: &mut Context<Self>) -> Vec<LinkFrom> {
-        self.with_every_note(cx, |notes| notes.payoffs(doc, note).iter().map(link_from).collect())
+        let arriving = self.links_arriving(doc, cx);
+        arriving
+            .iter()
+            .filter(|t| t.link.target().and_then(Target::note) == Some(note))
+            .cloned()
+            .collect()
     }
 
     /// Every foreshadowing note outside the Trash, the Manuscript's first.
-    pub fn foreshadowing(&mut self, cx: &mut Context<Self>) -> Vec<Planted> {
-        self.with_every_note(cx, |notes| {
-            let planted = notes.foreshadowing();
-            planted.into_iter().map(|p| Planted { doc: p.doc.clone(), note: p.note.clone(), payoffs: p.payoffs }).collect()
-        })
+    pub fn foreshadowing(&mut self, cx: &mut Context<Self>) -> Arc<[Planted]> {
+        self.ensure_derived_notes(cx);
+        self.notes.derived.as_ref().map(|(_, d)| d.foreshadowing.clone()).unwrap_or_else(|| Arc::from([]))
     }
 
     /// Whether there is something at the end of a link to `target`. A note
@@ -147,10 +165,10 @@ impl ProjectModel {
     /// once they rest for [`QUIET`].
     pub(super) fn notes_changed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         let n = &mut self.notes;
-        *n.edits.entry(id.clone()).or_default() += 1;
         if !n.found.contains_key(id) && !n.queued.contains(id) && n.read.is_none() {
             return;
         }
+        *n.edits.entry(id.clone()).or_default() += 1;
         n.changed.insert(id.clone());
         n.rest = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUIET).await;
@@ -161,18 +179,45 @@ impl ProjectModel {
     pub(super) fn forget_notes(&mut self, id: &ItemId) {
         let n = &mut self.notes;
         n.changed.remove(id);
+        n.asked_all = None;
         if n.found.remove(id).is_some() {
             n.version += 1;
+            n.derived = None;
         }
     }
 
-    /// Runs `f` over the notes of every document outside the Trash read so
-    /// far, asking for the rest.
-    fn with_every_note<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&links::Notes) -> R) -> R {
+    fn ensure_derived_notes(&mut self, cx: &mut Context<Self>) {
         let order = self.documents_in_order();
-        self.ask_notes(&order, cx);
+        let rev = self.project.revision();
+        if self.notes.asked_all != Some(rev) {
+            self.ask_notes(&order, cx);
+            self.notes.asked_all = Some(rev);
+        }
+        let key = (rev, self.notes.version);
+        if self.notes.derived.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
         let found = &self.notes.found;
-        f(&links::Notes::new(&order, |id| found.get(id).map(|n| &n[..])))
+        let notes = links::Notes::new(&order, |id| found.get(id).map(|n| &n[..]));
+        let mut by_doc: HashMap<ItemId, Vec<LinkFrom>> = HashMap::new();
+        for id in order.iter() {
+            let Some(list) = found.get(id) else { continue };
+            for c in list.iter() {
+                if let Some(target) = c.target() {
+                    by_doc
+                        .entry(target.doc().clone())
+                        .or_default()
+                        .push(LinkFrom { doc: id.clone(), link: c.clone() });
+                }
+            }
+        }
+        let arriving = by_doc.into_iter().map(|(k, v)| (k, Arc::from(v))).collect();
+        let foreshadowing: Arc<[Planted]> = notes
+            .foreshadowing()
+            .into_iter()
+            .map(|p| Planted { doc: p.doc.clone(), note: p.note.clone(), payoffs: p.payoffs })
+            .collect();
+        self.notes.derived = Some((key, DerivedNotes { arriving, foreshadowing }));
     }
 
     fn notes_rested(&mut self, cx: &mut Context<Self>) {
@@ -267,11 +312,8 @@ impl ProjectModel {
         }
         if changed {
             n.version += 1;
+            n.derived = None;
             cx.notify();
         }
     }
-}
-
-fn link_from(t: &links::Tie) -> LinkFrom {
-    LinkFrom { doc: t.from.clone(), link: t.link.clone() }
 }
