@@ -91,8 +91,6 @@ pub struct Inspector {
     focus: FocusHandle,
     items: Vec<ItemId>,
     tab: InspectorTab,
-    /// Too narrow for every tab's name: the tabs not chosen show their
-    /// icons alone.
     narrow: bool,
     synopsis: Entity<TextareaState>,
     notes: Entity<TextareaState>,
@@ -561,14 +559,10 @@ impl Inspector {
                     self.list_snapshots(window, cx);
                 }
             }
-            // Asked for as it is drawn, and kept up to date by the project.
             InspectorTab::Related => {}
         }
     }
 
-    /// The tab shown: the one chosen, where the item has it. A root has
-    /// only Details and, but for the Trash, Related, which lists the
-    /// project's foreshadowing.
     fn visible_tab(&self, cx: &App) -> InspectorTab {
         let p = self.project.read(cx).project();
         match self.one() {

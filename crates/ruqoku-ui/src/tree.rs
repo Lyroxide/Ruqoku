@@ -1473,8 +1473,6 @@ impl TreeView {
                             .child(Icon::from(gpui_kit::assets::IconName::Lock).small().text_color(c.muted)),
                     )
                 })
-                // A card at the end of a marked folder's row, in the same
-                // ink: the documents below it are name pages.
                 .when(names, |d| {
                     d.child(
                         div()

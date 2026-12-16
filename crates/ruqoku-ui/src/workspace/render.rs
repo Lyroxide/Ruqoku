@@ -31,7 +31,6 @@ use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, HoverPill, IconButton, panel};
 
 const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
-/// The inspector's tabs show their names from this width, their icons alone below it.
 const INSPECTOR_NAMES_TABS: f32 = 400.0;
 
 impl Workspace {

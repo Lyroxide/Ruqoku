@@ -15,8 +15,6 @@ use crate::replace_preview::{PreviewEvent, PreviewItem, PreviewLine, ReplacePrev
 
 const RUBY: Wording = Wording { title: "name_ruby.title", summary: "name_ruby.summary", confirm: "name_ruby.confirm" };
 
-/// The places listed to add ruby to names: each document's text as it was
-/// reviewed, with its places in the order of the preview's lines.
 pub(super) struct RubyReview {
     pub(super) preview: Entity<ReplacePreview>,
     docs: Vec<(ItemId, Document, Vec<RubyPlace>)>,
@@ -29,7 +27,6 @@ enum Source {
 }
 
 impl Workspace {
-    /// Lists the project's names to write one at the active editor's caret.
     pub(super) fn choose_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
         if pane.read(cx).editor().is_none() {
@@ -48,8 +45,6 @@ impl Workspace {
         editor.update(cx, |e, cx| e.insert_name(name, rule, cx));
     }
 
-    /// Makes a name page from the name selected in the text, in the folder
-    /// marked for names, or the one of them the writer chooses.
     pub(super) fn add_name_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         let pane = self.active_pane().clone();
@@ -107,7 +102,6 @@ impl Workspace {
         }
     }
 
-    /// Whether the project has names, saying how to have them if not.
     fn has_names(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.project.read(cx).names().names().is_empty() {
             return true;
@@ -117,9 +111,6 @@ impl Workspace {
         false
     }
 
-    /// Finds where the project's rule calls for ruby on a name that lacks
-    /// it, in the document at the caret or in every document of the
-    /// Manuscript, and lists the places to choose from.
     pub(super) fn review_name_ruby(&mut self, manuscript: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_names(cx) {
             return;
@@ -221,8 +212,6 @@ impl Workspace {
         self.overlay_closed(open, window, cx);
     }
 
-    /// Adds the ruby ticked, in open and closed documents alike, as one
-    /// step of the tree's undo.
     fn apply_name_ruby(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self.ruby_review.take() else { return };
         self.commit_compositions(window, cx);
@@ -255,8 +244,6 @@ impl Workspace {
                 Ok(_) => {
                     let (n, items) = (i18n::format_int(n), i18n::format_int(reps.len()));
                     let msg = cx.t_args("name_ruby.done", &[("n", &n), ("items", &items)]);
-                    // The editors' own undo starts afresh in the documents
-                    // changed, so the tree's undo is the way back.
                     let undo = Some(NoticeAction::UndoTree);
                     self.notices.update(cx, |nt, cx| nt.post_with(msg, Vec::new(), false, false, undo, cx));
                     self.inspector.update(cx, |i, cx| i.snapshots_changed(window, cx));
@@ -269,9 +256,6 @@ impl Workspace {
     }
 }
 
-/// A place as the preview lists it: a name to add ruby to, its reading
-/// shown after it, or one that keeps the other ruby it has, shown as
-/// notation.
 fn ruby_line(doc: &Document, place: &RubyPlace, lang: Lang) -> PreviewLine {
     let text = &doc.para(place.para).text;
     match &place.kind {

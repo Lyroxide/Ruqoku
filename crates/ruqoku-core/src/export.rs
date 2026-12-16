@@ -94,8 +94,6 @@ impl CommentExport {
         self != CommentExport::Omit
     }
 
-    /// Whether the export prints `c`. It prints revision notes only:
-    /// foreshadowing and links are the writer's own and never leave.
     fn includes(self, c: &Comment) -> bool {
         let Kind::Revision { resolved } = c.kind else { return false };
         match self {

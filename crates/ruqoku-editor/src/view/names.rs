@@ -1,12 +1,3 @@
-//! Names underlined in the prose. A paragraph is searched for the names of
-//! the project's name pages the first time it is painted, and again only
-//! once it or the names change.
-//!
-//! The editor knows where names are and which one the writer means; its
-//! owner reads their pages. A name meant crosses to the owner as a
-//! [`NameAt`]: by the pointer, tested only against the marks the last
-//! frame painted, or at the caret, on request.
-
 use std::sync::Arc;
 
 use gpui_kit::{App, Bounds, Context, Pixels, Point, Window, point};
@@ -32,7 +23,7 @@ pub struct NameMark {
     pub bounds: Bounds<Pixels>,
     /// The name on this line, from the side its ruby is on to the far
     /// edge of its underline: where the pointer points at it.
-    pub area: Bounds<Pixels>,
+    pub hit_area: Bounds<Pixels>,
 }
 
 /// A name the writer means: the one the pointer rests on, or the one at
@@ -48,7 +39,6 @@ pub struct NameAt {
     /// leave clear: the name on the line the pointer is on, or the line at
     /// the caret, from its ruby to its underline.
     pub anchor: Bounds<Pixels>,
-    /// How the text runs there: lines across, or columns down.
     pub mode: WritingMode,
 }
 
@@ -78,23 +68,20 @@ impl EditorView {
         }
     }
 
-    /// The names a frame painted at `bounds` underlines. Tests read them;
-    /// painting never calls it.
+    /// The names a frame painted at `bounds` underlines.
     pub fn name_marks(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<NameMark> {
         self.prepare_frame(bounds, window, cx).names
     }
 
-    /// The names in `row`, a paragraph of `src`, less those of the
-    /// document's own page: found once, and kept with the row until its
-    /// paragraph or the index changes.
     pub(super) fn names_in(&mut self, row: usize, src: usize, cx: &App) -> Arc<[NameMatch]> {
         let stamp = self.names.stamp();
         if let Some(found) = self.rows.names(row, stamp) {
             return found;
         }
         let page = self.source(src).read(cx).item();
+        let text = &self.rows.row(row).para.text;
         let found: Arc<[NameMatch]> =
-            self.names.find(&self.rows.row(row).para.text).into_iter().filter_map(|m| others(m, page)).collect();
+            self.names.find(text).into_iter().filter_map(|m| without_own_page(m, page)).collect();
         self.rows.set_names(row, stamp, found.clone());
         found
     }
@@ -118,15 +105,14 @@ impl EditorView {
             start: at(m.range.start),
             end: at(m.range.end),
             names: m.names.clone(),
-            anchor: area(&g, &l, c.line, c.inline, c.inline, self.rows.start(row), self.scroll),
+            anchor: hit_area(&g, &l, c.line, c.inline, c.inline, self.rows.start(row), self.scroll),
             mode: self.mode,
         })
     }
 
-    /// The underlined name the last frame painted at `p`.
     pub(super) fn name_under(&self, p: Point<Pixels>) -> Option<NameAt> {
-        let m = self.painted_names.iter().find(|m| m.area.contains(&p))?;
-        Some(NameAt { start: m.start, end: m.end, names: m.names.clone(), anchor: m.area, mode: self.mode })
+        let m = self.painted_names.iter().find(|m| m.hit_area.contains(&p))?;
+        Some(NameAt { start: m.start, end: m.end, names: m.names.clone(), anchor: m.hit_area, mode: self.mode })
     }
 }
 
@@ -134,10 +120,7 @@ fn thickness(g: &Geom) -> f32 {
     (g.style.size / 20.0).round().clamp(1.0, 2.0)
 }
 
-/// The line from `i0` to `i1` along `line` of a paragraph laid out at
-/// `pb`, from the start of its pitch, where ruby stands, to the far edge
-/// of a name's underline.
-pub(super) fn area(
+pub(super) fn hit_area(
     g: &Geom,
     l: &ParagraphLayout,
     line: usize,
@@ -150,8 +133,7 @@ pub(super) fn area(
     g.rect(i0, i1, pb + line as f32 * l.pitch, pb + e1 + 2.0 + thickness(g), scroll)
 }
 
-/// `m` for the pages other than `page`, if any claim it.
-fn others(m: NameMatch, page: &ItemId) -> Option<NameMatch> {
+fn without_own_page(m: NameMatch, page: &ItemId) -> Option<NameMatch> {
     if m.names.iter().all(|n| n.page != *page) {
         return Some(m);
     }
@@ -159,9 +141,6 @@ fn others(m: NameMatch, page: &ItemId) -> Option<NameMatch> {
     (!names.is_empty()).then_some(NameMatch { range: m.range, names })
 }
 
-/// Underlines `found`, the names in paragraph `para` of `src`, on the side
-/// of each line away from its ruby and emphasis dots, skipping any name
-/// covered by a link span in `covered`.
 #[allow(clippy::too_many_arguments, reason = "internal helper taking frame and layout geometry")]
 pub(super) fn emit_names(
     f: &mut Frame,
@@ -197,8 +176,8 @@ pub(super) fn emit_names(
         let b = pb + e1 + 2.0;
         let bounds = g.rect(i0, i1, b, b + thick, scroll);
         if c.cull.intersects(&bounds) {
-            let area = g.rect(i0, i1, pb + line as f32 * l.pitch, b + thick, scroll);
-            f.names.push(NameMark { start, end, names: names.clone(), bounds, area });
+            let names = names.clone();
+            f.names.push(NameMark { start, end, names, bounds, hit_area: hit_area(g, l, line, i0, i1, pb, scroll) });
         }
     };
 

@@ -179,7 +179,6 @@ pub struct Pane {
     pending: HashSet<ItemId>,
     unreadable: HashSet<ItemId>,
     pending_jump: Option<(ItemId, Range<Pos>)>,
-    /// A note to go to once its document, being read, is shown.
     pending_note: Option<(ItemId, String)>,
     pending_comment: Option<String>,
     pending_add_comment: bool,
@@ -204,7 +203,6 @@ pub struct Pane {
     locked: bool,
     title_edit: Option<FieldEdit>,
     target_edit: Option<FieldEdit>,
-    /// What the name the writer points at or asks about stands for.
     name_card: Entity<NameCard>,
     content_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -242,9 +240,14 @@ impl Pane {
         let name_card = cx.new(|_| NameCard::new(project.clone(), window));
         let subs = vec![
             cx.on_focus_in(&focus, window, |_, _, cx| cx.emit(PaneEvent::Activated)),
-            cx.subscribe(&name_card, |_, _, ev: &NameCardEvent, cx| match ev {
+            cx.subscribe(&name_card, |this: &mut Self, _, ev: &NameCardEvent, cx| match ev {
                 NameCardEvent::Open(page) => cx.emit(PaneEvent::OpenInOther(page.clone())),
                 NameCardEvent::Follow(target) => cx.emit(PaneEvent::Follow(target.clone())),
+                NameCardEvent::Dismissed => {
+                    if let Some(editor) = this.editor().cloned() {
+                        editor.update(cx, |e, _| e.forget_pointed());
+                    }
+                }
             }),
             cx.observe(&name_card, |_, _, cx| cx.notify()),
             cx.on_focus(&focus, window, |this: &mut Self, window, cx| {
@@ -264,8 +267,6 @@ impl Pane {
                         this.refresh_members(window, cx);
                     }
                 }
-                // Notes read again from the file, or a link added, may point
-                // into the Trash.
                 ProjectEvent::CommentsChanged(id) if this.shows(id) => this.mark_broken_links(cx),
                 _ => {}
             }),
@@ -1611,7 +1612,6 @@ impl Pane {
         }
     }
 
-    /// The link or the name at the editor's caret, or a hint that there is none.
     fn meant_at_caret(&mut self, cx: &mut Context<Self>) -> Option<Meant> {
         let editor = self.editor()?.clone();
         let at = editor.update(cx, |e, cx| e.meant_at_caret(cx));
@@ -1622,8 +1622,6 @@ impl Pane {
         at
     }
 
-    /// Follows the link `at` into the other pane, or opens the page the
-    /// name stands for there: of two, the one it is the title of.
     fn open_meant(at: &Meant, cx: &mut Context<Self>) {
         match at {
             Meant::Link(link) => cx.emit(PaneEvent::Follow(link.target.clone())),
@@ -1635,8 +1633,6 @@ impl Pane {
         }
     }
 
-    /// Tells the editor which of the links it shows point into the Trash or
-    /// at nothing.
     fn mark_broken_links(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor().cloned() else { return };
         let has_links = {

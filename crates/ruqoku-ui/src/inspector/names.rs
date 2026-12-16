@@ -1,6 +1,3 @@
-//! The Names section of a name page's details: how its title reads, the
-//! other names it goes by with their readings, which of them are written
-//! with their reading as ruby, and whether the page is recognised at all.
 
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::switch::Switch;
@@ -16,7 +13,6 @@ struct AliasFields {
 }
 
 pub(super) struct NamesState {
-    /// The page the fields show.
     of: Option<ItemId>,
     reading: Entity<InputState>,
     ruby: bool,
@@ -48,8 +44,6 @@ impl Inspector {
         self.names.aliases.iter().map(|a| (a.text.clone(), a.reading.clone())).collect()
     }
 
-    /// The one document chosen, when it is under a root or folder that
-    /// recognises names, switched off or not.
     fn name_page(&self, cx: &App) -> Option<ItemId> {
         let id = self.one()?;
         let p = self.project.read(cx).project();
@@ -62,8 +56,6 @@ impl Inspector {
         self.names.fields().any(|f| f.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    /// Fills the fields with the names of the page chosen, unless the
-    /// writer is typing in one of them.
     pub(super) fn sync_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.name_page(cx);
         if page == self.names.of && self.names_focused(window, cx) {
@@ -114,9 +106,6 @@ impl Inspector {
         }
     }
 
-    /// Gives the page the names in the fields, tidied, when they differ
-    /// from its own. Once the writer has left the fields they show the
-    /// page's names again, so an alias left empty goes.
     pub(super) fn commit_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.names.of.clone() else { return };
         let Some(now) = self.project.read(cx).project().item(&id).map(|it| it.names.clone()) else { return };
@@ -141,8 +130,6 @@ impl Inspector {
         }
     }
 
-    /// Writes the reading of the title, or of alias `alias`, as ruby or
-    /// not, with what the fields hold.
     fn set_ruby(&mut self, alias: Option<usize>, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         match alias {
             None => self.names.ruby = on,
@@ -178,8 +165,6 @@ impl Inspector {
         }
     }
 
-    /// The section, for a page under a root or folder that recognises
-    /// names.
     pub(super) fn render_names(&mut self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.names.of.clone().filter(|id| self.name_page(cx).as_ref() == Some(id))?;
         let on = self.project.read(cx).project().item(&id).is_some_and(|it| !it.names.off);
@@ -274,7 +259,6 @@ impl Inspector {
             .flex()
             .flex_col()
             .gap_2()
-            // Enter puts what was typed on the page and goes no further.
             .on_action(|_: &text_input::Enter, _, _| {})
             .child(div().my_2().flex_none().h(px(1.0)).bg(c.border))
             .child(

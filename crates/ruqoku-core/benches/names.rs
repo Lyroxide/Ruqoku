@@ -177,32 +177,48 @@ fn main() -> ExitCode {
         doc_chars,
     );
 
-    // Warmup + NameIndex::build
-    black_box(NameIndex::build(&project));
+    index_build(&project);
+    unchanged_rebuild(&index, &project);
+    find_in_document(&index, &doc);
+    find_in_viewport(&index, &doc);
+    let long_para: String = doc.paragraphs().iter().take(1000).map(|p| p.text.as_str()).collect();
+    find_in_long_paragraph(&index, &long_para);
+    find_with_no_matches(&index, doc.len());
+    word_boundaries_in_document(&doc);
+    word_boundaries_in_long_paragraph(&long_para);
+    lookup_by_reading(&index);
+
+    ExitCode::SUCCESS
+}
+
+fn index_build(project: &Project) {
+    black_box(NameIndex::build(project));
     let build_samples: Vec<_> = (0..25)
         .map(|_| {
             let t = Instant::now();
-            let idx = NameIndex::build(&project);
+            let idx = NameIndex::build(project);
             let dt = t.elapsed();
             black_box(idx.stamp());
             dt
         })
         .collect();
     report("NameIndex::build (300 pages, ~600 names)", &build_samples, "");
+}
 
-    // NameIndex::rebuild_if_changed when nothing about names changed
+fn unchanged_rebuild(index: &NameIndex, project: &Project) {
     let unchanged_samples: Vec<_> = (0..50)
         .map(|_| {
             let t = Instant::now();
-            let r = index.rebuild_if_changed(&project);
+            let r = index.rebuild_if_changed(project);
             let dt = t.elapsed();
             assert!(r.is_none());
             dt
         })
         .collect();
     report("NameIndex::rebuild_if_changed (unchanged)", &unchanged_samples, "");
+}
 
-    // NameIndex::find across full 100k-char document
+fn find_in_document(index: &NameIndex, doc: &Document) {
     let mut hits = 0usize;
     for p in doc.paragraphs() {
         hits += index.find(&p.text).len();
@@ -226,8 +242,9 @@ fn main() -> ExitCode {
         &find_doc_samples,
         &format!("({hits} hits, {per_para_us:.2} us/para)"),
     );
+}
 
-    // NameIndex::find on one screenful (30 paragraphs)
+fn find_in_viewport(index: &NameIndex, doc: &Document) {
     let screen = &doc.paragraphs()[..30.min(doc.len())];
     let screen_samples: Vec<_> = (0..200)
         .map(|_| {
@@ -242,14 +259,14 @@ fn main() -> ExitCode {
         })
         .collect();
     report("NameIndex::find (30-para viewport)", &screen_samples, "");
+}
 
-    // NameIndex::find on a single 50k-char paragraph (worst-case typing)
-    let long_para: String = doc.paragraphs().iter().take(1000).map(|p| p.text.as_str()).collect();
-    let long_hits = index.find(&long_para).len();
+fn find_in_long_paragraph(index: &NameIndex, long_para: &str) {
+    let long_hits = index.find(long_para).len();
     let long_samples: Vec<_> = (0..15)
         .map(|_| {
             let t = Instant::now();
-            let n = index.find(&long_para).len();
+            let n = index.find(long_para).len();
             let dt = t.elapsed();
             black_box(n);
             dt
@@ -260,11 +277,11 @@ fn main() -> ExitCode {
         &long_samples,
         &format!("({long_hits} hits)"),
     );
+}
 
-    // NameIndex::find on prose with zero name matches
-    let plain_paras: Vec<String> = (0..doc.len())
-        .map(|_| "　雨上がりの石畳を歩きながら、遠い鐘の音に耳を澄ませていた。".to_string())
-        .collect();
+fn find_with_no_matches(index: &NameIndex, paras: usize) {
+    let plain_paras: Vec<String> =
+        (0..paras).map(|_| "　雨上がりの石畳を歩きながら、遠い鐘の音に耳を澄ませていた。".to_string()).collect();
     let no_hit_samples: Vec<_> = (0..25)
         .map(|_| {
             let t = Instant::now();
@@ -278,8 +295,9 @@ fn main() -> ExitCode {
         })
         .collect();
     report("NameIndex::find (100k chars, 0 matches)", &no_hit_samples, "");
+}
 
-    // Diagnostic: word_boundaries alone across all paragraphs of the 100k doc
+fn word_boundaries_in_document(doc: &Document) {
     let wb_samples: Vec<_> = (0..10)
         .map(|_| {
             let t = Instant::now();
@@ -293,20 +311,22 @@ fn main() -> ExitCode {
         })
         .collect();
     report("text::word_boundaries (100k chars, all)", &wb_samples, "");
+}
 
-    // Diagnostic: word_boundaries alone on the 35k-char paragraph
+fn word_boundaries_in_long_paragraph(long_para: &str) {
     let wb_long_samples: Vec<_> = (0..10)
         .map(|_| {
             let t = Instant::now();
-            let n = ruqoku_core::text::word_boundaries(&long_para).len();
+            let n = ruqoku_core::text::word_boundaries(long_para).len();
             let dt = t.elapsed();
             black_box(n);
             dt
         })
         .collect();
     report("text::word_boundaries (1 para, 35k)", &wb_long_samples, "");
+}
 
-    // NameIndex::by_reading
+fn lookup_by_reading(index: &NameIndex) {
     let prefixes = ["あ", "さ", "たか", "そら", "みお", "えき", "めろ", "ん"];
     let reading_samples: Vec<_> = (0..200)
         .map(|_| {
@@ -321,6 +341,4 @@ fn main() -> ExitCode {
         })
         .collect();
     report("NameIndex::by_reading (8 queries)", &reading_samples, "");
-
-    ExitCode::SUCCESS
 }

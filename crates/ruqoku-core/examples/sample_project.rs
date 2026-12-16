@@ -19,7 +19,6 @@ const GIRL: &str = "十二月の半ばに東京から転校してきた。窓際
 
 const TOKYO: &str = "転校生が来た街。僕はまだ一度も行ったことがない。";
 
-/// The narrator's page has text but no synopsis.
 const ME: &str = "\u{3000}語り手。高校二年生で、写真部に入っている。
 \u{3000}放課後の教室で、転校生に話しかけられずにいる。";
 

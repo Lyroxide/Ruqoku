@@ -148,8 +148,6 @@ const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub struct ProjectModel {
     project: Project,
-    /// The names of the project's name pages, replaced only when a change
-    /// gives other names.
     names: Arc<NameIndex>,
     docs: HashMap<ItemId, Entity<DocModel>>,
     counts: CountCache,
@@ -180,9 +178,7 @@ pub struct ProjectModel {
     modified_seeded: bool,
     modified_scanning: bool,
     eval_gen: u64,
-    /// Moves on when manifest definitions or forgotten items change without a tree revision bump.
     manifest_gen: u64,
-    /// Non-trash documents in binder order (Manuscript first), cached per `project.revision()`.
     doc_order: Option<(u64, Arc<[ItemId]>)>,
     rule_eval_cache: HashMap<String, RuleEvalEntry>,
     rule_eval_pending: HashMap<String, RuleKey>,
@@ -215,9 +211,6 @@ struct RuleEvalEntry {
     items: Vec<ItemId>,
 }
 
-/// What a rule-based collection's members were evaluated with: the item
-/// revision, the generation of the rest, and the version of the casts
-/// when its rules look at them, else 0.
 type RuleKey = (u64, u64, u64);
 
 struct Daily {
@@ -1793,11 +1786,6 @@ impl ProjectModel {
         rule_based.into_iter().filter_map(|(id, mode, rules)| self.read_rule_members(&id, mode, &rules, cx)).collect()
     }
 
-    /// Evaluates a rule-based collection from what is in memory, or starts
-    /// reading what its rules need from files and caches the members once
-    /// read. `None` when the members are cached already. Rules on the names
-    /// a text holds take the casts found so far, and the task ends once
-    /// the rest are.
     fn read_rule_members(
         &mut self,
         id: &str,
@@ -2078,8 +2066,6 @@ fn doc_plain_text(doc: &Document) -> String {
     doc.paragraphs().iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
-/// Maps `f` over `items` in order, pulling work dynamically across up to eight
-/// threads so a few very large documents never stall behind one worker.
 pub(crate) fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
     let len = items.len();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)).min(len);

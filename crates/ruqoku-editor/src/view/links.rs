@@ -1,8 +1,3 @@
-//! Links in the prose, and what the writer means: the link or the name the
-//! pointer rests on or the caret is at. A link is a note that points at a
-//! document or at a note in one. Where a link covers a name, the link is
-//! what is meant.
-
 use gpui_kit::{Bounds, Context, Pixels, Point};
 
 use ruqoku_core::comments::Target;
@@ -11,17 +6,13 @@ use ruqoku_core::project::WritingMode;
 use super::names::{self, NameAt};
 use super::{DocPos, EditorEvent, EditorView};
 
-/// A link a frame underlines, once for each line it runs over.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkMark {
     pub start: DocPos,
     pub end: DocPos,
-    /// The note that makes the link, by its id.
-    pub note: String,
+    pub note_id: String,
     pub target: Target,
-    /// The link on this line, from the side its ruby is on to the far edge
-    /// of its underline: where the pointer points at it.
-    pub area: Bounds<Pixels>,
+    pub hit_area: Bounds<Pixels>,
 }
 
 /// A link the writer means: the one the pointer rests on, or the one at
@@ -36,7 +27,6 @@ pub struct LinkAt {
     /// In window coordinates, what anything shown about the link must
     /// leave clear.
     pub anchor: Bounds<Pixels>,
-    /// How the text runs there: lines across, or columns down.
     pub mode: WritingMode,
 }
 
@@ -60,6 +50,34 @@ impl Meant {
         match self {
             Meant::Name(n) => n.mode,
             Meant::Link(l) => l.mode,
+        }
+    }
+}
+
+pub(super) enum Pointed {
+    Nothing,
+    On { meant: Meant, at: Point<Pixels> },
+    Forgotten { at: Point<Pixels> },
+}
+
+impl Pointed {
+    pub(super) fn moved_to(&mut self, at: Option<Point<Pixels>>, meant: Option<Meant>) -> Option<EditorEvent> {
+        let told = match &*self {
+            Pointed::Forgotten { at: still } if Some(*still) == at => return None,
+            Pointed::On { meant: told, .. } => Some(told),
+            Pointed::Nothing | Pointed::Forgotten { .. } => None,
+        };
+        let change = (told != meant.as_ref()).then(|| EditorEvent::Pointed(meant.clone()));
+        *self = match (meant, at) {
+            (Some(meant), Some(at)) => Pointed::On { meant, at },
+            _ => Pointed::Nothing,
+        };
+        change
+    }
+
+    pub(super) fn forget(&mut self) {
+        if let Pointed::On { at, .. } = *self {
+            *self = Pointed::Forgotten { at };
         }
     }
 }
@@ -91,57 +109,30 @@ impl EditorView {
             end: DocPos::new(h.src, end),
             note,
             target: target?,
-            anchor: names::area(&g, &l, caret.line, caret.inline, caret.inline, pb, self.scroll),
+            anchor: names::hit_area(&g, &l, caret.line, caret.inline, caret.inline, pb, self.scroll),
             mode: self.mode,
         })
     }
 
-    /// Tells the owner when the pointer at `at` comes to rest on a link or
-    /// a name the last frame underlined, or leaves it. Nothing but those
-    /// marks is tested, and nothing is pointed at while text is composed, a
-    /// selection is dragged, or the ruby or note box is open.
     pub(super) fn point_at(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        self.pointer = at;
-        // After a key press GPUI counts nothing as hovered, so the text
-        // hears that the pointer left it though it never moved. Leaving
-        // does not end the wait for a move.
-        if at.is_some() {
-            if at == self.forgotten_at {
-                return;
-            }
-            self.forgotten_at = None;
-        }
         let free =
             self.composing.is_none() && self.selecting.is_none() && self.ruby.is_none() && self.comment.is_none();
-        let pointed = at.filter(|_| free).and_then(|p| self.meant_under(p));
-        if pointed != self.pointed {
-            self.pointed = pointed.clone();
-            cx.emit(EditorEvent::Pointed(pointed));
+        let meant = at.filter(|_| free).and_then(|p| self.meant_under(p));
+        if let Some(told) = self.pointed.moved_to(at, meant) {
+            cx.emit(told);
         }
     }
 
-    /// Forgets the link or name last told of, when the caret moves or the
-    /// text scrolls, which closes anything the owner shows about it, or
-    /// when the documents shown change. The next move of the pointer tells
-    /// of what it rests on again, even the same name; a pointer left where
-    /// it was tells nothing.
-    pub(super) fn forget_pointed(&mut self) {
-        if self.pointed.take().is_some() {
-            self.forgotten_at = self.pointer;
-        }
-    }
-
-    /// The link, or else the name, the last frame underlined at `p`.
     pub(super) fn meant_under(&self, p: Point<Pixels>) -> Option<Meant> {
-        let Some(m) = self.painted_links.iter().find(|m| m.area.contains(&p)) else {
+        let Some(m) = self.painted_links.iter().find(|m| m.hit_area.contains(&p)) else {
             return self.name_under(p).map(Meant::Name);
         };
         Some(Meant::Link(LinkAt {
             start: m.start,
             end: m.end,
-            note: m.note.clone(),
+            note: m.note_id.clone(),
             target: m.target.clone(),
-            anchor: m.area,
+            anchor: m.hit_area,
             mode: self.mode,
         }))
     }

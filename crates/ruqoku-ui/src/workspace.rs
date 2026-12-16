@@ -139,9 +139,7 @@ pub struct Workspace {
     sidebar: SidebarTab,
     replace: Option<PendingReplace>,
     ruby_review: Option<names::RubyReview>,
-    /// The name a new name page takes, while the folder for it is chosen.
     new_name: Option<(String, Option<String>)>,
-    /// The link being made, while what it links to is chosen.
     new_link: Option<links::NewLink>,
     inspector: Entity<Inspector>,
     inspect_source: InspectSource,
@@ -783,8 +781,6 @@ impl Workspace {
         }
     }
 
-    /// Opens `id` in the pane after `source` that isn't locked, or in a new
-    /// one at its right. Returns the pane it opened in.
     fn open_in_other_pane(
         &mut self,
         source: usize,
@@ -818,8 +814,6 @@ impl Workspace {
         Some(target)
     }
 
-    /// Opens `item` in the other pane from the active one, with `range` of
-    /// its text selected. The keyboard stays where it was.
     fn open_beside(
         &mut self,
         item: &ItemId,
@@ -1089,8 +1083,6 @@ impl Workspace {
         });
     }
 
-    /// Selects `range` of `item` in the active pane, opening it there when
-    /// it shows something else, and moves the keyboard to it.
     fn select_text(
         &mut self,
         item: &ItemId,
@@ -1370,25 +1362,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Lists the project's foreshadowing: the Related tab of the
-    /// Manuscript, which is selected in the tree. The inspector takes the
-    /// keyboard, so Tab goes on to the list's filters and then to the list,
-    /// whose notes the arrow keys walk.
     fn show_foreshadowing(&mut self, _: &ShowForeshadowing, window: &mut Window, cx: &mut Context<Self>) {
         let manuscript = self.project.read(cx).project().manifest().manuscript.clone();
-        let revealed = self.leave_for_chrome(window, cx) || !self.state.inspector_visible;
+        self.leave_for_chrome(window, cx);
         self.inspect_source = InspectSource::Tree;
         self.tree.update(cx, |t, cx| t.select_and_show(&manuscript, cx));
         self.state.inspector_visible = true;
         self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Related, window, cx));
         self.update_inspector(window, cx);
         let inspector = self.inspector.read(cx).focus_handle(cx);
-        if revealed {
-            // The inspector is drawn on the next frame, and can only take the keyboard then.
-            window.on_next_frame(move |window, cx| inspector.focus(window, cx));
-        } else {
-            inspector.focus(window, cx);
-        }
+        inspector.focus(window, cx);
         self.save_state(cx);
         cx.notify();
     }
@@ -1429,8 +1412,6 @@ impl Workspace {
     }
 
     fn open_finder(&mut self, kind: FinderKind, window: &mut Window, cx: &mut Context<Self>) {
-        // A list opened over the list of what to link to replaces it, and
-        // no link is made.
         self.drop_new_link(cx);
         let project = self.project.clone();
         let tree = self.tree.read(cx).focus_handle(cx);

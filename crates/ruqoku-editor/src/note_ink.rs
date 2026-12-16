@@ -1,11 +1,3 @@
-//! The colour each kind of note marks the text in, on light and on dark
-//! paper. The editor's marks, the note box and the inspector take it from
-//! here, so that a kind looks the same wherever it is shown.
-//!
-//! Revision notes are amber. Foreshadowing is violet, and links a
-//! blue-green that is neither the slate blue of a name's dots nor the green
-//! of inserted text; text being composed is underlined in the ink itself.
-
 use gpui_kit::{Hsla, rgb};
 use ruqoku_core::comments::Kind;
 

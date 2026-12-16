@@ -1118,8 +1118,7 @@ impl Project {
     }
 
     /// Whether `id` is a name page: a document below a root or folder that
-    /// recognises names, and not switched off. Folders never are, so that
-    /// one grouping pages never matches its own title.
+    /// recognises names, and not switched off.
     pub fn is_name_page(&self, id: &ItemId) -> bool {
         self.items.get(id).is_some_and(|it| {
             it.kind == ItemKind::Text && !it.names.off && it.parent.as_ref().is_some_and(|p| self.recognises_names(p))

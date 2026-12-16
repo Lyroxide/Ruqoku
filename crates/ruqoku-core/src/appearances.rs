@@ -1,6 +1,5 @@
 //! Which name pages a document's text names, its cast, and so where each
-//! name page appears. Casts are found from the text and the name index
-//! whenever something asks, and never saved.
+//! name page appears.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -72,12 +71,10 @@ impl Cast {
         self.pages.iter().map(|(page, places)| (page, places.as_slice()))
     }
 
-    /// Where the text names `page`, in order; empty where it never does.
     pub fn places(&self, page: &ItemId) -> &[Place] {
         self.pages.iter().find(|(p, _)| p == page).map_or(&[], |(_, places)| places.as_slice())
     }
 
-    /// Where `doc` names `page`, each with an excerpt built from `doc`.
     pub fn excerpts(&self, page: &ItemId, doc: &Document) -> Vec<Hit> {
         self.places(page)
             .iter()

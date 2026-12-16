@@ -1,9 +1,3 @@
-//! A name's card: what the pages a name stands for say, shown beside the
-//! name where the writer is looking. The pointer resting on an underlined
-//! name brings it up, and so does a command for the name at the caret. It
-//! never takes the focus or moves the caret, and the title of each page on
-//! it opens that page in the other pane. A link has a card too, which says
-//! what it points at: a document, as a name's page, or a note.
 
 use std::time::{Duration, Instant};
 
@@ -29,17 +23,12 @@ use crate::scale::TypeScale;
 use crate::theme::{chrome, parse_hex};
 use crate::widgets;
 
-/// How much of a page's own text stands in for the synopsis it lacks.
 const OPENING_CHARS: usize = 160;
 
-/// How long a card the pointer brought up stays once the pointer is off
-/// both the name and the card: time to cross the gap between them.
 const LINGER: Duration = Duration::from_millis(300);
 
-/// The space between the name's line and the card.
 const GAP: f32 = 4.0;
 
-/// The space the card keeps from the window's edges.
 const MARGIN: f32 = 8.0;
 
 const WIDTH: f32 = 320.0;
@@ -95,7 +84,6 @@ impl PageSummary {
                     CustomValue::Number(n) => n.format_grouped(),
                     CustomValue::Date(d) => timestamp::format_day(d),
                     CustomValue::Checkbox(true) => "✓".to_string(),
-                    // Unticked is how every page starts.
                     CustomValue::Checkbox(false) => return None,
                     CustomValue::Choice(id) => f.option(&id)?.name.clone(),
                 };
@@ -143,24 +131,20 @@ pub enum NameCardEvent {
     /// The writer chose the note a link points at, to go to it in the
     /// other pane.
     Follow(Target),
+    /// A key closed the card.
+    Dismissed,
 }
 
 pub struct NameCard {
     project: Entity<ProjectModel>,
     window: AnyWindowHandle,
     state: State,
-    /// When a card last closed, so that the next shows at once within the
-    /// grace period, as tooltips do.
     closed_at: Option<Instant>,
-    /// Watches the keys while a card is up: any closes it, and Escape goes
-    /// no further.
     keys: Option<Subscription>,
 }
 
 enum State {
     Hidden,
-    /// The pointer rests on a name; the card shows once it has rested long
-    /// enough.
     Waiting {
         at: Meant,
         _show: Task<()>,
@@ -179,7 +163,6 @@ struct Shown {
     _read: Task<()>,
 }
 
-/// Whether `a` and `b` are the same name, or the same link, in the same place.
 fn same(a: &Meant, b: &Meant) -> bool {
     match (a, b) {
         (Meant::Name(a), Meant::Name(b)) => (a.start, a.end) == (b.start, b.end) && a.names == b.names,
@@ -245,7 +228,6 @@ impl NameCard {
         let defaults = TooltipDefaults::global(cx);
         let now = cx.background_executor().now();
         let recent = self.closed_at.is_some_and(|t| now.duration_since(t) < defaults.grace_period());
-        // A card up for another name gives way to this one at once.
         if recent || matches!(self.state, State::Shown(_)) {
             self.show(at, ShownBy::Pointer, cx);
             return;
@@ -299,7 +281,10 @@ impl NameCard {
                     return;
                 }
                 let Some(card) = card.upgrade() else { return };
-                card.update(cx, |card, cx| card.close(cx));
+                card.update(cx, |card, cx| {
+                    card.close(cx);
+                    cx.emit(NameCardEvent::Dismissed);
+                });
                 if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
                     cx.stop_propagation();
                 }
@@ -308,8 +293,6 @@ impl NameCard {
         cx.notify();
     }
 
-    /// Where a link to `target` points, and the summary of the document it
-    /// points at, when it points at a whole one that is there.
     fn link_end(&self, target: &Target, cx: &mut Context<Self>) -> (LinkEnd, Vec<PageSummary>) {
         let (reach, note) = self.project.update(cx, |m, cx| m.end_of(target, cx));
         let p = self.project.read(cx).project();
@@ -323,7 +306,6 @@ impl NameCard {
         (LinkEnd { target: target.clone(), reach, title, note }, pages)
     }
 
-    /// What the card says of a link to a note, or of a broken link.
     fn link_part(&self, end: &LinkEnd, by: ShownBy, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = chrome(cx);
         let lang = cx.lang();
@@ -381,16 +363,12 @@ impl NameCard {
         )
     }
 
-    /// The pages `at` stands for, those it is the title of first.
     fn summaries(&self, at: &NameAt, cx: &App) -> Vec<PageSummary> {
         let p = self.project.read(cx).project();
         let lang = cx.lang();
         at.pages().iter().filter_map(|id| Some(PageSummary::of(id, p.item(id)?, p.manifest(), lang))).collect()
     }
 
-    /// Reads each page's synopsis, or failing that the start of its text,
-    /// off the main thread. A page open in an editor gives its text as it
-    /// stands there.
     fn read_texts(&self, pages: &[PageSummary], cx: &mut Context<Self>) -> Task<()> {
         let m = self.project.read(cx);
         let p = m.project();
@@ -442,8 +420,6 @@ impl NameCard {
         self.linger(cx);
     }
 
-    /// Closes a card the pointer brought up once the pointer has been off
-    /// both the name and the card for a moment.
     fn linger(&mut self, cx: &mut Context<Self>) {
         let State::Shown(s) = &mut self.state else { return };
         if s.by == ShownBy::Caret || s.on_name || s.on_card {
@@ -477,8 +453,6 @@ impl NameCard {
                 cx.emit(NameCardEvent::Open(page.clone()));
                 card.close(cx);
             }));
-        // Read out as the card comes up for the caret, where the writer
-        // asked for it; under the pointer it waits to be found.
         let title = if by == ShownBy::Caret && i == 0 { widgets::announce(title, Live::Polite) } else { title };
         let line = |id: &'static str, text: String| div().id(id).role(Role::Label).aria_value(text.clone()).child(text);
         let head = div()
@@ -586,9 +560,6 @@ impl Render for NameCard {
         let view = window.viewport_size();
         let a = at.anchor();
         let room = |before: Pixels, after: Pixels| before.max(after) - px(GAP + MARGIN);
-        // Below the line in 横 and beside the column in 縦, as tall or as
-        // wide as the room on the roomier side allows, so that turning to
-        // that side keeps the card clear of the name.
         let (corner, anchor, offset, width, height) = match at.mode() {
             WritingMode::Horizontal => {
                 let height = room(a.top(), view.height - a.bottom()).min(px(MAX_HEIGHT));

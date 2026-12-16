@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Bounds, Context, FontId, Hsla, Pixels, Point, Window, point, px, rgb};
 
+use ruqoku_core::comments::Comment;
 use ruqoku_core::doc::Pos;
 use ruqoku_core::focus::Dimming;
 use ruqoku_core::project::WritingMode;
@@ -314,7 +315,7 @@ impl EditorView {
         let before = self.scroll;
         self.scroll = (self.scroll + delta).clamp(min, max);
         if self.scroll != before {
-            self.forget_pointed();
+            self.pointed.forget();
             cx.emit(EditorEvent::Scrolled);
         }
     }
@@ -475,7 +476,7 @@ impl EditorView {
         }
         self.autoscroll = None;
         if for_writer && self.scroll != shown {
-            self.forget_pointed();
+            self.pointed.forget();
             cx.emit(EditorEvent::Scrolled);
         }
         self.refresh_find(cx);
@@ -534,8 +535,6 @@ impl EditorView {
             invisibles: Vec::new(),
             names: Vec::new(),
             links: Vec::new(),
-            // A slate blue: cool beside the amber of revision notes and
-            // the warm paper, and never the ink of text being composed.
             name_ink: {
                 let mut h: Hsla = rgb(if dark { 0x86A8D4 } else { 0x4F79A8 }).into();
                 h.a = 0.9;
@@ -605,7 +604,7 @@ impl EditorView {
             paras.clear();
             paras.extend((0..end).filter(|&k| comments[k].end.para >= lo));
         }
-        let mut link_buf: Vec<Range<usize>> = Vec::new();
+        let mut link_spans: Vec<Range<usize>> = Vec::new();
         for row in vis {
             let pb = self.rows.start(row);
             let (src, i) = match self.rows.locate(row) {
@@ -682,21 +681,10 @@ impl EditorView {
             let active_comments: &[usize] =
                 vis_comments.iter().find(|(s, _)| *s == src).map_or(&[], |(_, v)| v.as_slice());
             if let Some(found) = &names {
-                // A name a link covers is drawn, pointed at and opened as the link.
-                link_buf.clear();
-                if !active_comments.is_empty() {
-                    let para_len = self.rows.row(row).para.text.len();
-                    let comments = self.source(src).read(cx).comments();
-                    for &k in active_comments {
-                        let c = &comments[k];
-                        if c.target().is_some() && c.start < c.end && c.touches_para(i) {
-                            let a = if c.start.para == i { c.start.off.min(para_len) } else { 0 };
-                            let b = if c.end.para == i { c.end.off.min(para_len) } else { para_len };
-                            link_buf.push(a..b);
-                        }
-                    }
-                }
-                super::names::emit_names(&mut f, found, &link_buf, src, i, &l, pb, &ctx);
+                let comments = self.source(src).read(cx).comments();
+                let para_len = self.rows.row(row).para.text.len();
+                link_spans_in_para(comments, active_comments, i, para_len, &mut link_spans);
+                super::names::emit_names(&mut f, found, &link_spans, src, i, &l, pb, &ctx);
             }
             if src == 0 && comp.is_none() {
                 self.changes.paint(&mut f, i, &self.rows.row(row).para, &l, pb, &ctx);
@@ -720,8 +708,6 @@ impl EditorView {
                         };
                         w
                     });
-                    // A link is underlined alone, more heavily than a note,
-                    // and with a wave once what it points at is gone.
                     let link = c.target().is_some();
                     let broken = link && self.broken_links.contains(&c.id);
                     let mut underline = note_ink::line(&c.kind, dark);
@@ -774,9 +760,9 @@ impl EditorView {
                                     f.links.push(super::links::LinkMark {
                                         start: DocPos::new(src, c.start),
                                         end: DocPos::new(src, c.end),
-                                        note: c.id.clone(),
+                                        note_id: c.id.clone(),
                                         target: target.clone(),
-                                        area: super::names::area(&g, &l, line, i0, i1, pb, scroll),
+                                        hit_area: super::names::hit_area(&g, &l, line, i0, i1, pb, scroll),
                                     });
                                 }
                             }
@@ -853,6 +839,23 @@ impl EditorView {
             f.caret = Some((r, to_hsla(accent)));
         }
         f
+    }
+}
+
+fn link_spans_in_para(
+    comments: &[Comment],
+    visible: &[usize],
+    para: usize,
+    para_len: usize,
+    spans: &mut Vec<Range<usize>>,
+) {
+    spans.clear();
+    for c in visible.iter().map(|&k| &comments[k]) {
+        if c.target().is_some() && c.start < c.end && c.touches_para(para) {
+            let start = if c.start.para == para { c.start.off.min(para_len) } else { 0 };
+            let end = if c.end.para == para { c.end.off.min(para_len) } else { para_len };
+            spans.push(start..end);
+        }
     }
 }
 

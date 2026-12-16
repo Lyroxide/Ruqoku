@@ -26,8 +26,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId, IntoElement, KeyContext,
-    MouseButton, Pixels, Point, Render, Role, Subscription, Window, div, prelude::*, rgb,
+    App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId, HoverListenerMode,
+    IntoElement, KeyContext, MouseButton, Pixels, Point, Render, Role, Subscription, Window, div, prelude::*, rgb,
 };
 
 use ruqoku_core::assists;
@@ -146,26 +146,14 @@ pub struct EditorView {
     ruby: Option<Entity<RubyPopover>>,
     comment: Option<Entity<CommentPopover>>,
     active_comment: Option<String>,
-    /// The links, by their notes' ids, whose targets are gone or in the Trash.
     broken_links: Arc<HashSet<String>>,
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
     find: Option<find::Find>,
     changes: changes::Changes,
-    /// The names underlined in the prose.
     names: Arc<NameIndex>,
-    /// The names the last frame painted underlined, which the pointer is
-    /// tested against.
     painted_names: Vec<NameMark>,
-    /// The links the last frame painted, tested before the names.
     painted_links: Vec<links::LinkMark>,
-    /// The link or name the pointer rests on, as last told.
-    pointed: Option<Meant>,
-    /// Where the pointer last moved to over the text.
-    pointer: Option<Point<Pixels>>,
-    /// Where the pointer was when what it rested on was forgotten. A move
-    /// that leaves it there tells nothing, so that what the owner closed
-    /// stays closed until the writer moves the pointer.
-    forgotten_at: Option<Point<Pixels>>,
+    pointed: links::Pointed,
     look: Option<Look>,
     a11y: a11y::Cache,
     source_subs: Vec<Subscription>,
@@ -245,9 +233,7 @@ impl EditorView {
             names: Arc::new(NameIndex::default()),
             painted_names: Vec::new(),
             painted_links: Vec::new(),
-            pointed: None,
-            pointer: None,
-            forgotten_at: None,
+            pointed: links::Pointed::Nothing,
             look: None,
             a11y: a11y::Cache::default(),
             source_subs: Vec::new(),
@@ -275,11 +261,9 @@ impl EditorView {
         let within = self.find.as_ref().and_then(|f| f.query.within.clone());
         let within = within.map(|w| remap(w.start, &self.sources)..remap(w.end, &self.sources));
         self.attach(docs, cx);
-        // The marks painted were of the documents shown before; until the
-        // next frame paints these, nothing is under the pointer.
         self.painted_names.clear();
         self.painted_links.clear();
-        self.forget_pointed();
+        self.pointed.forget();
         let sel = ViewSelection::new(self.clamp(sel.anchor, cx), self.clamp(sel.head, cx));
         self.sel = sel;
         if let Some(f) = &mut self.find {
@@ -531,6 +515,13 @@ impl EditorView {
         }
     }
 
+    /// Forgets the link or name the pointer was last told to rest on. The
+    /// next move of the pointer tells of what it rests on again, even the
+    /// same name; a pointer left where it was tells nothing.
+    pub fn forget_pointed(&mut self) {
+        self.pointed.forget();
+    }
+
     /// The links drawn as broken, by their notes' ids.
     pub fn broken_links(&self) -> &HashSet<String> {
         &self.broken_links
@@ -713,7 +704,7 @@ impl EditorView {
         self.last_input = Instant::now();
         self.blink_on = true;
         self.autoscroll = Some(By::Writer);
-        self.forget_pointed();
+        self.pointed.forget();
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();
     }
@@ -879,6 +870,7 @@ impl Render for EditorView {
                     v.point_at(None, cx);
                 }
             }))
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_scroll(cx.listener(Self::on_scroll))
             .child(EditorElement { view: cx.entity() });
         if let Some(p) = &self.ruby {

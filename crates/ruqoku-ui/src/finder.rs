@@ -63,7 +63,6 @@ enum Target {
 struct Entry {
     target: Target,
     label: String,
-    /// What follows the label in quieter ink: a name's reading.
     note: String,
     /// What is read out after the label: an item's folder, a command's keys.
     detail: String,
@@ -86,10 +85,7 @@ pub struct Finder {
     input: Entity<InputState>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
-    /// The version of the project's notes the entries were made from.
     notes_seen: u64,
-    /// The name index the entries were made from, which lookups go through
-    /// so that its places name the entries.
     names: Arc<NameIndex>,
     _subs: Vec<Subscription>,
 }
@@ -126,8 +122,6 @@ impl Finder {
                     this.rebuild(cx);
                 }
             }),
-            // Foreshadowing read from a document after the list opened joins
-            // it, and names follow the index as it changes.
             cx.observe(&model, move |this: &mut Self, project, cx| {
                 let stale = {
                     let m = project.read(cx);
@@ -197,7 +191,6 @@ impl Finder {
         self.refilter(cx);
     }
 
-    /// Narrows the list to what the query finds, the best row highlighted.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         self.filter(cx);
         self.index = 0;
@@ -205,10 +198,6 @@ impl Finder {
         cx.notify();
     }
 
-    /// Makes the entries again from the project as it is now, keeping the
-    /// highlight on what it was on, or, when that is gone, at its place.
-    /// The list stays where it was scrolled unless the highlight would
-    /// leave it.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let held = self.shown.get(self.index).map(|(i, _)| self.entries[*i].target.clone());
         self.notes_seen = self.project.read(cx).notes_version();
@@ -316,8 +305,6 @@ fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, names: &NameInd
     }
 }
 
-/// The project's foreshadowing, each by its phrase, what was written of it
-/// and its document, and then its documents, each by its title.
 fn link_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &mut App) -> Vec<Entry> {
     let planted = project.update(cx, |m, cx| m.foreshadowing(cx));
     let p = project.read(cx).project();
@@ -365,8 +352,6 @@ fn folder_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<E
         .collect()
 }
 
-/// One row for each of the names in `names`, in its order, so its lookups
-/// give rows.
 fn name_entries(project: &Entity<ProjectModel>, names: &NameIndex, lang: Lang, cx: &App) -> Vec<Entry> {
     let p = project.read(cx).project();
     names

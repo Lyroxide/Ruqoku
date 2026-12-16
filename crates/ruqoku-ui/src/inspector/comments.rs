@@ -29,7 +29,6 @@ pub(super) enum CommentFilter {
     Resolved,
 }
 
-/// The kind of note the tab lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum KindFilter {
     #[default]
@@ -162,8 +161,6 @@ impl Inspector {
         cx.notify();
     }
 
-    /// Turns a revision note into foreshadowing or back, keeping whether it
-    /// was done.
     fn switch_comment_kind(&mut self, comment_id: &str, cx: &mut Context<Self>) {
         let Some(item_id) = self.one().cloned() else { return };
         let Some(next) = self.comments.list.iter().find(|c| c.id == comment_id).and_then(|c| match c.kind {
@@ -314,7 +311,6 @@ impl Inspector {
         let row = || div().flex_none().flex().flex_wrap().items_center().gap_1();
         let filter_bar = (total > 0).then(|| {
             let kinds = KindFilter::ALL.into_iter().fold(row(), |r, k| r.child(kind_pill(k, cx)));
-            // A link has no state: it is listed whole.
             let states = (kind != KindFilter::Links).then(|| {
                 let (open, done) = match kind {
                     KindFilter::Foreshadowing => ("inspector.foreshadowing_open", "inspector.comments_paid_off"),
@@ -358,7 +354,6 @@ impl Inspector {
 
         let editing_id = self.comments.editing.as_ref().map(|e| e.id.clone());
         let editing_input = self.comments.editing.as_ref().map(|e| e.input.clone());
-        // The links that point at notes here: the payoffs of its foreshadowing.
         let arriving: std::sync::Arc<[LinkFrom]> = match kind {
             KindFilter::Foreshadowing => self.project.update(cx, |m, cx| m.links_arriving(&item_id, cx)),
             _ => std::sync::Arc::from([]),
@@ -579,7 +574,6 @@ impl Inspector {
             .into_any_element()
     }
 
-    /// Where the link of card `i` points, or why it points nowhere.
     fn link_end(&mut self, target: &Target, i: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let (reach, note) = self.project.update(cx, |m, cx| m.end_of(target, cx));
@@ -614,8 +608,6 @@ impl Inspector {
             .into_any_element()
     }
 
-    /// The links that pay off the foreshadowing of card `i`, each opening
-    /// beside the text at its phrase. One still open says when none does.
     fn payoffs(&mut self, links: &[&LinkFrom], paid: bool, i: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let p = self.project.read(cx).project();

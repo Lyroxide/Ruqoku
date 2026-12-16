@@ -11,14 +11,10 @@ use super::{EditorEvent, EditorView, Granularity, ViewSelection};
 
 impl EditorView {
     pub(super) fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A secondary click opens the link or name under it. With Shift it
-        // is a click that extends the selection, as it always was.
         let opens = ev.button == MouseButton::Left && ev.modifiers.secondary(cx) && !ev.modifiers.shift;
         let meant = if opens { self.meant_under(ev.position) } else { None };
-        // The first click of a double click opened it; the second belongs
-        // to that one, and neither takes the keyboard back nor selects a
-        // word in the text the writer is leaving.
-        if ev.click_count > 1 && meant.is_some() {
+        let opened_by_the_first_click = ev.click_count > 1 && meant.is_some();
+        if opened_by_the_first_click {
             return;
         }
         self.commit_composition(cx);

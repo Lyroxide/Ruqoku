@@ -45,7 +45,6 @@ pub struct Name {
     /// The reading is written over the name as ruby in the prose.
     pub ruby: bool,
     pub page: ItemId,
-    /// The page's title, rather than one of its aliases.
     pub is_title: bool,
 }
 
@@ -68,8 +67,7 @@ pub struct NameMatch {
 
 #[derive(Debug)]
 struct Spelling {
-    /// One character, which counts only as a word of its own.
-    short: bool,
+    whole_word_only: bool,
     names: Arc<[Name]>,
 }
 
@@ -78,39 +76,54 @@ struct Spelling {
 #[derive(Debug, Default)]
 pub struct NameIndex {
     names: Vec<Name>,
-    /// Each name's folded reading and its place in `names`, in reading order.
     readings: Vec<(String, usize)>,
-    /// The names by their folded spelling.
     spellings: HashMap<String, Spelling>,
-    /// Every spelling, the longest first; none when there are no names.
-    re: Option<regex::Regex>,
-    /// Which width-foldable characters in the text can affect matching.
+    longest_first: Option<regex::Regex>,
     fold_need: FoldNeed,
     stamp: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+struct AsciiSet(u128);
+
+impl AsciiSet {
+    const ALL: Self = Self(u128::MAX);
+
+    #[inline]
+    fn insert(&mut self, code: u32) {
+        self.0 |= 1u128 << code;
+    }
+
+    #[inline]
+    fn contains(self, code: u32) -> bool {
+        (self.0 & (1u128 << code)) != 0
+    }
+
+    #[inline]
+    fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 struct FoldNeed {
-    /// Bitmask of ASCII characters `'!'..='~'` present in any folded spelling.
-    ascii: u128,
-    /// Whether any folded spelling contains a character half-width kana folds into.
-    half_kana: bool,
-    /// Whether any folded spelling contains an ASCII space.
-    space: bool,
+    full_width: AsciiSet,
+    half_width_kana: bool,
+    ideographic_space: bool,
 }
 
 impl FoldNeed {
-    const ALL: Self = Self { ascii: u128::MAX, half_kana: true, space: true };
+    const ALL: Self = Self { full_width: AsciiSet::ALL, half_width_kana: true, ideographic_space: true };
 
     fn from_spellings<'a>(spellings: impl IntoIterator<Item = &'a str>) -> Self {
         let mut need = Self::default();
         for s in spellings {
             for c in s.chars() {
                 match c {
-                    '!'..='~' => need.ascii |= 1u128 << (c as u32),
-                    ' ' => need.space = true,
+                    '!'..='~' => need.full_width.insert(c as u32),
+                    ' ' => need.ideographic_space = true,
                     '。' | '「' | '」' | '、' | '・' | 'ー' | '\u{3099}' | '\u{309A}' | '\u{30A1}'..='\u{30F6}' => {
-                        need.half_kana = true;
+                        need.half_width_kana = true;
                     }
                     _ => {}
                 }
@@ -121,23 +134,21 @@ impl FoldNeed {
 
     #[inline]
     fn needs_fold(&self, text: &str) -> bool {
-        if self.ascii != 0 || self.half_kana {
+        if !self.full_width.is_empty() || self.half_width_kana {
             let bytes = text.as_bytes();
             let mut i = 0;
             while let Some(rel) = bytes[i..].iter().position(|&b| b == 0xEF) {
                 let at = i + rel;
                 let Some(c) = text[at..].chars().next() else { break };
                 match c {
-                    '\u{FF01}'..='\u{FF5E}' if (self.ascii & (1u128 << (c as u32 - 0xFF01 + 0x21))) != 0 => {
-                        return true;
-                    }
-                    '\u{FF61}'..='\u{FF9F}' if self.half_kana => return true,
+                    '\u{FF01}'..='\u{FF5E}' if self.full_width.contains(c as u32 - 0xFF01 + 0x21) => return true,
+                    '\u{FF61}'..='\u{FF9F}' if self.half_width_kana => return true,
                     _ => {}
                 }
                 i = at + c.len_utf8();
             }
         }
-        self.space && text.contains('\u{3000}')
+        self.ideographic_space && text.contains('\u{3000}')
     }
 }
 
@@ -183,9 +194,6 @@ fn is_wseg_space(c: char) -> bool {
     matches!(c, ' ' | '\u{3000}')
 }
 
-/// Narrow `text` around `range` to the local clause bounded by hard UAX #29
-/// breaks so `word_boundaries` only segments the clause containing a
-/// one-character match instead of the entire paragraph.
 fn clause_bounds(text: &str, range: &Range<usize>) -> Range<usize> {
     let mut start = 0;
     for (i, c) in text[..range.start].char_indices().rev() {
@@ -216,20 +224,10 @@ fn clause_bounds(text: &str, range: &Range<usize>) -> Range<usize> {
     start..end
 }
 
-/// Variation selectors, which choose a glyph for the character before them
-/// without making it another character. Names often carry one on a kanji
-/// that has variant forms.
 fn is_variation_selector(c: char) -> bool {
     matches!(c, '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
-/// `range` of `text` made to cover whole characters: carried over the
-/// variation selectors that follow it, so that a name and its ruby take
-/// the glyph the prose asks for. None where the range starts inside a
-/// character, or where something else joins its last character, such as a
-/// dakuten, which makes ハク into ハグ. [`text::is_boundary`] decides from
-/// the two characters beside an offset when both are plain, as in most
-/// prose, so the segmenter runs only beside a combining or rare character.
 fn whole_characters(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     if !text::is_boundary(text, range.start) {
         return None;
@@ -264,9 +262,16 @@ impl ClauseWords {
     }
 }
 
-/// Calls `emit` with each name's text, reading, ruby switch, page and
-/// whether it is the title.
-fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, bool, &ItemId, bool)) {
+#[derive(Hash)]
+struct NameEntry<'a> {
+    text: &'a str,
+    reading: Option<&'a str>,
+    ruby: bool,
+    page: &'a ItemId,
+    is_title: bool,
+}
+
+fn visit_names(p: &Project, mut emit: impl FnMut(&NameEntry<'_>)) {
     let manifest = p.manifest();
     let roots = p.roots();
     let mut stack: Vec<(&ItemId, bool)> = Vec::new();
@@ -280,15 +285,22 @@ fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, bool, &Item
             let Some(it) = p.item(id) else { continue };
             if recognised && it.kind == crate::project::ItemKind::Text && !it.names.off {
                 let title = it.title.trim();
+                let title_entry = NameEntry {
+                    text: title,
+                    reading: it.names.reading.as_deref(),
+                    ruby: it.names.ruby,
+                    page: &it.id,
+                    is_title: true,
+                };
                 if it.names.aliases.is_empty() {
                     if !title.is_empty() {
-                        emit(title, it.names.reading.as_deref(), it.names.ruby, &it.id, true);
+                        emit(&title_entry);
                     }
                 } else {
                     seen.clear();
                     if !title.is_empty() {
                         seen.push(fold_cow(title));
-                        emit(title, it.names.reading.as_deref(), it.names.ruby, &it.id, true);
+                        emit(&title_entry);
                     }
                     for a in &it.names.aliases {
                         let text = a.text.as_str();
@@ -298,7 +310,13 @@ fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, bool, &Item
                         let folded = fold_cow(text);
                         if !seen.iter().any(|s| s.as_ref() == folded.as_ref()) {
                             seen.push(folded);
-                            emit(text, a.reading.as_deref(), a.ruby, &it.id, false);
+                            emit(&NameEntry {
+                                text,
+                                reading: a.reading.as_deref(),
+                                ruby: a.ruby,
+                                page: &it.id,
+                                is_title: false,
+                            });
                         }
                     }
                 }
@@ -313,19 +331,11 @@ fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, bool, &Item
     }
 }
 
-fn hash_entry(h: &mut DefaultHasher, text: &str, reading: Option<&str>, ruby: bool, page: &ItemId, is_title: bool) {
-    text.hash(h);
-    reading.hash(h);
-    ruby.hash(h);
-    page.hash(h);
-    is_title.hash(h);
-}
-
 fn stamp_of_project(p: &Project) -> u64 {
     let mut h = DefaultHasher::new();
     let mut count = 0usize;
-    visit_names(p, |text, reading, ruby, page, is_title| {
-        hash_entry(&mut h, text, reading, ruby, page, is_title);
+    visit_names(p, |entry| {
+        entry.hash(&mut h);
         count += 1;
     });
     count.hash(&mut h);
@@ -335,18 +345,31 @@ fn stamp_of_project(p: &Project) -> u64 {
 fn collect_names_and_stamp(p: &Project) -> (Vec<Name>, u64) {
     let mut names = Vec::new();
     let mut h = DefaultHasher::new();
-    visit_names(p, |text, reading, ruby, page, is_title| {
-        hash_entry(&mut h, text, reading, ruby, page, is_title);
+    visit_names(p, |entry| {
+        entry.hash(&mut h);
         names.push(Name {
-            text: text.to_string(),
-            reading: reading.map(str::to_string),
-            ruby,
-            page: page.clone(),
-            is_title,
+            text: entry.text.to_string(),
+            reading: entry.reading.map(str::to_string),
+            ruby: entry.ruby,
+            page: entry.page.clone(),
+            is_title: entry.is_title,
         });
     });
     names.len().hash(&mut h);
     (names, h.finish())
+}
+
+fn longest_first(mut spellings: Vec<&String>) -> Option<regex::Regex> {
+    if spellings.is_empty() {
+        return None;
+    }
+    spellings.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+    let pattern = spellings.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");
+    RegexBuilder::new(&pattern)
+        .size_limit(1 << 26)
+        .build()
+        .inspect_err(|e| tracing::warn!(error = %e, "the names could not be indexed"))
+        .ok()
 }
 
 impl NameIndex {
@@ -359,8 +382,7 @@ impl NameIndex {
     }
 
     /// Rebuilds the index only when `p`'s name pages produce a different
-    /// stamp from `self`, skipping allocations and matcher compilation when
-    /// nothing about the names changed.
+    /// stamp from `self`.
     pub fn rebuild_if_changed(&self, p: &Project) -> Option<NameIndex> {
         if stamp_of_project(p) == self.stamp {
             return None;
@@ -375,17 +397,12 @@ impl NameIndex {
             by_spelling.entry(fold(&n.text)).or_default().push(n.clone());
         }
         let fold_need = FoldNeed::from_spellings(by_spelling.keys().map(String::as_str));
-        let mut longest_first: Vec<&String> = by_spelling.keys().collect();
-        longest_first.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
-        let pattern = longest_first.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");
-        let re = (!longest_first.is_empty())
-            .then(|| RegexBuilder::new(&pattern).size_limit(1 << 26).build())
-            .and_then(|r| r.inspect_err(|e| tracing::warn!(error = %e, "the names could not be indexed")).ok());
+        let longest_first = longest_first(by_spelling.keys().collect());
         let spellings = by_spelling
             .into_iter()
             .map(|(s, names)| {
-                let short = text::grapheme_count(&s) == 1;
-                (s, Spelling { short, names: names.into() })
+                let whole_word_only = text::grapheme_count(&s) == 1;
+                (s, Spelling { whole_word_only, names: names.into() })
             })
             .collect();
         let mut readings: Vec<(String, usize)> = names
@@ -394,7 +411,7 @@ impl NameIndex {
             .map(|(i, n)| (Shadow::fold_text_only(n.reading.as_deref().unwrap_or(&n.text), true, true), i))
             .collect();
         readings.sort();
-        NameIndex { names, readings, spellings, re, fold_need, stamp }
+        NameIndex { names, readings, spellings, longest_first, fold_need, stamp }
     }
 
     /// Every name, in tree order of their pages, each page's title first.
@@ -434,8 +451,7 @@ impl NameIndex {
     }
 
     /// A hash of every name, reading and page. An index rebuilt with the
-    /// same names has the same stamp, so a view redraws only when it
-    /// changes.
+    /// same names has the same stamp.
     pub fn stamp(&self) -> u64 {
         self.stamp
     }
@@ -443,7 +459,7 @@ impl NameIndex {
     /// The names in `text`, a paragraph's base text, in order and never
     /// overlapping.
     pub fn find(&self, text: &str) -> Vec<NameMatch> {
-        let Some(re) = &self.re else { return Vec::new() };
+        let Some(re) = &self.longest_first else { return Vec::new() };
         let mut words = ClauseWords::default();
         let mut out = Vec::new();
         let mut at = 0;
@@ -453,7 +469,7 @@ impl NameIndex {
                 at = m.end();
                 let spelling = &self.spellings[m.as_str()];
                 let Some(range) = whole_characters(text, shadow.original(m.range())) else { continue };
-                if spelling.short && !words.is_word(text, &range) {
+                if spelling.whole_word_only && !words.is_word(text, &range) {
                     continue;
                 }
                 out.push(NameMatch { range, names: spelling.names.clone() });
@@ -463,7 +479,7 @@ impl NameIndex {
                 at = m.end();
                 let spelling = &self.spellings[m.as_str()];
                 let Some(range) = whole_characters(text, m.range()) else { continue };
-                if spelling.short && !words.is_word(text, &range) {
+                if spelling.whole_word_only && !words.is_word(text, &range) {
                     continue;
                 }
                 out.push(NameMatch { range, names: spelling.names.clone() });
@@ -717,13 +733,11 @@ mod tests {
                 assert!(need.needs_fold(&raw), "U+{u:04X} ({ch:?}) -> {folded:?} missed by FoldNeed");
             }
         }
-        // Voiced half-width katakana combinations (both half-width and full-width base).
         for raw in ["ｶ\u{FF9E}", "カ\u{FF9E}", "ﾊ\u{FF9F}", "ハ\u{FF9F}", "ｳ\u{FF9E}", "ウ\u{FF9E}"] {
             let folded = fold(raw);
             let need = FoldNeed::from_spellings([folded.as_str()]);
             assert!(need.needs_fold(raw), "{raw:?} -> {folded:?} missed by FoldNeed");
         }
-        // Full-width punctuation in prose does not force folding when no name has ASCII punctuation.
         let need = FoldNeed::from_spellings(["蒼井空", "メロス", "K"]);
         assert!(!need.needs_fold("「本当に！」（１２３）？　メロスは走った。"));
         assert!(need.needs_fold("「Ｋ！」"));
@@ -764,7 +778,6 @@ mod tests {
                 assert_eq!(got, expected, "char mismatch for {ch:?} at {start}..{end} in {s:?}");
             }
         }
-        // Check every clause-break character between diverse neighbours.
         let breaks = [
             '。', '、', '「', '」', '『', '』', '（', '）', '【', '】', '〈', '〉', '《', '》', '！', '？',
             '\u{3000}', ' ', '\t', '\n', '\r',

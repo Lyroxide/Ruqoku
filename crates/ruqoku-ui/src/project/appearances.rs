@@ -1,6 +1,3 @@
-//! Where each name page appears: every document's cast, found in the
-//! background once something asks for it, and found again as texts and
-//! names change.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -14,50 +11,33 @@ use ruqoku_core::project::{BodyFile, ItemId};
 
 use super::{ProjectModel, par_map};
 
-/// How long a document's text rests unchanged before its cast is found again.
 const QUIET: Duration = Duration::from_millis(400);
 
-/// How many documents are read and searched between updates of what is shown.
 const BATCH: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Appearances {
     found: HashMap<ItemId, Found>,
-    /// How many times each document's text changed; one never changed is at 0.
     edits: HashMap<ItemId, u64>,
-    /// Documents whose text changed since their cast was found, looked
-    /// through again once the text rests.
     changed: HashSet<ItemId>,
     queue: VecDeque<ItemId>,
     queued: HashSet<ItemId>,
     rest: Option<Task<()>>,
     look: Option<Task<()>>,
-    /// Whether the documents being looked through include one with no cast
-    /// for the current names.
     filling: bool,
-    /// Told, by closing, when nothing is left to look through.
     waiting: Vec<async_channel::Sender<()>>,
-    /// Moves on whenever a cast changes.
     version: u64,
-    /// Moves on only when the set of pages a document names changes (which is
-    /// all `Rule::Names` collections depend on).
     membership_version: u64,
-    /// `(project.revision(), names.stamp())` for which every non-trash document
-    /// has already been checked/queued by `ask_all_casts`.
     asked_all: Option<(u64, u64)>,
-    /// Cached `appearances_of(page)` results keyed by `(project.revision(), version)`.
     by_page_at: (u64, u64),
     by_page: HashMap<ItemId, Arc<[(ItemId, Arc<Cast>)]>>,
 }
 
-/// A document's cast, found with the names of stamp `stamp`.
 struct Found {
     stamp: u64,
     cast: Arc<Cast>,
 }
 
-/// A document's text to read on any thread: an open one's as it is now,
-/// another's from its file.
 enum Source {
     Open(Document),
     File(BodyFile),
@@ -99,7 +79,6 @@ impl ProjectModel {
         self.appearances.filling
     }
 
-    /// Every document's cast found so far, outside the Trash, asking for the rest.
     pub(super) fn casts(&mut self, cx: &mut Context<Self>) -> HashMap<ItemId, Arc<Cast>> {
         let order = self.documents_in_order();
         self.ask_all_casts(&order, cx);
@@ -107,13 +86,10 @@ impl ProjectModel {
         order.iter().filter_map(|id| found.get(id).map(|f| (id.clone(), f.cast.clone()))).collect()
     }
 
-    /// Moves on whenever the set of pages any document names changes.
     pub(super) fn casts_membership_version(&self) -> u64 {
         self.appearances.membership_version
     }
 
-    /// Closes once every cast asked for is found; `None` when none is
-    /// being looked for.
     pub(super) fn casts_found(&mut self) -> Option<async_channel::Receiver<()>> {
         self.appearances.look.as_ref()?;
         let (tx, rx) = async_channel::bounded(1);
@@ -121,8 +97,6 @@ impl ProjectModel {
         Some(rx)
     }
 
-    /// Notes that the text of `id` changed: its cast, if found, is found
-    /// again once the text rests for [`QUIET`].
     pub(super) fn body_changed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         let a = &mut self.appearances;
         if !a.found.contains_key(id) && !a.queued.contains(id) && a.look.is_none() {
@@ -158,8 +132,6 @@ impl ProjectModel {
         self.look_through(cx);
     }
 
-    /// The documents outside the Trash, the Manuscript's first, cached per
-    /// project revision so repeated inspector redraws never re-walk the tree.
     pub(super) fn documents_in_order(&mut self) -> Arc<[ItemId]> {
         let rev = self.project.revision();
         if let Some((cached_rev, order)) = &self.doc_order
@@ -185,7 +157,6 @@ impl ProjectModel {
         self.appearances.asked_all = Some(key);
     }
 
-    /// Looks through those of `docs` with no cast for the current names.
     fn ask_casts(&mut self, docs: &[ItemId], cx: &mut Context<Self>) {
         let stamp = self.names.stamp();
         let a = &mut self.appearances;
@@ -214,7 +185,6 @@ impl ProjectModel {
                                 Source::Open(doc) => Ok(doc),
                                 Source::File(file) => file.read().map(|b| b.doc),
                             };
-                            // A text that cannot be read names no one until it changes.
                             let cast = doc.map(|d| Cast::find(&names, &id, &d)).unwrap_or_default();
                             (id, edit, cast)
                         })
@@ -227,9 +197,6 @@ impl ProjectModel {
         }));
     }
 
-    /// The next documents to look through, with the names to look for,
-    /// each with the change its text is at and where to read it. `None`,
-    /// ending the looking, when none is left.
     fn next_batch(&mut self, cx: &mut Context<Self>) -> Option<(Arc<NameIndex>, Vec<(ItemId, u64, Source)>)> {
         let mut jobs = Vec::new();
         while jobs.len() < BATCH {
@@ -256,8 +223,6 @@ impl ProjectModel {
         Some((self.names.clone(), jobs))
     }
 
-    /// Keeps the casts found for the text each document still has, with the
-    /// names there are still. Another is dropped: what changed looks again.
     fn take_casts(&mut self, stamp: u64, found: Vec<(ItemId, u64, Cast)>, cx: &mut Context<Self>) {
         let current = self.names.stamp() == stamp;
         let a = &mut self.appearances;

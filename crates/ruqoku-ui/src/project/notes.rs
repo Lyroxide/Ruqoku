@@ -1,6 +1,3 @@
-//! Every document's notes, read in the background once something asks for
-//! them and read again as they change: links seen from the far end and the
-//! project's foreshadowing are worked out from them. Nothing here is saved.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -13,32 +10,22 @@ use ruqoku_core::project::{CommentsFile, ItemId};
 
 use super::{ProjectModel, par_map};
 
-/// How long a document's notes rest unchanged before they are read again.
-/// Typing shifts the notes after the caret, so they change at every key.
 const QUIET: Duration = Duration::from_millis(400);
 
-/// How many documents' notes are read between updates of what is shown.
 const BATCH: usize = 64;
 
 #[derive(Default)]
 pub(super) struct NoteIndex {
     found: HashMap<ItemId, Arc<[Comment]>>,
-    /// How many times each document's notes changed; one never changed is at 0.
     edits: HashMap<ItemId, u64>,
-    /// Documents whose notes changed since they were read, read again once
-    /// they rest.
     changed: HashSet<ItemId>,
     queue: VecDeque<ItemId>,
     queued: HashSet<ItemId>,
     rest: Option<Task<()>>,
     read: Option<Task<()>>,
-    /// Whether the documents being read include one never read before.
     filling: bool,
-    /// Moves on whenever a document's notes read differ from before.
     version: u64,
-    /// `project.revision()` for which every non-trash document was already asked.
     asked_all: Option<u64>,
-    /// Derived link & foreshadowing views cached per `(project.revision(), version)`.
     derived: Option<((u64, u64), DerivedNotes)>,
 }
 
@@ -48,8 +35,6 @@ struct DerivedNotes {
     foreshadowing: Arc<[Planted]>,
 }
 
-/// A document's notes to read on any thread: an open one's as they are
-/// now, another's from its file.
 enum Source {
     Open(Vec<Comment>),
     File(CommentsFile),
@@ -161,8 +146,6 @@ impl ProjectModel {
         .detach();
     }
 
-    /// Notes that the notes of `id` changed: if read, they are read again
-    /// once they rest for [`QUIET`].
     pub(super) fn notes_changed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         let n = &mut self.notes;
         if !n.found.contains_key(id) && !n.queued.contains(id) && n.read.is_none() {
@@ -232,7 +215,6 @@ impl ProjectModel {
         self.read_notes(cx);
     }
 
-    /// Reads those of `docs` never read.
     fn ask_notes(&mut self, docs: &[ItemId], cx: &mut Context<Self>) {
         let n = &mut self.notes;
         for id in docs {
@@ -254,7 +236,6 @@ impl ProjectModel {
                 let read = cx
                     .background_spawn(async move {
                         par_map(jobs, |(id, edit, source): (ItemId, u64, Source)| {
-                            // Notes that cannot be read are none until they change.
                             let notes = match source {
                                 Source::Open(notes) => notes,
                                 Source::File(file) => file.read().unwrap_or_default(),
@@ -270,8 +251,6 @@ impl ProjectModel {
         }));
     }
 
-    /// The next documents to read, each with the change its notes are at and
-    /// where to read them. `None`, ending the reading, when none is left.
     fn next_notes(&mut self, cx: &mut Context<Self>) -> Option<Vec<(ItemId, u64, Source)>> {
         let mut jobs = Vec::new();
         while jobs.len() < BATCH {
@@ -298,8 +277,6 @@ impl ProjectModel {
         Some(jobs)
     }
 
-    /// Keeps the notes read for each document whose notes have not changed
-    /// since. Another's are dropped: what changed is read again.
     fn take_notes(&mut self, read: Vec<(ItemId, u64, Vec<Comment>)>, cx: &mut Context<Self>) {
         let n = &mut self.notes;
         let mut changed = false;

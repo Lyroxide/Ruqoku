@@ -1928,7 +1928,6 @@ fn the_editor_is_a_text_field_for_assistive_technology(cx: &mut TestAppContext) 
     assert_eq!(text, "漢字の\n二段落目\n三");
 }
 
-/// A project with a marked folder of name pages, and the index of their names.
 struct Cast {
     project: ruqoku_core::project::Project,
     folder: ItemId,
@@ -1980,8 +1979,6 @@ impl Ed {
         })
     }
 
-    /// The names underlined, each once however many lines it runs over,
-    /// with the document they are in.
     fn underlined(&self, cx: &mut TestAppContext) -> Vec<(usize, String)> {
         let mut marks = self.name_marks(cx);
         marks.dedup_by(|a, b| (a.start, a.end) == (b.start, b.end));
@@ -2019,9 +2016,6 @@ fn names_are_underlined_beside_their_lines_in_both_writing_modes(cx: &mut TestAp
         let ink = glyph_ink(cx, &ed);
         for mark in ed.name_marks(cx) {
             let b = mark.bounds;
-            // The name's own glyphs stand just before the underline across
-            // the line: above it in 横, right of it in 縦, where the ruby
-            // and the emphasis dots are beyond them.
             let beside = |p: &Point<Pixels>| match mode {
                 WritingMode::Horizontal => {
                     p.x >= b.left() && p.x < b.right() && p.y < b.top() && p.y > b.top() - px(40.0)
@@ -2159,9 +2153,6 @@ fn name_underlines_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
 }
 
 impl Ed {
-    /// The solid strokes along the lines, short of a whole line, in reading
-    /// order: where each starts and ends along its line, its colour, and
-    /// whether a wash spans the same stretch behind it.
     fn underlines(&self, cx: &mut TestAppContext, mode: WritingMode) -> Vec<(f32, f32, gpui_kit::Hsla, bool)> {
         self.with(cx, |w, cx| {
             frame(w, cx);
@@ -2195,10 +2186,6 @@ impl Ed {
     }
 }
 
-/// Each kind of note marks its phrase in a colour of its own, apart from
-/// the others and from a name's dots, and the new kinds read on light and
-/// dark paper. A link is underlined without a wash, and a name inside it
-/// goes undotted.
 #[gpui::test]
 fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Kind, Target};
@@ -2260,7 +2247,6 @@ fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppCon
     }
 }
 
-/// What the editor told its owner about names and links.
 #[derive(Debug, PartialEq)]
 enum Told {
     Pointed(Option<Meant>),
@@ -2282,13 +2268,10 @@ impl Ed {
         told
     }
 
-    /// Where the first document's text from `range`, in UTF-16 units, is
-    /// drawn, if on one line.
     fn text_bounds(&self, cx: &mut TestAppContext, range: std::ops::Range<usize>) -> Bounds<Pixels> {
         self.ime(cx, |ime, cx| ime.handler.bounds_for_range(range, ime.window, cx).expect("the text's bounds"))
     }
 
-    /// Moves the pointer to `position`, holding `button`.
     fn point(&self, cx: &mut TestAppContext, position: Point<Pixels>, button: Option<MouseButton>) {
         self.with(cx, |w, cx| {
             let ev = gpui_kit::MouseMoveEvent { position, pressed_button: button, modifiers: Modifiers::default() };
@@ -2358,10 +2341,6 @@ fn resting_the_pointer_on_a_name_tells_the_owner_which_name_and_where(cx: &mut T
     }
 }
 
-/// Where a link covers a name, the link is what is meant: resting the
-/// pointer on it, clicking it with the secondary modifier and the caret in
-/// it all tell of the link and where it points. The name beside it is
-/// still a name.
 #[gpui::test]
 fn a_link_is_meant_over_the_name_it_covers(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Kind, Target};
@@ -2405,7 +2384,6 @@ fn a_link_is_meant_over_the_name_it_covers(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_name_is_pointed_at_while_composing_dragging_or_adding_ruby(cx: &mut TestAppContext) {
     setup(cx);
-    // The ruby box is drawn with GPUI Kit's inputs.
     cx.update(gpui_kit::init);
     let mut c = Cast::new();
     c.page("転校生", &[]);
@@ -2493,7 +2471,6 @@ fn a_secondary_click_on_a_name_asks_for_its_page_and_leaves_the_caret(cx: &mut T
 #[gpui::test]
 fn the_name_at_the_caret_is_found_whether_underlined_or_not(cx: &mut TestAppContext) {
     setup(cx);
-    // The ruby box is drawn with GPUI Kit's inputs.
     cx.update(gpui_kit::init);
     let mut c = Cast::new();
     let hirota = c.page("広田", &["先生"]);
@@ -2539,8 +2516,6 @@ fn the_name_at_the_caret_is_found_whether_underlined_or_not(cx: &mut TestAppCont
     }
 }
 
-/// An editor beside one other place the keyboard can go, as in the app,
-/// where an unclaimed Tab moves the keyboard on to it.
 struct BesideAnother {
     editor: Entity<EditorView>,
     other: gpui_kit::FocusHandle,
@@ -2556,15 +2531,9 @@ impl gpui_kit::Render for BesideAnother {
     }
 }
 
-/// Tab and Shift+Tab choose the kind of note in the note box, which shares
-/// its keys with the ruby box. In the ruby box they do nothing: the text
-/// stays as it was, and the box stays open with the reading typed so far.
-/// The window is wrapped as the app's is, where an unclaimed Tab moves the
-/// keyboard on.
 #[gpui::test]
 fn tab_in_the_ruby_box_leaves_the_text_and_the_reading(cx: &mut TestAppContext) {
     setup(cx);
-    // The ruby box is drawn with GPUI Kit's inputs.
     cx.update(gpui_kit::init);
     let m = model(cx, "東京から来た。", plain_assists());
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -2602,11 +2571,6 @@ fn tab_in_the_ruby_box_leaves_the_text_and_the_reading(cx: &mut TestAppContext) 
     assert!(written.contains("《とうきょう》"), "the reading typed before and after the keys: {written}");
 }
 
-/// A click in the name the pointer rests on moves the caret, which closes
-/// what the owner shows about the name. Moving the pointer again within the
-/// name tells of it again; a pointer that has not moved tells nothing,
-/// however the caret moves. Once other documents are shown, the marks of
-/// those shown before lead nowhere, even before the next frame.
 #[gpui::test]
 fn the_name_is_told_again_once_the_pointer_moves_after_a_click(cx: &mut TestAppContext) {
     setup(cx);
@@ -2621,6 +2585,9 @@ fn the_name_is_told_again_once_the_pointer_moves_after_a_click(cx: &mut TestAppC
         let name = ed.text_bounds(cx, 6..9).center();
         ed.point(cx, name, None);
         assert!(matches!(&told.take()[..], [Told::Pointed(Some(Meant::Name(_)))]), "{mode:?}: the name");
+        ed.press(cx, "escape");
+        ed.point(cx, name, None);
+        assert!(told.take().is_empty(), "{mode:?}: a key that moves nothing leaves the name told");
 
         ed.click(cx, name);
         ed.point(cx, name, None);
@@ -2644,10 +2611,6 @@ fn the_name_is_told_again_once_the_pointer_moves_after_a_click(cx: &mut TestAppC
     }
 }
 
-/// Only a secondary click without Shift opens the link or name under it.
-/// With Shift the click extends the selection, as any shifted click does.
-/// The second click of a secondary double click opens nothing more and
-/// selects no word.
 #[gpui::test]
 fn a_shifted_or_doubled_secondary_click_on_a_name_opens_it_at_most_once(cx: &mut TestAppContext) {
     setup(cx);

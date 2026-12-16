@@ -1,6 +1,5 @@
 //! Links seen from either end, and the project's foreshadowing, as every
-//! document's notes say. Nothing here is saved: it is worked out again from
-//! the notes whenever they change.
+//! document's notes say.
 
 use std::collections::HashMap;
 

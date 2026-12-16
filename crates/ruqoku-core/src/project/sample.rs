@@ -46,9 +46,6 @@ pub(super) fn write(root: &Path, manifest: &Manifest, lang: Lang) -> io::Result<
     write_names(root, lang)
 }
 
-/// A root marked to recognise names, with pages for Mio, her grandfather
-/// and the station under the names the story calls them by. The names are
-/// Japanese in both languages, as the story is.
 fn write_names(root: &Path, lang: Lang) -> io::Result<()> {
     let mut folder = Item::new(ItemKind::Root, &lang.t("sample.names"), None, order::spread(1).remove(0));
     folder.recognise_names = true;

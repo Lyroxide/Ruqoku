@@ -85,6 +85,8 @@ impl RubyPopover {
         self.done = true;
         cx.emit(RubyPopoverEvent::Cancel);
     }
+
+    fn stay_open_on_tab(&mut self, _: &NextNoteKind, _: &mut Window, _: &mut Context<Self>) {}
 }
 
 impl Render for RubyPopover {
@@ -102,11 +104,7 @@ impl Render for RubyPopover {
             .key_context(context::RUBY_POPOVER)
             .on_action(cx.listener(|this, _: &CancelPopover, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.cancel(cx)))
-            // Tab and Shift+Tab choose a note's kind in the note box, which
-            // shares this box's keys. A reading has no kind, so they stop
-            // here: passed on, the window would move the keyboard out of the
-            // box, which closes it and drops the reading typed.
-            .on_action(|_: &NextNoteKind, _, _| {})
+            .on_action(cx.listener(Self::stay_open_on_tab))
             .w(px(260.0))
             .p_2()
             .gap_2()

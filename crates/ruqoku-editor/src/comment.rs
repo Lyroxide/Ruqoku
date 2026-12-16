@@ -22,7 +22,6 @@ pub enum CommentPopoverEvent {
     Cancel,
 }
 
-/// The kinds the box adds, in the order it offers them.
 const KINDS: [Kind; 2] = [Kind::REVISION, Kind::FORESHADOWING];
 
 fn label_key(kind: &Kind) -> &'static str {
@@ -137,8 +136,6 @@ impl CommentPopover {
         cx.emit(CommentPopoverEvent::Cancel);
     }
 
-    /// The choice between the kinds, each in its own colour. Pressing one
-    /// leaves the focus in the field, which closes the box when it loses it.
     fn kinds(&self, dark: bool, muted: Hsla, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut row = div()
             .id("comment-kinds")

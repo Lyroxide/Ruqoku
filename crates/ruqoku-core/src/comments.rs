@@ -156,10 +156,6 @@ struct File {
     comments: Vec<StoredComment>,
 }
 
-/// A note as `comments.toml` keeps it. A revision note is written as every
-/// note was before kinds, with no `kind`, so that older versions read it
-/// alike; they read the other kinds as revision notes. `resolved` is a
-/// foreshadowing note's being paid off too.
 #[derive(Serialize, Deserialize)]
 struct StoredComment {
     id: String,
@@ -172,14 +168,12 @@ struct StoredComment {
     #[serde(default)]
     body: String,
     created: Timestamp,
-    #[serde(default, skip_serializing_if = "is_false")]
-    resolved: bool,
+    #[serde(rename = "resolved", default, skip_serializing_if = "is_false")]
+    done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
-    /// A link's document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<String>,
-    /// The note in it a link points at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target_note: Option<String>,
     #[serde(flatten)]
@@ -191,7 +185,7 @@ const LINK: &str = "link";
 
 impl StoredComment {
     fn of(c: &Comment) -> StoredComment {
-        let (resolved, kind, target, target_note) = match &c.kind {
+        let (done, kind, target, target_note) = match &c.kind {
             Kind::Revision { resolved } => (*resolved, None, None, None),
             Kind::Foreshadowing { paid_off } => (*paid_off, Some(FORESHADOWING), None, None),
             Kind::Link(t) => (false, Some(LINK), Some(t.doc().to_string()), t.note().map(str::to_string)),
@@ -205,7 +199,7 @@ impl StoredComment {
             quote: c.quote.clone(),
             body: c.body.clone(),
             created: c.created,
-            resolved,
+            done,
             kind: kind.map(str::to_string),
             target,
             target_note,
@@ -213,9 +207,6 @@ impl StoredComment {
         }
     }
 
-    /// The kind the entry says. A kind this version does not know, or a
-    /// link that names no document it could point at, is read as a
-    /// revision note.
     fn kind(&self) -> Kind {
         let target = || {
             let doc = ItemId::parse(self.target.as_deref()?)?;
@@ -224,9 +215,9 @@ impl StoredComment {
                 None => Target::Document(doc),
             })
         };
-        let revision = Kind::Revision { resolved: self.resolved };
+        let revision = Kind::Revision { resolved: self.done };
         match self.kind.as_deref() {
-            Some(FORESHADOWING) => Kind::Foreshadowing { paid_off: self.resolved },
+            Some(FORESHADOWING) => Kind::Foreshadowing { paid_off: self.done },
             Some(LINK) => target().map_or(revision, Kind::Link),
             _ => revision,
         }
@@ -714,7 +705,6 @@ mod tests {
         assert_eq!(comments[0].quote, "いう");
     }
 
-    /// What a version from before kinds wrote: two revision notes, one resolved.
     const BEFORE_KINDS: &str = r#"[[comments]]
 id = "01JF0000000000000000000001"
 start_para = 0
@@ -772,7 +762,6 @@ resolved = true
 
     #[test]
     fn a_version_from_before_kinds_reads_every_kind() {
-        /// An entry as that version's reader demanded it.
         #[derive(Deserialize)]
         #[allow(dead_code, reason = "only that it parses matters")]
         struct Before {

@@ -2029,8 +2029,6 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// A folder in the fixture's Research marked to recognise names, holding a
-/// page for each title.
 fn name_pages(f: &Fixture, titles: &[&str]) -> (ItemId, Vec<ItemId>) {
     let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let research = p.manifest().research.clone();
@@ -2042,7 +2040,6 @@ fn name_pages(f: &Fixture, titles: &[&str]) -> (ItemId, Vec<ItemId>) {
 }
 
 impl Win {
-    /// The names underlined in pane `i`, each once, in the order shown.
     fn underlined(&self, cx: &mut TestAppContext, i: usize) -> Vec<String> {
         let editor = self.pane(cx, i).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(820.0)));
@@ -2250,8 +2247,6 @@ fn names_get_their_ruby_after_a_review_in_open_and_closed_documents(cx: &mut Tes
     win.close(cx);
 }
 
-/// The notice that ruby was added to names offers Undo, which takes the
-/// ruby back in open and closed documents alike.
 #[gpui::test]
 fn the_notice_of_ruby_added_to_names_undoes_it(cx: &mut TestAppContext) {
     use ruqoku_core::project::PageNames;
@@ -2289,9 +2284,6 @@ fn the_notice_of_ruby_added_to_names_undoes_it(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// The names listed to insert follow the name pages as they change while
-/// the list is open: the highlighted name stays highlighted, and what is
-/// typed then finds the names as they are now.
 #[gpui::test]
 fn the_names_listed_to_insert_follow_the_pages_while_open(cx: &mut TestAppContext) {
     use ruqoku_core::project::{Alias, PageNames};
@@ -2485,9 +2477,6 @@ fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
     assert!(!menu(cx, &manuscript).contains("\"Recognise names\""), "the Manuscript holds no name pages");
     win.press(cx, "escape");
 
-    // For a folder the menu runs New document, New folder, the three
-    // picture and web page items, Rename, Duplicate, Convert, Lock, then
-    // Recognise names.
     for on in [false, true] {
         assert!(menu(cx, &folder).contains("\"Recognise names\""));
         win.press(cx, &["down"; 10].join(" "));
@@ -2500,8 +2489,6 @@ fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// The tree marks roots and folders outside the Manuscript and the Trash,
-/// and unmarks them only once every one chosen is marked.
 #[gpui::test]
 fn what_the_tree_can_mark_to_recognise_names(_cx: &mut TestAppContext) {
     use ruqoku_ui::tree::names_change;
@@ -2616,9 +2603,6 @@ fn pick_between_frames(cx: &mut TestAppContext, win: &Win, id: &ItemId) {
     win.with(cx, frame);
 }
 
-/// A reading typed for a name page goes to that page when another item is
-/// picked before the field is left: as one step to undo, and picking items
-/// adds none.
 #[gpui::test]
 fn a_reading_typed_for_a_page_stays_with_it_when_another_is_picked(cx: &mut TestAppContext) {
     use ruqoku_core::workspace::InspectorTab;
@@ -2656,8 +2640,6 @@ fn a_reading_typed_for_a_page_stays_with_it_when_another_is_picked(cx: &mut Test
     win.close(cx);
 }
 
-/// A target typed for a document goes to that document when another item
-/// is picked before the field is left.
 #[gpui::test]
 fn a_target_typed_for_a_document_stays_with_it_when_another_is_picked(cx: &mut TestAppContext) {
     use ruqoku_core::targets::DocumentTarget;
@@ -7638,7 +7620,6 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
 }
 
 impl Win {
-    /// Where pane `i` draws the first `text` in its first paragraph.
     fn text_box(&self, cx: &mut TestAppContext, i: usize, text: &str) -> Bounds<gpui_kit::Pixels> {
         use gpui_kit::EntityInputHandler;
         let editor = self.pane(cx, i).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
@@ -7665,9 +7646,6 @@ impl Win {
     }
 }
 
-/// Name pages for the card: 東京, with a reading, an alias, a label, a
-/// field and a synopsis; 広田, whose alias 先生 is the title of the third,
-/// with text but no synopsis; and 先生, with a synopsis.
 fn card_cast(f: &Fixture) -> Vec<ItemId> {
     use ruqoku_core::project::{Alias, CustomFieldType, CustomNumber, CustomValue, PageNames};
     let (_, pages) = name_pages(f, &["東京", "広田", "先生"]);
@@ -7770,6 +7748,31 @@ fn the_card_stays_while_the_pointer_crosses_into_it(cx: &mut TestAppContext) {
     assert!(!win.shown(cx, "name-card"), "a key closes it");
     let doc = win.doc(cx, 0);
     assert!(text(cx, &doc).starts_with("x東京"), "and goes on to the text at the caret");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_card_closed_by_a_key_comes_back_once_the_pointer_moves_on_the_name(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京から先生が来た", "四五");
+    card_cast(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let at = win.on_text(cx, 0, "東京");
+    win.point_at(cx, at.x.as_f32(), at.y.as_f32());
+    win.wait(cx, 600);
+    assert!(win.shown(cx, "name-card"));
+
+    win.press(cx, "escape");
+    assert!(!win.shown(cx, "name-card"), "Esc closes it");
+    win.point_at(cx, at.x.as_f32(), at.y.as_f32());
+    win.wait(cx, 600);
+    assert!(!win.shown(cx, "name-card"), "a pointer left where it was shows nothing");
+
+    win.point_at(cx, at.x.as_f32() + 1.0, at.y.as_f32());
+    win.wait(cx, 600);
+    assert!(win.shown(cx, "name-card"), "a move within the name brings it back");
     win.close(cx);
 }
 
@@ -9588,8 +9591,6 @@ fn collections_rule_based_live_and_disk_eval(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// The fixture with name pages 転校生 and 僕, A naming 転校生 and 僕's page
-/// naming 転校生 too. Returns the two pages.
 fn school_story(f: &Fixture) -> (ItemId, ItemId) {
     set_texts(f, "転校生が来た。", "四五");
     let (_, pages) = name_pages(f, &["転校生", "僕"]);
@@ -9616,7 +9617,6 @@ fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppCont
     win.with(cx, frame);
     win.click_on(cx, "col-rule-field-0");
     assert!(win.a11y(cx).contains("\"Names in text\""), "a rule can look at the names a text holds");
-    // Title, Text, Synopsis, Notes, Label, Status, Keywords, then the names.
     win.press(cx, &["down"; 8].join(" "));
     win.press(cx, "enter");
     assert!(collections.update(cx, |c, cx| c.save_edit(cx)), "the first name page is chosen to begin with");
@@ -9653,7 +9653,6 @@ fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppCont
     win.close(cx);
 }
 
-/// Where `a` comes before `b` in the accessibility tree, both being in it.
 fn read_before(tree: &str, a: &str, b: &str) -> bool {
     let at = |s: &str| tree.find(&format!("\"label\": \"{s}\"")).unwrap_or_else(|| panic!("{s} is not read"));
     at(a) < at(b)
@@ -9728,8 +9727,6 @@ fn the_related_tab_lists_the_name_pages_a_document_names(cx: &mut TestAppContext
     win.close(cx);
 }
 
-/// Opening a document far down a name page's Related tab to its places,
-/// and folding them away, leaves the list where it was.
 #[gpui_kit::test]
 fn the_related_tab_keeps_its_place_as_a_document_opens_and_folds(cx: &mut TestAppContext) {
     use gpui_kit::{ScrollDelta, ScrollEvent};
@@ -9779,8 +9776,6 @@ fn the_related_tab_keeps_its_place_as_a_document_opens_and_folds(cx: &mut TestAp
     win.close(cx);
 }
 
-/// The places listed under a document are read again from its text once
-/// the names in it are found again.
 #[gpui_kit::test]
 fn the_places_under_a_document_follow_its_text(cx: &mut TestAppContext) {
     use ruqoku_core::workspace::InspectorTab;
@@ -9808,9 +9803,6 @@ fn the_places_under_a_document_follow_its_text(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// The Related tab's list is one stop for the Tab key. The arrow keys,
-/// Home and End move along every row of it, the list scrolling to the
-/// row, however far down it lies; Enter does what a click on the row does.
 #[gpui::test]
 fn the_project_foreshadowing_is_walked_with_the_keyboard(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Comment, Kind, sort_comments};
@@ -9840,7 +9832,6 @@ fn the_project_foreshadowing_is_walked_with_the_keyboard(cx: &mut TestAppContext
         cx.run_until_parked();
     }
     win.settle(cx);
-    // Past the Details and Related tabs and the two filters.
     for _ in 0..5 {
         win.tab_from_button(cx);
     }
@@ -12160,8 +12151,6 @@ fn the_editor_menu_runs_its_commands_in_the_editor(cx: &mut TestAppContext) {
         frame(w, cx);
     });
     win.settle(cx);
-    // Add note leads the menu. The open menu holds the focus and stands
-    // beside the editor, so the command has to be sent from it.
     win.press(cx, "down enter");
     win.settle(cx);
     assert!(win.shown(cx, "comment-popover"), "the menu's Add note opens the note box");
@@ -12198,7 +12187,6 @@ fn the_note_box_closes_when_the_focus_moves_on(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// The range of `s` in the one paragraph `text`.
 fn phrase(text: &str, s: &str) -> std::ops::Range<Pos> {
     let at = text.find(s).unwrap_or_else(|| panic!("no {s} in {text}"));
     Pos::new(0, at)..Pos::new(0, at + s.len())
@@ -12207,9 +12195,6 @@ fn phrase(text: &str, s: &str) -> std::ops::Range<Pos> {
 const PLANTED_IN_A: &str = "夕暮れに古い鍵を拾った。";
 const PAID_OFF_IN_B: &str = "鍵を回すと扉が開いた。第一話を思い出す。";
 
-/// A, as the files hold it: a revision note at 夕暮れ and foreshadowing at
-/// 古い鍵. B pays the foreshadowing off at 鍵を回す and at 扉, and links to
-/// A as a whole at 第一話. Gives the foreshadowing note and B's links.
 fn plant(f: &Fixture) -> (ruqoku_core::comments::Comment, Vec<ruqoku_core::comments::Comment>) {
     use ruqoku_core::comments::{Comment, Kind, Target, sort_comments};
     set_texts(f, PLANTED_IN_A, PAID_OFF_IN_B);
@@ -12232,10 +12217,6 @@ fn plant(f: &Fixture) -> (ruqoku_core::comments::Comment, Vec<ruqoku_core::comme
     (setup, links)
 }
 
-/// The Comments tab lists one kind of note at a time, each counted, and its
-/// states counted within it. A foreshadowing note lists the links that pay
-/// it off, read from documents that are not open, and kept up to date as
-/// their notes change; each opens beside it at its phrase.
 #[gpui::test]
 fn foreshadowing_lists_its_payoffs_in_the_comments_tab(cx: &mut TestAppContext) {
     use ruqoku_core::comments::Kind;
@@ -12271,7 +12252,6 @@ fn foreshadowing_lists_its_payoffs_in_the_comments_tab(cx: &mut TestAppContext) 
     let beside = win.pane(cx, 1);
     assert_eq!(selected(cx, &beside), ((0, door.start.off), (0, door.end.off)), "at its phrase");
 
-    // B is open now: a payoff taken away there is told once its notes rest.
     let b = win.doc(cx, 1);
     win.with(cx, |_, cx| b.update(cx, |m, cx| m.remove_comment(&links[0].id, cx)));
     win.wait(cx, 600);
@@ -12295,10 +12275,6 @@ fn foreshadowing_lists_its_payoffs_in_the_comments_tab(cx: &mut TestAppContext) 
     win.close(cx);
 }
 
-/// Ctrl+L lists the project's foreshadowing and then its documents; text
-/// typed, or still being composed, narrows the list, and Enter links the
-/// selected phrase, or the sentence at the caret, to the row chosen. The
-/// text is left as it was.
 #[gpui::test]
 fn a_phrase_links_to_what_is_chosen_from_the_list(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler;
@@ -12344,7 +12320,6 @@ fn a_phrase_links_to_what_is_chosen_from_the_list(cx: &mut TestAppContext) {
     let told = notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>());
     assert_eq!(told, ["“思い出す” now links to “古い鍵” in A"]);
 
-    // With the caret alone, the sentence it is in is linked, to a document.
     win.with(cx, |w, cx| {
         editor.update(cx, |e, cx| e.jump_to(DocPos::new(0, Pos::new(0, "鍵を".len())), cx));
         frame(w, cx);
@@ -12358,11 +12333,6 @@ fn a_phrase_links_to_what_is_chosen_from_the_list(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// A link in the text is followed into the other pane: by Ctrl+click and
-/// by Ctrl+Enter at the caret, to a document's top or to a note's phrase,
-/// and the pane goes back from there as from anywhere. Ctrl+I, or the
-/// pointer resting on it, brings up its card, which says what it points
-/// at. A link into the Trash is drawn broken until the document is back.
 #[gpui::test]
 fn a_link_is_followed_and_looked_up_from_the_text(cx: &mut TestAppContext) {
     setup(cx);
@@ -12429,10 +12399,6 @@ fn a_link_is_followed_and_looked_up_from_the_text(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// The Related tab lists the links that arrive at a document, read from
-/// documents that are not open, and those that leave it, each going where
-/// it leads. A link whose note is gone is listed as broken, and can be
-/// taken away from there, from a document open or not.
 #[gpui::test]
 fn the_related_tab_lists_the_links_leaving_and_arriving(cx: &mut TestAppContext) {
     use ruqoku_core::workspace::InspectorTab;
@@ -12452,7 +12418,6 @@ fn the_related_tab_lists_the_links_leaving_and_arriving(cx: &mut TestAppContext)
     }
     assert!(!tree.contains("Links from here"), "A links nowhere");
 
-    // The foreshadowing goes: the links to it break.
     let a = win.doc(cx, 0);
     win.with(cx, |_, cx| a.update(cx, |m, cx| m.remove_comment(&setup_note.id, cx)));
     win.wait(cx, 600);
@@ -12490,10 +12455,6 @@ fn the_related_tab_lists_the_links_leaving_and_arriving(cx: &mut TestAppContext)
     win.close(cx);
 }
 
-/// The Related tab of a root lists every foreshadowing note in the
-/// project, under the root it is in, with how many links pay it off, and
-/// narrows to what is open with no payoff yet. A command from the palette
-/// brings it up from the text, and the keyboard goes on into it.
 #[gpui::test]
 fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Comment, Kind};
@@ -12536,7 +12497,6 @@ fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
         assert!(tree.contains(said), "the list says {said}");
     }
     assert!(!tree.contains("Snapshots"), "a root has no snapshots to show");
-    // Past the Details and Related tabs and the All filter.
     for _ in 0..4 {
         win.tab_from_button(cx);
     }
@@ -12552,10 +12512,6 @@ fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// A link's card says where it points: the note's phrase and document, or
-/// the document. It is broken while its document is in the Trash, and says
-/// so rather than open, and whole again once the document is restored;
-/// followed, it opens beside at the note.
 #[gpui::test]
 fn a_link_breaks_in_the_trash_and_mends_on_restore(cx: &mut TestAppContext) {
     use ruqoku_core::workspace::InspectorTab;
@@ -12596,8 +12552,6 @@ fn a_link_breaks_in_the_trash_and_mends_on_restore(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// Foreshadowing written while the list of what to link to is open joins
-/// the list, and the row highlighted stays the one Enter links to.
 #[gpui::test]
 fn the_link_list_keeps_its_highlight_as_foreshadowing_arrives(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Kind, Target};
@@ -12638,10 +12592,6 @@ fn the_link_list_keeps_its_highlight_as_foreshadowing_arrives(cx: &mut TestAppCo
     win.close(cx);
 }
 
-/// Link to… selects the sentence at the caret while what it links to is
-/// chosen, and never leaves it selected for the next key to type over:
-/// closed without a choice, the selection is what the writer had; with a
-/// link made, the caret is at the end of the phrase.
 #[gpui::test]
 fn making_or_not_making_a_link_leaves_nothing_to_type_over(cx: &mut TestAppContext) {
     const TEXT: &str = "雨が降る。傘を差した。";
@@ -12704,9 +12654,6 @@ fn making_or_not_making_a_link_leaves_nothing_to_type_over(cx: &mut TestAppConte
     win.close(cx);
 }
 
-/// A document whose links point into the Trash draws them broken from the
-/// moment it shows, alone or in the Continuous view, and a link into the
-/// Trash added to it later is drawn broken at once.
 #[gpui::test]
 fn links_into_the_trash_are_broken_as_soon_as_they_show(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Kind, Target};
@@ -12716,8 +12663,6 @@ fn links_into_the_trash_are_broken_as_soon_as_they_show(cx: &mut TestAppContext)
     let win = open(cx, &f.root);
     let manuscript = win.manuscript(cx);
     let pane = win.pane(cx, 0);
-    // Every document of the Manuscript is read once, so that each shows
-    // the moment it is opened again.
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_continuous(vec![manuscript.clone()], w, cx)));
     win.settle(cx);
     assert_eq!(win.sources(cx, 0), 2);
@@ -12753,9 +12698,6 @@ fn links_into_the_trash_are_broken_as_soon_as_they_show(cx: &mut TestAppContext)
     win.close(cx);
 }
 
-/// The note box adds a revision note unless told otherwise. Tab turns it to
-/// foreshadowing and back, and a click on a kind chooses it; neither takes
-/// the focus from the field or what was typed in it.
 #[gpui::test]
 fn the_note_box_chooses_the_kind_of_note(cx: &mut TestAppContext) {
     use ruqoku_core::comments::Kind;
@@ -12781,7 +12723,6 @@ fn the_note_box_chooses_the_kind_of_note(cx: &mut TestAppContext) {
         focused && typed == "地下室の鍵"
     };
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
-    // What a screen reader is told of each kind: its name and whether it is chosen.
     let chosen = |cx: &mut TestAppContext| -> Vec<(String, String)> {
         let tree = win.a11y(cx);
         let field = |aria: &str, key: &str| {

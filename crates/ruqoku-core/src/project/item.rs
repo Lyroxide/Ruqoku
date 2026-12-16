@@ -293,8 +293,6 @@ impl PageNames {
         .tidy()
     }
 
-    /// Writes the `[names]` table's known keys, keeping the rest. A table
-    /// left empty goes.
     fn write(&self, d: &mut DocumentMut) {
         let mut tbl = d.get("names").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
         if self.off {

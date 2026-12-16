@@ -80,9 +80,12 @@ pub(crate) struct Row {
     pub layout: Option<Arc<ParagraphLayout>>,
     measured: Option<f32>,
     chars: u32,
-    /// The names found in the paragraph, with the stamp of the index that
-    /// found them.
-    names: Option<(u64, Arc<[NameMatch]>)>,
+    names: Option<FoundNames>,
+}
+
+struct FoundNames {
+    index_stamp: u64,
+    names: Arc<[NameMatch]>,
 }
 
 impl Row {
@@ -212,14 +215,12 @@ impl Rows {
         });
     }
 
-    /// The names found in a row's paragraph by the index stamped `stamp`,
-    /// unless they were found by another or not yet.
     pub fn names(&self, row: usize, stamp: u64) -> Option<Arc<[NameMatch]>> {
-        self.rows[row].names.as_ref().filter(|(s, _)| *s == stamp).map(|(_, found)| found.clone())
+        self.rows[row].names.as_ref().filter(|f| f.index_stamp == stamp).map(|f| f.names.clone())
     }
 
     pub fn set_names(&mut self, row: usize, stamp: u64, found: Arc<[NameMatch]>) {
-        self.rows[row].names = Some((stamp, found));
+        self.rows[row].names = Some(FoundNames { index_stamp: stamp, names: found });
     }
 
     pub fn start(&self, row: usize) -> f32 {

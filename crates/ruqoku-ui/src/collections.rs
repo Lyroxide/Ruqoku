@@ -1390,7 +1390,6 @@ fn kind_label(kind: ItemKind, lang: Lang) -> String {
     })
 }
 
-/// The name pages outside the Trash, in binder order.
 fn name_pages_in_tree(project: &Project) -> impl Iterator<Item = ItemId> {
     let trash = project.manifest().trash.clone();
     project
@@ -1526,8 +1525,6 @@ impl RuleRow {
         RuleRow { field, op, choice, input }
     }
 
-    /// Puts a fresh value in for the row's field and operator. A name page
-    /// rule starts on `first_page`, the first name page in the binder.
     fn reset_value_for_op(
         &mut self,
         m: &Manifest,

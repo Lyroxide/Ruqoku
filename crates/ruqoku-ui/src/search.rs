@@ -649,15 +649,12 @@ impl SearchPanel {
     }
 }
 
-/// A match's excerpt as a results list shows it, cut a little before the
-/// match and without a paragraph's indent, with where the match is in it.
 pub(crate) fn excerpt(hit: &Hit) -> (String, Range<usize>) {
     let (text, hl) = trim_lead(&hit.excerpt, hit.highlight.clone(), LEAD);
     let indent = (text.len() - text.trim_start().len()).min(hl.start);
     (text[indent..].to_string(), hl.start - indent..hl.end - indent)
 }
 
-/// `text` with the match at `hl` drawn as a results list draws it.
 pub(crate) fn marked(text: String, hl: Range<usize>, c: &Chrome) -> StyledText {
     let mark = HighlightStyle {
         background_color: Some(crate::theme::over(c.panel_wash(), c.sidebar)),

@@ -1,7 +1,3 @@
-//! The Related tab: where a name page's names appear across the project,
-//! or which name pages a document's text names; the links that leave a
-//! document and those that arrive at it; and, for a root, the project's
-//! foreshadowing.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -32,23 +28,13 @@ use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
 
 pub(super) struct RelatedState {
-    /// The documents whose places are listed under them.
     open: HashSet<ItemId>,
-    /// Excerpts built on demand for expanded `(doc, page)` rows, each with
-    /// the cast it was built from: a cast found again builds them again.
     excerpts: HashMap<(ItemId, ItemId), (Arc<Cast>, Vec<Hit>)>,
     loading: HashMap<(ItemId, ItemId), Task<()>>,
-    /// Whether the project's foreshadowing is narrowed to what is open and
-    /// has no payoff yet.
     unpaid: bool,
-    /// Virtualised list state for the scrollable body of the Related tab.
     list_state: Option<ListState>,
-    /// Lightweight row descriptors rendered on demand by [`list`].
     rows: Vec<RelatedRow>,
-    /// The row the arrow keys are on, by what it lists, so that it stays
-    /// on that row as rows come and go around it.
     current: Option<RowKey>,
-    /// The list's one stop for the Tab key.
     focus: FocusHandle,
 }
 
@@ -67,7 +53,6 @@ impl RelatedState {
     }
 }
 
-/// What a row of the list is: the same thing listed again is the same row.
 #[derive(Clone, PartialEq)]
 enum RowKey {
     Heading(SharedString),
@@ -141,8 +126,6 @@ impl RelatedRow {
         }
     }
 
-    /// Whether `other` has the same key as this row, found without making
-    /// either key: the list compares every row each time it is drawn.
     fn same(&self, other: &RelatedRow) -> bool {
         use RelatedRow::*;
         match (self, other) {
@@ -160,15 +143,11 @@ impl RelatedRow {
         }
     }
 
-    /// Whether the row does something when pressed, and so is a stop for
-    /// the arrow keys.
     fn pressable(&self) -> bool {
         !matches!(self, RelatedRow::Heading { .. } | RelatedRow::LinkSection { .. } | RelatedRow::EmptyNote(_))
     }
 }
 
-/// The rows of `old` that `new` puts others in place of, and how many it
-/// puts there: all but the rows the two begin and end with alike.
 fn changed(old: &[RelatedRow], new: &[RelatedRow]) -> (Range<usize>, usize) {
     let head = old.iter().zip(new).take_while(|(a, b)| a.same(b)).count();
     let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a.same(b)).count();
@@ -197,8 +176,6 @@ fn splice_in_place(state: &ListState, gone: Range<usize>, came: usize) {
     }
 }
 
-/// Scrolls the list just far enough to show row `ix` whole. A row not
-/// laid out yet is far from the view, and is brought in at the top.
 fn reveal(state: &ListState, ix: usize) {
     let top = state.logical_scroll_top();
     let view = state.viewport_bounds();
@@ -210,7 +187,6 @@ fn reveal(state: &ListState, ix: usize) {
     }
 }
 
-/// The pressable row after row `from`, or before it.
 fn step(rows: &[RelatedRow], from: usize, down: bool) -> Option<usize> {
     if down {
         (from + 1..rows.len()).find(|&j| rows[j].pressable())
@@ -219,9 +195,6 @@ fn step(rows: &[RelatedRow], from: usize, down: bool) -> Option<usize> {
     }
 }
 
-/// The pressable row about `page` rows after row `from`, or before it,
-/// as near that as a pressable row lies; the next one past `from` when
-/// none lies in that page.
 fn page_from(rows: &[RelatedRow], from: usize, page: usize, down: bool) -> Option<usize> {
     let within = if down {
         let to = (from + page).min(rows.len().saturating_sub(1));
@@ -232,8 +205,6 @@ fn page_from(rows: &[RelatedRow], from: usize, page: usize, down: bool) -> Optio
     within.or_else(|| step(rows, from, down))
 }
 
-/// A row the arrow keys stop at, said as `label`. The current one is the
-/// one a screen reader is told of, and is drawn chosen while `shown`.
 fn option(id: String, label: String, current: bool, shown: bool, c: &Chrome) -> Stateful<Div> {
     div()
         .id(SharedString::from(id))
@@ -245,8 +216,6 @@ fn option(id: String, label: String, current: bool, shown: bool, c: &Chrome) -> 
         .when(shown, |d| d.bg(c.selected))
 }
 
-/// Whether `id` is a root the Related tab lists the project's
-/// foreshadowing for: any but the Trash.
 pub(super) fn lists_foreshadowing(p: &Project, id: &ItemId) -> bool {
     p.item(id).is_some_and(|it| it.kind == ItemKind::Root) && *id != p.manifest().trash
 }
@@ -303,7 +272,6 @@ impl Inspector {
         self.related.loading.insert(key, task);
     }
 
-    /// Does what a click on row `ix` does, and makes it the current row.
     fn press_related_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(row) = self.related.rows.get(ix) else { return };
         let key = row.key();
@@ -329,8 +297,6 @@ impl Inspector {
         cx.notify();
     }
 
-    /// The arrow keys, Home, End, Page Up and Page Down move the current
-    /// row, and Enter and Space press it.
     fn related_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if ev.keystroke.modifiers.modified() {
             return;
@@ -347,7 +313,6 @@ impl Inspector {
         }
         let Some(state) = self.related.list_state.clone() else { return };
         let first = rows.iter().position(RelatedRow::pressable);
-        // As many rows as the view holds of the current one.
         let tall = at.and_then(|i| state.bounds_for_item(i)).map_or(px(28.0), |b| b.size.height).max(px(1.0));
         let page = ((state.viewport_bounds().size.height / tall).floor() as usize).max(1);
         let to = match (key, at) {
@@ -607,8 +572,6 @@ impl Inspector {
         div().pb_0p5().child(el).into_any_element()
     }
 
-    /// The documents whose text names `page`, the Manuscript's first, each
-    /// opening to the places it names the page.
     fn build_appearances(
         &mut self,
         page: &ItemId,
@@ -673,8 +636,6 @@ impl Inspector {
         (top, rows)
     }
 
-    /// The name pages the text of `doc` names, in the order it first names
-    /// each: each opens beside it, and finds its first place in `doc`.
     fn build_cast(
         &mut self,
         doc: &ItemId,
@@ -710,9 +671,6 @@ impl Inspector {
 }
 
 impl Inspector {
-    /// The links that leave `doc`, each following its link beside, and
-    /// those that arrive at it or at a note in it, each going to the
-    /// phrase it stands at. A broken one says so and can be taken away.
     fn build_links(&mut self, doc: &ItemId, cx: &mut Context<Self>) -> Vec<RelatedRow> {
         let lang = cx.lang();
         let live = self.project.read(cx).open_doc(doc).map(|m| m.read(cx).comments().to_vec());
@@ -776,7 +734,6 @@ impl Inspector {
         rows
     }
 
-    /// What a link to `target` points at, or why it points nowhere.
     fn target_text(&self, target: &Target, reach: Reach, note: Option<&Comment>, cx: &App) -> String {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
@@ -792,9 +749,6 @@ impl Inspector {
         }
     }
 
-    /// Row `ix`, a link, with `current` and `shown` as [`option`] takes them.
-    /// Its button at the end is a stop for the Tab key while it is the
-    /// current row.
     fn link_row(
         &mut self,
         ix: usize,
@@ -864,9 +818,6 @@ impl Inspector {
         row.flex().items_center().gap_0p5().child(open).child(side).into_any_element()
     }
 
-    /// Every foreshadowing note in the project, under the root it is in,
-    /// the Manuscript's first: what it says, whether it is paid off and how
-    /// many links pay it off. Each goes to its phrase beside.
     fn build_foreshadowing(&mut self, c: &Chrome, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<RelatedRow>) {
         let lang = cx.lang();
         let planted = self.project.update(cx, |m, cx| m.foreshadowing(cx));
@@ -933,23 +884,17 @@ impl Inspector {
     }
 }
 
-/// A row of the links leaving a document or arriving at it.
 #[derive(Clone)]
 struct LinkRow {
     id: String,
     phrase: String,
-    /// Where it points, or comes from.
     to: String,
     broken: bool,
-    /// Where pressing the row goes.
     follow: Target,
-    /// The document and note to take away when the link is broken.
     remove: (ItemId, String),
-    /// Where the link stands in the document shown, for a link that leaves it.
     find: Option<Range<Pos>>,
 }
 
-/// The heading of a list of links, with how many there are.
 fn section(id: &'static str, label: String, n: usize, c: &Chrome) -> AnyElement {
     div()
         .id(id)
@@ -965,12 +910,10 @@ fn section(id: &'static str, label: String, n: usize, c: &Chrome) -> AnyElement 
         .into_any_element()
 }
 
-/// "3 times", said of how often a name occurs.
 fn times_text(n: usize, lang: Lang) -> String {
     lang.t_args("related.times", &[("n", &i18n::format_int(n))])
 }
 
-/// The line above a list: what it holds, and whether more is being looked for.
 fn header(summary: Option<String>, finding: bool, lang: Lang, c: &Chrome) -> AnyElement {
     let finding = finding.then(|| lang.t("related.finding"));
     let text = summary.into_iter().chain(finding).collect::<Vec<_>>().join("　");

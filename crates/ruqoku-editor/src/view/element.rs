@@ -65,11 +65,8 @@ pub(super) struct Frame {
     pub draws: Vec<Draw>,
     pub quads: Vec<(Bounds<Pixels>, Hsla)>,
     pub invisibles: Vec<InvisibleDraw>,
-    /// Drawn under the other lines, so that a revision note's or a
-    /// warning's stays whole where it crosses a name.
     pub names: Vec<NameMark>,
     pub name_ink: Hsla,
-    /// The links drawn, where the pointer finds them.
     pub links: Vec<super::links::LinkMark>,
     pub lines: Vec<Stroke>,
     pub caret: Option<(Bounds<Pixels>, Hsla)>,
@@ -373,10 +370,6 @@ fn paint_polyline(window: &mut Window, pts: &[Point<Pixels>], thickness: f32, co
     }
 }
 
-/// A name's underline: dots as long as the line is thick, two lengths
-/// apart, set on whole device pixels so that each stays crisp. Its form
-/// tells it from the solid lines of a revision note and of text being
-/// composed, as its colour does.
 fn paint_name(window: &mut Window, b: Bounds<Pixels>, color: Hsla, vertical: bool) {
     let scale = window.scale_factor();
     let snap = |v: Pixels| px((v.as_f32() * scale).round() / scale);

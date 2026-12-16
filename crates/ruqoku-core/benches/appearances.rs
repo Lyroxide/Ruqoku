@@ -10,7 +10,7 @@ use ruqoku_core::comments::{Comment, Kind, Target};
 use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::links::Notes;
-use ruqoku_core::name_ruby;
+use ruqoku_core::name_ruby::{self, RubyPlace};
 use ruqoku_core::names::{NameIndex, RubyRule};
 use ruqoku_core::notation;
 use ruqoku_core::project::{Alias, ItemId, ItemKind, MetaChange, PageNames, Place, Project, Template, WritingMode};
@@ -92,7 +92,6 @@ fn build_project(dir: &std::path::Path) -> (Project, ItemId, Vec<String>) {
         let title = if i < SHORT_NAMES.len() { SHORT_NAMES[i].0.to_string() } else { format!("{s}{g}") };
         let reading = if i < SHORT_NAMES.len() { SHORT_NAMES[i].1.to_string() } else { format!("{sr}{gr}") };
         let mut aliases = Vec::new();
-        // Half the names have ruby enabled, matching a cast with difficult names/terms.
         let ruby = i % 2 == 0;
         if i < SHORT_NAMES.len() {
             let full = format!("{s}{}", SHORT_NAMES[i].0);
@@ -221,8 +220,24 @@ fn main() -> ExitCode {
         doc_chars,
     );
 
-    // 1. Cast::find over 100,000-char document
-    let cast_warm = Cast::find(&index, &episode, &doc);
+    cast_find(&index, &episode, &doc);
+    let first_places = review_first(&index, &doc);
+    review_every(&index, &doc);
+    review_after_applying(&index, &doc, &first_places);
+    written_at_the_end(&index, &doc);
+    look_up(&index);
+
+    let dir3k = tempfile::TempDir::new().unwrap();
+    let (p3k, order3k, notes3k) = build_3k_tree(dir3k.path());
+    documents_in_order_walk(&p3k);
+    notes_foreshadowing(&order3k, &notes3k);
+    notes_arriving(&order3k, &notes3k);
+
+    ExitCode::SUCCESS
+}
+
+fn cast_find(index: &NameIndex, episode: &ItemId, doc: &Document) {
+    let cast_warm = Cast::find(index, episode, doc);
     let cast_pages = cast_warm.pages().count();
     let cast_hits: usize = cast_warm.pages().map(|(_, h)| h.len()).sum();
     let place_vec_bytes: usize = cast_hits * std::mem::size_of::<ruqoku_core::appearances::Place>();
@@ -230,7 +245,7 @@ fn main() -> ExitCode {
     let cast_samples: Vec<_> = (0..25)
         .map(|_| {
             let t = Instant::now();
-            let c = Cast::find(&index, &episode, &doc);
+            let c = Cast::find(index, episode, doc);
             let dt = t.elapsed();
             black_box(c.pages().count());
             dt
@@ -245,13 +260,14 @@ fn main() -> ExitCode {
             total_cast_bytes as f64 * 10.0 / (1024.0 * 1024.0),
         ),
     );
+}
 
-    // 2. name_ruby::review (RubyRule::First, bare doc)
-    let first_places = name_ruby::review(&index, &doc, RubyRule::First);
+fn review_first(index: &NameIndex, doc: &Document) -> Vec<RubyPlace> {
+    let first_places = name_ruby::review(index, doc, RubyRule::First);
     let review_first_samples: Vec<_> = (0..25)
         .map(|_| {
             let t = Instant::now();
-            let r = name_ruby::review(&index, &doc, RubyRule::First);
+            let r = name_ruby::review(index, doc, RubyRule::First);
             let dt = t.elapsed();
             black_box(r.len());
             dt
@@ -262,13 +278,15 @@ fn main() -> ExitCode {
         &review_first_samples,
         &format!("({} places)", first_places.len()),
     );
+    first_places
+}
 
-    // 3. name_ruby::review (RubyRule::Every, bare doc)
-    let every_places = name_ruby::review(&index, &doc, RubyRule::Every);
+fn review_every(index: &NameIndex, doc: &Document) {
+    let every_places = name_ruby::review(index, doc, RubyRule::Every);
     let review_every_samples: Vec<_> = (0..25)
         .map(|_| {
             let t = Instant::now();
-            let r = name_ruby::review(&index, &doc, RubyRule::Every);
+            let r = name_ruby::review(index, doc, RubyRule::Every);
             let dt = t.elapsed();
             black_box(r.len());
             dt
@@ -279,14 +297,15 @@ fn main() -> ExitCode {
         &review_every_samples,
         &format!("({} places)", every_places.len()),
     );
+}
 
-    // 4. name_ruby::apply + review after applied
+fn review_after_applying(index: &NameIndex, doc: &Document, first_places: &[RubyPlace]) {
     let mut applied_doc = doc.clone();
-    let given = name_ruby::apply(&mut applied_doc, &first_places);
+    let given = name_ruby::apply(&mut applied_doc, first_places);
     let review_after_samples: Vec<_> = (0..25)
         .map(|_| {
             let t = Instant::now();
-            let r = name_ruby::review(&index, &applied_doc, RubyRule::First);
+            let r = name_ruby::review(index, &applied_doc, RubyRule::First);
             let dt = t.elapsed();
             black_box(r.len());
             dt
@@ -295,24 +314,26 @@ fn main() -> ExitCode {
     report(
         "name_ruby::review First (100k, applied)",
         &review_after_samples,
-        &format!("(applied {given}, remaining {})", name_ruby::review(&index, &applied_doc, RubyRule::First).len()),
+        &format!("(applied {given}, remaining {})", name_ruby::review(index, &applied_doc, RubyRule::First).len()),
     );
+}
 
-    // 5. name_ruby::written at end of 100k doc (RubyRule::First)
+fn written_at_the_end(index: &NameIndex, doc: &Document) {
     let ruby_name = index.names().iter().find(|n| n.canonical_ruby().is_some()).unwrap();
     let end_pos = Pos::new(doc.len() - 1, doc.para(doc.len() - 1).text.len());
     let written_samples: Vec<_> = (0..25)
         .map(|_| {
             let t = Instant::now();
-            let p = name_ruby::written(&index, &doc, end_pos, ruby_name, RubyRule::First);
+            let p = name_ruby::written(index, doc, end_pos, ruby_name, RubyRule::First);
             let dt = t.elapsed();
             black_box(p.spans.len());
             dt
         })
         .collect();
     report("name_ruby::written First (at end of 100k)", &written_samples, "");
+}
 
-    // 6. NameIndex::look_up (8 queries over ~600 names)
+fn look_up(index: &NameIndex) {
     let queries = ["あ", "さ", "たか", "そら", "みお", "えき", "蒼井", "メロス"];
     let lookup_samples: Vec<_> = (0..200)
         .map(|_| {
@@ -327,10 +348,9 @@ fn main() -> ExitCode {
         })
         .collect();
     report("NameIndex::look_up (8 queries, 600 names)", &lookup_samples, "");
+}
 
-    // 7. 3,000-doc tree walk (documents_in_order equivalent) & Notes queries
-    let dir3k = tempfile::TempDir::new().unwrap();
-    let (p3k, order3k, notes3k) = build_3k_tree(dir3k.path());
+fn documents_in_order_walk(p3k: &Project) {
     let walk_samples: Vec<_> = (0..100)
         .map(|_| {
             let t = Instant::now();
@@ -344,11 +364,13 @@ fn main() -> ExitCode {
         })
         .collect();
     report("documents_in_order walk (3,000 docs)", &walk_samples, "");
+}
 
+fn notes_foreshadowing(order3k: &[ItemId], notes3k: &HashMap<ItemId, Vec<Comment>>) {
     let notes_samples: Vec<_> = (0..100)
         .map(|_| {
             let t = Instant::now();
-            let notes = Notes::new(&order3k, |id| notes3k.get(id).map(Vec::as_slice));
+            let notes = Notes::new(order3k, |id| notes3k.get(id).map(Vec::as_slice));
             let f = notes.foreshadowing();
             let dt = t.elapsed();
             black_box(f.len());
@@ -356,12 +378,14 @@ fn main() -> ExitCode {
         })
         .collect();
     report("Notes::new + foreshadowing (3k docs, 1k noted)", &notes_samples, "");
+}
 
+fn notes_arriving(order3k: &[ItemId], notes3k: &HashMap<ItemId, Vec<Comment>>) {
     let target_doc = &order3k[0];
     let arriving_samples: Vec<_> = (0..100)
         .map(|_| {
             let t = Instant::now();
-            let notes = Notes::new(&order3k, |id| notes3k.get(id).map(Vec::as_slice));
+            let notes = Notes::new(order3k, |id| notes3k.get(id).map(Vec::as_slice));
             let a = notes.arriving(target_doc);
             let dt = t.elapsed();
             black_box(a.len());
@@ -369,6 +393,4 @@ fn main() -> ExitCode {
         })
         .collect();
     report("Notes::new + arriving (3k docs, 1k noted)", &arriving_samples, "");
-
-    ExitCode::SUCCESS
 }

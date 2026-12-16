@@ -12,6 +12,7 @@
 //! emphasis is left as it is, since ruby and emphasis marks share a side.
 
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -48,7 +49,6 @@ pub enum PlaceKind {
     },
 }
 
-/// What a place that names a name carries over it.
 enum Carried {
     Nothing,
     Its,
@@ -65,7 +65,7 @@ fn carried(p: &Paragraph, range: &Range<usize>, ruby: &str) -> Carried {
     let over = &p.spans[start..end];
     match over {
         [] => Carried::Nothing,
-        _ if reads(over, range, ruby) => Carried::Its,
+        _ if tiles_with_reading(over, range, ruby) => Carried::Its,
         _ if over.iter().all(|s| !s.kind.is_ruby()) => Carried::Emphasis,
         _ => {
             let lo = over.first().map_or(range.start, |s| s.start).min(range.start);
@@ -75,12 +75,7 @@ fn carried(p: &Paragraph, range: &Range<usize>, ruby: &str) -> Carried {
     }
 }
 
-/// Whether `over`, the spans that lie over `range`, are ruby side by side
-/// that start where it starts and end where it ends, reading `ruby` when
-/// their readings are joined: one ruby over the whole name, or one over
-/// each of its kanji. Spans never overlap, so emphasis among them leaves
-/// part of the range without ruby.
-fn reads(over: &[Span], range: &Range<usize>, ruby: &str) -> bool {
+fn tiles_with_reading(over: &[Span], range: &Range<usize>, ruby: &str) -> bool {
     let (mut at, mut rest) = (range.start, ruby);
     for s in over {
         let SpanKind::Ruby(r) = &s.kind else { return false };
@@ -93,8 +88,6 @@ fn reads(over: &[Span], range: &Range<usize>, ruby: &str) -> bool {
     at == range.end && rest.is_empty()
 }
 
-/// The ruby the names of `m` are written with: the one their pages give,
-/// none when no page gives one or two give different ones.
 fn ruby_of(m: &NameMatch) -> Option<&str> {
     let mut rubies = m.names.iter().filter_map(Name::canonical_ruby);
     let first = rubies.next()?;
@@ -114,19 +107,44 @@ pub fn written(index: &NameIndex, doc: &Document, at: Pos, name: &Name, rule: Ru
         return with_ruby();
     }
     let at = doc.clamp(at);
-    // A place that carries the ruby begins with a ruby whose reading begins
-    // the name's, all of it or the first kanji's part, so a paragraph with
-    // no such ruby is passed over without looking for names in it.
     let earlier = doc.paragraphs()[..=at.para].iter().enumerate().any(|(i, p)| {
-        p.spans.iter().any(|s| {
-            matches!(&s.kind, SpanKind::Ruby(r) if ruby.starts_with(r.as_str())) && (i < at.para || s.end <= at.off)
-        }) && index.find(&p.text).iter().any(|m| {
-            (i < at.para || m.range.end <= at.off)
-                && m.names.iter().any(|n| n.text == name.text)
-                && matches!(carried(p, &m.range, ruby), Carried::Its)
-        })
+        let ends_before_at = |end: usize| i < at.para || end <= at.off;
+        might_carry(p, ruby, ends_before_at)
+            && index.find(&p.text).iter().any(|m| {
+                ends_before_at(m.range.end)
+                    && m.names.iter().any(|n| n.text == name.text)
+                    && matches!(carried(p, &m.range, ruby), Carried::Its)
+            })
     });
     if earlier { Paragraph::new(name.text.as_str()) } else { with_ruby() }
+}
+
+fn might_carry(p: &Paragraph, ruby: &str, ends_before_at: impl Fn(usize) -> bool) -> bool {
+    p.spans
+        .iter()
+        .any(|s| matches!(&s.kind, SpanKind::Ruby(r) if ruby.starts_with(r.as_str())) && ends_before_at(s.end))
+}
+
+struct Spelling(Arc<[Name]>);
+
+impl Spelling {
+    fn of(m: &NameMatch) -> Spelling {
+        Spelling(m.names.clone())
+    }
+}
+
+impl PartialEq for Spelling {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Spelling {}
+
+impl Hash for Spelling {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).cast::<()>().hash(state);
+    }
 }
 
 /// Every place in `doc` where `rule` calls for ruby on a name that lacks
@@ -134,16 +152,14 @@ pub fn written(index: &NameIndex, doc: &Document, at: Pos, name: &Name, rule: Ru
 /// Applying the first kind and reviewing again finds none of them.
 pub fn review(index: &NameIndex, doc: &Document, rule: RubyRule) -> Vec<RubyPlace> {
     let mut out = Vec::new();
-    // Each folded spelling in `index` shares one `Arc<[Name]>`, so its pointer
-    // identifies `(spelling, ruby)` without allocating per occurrence.
-    let mut given: HashSet<usize> = HashSet::new();
+    let mut given: HashSet<Spelling> = HashSet::new();
     for (para, p) in doc.paragraphs().iter().enumerate() {
         for m in index.find(&p.text) {
             let Some(ruby) = ruby_of(&m) else { continue };
-            let key = Arc::as_ptr(&m.names).cast::<()>() as usize;
+            let spelling = Spelling::of(&m);
             match carried(p, &m.range, ruby) {
                 Carried::Its => {
-                    given.insert(key);
+                    given.insert(spelling);
                 }
                 Carried::Other(over, written) => {
                     let text = p.text[m.range.clone()].to_string();
@@ -155,7 +171,7 @@ pub fn review(index: &NameIndex, doc: &Document, rule: RubyRule) -> Vec<RubyPlac
                         kind: PlaceKind::Differs { over, written },
                     });
                 }
-                Carried::Nothing if rule == RubyRule::Every || !given.contains(&key) => {
+                Carried::Nothing if rule == RubyRule::Every || !given.contains(&spelling) => {
                     let text = p.text[m.range.clone()].to_string();
                     out.push(RubyPlace {
                         para,
@@ -164,7 +180,7 @@ pub fn review(index: &NameIndex, doc: &Document, rule: RubyRule) -> Vec<RubyPlac
                         ruby: ruby.to_string(),
                         kind: PlaceKind::Missing,
                     });
-                    given.insert(key);
+                    given.insert(spelling);
                 }
                 Carried::Nothing | Carried::Emphasis => {}
             }
@@ -240,8 +256,6 @@ mod tests {
             Cast { p, folder, _dir: dir }
         }
 
-        /// A page titled `title` reading `reading`, with ruby when `ruby`,
-        /// and aliases written with their ruby.
         fn page(&mut self, title: &str, reading: &str, ruby: bool, aliases: &[(&str, &str)]) -> ItemId {
             let id = self.p.create_item(ItemKind::Text, title, Place::LastIn(self.folder.clone())).unwrap();
             let aliases =
@@ -260,7 +274,6 @@ mod tests {
         index.names().iter().find(|n| n.text == text).unwrap()
     }
 
-    /// `text` with `name` inserted where `｜` stands, written in notation.
     fn insert(index: &NameIndex, text: &str, name: &str, rule: RubyRule) -> String {
         let at = text.split('\n').enumerate().find_map(|(i, l)| l.find('|').map(|off| Pos::new(i, off))).unwrap();
         let mut doc = read_document(&text.replacen('|', "", 1));
