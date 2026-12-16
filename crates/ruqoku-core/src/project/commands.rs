@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomScalar, CustomValue};
-use super::item::{CardPos, IndentAssist, Item, ItemId, ItemKind, TrashInfo};
+use super::item::{CardPos, IndentAssist, Item, ItemId, ItemKind, PageNames, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
 use super::{COLLECTIONS, Manifest, Project, TextKind, normalize_color};
 use crate::collections::CollectionKind;
@@ -131,6 +131,12 @@ pub enum MetaChange {
     Kind(ItemKind),
     /// Sets or clears a project-defined custom field.
     Custom { field: String, value: Option<CustomValue> },
+    /// Marks a root or folder so that the documents below it are name
+    /// pages, or takes the mark off.
+    RecogniseNames(bool),
+    /// Gives a page its off switch, reading and aliases, tidied as the
+    /// file is when read.
+    Names(PageNames),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -824,6 +830,8 @@ impl Project {
                         it.custom.insert(field, CustomScalar::Str(opt_id));
                     }
                 },
+                MetaChange::RecogniseNames(v) => it.recognise_names = v,
+                MetaChange::Names(n) => it.names = n.tidy(),
             }
         }
         Ok(())
@@ -1788,6 +1796,8 @@ impl Project {
         it.status = src.status;
         it.keywords = src.keywords;
         it.custom = src.custom;
+        it.recognise_names = src.recognise_names;
+        it.names = src.names;
         it.toml = src.toml;
         Ok(id)
     }

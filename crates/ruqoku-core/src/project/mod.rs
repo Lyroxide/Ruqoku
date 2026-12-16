@@ -1087,6 +1087,27 @@ impl Project {
         self.root_of(id).as_ref() == Some(&self.manifest.trash)
     }
 
+    /// Whether the documents below `id` are name pages: `id` is a root or
+    /// folder marked to recognise names, or is inside one, and is outside
+    /// the Manuscript and the Trash.
+    pub fn recognises_names(&self, id: &ItemId) -> bool {
+        let marked = |i: &ItemId| {
+            self.items
+                .get(i)
+                .is_some_and(|it| it.recognise_names && matches!(it.kind, ItemKind::Root | ItemKind::Folder))
+        };
+        (marked(id) || self.ancestors(id).any(marked)) && !self.in_manuscript(id) && !self.in_trash(id)
+    }
+
+    /// Whether `id` is a name page: a document below a root or folder that
+    /// recognises names, and not switched off. Folders never are, so that
+    /// one grouping pages never matches its own title.
+    pub fn is_name_page(&self, id: &ItemId) -> bool {
+        self.items.get(id).is_some_and(|it| {
+            it.kind == ItemKind::Text && !it.names.off && it.parent.as_ref().is_some_and(|p| self.recognises_names(p))
+        })
+    }
+
     /// The breadcrumb path from the root to the item.
     pub fn path_titles(&self, id: &ItemId, lang: Lang) -> Vec<String> {
         let path = std::iter::once(id).chain(self.ancestors(id)).map_while(|i| self.items.get(i));

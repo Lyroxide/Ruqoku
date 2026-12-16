@@ -634,6 +634,93 @@ fn metadata_is_typed_and_written() {
     assert!(!s2.contains("keywords") && !s2.contains("status"), "{s} / {s2}");
 }
 
+fn mark(p: &mut Project, id: &ItemId, on: bool) {
+    p.set_meta(std::slice::from_ref(id), MetaChange::RecogniseNames(on)).unwrap();
+}
+
+#[test]
+fn name_pages_are_documents_below_a_marked_folder_outside_manuscript_and_trash() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
+    let cast = text(&mut p, ItemKind::Folder, "登場人物", Place::LastIn(research.clone()));
+    let mio = text(&mut p, ItemKind::Text, "澪", Place::LastIn(cast.clone()));
+    let enemies = text(&mut p, ItemKind::Folder, "敵", Place::LastIn(cast.clone()));
+    let boss = text(&mut p, ItemKind::Text, "魔王", Place::LastIn(enemies.clone()));
+    let note = text(&mut p, ItemKind::Text, "メモ", Place::LastIn(research.clone()));
+    let pages = |p: &Project| [&mio, &enemies, &boss, &note, &cast].map(|id| p.is_name_page(id));
+    assert_eq!(pages(&p), [false; 5], "nothing is marked yet");
+
+    mark(&mut p, &cast, true);
+    assert_eq!(pages(&p), [true, false, true, false, false], "documents at any depth; never a folder");
+    assert!(p.recognises_names(&cast) && p.recognises_names(&enemies) && !p.recognises_names(&research));
+    p.set_meta(std::slice::from_ref(&mio), MetaChange::Names(PageNames { off: true, ..PageNames::default() })).unwrap();
+    assert!(!p.is_name_page(&mio), "a page switched off");
+    p.undo().unwrap().unwrap();
+    assert!(p.is_name_page(&mio));
+
+    p.move_to_trash(std::slice::from_ref(&cast)).unwrap();
+    assert!(!p.is_name_page(&mio) && !p.recognises_names(&cast), "the trash");
+    p.undo().unwrap().unwrap();
+    assert!(p.is_name_page(&mio));
+    p.move_items(&[cast.clone()], Place::LastIn(ms.clone())).unwrap();
+    assert!(!p.is_name_page(&mio) && !p.recognises_names(&cast), "the manuscript");
+    p.undo().unwrap().unwrap();
+    mark(&mut p, &ms, true);
+    let scene = text(&mut p, ItemKind::Text, "第一話", Place::LastIn(ms.clone()));
+    assert!(!p.is_name_page(&scene), "a mark on the manuscript does nothing");
+
+    mark(&mut p, &cast, false);
+    mark(&mut p, &research, true);
+    assert!(p.is_name_page(&mio) && p.is_name_page(&note), "a root's mark reaches its documents");
+    mark(&mut p, &research, false);
+    mark(&mut p, &note, true);
+    let under_note = text(&mut p, ItemKind::Text, "子", Place::LastIn(note.clone()));
+    assert!(!p.is_name_page(&under_note), "only roots and folders are marked");
+}
+
+#[test]
+fn names_and_marks_are_written_tidied_and_undone() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let research = p.manifest().research.clone();
+    let cast = text(&mut p, ItemKind::Folder, "登場人物", Place::LastIn(research));
+    let page = text(&mut p, ItemKind::Text, "駅長", Place::LastIn(cast.clone()));
+    p.take_touched_items();
+    mark(&mut p, &cast, true);
+    assert_eq!(p.take_touched_items(), [cast.clone()]);
+    let messy = PageNames {
+        off: false,
+        reading: Some(" えきちょう ".into()),
+        aliases: vec![
+            Alias { text: "祖父 ".into(), reading: Some("そふ".into()) },
+            Alias { text: "祖父".into(), reading: None },
+            Alias { text: "".into(), reading: Some("なし".into()) },
+        ],
+    };
+    let revision = p.revision();
+    p.set_meta(std::slice::from_ref(&page), MetaChange::Names(messy)).unwrap();
+    assert!(p.revision() > revision);
+    assert_eq!(p.take_touched_items(), [page.clone()]);
+    let tidy = PageNames {
+        off: false,
+        reading: Some("えきちょう".into()),
+        aliases: vec![Alias { text: "祖父".into(), reading: Some("そふ".into()) }],
+    };
+    let q = reopen(&p);
+    assert_eq!(q.item(&page).unwrap().names, tidy);
+    assert!(q.item(&cast).unwrap().recognise_names);
+    drop(q);
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&page).unwrap().names, PageNames::default());
+    p.undo().unwrap().unwrap();
+    assert!(!p.item(&cast).unwrap().recognise_names);
+    p.redo().unwrap().unwrap();
+    p.redo().unwrap().unwrap();
+    assert_eq!(reopen(&p).item(&page).unwrap().names, tidy);
+    let copies = p.duplicate(&[cast], &[], |it| format!("{}の写し", it.title)).unwrap();
+    let copied = |id: &ItemId| (p.item(id).unwrap().recognise_names, p.item(id).unwrap().names.clone());
+    assert_eq!(copies.items.iter().map(copied).collect::<Vec<_>>(), [(true, PageNames::default()), (false, tidy)]);
+}
+
 #[test]
 fn new_items_are_written() {
     let (dir, mut p) = new_project(Template::Blank);
