@@ -3427,6 +3427,10 @@ impl Pane {
                         .on_click(run_in_editor(&focus, ed::AddComment)),
                 )
                 .item(
+                    widgets::menu_item(lang.t("cmd.add_link"), "ruqoku::AddLink", cx)
+                        .on_click(run_in_editor(&focus, crate::actions::AddLink)),
+                )
+                .item(
                     widgets::menu_item(lang.t("cmd.open_comments"), "ruqoku::OpenComments", cx)
                         .on_click(run_in_editor(&focus, crate::actions::OpenComments)),
                 )

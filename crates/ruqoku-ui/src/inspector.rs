@@ -3,6 +3,8 @@ mod memos;
 mod names;
 mod related;
 
+pub use comments::quoted;
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;

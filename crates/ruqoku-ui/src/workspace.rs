@@ -2,6 +2,7 @@ mod conflicts;
 mod documents;
 mod find;
 mod focus_mode;
+mod links;
 mod names;
 mod render;
 mod tiling;
@@ -140,6 +141,8 @@ pub struct Workspace {
     ruby_review: Option<names::RubyReview>,
     /// The name a new name page takes, while the folder for it is chosen.
     new_name: Option<(String, Option<String>)>,
+    /// The phrase a new link starts from, while what it links to is chosen.
+    new_link: Option<(Entity<ruqoku_editor::DocModel>, std::ops::Range<ruqoku_core::doc::Pos>)>,
     inspector: Entity<Inspector>,
     inspect_source: InspectSource,
     inspect_result: Option<ItemId>,
@@ -305,6 +308,7 @@ impl Workspace {
             replace: None,
             ruby_review: None,
             new_name: None,
+            new_link: None,
             inspector,
             inspect_source: InspectSource::Pane,
             inspect_result: None,
@@ -825,38 +829,6 @@ impl Workspace {
         let Some(i) = self.open_in_other_pane(self.active, item, window, cx) else { return };
         if let (Some(range), Some(pane)) = (range, self.pane_at(i)) {
             pane.update(cx, |p, cx| p.select_in(item, range, cx));
-        }
-    }
-
-    /// Opens what `target` points at in the pane beside pane `source`: a
-    /// document at its top, a note at its place. A broken link says why it
-    /// leads nowhere instead.
-    pub(crate) fn follow_link(
-        &mut self,
-        source: usize,
-        target: &ruqoku_core::comments::Target,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use ruqoku_core::links::Reach;
-        let reach = self.project.update(cx, |m, cx| m.reach(target, cx));
-        let broken = match reach {
-            Reach::Whole => None,
-            Reach::Trashed => {
-                let p = self.project.read(cx).project();
-                let title = p.item(target.doc()).map(|it| display_title(it, cx.lang())).unwrap_or_default();
-                Some(cx.t_args("link.trashed", &[("title", &title)]))
-            }
-            Reach::Gone => Some(cx.t("link.gone")),
-        };
-        if let Some(msg) = broken {
-            self.notices.update(cx, |n, cx| n.text(msg, cx));
-            return;
-        }
-        let doc = target.doc();
-        let Some(i) = self.open_in_other_pane(source, doc, window, cx) else { return };
-        if let (Some(note), Some(pane)) = (target.note(), self.pane_at(i)) {
-            pane.update(cx, |p, cx| p.go_to_note(doc, note.to_string(), cx));
         }
     }
 
@@ -1494,7 +1466,8 @@ impl Workspace {
                 }
                 FinderEvent::Insert(name) => ws.insert_name(name, window, cx),
                 FinderEvent::Chosen(folder) => ws.make_name_page(folder, window, cx),
-                FinderEvent::Dismissed => {}
+                FinderEvent::Link(target) => ws.make_link(target, cx),
+                FinderEvent::Dismissed => ws.new_link = None,
             }
         });
         self.finder = Some((finder, sub));

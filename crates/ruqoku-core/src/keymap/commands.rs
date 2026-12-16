@@ -336,6 +336,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::LookUpName", "cmd.look_up_name", E, &[(E, Any, "secondary-i")]),
     shown("ruqoku::OpenNamePage", "cmd.open_name_page", E, &[(E, Any, "secondary-enter")]),
     shown("ruqoku::InsertName", "cmd.insert_name", E, &[(E, Any, "secondary-j")]),
+    shown("ruqoku::AddLink", "cmd.add_link", E, &[(E, Any, "secondary-l")]),
     shown("ruqoku::RubyNamesInDocument", "cmd.ruby_names_in_document", W, &[]),
     shown("ruqoku::RubyNamesInManuscript", "cmd.ruby_names_in_manuscript", W, &[]),
     shown("ruqoku::AddNamePage", "cmd.add_name_page", W, &[]),

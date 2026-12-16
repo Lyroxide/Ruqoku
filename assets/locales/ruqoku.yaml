@@ -787,6 +787,7 @@ finder.items: {en: "Go to document…", ja: "文書へ移動…"}
 finder.commands: {en: "Run a command…", ja: "コマンドを実行…"}
 finder.nothing: {en: "No matches", ja: "見つかりません"}
 finder.name_folders: {en: "Choose the folder for the name page…", ja: "名前のページを作るフォルダを選択…"}
+finder.link_targets: {en: "Link to a document or to foreshadowing…", ja: "リンク先の文書や伏線を探す…"}
 finder.names: {en: "Type a reading or part of a name…", ja: "読みか名前の一部を入力…"}
 recovery.title: {en: "Recovered text", ja: "復旧したテキスト"}
 recovery.explain: {en: "Ruqoku stopped unexpectedly. This text was not yet saved. Using it keeps the text on disk as a snapshot.", ja: "鏤刻が予期せず終了しました。保存前のテキストが見つかりました。使用すると、ディスク上のテキストはスナップショットとして残ります。"}
@@ -1042,6 +1043,8 @@ inspector.to_revision: {en: "Make it a revision note", ja: "推敲メモにす�
 link.to_note: {en: "{quote} in {title}", ja: "{title}の{quote}"}
 link.trashed: {en: "{title} is in the Trash", ja: "{title}はゴミ箱にあります"}
 link.gone: {en: "What this link pointed at no longer exists", ja: "リンク先はもうありません"}
+link.no_phrase: {en: "Select the words to link, or put the caret in a sentence", ja: "リンクにする語句を選ぶか、文の中にカーソルを置いてください"}
+link.made: {en: "{phrase} now links to {target}", ja: "{phrase}を{target}にリンクしました"}
 inspector.comment_empty_line: {en: "(Empty line)", ja: "（空行）"}
 inspector.comment_done_badge: {en: "Resolved", ja: "解決済"}
 inspector.resolve_comment: {en: "Mark as resolved", ja: "解決済みにする"}

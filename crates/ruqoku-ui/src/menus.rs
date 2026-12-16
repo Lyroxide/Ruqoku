@@ -108,6 +108,7 @@ const EDIT_ITEMS: &[Entry] = &[
     cmd("cmd.insert_name", || Box::new(InsertName)),
     cmd("cmd.add_name_page", || Box::new(AddNamePage)),
     cmd("cmd.add_comment", || Box::new(ed::AddComment)),
+    cmd("cmd.add_link", || Box::new(AddLink)),
     cmd("cmd.format_indentation", || Box::new(ed::FormatIndentation)),
     cmd("cmd.quick_fix", || Box::new(ed::QuickFix)),
 ];

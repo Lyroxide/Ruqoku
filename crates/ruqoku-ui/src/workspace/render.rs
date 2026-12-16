@@ -646,6 +646,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
             .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))
             .on_action(cx.listener(|ws, _: &InsertName, w, cx| ws.choose_name(w, cx)))
+            .on_action(cx.listener(|ws, _: &AddLink, w, cx| ws.choose_link_target(w, cx)))
             .on_action(cx.listener(|ws, _: &RubyNamesInDocument, w, cx| ws.review_name_ruby(false, w, cx)))
             .on_action(cx.listener(|ws, _: &RubyNamesInManuscript, w, cx| ws.review_name_ruby(true, w, cx)))
             .on_action(cx.listener(|ws, _: &AddNamePage, w, cx| ws.add_name_page(w, cx)))

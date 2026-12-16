@@ -667,7 +667,7 @@ impl Inspector {
 }
 
 /// `text` in the quotation marks of `lang`.
-pub(super) fn quoted(text: &str, lang: Lang) -> String {
+pub fn quoted(text: &str, lang: Lang) -> String {
     match lang {
         Lang::Ja => format!("「{text}」"),
         Lang::En => format!("“{text}”"),

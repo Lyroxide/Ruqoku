@@ -11999,6 +11999,69 @@ fn foreshadowing_lists_its_payoffs_in_the_comments_tab(cx: &mut TestAppContext) 
     win.close(cx);
 }
 
+/// Ctrl+L lists the project's foreshadowing and then its documents; text
+/// typed, or still being composed, narrows the list, and Enter links the
+/// selected phrase, or the sentence at the caret, to the row chosen. The
+/// text is left as it was.
+#[gpui::test]
+fn a_phrase_links_to_what_is_chosen_from_the_list(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
+    use ruqoku_core::comments::{Kind, Target};
+    setup(cx);
+    let f = fixture();
+    let (setup_note, _) = plant(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.b);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    let b = win.doc(cx, 0);
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
+    let remember = phrase(PAID_OFF_IN_B, "思い出す");
+    win.with(cx, |w, cx| {
+        editor.update(cx, |e, cx| e.select_range(0, remember.clone(), cx));
+        frame(w, cx);
+    });
+    win.press(cx, "ctrl-l");
+    win.settle(cx);
+    let finder = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.finder().cloned());
+    let list = finder(cx).expect("the list of what to link to");
+    let rows = |cx: &mut TestAppContext| {
+        let rows = list.read_with(cx, |f, _| f.rows().iter().map(|r| r.map(String::from)).collect::<Vec<_>>());
+        rows.into_iter().map(|[label, note, detail]| format!("{label}|{note}|{detail}")).collect::<Vec<_>>()
+    };
+    assert_eq!(rows(cx), ["“古い鍵”|地下室の鍵|Foreshadowing　A", "A||Manuscript", "B||Manuscript"]);
+    let input = list.read_with(cx, |f, _| f.input().clone());
+    let only_the_key = ["“古い鍵”|地下室の鍵|Foreshadowing　A"];
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.replace_and_mark_text_in_range(None, "地下", None, w, cx)));
+    assert_eq!(rows(cx), only_the_key, "text still being composed narrows the list, by what foreshadowing says");
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.replace_text_in_range(None, "地下", w, cx)));
+    assert_eq!(rows(cx), only_the_key);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(finder(cx).is_none() && win.editor_focused(cx, 0), "the list closes, and the text has the keyboard");
+    let made = b.read_with(cx, |m, _| m.comments().iter().find(|c| c.quote == "思い出す").cloned());
+    let made = made.expect("a link from the phrase");
+    assert_eq!(made.kind, Kind::Link(Target::Note { doc: f.a.clone(), note: setup_note.id.clone() }));
+    assert_eq!((made.range(), made.body.as_str()), (remember, ""));
+    assert_eq!(b.read_with(cx, |m, _| m.doc().plain_text()), PAID_OFF_IN_B, "nothing is written into the text");
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let told = notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>());
+    assert_eq!(told, ["“思い出す” now links to “古い鍵” in A"]);
+
+    // With the caret alone, the sentence it is in is linked, to a document.
+    win.with(cx, |w, cx| {
+        editor.update(cx, |e, cx| e.jump_to(DocPos::new(0, Pos::new(0, "鍵を".len())), cx));
+        frame(w, cx);
+    });
+    win.press(cx, "ctrl-l");
+    win.type_text(cx, "A");
+    win.press(cx, "enter");
+    win.settle(cx);
+    let first = b.read_with(cx, |m, _| m.comments().iter().find(|c| c.quote == "鍵を回すと扉が開いた。").cloned());
+    assert_eq!(first.expect("a link from the sentence").kind, Kind::Link(Target::Document(f.a.clone())));
+    win.close(cx);
+}
+
 /// A link's card says where it points: the note's phrase and document, or
 /// the document. It is broken while its document is in the Trash, and says
 /// so rather than open, and whole again once the document is restored;

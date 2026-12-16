@@ -8,6 +8,7 @@ use gpui_kit::{
     Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use ruqoku_core::comments::Target as LinkTarget;
 use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{COMMANDS, Keys};
@@ -31,6 +32,8 @@ pub enum FinderKind {
     Names,
     /// The folders marked for names, to make a name page in one.
     NameFolders,
+    /// The project's foreshadowing and documents, to link a phrase to one.
+    LinkTargets,
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +44,8 @@ pub enum FinderEvent {
     Insert(Name),
     /// An item chosen from those listed, for what the list was opened for.
     Chosen(ItemId),
+    /// What a phrase is to link to.
+    Link(LinkTarget),
     Dismissed,
 }
 
@@ -50,6 +55,7 @@ enum Target {
     Command(&'static str),
     Name(Name),
     Chosen(ItemId),
+    Link(LinkTarget),
 }
 
 #[derive(Clone)]
@@ -79,6 +85,8 @@ pub struct Finder {
     input: Entity<InputState>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// The version of the project's notes the entries were made from.
+    notes_seen: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -98,6 +106,7 @@ impl Finder {
             FinderKind::Commands => "finder.commands",
             FinderKind::Names => "finder.names",
             FinderKind::NameFolders => "finder.name_folders",
+            FinderKind::LinkTargets => "finder.link_targets",
         };
         let input = cx.new(|cx| InputState::new(window, cx));
         let mut shown = cx.lang();
@@ -114,6 +123,15 @@ impl Finder {
                     this.refilter(cx);
                 }
             }),
+            // Foreshadowing read from a document after the list opened joins it.
+            cx.observe(&model, move |this: &mut Self, project, cx| {
+                let version = project.read(cx).notes_version();
+                if kind == FinderKind::LinkTargets && version != this.notes_seen {
+                    this.notes_seen = version;
+                    this.entries = entries_for(kind, &project, cx);
+                    this.refilter(cx);
+                }
+            }),
             // Text still being composed narrows the list too, and the field
             // tells of it only by redrawing.
             cx.observe_in(&input, window, |this: &mut Self, input, _, cx| {
@@ -123,6 +141,7 @@ impl Finder {
             }),
         ];
         input.update(cx, |s, cx| s.focus(window, cx));
+        let notes_seen = model.read(cx).notes_version();
         let mut f = Finder {
             kind,
             entries,
@@ -133,6 +152,7 @@ impl Finder {
             input,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            notes_seen,
             _subs: subs,
         };
         f.refilter(cx);
@@ -203,6 +223,7 @@ impl Finder {
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
             Target::Name(n) => cx.emit(FinderEvent::Insert(n.clone())),
             Target::Chosen(id) => cx.emit(FinderEvent::Chosen(id.clone())),
+            Target::Link(t) => cx.emit(FinderEvent::Link(t.clone())),
         }
     }
 
@@ -255,13 +276,43 @@ impl Finder {
     }
 }
 
-fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, cx: &App) -> Vec<Entry> {
+fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, cx: &mut App) -> Vec<Entry> {
     match kind {
         FinderKind::Items => item_entries(project, cx.lang(), cx),
         FinderKind::Commands => command_entries(cx.lang(), cx),
         FinderKind::Names => name_entries(project, cx.lang(), cx),
         FinderKind::NameFolders => folder_entries(project, cx.lang(), cx),
+        FinderKind::LinkTargets => link_entries(project, cx.lang(), cx),
     }
+}
+
+/// The project's foreshadowing, each by its phrase, what was written of it
+/// and its document, and then its documents, each by its title.
+fn link_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &mut App) -> Vec<Entry> {
+    let planted = project.update(cx, |m, cx| m.foreshadowing(cx));
+    let p = project.read(cx).project();
+    let kind = lang.t("comment.kind_foreshadowing");
+    let notes = planted.into_iter().filter_map(|f| {
+        let title = display_title(p.item(&f.doc)?, lang);
+        let label = crate::inspector::quoted(&f.note.quote, lang);
+        Some(Entry {
+            search: format!("{label} {} {title}", f.note.body),
+            note: f.note.body.clone(),
+            detail: format!("{kind}　{title}"),
+            keys: None,
+            label,
+            target: Target::Link(LinkTarget::Note { doc: f.doc, note: f.note.id }),
+        })
+    });
+    let docs = item_entries(project, lang, cx).into_iter().filter_map(|mut e| match e.target {
+        Target::Item(id) if project.read(cx).project().is_document(&id) => {
+            e.target = Target::Link(LinkTarget::Document(id));
+            Some(e)
+        }
+        _ => None,
+    });
+    let notes: Vec<Entry> = notes.collect();
+    notes.into_iter().chain(docs).collect()
 }
 
 fn folder_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Entry> {
@@ -366,6 +417,7 @@ impl Render for Finder {
             FinderKind::Commands => "cmd.command_palette",
             FinderKind::Names => "cmd.insert_name",
             FinderKind::NameFolders => "cmd.add_name_page",
+            FinderKind::LinkTargets => "cmd.add_link",
         });
         let list = if self.shown.is_empty() {
             div()

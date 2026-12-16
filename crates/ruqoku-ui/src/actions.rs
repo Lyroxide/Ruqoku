@@ -33,6 +33,7 @@ gpui_kit::actions!(
         LookUpName,
         OpenNamePage,
         InsertName,
+        AddLink,
         RubyNamesInDocument,
         RubyNamesInManuscript,
         AddNamePage,

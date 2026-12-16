@@ -1,4 +1,6 @@
-use gpui_kit::{App, AppContext, ClipboardEntry, ClipboardItem, Context, Focusable, Window};
+use std::ops::Range;
+
+use gpui_kit::{App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable, Window};
 
 use ruqoku_core::assists::{self, Plan};
 use ruqoku_core::buffer::Buffer;
@@ -19,6 +21,7 @@ use super::{DocPos, EditorEvent, EditorView, ViewSelection};
 use crate::actions::*;
 use crate::comment::{CommentPopover, CommentPopoverEvent};
 use crate::config::Translate;
+use crate::model::DocModel;
 use crate::ruby::{RubyPopover, RubyPopoverEvent};
 
 impl EditorView {
@@ -402,6 +405,31 @@ impl EditorView {
 
     pub(super) fn add_comment_action(&mut self, _: &AddComment, window: &mut Window, cx: &mut Context<Self>) {
         self.open_comment_popover(window, cx);
+    }
+
+    /// The phrase a link made now would start from: the selection, or the
+    /// sentence at the caret, which is selected so that the writer sees it.
+    /// `None`, with a hint that says why when it is not plain, when there is
+    /// none.
+    pub fn link_phrase(&mut self, cx: &mut Context<Self>) -> Option<(Entity<DocModel>, Range<Pos>)> {
+        if self.composing.is_some() {
+            return None;
+        }
+        let Some((src, sel)) = self.sel.in_one() else {
+            self.hint("comment.one_document", cx);
+            return None;
+        };
+        if self.source(src).read(cx).buffer().is_read_only() {
+            return None;
+        }
+        let range = comments::anchor_range(self.doc(src, cx), sel.range());
+        if range.is_empty() {
+            self.hint("link.no_phrase", cx);
+            return None;
+        }
+        self.sel = ViewSelection::local(src, Selection::new(range.start, range.end));
+        self.touch(cx);
+        Some((self.source(src).clone(), range))
     }
 
     /// Opens the note box anchored to the current selection (or the
