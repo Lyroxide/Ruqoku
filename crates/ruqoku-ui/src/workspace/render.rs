@@ -648,6 +648,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &InsertName, w, cx| ws.choose_name(w, cx)))
             .on_action(cx.listener(|ws, _: &RubyNamesInDocument, w, cx| ws.review_name_ruby(false, w, cx)))
             .on_action(cx.listener(|ws, _: &RubyNamesInManuscript, w, cx| ws.review_name_ruby(true, w, cx)))
+            .on_action(cx.listener(|ws, _: &AddNamePage, w, cx| ws.add_name_page(w, cx)))
             .on_action(cx.listener(|ws, _: &Find, w, cx| ws.find(false, w, cx)))
             .on_action(cx.listener(|ws, _: &Replace, w, cx| ws.find(true, w, cx)))
             .on_action(cx.listener(|ws, _: &FindNext, w, cx| ws.find_step(true, w, cx)))

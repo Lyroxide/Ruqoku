@@ -4,12 +4,13 @@ use ruqoku_core::doc::Document;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::name_ruby::{self, PlaceKind, RubyPlace};
 use ruqoku_core::names::Name;
-use ruqoku_core::project::{BodyFile, ItemId, Replacement, Text, TextKind, display_title};
+use ruqoku_core::project::{BodyFile, ItemId, PageNames, Replacement, Text, TextKind, display_title};
 use ruqoku_core::search::{self, CONTEXT, Field};
 use ruqoku_editor::Translate;
 
 use super::Workspace;
 use crate::finder::FinderKind;
+use crate::notices::NoticeAction;
 use crate::replace_preview::{PreviewEvent, PreviewItem, PreviewLine, ReplacePreview, Tick, Wording};
 
 const RUBY: Wording = Wording { title: "name_ruby.title", summary: "name_ruby.summary", confirm: "name_ruby.confirm" };
@@ -45,6 +46,65 @@ impl Workspace {
         let rule = self.project.read(cx).project().manifest().name_ruby;
         let Some(editor) = self.active_pane().read(cx).editor().cloned() else { return };
         editor.update(cx, |e, cx| e.insert_name(name, rule, cx));
+    }
+
+    /// Makes a name page from the name selected in the text, in the folder
+    /// marked for names, or the one of them the writer chooses.
+    pub(super) fn add_name_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        let pane = self.active_pane().clone();
+        pane.update(cx, |p, cx| p.commit_composition(window, cx));
+        let Some(editor) = pane.read(cx).editor().cloned() else { return };
+        let sel = editor.read(cx).selection();
+        let (a, b) = (sel.start(), sel.end());
+        let say = |ws: &mut Self, key: &str, cx: &mut Context<Self>| {
+            let msg = lang.t(key);
+            ws.notices.update(cx, |n, cx| n.text(msg, cx));
+        };
+        if a.src != b.src || a.pos.para != b.pos.para {
+            return say(self, "name_page.one_paragraph", cx);
+        }
+        let taken = {
+            let doc = editor.read(cx).source(a.src).read(cx).doc();
+            name_ruby::taken(doc.para(a.pos.para), a.pos.off..b.pos.off)
+        };
+        let Some((text, reading)) = taken else { return say(self, "name_page.need_selection", cx) };
+        let m = self.project.read(cx);
+        let whole = m.names().find(&text).into_iter().find(|n| n.range == (0..text.len()));
+        if let Some(page) = whole.and_then(|n| n.names.first().map(|n| n.page.clone())) {
+            let title = m.project().item(&page).map(|it| display_title(it, lang)).unwrap_or_default();
+            let msg = lang.t_args("name_page.exists", &[("name", &text), ("page", &title)]);
+            let open = Some(NoticeAction::OpenPage(page));
+            self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), false, false, open, cx));
+            return;
+        }
+        let folders = m.project().name_folders();
+        self.new_name = Some((text, reading));
+        match folders.as_slice() {
+            [] => say(self, "name_page.no_folder", cx),
+            [only] => self.make_name_page(&only.clone(), window, cx),
+            _ => self.open_finder(FinderKind::NameFolders, window, cx),
+        }
+    }
+
+    pub(super) fn make_name_page(&mut self, folder: &ItemId, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((text, reading)) = self.new_name.take() else { return };
+        let names = PageNames { reading: reading.clone(), ruby: reading.is_some(), ..PageNames::default() };
+        match self.project.update(cx, |m, cx| m.command(cx, |p| p.create_name_page(folder, &text, names))) {
+            Ok(page) => {
+                let lang = cx.lang();
+                let p = self.project.read(cx).project();
+                let folder = p.item(folder).map(|it| display_title(it, lang)).unwrap_or_default();
+                let name = match &reading {
+                    Some(r) => format!("{text}《{r}》"),
+                    None => text,
+                };
+                let msg = lang.t_args("name_page.made", &[("name", &name), ("folder", &folder)]);
+                let open = Some(NoticeAction::OpenPage(page));
+                self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), false, false, open, cx));
+            }
+            Err(e) => self.refused(e, cx),
+        }
     }
 
     /// Whether the project has names, saying how to have them if not.

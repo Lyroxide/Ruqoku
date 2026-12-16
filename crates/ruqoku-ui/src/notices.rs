@@ -38,6 +38,8 @@ pub enum NoticeAction {
     SaveRepairs,
     OpenFolder(PathBuf),
     UndoTree,
+    /// Open a page beside the text.
+    OpenPage(ItemId),
 }
 
 impl NoticeAction {
@@ -46,6 +48,7 @@ impl NoticeAction {
             NoticeAction::SaveRepairs => "load.save_repairs",
             NoticeAction::OpenFolder(_) => "export.open_folder",
             NoticeAction::UndoTree => "cmd.undo",
+            NoticeAction::OpenPage(_) => "name_page.open",
         }
     }
 }

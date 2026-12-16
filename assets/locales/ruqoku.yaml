@@ -744,6 +744,7 @@ cmd.open_name_page: {en: "Open name's page", ja: "名前のページを開く"}
 cmd.insert_name: {en: "Insert name", ja: "名前を挿入"}
 cmd.ruby_names_in_document: {en: "Add ruby to names in this document…", ja: "この文書の名前にルビを振る…"}
 cmd.ruby_names_in_manuscript: {en: "Add ruby to names in the Manuscript…", ja: "原稿の名前にルビを振る…"}
+cmd.add_name_page: {en: "Add name page from selection", ja: "選択範囲から名前のページを作る"}
 cmd.open_keyboard_shortcuts: {en: "Keyboard shortcuts", ja: "キーボードショートカット"}
 cmd.open_project_settings: {en: "Project settings", ja: "プロジェクト設定"}
 cmd.open_targets: {en: "Targets", ja: "目標"}
@@ -780,6 +781,7 @@ snapshot.taken: {en: "Snapshot taken", ja: "スナップショットを撮りま
 finder.items: {en: "Go to document…", ja: "文書へ移動…"}
 finder.commands: {en: "Run a command…", ja: "コマンドを実行…"}
 finder.nothing: {en: "No matches", ja: "見つかりません"}
+finder.name_folders: {en: "Choose the folder for the name page…", ja: "名前のページを作るフォルダを選択…"}
 finder.names: {en: "Type a reading or part of a name…", ja: "読みか名前の一部を入力…"}
 recovery.title: {en: "Recovered text", ja: "復旧したテキスト"}
 recovery.explain: {en: "Ruqoku stopped unexpectedly. This text was not yet saved. Using it keeps the text on disk as a snapshot.", ja: "鏤刻が予期せず終了しました。保存前のテキストが見つかりました。使用すると、ディスク上のテキストはスナップショットとして残ります。"}
@@ -805,6 +807,12 @@ name_ruby.confirm: {en: "Add ruby", ja: "ルビを振る"}
 name_ruby.other: {en: "Has other ruby", ja: "別のルビ"}
 name_ruby.nothing: {en: "Every name already has the ruby the project's rule calls for", ja: "ルビを振る名前はありません"}
 name_ruby.done: {en: "Added ruby to {n} places in {items} documents", ja: "{items}文書の{n}か所にルビを振りました"}
+name_page.need_selection: {en: "Select the name in the text first", ja: "先に本文で名前を選択してください"}
+name_page.one_paragraph: {en: "Select a name within one paragraph", ja: "名前は一つの段落の中で選択してください"}
+name_page.exists: {en: "{name} is already a name, on the page {page}", ja: "「{name}」はすでにページ「{page}」の名前です"}
+name_page.no_folder: {en: "No folder is marked for name pages. Right-click the folder for them in the tree and choose Recognise names.", ja: "名前のページを入れるフォルダに印がありません。ツリーでそのフォルダを右クリックし、「名前を認識」を選んでください。"}
+name_page.made: {en: "Made the name page {name} in {folder}", ja: "「{folder}」に名前のページ「{name}」を作りました"}
+name_page.open: {en: "Open", ja: "開く"}
 names.none: {en: "This project has no names yet. Right-click the folder that holds your name pages and choose Recognise names.", ja: "このプロジェクトにはまだ名前がありません。名前のページを入れたフォルダを右クリックし、「名前を認識」を選んでください。"}
 tree.open_in: {en: "Open in", ja: "ペインで開く"}
 tree.open_in_pane: {en: "Pane {n}: {title}", ja: "ペイン{n}：{title}"}

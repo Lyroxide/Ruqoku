@@ -146,6 +146,30 @@ pub fn apply(doc: &mut Document, places: &[RubyPlace]) -> usize {
     given
 }
 
+/// The name a stretch of a paragraph gives: its base text without the
+/// spaces around it, and the reading of the ruby that lies over all of
+/// that and no further, if any does. None for a stretch of spaces.
+pub fn taken(p: &Paragraph, range: Range<usize>) -> Option<(String, Option<String>)> {
+    let s = p.text.get(range.clone())?;
+    let start = range.start + (s.len() - s.trim_start().len());
+    let end = range.start + s.trim_end().len();
+    if start >= end {
+        return None;
+    }
+    let mut rubies: Vec<&Span> = p.spans.iter().filter(|s| s.kind.is_ruby() && s.start < end && start < s.end).collect();
+    rubies.sort_by_key(|s| s.start);
+    let (mut at, mut reading) = (start, String::new());
+    for s in &rubies {
+        let SpanKind::Ruby(r) = &s.kind else { continue };
+        if s.start != at || s.end > end {
+            break;
+        }
+        reading.push_str(r);
+        at = s.end;
+    }
+    Some((p.text[start..end].to_string(), (at == end).then_some(reading)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +329,24 @@ mod tests {
             assert_eq!(apply(&mut doc, &places), 0, "{later}");
             assert_eq!(write_document(&doc), write_document(&read_document(later)));
         }
+    }
+
+    #[test]
+    fn a_name_is_taken_from_a_selection_with_the_reading_its_ruby_gives() {
+        let take = |line: &str| {
+            let (a, b) = (line.find('[').unwrap(), line.find(']').unwrap());
+            let p = notation::read_paragraph(&format!("{}{}{}", &line[..a], &line[a + 1..b], &line[b + 1..]));
+            let (a, b) = (notation::read_paragraph(&line[..a]).text.len(), notation::read_paragraph(&line[..b]).text.len() - 1);
+            taken(&p, a..b)
+        };
+        let s = |s: &str| s.to_string();
+        assert_eq!(take("[｜蒼穹《そら》]を見た"), Some((s("蒼穹"), Some(s("そら")))));
+        assert_eq!(take("　[｜蒼井《あおい》｜空《そら》　]が"), Some((s("蒼井空"), Some(s("あおいそら")))), "two rubies side by side, spaces dropped");
+        assert_eq!(take("[｜蒼井《あおい》空]が"), Some((s("蒼井空"), None)), "ruby over only part");
+        assert_eq!(take("[田中]が"), Some((s("田中"), None)));
+        let p = notation::read_paragraph("｜蒼穹《そうきゅう》");
+        assert_eq!(taken(&p, "蒼".len().."蒼穹".len()), Some((s("穹"), None)), "part of a ruby's base");
+        assert_eq!(take("[　]が"), None);
     }
 
     #[test]

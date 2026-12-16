@@ -35,6 +35,7 @@ gpui_kit::actions!(
         InsertName,
         RubyNamesInDocument,
         RubyNamesInManuscript,
+        AddNamePage,
         OpenProjectSettings,
         OpenTargets,
         OpenStatistics,

@@ -3411,6 +3411,11 @@ impl Pane {
                     widgets::menu_item(lang.t("cmd.emphasis"), "rq_editor::Emphasis", cx)
                         .on_click(run_in_editor(&focus, ed::Emphasis)),
                 )
+                .item(
+                    widgets::menu_item(lang.t("cmd.add_name_page"), "ruqoku::AddNamePage", cx)
+                        .disabled(!has_sel)
+                        .on_click(run_in_editor(&focus, crate::actions::AddNamePage)),
+                )
                 .separator()
                 .item(
                     widgets::menu_item(lang.t("cmd.cut"), "rq_editor::Cut", cx)

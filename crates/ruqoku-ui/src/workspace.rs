@@ -138,6 +138,8 @@ pub struct Workspace {
     sidebar: SidebarTab,
     replace: Option<PendingReplace>,
     ruby_review: Option<names::RubyReview>,
+    /// The name a new name page takes, while the folder for it is chosen.
+    new_name: Option<(String, Option<String>)>,
     inspector: Entity<Inspector>,
     inspect_source: InspectSource,
     inspect_result: Option<ItemId>,
@@ -237,6 +239,7 @@ impl Workspace {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
                 NoticeEvent::Action(NoticeAction::SaveRepairs) => ws.save_repairs(cx),
                 NoticeEvent::Action(NoticeAction::OpenFolder(dir)) => cx.open_with_system(dir),
+                NoticeEvent::Action(NoticeAction::OpenPage(id)) => ws.open_beside(id, None, window, cx),
                 NoticeEvent::Action(NoticeAction::UndoTree) => {
                     if let Some(Err(e)) = ws.project.update(cx, |p, cx| p.undo_tree(false, cx)) {
                         ws.refused(e, cx);
@@ -300,6 +303,7 @@ impl Workspace {
             sidebar: SidebarTab::Tree,
             replace: None,
             ruby_review: None,
+            new_name: None,
             inspector,
             inspect_source: InspectSource::Pane,
             inspect_result: None,
@@ -1456,6 +1460,7 @@ impl Workspace {
                     }
                 }
                 FinderEvent::Insert(name) => ws.insert_name(name, window, cx),
+                FinderEvent::Chosen(folder) => ws.make_name_page(folder, window, cx),
                 FinderEvent::Dismissed => {}
             }
         });

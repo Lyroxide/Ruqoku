@@ -332,6 +332,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::InsertName", "cmd.insert_name", E, &[(E, Any, "secondary-j")]),
     shown("ruqoku::RubyNamesInDocument", "cmd.ruby_names_in_document", W, &[]),
     shown("ruqoku::RubyNamesInManuscript", "cmd.ruby_names_in_manuscript", W, &[]),
+    shown("ruqoku::AddNamePage", "cmd.add_name_page", W, &[]),
     hidden("ruqoku::TreeUp", "cmd.tree_up", T, &[(T, Any, "up")]),
     hidden("ruqoku::TreeDown", "cmd.tree_down", T, &[(T, Any, "down")]),
     hidden("ruqoku::TreeSelectUp", "cmd.tree_select_up", T, &[(T, Any, "shift-up")]),

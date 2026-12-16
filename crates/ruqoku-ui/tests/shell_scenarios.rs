@@ -2247,6 +2247,76 @@ fn names_get_their_ruby_after_a_review_in_open_and_closed_documents(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_name_page_is_made_from_the_name_selected_in_the_prose(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::AddNamePage;
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "｜蒼穹《そら》を見た田中。", "四五");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let project = win.project(cx);
+    let pane = win.pane(cx, 0);
+    let select = |cx: &mut TestAppContext, text: &str| {
+        let start = "蒼穹を見た田中。".find(text).unwrap();
+        let range = Pos::new(0, start)..Pos::new(0, start + text.len());
+        pane.update(cx, |p, cx| assert!(p.select_in(&f.a, range, cx)));
+    };
+    let add = |cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(AddNamePage), cx));
+        cx.run_until_parked();
+    };
+    let said = |cx: &mut TestAppContext| win.notice_texts(cx).last().cloned().unwrap_or_default();
+    let pages_in = |cx: &mut TestAppContext, folder: &ItemId| {
+        project.read_with(cx, |m, _| {
+            let p = m.project();
+            let names = |id: &ItemId| p.item(id).map(|it| (it.title.clone(), it.names.reading.clone(), it.names.ruby));
+            p.children(folder).iter().filter_map(names).collect::<Vec<_>>()
+        })
+    };
+
+    select(cx, "蒼穹");
+    add(cx);
+    assert!(said(cx).starts_with("No folder is marked for name pages."), "{}", said(cx));
+    let [cast, places] = project.update(cx, |m, cx| {
+        m.command(cx, |p| {
+            let research = p.manifest().research.clone();
+            let folder = |p: &mut Project, t: &str| p.create_item(ItemKind::Folder, t, Place::LastIn(research.clone())).unwrap();
+            let folders = [folder(p, "Cast"), folder(p, "Places")];
+            p.set_meta(&folders[..1], MetaChange::RecogniseNames(true)).unwrap();
+            folders
+        })
+    });
+    add(cx);
+    let s = |s: &str| s.to_string();
+    assert_eq!(pages_in(cx, &cast), [(s("蒼穹"), Some(s("そら")), true)], "the ruby over the name gives its reading");
+    assert_eq!(said(cx), "Made the name page 蒼穹《そら》 in Cast", "the only folder marked takes it");
+    assert_eq!(win.underlined(cx, 0), ["蒼穹"]);
+
+    add(cx);
+    assert_eq!(said(cx), "蒼穹 is already a name, on the page 蒼穹");
+    assert_eq!(pages_in(cx, &cast).len(), 1);
+
+    let marked = std::slice::from_ref(&places);
+    project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(marked, MetaChange::RecogniseNames(true))).unwrap());
+    select(cx, "田中");
+    add(cx);
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().cloned()).expect("the folders to choose from");
+    let rows = finder.read_with(cx, |f, _| f.rows().iter().map(|r| r[0].to_string()).collect::<Vec<_>>());
+    assert_eq!(rows, ["Cast", "Places"]);
+    win.press(cx, "down enter");
+    assert_eq!(pages_in(cx, &places), [(s("田中"), None, false)], "a name without ruby has no reading");
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let open = notices.read_with(cx, |n, _| n.list().last().and_then(|n| n.action.clone())).expect("a button to open it");
+    let page = project.read_with(cx, |m, _| m.project().children(&places)[0].clone());
+    assert_eq!(open, NoticeAction::OpenPage(page.clone()));
+    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(open)));
+    cx.run_until_parked();
+    assert!(win.pane(cx, 1).read_with(cx, |p, _| p.item() == Some(&page)), "the page opens beside the text");
+    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.item() == Some(&f.a)));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_project_without_names_says_how_to_have_them(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);

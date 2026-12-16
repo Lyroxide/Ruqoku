@@ -29,6 +29,8 @@ pub enum FinderKind {
     Commands,
     /// The project's names, to write one at the caret.
     Names,
+    /// The folders marked for names, to make a name page in one.
+    NameFolders,
 }
 
 #[derive(Clone, Debug)]
@@ -37,6 +39,8 @@ pub enum FinderEvent {
     /// Run a command by its action name.
     Run(&'static str),
     Insert(Name),
+    /// An item chosen from those listed, for what the list was opened for.
+    Chosen(ItemId),
     Dismissed,
 }
 
@@ -45,6 +49,7 @@ enum Target {
     Item(ItemId),
     Command(&'static str),
     Name(Name),
+    Chosen(ItemId),
 }
 
 #[derive(Clone)]
@@ -92,6 +97,7 @@ impl Finder {
             FinderKind::Items => "finder.items",
             FinderKind::Commands => "finder.commands",
             FinderKind::Names => "finder.names",
+            FinderKind::NameFolders => "finder.name_folders",
         };
         let input = cx.new(|cx| InputState::new(window, cx));
         let mut shown = cx.lang();
@@ -192,6 +198,7 @@ impl Finder {
             Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), other_pane }),
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
             Target::Name(n) => cx.emit(FinderEvent::Insert(n.clone())),
+            Target::Chosen(id) => cx.emit(FinderEvent::Chosen(id.clone())),
         }
     }
 
@@ -249,7 +256,28 @@ fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, cx: &App) -> Ve
         FinderKind::Items => item_entries(project, cx.lang(), cx),
         FinderKind::Commands => command_entries(cx.lang(), cx),
         FinderKind::Names => name_entries(project, cx.lang(), cx),
+        FinderKind::NameFolders => folder_entries(project, cx.lang(), cx),
     }
+}
+
+fn folder_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Entry> {
+    let p = project.read(cx).project();
+    p.name_folders()
+        .into_iter()
+        .filter_map(|id| {
+            let label = display_title(p.item(&id)?, lang);
+            let mut path = p.path_titles(&id, lang);
+            path.pop();
+            Some(Entry {
+                search: label.clone(),
+                note: String::new(),
+                detail: path.join(" / "),
+                keys: None,
+                label,
+                target: Target::Chosen(id),
+            })
+        })
+        .collect()
 }
 
 /// One row for each of the project's names, in the index's order, so the
@@ -333,6 +361,7 @@ impl Render for Finder {
             FinderKind::Items => "cmd.quick_open",
             FinderKind::Commands => "cmd.command_palette",
             FinderKind::Names => "cmd.insert_name",
+            FinderKind::NameFolders => "cmd.add_name_page",
         });
         let list = if self.shown.is_empty() {
             div()
