@@ -707,6 +707,18 @@ impl Project {
         Ok(id)
     }
 
+    /// Creates a name page titled `title`, with `names`, last in `folder`,
+    /// as one step that undo takes back whole.
+    pub fn create_name_page(&mut self, folder: &ItemId, title: &str, names: PageNames) -> Result<ItemId, StoreError> {
+        let (id, changed) = self.run(|p| {
+            let id = p.create_in(ItemKind::Text, title, &Place::LastIn(folder.clone()))?;
+            p.set_meta_in(std::slice::from_ref(&id), &MetaChange::Names(names))?;
+            Ok(id)
+        })?;
+        self.record(Some(id.clone()), changed);
+        Ok(id)
+    }
+
     pub(super) fn create_in(&mut self, kind: ItemKind, title: &str, place: &Place) -> Result<ItemId, StoreError> {
         if kind == ItemKind::Root {
             return Err(StoreError::Root);

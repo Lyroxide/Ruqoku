@@ -1101,6 +1101,22 @@ impl Project {
         (marked(id) || self.ancestors(id).any(marked)) && !self.in_manuscript(id) && !self.in_trash(id)
     }
 
+    /// The roots and folders marked to recognise names, outside the
+    /// Manuscript and the Trash, in tree order: where name pages go.
+    pub fn name_folders(&self) -> Vec<ItemId> {
+        let m = &self.manifest;
+        self.roots()
+            .into_iter()
+            .filter(|r| *r != m.manuscript && *r != m.trash)
+            .flat_map(|r| self.subtree(&r))
+            .filter(|id| {
+                self.items.get(id).is_some_and(|it| {
+                    it.recognise_names && matches!(it.kind, ItemKind::Root | ItemKind::Folder)
+                })
+            })
+            .collect()
+    }
+
     /// Whether `id` is a name page: a document below a root or folder that
     /// recognises names, and not switched off. Folders never are, so that
     /// one grouping pages never matches its own title.

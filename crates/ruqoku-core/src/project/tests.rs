@@ -653,6 +653,35 @@ fn mark(p: &mut Project, id: &ItemId, on: bool) {
 }
 
 #[test]
+fn a_name_page_is_made_in_one_step_in_a_folder_marked_for_names() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (research, ms) = (p.manifest().research.clone(), p.manifest().manuscript.clone());
+    assert!(p.name_folders().is_empty());
+    let cast = text(&mut p, ItemKind::Folder, "登場人物", Place::LastIn(research.clone()));
+    let world = text(&mut p, ItemKind::Folder, "世界", Place::LastIn(research.clone()));
+    let lands = text(&mut p, ItemKind::Folder, "国", Place::LastIn(world.clone()));
+    let drafts = text(&mut p, ItemKind::Folder, "下書き", Place::LastIn(ms));
+    for id in [&world, &cast, &drafts] {
+        mark(&mut p, id, true);
+    }
+    assert_eq!(p.name_folders(), [cast.clone(), world.clone()], "in tree order, and never in the Manuscript");
+    mark(&mut p, &lands, true);
+    assert_eq!(p.name_folders(), [cast.clone(), world.clone(), lands]);
+
+    let names = PageNames { reading: Some("そら".into()), ruby: true, ..PageNames::default() };
+    let page = p.create_name_page(&cast, "蒼穹", names.clone()).unwrap();
+    let q = reopen(&p);
+    let it = q.item(&page).unwrap();
+    assert_eq!((it.title.as_str(), it.parent.as_ref(), &it.names), ("蒼穹", Some(&cast), &names));
+    assert!(q.is_name_page(&page));
+    assert_eq!(q.children(&cast).last(), Some(&page), "last in the folder");
+    drop(q);
+    p.undo().unwrap().unwrap();
+    assert!(p.in_trash(&page) && !p.is_name_page(&page), "one undo takes the page back to the Trash");
+    assert!(p.children(&cast).is_empty());
+}
+
+#[test]
 fn name_pages_are_documents_below_a_marked_folder_outside_manuscript_and_trash() {
     let (_dir, mut p) = new_project(Template::Blank);
     let (ms, research) = (p.manifest().manuscript.clone(), p.manifest().research.clone());
