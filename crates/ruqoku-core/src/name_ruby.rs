@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::doc::{Document, Paragraph, Pos, Span, SpanKind};
-use crate::edit::{self, Change, RubyTarget};
+use crate::edit::{self, RubyTarget};
 use crate::names::{Name, NameIndex, NameMatch, RubyRule};
 use crate::notation;
 
@@ -35,16 +35,21 @@ pub struct RubyPlace {
 pub enum PlaceKind {
     /// The rule calls for the name's ruby here, and the name has none.
     Missing,
-    /// The name carries other ruby, which stays: the stretch it covers,
-    /// written in notation.
-    Differs(String),
+    /// The name carries other ruby, which stays.
+    Differs {
+        /// The stretch of base text the other ruby, and any emphasis beside
+        /// it, covers with the name.
+        over: Range<usize>,
+        /// That stretch written in notation.
+        written: String,
+    },
 }
 
 /// What a place that names a name carries over it.
 enum Carried {
     Nothing,
     Its,
-    Other(String),
+    Other(Range<usize>, String),
     Emphasis,
 }
 
@@ -57,7 +62,7 @@ fn carried(p: &Paragraph, range: &Range<usize>, ruby: &str) -> Carried {
         _ => {
             let lo = over.iter().map(|s| s.start).min().unwrap_or(range.start).min(range.start);
             let hi = over.iter().map(|s| s.end).max().unwrap_or(range.end).max(range.end);
-            Carried::Other(notation::write_paragraph(&p.slice(lo..hi)))
+            Carried::Other(lo..hi, notation::write_paragraph(&p.slice(lo..hi)))
         }
     }
 }
@@ -110,7 +115,7 @@ pub fn review(index: &NameIndex, doc: &Document, rule: RubyRule) -> Vec<RubyPlac
                 Carried::Its => {
                     given.insert(key);
                 }
-                Carried::Other(written) => out.push(place(PlaceKind::Differs(written))),
+                Carried::Other(over, written) => out.push(place(PlaceKind::Differs { over, written })),
                 Carried::Nothing if rule == RubyRule::Every || !given.contains(&key) => {
                     out.push(place(PlaceKind::Missing));
                     given.insert(key);
@@ -123,10 +128,9 @@ pub fn review(index: &NameIndex, doc: &Document, rule: RubyRule) -> Vec<RubyPlac
 }
 
 /// Gives each of the places to add ruby to its ruby, where the name is
-/// still written there and bare. The changes, one for each paragraph
-/// changed, make one step.
-pub fn apply(doc: &mut Document, places: &[RubyPlace]) -> Vec<Change> {
-    let mut changes = Vec::new();
+/// still written there and bare, and tells how many took it.
+pub fn apply(doc: &mut Document, places: &[RubyPlace]) -> usize {
+    let mut given = 0;
     for place in places.iter().filter(|p| p.kind == PlaceKind::Missing) {
         let Some(p) = doc.paragraphs().get(place.para) else { continue };
         if p.text.get(place.range.clone()) != Some(place.text.as_str())
@@ -135,11 +139,11 @@ pub fn apply(doc: &mut Document, places: &[RubyPlace]) -> Vec<Change> {
             continue;
         }
         let target = RubyTarget { para: place.para, range: place.range.clone(), existing: None };
-        if let Ok(c) = edit::apply_ruby(doc, &target, &place.ruby) {
-            changes.push(c);
+        if edit::apply_ruby(doc, &target, &place.ruby).is_ok() {
+            given += 1;
         }
     }
-    changes
+    given
 }
 
 #[cfg(test)]
@@ -239,7 +243,10 @@ mod tests {
             .map(|p| {
                 let what = match &p.kind {
                     PlaceKind::Missing => p.ruby.clone(),
-                    PlaceKind::Differs(w) => format!("≠{w}"),
+                    PlaceKind::Differs { over, written } => {
+                        assert_eq!(notation::write_paragraph(&doc.para(p.para).slice(over.clone())), *written);
+                        format!("≠{written}")
+                    }
                 };
                 assert_eq!(doc.para(p.para).text[p.range.clone()], p.text);
                 (p.para, p.text.clone(), what)
@@ -264,8 +271,7 @@ mod tests {
             "the first of each name only, and other ruby is listed, never changed"
         );
         let mut applied = doc.clone();
-        let changes = apply(&mut applied, &first);
-        assert_eq!(changes.len(), 2, "one change for each paragraph");
+        assert_eq!(apply(&mut applied, &first), 2, "the places to add ruby to, and not the other");
         assert_eq!(
             write_document(&applied),
             "｜蒼穹《そら》を田中と見た。蒼穹は青い。\n｜天《あま》の｜蒼穹《あおぞら》。\n天と《《蒼穹》》。\n"
@@ -273,7 +279,7 @@ mod tests {
         let again = review(&index, &applied, RubyRule::First);
         assert_eq!(kinds(&applied, &again), [(1, s("蒼穹"), s("≠｜蒼穹《あおぞら》"))]);
         let before = applied.clone();
-        assert!(apply(&mut applied, &again).is_empty() && applied == before, "the second time changes nothing");
+        assert!(apply(&mut applied, &again) == 0 && applied == before, "the second time changes nothing");
 
         let every = review(&index, &doc, RubyRule::Every);
         let missing: Vec<_> = kinds(&doc, &every).into_iter().filter(|k| !k.2.starts_with('≠')).collect();
@@ -296,7 +302,7 @@ mod tests {
         let places = review(&index, &read_document("蒼穹だ。"), RubyRule::First);
         for later in ["｜蒼穹《あおぞら》だ。", "空だ。", "", "｜蒼《そう》穹だ。"] {
             let mut doc = read_document(later);
-            assert!(apply(&mut doc, &places).is_empty(), "{later}");
+            assert_eq!(apply(&mut doc, &places), 0, "{later}");
             assert_eq!(write_document(&doc), write_document(&read_document(later)));
         }
     }

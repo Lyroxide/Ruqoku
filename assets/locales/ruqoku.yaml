@@ -742,6 +742,8 @@ cmd.toggle_name_underlines: {en: "Show or hide name underlines", ja: "名前の�
 cmd.look_up_name: {en: "Look up name", ja: "名前を調べる"}
 cmd.open_name_page: {en: "Open name's page", ja: "名前のページを開く"}
 cmd.insert_name: {en: "Insert name", ja: "名前を挿入"}
+cmd.ruby_names_in_document: {en: "Add ruby to names in this document…", ja: "この文書の名前にルビを振る…"}
+cmd.ruby_names_in_manuscript: {en: "Add ruby to names in the Manuscript…", ja: "原稿の名前にルビを振る…"}
 cmd.open_keyboard_shortcuts: {en: "Keyboard shortcuts", ja: "キーボードショートカット"}
 cmd.open_project_settings: {en: "Project settings", ja: "プロジェクト設定"}
 cmd.open_targets: {en: "Targets", ja: "目標"}
@@ -797,6 +799,12 @@ tree.lock: {en: "Lock", ja: "ロック"}
 tree.unlock: {en: "Unlock", ja: "ロックを解除"}
 tree.recognise_names: {en: "Recognise names", ja: "名前を認識"}
 tree.recognises_names: {en: "Recognises names", ja: "名前を認識中"}
+name_ruby.title: {en: "Add ruby to names", ja: "名前にルビを振る"}
+name_ruby.summary: {en: "{n} places in {items} documents", ja: "{items}文書の{n}か所"}
+name_ruby.confirm: {en: "Add ruby", ja: "ルビを振る"}
+name_ruby.other: {en: "Has other ruby", ja: "別のルビ"}
+name_ruby.nothing: {en: "Every name already has the ruby the project's rule calls for", ja: "ルビを振る名前はありません"}
+name_ruby.done: {en: "Added ruby to {n} places in {items} documents", ja: "{items}文書の{n}か所にルビを振りました"}
 names.none: {en: "This project has no names yet. Right-click the folder that holds your name pages and choose Recognise names.", ja: "このプロジェクトにはまだ名前がありません。名前のページを入れたフォルダを右クリックし、「名前を認識」を選んでください。"}
 tree.open_in: {en: "Open in", ja: "ペインで開く"}
 tree.open_in_pane: {en: "Pane {n}: {title}", ja: "ペイン{n}：{title}"}

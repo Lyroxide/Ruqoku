@@ -554,6 +554,7 @@ impl Render for Workspace {
         let stats = self.stats.as_ref().map(|(s, _)| s.clone());
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
         let replace = self.replace.as_ref().map(|r| r.preview.clone());
+        let ruby_review = self.ruby_review().cloned();
         div()
             .key_context(WORKSPACE)
             .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
@@ -645,6 +646,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
             .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))
             .on_action(cx.listener(|ws, _: &InsertName, w, cx| ws.choose_name(w, cx)))
+            .on_action(cx.listener(|ws, _: &RubyNamesInDocument, w, cx| ws.review_name_ruby(false, w, cx)))
+            .on_action(cx.listener(|ws, _: &RubyNamesInManuscript, w, cx| ws.review_name_ruby(true, w, cx)))
             .on_action(cx.listener(|ws, _: &Find, w, cx| ws.find(false, w, cx)))
             .on_action(cx.listener(|ws, _: &Replace, w, cx| ws.find(true, w, cx)))
             .on_action(cx.listener(|ws, _: &FindNext, w, cx| ws.find_step(true, w, cx)))
@@ -693,6 +696,7 @@ impl Render for Workspace {
             .when_some(stats, |d, s| d.child(s))
             .when_some(chooser, |d, ch| d.child(ch))
             .when_some(replace, |d, r| d.child(r))
+            .when_some(ruby_review, |d, r| d.child(r))
             .when_some(finder, |d, f| d.child(f))
             .when_some(snapshot_prompt, |d, p| d.child(p))
             .when_some(web_prompt, |d, p| d.child(p))

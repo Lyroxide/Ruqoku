@@ -137,6 +137,7 @@ pub struct Workspace {
     title_text: String,
     sidebar: SidebarTab,
     replace: Option<PendingReplace>,
+    ruby_review: Option<names::RubyReview>,
     inspector: Entity<Inspector>,
     inspect_source: InspectSource,
     inspect_result: Option<ItemId>,
@@ -298,6 +299,7 @@ impl Workspace {
             title_text: String::new(),
             sidebar: SidebarTab::Tree,
             replace: None,
+            ruby_review: None,
             inspector,
             inspect_source: InspectSource::Pane,
             inspect_result: None,
@@ -467,6 +469,11 @@ impl Workspace {
 
     pub fn replace_preview(&self) -> Option<&Entity<ReplacePreview>> {
         self.replace.as_ref().map(|r| &r.preview)
+    }
+
+    /// The places listed to add ruby to names, while they are shown.
+    pub fn ruby_review(&self) -> Option<&Entity<ReplacePreview>> {
+        self.ruby_review.as_ref().map(|r| &r.preview)
     }
 
     pub fn inspector(&self) -> &Entity<Inspector> {

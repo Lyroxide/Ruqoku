@@ -79,7 +79,7 @@ pub struct Matcher {
 }
 
 /// The characters an excerpt keeps either side of a match.
-pub(crate) const CONTEXT: usize = 20;
+pub const CONTEXT: usize = 20;
 
 pub(crate) struct Shadow {
     pub(crate) text: String,

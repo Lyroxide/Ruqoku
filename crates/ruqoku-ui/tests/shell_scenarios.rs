@@ -1925,7 +1925,7 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     win.press(cx, "enter");
     let preview = win.ws.read_with(cx, |ws, _| ws.replace_preview().cloned()).expect("a preview");
     let lines: Vec<(ItemId, usize)> =
-        preview.read_with(cx, |p, _| p.items().iter().map(|it| (it.id.clone(), it.plan.lines.len())).collect());
+        preview.read_with(cx, |p, _| p.items().iter().map(|it| (it.id.clone(), it.lines.len())).collect());
     assert_eq!(lines, [(f.a.clone(), 1), (f.b.clone(), 3)], "B's synopsis too");
 
     preview.update(cx, |p, cx| p.set_checked(0, false, cx));
@@ -2156,6 +2156,93 @@ fn a_name_is_written_at_the_caret_by_typing_its_reading(cx: &mut TestAppContext)
     win.press(cx, "escape");
     assert!(finder(cx).is_none() && win.editor_focused(cx, 0));
     assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼穹", "Escape writes nothing");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn names_get_their_ruby_after_a_review_in_open_and_closed_documents(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{Alias, PageNames};
+    use ruqoku_ui::actions::{RubyNamesInDocument, RubyNamesInManuscript};
+    use ruqoku_ui::replace_preview::Tick;
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "蒼穹を見た。蒼穹は青い。", "天の｜蒼穹《あおぞら》。蒼穹だ。");
+    let (_, pages) = name_pages(&f, &["蒼穹"]);
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let heaven = Alias { text: "天".into(), reading: Some("あま".into()), ruby: true };
+    let names = PageNames { reading: Some("そら".into()), ruby: true, aliases: vec![heaven], ..PageNames::default() };
+    p.set_meta(&pages, MetaChange::Names(names)).unwrap();
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let project = win.project(cx);
+    let written = |cx: &mut TestAppContext, id: &ItemId| {
+        let doc = project.read_with(cx, |m, cx| m.current_body(id, cx)).unwrap();
+        notation::write_document(&doc).trim_end().to_string()
+    };
+    let review = |cx: &mut TestAppContext, action: Box<dyn gpui::Action>| {
+        win.with(cx, |w, cx| w.dispatch_action(action, cx));
+        cx.run_until_parked();
+        win.ws.read_with(cx, |ws, _| ws.ruby_review().cloned())
+    };
+    let listed = |cx: &mut TestAppContext, preview: &Entity<ruqoku_ui::replace_preview::ReplacePreview>| {
+        preview.read_with(cx, |p, _| {
+            let line = |l: &ruqoku_ui::replace_preview::PreviewLine| {
+                let text = format!("{}{}{}", &l.excerpt[..l.old.end], l.with, &l.excerpt[l.old.end..]);
+                (text, l.tick.clone())
+            };
+            p.items().iter().map(|it| (it.id.clone(), it.lines.iter().map(line).collect::<Vec<_>>())).collect::<Vec<_>>()
+        })
+    };
+    let s = |s: &str| s.to_string();
+    let other = Tick::Listed(s("Has other ruby"));
+
+    let preview = review(cx, Box::new(RubyNamesInDocument)).expect("the places in this document");
+    assert_eq!(listed(cx, &preview), [(f.a.clone(), vec![(s("蒼穹《そら》を見た。蒼穹は青い。"), Tick::Own(true))])]);
+    win.press(cx, "escape");
+    assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_none()) && win.editor_focused(cx, 0));
+    assert_eq!(written(cx, &f.a), "蒼穹を見た。蒼穹は青い。", "nothing changes until the places are taken");
+
+    let preview = review(cx, Box::new(RubyNamesInManuscript)).expect("the places in the Manuscript");
+    assert_eq!(
+        listed(cx, &preview),
+        [
+            (f.a.clone(), vec![(s("蒼穹《そら》を見た。蒼穹は青い。"), Tick::Own(true))]),
+            (
+                f.b.clone(),
+                vec![
+                    (s("天《あま》の蒼穹。蒼穹だ。"), Tick::Own(true)),
+                    (s("天の｜蒼穹《あおぞら》。蒼穹だ。"), other.clone()),
+                    (s("天の蒼穹。蒼穹《そら》だ。"), Tick::Own(true)),
+                ]
+            ),
+        ],
+        "the first place of each name in each document, and one with other ruby listed"
+    );
+    preview.update(cx, |p, cx| p.set_line(1, 2, false, cx));
+    win.press(cx, "enter");
+    assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_none()));
+    assert_eq!(written(cx, &f.a), "｜蒼穹《そら》を見た。蒼穹は青い。", "the open document");
+    assert_eq!(written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。蒼穹だ。", "the closed one, but not the place left out");
+    assert!(win.notice_texts(cx).contains(&s("Added ruby to 2 places in 2 documents")));
+
+    let preview = review(cx, Box::new(RubyNamesInManuscript)).expect("the place left out");
+    let only_b = |(id, _): &(ItemId, Vec<(String, Tick)>)| *id == f.b;
+    assert!(listed(cx, &preview).iter().all(only_b));
+    win.press(cx, "enter");
+    assert_eq!(written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。｜蒼穹《そら》だ。");
+
+    let preview = review(cx, Box::new(RubyNamesInManuscript)).expect("the place with other ruby, still listed");
+    assert_eq!(listed(cx, &preview), [(f.b.clone(), vec![(s("天の｜蒼穹《あおぞら》。蒼穹だ。"), other)])]);
+    win.press(cx, "enter");
+    assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_some()), "nothing to take");
+    win.press(cx, "escape");
+    assert_eq!(written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。｜蒼穹《そら》だ。", "the third time changes nothing");
+
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    assert_eq!(written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。蒼穹だ。", "the tree's undo takes back one review's ruby");
     win.close(cx);
 }
 

@@ -216,7 +216,7 @@ impl Workspace {
                 .filter_map(|t| {
                     let plan = rsearch::plan_replace(&matcher, &t.texts(), &fields, &with);
                     let title = p.item(&t.id).map(|it| display_title(it, lang))?;
-                    (!plan.lines.is_empty()).then(|| PreviewItem { id: t.id.clone(), title, plan, checked: true })
+                    (!plan.lines.is_empty()).then(|| PreviewItem::whole(t.id.clone(), title, &plan))
                 })
                 .collect()
         };
