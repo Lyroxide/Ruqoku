@@ -40,7 +40,7 @@ In Claude Code, `.claude/hooks/cargo-guard.py` enforces rules 4 and 5. Other age
 
 Tests can't show layout, vertical text or how an interaction feels. Finish any change a user can see by trying it in the app: launch it, use the path you changed, and read a screenshot of the result. If you couldn't, say why in your report. "The tests pass" doesn't mean the change works.
 
-`scripts/app` runs `target/debug/ruqoku` with its settings and state in a scratch folder, so it never touches the user's own Ruqoku. It drives the window through Hyprland on workspace 4 and doesn't take focus. It refuses a binary older than the sources, so run `cargo test --workspace` first.
+`scripts/app` runs `target/debug/ruqoku` with its settings and state in a scratch folder, so it never touches the user's own Ruqoku. It drives the window through Hyprland on workspace 4, floated at 1520 by 990, and doesn't take focus. `shot` captures the window itself with `grim -T`, so other windows on the workspace never show in it. It refuses a binary older than the sources, so run `cargo test --workspace` first.
 
 ```sh
 scripts/app start                # the sample project: an episode with ruby and emphasis, and a 100,000-character 長編
