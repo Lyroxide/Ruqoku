@@ -389,6 +389,8 @@ pub struct AppSettings {
     pub show_invisibles: bool,
     /// Draw faint boxes for full-width spaces only.
     pub show_fullwidth_spaces: bool,
+    /// Underline the names of the project's name pages in the prose.
+    pub underline_names: bool,
     pub strictness: Strictness,
     pub hanging: bool,
     pub tcy: Tcy,
@@ -441,6 +443,7 @@ impl Default for AppSettings {
             typewriter_scrolling: false,
             show_invisibles: false,
             show_fullwidth_spaces: false,
+            underline_names: true,
             strictness: Strictness::Strict,
             hanging: true,
             tcy: Tcy::TwoDigits,
@@ -583,6 +586,7 @@ mod tests {
         s2.typewriter_scrolling = true;
         s2.show_invisibles = true;
         s2.show_fullwidth_spaces = true;
+        s2.underline_names = false;
         s2.tree_label = TreeLabel::Tint;
         s2.tree_badge = TreeBadge::Chars;
         s2.continuous_titles = false;
@@ -606,6 +610,7 @@ mod tests {
         assert!(text.contains("font = \"system:ヒラギノ角ゴシック::W3\""), "{text}");
         assert!(text.contains("show_invisibles = true"), "{text}");
         assert!(text.contains("show_fullwidth_spaces = true"), "{text}");
+        assert!(text.contains("underline_names = false"), "{text}");
         assert!(text.contains("tree_badge = \"chars\""), "{text}");
         assert!(text.contains("continuous_boundary = \"space\""), "{text}");
         assert!(text.contains("cards_label = \"tint\""), "{text}");
@@ -640,6 +645,7 @@ mod tests {
         assert_eq!(s4.cards_label, CardLabel::Stripe);
         assert_eq!(s4.cards_direction, GridDirection::LeftToRight);
         assert!(!s4.show_invisibles && !s4.show_fullwidth_spaces);
+        assert!(s4.underline_names, "names are underlined unless the writer said otherwise");
         std::fs::write(&p, "this = = no").unwrap();
         let (s5, err) = AppSettings::load_from(&p);
         assert!(err.is_some());
