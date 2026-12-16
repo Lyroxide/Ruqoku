@@ -339,9 +339,9 @@ impl Pane {
                     .toggled(on)
                     // Inked when on and a step back when off, as segments are.
                     .text_color(if on { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
-                    .tooltip(lang.t(tip))
                     .accessibility_label(lang.t(tip))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
+                    .tip(lang.t(tip))
             };
         let options = div()
             .flex()
@@ -369,9 +369,9 @@ impl Pane {
                     .selected(bar.within)
                     .toggled(bar.within)
                     .text_color(if bar.within { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
-                    .tooltip(lang.t("find.within"))
                     .accessibility_label(lang.t("find.within"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_within(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_within(cx)))
+                    .tip(lang.t("find.within")),
             );
         let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
             widgets::bar_icon(id)

@@ -1,4 +1,4 @@
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -429,7 +429,7 @@ impl Render for CompareView {
                 ]
             }
         };
-        let restores: Vec<Button> = restores
+        let restores: Vec<widgets::KeyTip> = restores
             .into_iter()
             .map(|(id, label, tip, side)| {
                 widgets::button(id)
@@ -438,8 +438,8 @@ impl Render for CompareView {
                     .small()
                     .icon(IconName::Undo2)
                     .label(label)
-                    .tooltip(tip)
                     .on_click(cx.listener(move |this, _, _, cx| this.restore(side, cx)))
+                    .tip(tip)
             })
             .collect();
         let header = header

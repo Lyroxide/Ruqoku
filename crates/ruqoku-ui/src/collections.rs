@@ -954,42 +954,42 @@ impl CollectionsPanel {
                 widgets::trailing_icons(widgets::icon_run())
                     .child(
                         crate::widgets::bar_icon("col-open-continuous")
-                            .icon_tip(gpui_kit::assets::IconName::Files, lang.t("tree.open_continuous"))
                             .disabled(count == 0)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(CollectionsEvent::OpenCollection {
                                     collection: col_cont.clone(),
                                     view: Some(ViewKind::Continuous),
                                 });
-                            })),
+                            }))
+                            .icon_tip(gpui_kit::assets::IconName::Files, lang.t("tree.open_continuous")),
                     )
                     .child(
                         crate::widgets::bar_icon("col-open-cards")
-                            .icon_tip(gpui_kit::assets::IconName::LayoutGrid, lang.t("tree.open_cards"))
                             .disabled(count == 0)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(CollectionsEvent::OpenCollection {
                                     collection: col_cards.clone(),
                                     view: Some(ViewKind::Cards),
                                 });
-                            })),
+                            }))
+                            .icon_tip(gpui_kit::assets::IconName::LayoutGrid, lang.t("tree.open_cards")),
                     )
                     .child(
                         crate::widgets::bar_icon("col-open-outline")
-                            .icon_tip(gpui_kit::assets::IconName::ListTree, lang.t("tree.open_outline"))
                             .disabled(count == 0)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(CollectionsEvent::OpenCollection {
                                     collection: col_outline.clone(),
                                     view: Some(ViewKind::Outline),
                                 });
-                            })),
+                            }))
+                            .icon_tip(gpui_kit::assets::IconName::ListTree, lang.t("tree.open_outline")),
                     )
                     .when_some(edit_id, |d, id| {
                         d.child(
                             crate::widgets::bar_icon("col-edit-current")
-                                .icon_tip(IconName::Settings, lang.t("collection.edit"))
-                                .on_click(cx.listener(move |this, _, window, cx| this.start_edit(&id, window, cx))),
+                                .on_click(cx.listener(move |this, _, window, cx| this.start_edit(&id, window, cx)))
+                                .icon_tip(IconName::Settings, lang.t("collection.edit")),
                         )
                     }),
             )
@@ -1213,18 +1213,24 @@ impl Render for CollectionsPanel {
         let weak = cx.entity().downgrade();
         let new_manual_label = lang.t("collection.new_manual");
         let new_rules_label = lang.t("collection.new_rules");
-        let new_collection = crate::widgets::bar_icon("col-new")
-            .icon_tip(IconName::Plus, lang.t("collection.new"))
-            .dropdown_menu(move |menu, _, _| {
-                let w1 = weak.clone();
-                let w2 = weak.clone();
-                menu.item(PopupMenuItem::new(new_manual_label.clone()).on_click(move |_, window, cx| {
-                    let _ = w1.update(cx, |this, cx| this.start_create_manual(window, cx));
-                }))
-                .item(PopupMenuItem::new(new_rules_label.clone()).on_click(move |_, window, cx| {
-                    let _ = w2.update(cx, |this, cx| this.start_create_rules(window, cx));
-                }))
-            });
+        let new_tip = lang.t("collection.new");
+        let new_collection = widgets::tip(
+            "col-new",
+            crate::widgets::bar_icon("col-new")
+                .icon(IconName::Plus)
+                .accessibility_label(new_tip.clone())
+                .dropdown_menu(move |menu, _, _| {
+                    let w1 = weak.clone();
+                    let w2 = weak.clone();
+                    menu.item(PopupMenuItem::new(new_manual_label.clone()).on_click(move |_, window, cx| {
+                        let _ = w1.update(cx, |this, cx| this.start_create_manual(window, cx));
+                    }))
+                    .item(PopupMenuItem::new(new_rules_label.clone()).on_click(move |_, window, cx| {
+                        let _ = w2.update(cx, |this, cx| this.start_create_rules(window, cx));
+                    }))
+                }),
+            new_tip,
+        );
 
         let heading = self.project_heading(new_collection, &c, cx);
         let editor = self.render_editor(&c, cx);
@@ -1778,8 +1784,8 @@ fn render_rule_row(
     let remove_btn = widgets::button(SharedString::from(format!("col-rule-del-{idx}")))
         .ghost()
         .small()
-        .icon_tip(IconName::Close, lang.t("collection.remove_rule"))
-        .on_click(cx.listener(move |this, _, _, cx| this.remove_rule_row(idx, cx)));
+        .on_click(cx.listener(move |this, _, _, cx| this.remove_rule_row(idx, cx)))
+        .icon_tip(IconName::Close, lang.t("collection.remove_rule"));
 
     let value_el: Option<AnyElement> = match value_control_kind(&current_field, current_op, manifest) {
         ValueKindControl::None => None,

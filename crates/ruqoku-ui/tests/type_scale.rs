@@ -96,3 +96,34 @@ fn the_chrome_makes_buttons_that_centre_their_labels() {
     }
     assert!(found.is_empty(), "buttons made without widgets::button:\n{}", found.join("\n"));
 }
+
+/// Every tooltip takes the interface's font and centred line metrics from
+/// `widgets::tooltip` / `widgets::tooltip_element`, so the chrome never calls
+/// GPUI Kit's `Tooltip::new` / `Tooltip::element` or `Button::tooltip` directly.
+#[test]
+fn the_chrome_makes_tooltips_that_use_the_interface_font_and_centre() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    for name in ["ruqoku-ui", "ruqoku-editor"] {
+        sources(&crates.join(name).join("src"), &mut files);
+    }
+    let mut found = Vec::new();
+    for file in &files {
+        let text = fs::read_to_string(file).unwrap();
+        let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let in_widgets = rel.ends_with("ruqoku-ui/src/widgets.rs");
+            if (code.contains("Tooltip::new(") || code.contains("Tooltip::element(")) && !in_widgets {
+                found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
+            }
+            if code.contains(".tooltip(") {
+                let via_helper = code.contains("widgets::tooltip(") || (in_widgets && code.contains("tooltip(tip"));
+                if !code.contains('|') || !via_helper {
+                    found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "tooltips made without widgets::tooltip / widgets::tip:\n{}", found.join("\n"));
+}

@@ -256,8 +256,8 @@ impl ShortcutEditor {
                     widgets::button(SharedString::from(format!("sc-{i}-del-{j}")))
                         .ghost()
                         .small()
-                        .icon_tip(IconName::Close, lang.t("shortcuts.remove"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove(row, &ks, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove(row, &ks, cx)))
+                        .icon_tip(IconName::Close, lang.t("shortcuts.remove")),
                 );
             }
             keys = keys.child(chip);
@@ -269,9 +269,9 @@ impl ShortcutEditor {
             widgets::button(SharedString::from(format!("sc-{i}-add")))
                 .ghost()
                 .large()
-                .icon_tip(IconName::Plus, lang.t("shortcuts.add"))
                 .disabled(locked)
                 .on_click(cx.listener(move |this, _, window, cx| this.record(Recording::Add(row), window, cx)))
+                .icon_tip(IconName::Plus, lang.t("shortcuts.add"))
                 .into_any_element()
         };
         div()
@@ -294,8 +294,8 @@ impl ShortcutEditor {
                     widgets::button(SharedString::from(format!("sc-{i}-reset")))
                         .ghost()
                         .large()
-                        .icon_tip(IconName::Undo, lang.t("shortcuts.reset"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.reset(row, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.reset(row, cx)))
+                        .icon_tip(IconName::Undo, lang.t("shortcuts.reset")),
                 )
             }))
             .into_any_element()
@@ -368,8 +368,8 @@ impl Render for ShortcutEditor {
                     widgets::button("sc-clear-keys")
                         .ghost()
                         .large()
-                        .icon_tip(IconName::Close, lang.t("shortcuts.clear_keys"))
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_search_keys(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_search_keys(cx)))
+                        .icon_tip(IconName::Close, lang.t("shortcuts.clear_keys")),
                 )
                 .into_any_element(),
             None if self.recording == Some(Recording::Search) => {

@@ -692,9 +692,9 @@ impl Render for SearchPanel {
                 .toggled(on)
                 // Inked when on and a step back when off, as segments are.
                 .text_color(if on { c.panel_ink() } else { c.muted })
-                .tooltip(lang.t(tip))
                 .accessibility_label(lang.t(tip))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
+                .tip(lang.t(tip))
         };
         let options = div()
             .flex()
@@ -768,15 +768,15 @@ impl Render for SearchPanel {
                     .gap_1()
                     .child(
                         crate::widgets::bar_icon("search-toggle-replace")
-                            .icon_tip(
-                                if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
-                                lang.t("find.show_replace"),
-                            )
                             .toggled(replacing)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.replacing = !this.replacing;
                                 cx.notify();
-                            })),
+                            }))
+                            .icon_tip(
+                                if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
+                                lang.t("find.show_replace"),
+                            ),
                     )
                     .child(
                         div().flex_1().min_w_0().child(
@@ -797,9 +797,9 @@ impl Render for SearchPanel {
                         .child(div().flex_1().min_w_0().child(Input::new(&self.with).small()))
                         .child(
                             crate::widgets::bar_icon("search-replace-all")
-                                .icon_tip(IconName::Replace, lang.t("search.replace_all"))
                                 .disabled(!can_replace)
-                                .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.replace(cx)))
+                                .icon_tip(IconName::Replace, lang.t("search.replace_all")),
                         ),
                 )
             })
@@ -823,11 +823,14 @@ impl Render for SearchPanel {
                             widgets::readout("search-status", s, bad).min_w_0().truncate().ui_small().text_color(tone),
                         )
                         .when(can_save, |row| {
-                            row.child(
+                            let tip = lang.t("search.save_as_collection");
+                            row.child(widgets::tip(
+                                "search-save-collection",
                                 widgets::button("search-save-collection")
                                     .ghost()
                                     .small()
-                                    .icon_tip(gpui_kit::assets::IconName::Bookmark, lang.t("search.save_as_collection"))
+                                    .icon(gpui_kit::assets::IconName::Bookmark)
+                                    .accessibility_label(tip.clone())
                                     .dropdown_menu(move |menu, _, _| {
                                         let w1 = weak.clone();
                                         let w2 = weak.clone();
@@ -848,7 +851,8 @@ impl Render for SearchPanel {
                                             }),
                                         )
                                     }),
-                            )
+                                tip,
+                            ))
                         }),
                 )
             });

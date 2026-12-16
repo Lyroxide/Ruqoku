@@ -666,31 +666,35 @@ impl Render for ExportDialog {
         let current_line = self.choice.opts.separator_line.clone();
         let none_label = lang.t("meta.none");
         let weak = cx.entity().downgrade();
-        let presets = widgets::button("export-line-presets")
-            .ghost()
-            .small()
-            // As wide as its chevron, so the chevron stands where the
-            // dropdowns' carets above it do.
-            .px_0()
-            .w(px(14.0))
-            .icon(IconName::ChevronDown)
-            .accessibility_label(lang.t("export.line_presets"))
-            .tooltip(lang.t("export.line_presets"))
-            .dropdown_menu(move |mut menu, _, _| {
-                for line in SEPARATOR_PRESETS {
-                    let label = if line.is_empty() { none_label.clone() } else { line.to_string() };
-                    let w = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(current_line == line).on_click(
-                        move |_, window, cx| {
-                            let _ = w.update(cx, |this, cx| {
-                                this.separator.update(cx, |s, cx| s.set_value(line, window, cx));
-                                this.choose(cx, |c| c.opts.separator_line = line.to_string());
-                            });
-                        },
-                    ));
-                }
-                menu
-            });
+        let presets_tip = lang.t("export.line_presets");
+        let presets = widgets::tip(
+            "export-line-presets",
+            widgets::button("export-line-presets")
+                .ghost()
+                .small()
+                // As wide as its chevron, so the chevron stands where the
+                // dropdowns' carets above it do.
+                .px_0()
+                .w(px(14.0))
+                .icon(IconName::ChevronDown)
+                .accessibility_label(presets_tip.clone())
+                .dropdown_menu(move |mut menu, _, _| {
+                    for line in SEPARATOR_PRESETS {
+                        let label = if line.is_empty() { none_label.clone() } else { line.to_string() };
+                        let w = weak.clone();
+                        menu = menu.item(PopupMenuItem::new(label).checked(current_line == line).on_click(
+                            move |_, window, cx| {
+                                let _ = w.update(cx, |this, cx| {
+                                    this.separator.update(cx, |s, cx| s.set_value(line, window, cx));
+                                    this.choose(cx, |c| c.opts.separator_line = line.to_string());
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                }),
+            presets_tip,
+        );
         let separator_line =
             Input::new(&self.separator).small().aria_label(lang.t("export.line")).suffix(presets).into_any_element();
         // Line endings and encoding are for the odd site or tool that needs
@@ -780,7 +784,7 @@ impl Render for ExportDialog {
             .child(widgets::header(
                 &c,
                 lang.t("cmd.export"),
-                widgets::close_button("export-close", cx).on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
+                widgets::close_button("export-close", cx, cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
             ))
             // The settings, and beside them what they make: the files and
             // the chosen one's opening, as tall as the settings, so the text

@@ -1052,7 +1052,6 @@ impl Inspector {
                 .min_w_0()
                 .px_1()
                 .accessibility_label(format!("{name}: {text}"))
-                .tooltip(name.clone())
                 .child(
                     div()
                         .flex()
@@ -1074,31 +1073,43 @@ impl Inspector {
             .border_color(dot.unwrap_or(c.muted))
             .when_some(dot, |d, color| d.bg(color));
         let label_field = field("insp-label", &m.label_title, text, mark.into_any_element());
-        let label_menu = label_field.dropdown_menu(move |menu, _, _| {
-            widgets::value_menu(
-                menu,
-                &none1,
-                &labels,
-                widgets::MenuCheck::from_shared(label_now.as_ref()),
-                MetaChange::Label,
-                pick1.clone(),
-            )
-        });
+        let label_menu = widgets::tip(
+            "insp-label",
+            label_field.dropdown_menu(move |menu, _, _| {
+                widgets::value_menu(
+                    menu,
+                    &none1,
+                    &labels,
+                    widgets::MenuCheck::from_shared(label_now.as_ref()),
+                    MetaChange::Label,
+                    pick1.clone(),
+                )
+            }),
+            m.label_title.clone(),
+        )
+        .w_full()
+        .min_w_0();
         let (pick2, none2) = (pick.clone(), none.clone());
         let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
         let (text, rank) = status.unwrap_or_else(|| (m.status_title.clone(), None));
         let mark = widgets::status_mark(&c, rank.unwrap_or(0), m.statuses.len(), px(13.0));
         let status_field = field("insp-status", &m.status_title, text, mark.into_any_element());
-        let status_menu = status_field.dropdown_menu(move |menu, _, _| {
-            widgets::value_menu(
-                menu,
-                &none2,
-                &statuses,
-                widgets::MenuCheck::from_shared(status_now.as_ref()),
-                MetaChange::Status,
-                pick2.clone(),
-            )
-        });
+        let status_menu = widgets::tip(
+            "insp-status",
+            status_field.dropdown_menu(move |menu, _, _| {
+                widgets::value_menu(
+                    menu,
+                    &none2,
+                    &statuses,
+                    widgets::MenuCheck::from_shared(status_now.as_ref()),
+                    MetaChange::Status,
+                    pick2.clone(),
+                )
+            }),
+            m.status_title.clone(),
+        )
+        .w_full()
+        .min_w_0();
         let common: Vec<String> =
             items[0].keywords.iter().filter(|k| items.iter().all(|it| it.keywords.contains(k))).cloned().collect();
         let some_differ = items.iter().any(|it| it.keywords.iter().any(|k| !common.contains(k)));
@@ -1128,10 +1139,10 @@ impl Inspector {
                         widgets::button(SharedString::from(format!("kw-x-{k}")))
                             .ghost()
                             .small()
-                            .icon_tip(IconName::Close, lang.t("inspector.remove_keyword"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_meta(MetaChange::RemoveKeyword(id.clone()), cx)
-                            })),
+                            }))
+                            .icon_tip(IconName::Close, lang.t("inspector.remove_keyword")),
                     ),
             );
         }
@@ -1222,10 +1233,10 @@ impl Inspector {
                                 .ghost()
                                 .small()
                                 .selected(picker_open)
-                                .icon_tip(IconName::Calendar, lang.t("date.pick"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_date_picker(f_btn.clone(), selected_day, cx);
-                                })),
+                                }))
+                                .icon_tip(IconName::Calendar, lang.t("date.pick")),
                         )
                         .into_any_element();
                     custom_rows.push(metadata_row(row_id, field.name.clone(), elem, &c).into_any_element());
@@ -1588,31 +1599,31 @@ impl Inspector {
                                             .debug_selector(move || format!("snap-compare-{i}"))
                                             .ghost()
                                             .small()
-                                            .icon_tip(IconName::Eye, lang.t("inspector.compare"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.compare(Versions::against_current(compared.clone()), cx)
-                                            })),
+                                            }))
+                                            .icon_tip(IconName::Eye, lang.t("inspector.compare")),
                                     )
                                     .child(
                                         widgets::button(SharedString::from(format!("snap-r-{}", s.id.as_str())))
                                             .ghost()
                                             .small()
-                                            .icon_tip(IconName::Undo2, lang.t("inspector.restore"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 if let Some(id) = this.one().cloned() {
                                                     this.restore_snapshot(id, r_id.clone(), window, cx)
                                                 }
-                                            })),
+                                            }))
+                                            .icon_tip(IconName::Undo2, lang.t("inspector.restore")),
                                     )
                                     .child(
                                         widgets::button(SharedString::from(format!("snap-d-{}", s.id.as_str())))
                                             .debug_selector(move || format!("snap-delete-{i}"))
                                             .ghost()
                                             .small()
-                                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.delete_snapshot(d_id.clone(), window, cx)
-                                            })),
+                                            }))
+                                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete")),
                                     ),
                             ),
                     ),

@@ -199,8 +199,8 @@ impl Render for Notices {
                             widgets::button(SharedString::from(format!("notice-x-{id}")))
                                 .ghost()
                                 .small()
-                                .icon_tip(IconName::Close, dismiss.clone())
-                                .on_click(cx.listener(move |n, _, _, cx| n.dismiss(id, cx))),
+                                .on_click(cx.listener(move |n, _, _, cx| n.dismiss(id, cx)))
+                                .icon_tip(IconName::Close, dismiss.clone()),
                         ),
                 );
             let mut detail = div()

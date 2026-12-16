@@ -8,7 +8,6 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
@@ -1039,8 +1038,8 @@ impl SettingsPage {
         widgets::button(SharedString::from(format!("{id}-reset")))
             .ghost()
             .large()
-            .icon_tip(IconName::Undo, cx.t("settings.reset"))
             .on_click(cx.listener(move |this, _, window, cx| on_reset(this, window, cx)))
+            .icon_tip(IconName::Undo, cx.t("settings.reset"))
             .into_any_element()
     }
 
@@ -1168,9 +1167,9 @@ impl SettingsPage {
                     .large()
                     .ghost()
                     .size(scale::PAGE_SEGMENT)
-                    .icon_tip(IconName::Minus, lang.t_args("settings.decrease", &[("name", name)]))
                     .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, _, cx| on(this, -1, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| on(this, -1, cx)))
+                    .icon_tip(IconName::Minus, lang.t_args("settings.decrease", &[("name", name)])),
             )
             .child(
                 div()
@@ -1196,9 +1195,9 @@ impl SettingsPage {
                     .large()
                     .ghost()
                     .size(scale::PAGE_SEGMENT)
-                    .icon_tip(IconName::Plus, lang.t_args("settings.increase", &[("name", name)]))
                     .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, _, cx| on2(this, 1, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| on2(this, 1, cx)))
+                    .icon_tip(IconName::Plus, lang.t_args("settings.increase", &[("name", name)])),
             )
             .into_any_element()
     }
@@ -2635,7 +2634,7 @@ impl SettingsPage {
                     .when(!sel, |d| d.hover(|d| d.bg(c.hover).text_color(c.fg)))
                     .child(k.icon())
                     .when(named, |d| d.child(label))
-                    .when(!named, |d| d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
+                    .when(!named, |d| d.tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx)))
                     .on_click(cx.listener(move |this, _, window, cx| this.show(k, window, cx))),
             );
         }

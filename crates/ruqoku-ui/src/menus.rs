@@ -355,7 +355,7 @@ mod popup {
 
     use super::{Entry, TOP_MENUS};
     use crate::actions::OpenRecentProject;
-    use crate::widgets::{self, IconButton};
+    use crate::widgets;
 
     pub(super) fn menu_button(cx: &App) -> AnyElement {
         let tip = cx.t("menu.app");
@@ -364,10 +364,12 @@ mod popup {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .child(
+            .child(widgets::tip(
+                "tb-menu",
                 widgets::bar_icon("tb-menu")
                     .debug_selector(|| "menu-bar-compact".into())
-                    .icon_tip(IconName::Menu, tip)
+                    .icon(IconName::Menu)
+                    .accessibility_label(tip.clone())
                     .dropdown_menu(|mut menu, window, cx| {
                         let context = window.focused(cx);
                         if let Some(prev) = context.clone() {
@@ -383,7 +385,8 @@ mod popup {
                         }
                         menu
                     }),
-            )
+                tip,
+            ))
             .into_any_element()
     }
 

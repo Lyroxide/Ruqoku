@@ -2,7 +2,6 @@ use std::ops::Range;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Escape;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -211,7 +210,7 @@ impl HistoryDialog {
                 .flex_col()
                 .rounded(px(2.0))
                 .hover(|s| s.bg(c.hover))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
                 .child(
                     div().h(px(above)).flex().flex_col().justify_end().child(div().h(px(up)).rounded(px(2.0)).bg(fill)),
                 )
@@ -336,7 +335,7 @@ impl HistoryDialog {
                     .id(("history-day", w * 7 + r))
                     .role(Role::ListItem)
                     .aria_label(name)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
                     .into_any_element()
             });
             div().flex().flex_col().gap(px(GAP)).children(cells)
@@ -559,8 +558,11 @@ impl Render for HistoryDialog {
                 widgets::header(
                     &c,
                     lang.t("cmd.open_writing_history"),
-                    widgets::close_button("history-close", cx)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close))),
+                    widgets::close_button(
+                        "history-close",
+                        cx,
+                        cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close)),
+                    ),
                 )
                 .flex_none(),
             )

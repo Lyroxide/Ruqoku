@@ -37,8 +37,51 @@ pub fn button(id: impl Into<ElementId>) -> Button {
     Button::new(id).line_height(px(18.0))
 }
 
+/// A tooltip in the interface's font, with its text centred vertically.
+/// GPUI Kit's default tooltip uses `py_0p5` over GPUI's golden-ratio line
+/// height (`23 px` at `14 px` text), leaving an odd 27 px inside the border
+/// that sets Japanese a pixel low — and native GPUI tooltips lay out outside
+/// `Root`, so they need the interface font explicitly too. On a 20 px line
+/// with 3 px padding above and below, the interior is 26 px (even) for plain
+/// tips and key-cap tips alike, centring Japanese labels, Latin labels and
+/// 20 px key caps with equal rows above and below.
+pub fn tooltip(text: impl Into<SharedString>, cx: &App) -> Tooltip {
+    style_tooltip(Tooltip::new(text.into()), cx)
+}
+
+pub fn tooltip_element<E, F>(builder: F, cx: &App) -> Tooltip
+where
+    E: IntoElement,
+    F: Fn(&mut Window, &mut App) -> E + 'static,
+{
+    style_tooltip(Tooltip::element(builder), cx)
+}
+
+fn style_tooltip(tip: Tooltip, cx: &App) -> Tooltip {
+    tip.font(crate::app::interface_font(cx)).py(px(3.0)).line_height(px(20.0))
+}
+
+/// Wraps any trigger element in a styled tooltip drawn by [`tooltip_element`].
+pub fn tip(id: impl Into<ElementId>, trigger: impl IntoElement, label: impl Into<SharedString>) -> KeyTip {
+    let id = id.into();
+    KeyTip {
+        id: ElementId::Name(format!("{id}-tip").into()),
+        trigger: trigger.into_any_element(),
+        label: label.into(),
+        keys: None,
+        platform: Platform::Other,
+        style: StyleRefinement::default(),
+    }
+}
+
 pub trait IconButton {
-    fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> Self;
+    /// An icon button with a centred tooltip in the interface font. Ends the
+    /// chain, so set everything else on the button first.
+    fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> KeyTip;
+
+    /// Wraps `self` in a centred tooltip in the interface font. Ends the
+    /// chain, so set everything else on the button first.
+    fn tip(self, tip: impl Into<SharedString>) -> KeyTip;
 
     /// An icon button for a command: its tooltip names the command and shows
     /// the command's live shortcut as key caps. It ends the chain, so set
@@ -51,9 +94,22 @@ pub trait IconButton {
 }
 
 impl IconButton for Button {
-    fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> Self {
+    fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> KeyTip {
         let tip = tip.into();
-        self.icon(icon.into()).tooltip(tip.clone()).accessibility_label(tip)
+        self.icon(icon.into()).accessibility_label(tip.clone()).tip(tip)
+    }
+
+    fn tip(mut self, tip: impl Into<SharedString>) -> KeyTip {
+        let label = tip.into();
+        let id = self.interactivity().element_id.clone().unwrap_or_else(|| ElementId::Name(label.clone()));
+        KeyTip {
+            id: ElementId::Name(format!("{id}-tip").into()),
+            trigger: self.into_any_element(),
+            label,
+            keys: None,
+            platform: Platform::Other,
+            style: StyleRefinement::default(),
+        }
     }
 
     fn icon_key_tip(self, icon: impl Into<Icon>, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip {
@@ -74,6 +130,7 @@ impl IconButton for Button {
             label,
             keys: shortcut(cx, cmd_id),
             platform: key_platform(cx),
+            style: StyleRefinement::default(),
         }
     }
 }
@@ -293,6 +350,13 @@ pub struct KeyTip {
     label: SharedString,
     keys: Option<Keys>,
     platform: Platform,
+    style: StyleRefinement,
+}
+
+impl Styled for KeyTip {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
 }
 
 #[derive(Default)]
@@ -357,30 +421,39 @@ impl RenderOnce for KeyTip {
         };
         let tip = shown.then(|| {
             let (label, keys, platform) = (self.label, self.keys, self.platform);
-            let view = Tooltip::element(move |_, cx| {
-                let c = crate::theme::chrome(cx);
-                div()
-                    .debug_selector(|| "key-tip".into())
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(label.clone())
-                    .when_some(keys.as_ref(), |d, k| d.child(key_caps(k, platform, &c)))
-            })
+            let selector = if keys.is_some() { "key-tip" } else { "ui-tip" };
+            let view = tooltip_element(
+                move |_, cx| {
+                    let c = crate::theme::chrome(cx);
+                    div()
+                        .debug_selector(move || selector.into())
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(label.clone())
+                        .when_some(keys.as_ref(), |d, k| d.child(key_caps(k, platform, &c)))
+                },
+                cx,
+            )
             .build(window, cx);
             // Over popups, as GPUI Kit's tooltips are.
             deferred(TooltipPositioner::new(bounds).child(view)).with_priority(200)
         });
         let (measure, hover, press) = (state.clone(), state.clone(), state);
         let selector = self.id.to_string();
-        div()
+        let mut wrapper = div()
             .debug_selector(move || selector)
             .flex()
             .flex_none()
             .child(self.trigger)
             .on_children_prepainted(move |b, _, cx| {
                 if let Some(b) = b.first() {
-                    measure.update(cx, |s, _| s.bounds = *b);
+                    measure.update(cx, |s, cx| {
+                        if s.shown && s.bounds.size.width > px(0.0) && s.bounds != *b {
+                            s.hide(cx);
+                        }
+                        s.bounds = *b;
+                    });
                 }
             })
             .id(self.id)
@@ -391,7 +464,9 @@ impl RenderOnce for KeyTip {
                     s.hide(cx);
                 })
             })
-            .children(tip)
+            .children(tip);
+        gpui_kit::Refineable::refine(wrapper.style(), &self.style);
+        wrapper
     }
 }
 
@@ -486,7 +561,7 @@ pub fn strong<E: Styled>(e: E) -> E {
 
 /// A dialog's title bar, with `close` (a [`close_button`]) at its end. The
 /// command that opened it may end in an ellipsis; the title doesn't.
-pub fn header(c: &Chrome, title: String, close: Button) -> Div {
+pub fn header(c: &Chrome, title: String, close: impl IntoElement) -> Div {
     let title = title.trim_end_matches(['…', '.']).to_string();
     div()
         .pl_4()
@@ -737,7 +812,7 @@ fn window_control(
         .text_color(c.fg)
         .hover(move |s| s.bg(hover).text_color(glyph))
         .active(move |s| s.bg(pressed).text_color(glyph))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(move |window, cx| tooltip(tip.clone(), cx).build(window, cx))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
@@ -756,8 +831,12 @@ pub fn title_bar_title(text: impl Into<SharedString>) -> Div {
 }
 
 /// The × in a dialog's title bar; give it the dialog's cancel action.
-pub fn close_button(id: &'static str, cx: &App) -> Button {
-    bar_icon(id).icon_tip(IconName::Close, cx.lang().t("common.close"))
+pub fn close_button(
+    id: &'static str,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> KeyTip {
+    bar_icon(id).on_click(on_click).icon_tip(IconName::Close, cx.lang().t("common.close"))
 }
 
 pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm: Button) -> Div {
@@ -895,14 +974,17 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
             let b = b.small().when(wide, |b| b.flex_auto()).px_2().min_w(px(30.0));
             segment(b.when(cells, |b| b.px_0().w(px(32.0))), sel, cx)
         };
-        d = d.child(
-            b.label(label)
-            .when_some(name, |b, name| b.tooltip(name.clone()).accessibility_label(name))
+        let btn = b
+            .label(label)
+            .when_some(name.clone(), |b, name| b.accessibility_label(name))
             .role(Role::RadioButton)
             .toggled(sel)
             .disabled(!enabled)
-            .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx))),
-        );
+            .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx)));
+        d = d.child(match name {
+            Some(name) => btn.tip(name).into_any_element(),
+            None => btn.into_any_element(),
+        });
     }
     d
 }
@@ -1015,8 +1097,8 @@ pub fn date_picker_panel(
             button(SharedString::from(format!("{prefix}-prev")))
                 .ghost()
                 .small()
-                .icon_tip(IconName::ChevronLeft, lang.t("date.prev_month"))
-                .on_click(move |_, window, cx| on_prev(-1, window, cx)),
+                .on_click(move |_, window, cx| on_prev(-1, window, cx))
+                .icon_tip(IconName::ChevronLeft, lang.t("date.prev_month")),
         )
         .child(
             div()
@@ -1030,8 +1112,8 @@ pub fn date_picker_panel(
             button(SharedString::from(format!("{prefix}-next")))
                 .ghost()
                 .small()
-                .icon_tip(IconName::ChevronRight, lang.t("date.next_month"))
-                .on_click(move |_, window, cx| on_next(1, window, cx)),
+                .on_click(move |_, window, cx| on_next(1, window, cx))
+                .icon_tip(IconName::ChevronRight, lang.t("date.next_month")),
         );
 
     let mut weekdays = div().flex().items_center().gap_0p5();

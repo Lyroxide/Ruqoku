@@ -8,7 +8,6 @@ use std::rc::Rc;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     AnimationExt, AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
@@ -2151,7 +2150,7 @@ impl Pane {
             .text_color(c.muted)
             .hover(move |d| d.bg(c.hover).text_color(c.accent_text))
             .cursor_grab()
-            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
             .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
             .child(Icon::from(AssetIcon::GripVertical).small());
         let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, enabled: bool, forward: bool, cx: &mut Context<Self>| {
@@ -2302,8 +2301,8 @@ impl Pane {
                         widgets::button("doc-locked")
                             .ghost()
                             .small()
-                            .icon_tip(AssetIcon::Lock, lang.t("doc.unlock_tip"))
-                            .on_click(cx.listener(|this, _, _, cx| this.unlock(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.unlock(cx)))
+                            .icon_tip(AssetIcon::Lock, lang.t("doc.unlock_tip")),
                     ),
                 )
             })
@@ -2334,56 +2333,61 @@ impl Pane {
         }
         .map(|label| (label, self.open_in_other));
         // As tall as the view switch beside it, so their hovers match.
-        let button = widgets::bar_icon("pane-menu");
-        button.icon_tip(IconName::Ellipsis, lang.t("pane.menu")).dropdown_menu(
-            move |menu, _, cx| {
-                let emit = |ev: PaneEvent| {
+        let tip = lang.t("pane.menu");
+        let button = widgets::bar_icon("pane-menu").icon(IconName::Ellipsis).accessibility_label(tip.clone());
+        widgets::tip(
+            "pane-menu",
+            button.dropdown_menu(
+                move |menu, _, cx| {
+                    let emit = |ev: PaneEvent| {
+                        let w = weak.clone();
+                        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                            let _ = w.update(cx, |_, cx| cx.emit(ev.clone()));
+                        }
+                    };
                     let w = weak.clone();
-                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                        let _ = w.update(cx, |_, cx| cx.emit(ev.clone()));
-                    }
-                };
-                let w = weak.clone();
-                let menu = match &open_other {
-                    Some((label, on)) => {
-                        let (w, on) = (weak.clone(), *on);
-                        menu.item(PopupMenuItem::new(label.clone()).checked(on).on_click(move |_, window, cx| {
-                            let _ = w.update(cx, |p, cx| {
-                                p.set_open_in_other(!on, cx);
-                                p.focus(window, cx);
-                            });
-                        }))
-                        .separator()
-                    }
-                    None => menu,
-                };
-                menu.item(
-                    widgets::menu_item(labels[0].clone(), "ruqoku::SplitRight", cx)
-                        .disabled(!can_split)
-                        .on_click(emit(PaneEvent::SplitRight)),
-                )
-                .item(
-                    widgets::menu_item(labels[1].clone(), "ruqoku::SplitDown", cx)
-                        .disabled(!can_split)
-                        .on_click(emit(PaneEvent::SplitDown)),
-                )
-                .item(
-                    widgets::menu_item(labels[2].clone(), "ruqoku::ToggleLockPane", cx)
-                        .checked(locked)
-                        .on_click(move |_, window, cx| {
-                            let _ = w.update(cx, |p, cx| {
-                                p.set_locked(!p.locked, cx);
-                                p.focus(window, cx);
-                            });
-                        }),
-                )
-                .separator()
-                .item(
-                    widgets::menu_item(labels[3].clone(), "ruqoku::ClosePane", cx)
-                        .disabled(!can_close)
-                        .on_click(emit(PaneEvent::Close)),
-                )
-            },
+                    let menu = match &open_other {
+                        Some((label, on)) => {
+                            let (w, on) = (weak.clone(), *on);
+                            menu.item(PopupMenuItem::new(label.clone()).checked(on).on_click(move |_, window, cx| {
+                                let _ = w.update(cx, |p, cx| {
+                                    p.set_open_in_other(!on, cx);
+                                    p.focus(window, cx);
+                                });
+                            }))
+                            .separator()
+                        }
+                        None => menu,
+                    };
+                    menu.item(
+                        widgets::menu_item(labels[0].clone(), "ruqoku::SplitRight", cx)
+                            .disabled(!can_split)
+                            .on_click(emit(PaneEvent::SplitRight)),
+                    )
+                    .item(
+                        widgets::menu_item(labels[1].clone(), "ruqoku::SplitDown", cx)
+                            .disabled(!can_split)
+                            .on_click(emit(PaneEvent::SplitDown)),
+                    )
+                    .item(
+                        widgets::menu_item(labels[2].clone(), "ruqoku::ToggleLockPane", cx)
+                            .checked(locked)
+                            .on_click(move |_, window, cx| {
+                                let _ = w.update(cx, |p, cx| {
+                                    p.set_locked(!p.locked, cx);
+                                    p.focus(window, cx);
+                                });
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        widgets::menu_item(labels[3].clone(), "ruqoku::ClosePane", cx)
+                            .disabled(!can_close)
+                            .on_click(emit(PaneEvent::Close)),
+                    )
+                },
+            ),
+            tip,
         )
     }
 
@@ -2465,7 +2469,7 @@ impl Pane {
         let fill = if c.dark { c.track } else { c.track.opacity(0.7) };
         let lit = crate::theme::over(widgets::segment_hover(&c), fill);
         let look = ButtonCustomVariant::new(cx).foreground(c.fg).hover_foreground(c.fg).hover(lit).active(lit);
-        widgets::button("pane-view")
+        let trigger = widgets::button("pane-view")
             .custom(look)
             .small()
             .h(scale::CONTROL)
@@ -2475,25 +2479,25 @@ impl Pane {
             .icon(icon)
             .when(self.bounds().size.width >= px(VIEW_NAME_WIDTH), |b| b.child(names))
             .accessibility_label(name)
-            .tooltip(lang.t("pane.view"))
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.check_side(gpui_kit::component::Side::Right);
-            for (kind, icon, name) in &views {
-                let (kind, w, target) = (*kind, weak.clone(), editor_target.clone());
-                let enabled = target.is_some() || kind != ViewKind::Editor;
-                menu = menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .icon(icon.clone())
-                        .checked(Some(kind) == current)
-                        .disabled(!enabled)
-                        .on_click(move |_, window, cx| {
-                            let _ = w.update(cx, |this, cx| this.choose_view(kind, target.as_ref(), window, cx));
-                        }),
-                );
-            }
-            menu
-        })
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.check_side(gpui_kit::component::Side::Right);
+                for (kind, icon, name) in &views {
+                    let (kind, w, target) = (*kind, weak.clone(), editor_target.clone());
+                    let enabled = target.is_some() || kind != ViewKind::Editor;
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .icon(icon.clone())
+                            .checked(Some(kind) == current)
+                            .disabled(!enabled)
+                            .on_click(move |_, window, cx| {
+                                let _ = w.update(cx, |this, cx| this.choose_view(kind, target.as_ref(), window, cx));
+                            }),
+                    );
+                }
+                menu
+            });
+        widgets::tip("pane-view", trigger, lang.t("pane.view"))
     }
 
     /// What picking `kind` in the view switch does from the current view;
@@ -2654,7 +2658,7 @@ impl Pane {
             .role(Role::Slider)
             .aria_label(width_label)
             .aria_value(width_value)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
             .relative()
             .w(px(84.0))
             .h(scale::CONTROL)
@@ -2723,56 +2727,59 @@ impl Pane {
         // value doesn't read as one more view beside the view switch. The
         // name sits inside the button, so the pair is one control under the
         // pointer and lines up with the tools beside it.
-        let options = widgets::tool("cards-options")
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .ui_body()
-                    .child(div().text_color(c.muted).child(lang.t("cards.arrangement_short")))
-                    .child(lang.t(current_arr.key())),
-            )
-            .dropdown_caret(true)
-            .tooltip(lang.t("cards.options"))
-            .accessibility_label(lang.t("cards.options"))
-            .dropdown_menu(move |mut menu, _, _| {
-                for (arr, label) in &arr_labels {
-                    let arr = *arr;
-                    let w = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(current_arr == arr)
-                            .on_click(move |_, _, cx| {
-                                let _ = w.update(cx, |p, cx| p.set_cards_arrangement(arr, cx));
-                            }),
-                    );
-                }
-                menu = menu.separator().label(aspect_heading.clone());
-                for aspect in CardAspect::ALL {
-                    let w = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(aspect.label())
-                            .checked(layout.aspect == aspect)
-                            .on_click(move |_, _, cx| {
-                                let _ = w.update(cx, |p, cx| p.update_cards_layout(|l| l.aspect = aspect, cx));
-                            }),
-                    );
-                }
-                menu = menu.separator().label(spacing_heading.clone());
-                for (spacing, label) in &spacing_labels {
-                    let sp = *spacing;
-                    let w = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(layout.spacing == sp)
-                            .on_click(move |_, _, cx| {
-                                let _ = w.update(cx, |p, cx| p.update_cards_layout(|l| l.spacing = sp, cx));
-                            }),
-                    );
-                }
-                menu
-            });
+        let options = widgets::tip(
+            "cards-options",
+            widgets::tool("cards-options")
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .ui_body()
+                        .child(div().text_color(c.muted).child(lang.t("cards.arrangement_short")))
+                        .child(lang.t(current_arr.key())),
+                )
+                .dropdown_caret(true)
+                .accessibility_label(lang.t("cards.options"))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (arr, label) in &arr_labels {
+                        let arr = *arr;
+                        let w = weak.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(current_arr == arr)
+                                .on_click(move |_, _, cx| {
+                                    let _ = w.update(cx, |p, cx| p.set_cards_arrangement(arr, cx));
+                                }),
+                        );
+                    }
+                    menu = menu.separator().label(aspect_heading.clone());
+                    for aspect in CardAspect::ALL {
+                        let w = weak.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(aspect.label())
+                                .checked(layout.aspect == aspect)
+                                .on_click(move |_, _, cx| {
+                                    let _ = w.update(cx, |p, cx| p.update_cards_layout(|l| l.aspect = aspect, cx));
+                                }),
+                        );
+                    }
+                    menu = menu.separator().label(spacing_heading.clone());
+                    for (spacing, label) in &spacing_labels {
+                        let sp = *spacing;
+                        let w = weak.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(layout.spacing == sp)
+                                .on_click(move |_, _, cx| {
+                                    let _ = w.update(cx, |p, cx| p.update_cards_layout(|l| l.spacing = sp, cx));
+                                }),
+                        );
+                    }
+                    menu
+                }),
+            lang.t("cards.options"),
+        );
 
         let mut left = div().flex().items_center().gap_2().child(options);
 
@@ -2805,79 +2812,85 @@ impl Pane {
 
                 // Named as the arrangement beside it is, its name muted
                 // inside the button.
-                let field_menu = widgets::tool("cards-lane-field")
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .ui_body()
-                            .child(div().text_color(c.muted).child(lang.t("cards.lane_field_short")))
-                            .child(active_field_title),
-                    )
-                    .dropdown_caret(true)
-                    .tooltip(lang.t("cards.lane_field"))
-                    .accessibility_label(lang.t("cards.lane_field"))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        let w1 = weak_field.clone();
-                        let w2 = weak_field.clone();
-                        let w3 = weak_field.clone();
-                        let seed_kws = all_kw_ids.clone();
-                        menu = menu
-                            .item(
-                                PopupMenuItem::new(label_title.clone())
-                                    .checked(active_field == LaneField::Label)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = w1.update(cx, |p, cx| {
-                                            p.update_cards_lanes(|l| l.field = LaneField::Label, cx);
-                                        });
-                                    }),
-                            )
-                            .item(
-                                PopupMenuItem::new(status_title.clone())
-                                    .checked(active_field == LaneField::Status)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = w2.update(cx, |p, cx| {
-                                            p.update_cards_lanes(|l| l.field = LaneField::Status, cx);
-                                        });
-                                    }),
-                            )
-                            .item(
-                                PopupMenuItem::new(keywords_title.clone())
-                                    .checked(active_field == LaneField::Keywords)
-                                    .on_click(move |_, _, cx| {
-                                        let seed = seed_kws.clone();
-                                        let _ = w3.update(cx, |p, cx| {
-                                            p.update_cards_lanes(
-                                                |l| {
-                                                    l.field = LaneField::Keywords;
-                                                    if l.keywords.is_empty() {
-                                                        l.keywords = seed;
-                                                    }
-                                                },
-                                                cx,
-                                            );
-                                        });
-                                    }),
-                            );
-                        if !choice_fields.is_empty() {
-                            menu = menu.separator();
-                            for (cf_id, cf_name) in &choice_fields {
-                                let id = cf_id.clone();
-                                let w = weak_field.clone();
-                                let is_active = matches!(&active_field, LaneField::Custom { id: cur } if cur == cf_id);
-                                menu = menu.item(
-                                    PopupMenuItem::new(cf_name.clone()).checked(is_active).on_click(move |_, _, cx| {
-                                        let id = id.clone();
-                                        let _ = w.update(cx, |p, cx| {
-                                            p.update_cards_lanes(|l| l.field = LaneField::Custom { id }, cx);
-                                        });
-                                    }),
+                let field_menu = widgets::tip(
+                    "cards-lane-field",
+                    widgets::tool("cards-lane-field")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .ui_body()
+                                .child(div().text_color(c.muted).child(lang.t("cards.lane_field_short")))
+                                .child(active_field_title),
+                        )
+                        .dropdown_caret(true)
+                        .accessibility_label(lang.t("cards.lane_field"))
+                        .dropdown_menu(move |mut menu, _, _| {
+                            let w1 = weak_field.clone();
+                            let w2 = weak_field.clone();
+                            let w3 = weak_field.clone();
+                            let seed_kws = all_kw_ids.clone();
+                            menu = menu
+                                .item(
+                                    PopupMenuItem::new(label_title.clone())
+                                        .checked(active_field == LaneField::Label)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = w1.update(cx, |p, cx| {
+                                                p.update_cards_lanes(|l| l.field = LaneField::Label, cx);
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new(status_title.clone())
+                                        .checked(active_field == LaneField::Status)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = w2.update(cx, |p, cx| {
+                                                p.update_cards_lanes(|l| l.field = LaneField::Status, cx);
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new(keywords_title.clone())
+                                        .checked(active_field == LaneField::Keywords)
+                                        .on_click(move |_, _, cx| {
+                                            let seed = seed_kws.clone();
+                                            let _ = w3.update(cx, |p, cx| {
+                                                p.update_cards_lanes(
+                                                    |l| {
+                                                        l.field = LaneField::Keywords;
+                                                        if l.keywords.is_empty() {
+                                                            l.keywords = seed;
+                                                        }
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                        }),
                                 );
+                            if !choice_fields.is_empty() {
+                                menu = menu.separator();
+                                for (cf_id, cf_name) in &choice_fields {
+                                    let id = cf_id.clone();
+                                    let w = weak_field.clone();
+                                    let is_active =
+                                        matches!(&active_field, LaneField::Custom { id: cur } if cur == cf_id);
+                                    menu = menu.item(
+                                        PopupMenuItem::new(cf_name.clone()).checked(is_active).on_click(
+                                            move |_, _, cx| {
+                                                let id = id.clone();
+                                                let _ = w.update(cx, |p, cx| {
+                                                    p.update_cards_lanes(|l| l.field = LaneField::Custom { id }, cx);
+                                                });
+                                            },
+                                        ),
+                                    );
+                                }
                             }
-                        }
-                        menu
-                    });
+                            menu
+                        }),
+                    lang.t("cards.lane_field"),
+                );
                 left = left.child(field_menu);
 
                 if sanitized.field == LaneField::Keywords {
@@ -2954,31 +2967,34 @@ impl Pane {
                             }),
                     )
                     .child(
-                        widgets::tool("cards-zoom-out").label("−")
-                            .tooltip(lang.t("cards.zoom_out"))
+                        widgets::tool("cards-zoom-out")
+                            .label("−")
                             .accessibility_label(lang.t("cards.zoom_out"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 v_out.update(cx, |v, cx| v.zoom_freeform(1.0 / 1.25, cx));
                                 this.focus(window, cx);
-                            })),
+                            }))
+                            .tip(lang.t("cards.zoom_out")),
                     )
                     .child(
-                        widgets::tool("cards-zoom-reset").label(format!("{pct}%"))
-                            .tooltip(lang.t("cards.zoom_reset"))
+                        widgets::tool("cards-zoom-reset")
+                            .label(format!("{pct}%"))
                             .accessibility_label(lang.t("cards.zoom_reset"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 v_reset.update(cx, |v, cx| v.reset_freeform_zoom(cx));
                                 this.focus(window, cx);
-                            })),
+                            }))
+                            .tip(lang.t("cards.zoom_reset")),
                     )
                     .child(
-                        widgets::tool("cards-zoom-in").label("+")
-                            .tooltip(lang.t("cards.zoom_in"))
+                        widgets::tool("cards-zoom-in")
+                            .label("+")
                             .accessibility_label(lang.t("cards.zoom_in"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 v_in.update(cx, |v, cx| v.zoom_freeform(1.25, cx));
                                 this.focus(window, cx);
-                            })),
+                            }))
+                            .tip(lang.t("cards.zoom_in")),
                     )
                     .child(
                         widgets::tool("cards-zoom-fit").label(lang.t("cards.zoom_fit"))

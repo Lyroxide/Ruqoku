@@ -443,10 +443,10 @@ impl CustomFieldSettings {
                     widgets::button(key("clear-color"))
                         .ghost()
                         .large()
-                        .icon_tip(IconName::Close, lang.t("settings.clear_colour"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.recolor_option(&f_clear, &o_clear, None, cx);
-                        })),
+                        }))
+                        .icon_tip(IconName::Close, lang.t("settings.clear_colour")),
                 );
         } else {
             let (f_set, o_set) = (field_id.to_string(), opt.id.clone());
@@ -454,10 +454,10 @@ impl CustomFieldSettings {
                 widgets::button(key("set-color"))
                     .ghost()
                     .large()
-                    .icon_tip(IconName::Palette, lang.t("settings.set_colour"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_default_option_color(&f_set, &o_set, cx);
-                    })),
+                    }))
+                    .icon_tip(IconName::Palette, lang.t("settings.set_colour")),
             );
         }
 
@@ -478,26 +478,26 @@ impl CustomFieldSettings {
                         widgets::button(key("up"))
                             .ghost()
                             .large()
-                            .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
                             .disabled(index == 0)
-                            .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_up, &o_up, -1, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_up, &o_up, -1, cx)))
+                            .icon_tip(IconName::ArrowUp, lang.t("settings.move_up")),
                     )
                     .child(
                         widgets::button(key("down"))
                             .ghost()
                             .large()
-                            .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
                             .disabled(index + 1 == options.len())
-                            .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_down, &o_down, 1, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_down, &o_down, 1, cx)))
+                            .icon_tip(IconName::ArrowDown, lang.t("settings.move_down")),
                     )
                     .child(
                         widgets::button(key("delete"))
                             .ghost()
                             .large()
-                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.delete_option(f_del.clone(), o_del.clone(), window, cx);
-                            })),
+                            }))
+                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete")),
                     ),
             );
 
@@ -546,26 +546,26 @@ impl CustomFieldSettings {
                         widgets::button(key("up"))
                             .ghost()
                             .large()
-                            .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
                             .disabled(index == 0)
-                            .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&up, -1, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&up, -1, cx)))
+                            .icon_tip(IconName::ArrowUp, lang.t("settings.move_up")),
                     )
                     .child(
                         widgets::button(key("down"))
                             .ghost()
                             .large()
-                            .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
                             .disabled(index + 1 == fields.len())
-                            .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&down, 1, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&down, 1, cx)))
+                            .icon_tip(IconName::ArrowDown, lang.t("settings.move_down")),
                     )
                     .child(
                         widgets::button(key("delete"))
                             .ghost()
                             .large()
-                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                             .on_click(
                                 cx.listener(move |this, _, window, cx| this.delete_field(del.clone(), window, cx)),
-                            ),
+                            )
+                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete")),
                     ),
             );
 

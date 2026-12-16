@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Bounds, DragMoveEvent, Empty, EntityId, ExternalPaths, MouseDownEvent, PathPromptOptions, Pixels, Point, canvas,
     fill, point, size,
@@ -66,6 +65,7 @@ impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         div()
+            .font(crate::app::interface_font(cx))
             .w(px(250.0))
             .p_3()
             .bg(c.card)
@@ -328,7 +328,7 @@ impl Inspector {
         grip.debug_selector(|| "memo-grip".into())
             .w(px(24.0))
             .flex_none()
-            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
             .on_drag(DragMemo { key, offset: Cell::default() }, move |drag, offset, _, cx| {
                 drag.offset.set(offset);
                 cx.new(|_| Preview(label.clone()))
@@ -339,26 +339,32 @@ impl Inspector {
     fn menu(&self, key: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let weak = cx.weak_entity();
-        widgets::button("memo-menu")
-            .ghost()
-            .small()
-            .icon_tip(gpui_kit::assets::IconName::EllipsisVertical, lang.t("inspector.memo_menu"))
-            .dropdown_menu(move |menu, _, _| {
-                let (attach, float, delete) = (weak.clone(), weak.clone(), weak.clone());
-                menu.item(PopupMenuItem::new(lang.t("inspector.attach")).on_click(move |_, _, cx| {
-                    let _ = attach.update(cx, |this, cx| this.choose_images(key, cx));
-                }))
-                .item(PopupMenuItem::new(lang.t("inspector.float_memo")).on_click(move |_, _, cx| {
-                    let _ = float.update(cx, |this, cx| {
-                        let shift = px(20.0 + (this.memos.floating.len() % 8) as f32 * 24.0);
-                        this.place_memo(key, Some(point(shift, shift)), cx);
-                    });
-                }))
-                .separator()
-                .item(PopupMenuItem::new(lang.t("inspector.delete")).on_click(move |_, w, cx| {
-                    let _ = delete.update(cx, |this, cx| this.delete_memo(key, w, cx));
-                }))
-            })
+        let tip = lang.t("inspector.memo_menu");
+        widgets::tip(
+            "memo-menu",
+            widgets::button("memo-menu")
+                .ghost()
+                .small()
+                .icon(gpui_kit::assets::IconName::EllipsisVertical)
+                .accessibility_label(tip.clone())
+                .dropdown_menu(move |menu, _, _| {
+                    let (attach, float, delete) = (weak.clone(), weak.clone(), weak.clone());
+                    menu.item(PopupMenuItem::new(lang.t("inspector.attach")).on_click(move |_, _, cx| {
+                        let _ = attach.update(cx, |this, cx| this.choose_images(key, cx));
+                    }))
+                    .item(PopupMenuItem::new(lang.t("inspector.float_memo")).on_click(move |_, _, cx| {
+                        let _ = float.update(cx, |this, cx| {
+                            let shift = px(20.0 + (this.memos.floating.len() % 8) as f32 * 24.0);
+                            this.place_memo(key, Some(point(shift, shift)), cx);
+                        });
+                    }))
+                    .separator()
+                    .item(PopupMenuItem::new(lang.t("inspector.delete")).on_click(move |_, w, cx| {
+                        let _ = delete.update(cx, |this, cx| this.delete_memo(key, w, cx));
+                    }))
+                }),
+            tip,
+        )
     }
 
     fn memo_content(&self, memo: &Memo, cx: &mut Context<Self>) -> Div {
@@ -405,13 +411,13 @@ impl Inspector {
                         widgets::button(("detach", i))
                             .ghost()
                             .small()
-                            .icon_tip(IconName::Close, cx.t("inspector.detach"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let Some((id, index)) = this.memos.find(key) else { return };
                                 let id = id.clone();
                                 this.memos.books.get_mut(&id).unwrap()[index].images.remove(i);
                                 this.save_memos(&id, cx);
-                            })),
+                            }))
+                            .icon_tip(IconName::Close, cx.t("inspector.detach")),
                     ),
                 ),
             );
@@ -443,8 +449,8 @@ impl Inspector {
             .ghost()
             .small()
             .debug_selector(|| "dock-memo".into())
-            .icon_tip(Icon::empty().path(crate::app::PANEL_RIGHT), cx.t("inspector.dock_memo"))
             .on_click(cx.listener(move |this, _, _, cx| this.place_memo(key, None, cx)))
+            .icon_tip(Icon::empty().path(crate::app::PANEL_RIGHT), cx.t("inspector.dock_memo"))
     }
 
     pub(super) fn memo_rows(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -465,7 +471,7 @@ impl Inspector {
                 .memo_frame(memo, window, cx)
                 .debug_selector(move || format!("memo-{i}"))
                 .flex()
-                .items_start()
+                .map(|d| if floating { d.items_center() } else { d.items_start() })
                 .px_1()
                 .py_1()
                 .shadow_sm()
@@ -477,9 +483,9 @@ impl Inspector {
                         .min_w_0()
                         .flex_1()
                         .px_1()
-                        .pt_1()
                         .truncate()
                         .ui_body()
+                        .line_height(px(18.0))
                         .text_color(c.muted)
                         .child(if text.is_empty() { cx.t("inspector.dock_memo") } else { text }),
                 )
@@ -597,8 +603,8 @@ impl Inspector {
                             widgets::button("float-attach")
                                 .ghost()
                                 .small()
-                                .icon_tip(gpui_kit::assets::IconName::Image, cx.t("inspector.attach"))
-                                .on_click(cx.listener(move |this, _, _, cx| this.choose_images(key, cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| this.choose_images(key, cx)))
+                                .icon_tip(gpui_kit::assets::IconName::Image, cx.t("inspector.attach")),
                         )
                         .child(self.dock_button(key, cx)),
                 )

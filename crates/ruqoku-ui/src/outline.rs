@@ -7,7 +7,6 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
@@ -2207,7 +2206,7 @@ impl OutlineView {
                                 .bg(col.opacity(0.14))
                                 .ui_small()
                                 .text_color(c.fg)
-                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
                                 .child(name),
                         );
                     }

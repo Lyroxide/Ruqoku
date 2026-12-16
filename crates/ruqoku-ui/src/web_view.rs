@@ -576,9 +576,7 @@ impl WebView {
             .as_ref()
             .and_then(|w| w.captured)
             .map(|t| lang.t_args("webpage.captured_at", &[("time", &lang.format_timestamp(t))]));
-        let action = |id: &'static str, icon: gpui_kit::assets::IconName, key: &str| {
-            widgets::bar_icon(id).icon_tip(icon, lang.t(key)).disabled(url.is_none())
-        };
+        let action = |id: &'static str, disabled: bool| widgets::bar_icon(id).disabled(disabled);
         div()
             .id("web-header")
             .flex_none()
@@ -624,25 +622,26 @@ impl WebView {
                     .gap_1()
                     .child(
                         div().debug_selector(|| "web-open-original".into()).child(
-                            action(
-                                "web-open-original",
-                                gpui_kit::assets::IconName::ExternalLink,
-                                "webpage.open_original",
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.open_original(cx))),
+                            action("web-open-original", url.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| this.open_original(cx)))
+                                .icon_tip(
+                                    gpui_kit::assets::IconName::ExternalLink,
+                                    lang.t("webpage.open_original"),
+                                ),
                         ),
                     )
                     .child(
                         div().debug_selector(|| "web-capture-again".into()).child(
-                            action("web-capture-again", gpui_kit::assets::IconName::RefreshCw, "webpage.capture_again")
-                                .disabled(url.is_none() || capturing)
-                                .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx))),
+                            action("web-capture-again", url.is_none() || capturing)
+                                .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx)))
+                                .icon_tip(gpui_kit::assets::IconName::RefreshCw, lang.t("webpage.capture_again")),
                         ),
                     )
                     .child(
                         div().debug_selector(|| "web-copy-url".into()).child(
-                            action("web-copy-url", gpui_kit::assets::IconName::Copy, "webpage.copy_url")
-                                .on_click(cx.listener(|this, _, _, cx| this.copy_url(cx))),
+                            action("web-copy-url", url.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| this.copy_url(cx)))
+                                .icon_tip(gpui_kit::assets::IconName::Copy, lang.t("webpage.copy_url")),
                         ),
                     ),
             )

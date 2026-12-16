@@ -374,17 +374,17 @@ impl ValueSettings {
                     widgets::button(key("up"))
                         .ghost()
                         .large()
-                        .icon_tip(IconName::ArrowUp, lang.t("settings.move_up"))
                         .disabled(index == 0)
-                        .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &up, -1, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &up, -1, cx)))
+                        .icon_tip(IconName::ArrowUp, lang.t("settings.move_up")),
                 )
                 .child(
                     widgets::button(key("down"))
                         .ghost()
                         .large()
-                        .icon_tip(IconName::ArrowDown, lang.t("settings.move_down"))
                         .disabled(index + 1 == values.len())
-                        .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &down, 1, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &down, 1, cx)))
+                        .icon_tip(IconName::ArrowDown, lang.t("settings.move_down")),
                 );
         }
         let gone = id.to_string();
@@ -393,8 +393,8 @@ impl ValueSettings {
                 widgets::button(key("delete"))
                     .ghost()
                     .large()
-                    .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.delete(kind, gone.clone(), window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.delete(kind, gone.clone(), window, cx)))
+                    .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete")),
             ),
         );
         let error = self.error.as_ref().filter(|(k, i, _)| *k == kind && i == id).map(|(_, _, key)| lang.t(key));

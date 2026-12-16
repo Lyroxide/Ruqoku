@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName as Glyph;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{ExternalPaths, ObjectFit, PathPromptOptions, Task, img, linear_color_stop, linear_gradient};
 use ruqoku_core::memos;
 use ruqoku_core::project::{AssetName, NewImage, TextKind};
@@ -97,7 +96,7 @@ impl CollectionsPanel {
             .debug_selector(|| "project-cover".into())
             .role(Role::Button)
             .aria_label(tip.clone())
-            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
             .flex_none()
             .w(px(46.))
             .h(px(66.))
@@ -249,13 +248,13 @@ impl CollectionsPanel {
                 ] {
                     row = row.child(
                         widgets::bar_icon(key)
-                            .icon_tip(icon, lang.t(key))
                             .disabled(self.art.page == if next { last } else { 0 })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.art.page = if next { this.art.page + 1 } else { this.art.page.saturating_sub(1) };
                                 cx.notify();
-                            })),
+                            }))
+                            .icon_tip(icon, lang.t(key)),
                     );
                 }
             }

@@ -754,8 +754,8 @@ impl SettingsPage {
                         .debug_selector(|| "focus-default-reset".into())
                         .large()
                         .ghost()
-                        .icon_tip(IconName::Undo, lang.t("settings.reset"))
-                        .on_click(cx.listener(|this, _, _, cx| this.make_default_preset(PAPER.to_string(), cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.make_default_preset(PAPER.to_string(), cx)))
+                        .icon_tip(IconName::Undo, lang.t("settings.reset")),
                 )
             })
             .when(!selected.is_built_in(), |r| {

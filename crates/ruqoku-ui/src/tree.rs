@@ -129,6 +129,7 @@ impl Render for DraggedItems {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         div()
+            .font(crate::app::interface_font(cx))
             .px_2()
             .py_1()
             .rounded(px(6.0))
@@ -1542,11 +1543,11 @@ impl TreeView {
                     widgets::button(SharedString::from(format!("restore-{id}")))
                         .ghost()
                         .small()
-                        .icon_tip(IconName::Undo2, lang.t("tree.restore"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.restore(std::slice::from_ref(&id_r), cx)
-                        })),
+                        }))
+                        .icon_tip(IconName::Undo2, lang.t("tree.restore")),
                 );
             }
             let weak = weak.clone();
@@ -1885,7 +1886,6 @@ impl Render for TreeView {
         let actions = widgets::trailing_icons(widgets::icon_run())
             .child(
                 widgets::bar_icon("tree-toggle-filter")
-                    .icon_tip(gpui_kit::assets::IconName::ListFilter, lang.t("tree.filter"))
                     .toggled(self.filter_visible)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.filter_visible {
@@ -1896,7 +1896,8 @@ impl Render for TreeView {
                             this.filter.update(cx, |input, cx| input.focus(window, cx));
                             cx.notify();
                         }
-                    })),
+                    }))
+                    .icon_tip(gpui_kit::assets::IconName::ListFilter, lang.t("tree.filter")),
             )
             .child(
                 widgets::bar_icon("tree-new-doc")

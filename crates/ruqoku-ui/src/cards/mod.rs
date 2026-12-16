@@ -8,7 +8,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
@@ -1619,7 +1618,7 @@ impl CardsView {
                 .gap(gap)
                 .child(Icon::from(gpui_kit::assets::IconName::Tag).size(chip_size).flex_none().text_color(c.muted.opacity(0.8)))
                 .child(div().min_w_0().truncate().child(names.clone()))
-                .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx))
+                .tooltip(move |window, cx| widgets::tooltip(names.clone(), cx).build(window, cx))
         });
         let keyword_row = has_meta.then(|| {
             div()

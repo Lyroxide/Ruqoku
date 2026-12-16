@@ -6,7 +6,6 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement,
@@ -301,7 +300,7 @@ impl StartScreen {
                 .role(if exists { Role::Button } else { Role::Group })
                 .aria_label(p.title.clone())
                 .aria_description(if exists { tip.clone() } else { opened.clone() })
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
                 .when(exists, |d| {
                     d.tab_index(0)
                         .focus_visible(|s| s.bg(c.selected).border_color(c.accent))
@@ -334,26 +333,33 @@ impl StartScreen {
                 );
             let path = p.path.clone();
             let weak = cx.entity().downgrade();
-            let options = widgets::bar_icon(SharedString::from(format!("recent-menu-{}", path.display())))
-                .icon_tip(IconName::Ellipsis, lang.t_args("start.actions", &[("title", &p.title)]))
-                .dropdown_menu(move |menu, _, _| {
-                    let folder = path.clone();
-                    let path = path.clone();
-                    let weak = weak.clone();
-                    menu.when(exists, |menu| {
-                        menu.item(PopupMenuItem::new(lang.t("tree.reveal")).on_click(move |_, _, cx| {
-                            cx.reveal_path(&folder);
+            let actions_tip = lang.t_args("start.actions", &[("title", &p.title)]);
+            let menu_id = SharedString::from(format!("recent-menu-{}", path.display()));
+            let options = widgets::tip(
+                menu_id.clone(),
+                widgets::bar_icon(menu_id)
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label(actions_tip.clone())
+                    .dropdown_menu(move |menu, _, _| {
+                        let folder = path.clone();
+                        let path = path.clone();
+                        let weak = weak.clone();
+                        menu.when(exists, |menu| {
+                            menu.item(PopupMenuItem::new(lang.t("tree.reveal")).on_click(move |_, _, cx| {
+                                cx.reveal_path(&folder);
+                            }))
+                        })
+                        .item(PopupMenuItem::new(lang.t("start.remove")).on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |s, cx| {
+                                s.recent.remove(&path);
+                                let _ = s.recent.save();
+                                menus::set_recent(&s.recent, cx);
+                                cx.notify();
+                            });
                         }))
-                    })
-                    .item(PopupMenuItem::new(lang.t("start.remove")).on_click(move |_, _, cx| {
-                        let _ = weak.update(cx, |s, cx| {
-                            s.recent.remove(&path);
-                            let _ = s.recent.save();
-                            menus::set_recent(&s.recent, cx);
-                            cx.notify();
-                        });
-                    }))
-                });
+                    }),
+                actions_tip,
+            );
             list = list.child(div().flex_none().flex().items_center().gap_2().child(row).child(options));
         }
         // Keep the scrollbar outside the project menus' hit targets.

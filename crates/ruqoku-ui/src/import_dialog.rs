@@ -376,7 +376,7 @@ impl Render for ImportDialog {
             .child(widgets::header(
                 &c,
                 lang.t("cmd.import_text_files"),
-                widgets::close_button("import-close", cx).on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
+                widgets::close_button("import-close", cx, cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
             ))
             .child(options)
             .children(skipped)

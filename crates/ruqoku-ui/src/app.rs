@@ -618,6 +618,33 @@ pub(crate) fn interface_font(cx: &App) -> gpui_kit::Font {
     }
 }
 
+/// Gives every window root — and the overlays GPUI Kit mounts beside the app,
+/// such as tooltips, menus, sheets and dialogs — the interface's font with its
+/// Japanese fallback. Call after `gpui_kit::init`, so this runs after GPUI
+/// Kit's own plugin sets only `font_family`.
+pub fn install_interface_font(cx: &mut App) {
+    gpui_kit::base::Root::register_plugin::<InterfaceFont>(cx, |_, _| InterfaceFont);
+}
+
+struct InterfaceFont;
+
+impl Render for InterfaceFont {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::Empty
+    }
+}
+
+impl gpui_kit::base::RootPlugin for InterfaceFont {
+    fn style(&self, surface: &mut gpui_kit::Stateful<gpui_kit::Div>, _: &mut Window, cx: &mut App) {
+        use gpui_kit::Refineable as _;
+        surface.style().refine(&gpui_kit::StyleRefinement::default().font(interface_font(cx)));
+    }
+
+    fn has_open_layers(&self, _: &App) -> bool {
+        false
+    }
+}
+
 /// Gives the framework the bundled Noto Sans JP files as they are, under
 /// their own family name; the editor registers the same files under private
 /// names of its own.
@@ -821,6 +848,7 @@ pub fn run(project: Option<PathBuf>) {
     });
     app.run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        install_interface_font(cx);
         // Grayscale edges. GPUI's subpixel default fringes each stroke in
         // colour, and dense kanji at the interface's small sizes smear into
         // the fringes on a display at scale 1.
@@ -1023,6 +1051,7 @@ mod tests {
         let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
         cx.update(|cx| {
             gpui_kit::init(cx);
+        install_interface_font(cx);
             let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
             cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
             keymap::install_defaults(cx);
@@ -1071,6 +1100,7 @@ mod tests {
         let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
         cx.update(|cx| {
             gpui_kit::init(cx);
+        install_interface_font(cx);
             let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
             cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
             keymap::install_defaults(cx);

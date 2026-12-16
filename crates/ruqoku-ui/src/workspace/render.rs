@@ -239,8 +239,8 @@ impl Workspace {
                 .small()
                 .role(Role::RadioButton)
                 .toggled(selected)
-                .when(compact, |b| b.icon_tip(icon, label.clone()))
-                .when(!compact, |b| b.icon(Icon::new(icon).small()).label(label))
+                .when(compact, |b| b.icon(icon).accessibility_label(label.clone()))
+                .when(!compact, |b| b.icon(Icon::new(icon).small()).label(label.clone()))
                 .when(self.tree_width() < 266.0, |b| b.ui_small())
                 .on_click(cx.listener(move |ws, _, w, cx| ws.show_sidebar(tab, w, cx)));
             let tab = widgets::panel_tab(button, selected, cx).debug_selector(move || id.to_owned()).when(
@@ -253,7 +253,11 @@ impl Workspace {
                     }))
                 },
             );
-            tabs = tabs.child(tab);
+            tabs = tabs.child(if compact {
+                widgets::tip(id, tab, label).h_full().flex_grow(1.0).into_any_element()
+            } else {
+                tab.into_any_element()
+            });
         }
         div().h(px(widgets::BAND)).flex_none().px_1().border_b_1().border_color(c.border).child(tabs)
     }

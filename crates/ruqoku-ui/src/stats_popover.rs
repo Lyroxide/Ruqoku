@@ -431,8 +431,8 @@ impl Render for StatsPopover {
                             // Its inset drawn back, as a dialog's × stands
                             // over the edge its content keeps.
                             .mr(px(-8.0))
-                            .icon_tip(IconName::Close, lang.t("find.close"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::Close))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::Close)))
+                            .icon_tip(IconName::Close, lang.t("find.close")),
                     ),
             )
             .child(table)

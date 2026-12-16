@@ -383,33 +383,33 @@ impl Inspector {
                                             .debug_selector(move || format!("comment-resolve-{i}"))
                                             .ghost()
                                             .small()
-                                            .icon_tip(resolve_icon, resolve_tip)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.toggle_comment_resolved(&toggle_id, cx);
-                                            })),
+                                            }))
+                                            .icon_tip(resolve_icon, resolve_tip),
                                     )
                                     .child(
                                         widgets::button(SharedString::from(format!("cm-e-{}", cm.id)))
                                             .debug_selector(move || format!("comment-edit-{i}"))
                                             .ghost()
                                             .small()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.start_edit_comment(edit_id.clone(), window, cx);
+                                            }))
                                             .icon_tip(
                                                 gpui_kit::assets::IconName::PenLine,
                                                 lang.t("inspector.edit_comment"),
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.start_edit_comment(edit_id.clone(), window, cx);
-                                            })),
+                                            ),
                                     )
                                     .child(
                                         widgets::button(SharedString::from(format!("cm-d-{}", cm.id)))
                                             .debug_selector(move || format!("comment-delete-{i}"))
                                             .ghost()
                                             .small()
-                                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.delete_comment(del_id.clone(), cx);
-                                            })),
+                                            }))
+                                            .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete")),
                                     ),
                             ),
                     ),
