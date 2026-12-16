@@ -149,20 +149,17 @@ impl Workspace {
             })
             .collect();
         let found = cx.background_spawn(async move {
-            sources
-                .into_iter()
-                .map(|(id, src)| {
-                    let doc = match src {
-                        Source::Open(d) => Some(d),
-                        Source::File(f) => f.read().ok().map(|b| b.doc),
-                    };
-                    let found = doc.map(|doc| {
-                        let places = name_ruby::review(&index, &doc, rule);
-                        (doc, places)
-                    });
-                    (id, found)
-                })
-                .collect::<Vec<_>>()
+            crate::project::par_map(sources, |(id, src): (ItemId, Source)| {
+                let doc = match src {
+                    Source::Open(d) => Some(d),
+                    Source::File(f) => f.read().ok().map(|b| b.doc),
+                };
+                let found = doc.map(|doc| {
+                    let places = name_ruby::review(&index, &doc, rule);
+                    (doc, places)
+                });
+                (id, found)
+            })
         });
         cx.spawn_in(window, async move |ws, cx| {
             let found = found.await;

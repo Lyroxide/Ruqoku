@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::doc::{Document, Paragraph, Pos, Span, SpanKind};
 use crate::edit::{self, RubyTarget};
@@ -54,14 +55,23 @@ enum Carried {
 }
 
 fn carried(p: &Paragraph, range: &Range<usize>, ruby: &str) -> Carried {
-    let over: Vec<&Span> = p.spans.iter().filter(|s| s.start < range.end && range.start < s.end).collect();
-    match over.as_slice() {
+    if p.spans.is_empty() {
+        return Carried::Nothing;
+    }
+    let start = p.spans.partition_point(|s| s.end <= range.start);
+    let end = start + p.spans[start..].partition_point(|s| s.start < range.end);
+    let over = &p.spans[start..end];
+    match over {
         [] => Carried::Nothing,
-        [s] if s.range() == *range && s.kind == SpanKind::Ruby(ruby.to_string()) => Carried::Its,
+        [s] if s.range() == *range => match &s.kind {
+            SpanKind::Ruby(r) if r == ruby => Carried::Its,
+            SpanKind::Emphasis(_) => Carried::Emphasis,
+            SpanKind::Ruby(_) => Carried::Other(range.clone(), notation::write_paragraph(&p.slice(range.clone()))),
+        },
         _ if over.iter().all(|s| !s.kind.is_ruby()) => Carried::Emphasis,
         _ => {
-            let lo = over.iter().map(|s| s.start).min().unwrap_or(range.start).min(range.start);
-            let hi = over.iter().map(|s| s.end).max().unwrap_or(range.end).max(range.end);
+            let lo = over.first().map_or(range.start, |s| s.start).min(range.start);
+            let hi = over.last().map_or(range.end, |s| s.end).max(range.end);
             Carried::Other(lo..hi, notation::write_paragraph(&p.slice(lo..hi)))
         }
     }
@@ -89,11 +99,14 @@ pub fn written(index: &NameIndex, doc: &Document, at: Pos, name: &Name, rule: Ru
     }
     let at = doc.clamp(at);
     let earlier = doc.paragraphs()[..=at.para].iter().enumerate().any(|(i, p)| {
-        index.find(&p.text).iter().any(|m| {
-            (i < at.para || m.range.end <= at.off)
-                && m.names.iter().any(|n| n.text == name.text)
-                && matches!(carried(p, &m.range, ruby), Carried::Its)
-        })
+        p.spans
+            .iter()
+            .any(|s| matches!(&s.kind, SpanKind::Ruby(r) if r == ruby) && (i < at.para || s.end <= at.off))
+            && index.find(&p.text).iter().any(|m| {
+                (i < at.para || m.range.end <= at.off)
+                    && m.names.iter().any(|n| n.text == name.text)
+                    && matches!(carried(p, &m.range, ruby), Carried::Its)
+            })
     });
     if earlier { Paragraph::new(name.text.as_str()) } else { with_ruby() }
 }
@@ -103,21 +116,36 @@ pub fn written(index: &NameIndex, doc: &Document, at: Pos, name: &Name, rule: Ru
 /// Applying the first kind and reviewing again finds none of them.
 pub fn review(index: &NameIndex, doc: &Document, rule: RubyRule) -> Vec<RubyPlace> {
     let mut out = Vec::new();
-    // Each spelling with the ruby a place in the document carries already.
-    let mut given: HashSet<(String, String)> = HashSet::new();
+    // Each folded spelling in `index` shares one `Arc<[Name]>`, so its pointer
+    // identifies `(spelling, ruby)` without allocating per occurrence.
+    let mut given: HashSet<usize> = HashSet::new();
     for (para, p) in doc.paragraphs().iter().enumerate() {
         for m in index.find(&p.text) {
             let Some(ruby) = ruby_of(&m) else { continue };
-            let key = (m.names[0].text.clone(), ruby.to_string());
-            let text = p.text[m.range.clone()].to_string();
-            let place = |kind| RubyPlace { para, range: m.range.clone(), text, ruby: ruby.to_string(), kind };
+            let key = Arc::as_ptr(&m.names).cast::<()>() as usize;
             match carried(p, &m.range, ruby) {
                 Carried::Its => {
                     given.insert(key);
                 }
-                Carried::Other(over, written) => out.push(place(PlaceKind::Differs { over, written })),
+                Carried::Other(over, written) => {
+                    let text = p.text[m.range.clone()].to_string();
+                    out.push(RubyPlace {
+                        para,
+                        range: m.range.clone(),
+                        text,
+                        ruby: ruby.to_string(),
+                        kind: PlaceKind::Differs { over, written },
+                    });
+                }
                 Carried::Nothing if rule == RubyRule::Every || !given.contains(&key) => {
-                    out.push(place(PlaceKind::Missing));
+                    let text = p.text[m.range.clone()].to_string();
+                    out.push(RubyPlace {
+                        para,
+                        range: m.range.clone(),
+                        text,
+                        ruby: ruby.to_string(),
+                        kind: PlaceKind::Missing,
+                    });
                     given.insert(key);
                 }
                 Carried::Nothing | Carried::Emphasis => {}

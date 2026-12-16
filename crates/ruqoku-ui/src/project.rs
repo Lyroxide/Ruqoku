@@ -2067,26 +2067,34 @@ fn doc_plain_text(doc: &Document) -> String {
     doc.paragraphs().iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
-/// Maps `f` over `items` in order, splitting them in runs over up to eight
-/// threads. `items` must not be empty.
-fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)).min(items.len());
-    let chunk_size = items.len().div_ceil(threads);
-    let mut chunks: Vec<Vec<T>> = Vec::with_capacity(threads);
-    let mut iter = items.into_iter();
-    loop {
-        let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
-        if chunk.is_empty() {
-            break;
-        }
-        chunks.push(chunk);
+/// Maps `f` over `items` in order, pulling work dynamically across up to eight
+/// threads so a few very large documents never stall behind one worker.
+pub(crate) fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let len = items.len();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)).min(len);
+    if threads <= 1 {
+        return items.into_iter().map(f).collect();
     }
-    let f = &f;
-    std::thread::scope(|s| {
-        let handles: Vec<_> =
-            chunks.into_iter().map(|chunk| s.spawn(move || chunk.into_iter().map(f).collect::<Vec<_>>())).collect();
+    let work = std::sync::Mutex::new(items.into_iter().enumerate());
+    let (work, f) = (&work, &f);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let next = work.lock().unwrap().next();
+                        let Some((i, item)) = next else { break };
+                        local.push((i, f(item)));
+                    }
+                    local
+                })
+            })
+            .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-    })
+    });
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 pub enum ExportText {
