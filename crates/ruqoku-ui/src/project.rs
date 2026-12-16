@@ -347,8 +347,7 @@ impl ProjectModel {
     }
 
     fn rebuild_names(&mut self) {
-        let index = NameIndex::build(&self.project);
-        if index.stamp() != self.names.stamp() {
+        if let Some(index) = self.names.rebuild_if_changed(&self.project) {
             self.names = Arc::new(index);
         }
     }

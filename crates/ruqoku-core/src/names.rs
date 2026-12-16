@@ -10,7 +10,8 @@
 //! found in 太郎さん. Where names start at one place the longest wins, 蒼井空
 //! over 蒼井.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
@@ -65,30 +66,115 @@ fn fold(s: &str) -> String {
     Shadow::fold_text_only(s, true, false)
 }
 
+fn fold_cow(s: &str) -> Cow<'_, str> {
+    let needs = (s.as_bytes().contains(&0xEF)
+        && s.chars().any(|c| matches!(c, '\u{FF01}'..='\u{FF5E}' | '\u{FF61}'..='\u{FF9F}')))
+        || s.contains('\u{3000}');
+    if needs { Cow::Owned(fold(s)) } else { Cow::Borrowed(s) }
+}
+
+fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, &ItemId, bool)) {
+    let manifest = p.manifest();
+    let roots = p.roots();
+    let mut stack: Vec<(&ItemId, bool)> = Vec::new();
+    let mut seen: Vec<Cow<'_, str>> = Vec::new();
+    for root in &roots {
+        if *root == manifest.manuscript || *root == manifest.trash {
+            continue;
+        }
+        stack.push((root, false));
+        while let Some((id, recognised)) = stack.pop() {
+            let Some(it) = p.item(id) else { continue };
+            if recognised && it.kind == crate::project::ItemKind::Text && !it.names.off {
+                let title = it.title.trim();
+                if it.names.aliases.is_empty() {
+                    if !title.is_empty() {
+                        emit(title, it.names.reading.as_deref(), &it.id, true);
+                    }
+                } else {
+                    seen.clear();
+                    if !title.is_empty() {
+                        seen.push(fold_cow(title));
+                        emit(title, it.names.reading.as_deref(), &it.id, true);
+                    }
+                    for a in &it.names.aliases {
+                        let text = a.text.as_str();
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let folded = fold_cow(text);
+                        if !seen.iter().any(|s| s.as_ref() == folded.as_ref()) {
+                            seen.push(folded);
+                            emit(text, a.reading.as_deref(), &it.id, false);
+                        }
+                    }
+                }
+            }
+            let child_recognised = recognised
+                || (it.recognise_names
+                    && matches!(it.kind, crate::project::ItemKind::Root | crate::project::ItemKind::Folder));
+            for child in p.children(id).iter().rev() {
+                stack.push((child, child_recognised));
+            }
+        }
+    }
+}
+
+fn hash_entry(h: &mut DefaultHasher, text: &str, reading: Option<&str>, page: &ItemId, is_title: bool) {
+    text.hash(h);
+    reading.hash(h);
+    page.hash(h);
+    is_title.hash(h);
+}
+
+fn stamp_of_project(p: &Project) -> u64 {
+    let mut h = DefaultHasher::new();
+    let mut count = 0usize;
+    visit_names(p, |text, reading, page, is_title| {
+        hash_entry(&mut h, text, reading, page, is_title);
+        count += 1;
+    });
+    count.hash(&mut h);
+    h.finish()
+}
+
+fn collect_names_and_stamp(p: &Project) -> (Vec<Name>, u64) {
+    let mut names = Vec::new();
+    let mut h = DefaultHasher::new();
+    visit_names(p, |text, reading, page, is_title| {
+        hash_entry(&mut h, text, reading, page, is_title);
+        names.push(Name {
+            text: text.to_string(),
+            reading: reading.map(str::to_string),
+            page: page.clone(),
+            is_title,
+        });
+    });
+    names.len().hash(&mut h);
+    (names, h.finish())
+}
+
 impl NameIndex {
     /// The names of every name page of `p`, in tree order, each page's
     /// title first. A page that spells one name twice, even only in
     /// another width, has it once.
     pub fn build(p: &Project) -> NameIndex {
-        let mut names = Vec::new();
-        for root in p.roots() {
-            for id in p.subtree(&root) {
-                let Some(it) = p.item(&id).filter(|_| p.is_name_page(&id)) else { continue };
-                let title = std::iter::once((it.title.trim(), &it.names.reading, true));
-                let aliases = it.names.aliases.iter().map(|a| (a.text.as_str(), &a.reading, false));
-                let mut seen = HashSet::new();
-                for (text, reading, is_title) in title.chain(aliases) {
-                    if !text.is_empty() && seen.insert(fold(text)) {
-                        let page = id.clone();
-                        names.push(Name { text: text.to_string(), reading: reading.clone(), page, is_title });
-                    }
-                }
-            }
-        }
-        NameIndex::new(names)
+        let (names, stamp) = collect_names_and_stamp(p);
+        NameIndex::from_names(names, stamp)
     }
 
-    fn new(names: Vec<Name>) -> NameIndex {
+    /// Rebuilds the index only when `p`'s name pages produce a different
+    /// stamp from `self`, skipping allocations and matcher compilation when
+    /// nothing about the names changed.
+    pub fn rebuild_if_changed(&self, p: &Project) -> Option<NameIndex> {
+        if stamp_of_project(p) == self.stamp {
+            return None;
+        }
+        let (names, stamp) = collect_names_and_stamp(p);
+        Some(NameIndex::from_names(names, stamp))
+    }
+
+    fn from_names(names: Vec<Name>, stamp: u64) -> NameIndex {
         let mut by_spelling: HashMap<String, Vec<Name>> = HashMap::new();
         for n in &names {
             by_spelling.entry(fold(&n.text)).or_default().push(n.clone());
@@ -112,9 +198,7 @@ impl NameIndex {
             .map(|(i, n)| (Shadow::fold_text_only(n.reading.as_deref().unwrap_or(&n.text), true, true), i))
             .collect();
         readings.sort();
-        let mut h = DefaultHasher::new();
-        names.hash(&mut h);
-        NameIndex { names, readings, spellings, re, stamp: h.finish() }
+        NameIndex { names, readings, spellings, re, stamp }
     }
 
     /// Every name, in tree order of their pages, each page's title first.
@@ -311,5 +395,19 @@ mod tests {
         assert_eq!(by("えき"), ["駅長"]);
         assert!(by("ゆ").is_empty());
         assert_eq!(by("").len(), 5);
+    }
+
+    #[test]
+    fn rebuild_if_changed_skips_unchanged_projects() {
+        let mut c = Cast::new();
+        c.page("澪", Some("みお"), &[]);
+        let idx = c.index();
+        let ms = c.p.manifest().manuscript.clone();
+        c.p.create_item(ItemKind::Text, "第一話", Place::LastIn(ms)).unwrap();
+        assert!(idx.rebuild_if_changed(&c.p).is_none());
+        c.page("空", Some("そら"), &[]);
+        let updated = idx.rebuild_if_changed(&c.p).expect("new name page rebuilds");
+        assert_ne!(updated.stamp(), idx.stamp());
+        assert_eq!(found(&updated, "空と澪"), ["空", "澪"]);
     }
 }
