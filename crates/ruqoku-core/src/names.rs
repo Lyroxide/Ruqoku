@@ -22,6 +22,19 @@ use crate::project::{ItemId, Project};
 use crate::search::Shadow;
 use crate::text;
 
+/// Where a name written with ruby is given it: the project's rule, which
+/// inserting a name and applying ruby to names both follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RubyRule {
+    /// Where a document first names it, unless an earlier place there
+    /// already carries the ruby.
+    #[default]
+    First,
+    /// Wherever it is written.
+    Every,
+}
+
 /// One name a page stands for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Name {

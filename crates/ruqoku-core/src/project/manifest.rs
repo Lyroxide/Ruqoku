@@ -8,6 +8,7 @@ use super::item::{AssetName, ItemId};
 use super::{APP_VERSION, FORMAT, ValueKind, WritingMode};
 use crate::export::ExportOptions;
 use crate::i18n::Lang;
+use crate::names::RubyRule;
 use crate::settings::AssistSettings;
 use crate::targets::{ProjectTargets, SessionTarget, WeekdaySet};
 use crate::timestamp::{self, Timestamp};
@@ -94,6 +95,8 @@ pub struct Manifest {
     pub assists: Option<AssistSettings>,
     /// Manuscript and session targets.
     pub targets: ProjectTargets,
+    /// Where a name written with ruby is given it.
+    pub name_ruby: RubyRule,
     /// The renamable titles of the label and status fields.
     pub label_title: String,
     pub status_title: String,
@@ -133,6 +136,7 @@ impl Manifest {
             use_app_assists: true,
             assists: None,
             targets: ProjectTargets::default(),
+            name_ruby: RubyRule::First,
             label_title: lang.t("field.label"),
             status_title: lang.t("field.status"),
             labels: LABELS
@@ -289,6 +293,8 @@ impl Manifest {
             write_assists(t, self.assists.as_ref());
         }
         write_targets(&mut d, &self.targets);
+        tbl(&mut d, "names");
+        d["names"]["ruby"] = value(util::name_of(&self.name_ruby));
         tbl(&mut d, "fields");
         d["fields"]["label_title"] = value(&self.label_title);
         d["fields"]["status_title"] = value(&self.status_title);
@@ -338,6 +344,7 @@ impl Manifest {
             use_app_assists: get("assists", "use_app_defaults").and_then(|v| v.as_bool()).unwrap_or(true),
             assists: d.get("assists").and_then(|v| v.as_table_like()).and_then(read_assists),
             targets: d.get("targets").and_then(|v| v.as_table_like()).map(read_targets).unwrap_or_default(),
+            name_ruby: named(get("names", "ruby")).unwrap_or_default(),
             manuscript: root("manuscript")?,
             research: root("research")?,
             trash: root("trash")?,
@@ -700,6 +707,22 @@ mod tests {
         assert!(!back.use_app_assists);
         assert_eq!(back.assists, m.assists);
         assert_eq!(back.effective_assists(&app), m.assists.clone().unwrap());
+    }
+
+    #[test]
+    fn the_rule_for_ruby_on_names_round_trips_and_defaults_to_the_first() {
+        let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
+        let mut m = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja);
+        assert_eq!(m.name_ruby, RubyRule::First);
+        let toml = m.to_toml();
+        assert!(toml.contains("[names]\nruby = \"first\""), "{toml}");
+        m.name_ruby = RubyRule::Every;
+        let toml = m.to_toml();
+        assert_eq!(Manifest::from_toml(&toml, Lang::Ja).unwrap().name_ruby, RubyRule::Every);
+        for unknown in ["ruby = \"often\"", "ruby = 2", ""] {
+            let old = toml.replace("ruby = \"every\"", unknown);
+            assert_eq!(Manifest::from_toml(&old, Lang::Ja).unwrap().name_ruby, RubyRule::First, "{unknown}");
+        }
     }
 
     #[test]
