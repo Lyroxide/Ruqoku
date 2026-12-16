@@ -9,7 +9,7 @@ Planning in Ruqoku happens beside the story, not in it. The inspector holds a sy
 
 Press **Ctrl+Shift+I**, or choose **View > Show or hide the inspector**. The inspector opens at the right of the window. Press the same key again to hide it.
 
-The inspector follows the selection in the tree, collections, Cards or Outline, or the document in the active pane. **Details** brings the synopsis, memos and metadata together. Documents and folders with text also have a **Comments** tab, which lists their [revision notes](../writing/), and a [Snapshots](../snapshots/) tab.
+The inspector follows the selection in the tree, collections, Cards or Outline, or the document in the active pane. **Details** brings the synopsis, memos and metadata together, and for a name page its reading and aliases under **Names**, as [Names](../names/) describes. Documents and folders with text also have a **Comments** tab, which lists their [revision notes](../writing/), and a [Snapshots](../snapshots/) tab.
 
 ## Write a synopsis and notes
 

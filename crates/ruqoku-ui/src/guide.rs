@@ -30,9 +30,9 @@ macro_rules! pages {
 /// The guide's pages as (slug, English, Japanese), in the order of the site's
 /// sidebar in docs/astro.config.mjs, less install.
 const PAGES: &[(&str, &str, &str)] = pages![
-    "getting-started", "writing", "project-tree", "views", "panes", "focus-mode", "planning", "research", "targets",
-    "snapshots", "search", "import", "export", "saving", "project-files", "privacy", "settings", "fonts", "shortcuts",
-    "accessibility", "troubleshooting",
+    "getting-started", "writing", "project-tree", "views", "panes", "focus-mode", "planning", "research", "names",
+    "targets", "snapshots", "search", "import", "export", "saving", "project-files", "privacy", "settings", "fonts",
+    "shortcuts", "accessibility", "troubleshooting",
 ];
 
 struct Topic {

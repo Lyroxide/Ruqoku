@@ -22,6 +22,8 @@ A note is an ordinary document. Select **Research** in the tree and press **Ctrl
 
 Every item, a picture or a web page included, also has a synopsis and notes in the inspector. See [Planning](../planning/).
 
+Keep a page for each character or place in a folder and mark the folder, and their names are underlined wherever they appear in your text. See [Names](../names/).
+
 ## Add pictures
 
 Ruqoku shows PNG, JPEG, WebP, GIF, BMP and SVG pictures. A picture file can be up to 50 MB, and a picture up to 100 megapixels. Each picture becomes an image item named after its file, without the extension.

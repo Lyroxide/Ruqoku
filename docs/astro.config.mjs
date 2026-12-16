@@ -40,7 +40,7 @@ export default defineConfig({
 				{
 					label: 'Plan',
 					translations: { ja: '構想する' },
-					items: ['planning', 'research', 'targets'],
+					items: ['planning', 'research', 'names', 'targets'],
 				},
 				{
 					label: 'Revise',

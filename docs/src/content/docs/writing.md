@@ -295,3 +295,4 @@ These settings change how the text looks, never the text itself. [Settings](../s
 | **Show the document title above the text** | **Editor** | Shows the title before the first line. On by default. |
 | **Typewriter scrolling: keep the current line in the middle** | **Editor** | Keeps the line with the caret in the middle of the pane as you write. **View > Toggle typewriter scrolling** switches it too. |
 | **Caret blink**, **Caret width** | **Editor** | Set how the caret looks. |
+| **Underline names** | **Editor** | Underlines the names of characters, places and other name pages. On by default. See [Names](../names/). |

@@ -126,6 +126,7 @@ The palette is the page and ink colours of the editor. You choose one for each t
 | **Typewriter scrolling: keep the current line in the middle** | Scrolls as you write so the caret's line stays in the middle of the editor. **View > Toggle typewriter scrolling** switches it too. | Off |
 | **Show invisible characters** | Draws faint marks for spaces, tabs and paragraph ends. **View > Show or hide invisible characters** switches it too. | Off |
 | **Show full-width spaces only** | Draws faint boxes for full-width spaces and nothing else. | Off |
+| **Underline names** | Underlines the names of name pages in the text with faint dots. **View > Show or hide name underlines** switches it too. See [Names](../names/). | On |
 
 ### Imported fonts
 

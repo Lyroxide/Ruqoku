@@ -45,7 +45,7 @@ Every item in the tree has a folder in `items/`: documents, folders, pictures, w
 
 | File | What it holds |
 |---|---|
-| `item.toml` | The title, the kind of item, its place in the tree, its label, status, keywords and custom fields, its target, whether it is included in export, its card positions, and where it came from while it is in the trash. |
+| `item.toml` | The title, the kind of item, its place in the tree, its label, status, keywords and custom fields, its target, whether it is included in export, its card positions, whether a folder recognises names, a name page's reading and aliases, and where it came from while it is in the trash. |
 | `text.txt` | The body of a document or a folder. |
 | `synopsis.txt` | The synopsis, as plain text. |
 | `notes.txt` | The notes, as plain text. A web page keeps your notes here too. |
@@ -76,6 +76,16 @@ chars = 300
 ```
 
 `kind` is `root`, `folder`, `text`, `image` or `webpage`. `parent` and `order` place the item in the tree. Labels, statuses and keywords are stored as IDs that `project.ruqoku` defines, so renaming a label never touches an item's file.
+
+A folder marked to recognise names has `recognise_names = true`. A name page keeps its names in a `[names]` table:
+
+```toml
+[names]
+reading = "てんこうせい"
+aliases = [{ text = "彼女", reading = "かのじょ" }]
+```
+
+`reading` is how the title reads. Each alias has its `text` and, when it has one, its `reading`. `off = true` stops the page's names being recognised. A page with none of these has no `[names]` table. See [Names](../names/).
 
 ## The notation in text.txt
 

@@ -19,6 +19,8 @@ A project made from the Web novel template also has **Characters**, **World** an
 
 The small number beside each top-level folder counts its immediate children. A row badge such as the character count replaces that number when available.
 
+A small card at the end of a folder's row means the folder recognises names: the documents under it are name pages, and their names are underlined in your text. See [Names](../names/).
+
 Inside the top-level folders, a folder groups items and a document holds text. A folder can have text of its own, and a document can have documents under it. Pictures and web pages can't hold other items. For pictures and web pages, see [Research](../research/).
 
 If Ruqoku finds items it can't place when it opens a damaged project, it puts them in a **Recovered** folder inside **Research**. See [Saving and recovery](../saving/).
@@ -120,6 +122,7 @@ Right-click a row to see what you can do with it. The menu shows only what appli
 | **Duplicate** | Copies the items, as described below |
 | **Convert to folder**, **Convert to document** | Changes the kind of item |
 | **Lock**, **Unlock** | Keeps the text from changing, as described below |
+| **Recognise names** | Makes the documents under a folder name pages, as [Names](../names/) describes |
 | **Label**, **Status** | Sets a label or status, or **None** |
 | **Add to collection** | Adds the items to a manual collection, or to a **New manual collection…** |
 | **Exclude from export with descendants**, **Include in export with descendants** | Sets whether export uses these documents |
