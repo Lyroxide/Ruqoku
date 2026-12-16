@@ -1,6 +1,7 @@
 mod comments;
 mod memos;
 mod names;
+mod related;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -54,6 +55,17 @@ pub enum InspectorEvent {
     },
     /// "Add revision note" was pressed from the Comments tab.
     AddComment(ItemId),
+    /// A place in the Related tab, or a name page there, opens in the
+    /// other pane: `item`, with `range` of its text selected.
+    OpenInOther {
+        item: ItemId,
+        range: Option<Range<ruqoku_core::doc::Pos>>,
+    },
+    /// The Related tab steps to a place in `item`, where it is shown.
+    Select {
+        item: ItemId,
+        range: Range<ruqoku_core::doc::Pos>,
+    },
 }
 
 struct PendingReveal {
@@ -75,11 +87,15 @@ pub struct Inspector {
     focus: FocusHandle,
     items: Vec<ItemId>,
     tab: InspectorTab,
+    /// Too narrow for every tab's name: the tabs not chosen show their
+    /// icons alone.
+    narrow: bool,
     synopsis: Entity<TextareaState>,
     notes: Entity<TextareaState>,
     memos: memos::Memos,
     comments: comments::CommentsState,
     names: names::NamesState,
+    related: related::RelatedState,
     scroll: gpui_kit::ScrollHandle,
     texts_of: Option<ItemId>,
     reveal: Option<PendingReveal>,
@@ -179,11 +195,13 @@ impl Inspector {
             focus: cx.focus_handle(),
             items: Vec::new(),
             tab,
+            narrow: false,
             synopsis,
             notes,
             memos: memos::Memos::default(),
             comments: comments::CommentsState::default(),
             names,
+            related: related::RelatedState::default(),
             scroll: gpui_kit::ScrollHandle::new(),
             texts_of: None,
             reveal: None,
@@ -478,12 +496,21 @@ impl Inspector {
         self.restored = None;
         self.date_picker = None;
         self.reset_comments();
+        self.reset_related();
         self.sync_target_inputs(window, cx);
         self.sync_custom_inputs(false, window, cx);
         self.sync_names(window, cx);
         self.load_texts(window, cx);
         self.load_details(window, cx);
         cx.notify();
+    }
+
+    /// Whether the panel is too narrow to name its tabs.
+    pub fn set_narrow(&mut self, narrow: bool, cx: &mut Context<Self>) {
+        if self.narrow != narrow {
+            self.narrow = narrow;
+            cx.notify();
+        }
     }
 
     pub fn set_tab(&mut self, tab: InspectorTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -516,6 +543,8 @@ impl Inspector {
                     self.list_snapshots(window, cx);
                 }
             }
+            // Asked for as it is drawn, and kept up to date by the project.
+            InspectorTab::Related => {}
         }
     }
 
@@ -1777,29 +1806,34 @@ impl Render for Inspector {
         let tab = self.visible_tab(cx);
         let mut tabs = widgets::panel_tabs().id("insp-tabs").role(Role::RadioGroup).flex_1();
         for t in InspectorTab::ALL.into_iter().filter(|t| snapshots || *t == InspectorTab::Details) {
-            tabs = tabs.child(widgets::panel_tab(
-                widgets::button(SharedString::from(format!("insp-tab-{}", t.key())))
-                    .small()
-                    .icon(
-                        match t {
-                            InspectorTab::Details => Icon::new(gpui_kit::assets::IconName::NotebookPen),
-                            InspectorTab::Comments => Icon::empty().path(crate::app::COMMENT),
-                            InspectorTab::Snapshots => Icon::new(gpui_kit::assets::IconName::FileClock),
-                        }
-                        .small(),
-                    )
-                    .label(lang.t(t.key()))
-                    .role(Role::RadioButton)
-                    .toggled(tab == t)
-                    .on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx))),
-                tab == t,
-                cx,
-            ));
+            let id = format!("insp-tab-{}", t.key());
+            let icon = match t {
+                InspectorTab::Details => Icon::new(gpui_kit::assets::IconName::NotebookPen),
+                InspectorTab::Comments => Icon::empty().path(crate::app::COMMENT),
+                InspectorTab::Snapshots => Icon::new(gpui_kit::assets::IconName::FileClock),
+                InspectorTab::Related => Icon::new(gpui_kit::assets::IconName::Waypoints),
+            };
+            let name = lang.t(t.key());
+            let bare = self.narrow && tab != t;
+            let button = widgets::button(SharedString::from(id.clone()))
+                .small()
+                .when(bare, |b| b.icon(icon.clone()).accessibility_label(name.clone()))
+                .when(!bare, |b| b.icon(icon.small()).label(name.clone()))
+                .role(Role::RadioButton)
+                .toggled(tab == t)
+                .on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx)));
+            let tab_el = widgets::panel_tab(button, tab == t, cx);
+            tabs = tabs.child(if bare {
+                widgets::tip(SharedString::from(id), tab_el, name).h_full().flex_grow(1.0).into_any_element()
+            } else {
+                tab_el.into_any_element()
+            });
         }
         let body = match tab {
             InspectorTab::Details => self.render_details(window, cx),
             InspectorTab::Comments => self.render_comments(cx),
             InspectorTab::Snapshots => self.render_snapshots(cx),
+            InspectorTab::Related => self.render_related(cx),
         };
         let remaining = crate::motion::change("inspector-tab", Some(tab), crate::motion::PANEL, window, cx);
         div()

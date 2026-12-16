@@ -744,6 +744,7 @@ cmd.open_writing_history: {en: "Writing history", ja: "執筆履歴"}
 cmd.reset_session: {en: "Reset session", ja: "セッションをリセット"}
 cmd.open_comments: {en: "Revision notes", ja: "推敲メモ"}
 cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
+cmd.open_related: {en: "Related", ja: "関連"}
 cmd.about: {en: "About Ruqoku", ja: "鏤刻について"}
 cmd.guide: {en: "User guide", ja: "使い方ガイド"}
 
@@ -1022,6 +1023,7 @@ inspector.remove_alias: {en: "Remove alias", ja: "別名を削除"}
 name_card.about: {en: "About {name}", ja: "{name}について"}
 name_card.none_at_caret: {en: "No name at the caret", ja: "カーソル位置に名前はありません"}
 inspector.snapshots: {en: "Snapshots", ja: "スナップショット"}
+inspector.related: {en: "Related", ja: "関連"}
 inspector.notes: {en: "Notes", ja: "メモ"}
 inspector.synopsis_hint: {en: "What happens here", ja: "ここで起こること"}
 inspector.notes_hint: {en: "Notes on this item", ja: "この項目についてのメモ"}
@@ -1106,6 +1108,18 @@ search.placeholder: {en: "Search in project", ja: "プロジェクト内を検�
 search.title_hint: {en: "Search {title}", ja: "{title}を検索"}
 search.command_hint: {en: "for commands", ja: "でコマンド"}
 search.title_label: {en: "Search {title}, or > for commands", ja: "{title}を検索（> でコマンド）"}
+related.appears: {en: "{times} in {documents}", ja: "{documents}に{times}"}
+related.documents: {en: "{n} documents", ja: "{n}件の文書"}
+related.documents.one: {en: "{n} document", ja: "{n}件の文書"}
+related.elsewhere: {en: "Elsewhere", ja: "そのほか"}
+related.finding: {en: "Looking through the project…", ja: "プロジェクトを調べています…"}
+related.first: {en: "Go to where {title} first appears", ja: "{title}が最初に出てくる所へ"}
+related.names: {en: "{n} name pages", ja: "名前のページ{n}件"}
+related.names.one: {en: "{n} name page", ja: "名前のページ{n}件"}
+related.no_names: {en: "No name page is named here.", ja: "名前のページの名前は出てきません。"}
+related.nowhere: {en: "No document names {title}.", ja: "{title}の名前が出てくる文書はありません。"}
+related.times: {en: "{n} times", ja: "{n}回"}
+related.times.one: {en: "{n} time", ja: "{n}回"}
 search.summary: {en: "{n} results in {items} items", ja: "{items}項目に{n}件"}
 search.summary.one: {en: "{n} result in {items} item", ja: "{items}項目に{n}件"}
 search.hits: {en: "Results: {n}", ja: "{n}件"}

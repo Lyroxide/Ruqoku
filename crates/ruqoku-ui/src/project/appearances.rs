@@ -196,7 +196,7 @@ impl ProjectModel {
         while jobs.len() < BATCH {
             let Some(id) = self.appearances.queue.pop_front() else { break };
             self.appearances.queued.remove(&id);
-            if !self.project.is_document(&id) || self.project.in_trash(&id) {
+            if !self.project.is_document(&id) {
                 continue;
             }
             let edit = self.appearances.edits.get(&id).copied().unwrap_or(0);

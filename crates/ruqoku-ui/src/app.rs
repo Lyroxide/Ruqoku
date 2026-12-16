@@ -750,7 +750,8 @@ gpui_kit::assets::icon_assets!(
         Target,
         Focus,
         Keyboard,
-        Download
+        Download,
+        LocateFixed
     ]
 );
 
@@ -759,7 +760,8 @@ gpui_kit::assets::icon_assets!(
 /// outline's expand and collapse, the status bar's language, the cards'
 /// keywords, the stages of a status, the tree's new folder and its filter,
 /// leaving the project, a pane of several chosen items, a locked document,
-/// the settings' tabs and a release to download.
+/// the settings' tabs, a release to download and the first place a name
+/// appears.
 struct AppAssets;
 
 /// The start screen uses the whole seal (scripts/logo.py) and the brush
@@ -1023,6 +1025,7 @@ mod tests {
             Keyboard,
             ListChecks,
             ListFilter,
+            LocateFixed,
             LogOut,
             PenLine,
             Plus,

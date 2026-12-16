@@ -228,6 +228,8 @@ impl Workspace {
                     ws.jump_comment(item, comment_id.clone(), range.clone(), window, cx);
                 }
                 InspectorEvent::AddComment(item) => ws.add_comment_for(item, window, cx),
+                InspectorEvent::OpenInOther { item, range } => ws.open_beside(item, range.clone(), window, cx),
+                InspectorEvent::Select { item, range } => ws.select_text(item, range.clone(), window, cx),
             }),
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
@@ -585,7 +587,9 @@ impl Workspace {
                     p.focus(window, cx);
                 });
             }
-            PaneEvent::OpenInOther(id) => self.open_in_other_pane(i, id, window, cx),
+            PaneEvent::OpenInOther(id) => {
+                self.open_in_other_pane(i, id, window, cx);
+            }
             PaneEvent::CardsLayoutChanged(layout) => {
                 let clamped = layout.clamped();
                 self.state.cards = clamped;
@@ -761,9 +765,17 @@ impl Workspace {
         }
     }
 
-    fn open_in_other_pane(&mut self, source: usize, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens `id` in the pane after `source` that isn't locked, or in a new
+    /// one at its right. Returns the pane it opened in.
+    fn open_in_other_pane(
+        &mut self,
+        source: usize,
+        id: &ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
         if !self.project.read(cx).project().opens_in_pane(id) {
-            return;
+            return None;
         }
         let n = self.layout.count();
         let target = (1..n).map(|k| (source + k) % n).find(|&i| !self.is_locked(i, cx)).or_else(|| {
@@ -782,9 +794,25 @@ impl Workspace {
                 }
             }
         });
-        let Some(target) = target else { return };
+        let target = target?;
         self.open_in(target, id, false, window, cx);
         self.save_state(cx);
+        Some(target)
+    }
+
+    /// Opens `item` in the other pane from the active one, with `range` of
+    /// its text selected. The keyboard stays where it was.
+    fn open_beside(
+        &mut self,
+        item: &ItemId,
+        range: Option<std::ops::Range<ruqoku_core::doc::Pos>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(i) = self.open_in_other_pane(self.active, item, window, cx) else { return };
+        if let (Some(range), Some(pane)) = (range, self.pane_at(i)) {
+            pane.update(cx, |p, cx| p.select_in(item, range, cx));
+        }
     }
 
     fn view_for(&self, id: &ItemId, cx: &App) -> ViewKind {
@@ -1043,6 +1071,28 @@ impl Workspace {
         });
     }
 
+    /// Selects `range` of `item` in the active pane, opening it there when
+    /// it shows something else, and moves the keyboard to it.
+    fn select_text(
+        &mut self,
+        item: &ItemId,
+        range: std::ops::Range<ruqoku_core::doc::Pos>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.active_pane().clone();
+        if !pane.read(cx).shows(item) {
+            if !self.project.read(cx).project().is_document(item) {
+                return;
+            }
+            pane.update(cx, |p, cx| p.open(item, window, cx));
+        }
+        pane.update(cx, |p, cx| {
+            p.select_in(item, range, cx);
+            p.focus(window, cx);
+        });
+    }
+
     fn add_comment_for(&mut self, item: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
         if !pane.read(cx).shows(item) {
@@ -1290,6 +1340,14 @@ impl Workspace {
         self.leave_for_chrome(window, cx);
         self.state.inspector_visible = true;
         self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Snapshots, window, cx));
+        self.save_state(cx);
+        cx.notify();
+    }
+
+    fn open_related(&mut self, _: &OpenRelated, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_for_chrome(window, cx);
+        self.state.inspector_visible = true;
+        self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Related, window, cx));
         self.save_state(cx);
         cx.notify();
     }

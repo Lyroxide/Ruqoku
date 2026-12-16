@@ -31,6 +31,8 @@ use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, HoverPill, IconButton, panel};
 
 const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
+/// The inspector's tabs show their names from this width, their icons alone below it.
+const INSPECTOR_NAMES_TABS: f32 = 400.0;
 
 impl Workspace {
     fn render_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -273,6 +275,8 @@ impl Workspace {
         let slide = |amount: f32, content: AnyElement| {
             div().size_full().relative().left(px(16.0 * amount)).opacity(1.0 - amount.abs()).child(content)
         };
+        let narrow = self.inspector_width() < INSPECTOR_NAMES_TABS;
+        self.inspector.update(cx, |i, cx| i.set_narrow(narrow, cx));
         let inspector = self.state.inspector_visible.then(|| {
             div()
                 .debug_selector(|| "inspector".into())
@@ -609,6 +613,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_inspector))
             .on_action(cx.listener(Self::open_comments))
             .on_action(cx.listener(Self::open_snapshots))
+            .on_action(cx.listener(Self::open_related))
             .on_action(cx.listener(|_, _: &OpenTargets, _, cx| cx.emit(WorkspaceEvent::OpenTargets)))
             .on_action(cx.listener(|ws, _: &OpenStatistics, window, cx| ws.toggle_statistics(window, cx)))
             .on_action(cx.listener(|ws, _: &OpenWritingHistory, window, cx| ws.open_writing_history(window, cx)))

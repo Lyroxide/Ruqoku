@@ -39,6 +39,7 @@ gpui_kit::actions!(
         ResetSession,
         OpenComments,
         OpenSnapshots,
+        OpenRelated,
         EmptyTrash,
         Duplicate,
         ConvertItem,

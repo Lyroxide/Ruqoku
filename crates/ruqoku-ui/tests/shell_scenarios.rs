@@ -9215,6 +9215,81 @@ fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppCont
     win.close(cx);
 }
 
+/// Where `a` comes before `b` in the accessibility tree, both being in it.
+fn read_before(tree: &str, a: &str, b: &str) -> bool {
+    let at = |s: &str| tree.find(&format!("\"label\": \"{s}\"")).unwrap_or_else(|| panic!("{s} is not read"));
+    at(a) < at(b)
+}
+
+#[gpui_kit::test]
+fn the_related_tab_lists_where_a_name_page_is_named(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let (girl, _) = school_story(&f);
+    set_texts(&f, "転校生が来た。\n僕と転校生。", "四五");
+    let (_, tokyo) = name_pages(&f, &["東京"]);
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &girl);
+    win.with(cx, |w, cx| w.dispatch_action(cx.build_action("ruqoku::OpenRelated", None).unwrap(), cx));
+    assert!(win.a11y(cx).contains("Looking through the project…"), "it says it is looking");
+    cx.run_until_parked();
+    let tree = win.a11y(cx);
+    assert!(!tree.contains("Looking through the project…"));
+    assert!(tree.contains("\"label\": \"3 times in 2 documents\""), "how often and where");
+    assert!(read_before(&tree, "Manuscript", "A　2 times"), "the Manuscript's documents first");
+    assert!(read_before(&tree, "A　2 times", "Elsewhere") && read_before(&tree, "Elsewhere", "僕　1 time"));
+    assert!(!win.shown(cx, "related-place-0-0"), "the places are folded away");
+
+    win.click_on(cx, "related-doc-0");
+    let tree = win.a11y(cx);
+    assert!(tree.contains("\"expanded\": true"), "the document opens to the places it names her");
+    assert!(read_before(&tree, "転校生が来た。", "僕と転校生。"));
+    assert!(!win.shown(cx, "related-place-1-0"), "only under the document opened");
+    win.click_on(cx, "related-place-0-1");
+    assert_eq!(win.items(cx), [Some(girl.clone()), Some(f.a.clone())], "the place opens beside the page");
+    let beside = win.pane(cx, 1);
+    assert_eq!(selected(cx, &beside), ((1, 6), (1, 15)), "at the name");
+    assert_eq!(win.active(cx), 0, "and the page stays where the writer is");
+
+    win.open_item(cx, &tokyo[0]);
+    cx.run_until_parked();
+    assert!(win.a11y(cx).contains("\"label\": \"No document names 東京.\""));
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn the_related_tab_lists_the_name_pages_a_document_names(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let (girl, _) = school_story(&f);
+    set_texts(&f, "転校生が来た。\n僕と転校生。", "四五");
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.a);
+    win.with(cx, |w, cx| w.dispatch_action(cx.build_action("ruqoku::OpenRelated", None).unwrap(), cx));
+    cx.run_until_parked();
+    let tree = win.a11y(cx);
+    assert!(tree.contains("\"label\": \"2 name pages\""));
+    assert!(read_before(&tree, "転校生　2 times", "僕　1 time"), "in the order the text first names them");
+
+    win.click_on(cx, "related-page-0");
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(girl.clone())], "the page opens beside the document");
+    assert_eq!(win.active(cx), 0);
+    win.click_on(cx, "related-first-1");
+    let pane = win.pane(cx, 0);
+    assert_eq!(selected(cx, &pane), ((1, 0), (1, 3)), "where the text first names him");
+    assert!(win.editor_focused(cx, 0), "ready to write there");
+
+    win.type_text(cx, "転校生");
+    assert!(win.a11y(cx).contains("\"label\": \"転校生　2 times\""), "not while the text is being typed");
+    win.wait(cx, 1000);
+    let tree = win.a11y(cx);
+    assert!(tree.contains("\"label\": \"転校生　3 times\""), "once it rests");
+    assert!(tree.contains("\"label\": \"1 name page\"") && !tree.contains("僕　"), "and he is named no more");
+    win.close(cx);
+}
+
 #[gpui_kit::test]
 fn collections_search_results_and_save_as_collection(cx: &mut TestAppContext) {
     use ruqoku_core::collections::CollectionRef;

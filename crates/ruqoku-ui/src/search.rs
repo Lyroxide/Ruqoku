@@ -23,7 +23,7 @@ use ruqoku_editor::Translate;
 
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
-use crate::theme::chrome;
+use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
 
 /// Past this many matches the search stops, and says so.
@@ -584,12 +584,6 @@ impl SearchPanel {
         let lang = cx.lang();
         let c = chrome(cx);
         let p = self.project.read(cx).project();
-        let mark = HighlightStyle {
-            background_color: Some(crate::theme::over(c.panel_wash(), c.sidebar)),
-            color: Some(c.panel_ink()),
-            font_weight: Some(gpui_kit::FontWeight::BOLD),
-            ..Default::default()
-        };
         let mut out = Vec::with_capacity(range.len());
         for j in range {
             let Some(&row) = self.rows.get(j) else { break };
@@ -627,7 +621,7 @@ impl SearchPanel {
                 Row::Hit(i, k) => {
                     let r = &self.results[i];
                     let hit = &r.hits[k];
-                    let (text, hl) = trim_lead(&hit.excerpt, hit.highlight.clone(), LEAD);
+                    let (text, hl) = excerpt(hit);
                     let field = (hit.field != Field::Text).then(|| lang.t(hit.field.key()));
                     let name = match &field {
                         Some(field) => format!("{field} {text}"),
@@ -645,7 +639,7 @@ impl SearchPanel {
                         .when_some(field, |d, field| {
                             d.child(div().flex_none().ui_small().text_color(c.muted).child(field))
                         })
-                        .child(div().min_w_0().truncate().child(StyledText::new(text).with_highlights([(hl, mark)])))
+                        .child(div().min_w_0().truncate().child(marked(text, hl, &c)))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, k, cx)))
                 }
             };
@@ -653,6 +647,25 @@ impl SearchPanel {
         }
         out
     }
+}
+
+/// A match's excerpt as a results list shows it, cut a little before the
+/// match and without a paragraph's indent, with where the match is in it.
+pub(crate) fn excerpt(hit: &Hit) -> (String, Range<usize>) {
+    let (text, hl) = trim_lead(&hit.excerpt, hit.highlight.clone(), LEAD);
+    let indent = (text.len() - text.trim_start().len()).min(hl.start);
+    (text[indent..].to_string(), hl.start - indent..hl.end - indent)
+}
+
+/// `text` with the match at `hl` drawn as a results list draws it.
+pub(crate) fn marked(text: String, hl: Range<usize>, c: &Chrome) -> StyledText {
+    let mark = HighlightStyle {
+        background_color: Some(crate::theme::over(c.panel_wash(), c.sidebar)),
+        color: Some(c.panel_ink()),
+        font_weight: Some(gpui_kit::FontWeight::BOLD),
+        ..Default::default()
+    };
+    StyledText::new(text).with_highlights([(hl, mark)])
 }
 
 fn trim_lead(excerpt: &str, hl: Range<usize>, keep: usize) -> (String, Range<usize>) {

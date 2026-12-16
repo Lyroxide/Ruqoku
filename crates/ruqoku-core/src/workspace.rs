@@ -233,16 +233,20 @@ pub enum InspectorTab {
     Details,
     Comments,
     Snapshots,
+    /// Where a name page's names appear, or which name pages a document names.
+    Related,
 }
 
 impl InspectorTab {
-    pub const ALL: [InspectorTab; 3] = [InspectorTab::Details, InspectorTab::Comments, InspectorTab::Snapshots];
+    pub const ALL: [InspectorTab; 4] =
+        [InspectorTab::Details, InspectorTab::Comments, InspectorTab::Snapshots, InspectorTab::Related];
 
     pub fn key(self) -> &'static str {
         match self {
             InspectorTab::Details => "inspector.details",
             InspectorTab::Comments => "inspector.comments",
             InspectorTab::Snapshots => "inspector.snapshots",
+            InspectorTab::Related => "inspector.related",
         }
     }
 }
