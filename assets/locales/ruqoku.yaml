@@ -1007,6 +1007,16 @@ inspector.attach: {en: "Add images", ja: "画像を追加"}
 inspector.detach: {en: "Remove image", ja: "画像を外す"}
 inspector.title_hint: {en: "Title (optional)", ja: "題（任意）"}
 inspector.metadata: {en: "Metadata", ja: "メタデータ"}
+inspector.names: {en: "Names", ja: "名前"}
+inspector.names_recognise: {en: "Recognise this page's names", ja: "このページの名前を認識"}
+inspector.title_reading: {en: "Title reading", ja: "題名の読み"}
+inspector.aliases: {en: "Aliases", ja: "別名"}
+inspector.alias: {en: "Alias", ja: "別名"}
+inspector.alias_reading: {en: "Alias reading", ja: "別名の読み"}
+inspector.alias_hint: {en: "Alias", ja: "別名"}
+inspector.reading_hint: {en: "Reading", ja: "読み"}
+inspector.add_alias: {en: "Add alias", ja: "別名を追加"}
+inspector.remove_alias: {en: "Remove alias", ja: "別名を削除"}
 inspector.snapshots: {en: "Snapshots", ja: "スナップショット"}
 inspector.notes: {en: "Notes", ja: "メモ"}
 inspector.synopsis_hint: {en: "What happens here", ja: "ここで起こること"}

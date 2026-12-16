@@ -2193,6 +2193,74 @@ fn what_the_tree_can_mark_to_recognise_names(_cx: &mut TestAppContext) {
     assert_eq!(names_change(&p, std::slice::from_ref(&places)), None, "a folder in the Trash");
 }
 
+#[gpui::test]
+fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{Alias, PageNames};
+    use ruqoku_core::workspace::InspectorTab;
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京から来た彼女", "四五");
+    let (_, pages) = name_pages(&f, &["東京"]);
+    let tokyo = pages[0].clone();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx)));
+    win.with(cx, frame);
+    assert!(!win.shown(cx, "inspector-names"), "an episode has no names to edit");
+
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_items(std::slice::from_ref(&tokyo), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    assert_eq!(win.inspected(cx), [tokyo.clone()]);
+    assert!(win.shown(cx, "inspector-names"), "a page under a marked folder has its names");
+    let project = win.project(cx);
+    let names = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&tokyo).unwrap().names.clone());
+    let alias = |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into) };
+
+    let reading = inspector.read_with(cx, |i, _| i.title_reading_input().clone());
+    win.focus_input(cx, &reading);
+    win.type_text(cx, "とうきょう");
+    win.press(cx, "enter");
+    assert_eq!(names(cx).reading.as_deref(), Some("とうきょう"));
+
+    win.click_on(cx, "insp-names-add");
+    win.type_text(cx, "彼女");
+    win.press(cx, "enter");
+    assert_eq!(names(cx).aliases, [alias("彼女", None)]);
+    assert_eq!(win.underlined(cx, 0), ["東京", "彼女"], "the episode open beside it underlines the new alias");
+    let (_, her_reading) = inspector.read_with(cx, |i, _| i.alias_inputs()).remove(0);
+    win.focus_input(cx, &her_reading);
+    win.type_text(cx, "かのじょ");
+    win.press(cx, "enter");
+    assert_eq!(names(cx).aliases, [alias("彼女", Some("かのじょ"))]);
+
+    win.click_on(cx, "insp-names-add");
+    assert_eq!(inspector.read_with(cx, |i, _| i.alias_inputs().len()), 2);
+    let synopsis = inspector.read_with(cx, |i, _| i.synopsis_input().clone());
+    win.with(cx, |w, cx| synopsis.update(cx, |s, cx| s.focus(w, cx)));
+    win.with(cx, frame);
+    assert_eq!(inspector.read_with(cx, |i, _| i.alias_inputs().len()), 1, "an alias left empty goes");
+
+    win.click_on(cx, "insp-names-on");
+    assert!(names(cx).off);
+    assert!(win.underlined(cx, 0).is_empty(), "a page switched off is no name page");
+    assert!(win.shown(cx, "inspector-names"), "and can be switched on again");
+    win.click_on(cx, "insp-names-on");
+    assert!(!names(cx).off);
+    assert_eq!(win.underlined(cx, 0), ["東京", "彼女"]);
+
+    win.click_on(cx, "insp-alias-x-0");
+    let want = PageNames { reading: Some("とうきょう".into()), ..PageNames::default() };
+    assert_eq!(names(cx), want);
+    assert_eq!(win.underlined(cx, 0), ["東京"]);
+    flush(cx, &win);
+    let saved = Project::open_unlocked(&f.root, Lang::En).unwrap().item(&tokyo).unwrap().names.clone();
+    assert_eq!(saved, want, "the names are saved with the page");
+    win.close(cx);
+}
+
 fn tree_titles(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
     let project = win.project(cx);
     project.read_with(cx, |p, _| manuscript_titles(p.project()))

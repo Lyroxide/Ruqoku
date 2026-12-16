@@ -1,5 +1,6 @@
 mod comments;
 mod memos;
+mod names;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -78,6 +79,7 @@ pub struct Inspector {
     notes: Entity<TextareaState>,
     memos: memos::Memos,
     comments: comments::CommentsState,
+    names: names::NamesState,
     scroll: gpui_kit::ScrollHandle,
     texts_of: Option<ItemId>,
     reveal: Option<PendingReveal>,
@@ -159,6 +161,7 @@ impl Inspector {
                     this.sync_target_inputs(window, cx);
                 }
                 this.sync_custom_inputs(true, window, cx);
+                this.sync_names(window, cx);
                 this.prune_memos(cx);
                 if this.tab == InspectorTab::Snapshots
                     && this.listed_at.is_some()
@@ -169,6 +172,7 @@ impl Inspector {
                 cx.notify();
             }),
         ];
+        let names = names::NamesState::new(window, cx);
         let mut this = Inspector {
             project,
             notices,
@@ -179,6 +183,7 @@ impl Inspector {
             notes,
             memos: memos::Memos::default(),
             comments: comments::CommentsState::default(),
+            names,
             scroll: gpui_kit::ScrollHandle::new(),
             texts_of: None,
             reveal: None,
@@ -475,6 +480,7 @@ impl Inspector {
         self.reset_comments();
         self.sync_target_inputs(window, cx);
         self.sync_custom_inputs(false, window, cx);
+        self.sync_names(window, cx);
         self.load_texts(window, cx);
         self.load_details(window, cx);
         cx.notify();
@@ -1417,6 +1423,7 @@ impl Inspector {
         if self.one().is_some() {
             body = body.child(self.render_synopsis(window, cx)).children(self.memo_rows(window, cx));
         }
+        body = body.children(self.render_names(&c, cx));
         let metadata = div()
             .id("inspector-metadata")
             .debug_selector(|| "inspector-metadata".into())
