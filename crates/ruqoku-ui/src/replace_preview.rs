@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_kit::component::Sizable;
+use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
@@ -191,6 +191,7 @@ impl ReplacePreview {
                         Checkbox::new(SharedString::from(format!("replace-item-{i}")))
                             .checked(it.checked)
                             .indeterminate(partly)
+                            .disabled(it.changes() == 0)
                             .label(label)
                             .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_checked(i, *on, cx))),
                     )
@@ -304,6 +305,7 @@ impl Render for ReplacePreview {
                         widgets::button("replace-confirm")
                             .primary()
                             .small()
+                            .disabled(n == 0)
                             .label(lang.t(w.confirm))
                             .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                     ),
