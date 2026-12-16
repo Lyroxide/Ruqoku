@@ -19,6 +19,7 @@ use ruqoku_core::doc::ExplicitMark;
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::names::RubyRule;
 use ruqoku_core::project::{CustomFieldType, WritingMode};
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
@@ -2179,6 +2180,28 @@ impl SettingsPage {
             ),
         });
         groups.push(Group::titled("settings.details", std::mem::take(&mut out)));
+        let rules = vec![
+            (RubyRule::First, lang.t("settings.name_ruby.first")),
+            (RubyRule::Every, lang.t("settings.name_ruby.every")),
+        ];
+        let mut terms = terms_of(&["settings.name_ruby", "settings.name_ruby_hint", "settings.names"]);
+        terms.extend(rules.iter().map(|(_, l)| l.clone()));
+        out.push(Entry {
+            terms,
+            element: Self::row_with_hint(
+                c,
+                "name-ruby",
+                lang.t("settings.name_ruby"),
+                Some((lang.t("settings.name_ruby_hint"), false)),
+                Self::choice("name-ruby", rules, m.name_ruby, cx, |this, v, cx| {
+                    this.update_project(cx, |m| m.name_ruby = v)
+                }),
+                m.name_ruby != RubyRule::First,
+                cx,
+                |this, _, cx| this.update_project(cx, |m| m.name_ruby = RubyRule::First),
+            ),
+        });
+        groups.push(Group::titled("settings.names", std::mem::take(&mut out)));
         let name = lang.t("settings.keep_marks");
         out.push(Entry {
             terms: terms_of(&["settings.keep_marks"]),

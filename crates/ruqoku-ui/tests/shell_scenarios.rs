@@ -7902,6 +7902,33 @@ impl Win {
 }
 
 #[gpui::test]
+fn the_project_settings_choose_where_names_get_their_ruby(cx: &mut TestAppContext) {
+    use ruqoku_core::names::RubyRule;
+    let (f, win) = start(cx);
+    let config = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(config.path().join("settings.toml"), config.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let project = win.project(cx);
+    let weak = project.downgrade();
+    let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    sw.with(cx, |w, _| w.activate_window());
+    page.update(cx, |p, w, cx| p.set_category(Category::Project, w, cx)).unwrap();
+    cx.run_until_parked();
+    sw.with(cx, frame);
+    let rule = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().manifest().name_ruby);
+    assert_eq!(rule(cx), RubyRule::First);
+    sw.click_on(cx, "name-ruby-1");
+    assert_eq!(rule(cx), RubyRule::Every);
+    flush(cx, &win);
+    assert_eq!(Project::open_unlocked(&f.root, Lang::En).unwrap().manifest().name_ruby, RubyRule::Every);
+    sw.click_on(cx, "name-ruby-0");
+    assert_eq!(rule(cx), RubyRule::First);
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_copy_of_a_built_in_preset_is_saved_and_worn_by_focus_mode(cx: &mut TestAppContext) {
     use ruqoku_core::focus::FocusPresets;
     let (f, win) = start(cx);
