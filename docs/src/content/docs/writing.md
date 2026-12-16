@@ -273,7 +273,7 @@ A link ties a phrase to another document, such as a setting sheet or an earlier 
 2. Press **Ctrl+L** (**Command+L** on macOS), choose **Edit > Link to…**, or right-click in the editor and choose **Link to…**. The command is also in the command palette.
 3. A list opens with the project's foreshadowing notes first, then its documents. A note's row shows its phrase, its text and its document. Type to narrow the list, while your input method is still composing too. Choose one with **Up** and **Down** and press **Enter**.
 
-A notice says what the phrase now links to. **Esc** closes the list and makes no link.
+A notice says what the phrase now links to, and the caret sits at the end of the phrase. **Esc** closes the list and makes no link, and your caret or selection is as it was.
 
 To follow a link, **Ctrl+click** it (**Command+click** on macOS), or put the caret in it and press **Ctrl+Enter**. Its document opens in the next pane, at the top or with the foreshadowing note's phrase selected, and the text you were in keeps the keyboard. Resting the pointer on a link, or pressing **Ctrl+I** in it, shows a card with what it points at. Where a link covers a name, the link wins. See [Names](../names/).
 

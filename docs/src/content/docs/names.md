@@ -98,6 +98,8 @@ The line at the top sums them up, such as **3 times in 2 documents**. A page nam
 
 Click a document, or press **Enter** or **Space** on it, to list the places it names the page. Each place is a line of the text with the name highlighted, as in [Find and search](../search/). Click the document again to fold them away. Click a place to open the document in the next pane with the name selected. The pane you were in stays active, so you can open one place after another. With only one pane, Ruqoku makes a new one on the right.
 
+The list is one stop for **Tab**. In it, **Up** and **Down** move from row to row, **Home** and **End** go to the first and last row, and **Page Up** and **Page Down** move a screenful. **Enter** or **Space** does what a click on the row does. The other lists in the **Related** tab work the same way.
+
 The first time you open the tab, Ruqoku looks through the project in the background, and the line at the top says **Looking through the project…** until it is done. After that, the list keeps up with your writing. A moment after you stop typing, the counts change. Changes made to the files outside Ruqoku and changes to the names themselves, such as a new alias, are counted too.
 
 ## See the names in a document
@@ -122,7 +124,7 @@ A broken link says why in place of its target, and has a button at the end of it
 
 ## See the project's foreshadowing
 
-Choose **Document > Foreshadowing in the project**, also in the command palette. Ruqoku selects the **Manuscript** and shows its **Related** tab, which lists every foreshadowing note in the project. The inspector takes the keyboard, so **Tab** goes on to the filter and the notes. Selecting the **Manuscript**, **Research** or another top-level folder and opening its **Related** tab shows the same list.
+Choose **Document > Foreshadowing in the project**, also in the command palette. Ruqoku selects the **Manuscript** and shows its **Related** tab, which lists every foreshadowing note in the project. The inspector takes the keyboard, so **Tab** goes on to the filter and then to the list, where **Up** and **Down** move from note to note. Selecting the **Manuscript**, **Research** or another top-level folder and opening its **Related** tab shows the same list.
 
 The notes are grouped under the top-level folder they are in, the **Manuscript** first, in the order of the text. Each row shows the note's phrase, its text, its document, whether it is **Open** or **Paid off**, and how many payoffs link to it. The line at the top sums them up, such as **5 foreshadowing notes, 2 open with no payoff yet**. Notes in the **Trash** aren't listed.
 
@@ -155,7 +157,7 @@ Ruqoku finds each place where the rule calls for ruby and the name has none, and
 
 - Ruqoku only adds ruby. A name that already carries other ruby keeps it, and the preview lists the place under **Has other ruby** so you can look at it. A name with emphasis dots is left alone.
 - When two pages give one spelling different readings, Ruqoku leaves that name alone.
-- The ruby goes into open and closed documents alike. With the tree focused, **Ctrl+Z** takes the whole change back at once, and Ruqoku keeps a snapshot of each document it changed from before, as **Replace in project** does. See [Find and search](../search/).
+- The ruby goes into open and closed documents alike. The notice that follows has an **Undo** button, which takes the whole change back at once. With the tree focused, **Ctrl+Z** does the same. Ruqoku also keeps a snapshot of each document it changed from before, as **Replace in project** does. See [Find and search](../search/).
 - Locked documents keep their text, and a notice says how many.
 - Running the command again finds nothing more to add, apart from the places you left unticked.
 
