@@ -3,16 +3,19 @@
 //! document and those that arrive at it; and, for a root, the project's
 //! foreshadowing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
-use gpui_kit::{AnyElement, App, Context, ParentElement, Role, SharedString, Styled, div, prelude::*, px};
+use gpui_kit::{AnyElement, App, AppContext, Context, ParentElement, Role, SharedString, Styled, Task, div, prelude::*, px};
 
+use ruqoku_core::appearances::Cast;
 use ruqoku_core::comments::{Comment, Kind, Target};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::links::Reach;
 use ruqoku_core::project::{ItemId, ItemKind, Project, display_title};
+use ruqoku_core::search::Hit;
 use ruqoku_editor::Translate;
 
 use super::comments::quoted;
@@ -27,6 +30,10 @@ use crate::widgets::{self, IconButton};
 pub(super) struct RelatedState {
     /// The documents whose places are listed under them.
     open: HashSet<ItemId>,
+    /// Excerpts built on demand for expanded `(doc, page)` rows, keyed by the
+    /// `Cast` pointer they were built for so edits refresh them.
+    excerpts: HashMap<(ItemId, ItemId), (usize, Vec<Hit>)>,
+    loading: HashMap<(ItemId, ItemId), Task<()>>,
     /// Whether the project's foreshadowing is narrowed to what is open and
     /// has no payoff yet.
     unpaid: bool,
@@ -43,11 +50,51 @@ impl Inspector {
         self.related = RelatedState::default();
     }
 
-    fn toggle_places(&mut self, doc: &ItemId, cx: &mut Context<Self>) {
-        if !self.related.open.remove(doc) {
+    fn toggle_places(&mut self, doc: &ItemId, page: &ItemId, cast: Arc<Cast>, cx: &mut Context<Self>) {
+        if self.related.open.remove(doc) {
+            let key = (doc.clone(), page.clone());
+            self.related.excerpts.remove(&key);
+            self.related.loading.remove(&key);
+        } else {
             self.related.open.insert(doc.clone());
+            self.load_excerpts(doc, page, cast, cx);
         }
         cx.notify();
+    }
+
+    fn load_excerpts(&mut self, doc: &ItemId, page: &ItemId, cast: Arc<Cast>, cx: &mut Context<Self>) {
+        let cast_key = Arc::as_ptr(&cast) as usize;
+        let key = (doc.clone(), page.clone());
+        if self.related.excerpts.get(&key).is_some_and(|(k, _)| *k == cast_key) {
+            return;
+        }
+        let m = self.project.read(cx);
+        if let Some(open) = m.open_doc(doc) {
+            let hits = cast.excerpts(page, open.read(cx).doc());
+            self.related.excerpts.insert(key.clone(), (cast_key, hits));
+            self.related.loading.remove(&key);
+            return;
+        }
+        if self.related.loading.contains_key(&key) {
+            return;
+        }
+        let file = m.project().body_file(doc);
+        let page = page.clone();
+        let read = cx.background_spawn(async move {
+            file.read().ok().map(|b| cast.excerpts(&page, &b.doc)).unwrap_or_default()
+        });
+        let task_key = key.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let hits = read.await;
+            let _ = this.update(cx, |this: &mut Inspector, cx| {
+                this.related.loading.remove(&task_key);
+                if this.related.open.contains(&task_key.0) {
+                    this.related.excerpts.insert(task_key, (cast_key, hits));
+                    cx.notify();
+                }
+            });
+        });
+        self.related.loading.insert(key, task);
     }
 
     pub(super) fn render_related(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -85,10 +132,15 @@ impl Inspector {
     fn render_appearances(&mut self, page: &ItemId, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let found = self.project.update(cx, |m, cx| m.appearances_of(page, cx));
+        for (doc, cast) in &found {
+            if self.related.open.contains(doc) {
+                self.load_excerpts(doc, page, cast.clone(), cx);
+            }
+        }
         let m = self.project.read(cx);
         let (p, finding) = (m.project(), m.finding_names());
         let title = |id: &ItemId| p.item(id).map(|it| display_title(it, lang)).unwrap_or_default();
-        let times: usize = found.iter().map(|(_, cast)| cast.hits(page).len()).sum();
+        let times: usize = found.iter().map(|(_, cast)| cast.places(page).len()).sum();
         let summary = if !found.is_empty() {
             let documents = lang.t_args("related.documents", &[("n", &i18n::format_int(found.len()))]);
             let times = times_text(times, lang);
@@ -108,10 +160,12 @@ impl Inspector {
                     widgets::section_label(label.clone(), c).id(SharedString::from(format!("related-in-{i}")));
                 rows.push(heading.role(Role::Heading).aria_label(label).pt_2().pb_1().into_any_element());
             }
-            let hits = cast.hits(page);
+            let places = cast.places(page);
             let open = self.related.open.contains(doc);
             let name = title(doc);
             let toggle = doc.clone();
+            let toggle_page = page.clone();
+            let toggle_cast = cast.clone();
             rows.push(
                 widgets::button(SharedString::from(format!("related-doc-{doc}")))
                     .debug_selector(move || format!("related-doc-{i}"))
@@ -119,7 +173,7 @@ impl Inspector {
                     .small()
                     .w_full()
                     .aria_expanded(open)
-                    .accessibility_label(format!("{name}　{}", times_text(hits.len(), lang)))
+                    .accessibility_label(format!("{name}　{}", times_text(places.len(), lang)))
                     .child(
                         div()
                             .flex_1()
@@ -133,14 +187,18 @@ impl Inspector {
                                     .text_color(c.muted),
                             )
                             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                            .child(widgets::count_badge(hits.len(), c)),
+                            .child(widgets::count_badge(places.len(), c)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_places(&toggle, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_places(&toggle, &toggle_page, toggle_cast.clone(), cx)
+                    }))
                     .into_any_element(),
             );
             if !open {
                 continue;
             }
+            let key = (doc.clone(), page.clone());
+            let hits = self.related.excerpts.get(&key).map(|(_, h)| h.as_slice()).unwrap_or(&[]);
             for (k, hit) in hits.iter().enumerate() {
                 let (text, hl) = search::excerpt(hit);
                 let (item, range) = (doc.clone(), search::text_range(hit));
@@ -185,10 +243,10 @@ impl Inspector {
             (!finding).then(|| lang.t("related.no_names"))
         };
         let mut rows = vec![header(summary, finding, lang, c)];
-        for (i, (page, hits)) in pages.into_iter().enumerate() {
+        for (i, (page, places)) in pages.into_iter().enumerate() {
             let name = p.item(page).map(|it| display_title(it, lang)).unwrap_or_default();
             let (item, at) = (page.clone(), doc.clone());
-            let first = hits.first().and_then(search::text_range);
+            let first = places.first().map(|pl| pl.text_range());
             let find = widgets::button(SharedString::from(format!("related-first-{page}")))
                 .debug_selector(move || format!("related-first-{i}"))
                 .ghost()
@@ -205,7 +263,7 @@ impl Inspector {
                 .small()
                 .flex_1()
                 .min_w_0()
-                .accessibility_label(format!("{name}　{}", times_text(hits.len(), lang)))
+                .accessibility_label(format!("{name}　{}", times_text(places.len(), lang)))
                 .child(
                     div()
                         .flex_1()
@@ -215,7 +273,7 @@ impl Inspector {
                         .gap_1p5()
                         .child(Icon::new(IconName::FileText).small().text_color(c.accent_text))
                         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                        .child(widgets::count_badge(hits.len(), c)),
+                        .child(widgets::count_badge(places.len(), c)),
                 )
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(InspectorEvent::OpenInOther { item: item.clone(), range: None });
