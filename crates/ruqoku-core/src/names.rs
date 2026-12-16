@@ -59,7 +59,61 @@ pub struct NameIndex {
     spellings: HashMap<String, Spelling>,
     /// Every spelling, the longest first; none when there are no names.
     re: Option<regex::Regex>,
+    /// Which width-foldable characters in the text can affect matching.
+    fold_need: FoldNeed,
     stamp: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct FoldNeed {
+    /// Bitmask of ASCII characters `'!'..='~'` present in any folded spelling.
+    ascii: u128,
+    /// Whether any folded spelling contains a character half-width kana folds into.
+    half_kana: bool,
+    /// Whether any folded spelling contains an ASCII space.
+    space: bool,
+}
+
+impl FoldNeed {
+    const ALL: Self = Self { ascii: u128::MAX, half_kana: true, space: true };
+
+    fn from_spellings<'a>(spellings: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut need = Self::default();
+        for s in spellings {
+            for c in s.chars() {
+                match c {
+                    '!'..='~' => need.ascii |= 1u128 << (c as u32),
+                    ' ' => need.space = true,
+                    '。' | '「' | '」' | '、' | '・' | 'ー' | '\u{3099}' | '\u{309A}' | '\u{30A1}'..='\u{30F6}' => {
+                        need.half_kana = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        need
+    }
+
+    #[inline]
+    fn needs_fold(&self, text: &str) -> bool {
+        if self.ascii != 0 || self.half_kana {
+            let bytes = text.as_bytes();
+            let mut i = 0;
+            while let Some(rel) = bytes[i..].iter().position(|&b| b == 0xEF) {
+                let at = i + rel;
+                let Some(c) = text[at..].chars().next() else { break };
+                match c {
+                    '\u{FF01}'..='\u{FF5E}' if (self.ascii & (1u128 << (c as u32 - 0xFF01 + 0x21))) != 0 => {
+                        return true;
+                    }
+                    '\u{FF61}'..='\u{FF9F}' if self.half_kana => return true,
+                    _ => {}
+                }
+                i = at + c.len_utf8();
+            }
+        }
+        self.space && text.contains('\u{3000}')
+    }
 }
 
 fn fold(s: &str) -> String {
@@ -67,10 +121,7 @@ fn fold(s: &str) -> String {
 }
 
 fn fold_cow(s: &str) -> Cow<'_, str> {
-    let needs = (s.as_bytes().contains(&0xEF)
-        && s.chars().any(|c| matches!(c, '\u{FF01}'..='\u{FF5E}' | '\u{FF61}'..='\u{FF9F}')))
-        || s.contains('\u{3000}');
-    if needs { Cow::Owned(fold(s)) } else { Cow::Borrowed(s) }
+    if FoldNeed::ALL.needs_fold(s) { Cow::Owned(fold(s)) } else { Cow::Borrowed(s) }
 }
 
 fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, &ItemId, bool)) {
@@ -179,6 +230,7 @@ impl NameIndex {
         for n in &names {
             by_spelling.entry(fold(&n.text)).or_default().push(n.clone());
         }
+        let fold_need = FoldNeed::from_spellings(by_spelling.keys().map(String::as_str));
         let mut longest_first: Vec<&String> = by_spelling.keys().collect();
         longest_first.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
         let pattern = longest_first.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");
@@ -198,7 +250,7 @@ impl NameIndex {
             .map(|(i, n)| (Shadow::fold_text_only(n.reading.as_deref().unwrap_or(&n.text), true, true), i))
             .collect();
         readings.sort();
-        NameIndex { names, readings, spellings, re, stamp }
+        NameIndex { names, readings, spellings, re, fold_need, stamp }
     }
 
     /// Every name, in tree order of their pages, each page's title first.
@@ -227,21 +279,36 @@ impl NameIndex {
     /// overlapping.
     pub fn find(&self, text: &str) -> Vec<NameMatch> {
         let Some(re) = &self.re else { return Vec::new() };
-        let shadow = Shadow::new(text, true, false);
         let mut words: Option<Vec<usize>> = None;
         let mut out = Vec::new();
         let mut at = 0;
-        while let Some(m) = re.find_at(&shadow.text, at) {
-            at = m.end();
-            let spelling = &self.spellings[m.as_str()];
-            let range = shadow.original(m.range());
-            if spelling.short {
-                let words = words.get_or_insert_with(|| text::word_boundaries(text));
-                if words.binary_search(&range.start).is_err() || words.binary_search(&range.end).is_err() {
-                    continue;
+        if self.fold_need.needs_fold(text) {
+            let shadow = Shadow::new(text, true, false);
+            while let Some(m) = re.find_at(&shadow.text, at) {
+                at = m.end();
+                let spelling = &self.spellings[m.as_str()];
+                let range = shadow.original(m.range());
+                if spelling.short {
+                    let words = words.get_or_insert_with(|| text::word_boundaries(text));
+                    if words.binary_search(&range.start).is_err() || words.binary_search(&range.end).is_err() {
+                        continue;
+                    }
                 }
+                out.push(NameMatch { range, names: spelling.names.clone() });
             }
-            out.push(NameMatch { range, names: spelling.names.clone() });
+        } else {
+            while let Some(m) = re.find_at(text, at) {
+                at = m.end();
+                let spelling = &self.spellings[m.as_str()];
+                let range = m.range();
+                if spelling.short {
+                    let words = words.get_or_insert_with(|| text::word_boundaries(text));
+                    if words.binary_search(&range.start).is_err() || words.binary_search(&range.end).is_err() {
+                        continue;
+                    }
+                }
+                out.push(NameMatch { range, names: spelling.names.clone() });
+            }
         }
         out
     }
@@ -409,5 +476,36 @@ mod tests {
         let updated = idx.rebuild_if_changed(&c.p).expect("new name page rebuilds");
         assert_ne!(updated.stamp(), idx.stamp());
         assert_eq!(found(&updated, "空と澪"), ["空", "澪"]);
+    }
+
+    #[test]
+    fn names_with_spaces_fold_fullwidth_spaces() {
+        let mut c = Cast::new();
+        c.page("蒼井 空", None, &[]);
+        let index = c.index();
+        assert_eq!(found(&index, "　蒼井　空は笑った。蒼井 空も。"), ["蒼井　空", "蒼井 空"]);
+    }
+
+    #[test]
+    fn fold_need_covers_every_width_foldable_character() {
+        for u in 0u32..=0xFFFF {
+            let Some(ch) = char::from_u32(u) else { continue };
+            let raw = ch.to_string();
+            let folded = fold(&raw);
+            if folded != raw {
+                let need = FoldNeed::from_spellings([folded.as_str()]);
+                assert!(need.needs_fold(&raw), "U+{u:04X} ({ch:?}) -> {folded:?} missed by FoldNeed");
+            }
+        }
+        // Voiced half-width katakana combinations (both half-width and full-width base).
+        for raw in ["ｶ\u{FF9E}", "カ\u{FF9E}", "ﾊ\u{FF9F}", "ハ\u{FF9F}", "ｳ\u{FF9E}", "ウ\u{FF9E}"] {
+            let folded = fold(raw);
+            let need = FoldNeed::from_spellings([folded.as_str()]);
+            assert!(need.needs_fold(raw), "{raw:?} -> {folded:?} missed by FoldNeed");
+        }
+        // Full-width punctuation in prose does not force folding when no name has ASCII punctuation.
+        let need = FoldNeed::from_spellings(["蒼井空", "メロス", "K"]);
+        assert!(!need.needs_fold("「本当に！」（１２３）？　メロスは走った。"));
+        assert!(need.needs_fold("「Ｋ！」"));
     }
 }
