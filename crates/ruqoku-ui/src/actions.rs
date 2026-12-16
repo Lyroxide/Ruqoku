@@ -29,6 +29,7 @@ gpui_kit::actions!(
         ShowFocusBar,
         ToggleTypewriterScrolling,
         ToggleInvisibleCharacters,
+        ToggleNameUnderlines,
         OpenProjectSettings,
         OpenTargets,
         OpenStatistics,

@@ -50,6 +50,10 @@ fn invisibles_on(cx: &App) -> bool {
     cx.try_global::<EditorConfig>().is_some_and(|c| c.settings().show_invisibles)
 }
 
+fn name_underlines_on(cx: &App) -> bool {
+    cx.try_global::<EditorConfig>().is_some_and(|c| c.settings().underline_names)
+}
+
 const COPY_AS_ITEMS: &[Entry] = &[
     cmd("cmd.copy_kakuyomu", || Box::new(CopyKakuyomu)),
     cmd("cmd.copy_narou", || Box::new(CopyNarou)),
@@ -129,6 +133,7 @@ const VIEW_ITEMS: &[Entry] = &[
     Entry::Separator,
     toggle_cmd("cmd.toggle_typewriter", || Box::new(ToggleTypewriterScrolling), typewriter_on),
     toggle_cmd("cmd.toggle_invisibles", || Box::new(ToggleInvisibleCharacters), invisibles_on),
+    toggle_cmd("cmd.toggle_name_underlines", || Box::new(ToggleNameUnderlines), name_underlines_on),
     Entry::Separator,
     cmd("cmd.quick_open", || Box::new(QuickOpen)),
     cmd("cmd.command_palette", || Box::new(CommandPalette)),

@@ -1591,6 +1591,15 @@ impl SettingsPage {
                 cx,
                 |s, v| s.show_fullwidth_spaces = v,
             ),
+            Self::toggle_row(
+                c,
+                "settings.underline_names",
+                "unames",
+                s.underline_names,
+                def.underline_names,
+                cx,
+                |s, v| s.underline_names = v,
+            ),
         ];
         vec![
             Group::untitled(shown),

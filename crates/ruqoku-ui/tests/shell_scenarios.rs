@@ -2096,6 +2096,34 @@ fn open_documents_underline_names_as_the_pages_change(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+#[gpui::test]
+fn the_name_underlines_switch_hides_them_and_is_kept(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::ToggleNameUnderlines;
+    let dir = tempfile::TempDir::new().unwrap();
+    let settings_path = dir.path().join("settings.toml");
+    let (files, _) = AppFiles::load(settings_path.clone(), dir.path().join("keymap.toml"));
+    let queue = files.queue.clone();
+    cx.update(|cx| {
+        install(AppSettings::default(), cx);
+        cx.set_global(files);
+    });
+    let f = fixture();
+    set_texts(&f, "東京へ", "四五");
+    name_pages(&f, &["東京"]);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    assert_eq!(win.underlined(cx, 0), ["東京"]);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleNameUnderlines), cx));
+    cx.run_until_parked();
+    assert!(win.underlined(cx, 0).is_empty());
+    queue.flush(Duration::from_secs(5)).unwrap();
+    assert!(!AppSettings::load_from(&settings_path).0.underline_names, "the choice is saved");
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleNameUnderlines), cx));
+    cx.run_until_parked();
+    assert_eq!(win.underlined(cx, 0), ["東京"]);
+    win.close(cx);
+}
+
 fn tree_titles(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
     let project = win.project(cx);
     project.read_with(cx, |p, _| manuscript_titles(p.project()))
@@ -3494,6 +3522,7 @@ fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
         "ruqoku::About",
         "ruqoku::ToggleTypewriterScrolling",
         "ruqoku::ToggleInvisibleCharacters",
+        "ruqoku::ToggleNameUnderlines",
     ] {
         assert!(actions.contains(&required), "menu missing action {required}");
     }

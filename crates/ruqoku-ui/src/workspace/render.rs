@@ -615,6 +615,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &ResetSession, _, cx| ws.reset_session(cx)))
             .on_action(cx.listener(Self::toggle_typewriter))
             .on_action(cx.listener(Self::toggle_invisibles))
+            .on_action(cx.listener(Self::toggle_name_underlines))
             .on_action(cx.listener(|ws, _: &ruqoku_editor::actions::ToggleWritingMode, w, cx| {
                 ws.with_active(w, cx, |p, _, cx| p.toggle_mode(cx))
             }))

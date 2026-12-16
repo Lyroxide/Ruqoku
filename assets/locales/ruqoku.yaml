@@ -574,6 +574,7 @@ settings.search_none: {en: "No matching settings", ja: "一致する設定はあ
 settings.reset: {en: "Reset to default", ja: "既定に戻す"}
 settings.show_invisibles: {en: "Show invisible characters", ja: "不可視文字を表示"}
 settings.show_fullwidth_spaces: {en: "Show full-width spaces only", ja: "全角スペースのみ表示"}
+settings.underline_names: {en: "Underline names", ja: "名前に下線を引く"}
 settings.use_app_assists: {en: "Use application defaults", ja: "アプリの既定値を使う"}
 
 # Commands: names in the command palette, menus and shortcut editor
@@ -732,6 +733,7 @@ cmd.toggle_focus_mode: {en: "Focus mode", ja: "集中モード"}
 cmd.show_focus_bar: {en: "Focus mode: show the bar", ja: "集中モード：バーを表示"}
 cmd.toggle_typewriter: {en: "Toggle typewriter scrolling", ja: "タイプライタースクロールを切り替え"}
 cmd.toggle_invisibles: {en: "Show or hide invisible characters", ja: "不可視文字の表示を切り替え"}
+cmd.toggle_name_underlines: {en: "Show or hide name underlines", ja: "名前の下線の表示を切り替え"}
 cmd.open_keyboard_shortcuts: {en: "Keyboard shortcuts", ja: "キーボードショートカット"}
 cmd.open_project_settings: {en: "Project settings", ja: "プロジェクト設定"}
 cmd.open_targets: {en: "Targets", ja: "目標"}

@@ -267,6 +267,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::ShowFocusBar", "cmd.show_focus_bar", W, &[]),
     shown("ruqoku::ToggleTypewriterScrolling", "cmd.toggle_typewriter", W, &[]),
     shown("ruqoku::ToggleInvisibleCharacters", "cmd.toggle_invisibles", W, &[]),
+    shown("ruqoku::ToggleNameUnderlines", "cmd.toggle_name_underlines", W, &[]),
     shown("ruqoku::OpenProjectSettings", "cmd.open_project_settings", W, &[]),
     shown("ruqoku::OpenTargets", "cmd.open_targets", W, &[]),
     shown("ruqoku::OpenStatistics", "cmd.open_statistics", W, &[]),

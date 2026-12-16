@@ -1304,6 +1304,11 @@ impl Workspace {
         crate::menus::install(cx);
     }
 
+    fn toggle_name_underlines(&mut self, _: &ToggleNameUnderlines, _: &mut Window, cx: &mut Context<Self>) {
+        crate::settings_page::update_settings(cx, |s| s.underline_names = !s.underline_names);
+        crate::menus::install(cx);
+    }
+
     fn inspector_focused(&self, window: &Window, cx: &App) -> bool {
         let pane_or_sidebar = self.active_pane().read(cx).pane_focused(window, cx)
             || self.tree.read(cx).focus_handle(cx).contains_focused(window, cx)
