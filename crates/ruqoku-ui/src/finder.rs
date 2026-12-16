@@ -11,6 +11,7 @@ use gpui_kit::{
 use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{COMMANDS, Keys};
+use ruqoku_core::names::Name;
 use ruqoku_core::project::{ItemId, ItemKind, display_title};
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::ActiveKeymap;
@@ -26,6 +27,8 @@ use crate::widgets;
 pub enum FinderKind {
     Items,
     Commands,
+    /// The project's names, to write one at the caret.
+    Names,
 }
 
 #[derive(Clone, Debug)]
@@ -33,6 +36,7 @@ pub enum FinderEvent {
     Open { item: ItemId, other_pane: bool },
     /// Run a command by its action name.
     Run(&'static str),
+    Insert(Name),
     Dismissed,
 }
 
@@ -40,12 +44,15 @@ pub enum FinderEvent {
 enum Target {
     Item(ItemId),
     Command(&'static str),
+    Name(Name),
 }
 
 #[derive(Clone)]
 struct Entry {
     target: Target,
     label: String,
+    /// What follows the label in quieter ink: a name's reading.
+    note: String,
     /// What is read out after the label: an item's folder, a command's keys.
     detail: String,
     /// A command's live shortcut, drawn as key caps.
@@ -62,6 +69,8 @@ pub struct Finder {
     entries: Vec<Entry>,
     shown: Vec<(usize, Vec<usize>)>,
     index: usize,
+    project: Entity<ProjectModel>,
+    query: String,
     input: Entity<InputState>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -82,9 +91,11 @@ impl Finder {
         let placeholder = match kind {
             FinderKind::Items => "finder.items",
             FinderKind::Commands => "finder.commands",
+            FinderKind::Names => "finder.names",
         };
         let input = cx.new(|cx| InputState::new(window, cx));
         let mut shown = cx.lang();
+        let model = project.clone();
         let project = project.clone();
         // Enter reaches `ChooserConfirm` once the field passes it on, and
         // `Alt+Enter`, which the field leaves alone, `ChooserConfirmAside`.
@@ -97,8 +108,10 @@ impl Finder {
                     this.refilter(cx);
                 }
             }),
-            cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
-                if let InputEvent::Change = ev {
+            cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, _, cx| {
+                if let InputEvent::Change = ev
+                    && input.read(cx).value() != this.query
+                {
                     this.refilter(cx)
                 }
             }),
@@ -109,6 +122,8 @@ impl Finder {
             entries,
             shown: Vec::new(),
             index: 0,
+            project: model,
+            query: String::new(),
             input,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -126,6 +141,17 @@ impl Finder {
         self.input.read(cx).value().to_string()
     }
 
+    /// The rows shown, in order, each as its label, its note and its detail.
+    pub fn rows(&self) -> Vec<[&str; 3]> {
+        self.shown
+            .iter()
+            .map(|(i, _)| {
+                let e = &self.entries[*i];
+                [e.label.as_str(), e.note.as_str(), e.detail.as_str()]
+            })
+            .collect()
+    }
+
     pub fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
         self.refilter(cx);
@@ -133,14 +159,19 @@ impl Finder {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let q = self.input.read(cx).value().to_string();
-        let ranked = fuzzy::rank(&q, &self.entries, |e| &e.search);
-        self.shown = ranked
-            .into_iter()
-            .map(|(i, m)| {
-                let n = self.entries[i].label.chars().count();
-                (i, m.positions.into_iter().filter(|&p| p < n).collect())
-            })
-            .collect();
+        self.shown = if self.kind == FinderKind::Names {
+            let names = self.project.read(cx).names();
+            names.look_up(&q).into_iter().filter(|&i| i < self.entries.len()).map(|i| (i, Vec::new())).collect()
+        } else {
+            fuzzy::rank(&q, &self.entries, |e| &e.search)
+                .into_iter()
+                .map(|(i, m)| {
+                    let n = self.entries[i].label.chars().count();
+                    (i, m.positions.into_iter().filter(|&p| p < n).collect())
+                })
+                .collect()
+        };
+        self.query = q;
         self.index = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
@@ -160,6 +191,7 @@ impl Finder {
         match &self.entries[*i].target {
             Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), other_pane }),
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
+            Target::Name(n) => cx.emit(FinderEvent::Insert(n.clone())),
         }
     }
 
@@ -175,13 +207,17 @@ impl Finder {
                 let s = div().child(ch.to_string());
                 label = label.child(if hits.contains(&k) { s.text_color(c.accent_text) } else { s });
             }
+            if !e.note.is_empty() {
+                label = label.child(div().pl_3().text_color(c.muted).child(e.note.clone()));
+            }
+            let described = [e.note.as_str(), e.detail.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>();
             out.push(
                 div()
                     .id(SharedString::from(format!("finder-{i}")))
                     .role(Role::ListBoxOption)
                     .aria_label(e.label.clone())
                     .aria_selected(row == self.index)
-                    .when(!e.detail.is_empty(), |d| d.aria_description(e.detail.clone()))
+                    .when(!described.is_empty(), |d| d.aria_description(described.join(" ")))
                     .h(px(ROW))
                     .w_full()
                     .px_3()
@@ -212,7 +248,32 @@ fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, cx: &App) -> Ve
     match kind {
         FinderKind::Items => item_entries(project, cx.lang(), cx),
         FinderKind::Commands => command_entries(cx.lang(), cx),
+        FinderKind::Names => name_entries(project, cx.lang(), cx),
     }
+}
+
+/// One row for each of the project's names, in the index's order, so the
+/// index's lookups give rows.
+fn name_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Entry> {
+    let model = project.read(cx);
+    let p = model.project();
+    model
+        .names()
+        .names()
+        .iter()
+        .map(|n| Entry {
+            label: n.text.clone(),
+            note: match (&n.reading, n.canonical_ruby()) {
+                (_, Some(r)) => format!("《{r}》"),
+                (Some(r), None) => r.clone(),
+                (None, None) => String::new(),
+            },
+            detail: p.item(&n.page).map(|it| display_title(it, lang)).unwrap_or_default(),
+            keys: None,
+            search: String::new(),
+            target: Target::Name(n.clone()),
+        })
+        .collect()
 }
 
 fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Entry> {
@@ -232,6 +293,7 @@ fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Ent
             path.pop();
             out.push(Entry {
                 search: label.clone(),
+                note: String::new(),
                 detail: path.join(" / "),
                 keys: None,
                 label,
@@ -254,6 +316,7 @@ fn command_entries(lang: Lang, cx: &App) -> Vec<Entry> {
             let keys = keymap.and_then(|k| k.bindings_for(c.id).next().map(|b| b.keys.clone()));
             Entry {
                 search: format!("{label} {}", other.t(c.label)),
+                note: String::new(),
                 detail: keys.as_ref().map(|k| k.label(platform)).unwrap_or_default(),
                 keys,
                 label,
@@ -269,6 +332,7 @@ impl Render for Finder {
         let list_label = cx.t(match self.kind {
             FinderKind::Items => "cmd.quick_open",
             FinderKind::Commands => "cmd.command_palette",
+            FinderKind::Names => "cmd.insert_name",
         });
         let list = if self.shown.is_empty() {
             div()

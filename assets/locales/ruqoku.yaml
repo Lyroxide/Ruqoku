@@ -741,6 +741,7 @@ cmd.toggle_invisibles: {en: "Show or hide invisible characters", ja: "不可視�
 cmd.toggle_name_underlines: {en: "Show or hide name underlines", ja: "名前の下線の表示を切り替え"}
 cmd.look_up_name: {en: "Look up name", ja: "名前を調べる"}
 cmd.open_name_page: {en: "Open name's page", ja: "名前のページを開く"}
+cmd.insert_name: {en: "Insert name", ja: "名前を挿入"}
 cmd.open_keyboard_shortcuts: {en: "Keyboard shortcuts", ja: "キーボードショートカット"}
 cmd.open_project_settings: {en: "Project settings", ja: "プロジェクト設定"}
 cmd.open_targets: {en: "Targets", ja: "目標"}
@@ -777,6 +778,7 @@ snapshot.taken: {en: "Snapshot taken", ja: "スナップショットを撮りま
 finder.items: {en: "Go to document…", ja: "文書へ移動…"}
 finder.commands: {en: "Run a command…", ja: "コマンドを実行…"}
 finder.nothing: {en: "No matches", ja: "見つかりません"}
+finder.names: {en: "Type a reading or part of a name…", ja: "読みか名前の一部を入力…"}
 recovery.title: {en: "Recovered text", ja: "復旧したテキスト"}
 recovery.explain: {en: "Ruqoku stopped unexpectedly. This text was not yet saved. Using it keeps the text on disk as a snapshot.", ja: "鏤刻が予期せず終了しました。保存前のテキストが見つかりました。使用すると、ディスク上のテキストはスナップショットとして残ります。"}
 recovery.recovered: {en: "Recovered", ja: "復旧したテキスト"}
@@ -795,6 +797,7 @@ tree.lock: {en: "Lock", ja: "ロック"}
 tree.unlock: {en: "Unlock", ja: "ロックを解除"}
 tree.recognise_names: {en: "Recognise names", ja: "名前を認識"}
 tree.recognises_names: {en: "Recognises names", ja: "名前を認識中"}
+names.none: {en: "This project has no names yet. Right-click the folder that holds your name pages and choose Recognise names.", ja: "このプロジェクトにはまだ名前がありません。名前のページを入れたフォルダを右クリックし、「名前を認識」を選んでください。"}
 tree.open_in: {en: "Open in", ja: "ペインで開く"}
 tree.open_in_pane: {en: "Pane {n}: {title}", ja: "ペイン{n}：{title}"}
 tree.open_in_new_pane: {en: "New pane", ja: "新しいペイン"}

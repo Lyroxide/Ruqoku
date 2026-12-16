@@ -644,6 +644,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &ViewOutline, w, cx| ws.view_board(ViewKind::Outline, w, cx)))
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
             .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))
+            .on_action(cx.listener(|ws, _: &InsertName, w, cx| ws.choose_name(w, cx)))
             .on_action(cx.listener(|ws, _: &Find, w, cx| ws.find(false, w, cx)))
             .on_action(cx.listener(|ws, _: &Replace, w, cx| ws.find(true, w, cx)))
             .on_action(cx.listener(|ws, _: &FindNext, w, cx| ws.find_step(true, w, cx)))

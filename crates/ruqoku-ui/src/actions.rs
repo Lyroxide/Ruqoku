@@ -32,6 +32,7 @@ gpui_kit::actions!(
         ToggleNameUnderlines,
         LookUpName,
         OpenNamePage,
+        InsertName,
         OpenProjectSettings,
         OpenTargets,
         OpenStatistics,

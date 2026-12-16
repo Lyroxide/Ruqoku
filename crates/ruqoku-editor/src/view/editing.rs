@@ -7,6 +7,8 @@ use ruqoku_core::doc::{Mark, Paragraph, Pos};
 use ruqoku_core::edit::{self, Edit, InsertMode, RubyTarget};
 use ruqoku_core::history::{self, Group, Selection, StepKind};
 use ruqoku_core::i18n;
+use ruqoku_core::name_ruby;
+use ruqoku_core::names::{Name, RubyRule};
 use ruqoku_core::notation;
 use ruqoku_core::project::Reason;
 use ruqoku_core::settings::TabInserts;
@@ -127,6 +129,18 @@ impl EditorView {
         self.goal = None;
         self.touch(cx);
         Some((src, before, e))
+    }
+
+    /// Writes `name` at the caret, over the selection, as one step: with
+    /// its ruby where `rule` calls for it there. Nothing is written while
+    /// text is composed or where the document takes no edits.
+    pub fn insert_name(&mut self, name: &Name, rule: RubyRule, cx: &mut Context<Self>) {
+        if self.composing.is_some() {
+            return;
+        }
+        let at = self.sel.start();
+        let written = name_ruby::written(&self.names, self.doc(at.src, cx), at.pos, name, rule);
+        self.replace_selection(StepKind::Paste, &[written], InsertMode::Paste, cx);
     }
 
     fn delete_selection(&mut self, kind: StepKind, cx: &mut Context<Self>) {

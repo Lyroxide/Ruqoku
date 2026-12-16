@@ -2097,6 +2097,83 @@ fn open_documents_underline_names_as_the_pages_change(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_name_is_written_at_the_caret_by_typing_its_reading(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{Alias, PageNames};
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "", "四五");
+    let (_, pages) = name_pages(&f, &["蒼穹", "宙"]);
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let names = |reading: &str, ruby: bool, aliases: Vec<Alias>| {
+        MetaChange::Names(PageNames { reading: Some(reading.into()), ruby, aliases, ..PageNames::default() })
+    };
+    let sky = Alias { text: "空".into(), reading: Some("そら".into()), ..Alias::default() };
+    p.set_meta(&pages[..1], names("そうきゅう", true, vec![sky])).unwrap();
+    p.set_meta(&pages[1..], names("そら", false, Vec::new())).unwrap();
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    let written = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| notation::write_document(m.doc()).trim_end().to_string());
+    let finder = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.finder().cloned());
+    let rows = |cx: &mut TestAppContext| {
+        let f = finder(cx).expect("the names");
+        f.read_with(cx, |f, _| f.rows().iter().map(|r| r.map(str::to_string)).collect::<Vec<_>>())
+    };
+
+    win.press(cx, "ctrl-j");
+    assert_eq!(rows(cx).len(), 3, "every name, before anything is typed");
+    win.type_text(cx, "ソ");
+    assert_eq!(
+        rows(cx),
+        [["蒼穹", "《そうきゅう》", "蒼穹"], ["空", "そら", "蒼穹"], ["宙", "そら", "宙"]],
+        "each name with its reading and page, by reading"
+    );
+    win.type_text(cx, "うき");
+    assert_eq!(rows(cx).len(), 1);
+    win.press(cx, "enter");
+    assert!(finder(cx).is_none() && win.editor_focused(cx, 0));
+    assert_eq!(written(cx), "｜蒼穹《そうきゅう》", "the first time in the document, with its ruby");
+
+    win.type_text(cx, "と");
+    win.press(cx, "ctrl-j");
+    win.type_text(cx, "そう");
+    win.press(cx, "enter");
+    assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼穹", "later, without");
+
+    win.press(cx, "shift-left");
+    win.press(cx, "ctrl-j");
+    win.type_text(cx, "そら");
+    win.press(cx, "down enter");
+    assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼宙", "over the selection, and a name without the switch has no ruby");
+    win.press(cx, "ctrl-z");
+    assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼穹", "one step undoes it");
+
+    win.press(cx, "ctrl-j");
+    win.type_text(cx, "穹");
+    assert_eq!(rows(cx).len(), 1, "part of a name finds it too");
+    win.press(cx, "escape");
+    assert!(finder(cx).is_none() && win.editor_focused(cx, 0));
+    assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼穹", "Escape writes nothing");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_project_without_names_says_how_to_have_them(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    let before = text(cx, &doc);
+    win.press(cx, "ctrl-j");
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()));
+    let notices = win.notice_texts(cx);
+    assert!(notices.iter().any(|t| t.contains("Recognise names")), "{notices:?}");
+    assert_eq!(text(cx, &doc), before);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn the_name_underlines_switch_hides_them_and_is_kept(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::ToggleNameUnderlines;
     let dir = tempfile::TempDir::new().unwrap();

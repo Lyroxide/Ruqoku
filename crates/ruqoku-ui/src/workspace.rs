@@ -2,6 +2,7 @@ mod conflicts;
 mod documents;
 mod find;
 mod focus_mode;
+mod names;
 mod render;
 mod tiling;
 mod transfer;
@@ -1447,6 +1448,7 @@ impl Workspace {
                         }
                     }
                 }
+                FinderEvent::Insert(name) => ws.insert_name(name, window, cx),
                 FinderEvent::Dismissed => {}
             }
         });

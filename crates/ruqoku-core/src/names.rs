@@ -384,6 +384,27 @@ impl NameIndex {
         self.readings[start..].iter().take_while(move |(r, _)| r.starts_with(&prefix)).map(|(_, i)| &self.names[*i])
     }
 
+    /// The names a writer typing `query` looks for, best first, by their
+    /// places in [`Self::names`]: those whose reading starts with it, in
+    /// the order of their readings, then those whose text holds it, in tree
+    /// order. Hiragana and katakana are alike, and so are full-width and
+    /// half-width forms. An empty query gives every name in tree order.
+    pub fn look_up(&self, query: &str) -> Vec<usize> {
+        let query = query.trim();
+        if query.is_empty() {
+            return (0..self.names.len()).collect();
+        }
+        let prefix = Shadow::fold_text_only(query, true, true);
+        let start = self.readings.partition_point(|(r, _)| *r < prefix);
+        let mut out: Vec<usize> =
+            self.readings[start..].iter().take_while(|(r, _)| r.starts_with(&prefix)).map(|(_, i)| *i).collect();
+        let read: std::collections::HashSet<usize> = out.iter().copied().collect();
+        out.extend(
+            (0..self.names.len()).filter(|i| !read.contains(i) && crate::fuzzy::contains(query, &self.names[*i].text)),
+        );
+        out
+    }
+
     /// A hash of every name, reading and page. An index rebuilt with the
     /// same names has the same stamp, so a view redraws only when it
     /// changes.
@@ -595,6 +616,23 @@ mod tests {
         let switched = c.index();
         assert_eq!(ruby(&switched), [Some("そら"), Some("あま"), None], "a name with no reading has none");
         assert_ne!(switched.stamp(), index.stamp(), "the views see the change");
+    }
+
+    #[test]
+    fn a_name_is_looked_up_by_its_reading_first_then_by_its_text() {
+        let mut c = Cast::new();
+        c.page("蒼穹", Some("そうきゅう"), &[("天穹", Some("てんきゅう"))]);
+        c.page("宙", Some("そら"), &[]);
+        c.page("ソラ", None, &[]);
+        c.page("空港", Some("くうこう"), &[]);
+        let index = c.index();
+        let look = |q: &str| index.look_up(q).into_iter().map(|i| index.names()[i].text.as_str()).collect::<Vec<_>>();
+        assert_eq!(look("そ"), ["蒼穹", "宙", "ソラ"], "in the order of their readings");
+        assert_eq!(look("ｿﾗ"), ["宙", "ソラ"], "katakana and half-width forms look up hiragana");
+        assert_eq!(look("穹"), ["蒼穹", "天穹"], "part of the name, in tree order");
+        assert_eq!(look("く"), ["空港"]);
+        assert_eq!(look("きゅう"), Vec::<&str>::new(), "a reading is looked up from its start");
+        assert_eq!(look(" ").len(), 5);
     }
 
     #[test]
