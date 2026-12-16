@@ -2,24 +2,28 @@
 //! name where the writer is looking. The pointer resting on an underlined
 //! name brings it up, and so does a command for the name at the caret. It
 //! never takes the focus or moves the caret, and the title of each page on
-//! it opens that page in the other pane.
+//! it opens that page in the other pane. A link has a card too, which says
+//! what it points at: a document, as a name's page, or a note.
 
 use std::time::{Duration, Instant};
 
 use gpui_kit::accesskit::Live;
 use gpui_kit::base::TooltipDefaults;
 use gpui_kit::{
-    Anchor, AnyWindowHandle, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    anchored, deferred, div, point, prelude::*, px,
+    Anchor, AnyElement, AnyWindowHandle, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
 use ruqoku_core::cards::text_standin;
+use ruqoku_core::comments::{Comment, Kind, Target};
 use ruqoku_core::i18n::Lang;
+use ruqoku_core::links::Reach;
 use ruqoku_core::project::{CustomValue, Item, ItemId, Manifest, TextKind, WritingMode, display_title};
 use ruqoku_core::timestamp;
-use ruqoku_editor::{NameAt, Translate};
+use ruqoku_editor::{Meant, NameAt, Translate};
 
+use crate::inspector::quoted;
 use crate::project::ProjectModel;
 use crate::scale::TypeScale;
 use crate::theme::{chrome, parse_hex};
@@ -122,9 +126,23 @@ pub enum ShownBy {
     Caret,
 }
 
+/// What a link's card says of where the link points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkEnd {
+    pub target: Target,
+    pub reach: Reach,
+    /// The title of the document it points at, or into.
+    pub title: String,
+    /// The note it points at, once read.
+    pub note: Option<Comment>,
+}
+
 pub enum NameCardEvent {
     /// The writer chose a page on the card, to open it in the other pane.
     Open(ItemId),
+    /// The writer chose the note a link points at, to go to it in the
+    /// other pane.
+    Follow(Target),
 }
 
 pub struct NameCard {
@@ -144,25 +162,30 @@ enum State {
     /// The pointer rests on a name; the card shows once it has rested long
     /// enough.
     Waiting {
-        at: NameAt,
+        at: Meant,
         _show: Task<()>,
     },
     Shown(Box<Shown>),
 }
 
 struct Shown {
-    at: NameAt,
+    at: Meant,
     by: ShownBy,
     pages: Vec<PageSummary>,
+    link: Option<LinkEnd>,
     on_name: bool,
     on_card: bool,
     closing: Option<Task<()>>,
     _read: Task<()>,
 }
 
-/// Whether `a` and `b` are the same name in the same place.
-fn same(a: &NameAt, b: &NameAt) -> bool {
-    (a.start, a.end) == (b.start, b.end) && a.names == b.names
+/// Whether `a` and `b` are the same name, or the same link, in the same place.
+fn same(a: &Meant, b: &Meant) -> bool {
+    match (a, b) {
+        (Meant::Name(a), Meant::Name(b)) => (a.start, a.end) == (b.start, b.end) && a.names == b.names,
+        (Meant::Link(a), Meant::Link(b)) => (a.start, a.end, &a.note) == (b.start, b.end, &b.note),
+        _ => false,
+    }
 }
 
 impl EventEmitter<NameCardEvent> for NameCard {}
@@ -180,9 +203,17 @@ impl NameCard {
         }
     }
 
-    /// The pointer came to rest on `at`, an underlined name, or left the
-    /// one it rested on (`None`).
-    pub fn pointed(&mut self, at: Option<NameAt>, cx: &mut Context<Self>) {
+    /// Where the link the card is up for points.
+    pub fn link(&self) -> Option<&LinkEnd> {
+        match &self.state {
+            State::Shown(s) => s.link.as_ref(),
+            State::Hidden | State::Waiting { .. } => None,
+        }
+    }
+
+    /// The pointer came to rest on `at`, an underlined link or name, or
+    /// left the one it rested on (`None`).
+    pub fn pointed(&mut self, at: Option<Meant>, cx: &mut Context<Self>) {
         let Some(at) = at else {
             match &mut self.state {
                 State::Waiting { .. } => self.state = State::Hidden,
@@ -221,8 +252,8 @@ impl NameCard {
         self.state = State::Waiting { at, _show: show };
     }
 
-    /// Shows the card for `at`, the name at the caret, beside the caret.
-    pub fn show_at_caret(&mut self, at: NameAt, cx: &mut Context<Self>) {
+    /// Shows the card for `at`, the link or name at the caret, beside the caret.
+    pub fn show_at_caret(&mut self, at: Meant, cx: &mut Context<Self>) {
         self.show(at, ShownBy::Caret, cx);
     }
 
@@ -235,16 +266,22 @@ impl NameCard {
         self.keys = None;
     }
 
-    fn show(&mut self, at: NameAt, by: ShownBy, cx: &mut Context<Self>) {
-        let pages = self.summaries(&at, cx);
-        if pages.is_empty() {
+    fn show(&mut self, at: Meant, by: ShownBy, cx: &mut Context<Self>) {
+        let (pages, link) = match &at {
+            Meant::Name(name) => (self.summaries(name, cx), None),
+            Meant::Link(link) => {
+                let (end, pages) = self.link_end(&link.target, cx);
+                (pages, Some(end))
+            }
+        };
+        if pages.is_empty() && link.is_none() {
             self.close(cx);
             return;
         }
         let read = self.read_texts(&pages, cx);
         let on_name = by == ShownBy::Pointer;
-        self.state =
-            State::Shown(Box::new(Shown { at, by, pages, on_name, on_card: false, closing: None, _read: read }));
+        let shown = Shown { at, by, pages, link, on_name, on_card: false, closing: None, _read: read };
+        self.state = State::Shown(Box::new(shown));
         if self.keys.is_none() {
             let (card, handle) = (cx.entity().downgrade(), self.window);
             self.keys = Some(cx.intercept_keystrokes(move |ev, window, cx| {
@@ -259,6 +296,79 @@ impl NameCard {
             }));
         }
         cx.notify();
+    }
+
+    /// Where a link to `target` points, and the summary of the document it
+    /// points at, when it points at a whole one that is there.
+    fn link_end(&self, target: &Target, cx: &mut Context<Self>) -> (LinkEnd, Vec<PageSummary>) {
+        let (reach, note) = self.project.update(cx, |m, cx| m.end_of(target, cx));
+        let p = self.project.read(cx).project();
+        let lang = cx.lang();
+        let item = p.item(target.doc());
+        let title = item.map(|it| display_title(it, lang)).unwrap_or_default();
+        let pages = match (reach, target, item) {
+            (Reach::Whole, Target::Document(doc), Some(it)) => vec![PageSummary::of(doc, it, p.manifest(), lang)],
+            _ => Vec::new(),
+        };
+        (LinkEnd { target: target.clone(), reach, title, note }, pages)
+    }
+
+    /// What the card says of a link to a note, or of a broken link.
+    fn link_part(&self, end: &LinkEnd, by: ShownBy, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let c = chrome(cx);
+        let lang = cx.lang();
+        let say = |id: &'static str, text: String| div().id(id).role(Role::Label).aria_value(text.clone()).child(text);
+        match end.reach {
+            Reach::Trashed => {
+                let text = lang.t_args("link.trashed", &[("title", &end.title)]);
+                return Some(say("broken", text).ui_body().text_color(c.warning).into_any_element());
+            }
+            Reach::Gone => {
+                return Some(say("broken", lang.t("link.gone")).ui_body().text_color(c.warning).into_any_element());
+            }
+            Reach::Whole => {}
+        }
+        let note = end.note.as_ref()?;
+        let target = end.target.clone();
+        let quote = quoted(&note.quote, lang);
+        let open = lang.t("cards.open_other_pane");
+        let head = div()
+            .id("follow")
+            .debug_selector(|| "name-card-follow".into())
+            .role(Role::Link)
+            .aria_label(quote.clone())
+            .min_w_0()
+            .cursor_pointer()
+            .text_color(c.accent_text)
+            .child(widgets::strong(div().ui_title()).child(quote))
+            .tooltip(move |window, cx| widgets::tooltip(open.clone(), cx).build(window, cx))
+            .on_click(cx.listener(move |card, _, _, cx| {
+                cx.emit(NameCardEvent::Follow(target.clone()));
+                card.close(cx);
+            }));
+        let head = if by == ShownBy::Caret { widgets::announce(head, Live::Polite) } else { head };
+        let state = match note.kind {
+            Kind::Foreshadowing { paid_off: true } => Some(lang.t("inspector.paid_off_badge")),
+            Kind::Foreshadowing { paid_off: false } => Some(lang.t("inspector.foreshadowing_open")),
+            _ => None,
+        };
+        let kind = match note.kind {
+            Kind::Foreshadowing { .. } => lang.t("comment.kind_foreshadowing"),
+            Kind::Revision { .. } => lang.t("comment.kind_revision"),
+            Kind::Link(_) => lang.t("inspector.link"),
+        };
+        let place = [Some(kind), state, Some(end.title.clone())].into_iter().flatten().collect::<Vec<_>>().join("　");
+        let body = (!note.body.is_empty()).then(|| say("body", note.body.clone()).ui_body().line_clamp(6));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(head)
+                .children(body)
+                .child(say("place", place).ui_small().text_color(c.muted))
+                .into_any_element(),
+        )
     }
 
     /// The pages `at` stands for, those it is the title of first.
@@ -443,18 +553,33 @@ impl Render for NameCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let holder = div().absolute();
         let State::Shown(s) = &self.state else { return holder };
-        let (at, by) = (s.at.clone(), s.by);
+        let (at, by, link) = (s.at.clone(), s.by, s.link.clone());
         let pages: Vec<PageSummary> = s.pages.clone();
         let c = chrome(cx);
-        let name = at.names.first().map(|n| n.text.clone()).unwrap_or_default();
-        let label = cx.t_args("name_card.about", &[("name", &name)]);
+        let label = match (&at, &link) {
+            (_, Some(end)) => {
+                let to = match &end.note {
+                    Some(n) => {
+                        let quote = quoted(&n.quote, cx.lang());
+                        cx.t_args("link.to_note", &[("quote", &quote), ("title", &end.title)])
+                    }
+                    None => end.title.clone(),
+                };
+                cx.t_args("name_card.link", &[("target", &to)])
+            }
+            (Meant::Name(n), None) => {
+                let name = n.names.first().map(|n| n.text.clone()).unwrap_or_default();
+                cx.t_args("name_card.about", &[("name", &name)])
+            }
+            (Meant::Link(_), None) => String::new(),
+        };
         let view = window.viewport_size();
-        let a = at.anchor;
+        let a = at.anchor();
         let room = |before: Pixels, after: Pixels| before.max(after) - px(GAP + MARGIN);
         // Below the line in 横 and beside the column in 縦, as tall or as
         // wide as the room on the roomier side allows, so that turning to
         // that side keeps the card clear of the name.
-        let (corner, anchor, offset, width, height) = match at.mode {
+        let (corner, anchor, offset, width, height) = match at.mode() {
             WritingMode::Horizontal => {
                 let height = room(a.top(), view.height - a.bottom()).min(px(MAX_HEIGHT));
                 (Anchor::BottomLeft, Anchor::TopLeft, point(px(0.0), px(GAP)), px(WIDTH), height)
@@ -465,7 +590,8 @@ impl Render for NameCard {
                 (Anchor::TopLeft, Anchor::TopRight, point(px(-GAP), px(0.0)), width, height)
             }
         };
-        let pages: Vec<_> = pages.iter().enumerate().map(|(i, p)| self.page(i, p, by, cx)).collect();
+        let pages: Vec<_> = pages.iter().enumerate().map(|(i, p)| self.page(i, p, by, cx).into_any_element()).collect();
+        let link = link.and_then(|end| self.link_part(&end, by, cx));
         let panel = div()
             .id("name-card")
             .debug_selector(|| "name-card".into())
@@ -488,6 +614,7 @@ impl Render for NameCard {
             .on_hover(cx.listener(|card, hovered: &bool, _, cx| card.hover_card(*hovered, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|card, _, _, cx| card.close(cx)))
+            .children(link)
             .children(pages);
         holder.child(
             deferred(

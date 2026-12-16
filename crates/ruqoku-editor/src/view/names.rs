@@ -18,7 +18,7 @@ use ruqoku_text::layout::ParagraphLayout;
 
 use super::element::{Frame, GlyphCtx};
 use super::geom::Geom;
-use super::{DocPos, EditorEvent, EditorView};
+use super::{DocPos, EditorView};
 
 /// A name a frame underlines, once for each line it runs over.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,20 +123,6 @@ impl EditorView {
         })
     }
 
-    /// Tells the owner when the pointer at `at` comes to rest on a name the
-    /// last frame underlined, or leaves it. Nothing but those marks is
-    /// tested, and no name is pointed at while text is composed, a
-    /// selection is dragged, or the ruby or note box is open.
-    pub(super) fn point_at_name(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let free =
-            self.composing.is_none() && self.selecting.is_none() && self.ruby.is_none() && self.comment.is_none();
-        let pointed = at.filter(|_| free).and_then(|p| self.name_under(p));
-        if pointed != self.pointed {
-            self.pointed = pointed.clone();
-            cx.emit(EditorEvent::NamePointed(pointed));
-        }
-    }
-
     /// The underlined name the last frame painted at `p`.
     pub(super) fn name_under(&self, p: Point<Pixels>) -> Option<NameAt> {
         let m = self.painted_names.iter().find(|m| m.area.contains(&p))?;
@@ -159,7 +145,15 @@ fn underline(g: &Geom, l: &ParagraphLayout, line: usize, i0: f32, i1: f32, pb: f
 /// The line from `i0` to `i1` along `line` of a paragraph laid out at
 /// `pb`, from the start of its pitch, where ruby stands, to the far edge
 /// of a name's underline.
-fn area(g: &Geom, l: &ParagraphLayout, line: usize, i0: f32, i1: f32, pb: f32, scroll: f32) -> Bounds<Pixels> {
+pub(super) fn area(
+    g: &Geom,
+    l: &ParagraphLayout,
+    line: usize,
+    i0: f32,
+    i1: f32,
+    pb: f32,
+    scroll: f32,
+) -> Bounds<Pixels> {
     let (_, e1) = l.line_em(line);
     g.rect(i0, i1, pb + line as f32 * l.pitch, pb + e1 + 2.0 + thickness(g), scroll)
 }

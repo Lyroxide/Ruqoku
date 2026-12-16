@@ -12062,6 +12062,77 @@ fn a_phrase_links_to_what_is_chosen_from_the_list(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// A link in the text is followed into the other pane: by Ctrl+click and
+/// by Ctrl+Enter at the caret, to a document's top or to a note's phrase,
+/// and the pane goes back from there as from anywhere. Ctrl+I, or the
+/// pointer resting on it, brings up its card, which says what it points
+/// at. A link into the Trash is drawn broken until the document is back.
+#[gpui::test]
+fn a_link_is_followed_and_looked_up_from_the_text(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let (_, links) = plant(&f);
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.b);
+    win.settle(cx);
+    win.press(cx, "ctrl-\\");
+    win.focus_pane(cx, 0);
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.b.clone())]);
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
+    let caret_at = |cx: &mut TestAppContext, s: &str| {
+        let at = phrase(PAID_OFF_IN_B, s).start;
+        win.with(cx, |w, cx| {
+            editor.update(cx, |e, cx| e.jump_to(DocPos::new(0, at), cx));
+            frame(w, cx);
+        });
+    };
+
+    caret_at(cx, "第一話");
+    win.press(cx, "ctrl-enter");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())], "Ctrl+Enter follows the link beside");
+    assert_eq!(win.caret(cx, 1), (0, 0), "to the top of the document");
+    assert!(win.editor_focused(cx, 0), "and the text keeps the keyboard");
+
+    win.focus_pane(cx, 1);
+    win.press(cx, "alt-left");
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.b.clone())], "the pane goes back where it was");
+    win.focus_pane(cx, 0);
+
+    let door = win.on_text(cx, 0, "扉");
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    win.click_at_with(cx, door.x.as_f32(), door.y.as_f32(), secondary);
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())], "Ctrl+click follows it too");
+    let key = phrase(PLANTED_IN_A, "古い鍵");
+    let beside = win.pane(cx, 1);
+    assert_eq!(selected(cx, &beside), ((0, key.start.off), (0, key.end.off)), "to the note it points at");
+
+    caret_at(cx, "扉");
+    win.press(cx, "ctrl-i");
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    for said in ["Link to “古い鍵” in A", "地下室の鍵", "Foreshadowing　Open　A"] {
+        assert!(tree.contains(said), "the card says {said}");
+    }
+    win.press(cx, "escape");
+    win.point_on(cx, "第一話");
+    win.wait(cx, 600);
+    assert!(win.a11y(cx).contains("Link to A"), "resting the pointer on a link brings its card up");
+
+    let broken = |cx: &mut TestAppContext| editor.read_with(cx, |e, _| e.broken_links().len());
+    assert_eq!(broken(cx), 0);
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(std::slice::from_ref(&f.a))).unwrap());
+    win.settle(cx);
+    assert_eq!(broken(cx), links.len(), "every link into the Trash is drawn broken");
+    project.update(cx, |m, cx| m.command(cx, |p| p.restore_from_trash(&f.a)).unwrap());
+    win.settle(cx);
+    assert_eq!(broken(cx), 0, "and whole again once the document is back");
+    win.close(cx);
+}
+
 /// A link's card says where it points: the note's phrase and document, or
 /// the document. It is broken while its document is in the Trash, and says
 /// so rather than open, and whole again once the document is restored;

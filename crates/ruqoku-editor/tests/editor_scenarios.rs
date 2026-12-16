@@ -18,8 +18,8 @@ use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::settings::{AppSettings, BoundaryStyle};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{
-    DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, NameAt, NameMark,
-    ScrollPos, ViewSelection,
+    DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, Meant, NameAt,
+    NameMark, ScrollPos, ViewSelection,
 };
 use ruqoku_text::fonts::FontClass;
 use ruqoku_text::{FaceSource, Family, FontRegistry};
@@ -2260,11 +2260,11 @@ fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppCon
     }
 }
 
-/// What the editor told its owner about names.
+/// What the editor told its owner about names and links.
 #[derive(Debug, PartialEq)]
 enum Told {
-    Pointed(Option<NameAt>),
-    Open(NameAt),
+    Pointed(Option<Meant>),
+    Open(Meant),
 }
 
 impl Ed {
@@ -2273,8 +2273,8 @@ impl Ed {
         let seen = told.clone();
         cx.update(|cx| {
             cx.subscribe(&self.view, move |_, ev: &EditorEvent, _| match ev {
-                EditorEvent::NamePointed(at) => seen.borrow_mut().push(Told::Pointed(at.clone())),
-                EditorEvent::OpenName(at) => seen.borrow_mut().push(Told::Open(at.clone())),
+                EditorEvent::Pointed(at) => seen.borrow_mut().push(Told::Pointed(at.clone())),
+                EditorEvent::Open(at) => seen.borrow_mut().push(Told::Open(at.clone())),
                 _ => {}
             })
             .detach()
@@ -2341,7 +2341,7 @@ fn resting_the_pointer_on_a_name_tells_the_owner_which_name_and_where(cx: &mut T
         let told = ed.listen_for_names(cx);
         let name = ed.text_bounds(cx, 6..9);
         ed.point(cx, name.center(), None);
-        let [Told::Pointed(Some(at))] = &told.take()[..] else { panic!("{mode:?}: one name pointed at") };
+        let [Told::Pointed(Some(Meant::Name(at)))] = &told.take()[..] else { panic!("{mode:?}: one name pointed at") };
         assert_eq!((ed.spelled(cx, at), at.pages(), at.mode), ("転校生".into(), vec![girl.clone()], mode));
         let underline = ed.name_marks(cx).into_iter().find(|m| m.start == at.start).expect("its underline").bounds;
         assert!(encloses(at.anchor, name), "{mode:?}: {:?} leaves the name {name:?} clear", at.anchor);
@@ -2353,8 +2353,52 @@ fn resting_the_pointer_on_a_name_tells_the_owner_which_name_and_where(cx: &mut T
         ed.point(cx, plain, None);
         assert_eq!(told.take(), [Told::Pointed(None)], "{mode:?}: off the name");
         ed.point(cx, tokyos, None);
-        let [Told::Pointed(Some(at))] = &told.take()[..] else { panic!("{mode:?}: a name with ruby") };
+        let [Told::Pointed(Some(Meant::Name(at)))] = &told.take()[..] else { panic!("{mode:?}: a name with ruby") };
         assert_eq!((ed.spelled(cx, at), at.pages()), ("東京".into(), vec![tokyo.clone()]));
+    }
+}
+
+/// Where a link covers a name, the link is what is meant: resting the
+/// pointer on it, clicking it with the secondary modifier and the caret in
+/// it all tell of the link and where it points. The name beside it is
+/// still a name.
+#[gpui::test]
+fn a_link_is_meant_over_the_name_it_covers(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::{Kind, Target};
+    use ruqoku_core::doc::Pos;
+    setup(cx);
+    let mut c = Cast::new();
+    c.page("東京", &[]);
+    c.page("鍵", &[]);
+    let text = "東京で古い鍵を拾った。";
+    let m = model(cx, text, plain_assists());
+    let sheet = ItemId::parse("sheet").unwrap();
+    let target = Target::Document(sheet);
+    let (a, b) = (text.find("古い鍵").unwrap(), text.find("を拾").unwrap());
+    let phrase = Pos::new(0, a)..Pos::new(0, b);
+    let link = m.update(cx, |m, cx| m.add_comment(phrase, Kind::Link(target.clone()), String::new(), cx));
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.set_names(cx, c.index());
+        let told = ed.listen_for_names(cx);
+        let key = ed.text_bounds(cx, 5..6).center();
+        ed.point(cx, key, None);
+        let [Told::Pointed(Some(Meant::Link(at)))] = &told.take()[..] else { panic!("{mode:?}: the link pointed at") };
+        assert_eq!((&at.note, &at.target, at.start.pos.off, at.end.pos.off), (&link.id, &target, a, b), "{mode:?}");
+        ed.click_with(cx, key, secondary);
+        assert!(matches!(&told.take()[..], [Told::Open(Meant::Link(l))] if l.target == target), "{mode:?}: followed");
+
+        let tokyo = ed.text_bounds(cx, 0..2).center();
+        ed.point(cx, tokyo, None);
+        assert!(matches!(&told.take()[..], [Told::Pointed(Some(Meant::Name(_)))]), "{mode:?}: the name beside it");
+
+        ed.select(cx, (0, 0, b), (0, 0, b));
+        let meant = ed.view.update(cx, |v, cx| v.meant_at_caret(cx));
+        assert!(matches!(meant, Some(Meant::Link(l)) if l.note == link.id), "{mode:?}: the caret at its end");
+        ed.select(cx, (0, 0, 3), (0, 0, 3));
+        let meant = ed.view.update(cx, |v, cx| v.meant_at_caret(cx));
+        assert!(matches!(meant, Some(Meant::Name(_))), "{mode:?}: the caret at the name");
     }
 }
 
@@ -2426,7 +2470,7 @@ fn a_secondary_click_on_a_name_asks_for_its_page_and_leaves_the_caret(cx: &mut T
         let name = ed.text_bounds(cx, 6..9).center();
         ed.select(cx, (0, 1, 3), (0, 1, 3));
         ed.click_with(cx, name, secondary);
-        let [Told::Open(at)] = &told.take()[..] else { panic!("{mode:?}: the page asked for") };
+        let [Told::Open(Meant::Name(at))] = &told.take()[..] else { panic!("{mode:?}: the page asked for") };
         assert_eq!((ed.spelled(cx, at), at.pages()), ("転校生".into(), vec![girl.clone()]));
         assert_eq!(ed.caret(cx), (1, 3), "{mode:?}: the caret stays where it was");
 

@@ -30,7 +30,7 @@ use ruqoku_core::project::{
 };
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, ComparePresentation, PaneState, ViewKind};
-use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, NameAt, Translate, ViewSelection};
+use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, Meant, Translate, ViewSelection};
 
 use crate::actions::{CloseFind, LookUpName, OpenNamePage};
 use crate::cards::{CardsEvent, CardsView};
@@ -67,6 +67,8 @@ pub enum PaneEvent {
     OpenAlone(ItemId),
     /// Open `item` in another pane without taking focus.
     OpenInOther(ItemId),
+    /// Follow a link into another pane without taking focus.
+    Follow(ruqoku_core::comments::Target),
     /// Per-project Cards grid settings changed.
     CardsLayoutChanged(CardsLayout),
     /// Per-project Outline column settings changed.
@@ -242,6 +244,7 @@ impl Pane {
             cx.on_focus_in(&focus, window, |_, _, cx| cx.emit(PaneEvent::Activated)),
             cx.subscribe(&name_card, |_, _, ev: &NameCardEvent, cx| match ev {
                 NameCardEvent::Open(page) => cx.emit(PaneEvent::OpenInOther(page.clone())),
+                NameCardEvent::Follow(target) => cx.emit(PaneEvent::Follow(target.clone())),
             }),
             cx.on_focus(&focus, window, |this: &mut Self, window, cx| {
                 if let Some(h) = this.content_focus(cx) {
@@ -1315,6 +1318,7 @@ impl Pane {
         if let Some(e) = self.editor().cloned() {
             let names = self.project.read(cx).names().clone();
             e.update(cx, |e, cx| e.set_names(names, cx));
+            self.mark_broken_links(cx);
         }
         match &mut self.content {
             PaneContent::Empty => {}
@@ -1600,10 +1604,10 @@ impl Pane {
         self.name_card.update(cx, |card, cx| card.close(cx));
     }
 
-    /// The name at the editor's caret, or a hint that there is none.
-    fn name_at_caret(&mut self, cx: &mut Context<Self>) -> Option<NameAt> {
+    /// The link or the name at the editor's caret, or a hint that there is none.
+    fn meant_at_caret(&mut self, cx: &mut Context<Self>) -> Option<Meant> {
         let editor = self.editor()?.clone();
-        let at = editor.update(cx, |e, cx| e.name_at_caret(cx));
+        let at = editor.update(cx, |e, cx| e.meant_at_caret(cx));
         if at.is_none() {
             let hint = cx.t("name_card.none_at_caret");
             self.notices.update(cx, |n, cx| n.text(hint, cx));
@@ -1611,12 +1615,34 @@ impl Pane {
         at
     }
 
-    /// Opens the page `at` stands for in the other pane: of two, the one
-    /// it is the title of.
-    fn open_name(at: &NameAt, cx: &mut Context<Self>) {
-        if let Some(page) = at.pages().into_iter().next() {
-            cx.emit(PaneEvent::OpenInOther(page));
+    /// Follows the link `at` into the other pane, or opens the page the
+    /// name stands for there: of two, the one it is the title of.
+    fn open_meant(at: &Meant, cx: &mut Context<Self>) {
+        match at {
+            Meant::Link(link) => cx.emit(PaneEvent::Follow(link.target.clone())),
+            Meant::Name(name) => {
+                if let Some(page) = name.pages().into_iter().next() {
+                    cx.emit(PaneEvent::OpenInOther(page));
+                }
+            }
         }
+    }
+
+    /// Tells the editor which of the links it shows point into the Trash or
+    /// at nothing.
+    fn mark_broken_links(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor().cloned() else { return };
+        let targets: Vec<(String, ruqoku_core::comments::Target)> = {
+            let e = editor.read(cx);
+            (0..e.source_count())
+                .flat_map(|i| e.source(i).read(cx).comments().iter())
+                .filter_map(|c| Some((c.id.clone(), c.target()?.clone())))
+                .collect()
+        };
+        let broken: std::collections::HashSet<String> = self.project.update(cx, |m, cx| {
+            targets.into_iter().filter(|(_, t)| m.reach(t, cx).is_broken()).map(|(id, _)| id).collect()
+        });
+        editor.update(cx, |e, cx| e.set_broken_links(std::sync::Arc::new(broken), cx));
     }
 
     fn editor_event(&mut self, ev: &EditorEvent, cx: &mut Context<Self>) {
@@ -1637,8 +1663,8 @@ impl Pane {
             EditorEvent::Scrolled => self.close_name_card(cx),
             EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
             EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
-            EditorEvent::NamePointed(at) => self.name_card.update(cx, |card, cx| card.pointed(at.clone(), cx)),
-            EditorEvent::OpenName(at) => Self::open_name(at, cx),
+            EditorEvent::Pointed(at) => self.name_card.update(cx, |card, cx| card.pointed(at.clone(), cx)),
+            EditorEvent::Open(at) => Self::open_meant(at, cx),
             EditorEvent::Snapshot { item, before, reason } => {
                 self.project.update(cx, |p, cx| p.auto_snapshot(item, before, *reason, cx));
             }
@@ -3195,13 +3221,13 @@ impl Pane {
                 }
             }))
             .on_action(cx.listener(|this, _: &LookUpName, _, cx| {
-                if let Some(at) = this.name_at_caret(cx) {
+                if let Some(at) = this.meant_at_caret(cx) {
                     this.name_card.update(cx, |card, cx| card.show_at_caret(at, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenNamePage, _, cx| {
-                if let Some(at) = this.name_at_caret(cx) {
-                    Self::open_name(&at, cx);
+                if let Some(at) = this.meant_at_caret(cx) {
+                    Self::open_meant(&at, cx);
                 }
             }))
             .on_drop(cx.listener(|this, d: &ExternalPaths, window, cx| {

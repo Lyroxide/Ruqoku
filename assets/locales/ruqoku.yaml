@@ -744,8 +744,8 @@ cmd.show_focus_bar: {en: "Focus mode: show the bar", ja: "集中モード：バ�
 cmd.toggle_typewriter: {en: "Toggle typewriter scrolling", ja: "タイプライタースクロールを切り替え"}
 cmd.toggle_invisibles: {en: "Show or hide invisible characters", ja: "不可視文字の表示を切り替え"}
 cmd.toggle_name_underlines: {en: "Show or hide name underlines", ja: "名前の下線の表示を切り替え"}
-cmd.look_up_name: {en: "Look up name", ja: "名前を調べる"}
-cmd.open_name_page: {en: "Open name's page", ja: "名前のページを開く"}
+cmd.look_up_name: {en: "Look up name or link", ja: "名前やリンクを調べる"}
+cmd.open_name_page: {en: "Open name's page or link", ja: "名前のページやリンク先を開く"}
 cmd.insert_name: {en: "Insert name", ja: "名前を挿入"}
 cmd.ruby_names_in_document: {en: "Add ruby to names in this document…", ja: "この文書の名前にルビを振る…"}
 cmd.ruby_names_in_manuscript: {en: "Add ruby to names in the Manuscript…", ja: "原稿の名前にルビを振る…"}
@@ -1073,7 +1073,8 @@ inspector.add_alias: {en: "Add alias", ja: "別名を追加"}
 inspector.remove_alias: {en: "Remove alias", ja: "別名を削除"}
 inspector.name_ruby: {en: "Write the reading as ruby", ja: "読みをルビにする"}
 name_card.about: {en: "About {name}", ja: "{name}について"}
-name_card.none_at_caret: {en: "No name at the caret", ja: "カーソル位置に名前はありません"}
+name_card.none_at_caret: {en: "No name or link at the caret", ja: "カーソル位置に名前もリンクもありません"}
+name_card.link: {en: "Link to {target}", ja: "{target}へのリンク"}
 inspector.snapshots: {en: "Snapshots", ja: "スナップショット"}
 inspector.related: {en: "Related", ja: "関連"}
 inspector.notes: {en: "Notes", ja: "メモ"}

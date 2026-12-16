@@ -69,6 +69,8 @@ pub(super) struct Frame {
     /// warning's stays whole where it crosses a name.
     pub names: Vec<NameMark>,
     pub name_ink: Hsla,
+    /// The links drawn, where the pointer finds them.
+    pub links: Vec<super::links::LinkMark>,
     pub lines: Vec<Stroke>,
     pub caret: Option<(Bounds<Pixels>, Hsla)>,
     pub vertical: bool,
@@ -190,6 +192,7 @@ impl Element for EditorElement {
         let frame = self.view.update(cx, |v, cx| {
             let f = v.prepare_frame(visible, window, cx);
             v.painted_names.clone_from(&f.names);
+            v.painted_links.clone_from(&f.links);
             f
         });
         if frame.pending_layout {

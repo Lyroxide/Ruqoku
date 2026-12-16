@@ -607,6 +607,7 @@ impl Workspace {
             PaneEvent::OpenInOther(id) => {
                 self.open_in_other_pane(i, id, window, cx);
             }
+            PaneEvent::Follow(target) => self.follow_link(i, target, window, cx),
             PaneEvent::CardsLayoutChanged(layout) => {
                 let clamped = layout.clamped();
                 self.state.cards = clamped;

@@ -6,6 +6,7 @@ mod find;
 mod frame;
 mod geom;
 mod input;
+mod links;
 mod mouse;
 mod names;
 mod nav;
@@ -14,6 +15,7 @@ mod rows;
 
 pub use element::{InvisibleKind, InvisibleMark};
 pub use find::{FindMatch, FindQuery};
+pub use links::{LinkAt, Meant};
 pub use names::{NameAt, NameMark};
 pub use pos::{DocPos, ViewSelection};
 
@@ -64,12 +66,12 @@ pub enum EditorEvent {
     Scrolled,
     HeadingClicked(ruqoku_core::project::ItemId),
     OpenAlone(ruqoku_core::project::ItemId),
-    /// The pointer came to rest on a name the text underlines, or left the
-    /// one it rested on (`None`).
-    NamePointed(Option<NameAt>),
-    /// The writer clicked a name the text underlines with the secondary
-    /// modifier held, to open its page.
-    OpenName(NameAt),
+    /// The pointer came to rest on a link or a name the text underlines, or
+    /// left the one it rested on (`None`).
+    Pointed(Option<Meant>),
+    /// The writer clicked a link or a name the text underlines with the
+    /// secondary modifier held, to follow the link or open the name's page.
+    Open(Meant),
     /// A command changed all of a document: `before` is to be kept as an
     /// automatic snapshot.
     Snapshot {
@@ -154,8 +156,10 @@ pub struct EditorView {
     /// The names the last frame painted underlined, which the pointer is
     /// tested against.
     painted_names: Vec<NameMark>,
-    /// The name the pointer rests on, as last told.
-    pointed: Option<NameAt>,
+    /// The links the last frame painted, tested before the names.
+    painted_links: Vec<links::LinkMark>,
+    /// The link or name the pointer rests on, as last told.
+    pointed: Option<Meant>,
     look: Option<Look>,
     a11y: a11y::Cache,
     source_subs: Vec<Subscription>,
@@ -234,6 +238,7 @@ impl EditorView {
             changes: changes::Changes::default(),
             names: Arc::new(NameIndex::default()),
             painted_names: Vec::new(),
+            painted_links: Vec::new(),
             pointed: None,
             look: None,
             a11y: a11y::Cache::default(),
@@ -511,6 +516,11 @@ impl EditorView {
             self.broken_links = broken;
             cx.notify();
         }
+    }
+
+    /// The links drawn as broken, by their notes' ids.
+    pub fn broken_links(&self) -> &HashSet<String> {
+        &self.broken_links
     }
 
     /// The first comment covering the caret in the caret's document, if any.
@@ -852,7 +862,7 @@ impl Render for EditorView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_hover(cx.listener(|v, hovered: &bool, _, cx| {
                 if !*hovered {
-                    v.point_at_name(None, cx);
+                    v.point_at(None, cx);
                 }
             }))
             .on_scroll(cx.listener(Self::on_scroll))

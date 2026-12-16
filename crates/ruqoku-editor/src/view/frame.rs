@@ -531,6 +531,7 @@ impl EditorView {
             quads: Vec::new(),
             invisibles: Vec::new(),
             names: Vec::new(),
+            links: Vec::new(),
             // A slate blue: cool beside the amber of revision notes and
             // the warm paper, and never the ink of text being composed.
             name_ink: {
@@ -739,6 +740,15 @@ impl EditorView {
                                     color: underline,
                                     wavy: broken,
                                 });
+                                if let Some(target) = c.target() {
+                                    f.links.push(super::links::LinkMark {
+                                        start: DocPos::new(src, c.start),
+                                        end: DocPos::new(src, c.end),
+                                        note: c.id.clone(),
+                                        target: target.clone(),
+                                        area: super::names::area(&g, &l, line, i0, i1, pb, scroll),
+                                    });
+                                }
                             }
                         }
                     }
