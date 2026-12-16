@@ -205,7 +205,7 @@ impl Inspector {
             memos: memos::Memos::default(),
             comments: comments::CommentsState::default(),
             names,
-            related: related::RelatedState::default(),
+            related: related::RelatedState::new(cx.focus_handle().tab_stop(true)),
             scroll: gpui_kit::ScrollHandle::new(),
             texts_of: None,
             reveal: None,
@@ -473,6 +473,19 @@ impl Inspector {
         self.sync_target_inputs(window, cx);
     }
 
+    /// Gives the items shown what was typed for them in the fields that
+    /// save as they are left, before the fields show other items. A field
+    /// can hear that it was left only after another item is picked, when
+    /// it already shows that item.
+    fn commit_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_target(window, cx);
+        let custom: Vec<String> = self.custom_inputs.keys().cloned().collect();
+        for field in custom {
+            self.commit_custom_input(&field, window, cx);
+        }
+        self.commit_names(window, cx);
+    }
+
     fn one(&self) -> Option<&ItemId> {
         match self.items.as_slice() {
             [one] => Some(one),
@@ -484,6 +497,7 @@ impl Inspector {
         if items == self.items {
             return;
         }
+        self.commit_fields(window, cx);
         self.reveal.take_if(|r| !items.contains(&r.id));
         self.unreveal(cx);
         self.items = items;

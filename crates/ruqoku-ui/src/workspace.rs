@@ -1372,7 +1372,8 @@ impl Workspace {
 
     /// Lists the project's foreshadowing: the Related tab of the
     /// Manuscript, which is selected in the tree. The inspector takes the
-    /// keyboard, so Tab goes on to the list's filter and its notes.
+    /// keyboard, so Tab goes on to the list's filters and then to the list,
+    /// whose notes the arrow keys walk.
     fn show_foreshadowing(&mut self, _: &ShowForeshadowing, window: &mut Window, cx: &mut Context<Self>) {
         let manuscript = self.project.read(cx).project().manifest().manuscript.clone();
         let revealed = self.leave_for_chrome(window, cx) || !self.state.inspector_visible;

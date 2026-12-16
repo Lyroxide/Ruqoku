@@ -117,7 +117,7 @@ impl Inspector {
     /// Gives the page the names in the fields, tidied, when they differ
     /// from its own. Once the writer has left the fields they show the
     /// page's names again, so an alias left empty goes.
-    fn commit_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn commit_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.names.of.clone() else { return };
         let Some(now) = self.project.read(cx).project().item(&id).map(|it| it.names.clone()) else { return };
         let value = |input: &Entity<InputState>| input.read(cx).value().to_string();

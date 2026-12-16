@@ -2602,6 +2602,82 @@ fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext)
     win.close(cx);
 }
 
+/// Picks `id` in the tree as a click that lands between two frames does:
+/// the tree takes the keyboard and the item is picked before a field that
+/// had the keyboard hears that it was left.
+fn pick_between_frames(cx: &mut TestAppContext, win: &Win, id: &ItemId) {
+    let tree = win.tree(cx);
+    win.with(cx, |w, cx| {
+        tree.read(cx).focus_handle(cx).focus(w, cx);
+        tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(id), cx));
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    win.with(cx, frame);
+}
+
+/// A reading typed for a name page goes to that page when another item is
+/// picked before the field is left: as one step to undo, and picking items
+/// adds none.
+#[gpui::test]
+fn a_reading_typed_for_a_page_stays_with_it_when_another_is_picked(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::InspectorTab;
+    use ruqoku_ui::actions::TreeUndo;
+    setup(cx);
+    let f = fixture();
+    let (_, pages) = name_pages(&f, &["灯", "湊"]);
+    let (akari, minato) = (pages[0].clone(), pages[1].clone());
+    let win = open(cx, &f.root);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx)));
+    pick_between_frames(cx, &win, &akari);
+    let project = win.project(cx);
+    let reading_of = |cx: &mut TestAppContext, page: &ItemId| {
+        project.read_with(cx, |m, _| m.project().item(page).unwrap().names.reading.clone())
+    };
+
+    let reading = inspector.read_with(cx, |i, _| i.title_reading_input().clone());
+    win.focus_input(cx, &reading);
+    win.type_text(cx, "あかり");
+    pick_between_frames(cx, &win, &minato);
+    assert_eq!(win.inspected(cx), [minato.clone()]);
+    assert_eq!(reading_of(cx, &akari).as_deref(), Some("あかり"), "the page it was typed for keeps it");
+    assert_eq!(reading_of(cx, &minato), None, "the page picked keeps its own");
+    assert_eq!(reading.read_with(cx, |s, _| s.value().to_string()), "", "the field shows the page picked");
+
+    pick_between_frames(cx, &win, &akari);
+    pick_between_frames(cx, &win, &minato);
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(TreeUndo), cx);
+        frame(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(reading_of(cx, &akari), None, "one undo takes the reading back");
+    win.close(cx);
+}
+
+/// A target typed for a document goes to that document when another item
+/// is picked before the field is left.
+#[gpui::test]
+fn a_target_typed_for_a_document_stays_with_it_when_another_is_picked(cx: &mut TestAppContext) {
+    use ruqoku_core::targets::DocumentTarget;
+    use ruqoku_core::workspace::InspectorTab;
+    let (f, win) = start(cx);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx)));
+    pick_between_frames(cx, &win, &f.a);
+    let chars = inspector.read_with(cx, |i, _| i.target_chars_input().clone());
+    win.focus_input(cx, &chars);
+    win.type_text(cx, "1200");
+    pick_between_frames(cx, &win, &f.b);
+    let project = win.project(cx);
+    let target = |cx: &mut TestAppContext, id: &ItemId| project.read_with(cx, |m, _| m.project().item(id).unwrap().target);
+    assert_eq!(target(cx, &f.a), DocumentTarget::new(1200, None), "the document it was typed for keeps it");
+    assert_eq!(target(cx, &f.b), None, "the document picked keeps its own");
+    assert_eq!(chars.read_with(cx, |s, _| s.value().to_string()), "", "the field shows the document picked");
+    win.close(cx);
+}
+
 fn tree_titles(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
     let project = win.project(cx);
     project.read_with(cx, |p, _| manuscript_titles(p.project()))
@@ -9649,6 +9725,136 @@ fn the_related_tab_lists_the_name_pages_a_document_names(cx: &mut TestAppContext
     let tree = win.a11y(cx);
     assert!(tree.contains("\"label\": \"転校生　3 times\""), "once it rests");
     assert!(tree.contains("\"label\": \"1 name page\"") && !tree.contains("僕　"), "and he is named no more");
+    win.close(cx);
+}
+
+/// Opening a document far down a name page's Related tab to its places,
+/// and folding them away, leaves the list where it was.
+#[gpui_kit::test]
+fn the_related_tab_keeps_its_place_as_a_document_opens_and_folds(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, ScrollEvent};
+    setup(cx);
+    let f = fixture();
+    {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        for i in 0..40 {
+            let id = p.create_item(ItemKind::Text, &format!("第{i}話"), Place::LastIn(ms.clone())).unwrap();
+            p.save_text(&id, notation::read_document("転校生が来た。\n転校生が笑った。"), Vec::new());
+        }
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+    }
+    let (_, pages) = name_pages(&f, &["転校生"]);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &pages[0]);
+    win.with(cx, |w, cx| w.dispatch_action(cx.build_action("ruqoku::OpenRelated", None).unwrap(), cx));
+    cx.run_until_parked();
+    win.settle(cx);
+    let doc = |i: usize| -> &'static str { Box::leak(format!("related-doc-{i}").into_boxed_str()) };
+    let at = win.bounds_of(cx, doc(0)).center();
+    win.point_at(cx, at.x.as_f32(), at.y.as_f32());
+    for _ in 0..12 {
+        win.with(cx, |w, cx| {
+            let down = ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-100.0))),
+                ..Default::default()
+            };
+            w.dispatch_event(down.to_platform_input(), cx);
+            frame(w, cx);
+        });
+    }
+    assert!(!win.shown(cx, doc(0)), "the list is scrolled down");
+    let k = (1..39).find(|&i| win.shown(cx, doc(i))).expect("a document in view") + 1;
+
+    win.click_on(cx, doc(k));
+    win.settle(cx);
+    let place: &'static str = Box::leak(format!("related-place-{k}-0").into_boxed_str());
+    assert!(win.shown(cx, place), "the document lists its places");
+    assert!(win.shown(cx, doc(k)) && !win.shown(cx, doc(0)), "and the list stays where it was");
+    win.click_on(cx, doc(k));
+    win.settle(cx);
+    assert!(!win.shown(cx, place), "the places fold away");
+    assert!(win.shown(cx, doc(k)) && !win.shown(cx, doc(0)), "and the list still stays where it was");
+    win.close(cx);
+}
+
+/// The places listed under a document are read again from its text once
+/// the names in it are found again.
+#[gpui_kit::test]
+fn the_places_under_a_document_follow_its_text(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::InspectorTab;
+    setup(cx);
+    let f = fixture();
+    let (girl, _) = school_story(&f);
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.a);
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_items(std::slice::from_ref(&girl), cx));
+    cx.run_until_parked();
+    win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Related, w, cx)));
+    win.settle(cx);
+    win.click_on(cx, "related-doc-0");
+    win.settle(cx);
+    assert!(win.a11y(cx).contains("\"label\": \"転校生が来た。\""), "A's place, as A's text has it");
+
+    let a = win.doc(cx, 0);
+    win.with(cx, |_, cx| a.update(cx, |m, cx| m.reset(notation::read_document("昨日、転校生と話した。"), cx)));
+    win.wait(cx, 1000);
+    let tree = win.a11y(cx);
+    assert!(tree.contains("\"label\": \"昨日、転校生と話した。\""), "the place as the text has it now");
+    assert!(!tree.contains("転校生が来た。"), "and not as it had it");
+    win.close(cx);
+}
+
+/// The Related tab's list is one stop for the Tab key. The arrow keys,
+/// Home and End move along every row of it, the list scrolling to the
+/// row, however far down it lies; Enter does what a click on the row does.
+#[gpui::test]
+fn the_project_foreshadowing_is_walked_with_the_keyboard(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::{Comment, Kind, sort_comments};
+    setup(cx);
+    let f = fixture();
+    let text = (0..40).map(|i| format!("鍵{i}を拾った。")).collect::<Vec<_>>().join("\n");
+    set_texts(&f, &text, "四五");
+    let doc = notation::read_document(&text);
+    let key = "鍵".len();
+    let mut notes: Vec<Comment> = (0..40)
+        .map(|i| Comment::new(&doc, Pos::new(i, 0)..Pos::new(i, key), Kind::FORESHADOWING, format!("伏線{i}")))
+        .collect();
+    sort_comments(&mut notes);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.save_comments(&f.a, &notes);
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.b);
+    win.settle(cx);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ShowForeshadowing), cx));
+    for _ in 0..2 {
+        win.with(cx, |w, cx| {
+            w.simulate_next_frame(cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+    }
+    win.settle(cx);
+    // Past the Details and Related tabs and the two filters.
+    for _ in 0..5 {
+        win.tab_from_button(cx);
+    }
+    assert!(win.shown(cx, "planted-0") && !win.shown(cx, "planted-39"));
+    win.press(cx, "end");
+    win.settle(cx);
+    assert!(win.shown(cx, "planted-39") && !win.shown(cx, "planted-0"), "End goes to the last note, far below");
+    win.press(cx, "home");
+    win.settle(cx);
+    assert!(win.shown(cx, "planted-0") && !win.shown(cx, "planted-39"), "Home goes back to the first");
+    win.press(cx, "end up enter");
+    win.settle(cx);
+    let pane = win.panes(cx).into_iter().find(|p| p.read_with(cx, |p, _| p.item() == Some(&f.a))).expect("A open");
+    assert_eq!(selected(cx, &pane), ((38, 0), (38, key)), "Enter goes to the note the keys are on");
     win.close(cx);
 }
 
