@@ -15,6 +15,7 @@ use ruqoku_core::comments::Comment;
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_core::images::ImageError;
+use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::{
     Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason,
     Repair, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
@@ -140,6 +141,9 @@ const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub struct ProjectModel {
     project: Project,
+    /// The names of the project's name pages, replaced only when a change
+    /// gives other names.
+    names: Arc<NameIndex>,
     docs: HashMap<ItemId, Entity<DocModel>>,
     counts: CountCache,
     doc_subs: HashMap<ItemId, Subscription>,
@@ -249,6 +253,7 @@ impl ProjectModel {
         let now = Timestamp::now();
         let today = targets::history_day(now, day_start_hour);
         let mut m = ProjectModel {
+            names: Arc::new(NameIndex::build(&project)),
             project,
             docs: HashMap::new(),
             counts: CountCache::default(),
@@ -335,6 +340,19 @@ impl ProjectModel {
         self.project.queue()
     }
 
+    /// The names of the project's name pages. Observers see a new index
+    /// once a change gives other names, and the same one otherwise.
+    pub fn names(&self) -> &Arc<NameIndex> {
+        &self.names
+    }
+
+    fn rebuild_names(&mut self) {
+        let index = NameIndex::build(&self.project);
+        if index.stamp() != self.names.stamp() {
+            self.names = Arc::new(index);
+        }
+    }
+
     /// Runs commands on the item store (create, rename, move, trash,
     /// restore, metadata, undo, redo). When items changed, open documents take
     /// their new titles and configuration and every observer re-renders.
@@ -345,6 +363,7 @@ impl ProjectModel {
         if self.project.revision() != before {
             self.check_files(cx);
             self.sync_modified_after_tree_change();
+            self.rebuild_names();
             self.sync_docs(cx);
             self.counts.manuscript_stats = None;
             self.count_on_disk(cx);
@@ -979,6 +998,7 @@ impl ProjectModel {
             self.modified_times.retain(|id, _| self.project.item(id).is_some());
             self.modified_seeded = false;
             self.eval_gen += 1;
+            self.rebuild_names();
             self.sync_docs(cx);
             self.counts.manuscript_stats = None;
             self.reseed_doc_targets(cx);

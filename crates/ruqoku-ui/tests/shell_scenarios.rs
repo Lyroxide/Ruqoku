@@ -2029,6 +2029,73 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// A folder in the fixture's Research marked to recognise names, holding a
+/// page for each title.
+fn name_pages(f: &Fixture, titles: &[&str]) -> (ItemId, Vec<ItemId>) {
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let research = p.manifest().research.clone();
+    let folder = p.create_item(ItemKind::Folder, "Cast", Place::LastIn(research)).unwrap();
+    p.set_meta(std::slice::from_ref(&folder), MetaChange::RecogniseNames(true)).unwrap();
+    let pages = titles.iter().map(|t| p.create_item(ItemKind::Text, t, Place::LastIn(folder.clone())).unwrap()).collect();
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    (folder, pages)
+}
+
+impl Win {
+    /// The names underlined in pane `i`, each once, in the order shown.
+    fn underlined(&self, cx: &mut TestAppContext, i: usize) -> Vec<String> {
+        let editor = self.pane(cx, i).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(820.0)));
+        let mut marks = self.with(cx, |w, cx| editor.update(cx, |e, cx| e.name_marks(bounds, w, cx)));
+        marks.dedup_by(|a, b| (a.start, a.end) == (b.start, b.end));
+        editor.read_with(cx, |e, cx| {
+            let text = |m: &ruqoku_editor::NameMark| {
+                let para = e.source(m.start.src).read(cx).doc().para(m.start.pos.para).text.clone();
+                para[m.start.pos.off..m.end.pos.off].to_string()
+            };
+            marks.iter().map(text).collect()
+        })
+    }
+}
+
+#[gpui::test]
+fn open_documents_underline_names_as_the_pages_change(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{Alias, PageNames};
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京から来た彼女", "彼女は東京へ");
+    let (folder, pages) = name_pages(&f, &["東京"]);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    assert_eq!(win.underlined(cx, 0), ["東京"]);
+
+    let project = win.project(cx);
+    let index = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.names().clone());
+    let before = index(cx);
+    project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "乙")).unwrap());
+    assert!(Arc::ptr_eq(&before, &index(cx)), "a change to no name page keeps the index, and what views found with it");
+
+    let names = PageNames { aliases: vec![Alias { text: "彼女".into(), reading: None }], ..PageNames::default() };
+    let tokyo = std::slice::from_ref(&pages[0]);
+    project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(tokyo, MetaChange::Names(names))).unwrap());
+    cx.run_until_parked();
+    assert_eq!(win.underlined(cx, 0), ["東京", "彼女"], "an alias added is underlined in the open document");
+
+    let cast = std::slice::from_ref(&folder);
+    project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(cast, MetaChange::RecogniseNames(false))).unwrap());
+    cx.run_until_parked();
+    assert!(win.underlined(cx, 0).is_empty(), "a folder no longer marked takes its pages' names away");
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    assert_eq!(win.underlined(cx, 0), ["東京", "彼女"], "the tree's undo brings them back");
+
+    let manuscript = win.manuscript(cx);
+    emit(cx, &win, TreeEvent::OpenContinuous(vec![manuscript]));
+    assert_eq!(win.sources(cx, 0), 2);
+    assert_eq!(win.underlined(cx, 0), ["東京", "彼女", "彼女", "東京"], "the Continuous view underlines every document");
+    win.close(cx);
+}
+
 fn tree_titles(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
     let project = win.project(cx);
     project.read_with(cx, |p, _| manuscript_titles(p.project()))

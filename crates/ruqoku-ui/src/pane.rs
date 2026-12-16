@@ -1299,6 +1299,10 @@ impl Pane {
             let p = self.project.read(cx).project();
             self.history.retain(|e| retain_existing(e, p));
         }
+        if let Some(e) = self.editor().cloned() {
+            let names = self.project.read(cx).names().clone();
+            e.update(cx, |e, cx| e.set_names(names, cx));
+        }
         match &mut self.content {
             PaneContent::Empty => {}
             PaneContent::Continuous { subject, members_at, .. } => match subject {
@@ -1551,9 +1555,11 @@ impl Pane {
         self.pending.clear();
         let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
         let (zoom, look) = (self.zoom, self.look.clone());
+        let names = self.project.read(cx).names().clone();
         let editor = cx.new(|cx| {
             let mut e = EditorView::with_sources(models, mode, window, cx).with_zoom(zoom);
             e.set_look(look, cx);
+            e.set_names(names, cx);
             if let Some(c) = caret {
                 e.restore_caret(ViewSelection::caret(DocPos::new(0, Pos::new(c.para, c.off))), c.scroll, cx);
             }
