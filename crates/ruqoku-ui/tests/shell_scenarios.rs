@@ -11793,7 +11793,7 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     assert_eq!(comments.len(), 1);
     assert_eq!(comments[0].quote, "潮待駅");
     assert_eq!(comments[0].body, "ここで伏線を張る");
-    assert!(!comments[0].resolved);
+    assert_eq!(comments[0].done(), Some(false));
 
     // Switch Inspector to the Comments tab and verify the card appears.
     win.ws(cx, |ws, w, cx| {
@@ -11835,7 +11835,7 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     win.settle(cx);
     win.click_on(cx, "comment-resolve-0");
     win.settle(cx);
-    assert!(model.read_with(cx, |m, _| m.comments()[0].resolved), "resolve toggle marks TODO done");
+    assert_eq!(model.read_with(cx, |m, _| m.comments()[0].done()), Some(true), "resolve toggle marks TODO done");
 
     // Flush save queue and verify comments.toml persisted beside text.txt.
     win.project(cx).read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());

@@ -1,4 +1,5 @@
-//! Revision notes anchored to phrases or lines in a document.
+//! Notes anchored to phrases or lines in a document: revision notes,
+//! foreshadowing, and links to another document or note.
 //!
 //! Comments live in `comments.toml` beside `text.txt`, keeping the prose
 //! completely clean while tracking edits through [`Delta`] and supporting
@@ -11,14 +12,64 @@ use serde::{Deserialize, Serialize};
 use crate::buffer::Delta;
 use crate::doc::{Document, Pos};
 use crate::edit::{Change, Replacement};
+use crate::project::ItemId;
 use crate::text;
 use crate::timestamp::Timestamp;
 
 /// Maximum number of characters kept in a comment's quoted snippet.
 const MAX_QUOTE_CHARS: usize = 80;
 
-/// A timestamped revision note (TODO) anchored to a phrase or point in a document.
+/// What a note is for, each kind with only the states that make sense for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A thing to fix: open, or resolved.
+    Revision { resolved: bool },
+    /// A setup planted in the text: open, or paid off.
+    Foreshadowing { paid_off: bool },
+    /// Points somewhere else in the project. It is never open or done.
+    Link(Target),
+}
+
+impl Kind {
+    pub const REVISION: Kind = Kind::Revision { resolved: false };
+    pub const FORESHADOWING: Kind = Kind::Foreshadowing { paid_off: false };
+
+    /// Whether a revision note is resolved or a foreshadowing note paid
+    /// off; `None` for a link.
+    pub fn done(&self) -> Option<bool> {
+        match *self {
+            Kind::Revision { resolved } => Some(resolved),
+            Kind::Foreshadowing { paid_off } => Some(paid_off),
+            Kind::Link(_) => None,
+        }
+    }
+}
+
+/// Where a link points: a document, or one note in it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Document(ItemId),
+    Note { doc: ItemId, note: String },
+}
+
+impl Target {
+    /// The document pointed at, or the one holding the note pointed at.
+    pub fn doc(&self) -> &ItemId {
+        match self {
+            Target::Document(doc) | Target::Note { doc, .. } => doc,
+        }
+    }
+
+    pub fn note(&self) -> Option<&str> {
+        match self {
+            Target::Document(_) => None,
+            Target::Note { note, .. } => Some(note),
+        }
+    }
+}
+
+/// A timestamped note anchored to a phrase or point in a document.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
     pub id: String,
     pub start: Pos,
@@ -28,15 +79,18 @@ pub struct Comment {
     pub quote: String,
     pub body: String,
     pub created: Timestamp,
-    pub resolved: bool,
+    pub kind: Kind,
+    /// The keys of its entry in `comments.toml` that this version does not
+    /// know, written back as they were read.
+    pub unknown: toml::Table,
 }
 
 impl Comment {
-    pub fn new(doc: &Document, range: Range<Pos>, body: String) -> Self {
-        Self::with_timestamp(doc, range, body, Timestamp::now())
+    pub fn new(doc: &Document, range: Range<Pos>, kind: Kind, body: String) -> Self {
+        Self::with_timestamp(doc, range, kind, body, Timestamp::now())
     }
 
-    pub fn with_timestamp(doc: &Document, range: Range<Pos>, body: String, created: Timestamp) -> Self {
+    pub fn with_timestamp(doc: &Document, range: Range<Pos>, kind: Kind, body: String, created: Timestamp) -> Self {
         let (start, end) = normalized_range(doc, range);
         let quote = extract_quote(doc, start..end);
         Comment {
@@ -46,7 +100,32 @@ impl Comment {
             quote,
             body,
             created,
-            resolved: false,
+            kind,
+            unknown: toml::Table::new(),
+        }
+    }
+
+    /// Whether the note is resolved or paid off; `None` for a link.
+    pub fn done(&self) -> Option<bool> {
+        self.kind.done()
+    }
+
+    /// Resolves or reopens a revision note, or pays off or reopens a
+    /// foreshadowing note. A link has no such state: `false`, unchanged.
+    pub fn set_done(&mut self, done: bool) -> bool {
+        match &mut self.kind {
+            Kind::Revision { resolved: d } | Kind::Foreshadowing { paid_off: d } if *d != done => {
+                *d = done;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn target(&self) -> Option<&Target> {
+        match &self.kind {
+            Kind::Link(t) => Some(t),
+            _ => None,
         }
     }
 
@@ -77,6 +156,10 @@ struct File {
     comments: Vec<StoredComment>,
 }
 
+/// A note as `comments.toml` keeps it. A revision note is written as every
+/// note was before kinds, with no `kind`, so that older versions read it
+/// alike; they read the other kinds as revision notes. `resolved` is a
+/// foreshadowing note's being paid off too.
 #[derive(Serialize, Deserialize)]
 struct StoredComment {
     id: String,
@@ -86,10 +169,68 @@ struct StoredComment {
     end_off: usize,
     #[serde(default)]
     quote: String,
+    #[serde(default)]
     body: String,
     created: Timestamp,
     #[serde(default, skip_serializing_if = "is_false")]
     resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    /// A link's document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    /// The note in it a link points at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_note: Option<String>,
+    #[serde(flatten)]
+    unknown: toml::Table,
+}
+
+const FORESHADOWING: &str = "foreshadowing";
+const LINK: &str = "link";
+
+impl StoredComment {
+    fn of(c: &Comment) -> StoredComment {
+        let (resolved, kind, target, target_note) = match &c.kind {
+            Kind::Revision { resolved } => (*resolved, None, None, None),
+            Kind::Foreshadowing { paid_off } => (*paid_off, Some(FORESHADOWING), None, None),
+            Kind::Link(t) => (false, Some(LINK), Some(t.doc().to_string()), t.note().map(str::to_string)),
+        };
+        StoredComment {
+            id: c.id.clone(),
+            start_para: c.start.para,
+            start_off: c.start.off,
+            end_para: c.end.para,
+            end_off: c.end.off,
+            quote: c.quote.clone(),
+            body: c.body.clone(),
+            created: c.created,
+            resolved,
+            kind: kind.map(str::to_string),
+            target,
+            target_note,
+            unknown: c.unknown.clone(),
+        }
+    }
+
+    /// The kind the entry says. A kind this version does not know, or a
+    /// link that names no document it could point at, is read as a
+    /// revision note.
+    fn kind(&self) -> Kind {
+        let target = || {
+            let doc = ItemId::parse(self.target.as_deref()?)?;
+            Some(match self.target_note.as_deref().filter(|n| !n.is_empty()) {
+                Some(note) => Target::Note { doc, note: note.to_string() },
+                None => Target::Document(doc),
+            })
+        };
+        let revision = Kind::Revision { resolved: self.resolved };
+        match self.kind.as_deref() {
+            Some(FORESHADOWING) => Kind::Foreshadowing { paid_off: self.resolved },
+            Some(LINK) => target().map_or(revision, Kind::Link),
+            _ => revision,
+        }
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -102,22 +243,7 @@ pub fn to_toml(comments: &[Comment]) -> String {
     if comments.is_empty() {
         return String::new();
     }
-    let file = File {
-        comments: comments
-            .iter()
-            .map(|c| StoredComment {
-                id: c.id.clone(),
-                start_para: c.start.para,
-                start_off: c.start.off,
-                end_para: c.end.para,
-                end_off: c.end.off,
-                quote: c.quote.clone(),
-                body: c.body.clone(),
-                created: c.created,
-                resolved: c.resolved,
-            })
-            .collect(),
-    };
+    let file = File { comments: comments.iter().map(StoredComment::of).collect() };
     toml::to_string_pretty(&file).expect("comments serialize to TOML")
 }
 
@@ -134,6 +260,7 @@ pub fn from_toml(src: &str) -> Result<Vec<Comment>, toml::de::Error> {
             let a = Pos::new(s.start_para, s.start_off);
             let b = Pos::new(s.end_para, s.end_off);
             let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            let kind = s.kind();
             Comment {
                 id: if s.id.is_empty() { ulid::Ulid::new().to_string() } else { s.id },
                 start,
@@ -141,7 +268,8 @@ pub fn from_toml(src: &str) -> Result<Vec<Comment>, toml::de::Error> {
                 quote: s.quote,
                 body: s.body,
                 created: s.created,
-                resolved: s.resolved,
+                kind,
+                unknown: s.unknown,
             }
         })
         .collect();
@@ -462,13 +590,15 @@ mod tests {
         let mut c1 = Comment::with_timestamp(
             &doc,
             Pos::new(1, 0)..Pos::new(1, "「まだ間に合う」".len()),
+            Kind::REVISION,
             "口調を直す".into(),
             t,
         );
-        c1.resolved = true;
+        c1.set_done(true);
         let c0 = Comment::with_timestamp(
             &doc,
             Pos::new(0, 0)..Pos::new(0, "潮待駅".len()),
+            Kind::REVISION,
             "ここで伏線を張る".into(),
             t,
         );
@@ -500,7 +630,7 @@ mod tests {
         let mut buf = Buffer::new(read_document("あいうえお\nかきくけこ"), false, Sequence::new());
         let start = Pos::new(0, "あ".len());
         let end = Pos::new(0, "あいう".len());
-        let mut comments = vec![Comment::new(buf.doc(), start..end, "見直す".into())];
+        let mut comments = vec![Comment::new(buf.doc(), start..end, Kind::REVISION, "見直す".into())];
         assert_eq!(comments[0].quote, "いう");
 
         // Typing right before the anchored phrase shifts it forward without expanding it.
@@ -547,6 +677,7 @@ mod tests {
         let mut comments = vec![Comment::new(
             &doc1,
             Pos::new(1, off)..Pos::new(1, off + "改札".len()),
+            Kind::REVISION,
             "描写を足す".into(),
         )];
         let doc2 = read_document("新しい序文。\n一行目。\n潮待駅の改札を抜けた。");
@@ -559,7 +690,7 @@ mod tests {
     fn undoing_the_deletion_of_a_noted_phrase_brings_the_note_back() {
         let mut buf = Buffer::new(read_document("あいうえお"), false, Sequence::new());
         let (start, end) = (Pos::new(0, "あ".len()), Pos::new(0, "あいう".len()));
-        let mut comments = vec![Comment::new(buf.doc(), start..end, "見直す".into())];
+        let mut comments = vec![Comment::new(buf.doc(), start..end, Kind::REVISION, "見直す".into())];
         let del = Selection::new(start, end);
         buf.replace(StepKind::Delete, del.range(), &[Paragraph::default()], InsertMode::Typed, del);
         let d = buf.take_delta().unwrap();
@@ -571,5 +702,135 @@ mod tests {
         assert!(map_through_delta(&mut comments, &d, buf.doc()));
         assert_eq!(comments[0].range(), start..end);
         assert_eq!(comments[0].quote, "いう");
+    }
+
+    /// What a version from before kinds wrote: two revision notes, one resolved.
+    const BEFORE_KINDS: &str = r#"[[comments]]
+id = "01JF0000000000000000000001"
+start_para = 0
+start_off = 0
+end_para = 0
+end_off = 9
+quote = "潮待駅"
+body = "ここで伏線を張る"
+created = "2026-12-15T15:00:00Z"
+
+[[comments]]
+id = "01JF0000000000000000000002"
+start_para = 1
+start_off = 0
+end_para = 1
+end_off = 24
+quote = "「まだ間に合う」"
+body = "口調を直す"
+created = "2026-12-15T15:00:00Z"
+resolved = true
+"#;
+
+    #[test]
+    fn a_file_from_before_kinds_loads_as_revision_notes_and_is_written_back_unchanged() {
+        let notes = from_toml(BEFORE_KINDS).unwrap();
+        let kinds: Vec<Kind> = notes.iter().map(|c| c.kind.clone()).collect();
+        assert_eq!(kinds, [Kind::Revision { resolved: false }, Kind::Revision { resolved: true }]);
+        assert_eq!(to_toml(&notes), BEFORE_KINDS);
+    }
+
+    fn noted(doc: &Document) -> Vec<Comment> {
+        let t = Timestamp::parse("2026-12-15T15:00:00Z").unwrap();
+        let at = |p: usize, a: &str, b: &str| Pos::new(p, a.len())..Pos::new(p, a.len() + b.len());
+        let a = ItemId::parse("01JFDOCA").unwrap();
+        let mut setup = Comment::with_timestamp(doc, at(0, "", "潮待駅"), Kind::FORESHADOWING, "後で回収".into(), t);
+        setup.set_done(true);
+        let to_doc = Kind::Link(Target::Document(a.clone()));
+        let to_note = Kind::Link(Target::Note { doc: a, note: "01JFNOTE".into() });
+        vec![
+            setup,
+            Comment::with_timestamp(doc, at(1, "", "「まだ"), to_doc, String::new(), t),
+            Comment::with_timestamp(doc, at(1, "「まだ", "間に合う」"), to_note, "ここで回収".into(), t),
+        ]
+    }
+
+    #[test]
+    fn every_kind_is_written_and_read_back() {
+        let doc = read_document("潮待駅のホームに立つと、潮の匂いがした。\n「まだ間に合う」");
+        let notes = noted(&doc);
+        let written = to_toml(&notes);
+        assert_eq!(from_toml(&written).unwrap(), notes);
+        assert!(written.contains("kind = \"foreshadowing\"") && written.contains("kind = \"link\""));
+        assert!(written.contains("target_note = \"01JFNOTE\""));
+    }
+
+    #[test]
+    fn a_version_from_before_kinds_reads_every_kind() {
+        /// An entry as that version's reader demanded it.
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only that it parses matters")]
+        struct Before {
+            id: String,
+            start_para: usize,
+            start_off: usize,
+            end_para: usize,
+            end_off: usize,
+            #[serde(default)]
+            quote: String,
+            body: String,
+            created: Timestamp,
+            #[serde(default)]
+            resolved: bool,
+        }
+        #[derive(Deserialize)]
+        struct BeforeFile {
+            comments: Vec<Before>,
+        }
+        let doc = read_document("潮待駅のホームに立つと、潮の匂いがした。\n「まだ間に合う」");
+        let read: BeforeFile = toml::from_str(&to_toml(&noted(&doc))).unwrap();
+        assert_eq!(read.comments.len(), 3);
+        assert!(read.comments[0].resolved, "a paid-off foreshadowing note reads as a resolved revision note");
+    }
+
+    #[test]
+    fn keys_this_version_does_not_know_survive_a_rewrite() {
+        let src = BEFORE_KINDS.replacen("body = \"口調を直す\"", "body = \"口調を直す\"\ncolour = \"red\"\npriority = 2", 1);
+        let mut notes = from_toml(&src).unwrap();
+        notes[1].body = "語尾を直す".into();
+        let written = to_toml(&notes);
+        assert!(written.contains("colour = \"red\"") && written.contains("priority = 2"), "{written}");
+        assert_eq!(from_toml(&written).unwrap()[1].unknown, notes[1].unknown);
+    }
+
+    #[test]
+    fn a_link_that_names_no_document_reads_as_a_revision_note() {
+        let src = BEFORE_KINDS.replacen("resolved = true", "kind = \"link\"", 1);
+        assert_eq!(from_toml(&src).unwrap()[1].kind, Kind::REVISION);
+        let src = BEFORE_KINDS.replacen("resolved = true", "kind = \"bookmark\"", 1);
+        assert_eq!(from_toml(&src).unwrap()[1].kind, Kind::REVISION, "a kind from a later version");
+    }
+
+    #[test]
+    fn a_link_has_no_state_to_set() {
+        let doc = read_document("あいう");
+        let target = Target::Document(ItemId::parse("01JFDOCA").unwrap());
+        let mut link = Comment::new(&doc, Pos::new(0, 0)..Pos::new(0, 3), Kind::Link(target.clone()), String::new());
+        assert!(!link.set_done(true));
+        assert_eq!((link.done(), link.target()), (None, Some(&target)));
+        let mut setup = Comment::new(&doc, Pos::new(0, 0)..Pos::new(0, 3), Kind::FORESHADOWING, "回収する".into());
+        assert!(setup.set_done(true) && !setup.set_done(true));
+        assert_eq!(setup.kind, Kind::Foreshadowing { paid_off: true });
+    }
+
+    #[test]
+    fn a_link_follows_an_edit_of_its_phrase() {
+        let mut buf = Buffer::new(read_document("潮待駅に降りた。"), false, Sequence::new());
+        let target = Kind::Link(Target::Note { doc: ItemId::parse("01JFDOCA").unwrap(), note: "01JFNOTE".into() });
+        let phrase = Pos::new(0, 0)..Pos::new(0, "潮待駅".len());
+        let mut notes = vec![Comment::new(buf.doc(), phrase, target.clone(), String::new())];
+        let at = Selection::caret(Pos::new(0, 0));
+        buf.replace(StepKind::Paste, at.range(), &[Paragraph::new("夜、")], InsertMode::Typed, at);
+        assert!(map_through_delta(&mut notes, &buf.take_delta().unwrap(), buf.doc()));
+        let mid = Selection::caret(Pos::new(0, "夜、潮待".len()));
+        buf.replace(StepKind::Paste, mid.range(), &[Paragraph::new("の")], InsertMode::Typed, mid);
+        assert!(map_through_delta(&mut notes, &buf.take_delta().unwrap(), buf.doc()));
+        assert_eq!(extract_quote(buf.doc(), notes[0].range()), "潮待の駅");
+        assert_eq!((notes[0].quote.as_str(), &notes[0].kind), ("潮待の駅", &target));
     }
 }

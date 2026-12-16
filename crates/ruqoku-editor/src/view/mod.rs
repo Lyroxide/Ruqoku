@@ -509,7 +509,7 @@ impl EditorView {
         let found = m
             .comments()
             .iter()
-            .find(|c| !c.resolved && c.contains_pos(h.pos))
+            .find(|c| c.done() != Some(true) && c.contains_pos(h.pos))
             .or_else(|| m.comments().iter().find(|c| c.contains_pos(h.pos)))?;
         Some((m.item().clone(), found.id.clone()))
     }

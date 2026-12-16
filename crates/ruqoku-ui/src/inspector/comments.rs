@@ -104,7 +104,7 @@ impl Inspector {
     fn toggle_comment_resolved(&mut self, comment_id: &str, cx: &mut Context<Self>) {
         let Some(item_id) = self.one().cloned() else { return };
         let next = match self.comments.list.iter().find(|c| c.id == comment_id) {
-            Some(c) => !c.resolved,
+            Some(c) => c.done() != Some(true),
             None => return,
         };
         if let Some(doc) = self.project.read(cx).open_doc(&item_id).cloned() {
@@ -114,7 +114,7 @@ impl Inspector {
             self.comments.list = doc.read(cx).comments().to_vec();
         } else {
             if let Some(c) = self.comments.list.iter_mut().find(|c| c.id == comment_id) {
-                c.resolved = next;
+                c.set_done(next);
             }
             let list = self.comments.list.clone();
             self.project.update(cx, |p, cx| p.save_comments(&item_id, &list, cx));
@@ -211,7 +211,7 @@ impl Inspector {
         }
 
         let total = self.comments.list.len();
-        let open_count = self.comments.list.iter().filter(|cm| !cm.resolved).count();
+        let open_count = self.comments.list.iter().filter(|cm| cm.done() != Some(true)).count();
         let resolved_count = total - open_count;
 
         let filter = self.comments.filter;
@@ -245,8 +245,8 @@ impl Inspector {
             .iter()
             .filter(|cm| match filter {
                 CommentFilter::All => true,
-                CommentFilter::Open => !cm.resolved,
-                CommentFilter::Resolved => cm.resolved,
+                CommentFilter::Open => cm.done() != Some(true),
+                CommentFilter::Resolved => cm.done() == Some(true),
             })
             .cloned()
             .collect();
@@ -285,6 +285,7 @@ impl Inspector {
                     Lang::En => format!("“{}”", cm.quote),
                 }
             };
+            let resolved = cm.done() == Some(true);
             let amber: gpui_kit::Hsla = gpui_kit::rgb(0xC48A00).into();
             let body_el = if is_editing
                 && let Some(input) = editing_input.clone()
@@ -297,13 +298,13 @@ impl Inspector {
             } else {
                 div()
                     .ui_body()
-                    .text_color(if cm.resolved { c.muted } else { c.fg })
+                    .text_color(if resolved { c.muted } else { c.fg })
                     .child(cm.body.clone())
                     .into_any_element()
             };
             let resolve_tip =
-                if cm.resolved { lang.t("inspector.reopen_comment") } else { lang.t("inspector.resolve_comment") };
-            let resolve_icon = if cm.resolved {
+                if resolved { lang.t("inspector.reopen_comment") } else { lang.t("inspector.resolve_comment") };
+            let resolve_icon = if resolved {
                 Icon::new(gpui_kit::assets::IconName::RotateCcw)
             } else {
                 Icon::new(IconName::Check)
@@ -343,8 +344,8 @@ impl Inspector {
                                     .py(px(1.0))
                                     .rounded_sm()
                                     .ui_small()
-                                    .bg(if cm.resolved { c.hover } else { amber.opacity(0.18) })
-                                    .text_color(if cm.resolved { c.muted } else { amber })
+                                    .bg(if resolved { c.hover } else { amber.opacity(0.18) })
+                                    .text_color(if resolved { c.muted } else { amber })
                                     .child(para_badge),
                             )
                             .child(
@@ -356,7 +357,7 @@ impl Inspector {
                                     .text_color(c.muted)
                                     .child(quote),
                             )
-                            .when(cm.resolved, |d| {
+                            .when(resolved, |d| {
                                 d.child(
                                     div()
                                         .flex_none()

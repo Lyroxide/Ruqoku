@@ -1,6 +1,6 @@
 //! Export profiles and copy for posting.
 
-use crate::comments::Comment;
+use crate::comments::{Comment, Kind};
 use crate::count;
 use crate::doc::{Document, Mark, Paragraph, SpanKind};
 use crate::i18n::Lang;
@@ -94,10 +94,13 @@ impl CommentExport {
         self != CommentExport::Omit
     }
 
+    /// Whether the export prints `c`. It prints revision notes only:
+    /// foreshadowing and links are the writer's own and never leave.
     fn includes(self, c: &Comment) -> bool {
+        let Kind::Revision { resolved } = c.kind else { return false };
         match self {
             CommentExport::Omit => false,
-            CommentExport::InlineOpen | CommentExport::EndnotesOpen => !c.resolved,
+            CommentExport::InlineOpen | CommentExport::EndnotesOpen => !resolved,
             CommentExport::InlineAll | CommentExport::EndnotesAll => true,
         }
     }
@@ -567,7 +570,7 @@ fn format_inline_comment(c: &Comment, lang: Lang) -> String {
     let body = single_line_body(&c.body);
     match lang {
         Lang::Ja => {
-            let tag = if c.resolved { "解決済" } else { "推敲メモ" };
+            let tag = if c.done() == Some(true) { "解決済" } else { "推敲メモ" };
             if c.quote.is_empty() {
                 format!("【{tag}】{body}（{time}）")
             } else {
@@ -575,7 +578,7 @@ fn format_inline_comment(c: &Comment, lang: Lang) -> String {
             }
         }
         Lang::En => {
-            let tag = if c.resolved { "Done" } else { "TODO" };
+            let tag = if c.done() == Some(true) { "Done" } else { "TODO" };
             if c.quote.is_empty() {
                 format!("[{tag}] {body} ({time})")
             } else {
@@ -599,7 +602,7 @@ fn format_endnote_line(num: usize, c: &Comment, lang: Lang) -> String {
     let marker = format_endnote_marker(num, lang);
     match lang {
         Lang::Ja => {
-            let status = if c.resolved { "[解決済] " } else { "" };
+            let status = if c.done() == Some(true) { "[解決済] " } else { "" };
             if c.quote.is_empty() {
                 format!("{marker} {status}P{para} — {body}（{time}）")
             } else {
@@ -607,7 +610,7 @@ fn format_endnote_line(num: usize, c: &Comment, lang: Lang) -> String {
             }
         }
         Lang::En => {
-            let status = if c.resolved { "[Done] " } else { "" };
+            let status = if c.done() == Some(true) { "[Done] " } else { "" };
             if c.quote.is_empty() {
                 format!("{marker} {status}P{para} — {body} ({time})")
             } else {
@@ -960,16 +963,18 @@ mod tests {
         let c1 = Comment::with_timestamp(
             &doc,
             Pos::new(0, 0)..Pos::new(0, "潮待駅".len()),
+            Kind::REVISION,
             "ここで伏線を張る".into(),
             ts,
         );
         let mut c2 = Comment::with_timestamp(
             &doc,
             Pos::new(1, 0)..Pos::new(1, "「まだ間に合う」".len()),
+            Kind::REVISION,
             "口調を直す".into(),
             ts,
         );
-        c2.resolved = true;
+        c2.set_done(true);
         let comments = [c1, c2];
         let members = [Member { title: "第一話", parent: "", depth: 1, doc: Some(&doc), comments: &comments }];
         let f_cfg = files(Split::One, "{n}.txt", Titles::Omit);
@@ -1012,5 +1017,44 @@ mod tests {
         assert!(endnotes[0].text.contains("[※1] P1「潮待駅」— ここで伏線を張る"));
         assert!(endnotes[0].text.contains("[※2] [解決済] P2「「まだ間に合う」」— 口調を直す"));
         assert_eq!(endnotes[0].chars, count::count_document(&doc).no_whitespace);
+    }
+
+    #[test]
+    fn foreshadowing_and_links_never_reach_an_export() {
+        use crate::comments::Target;
+        use crate::doc::Pos;
+        use crate::project::ItemId;
+        let doc = read_document("潮待駅に降りた。\n「まだ間に合う」");
+        let ts = Timestamp::parse("2026-12-15T00:00:00Z").unwrap();
+        let note = |p: usize, len: usize, kind: Kind, body: &str| {
+            Comment::with_timestamp(&doc, Pos::new(p, 0)..Pos::new(p, len), kind, body.into(), ts)
+        };
+        let target = Target::Document(ItemId::parse("01JFDOCA").unwrap());
+        let mut paid = note(1, "「まだ".len(), Kind::FORESHADOWING, "回収済みの伏線");
+        paid.set_done(true);
+        let comments = [
+            note(0, "潮待駅".len(), Kind::REVISION, "描写を足す"),
+            note(0, "潮待".len(), Kind::FORESHADOWING, "駅名の伏線"),
+            paid,
+            note(1, "「まだ間に合う」".len(), Kind::Link(target), "設定資料へ"),
+        ];
+        let member = |c| [Member { title: "第一話", parent: "", depth: 1, doc: Some(&doc), comments: c }];
+        let (all, just) = (member(&comments[..]), member(&comments[..1]));
+        let f_cfg = files(Split::One, "{n}.txt", Titles::Omit);
+        for (profile, how) in [
+            (Profile::PlainText, CommentExport::InlineAll),
+            (Profile::PlainText, CommentExport::InlineOpen),
+            (Profile::Kakuyomu, CommentExport::EndnotesAll),
+            (Profile::Narou, CommentExport::EndnotesOpen),
+        ] {
+            let opts = ExportOptions { comments: how, ..Default::default() };
+            let with_all = export_files_in(&all, profile, &opts, &f_cfg, Lang::Ja);
+            let with_revision = export_files_in(&just, profile, &opts, &f_cfg, Lang::Ja);
+            assert_eq!(with_all[0].text, with_revision[0].text, "{profile:?} {how:?}");
+            assert!(with_all[0].text.contains("描写を足す"), "{profile:?} {how:?}");
+            for kept in ["駅名の伏線", "回収済みの伏線", "設定資料へ"] {
+                assert!(!with_all[0].text.contains(kept), "{profile:?} {how:?} prints {kept}");
+            }
+        }
     }
 }

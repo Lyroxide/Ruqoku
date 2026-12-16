@@ -5,7 +5,7 @@ use gpui_kit::{Context, EventEmitter};
 
 use ruqoku_core::assists::AssistConfig;
 use ruqoku_core::buffer::{Buffer, Delta};
-use ruqoku_core::comments::{self, Comment};
+use ruqoku_core::comments::{self, Comment, Kind};
 use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::history::Sequence;
 use ruqoku_core::project::ItemId;
@@ -109,7 +109,7 @@ impl DocModel {
     }
 
     pub fn add_comment(&mut self, range: Range<Pos>, body: String, cx: &mut Context<Self>) -> Comment {
-        let comment = Comment::new(self.buffer.doc(), range, body);
+        let comment = Comment::new(self.buffer.doc(), range, Kind::REVISION, body);
         self.comments.push(comment.clone());
         comments::sort_comments(&mut self.comments);
         cx.emit(DocEvent::CommentsChanged);
@@ -134,10 +134,9 @@ impl DocModel {
         let Some(c) = self.comments.iter_mut().find(|c| c.id == id) else {
             return false;
         };
-        if c.resolved == resolved {
+        if !c.set_done(resolved) {
             return false;
         }
-        c.resolved = resolved;
         cx.emit(DocEvent::CommentsChanged);
         cx.notify();
         true

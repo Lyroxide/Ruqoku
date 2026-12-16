@@ -663,7 +663,7 @@ impl EditorView {
                 let para_len = self.rows.row(row).para.text.len();
                 for c in comments {
                     let is_active = self.active_comment.as_deref() == Some(c.id.as_str());
-                    if (c.resolved && !is_active) || !c.touches_para(i) {
+                    if (c.done() == Some(true) && !is_active) || !c.touches_para(i) {
                         continue;
                     }
                     let mut wash: Hsla = rgb(if dark { 0xD4A017 } else { 0xE8B931 }).into();

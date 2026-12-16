@@ -25,6 +25,7 @@ pub mod import;
 pub mod journal;
 pub mod keymap;
 pub mod layout;
+pub mod links;
 pub mod lock;
 pub mod log_file;
 pub mod name_ruby;
