@@ -2098,6 +2098,7 @@ fn open_documents_underline_names_as_the_pages_change(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_name_is_written_at_the_caret_by_typing_its_reading(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
     use ruqoku_core::project::{Alias, PageNames};
     setup(cx);
     let f = fixture();
@@ -2151,7 +2152,10 @@ fn a_name_is_written_at_the_caret_by_typing_its_reading(cx: &mut TestAppContext)
     assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼穹", "one step undoes it");
 
     win.press(cx, "ctrl-j");
-    win.type_text(cx, "穹");
+    let input = finder(cx).expect("the names").read_with(cx, |f, _| f.input().clone());
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.replace_and_mark_text_in_range(None, "そう", None, w, cx)));
+    assert_eq!(rows(cx).len(), 1, "a reading still being composed narrows the list");
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.replace_text_in_range(None, "穹", w, cx)));
     assert_eq!(rows(cx).len(), 1, "part of a name finds it too");
     win.press(cx, "escape");
     assert!(finder(cx).is_none() && win.editor_focused(cx, 0));

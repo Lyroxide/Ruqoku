@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui_kit::component::Sizable;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
@@ -114,10 +114,10 @@ impl Finder {
                     this.refilter(cx);
                 }
             }),
-            cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, _, cx| {
-                if let InputEvent::Change = ev
-                    && input.read(cx).value() != this.query
-                {
+            // Text still being composed narrows the list too, and the field
+            // tells of it only by redrawing.
+            cx.observe_in(&input, window, |this: &mut Self, input, _, cx| {
+                if input.read(cx).value() != this.query {
                     this.refilter(cx)
                 }
             }),
@@ -141,6 +141,10 @@ impl Finder {
 
     pub fn kind(&self) -> FinderKind {
         self.kind
+    }
+
+    pub fn input(&self) -> &Entity<InputState> {
+        &self.input
     }
 
     pub fn query(&self, cx: &App) -> String {
