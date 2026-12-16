@@ -61,3 +61,7 @@ harness = false
 [[bench]]
 name = "names"
 harness = false
+
+[[bench]]
+name = "appearances"
+harness = false
