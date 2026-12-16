@@ -1370,6 +1370,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Lists the project's foreshadowing: the Related tab of the
+    /// Manuscript, which is selected in the tree.
+    fn show_foreshadowing(&mut self, _: &ShowForeshadowing, window: &mut Window, cx: &mut Context<Self>) {
+        let manuscript = self.project.read(cx).project().manifest().manuscript.clone();
+        self.leave_for_chrome(window, cx);
+        self.inspect_source = InspectSource::Tree;
+        self.tree.update(cx, |t, cx| t.select_and_show(&manuscript, cx));
+        self.state.inspector_visible = true;
+        self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Related, window, cx));
+        self.update_inspector(window, cx);
+        self.save_state(cx);
+        cx.notify();
+    }
+
     fn toggle_typewriter(&mut self, _: &ToggleTypewriterScrolling, _: &mut Window, cx: &mut Context<Self>) {
         crate::settings_page::update_settings(cx, |s| s.typewriter_scrolling = !s.typewriter_scrolling);
         crate::menus::install(cx);

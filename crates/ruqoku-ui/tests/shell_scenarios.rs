@@ -12133,6 +12133,107 @@ fn a_link_is_followed_and_looked_up_from_the_text(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// The Related tab lists the links that arrive at a document, read from
+/// documents that are not open, and those that leave it, each going where
+/// it leads. A link whose note is gone is listed as broken, and can be
+/// taken away from there, from a document open or not.
+#[gpui::test]
+fn the_related_tab_lists_the_links_leaving_and_arriving(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::InspectorTab;
+    setup(cx);
+    let f = fixture();
+    let (setup_note, links) = plant(&f);
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Related, w, cx)));
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    for said in ["Links to here 3", "“鍵を回す”　B　→ “古い鍵”", "“扉”　B　→ “古い鍵”", "“第一話”　B"] {
+        assert!(tree.contains(said), "A's Related tab says {said}");
+    }
+    assert!(!tree.contains("Links from here"), "A links nowhere");
+
+    // The foreshadowing goes: the links to it break.
+    let a = win.doc(cx, 0);
+    win.with(cx, |_, cx| a.update(cx, |m, cx| m.remove_comment(&setup_note.id, cx)));
+    win.wait(cx, 600);
+    let gone = "What this link pointed at no longer exists";
+    assert!(win.a11y(cx).contains(&format!("“扉”　B　{gone}")), "an arriving link to a note that is gone is broken");
+    win.click_on(cx, "related-to-1-remove");
+    win.settle(cx);
+    win.project(cx).read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
+    let saved = fs::read_to_string(f.root.join("items").join(&f.b).join("comments.toml")).unwrap();
+    assert!(!saved.contains(&links[1].id) && saved.contains(&links[0].id), "B, not open, loses that link alone");
+    win.wait(cx, 600);
+    assert!(win.a11y(cx).contains("Links to here 2"));
+
+    win.click_on(cx, "related-to-1");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())], "an arriving link opens beside");
+    let film = phrase(PAID_OFF_IN_B, "第一話");
+    let beside = win.pane(cx, 1);
+    assert_eq!(selected(cx, &beside), ((0, film.start.off), (0, film.end.off)), "at the phrase it stands at");
+
+    win.focus_pane(cx, 1);
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    for said in ["Links from here 2", &format!("“鍵を回す”　{gone}"), "“第一話”　A"] {
+        assert!(tree.contains(said), "B's Related tab says {said}");
+    }
+    win.click_on(cx, "related-from-0-remove");
+    win.settle(cx);
+    let left = win.doc(cx, 1).read_with(cx, |m, _| m.comments().iter().map(|c| c.id.clone()).collect::<Vec<_>>());
+    assert_eq!(left, [links[2].id.clone()], "the broken link is taken away from the open document too");
+    win.click_on(cx, "related-from-0");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())], "a leaving link follows into the other pane");
+    assert_eq!(win.caret(cx, 0), (0, 0), "to the top of the document it points at");
+    win.close(cx);
+}
+
+/// The Related tab of a root lists every foreshadowing note in the
+/// project, under the root it is in, with how many links pay it off, and
+/// narrows to what is open with no payoff yet. A command brings it up.
+#[gpui::test]
+fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::{Comment, Kind};
+    setup(cx);
+    let f = fixture();
+    let (_, links) = plant(&f);
+    let b = notation::read_document(PAID_OFF_IN_B);
+    let umbrella = Comment::new(&b, phrase(PAID_OFF_IN_B, "思い出す"), Kind::FORESHADOWING, "傘の記憶".into());
+    let mut in_b = links.clone();
+    in_b.push(umbrella);
+    ruqoku_core::comments::sort_comments(&mut in_b);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.save_comments(&f.b, &in_b);
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ShowForeshadowing), cx));
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    let first = "“古い鍵”　地下室の鍵　A　Open　2 payoffs";
+    let summary = "2 foreshadowing notes, 1 open with no payoff yet";
+    for said in [summary, "Manuscript", first, "“思い出す”　傘の記憶　B　Open　0 payoffs"] {
+        assert!(tree.contains(said), "the list says {said}");
+    }
+    assert!(!tree.contains("Snapshots"), "a root has no snapshots to show");
+    win.click_on(cx, "related-unpaid-true");
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    assert!(!tree.contains(first) && tree.contains("“思い出す”　傘の記憶"), "narrowed to what waits for a payoff");
+    win.click_on(cx, "planted-0");
+    win.settle(cx);
+    let at = phrase(PAID_OFF_IN_B, "思い出す");
+    let pane = win.panes(cx).into_iter().find(|p| p.read_with(cx, |p, _| p.item() == Some(&f.b))).expect("B open");
+    assert_eq!(selected(cx, &pane), ((0, at.start.off), (0, at.end.off)), "a row goes to the note");
+    win.close(cx);
+}
+
 /// A link's card says where it points: the note's phrase and document, or
 /// the document. It is broken while its document is in the Trash, and says
 /// so rather than open, and whole again once the document is restored;

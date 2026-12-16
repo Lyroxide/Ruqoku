@@ -759,6 +759,7 @@ cmd.reset_session: {en: "Reset session", ja: "セッションをリセット"}
 cmd.open_comments: {en: "Revision notes", ja: "推敲メモ"}
 cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
 cmd.open_related: {en: "Related", ja: "関連"}
+cmd.show_foreshadowing: {en: "Foreshadowing in the project", ja: "作品の伏線"}
 cmd.about: {en: "About Ruqoku", ja: "鏤刻について"}
 cmd.guide: {en: "User guide", ja: "使い方ガイド"}
 
@@ -1165,12 +1166,21 @@ related.appears: {en: "{times} in {documents}", ja: "{documents}に{times}"}
 related.documents: {en: "{n} documents", ja: "{n}件の文書"}
 related.documents.one: {en: "{n} document", ja: "{n}件の文書"}
 related.elsewhere: {en: "Elsewhere", ja: "そのほか"}
+related.find_link: {en: "Go to the link in the text", ja: "本文のリンクへ"}
+related.foreshadowing: {en: "{n} foreshadowing notes, {unpaid} open with no payoff yet", ja: "伏線{n}件、うち未回収で回収箇所のないもの{unpaid}件"}
+related.links_from: {en: "Links from here", ja: "ここからのリンク"}
+related.links_to: {en: "Links to here", ja: "ここへのリンク"}
 related.finding: {en: "Looking through the project…", ja: "プロジェクトを調べています…"}
 related.first: {en: "Go to where {title} first appears", ja: "{title}が最初に出てくる所へ"}
 related.names: {en: "{n} name pages", ja: "名前のページ{n}件"}
 related.names.one: {en: "{n} name page", ja: "名前のページ{n}件"}
 related.no_names: {en: "No name page is named here.", ja: "名前のページの名前は出てきません。"}
 related.nowhere: {en: "No document names {title}.", ja: "{title}の名前が出てくる文書はありません。"}
+related.none_unpaid: {en: "Every foreshadowing note is paid off or has a payoff.", ja: "どの伏線も回収済みか、回収箇所があります。"}
+related.payoffs: {en: "{n} payoffs", ja: "回収箇所{n}件"}
+related.payoffs.one: {en: "{n} payoff", ja: "回収箇所{n}件"}
+related.remove_link: {en: "Remove the broken link", ja: "切れたリンクを外す"}
+related.unpaid: {en: "Open, no payoff yet", ja: "未回収・回収箇所なし"}
 related.times: {en: "{n} times", ja: "{n}回"}
 related.times.one: {en: "{n} time", ja: "{n}回"}
 search.summary: {en: "{n} results in {items} items", ja: "{items}項目に{n}件"}

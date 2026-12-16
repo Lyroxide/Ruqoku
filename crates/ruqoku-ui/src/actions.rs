@@ -45,6 +45,7 @@ gpui_kit::actions!(
         OpenComments,
         OpenSnapshots,
         OpenRelated,
+        ShowForeshadowing,
         EmptyTrash,
         Duplicate,
         ConvertItem,

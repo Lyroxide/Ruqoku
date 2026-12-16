@@ -552,11 +552,15 @@ impl Inspector {
         }
     }
 
+    /// The tab shown: the one chosen, where the item has it. A root has
+    /// only Details and, but for the Trash, Related, which lists the
+    /// project's foreshadowing.
     fn visible_tab(&self, cx: &App) -> InspectorTab {
-        if self.one().is_some_and(|id| self.project.read(cx).project().is_document(id)) {
-            self.tab
-        } else {
-            InspectorTab::Details
+        let p = self.project.read(cx).project();
+        match self.one() {
+            Some(id) if p.is_document(id) => self.tab,
+            Some(id) if self.tab == InspectorTab::Related && related::lists_foreshadowing(p, id) => self.tab,
+            _ => InspectorTab::Details,
         }
     }
 
@@ -1807,9 +1811,15 @@ impl Render for Inspector {
             _ => Icon::new(IconName::Folder),
         };
         let snapshots = self.one().is_some_and(|id| p.is_document(id));
+        let planted = self.one().is_some_and(|id| related::lists_foreshadowing(p, id));
         let tab = self.visible_tab(cx);
         let mut tabs = widgets::panel_tabs().id("insp-tabs").role(Role::RadioGroup).flex_1();
-        for t in InspectorTab::ALL.into_iter().filter(|t| snapshots || *t == InspectorTab::Details) {
+        let offered = |t: &InspectorTab| match t {
+            InspectorTab::Details => true,
+            InspectorTab::Related => snapshots || planted,
+            _ => snapshots,
+        };
+        for t in InspectorTab::ALL.into_iter().filter(offered) {
             let id = format!("insp-tab-{}", t.key());
             let icon = match t {
                 InspectorTab::Details => Icon::new(gpui_kit::assets::IconName::NotebookPen),

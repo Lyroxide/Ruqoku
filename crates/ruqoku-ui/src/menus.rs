@@ -148,6 +148,7 @@ const DOCUMENT_ITEMS: &[Entry] = &[
     cmd("cmd.open_comments", || Box::new(OpenComments)),
     cmd("cmd.open_snapshots", || Box::new(OpenSnapshots)),
     cmd("cmd.open_related", || Box::new(OpenRelated)),
+    cmd("cmd.show_foreshadowing", || Box::new(ShowForeshadowing)),
     cmd("cmd.next_change", || Box::new(NextChange)),
     cmd("cmd.previous_change", || Box::new(PreviousChange)),
     cmd("cmd.other_version", || Box::new(OtherVersion)),

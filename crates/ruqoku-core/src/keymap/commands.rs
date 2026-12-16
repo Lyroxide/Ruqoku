@@ -282,6 +282,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::OpenComments", "cmd.open_comments", W, &[]),
     shown("ruqoku::OpenSnapshots", "cmd.open_snapshots", W, &[]),
     shown("ruqoku::OpenRelated", "cmd.open_related", W, &[]),
+    shown("ruqoku::ShowForeshadowing", "cmd.show_foreshadowing", W, &[]),
     shown("ruqoku::EmptyTrash", "cmd.empty_trash", W, &[]),
     shown("ruqoku::Duplicate", "cmd.duplicate", W, &[]),
     shown("ruqoku::ConvertItem", "cmd.convert_item", W, &[]),

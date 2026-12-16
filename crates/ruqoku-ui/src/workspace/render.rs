@@ -615,6 +615,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_comments))
             .on_action(cx.listener(Self::open_snapshots))
             .on_action(cx.listener(Self::open_related))
+            .on_action(cx.listener(Self::show_foreshadowing))
             .on_action(cx.listener(|_, _: &OpenTargets, _, cx| cx.emit(WorkspaceEvent::OpenTargets)))
             .on_action(cx.listener(|ws, _: &OpenStatistics, window, cx| ws.toggle_statistics(window, cx)))
             .on_action(cx.listener(|ws, _: &OpenWritingHistory, window, cx| ws.open_writing_history(window, cx)))
