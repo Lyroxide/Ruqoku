@@ -82,6 +82,10 @@ sample.reply: {en: "The reply", ja: "返事"}
 sample.reply_synopsis: {en: "An old photograph turns up in the envelope. Mio and her grandfather plan a return trip.", ja: "封筒の中には古い写真が一枚。澪と祖父は二人で返事を届けることにする。"}
 sample.reply_notes: {en: "Plant the missing sandal in the previous scene. Leave the departure time to the reader.", ja: "前の場面でサンダルを片方なくす描写を入れる。出発時刻は読者の想像に任せる。"}
 sample.timetable: {en: "Station timetable", ja: "潮待駅の時刻表"}
+sample.names: {en: "Characters and places", ja: "登場人物と舞台"}
+sample.mio_synopsis: {en: "Spends the summer holidays helping her grandfather at the station. After the last train she chains the gate.", ja: "夏休みのあいだ、駅長の祖父を手伝っている。最終列車が出たあと、改札に鎖を渡すのが仕事。"}
+sample.stationmaster_synopsis: {en: "Mio’s grandfather, who runs Shiomachi Station. The lower stroke of his 二 always wavers.", ja: "澪の祖父で、潮待駅の駅長。二の字の下の棒が、いつも少しだけ波を打つ。"}
+sample.shiomachi_synopsis: {en: "A small station by the sea. At low tide a second track appears for seven minutes.", ja: "海沿いの小さな駅。干潮のときだけ、七分間、二本目の線路が現れる。"}
 sample.timetable_text:
   en: |-
     Summer timetable

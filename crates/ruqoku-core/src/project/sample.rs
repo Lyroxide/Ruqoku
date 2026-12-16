@@ -1,7 +1,7 @@
 //! A fresh, editable story, never a project opened in the installation folder.
 //! The manuscript is Japanese in both languages. Its planning material is localised.
 
-use super::{DocumentTarget, Item, ItemKind, Manifest, TextKind, write_new_item};
+use super::{Alias, DocumentTarget, Item, ItemKind, Manifest, PageNames, TextKind, write_new_item};
 use crate::i18n::Lang;
 use crate::{fsx, notation, order};
 use std::io;
@@ -43,12 +43,40 @@ pub(super) fn write(root: &Path, manifest: &Manifest, lang: Lang) -> io::Result<
     );
     let dir = write_new_item(root, &research)?;
     fsx::write_atomic(&dir.join(TextKind::Body.file_name()), lang.t("sample.timetable_text").as_bytes())?;
+    write_names(root, lang)
+}
+
+/// A root marked to recognise names, with pages for Mio, her grandfather
+/// and the station under the names the story calls them by. The names are
+/// Japanese in both languages, as the story is.
+fn write_names(root: &Path, lang: Lang) -> io::Result<()> {
+    let mut folder = Item::new(ItemKind::Root, &lang.t("sample.names"), None, order::spread(1).remove(0));
+    folder.recognise_names = true;
+    write_new_item(root, &folder)?;
+    let alias = |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into) };
+    let pages = [
+        ("澪", "みお", vec![], "sample.mio_synopsis"),
+        (
+            "駅長",
+            "えきちょう",
+            vec![alias("祖父", Some("そふ")), alias("おじいちゃん", None)],
+            "sample.stationmaster_synopsis",
+        ),
+        ("潮待", "しおまち", vec![], "sample.shiomachi_synopsis"),
+    ];
+    for ((title, reading, aliases, synopsis), key) in pages.into_iter().zip(order::spread(3)) {
+        let mut page = Item::new(ItemKind::Text, title, Some(folder.id.clone()), key);
+        page.names = PageNames { off: false, reading: Some(reading.into()), aliases };
+        let dir = write_new_item(root, &page)?;
+        fsx::write_atomic(&dir.join(TextKind::Synopsis.file_name()), lang.t(synopsis).as_bytes())?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::NameIndex;
     use crate::project::{CreateError, MANIFEST, Project, Template, WritingMode};
     use std::time::Duration;
 
@@ -76,6 +104,16 @@ mod tests {
             let note = &p.children(&p.manifest().research)[0];
             assert_eq!(p.item(note).unwrap().title, lang.t("sample.timetable"));
             assert!(!docs.contains(note));
+            let index = NameIndex::build(&p);
+            let names: Vec<&str> = index.names().iter().map(|n| n.text.as_str()).collect();
+            assert_eq!(names, ["澪", "駅長", "祖父", "おじいちゃん", "潮待"]);
+            for name in index.names().iter().filter(|n| n.is_title) {
+                let synopsis = p.plain_file(&name.page, TextKind::Synopsis).read().unwrap();
+                assert!(name.reading.is_some() && !synopsis.is_empty(), "{}", name.text);
+            }
+            let opening = p.body_file(first).read().unwrap().doc.para(0).text.clone();
+            let found: Vec<&str> = index.find(&opening).into_iter().map(|m| &opening[m.range]).collect();
+            assert_eq!(found, ["潮待", "澪"], "{opening}");
             p.save_text(first, notation::read_document("次の朝"), Vec::new());
             p.queue().flush(Duration::from_secs(5)).unwrap();
             drop(p);
