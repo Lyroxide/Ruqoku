@@ -80,13 +80,13 @@ pub struct Matcher {
 
 const CONTEXT: usize = 20;
 
-struct Shadow {
-    text: String,
+pub(crate) struct Shadow {
+    pub(crate) text: String,
     from: Vec<(u32, u32)>,
 }
 
 impl Shadow {
-    fn new(s: &str, width: bool, kana: bool) -> Shadow {
+    pub(crate) fn new(s: &str, width: bool, kana: bool) -> Shadow {
         let mut text = String::with_capacity(s.len());
         let mut from = Vec::with_capacity(s.len());
         let mut chars = s.char_indices().peekable();
@@ -115,7 +115,7 @@ impl Shadow {
         Shadow { text, from }
     }
 
-    fn fold_text_only(s: &str, width: bool, kana: bool) -> String {
+    pub(crate) fn fold_text_only(s: &str, width: bool, kana: bool) -> String {
         let mut text = String::with_capacity(s.len());
         let mut chars = s.chars().peekable();
         while let Some(c) = chars.next() {
@@ -137,7 +137,7 @@ impl Shadow {
         text
     }
 
-    fn original(&self, r: Range<usize>) -> Range<usize> {
+    pub(crate) fn original(&self, r: Range<usize>) -> Range<usize> {
         if r.start >= self.from.len() {
             let end = self.from.last().map_or(0, |f| f.1 as usize);
             return end..end;
