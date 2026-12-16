@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::notation;
-use ruqoku_core::project::{ItemKind, Place, Project, Template, WritingMode};
+use ruqoku_core::project::{Alias, ItemKind, MetaChange, PageNames, Place, Project, Template, WritingMode};
 
 const PASSAGE: &str = "\u{3000}｜放課後《ほうかご》の教室は、いつもより静かだった。
 \u{3000}窓の外では《《夕焼け》》が校庭を赤く染めている。
@@ -23,6 +23,18 @@ fn main() {
     let episode =
         p.manuscript_documents().into_iter().find(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Text)).unwrap();
     p.save_text(&episode, notation::read_document(PASSAGE), Vec::new());
+    let marked: Vec<_> = p.roots().into_iter().filter(|r| p.recognises_names(r)).collect();
+    let (characters, world) = (&marked[0], &marked[1]);
+    for (root, title, reading, aliases) in [
+        (characters, "転校生", "てんこうせい", vec![("彼女", "かのじょ")]),
+        (characters, "僕", "ぼく", vec![]),
+        (world, "東京", "とうきょう", vec![]),
+    ] {
+        let page = p.create_item(ItemKind::Text, title, Place::LastIn(root.clone())).unwrap();
+        let aliases = aliases.into_iter().map(|(t, r)| Alias { text: t.into(), reading: Some(r.into()) }).collect();
+        let names = PageNames { off: false, reading: Some(reading.into()), aliases };
+        p.set_meta(&[page], MetaChange::Names(names)).unwrap();
+    }
     if chars > 0 {
         let id = p.create_item(ItemKind::Text, "長編", Place::After(episode.clone())).unwrap();
         let mut s = String::new();
