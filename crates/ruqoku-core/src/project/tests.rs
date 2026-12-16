@@ -75,6 +75,19 @@ fn create_and_open_web_novel() {
     let ms = p.manifest().manuscript.clone();
     assert_eq!(titles(&p, &ms), ["第一章"]);
     assert_eq!(titles(&p, &p.children(&ms)[0]), ["第一話"]);
+    let named: Vec<(&str, bool)> =
+        roots.iter().map(|r| (p.item(r).unwrap().title.as_str(), p.recognises_names(r))).collect();
+    assert_eq!(
+        named,
+        [
+            ("原稿", false),
+            ("登場人物", true),
+            ("世界観", true),
+            ("プロット", false),
+            ("資料", false),
+            ("ごみ箱", false)
+        ]
+    );
     let m = p.manifest();
     assert_eq!(m.label_title, "ラベル");
     assert_eq!(m.labels.len(), 6);

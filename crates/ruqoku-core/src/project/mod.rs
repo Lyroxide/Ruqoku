@@ -390,20 +390,22 @@ impl Project {
         fsx::create_dir_durable(&dir.join("items"))?;
         let mut items: Vec<Item> = Vec::new();
         let keys = order::spread(8);
-        let mut root_item = |key: &str, k: usize| {
-            let it = Item::new(ItemKind::Root, &lang.t(key), None, keys[k].clone());
+        let mut root_item = |key: &str, k: usize, recognise_names: bool| {
+            let mut it = Item::new(ItemKind::Root, &lang.t(key), None, keys[k].clone());
+            it.recognise_names = recognise_names;
             let id = it.id.clone();
             items.push(it);
             id
         };
-        let manuscript = root_item("root.manuscript", 0);
-        let research = root_item("root.research", 1);
+        let manuscript = root_item("root.manuscript", 0, false);
+        let research = root_item("root.research", 1, false);
         if template == Template::WebNovel {
-            for (i, key) in ["template.characters", "template.world", "template.plot"].iter().enumerate() {
-                root_item(key, 2 + i);
+            let roots = [("template.characters", true), ("template.world", true), ("template.plot", false)];
+            for (i, (key, names)) in roots.into_iter().enumerate() {
+                root_item(key, 2 + i, names);
             }
         }
-        let trash = root_item("root.trash", 7);
+        let trash = root_item("root.trash", 7, false);
         if template == Template::WebNovel {
             let first = order::spread(1).remove(0);
             let ch = Item::new(ItemKind::Folder, &lang.t("template.chapter1"), Some(manuscript.clone()), first.clone());
