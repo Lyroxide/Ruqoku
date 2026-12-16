@@ -101,12 +101,33 @@ impl EditorView {
     /// marks is tested, and nothing is pointed at while text is composed, a
     /// selection is dragged, or the ruby or note box is open.
     pub(super) fn point_at(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        self.pointer = at;
+        // After a key press GPUI counts nothing as hovered, so the text
+        // hears that the pointer left it though it never moved. Leaving
+        // does not end the wait for a move.
+        if at.is_some() {
+            if at == self.forgotten_at {
+                return;
+            }
+            self.forgotten_at = None;
+        }
         let free =
             self.composing.is_none() && self.selecting.is_none() && self.ruby.is_none() && self.comment.is_none();
         let pointed = at.filter(|_| free).and_then(|p| self.meant_under(p));
         if pointed != self.pointed {
             self.pointed = pointed.clone();
             cx.emit(EditorEvent::Pointed(pointed));
+        }
+    }
+
+    /// Forgets the link or name last told of, when the caret moves or the
+    /// text scrolls, which closes anything the owner shows about it, or
+    /// when the documents shown change. The next move of the pointer tells
+    /// of what it rests on again, even the same name; a pointer left where
+    /// it was tells nothing.
+    pub(super) fn forget_pointed(&mut self) {
+        if self.pointed.take().is_some() {
+            self.forgotten_at = self.pointer;
         }
     }
 

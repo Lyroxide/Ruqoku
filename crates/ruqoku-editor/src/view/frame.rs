@@ -314,6 +314,7 @@ impl EditorView {
         let before = self.scroll;
         self.scroll = (self.scroll + delta).clamp(min, max);
         if self.scroll != before {
+            self.forget_pointed();
             cx.emit(EditorEvent::Scrolled);
         }
     }
@@ -474,6 +475,7 @@ impl EditorView {
         }
         self.autoscroll = None;
         if for_writer && self.scroll != shown {
+            self.forget_pointed();
             cx.emit(EditorEvent::Scrolled);
         }
         self.refresh_find(cx);

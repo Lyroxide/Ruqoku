@@ -409,8 +409,9 @@ impl EditorView {
 
     /// The phrase a link made now would start from: the selection, or the
     /// sentence at the caret, which is selected so that the writer sees it.
-    /// `None`, with a hint that says why when it is not plain, when there is
-    /// none.
+    /// The caller moves the selection on once the link is made or not, so
+    /// that the next key does not type over the phrase. `None`, with a hint
+    /// that says why when it is not plain, when there is none.
     pub fn link_phrase(&mut self, cx: &mut Context<Self>) -> Option<(Entity<DocModel>, Range<Pos>)> {
         if self.composing.is_some() {
             return None;

@@ -160,6 +160,12 @@ pub struct EditorView {
     painted_links: Vec<links::LinkMark>,
     /// The link or name the pointer rests on, as last told.
     pointed: Option<Meant>,
+    /// Where the pointer last moved to over the text.
+    pointer: Option<Point<Pixels>>,
+    /// Where the pointer was when what it rested on was forgotten. A move
+    /// that leaves it there tells nothing, so that what the owner closed
+    /// stays closed until the writer moves the pointer.
+    forgotten_at: Option<Point<Pixels>>,
     look: Option<Look>,
     a11y: a11y::Cache,
     source_subs: Vec<Subscription>,
@@ -240,6 +246,8 @@ impl EditorView {
             painted_names: Vec::new(),
             painted_links: Vec::new(),
             pointed: None,
+            pointer: None,
+            forgotten_at: None,
             look: None,
             a11y: a11y::Cache::default(),
             source_subs: Vec::new(),
@@ -267,6 +275,11 @@ impl EditorView {
         let within = self.find.as_ref().and_then(|f| f.query.within.clone());
         let within = within.map(|w| remap(w.start, &self.sources)..remap(w.end, &self.sources));
         self.attach(docs, cx);
+        // The marks painted were of the documents shown before; until the
+        // next frame paints these, nothing is under the pointer.
+        self.painted_names.clear();
+        self.painted_links.clear();
+        self.forget_pointed();
         let sel = ViewSelection::new(self.clamp(sel.anchor, cx), self.clamp(sel.head, cx));
         self.sel = sel;
         if let Some(f) = &mut self.find {
@@ -700,6 +713,7 @@ impl EditorView {
         self.last_input = Instant::now();
         self.blink_on = true;
         self.autoscroll = Some(By::Writer);
+        self.forget_pointed();
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();
     }

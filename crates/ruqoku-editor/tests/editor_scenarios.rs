@@ -2538,3 +2538,147 @@ fn the_name_at_the_caret_is_found_whether_underlined_or_not(cx: &mut TestAppCont
         assert!(ed.name_at_caret(cx).is_some(), "{mode:?}: once it is closed");
     }
 }
+
+/// An editor beside one other place the keyboard can go, as in the app,
+/// where an unclaimed Tab moves the keyboard on to it.
+struct BesideAnother {
+    editor: Entity<EditorView>,
+    other: gpui_kit::FocusHandle,
+}
+
+impl gpui_kit::Render for BesideAnother {
+    fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        use gpui_kit::prelude::*;
+        gpui_kit::div()
+            .size_full()
+            .child(self.editor.clone())
+            .child(gpui_kit::div().absolute().size(px(1.0)).track_focus(&self.other))
+    }
+}
+
+/// Tab and Shift+Tab choose the kind of note in the note box, which shares
+/// its keys with the ruby box. In the ruby box they do nothing: the text
+/// stays as it was, and the box stays open with the reading typed so far.
+/// The window is wrapped as the app's is, where an unclaimed Tab moves the
+/// keyboard on.
+#[gpui::test]
+fn tab_in_the_ruby_box_leaves_the_text_and_the_reading(cx: &mut TestAppContext) {
+    setup(cx);
+    // The ruby box is drawn with GPUI Kit's inputs.
+    cx.update(gpui_kit::init);
+    let m = model(cx, "東京から来た。", plain_assists());
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let put = slot.clone();
+    let docs = vec![m.clone()];
+    let handle = cx.open_window(size(px(SIZE.0), px(SIZE.1)), move |window, cx| {
+        let editor = cx.new(|cx| EditorView::with_sources(docs, WritingMode::Horizontal, window, cx));
+        *put.borrow_mut() = Some(editor.clone());
+        let other = cx.focus_handle().tab_stop(true);
+        let host = cx.new(|_| BesideAnother { editor, other });
+        gpui_kit::base::Root::new(host, window, cx)
+    });
+    let view: Entity<EditorView> = slot.borrow_mut().take().expect("the editor");
+    let ed = Ed { window: handle.into(), view };
+    let v = ed.view.clone();
+    ed.with(cx, move |w, cx| {
+        // Focus events, which close the box when it loses the keyboard,
+        // reach views only in the active window.
+        w.activate_window();
+        v.read(cx).focus_handle(cx).focus(w, cx);
+        frame(w, cx);
+    });
+
+    ed.select(cx, (0, 0, 0), (0, 0, "東京".len()));
+    ed.press(cx, "ctrl-r");
+    ed.type_text(cx, "とう");
+    ed.press(cx, "tab");
+    ed.type_text(cx, "きょ");
+    ed.press(cx, "shift-tab");
+    assert_eq!(text(cx, &m), "東京から来た。", "the text is as it was");
+    ed.type_text(cx, "う");
+    ed.press(cx, "enter");
+    assert_eq!(text(cx, &m), "東京から来た。");
+    let written = m.read_with(cx, |m, _| notation::write_document(m.doc()));
+    assert!(written.contains("《とうきょう》"), "the reading typed before and after the keys: {written}");
+}
+
+/// A click in the name the pointer rests on moves the caret, which closes
+/// what the owner shows about the name. Moving the pointer again within the
+/// name tells of it again; a pointer that has not moved tells nothing,
+/// however the caret moves. Once other documents are shown, the marks of
+/// those shown before lead nowhere, even before the next frame.
+#[gpui::test]
+fn the_name_is_told_again_once_the_pointer_moves_after_a_click(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    c.page("転校生", &[]);
+    let m = model(cx, EPISODE, plain_assists());
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.set_names(cx, c.index());
+        let told = ed.listen_for_names(cx);
+        let name = ed.text_bounds(cx, 6..9).center();
+        ed.point(cx, name, None);
+        assert!(matches!(&told.take()[..], [Told::Pointed(Some(Meant::Name(_)))]), "{mode:?}: the name");
+
+        ed.click(cx, name);
+        ed.point(cx, name, None);
+        ed.press(cx, "right");
+        ed.point(cx, name, None);
+        assert!(told.take().is_empty(), "{mode:?}: a pointer that has not moved tells nothing");
+        ed.point(cx, name + gpui_kit::point(px(1.0), px(1.0)), None);
+        assert!(matches!(&told.take()[..], [Told::Pointed(Some(Meant::Name(_)))]), "{mode:?}: moved, it does");
+
+        let other = doc_model(cx, "other", "", "雨の日は静かだ。", plain_assists());
+        let v = ed.view.clone();
+        ed.with(cx, |w, cx| {
+            v.update(cx, |v, cx| v.set_sources(vec![other], cx));
+            let (button, position, modifiers) = (MouseButton::Left, name, secondary);
+            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        assert!(told.take().is_empty(), "{mode:?}: the marks of the documents shown before lead nowhere");
+    }
+}
+
+/// Only a secondary click without Shift opens the link or name under it.
+/// With Shift the click extends the selection, as any shifted click does.
+/// The second click of a secondary double click opens nothing more and
+/// selects no word.
+#[gpui::test]
+fn a_shifted_or_doubled_secondary_click_on_a_name_opens_it_at_most_once(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    c.page("転校生", &[]);
+    let m = model(cx, EPISODE, plain_assists());
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.set_names(cx, c.index());
+        let told = ed.listen_for_names(cx);
+        let name = ed.text_bounds(cx, 6..9).center();
+
+        ed.select(cx, (0, 1, 3), (0, 1, 3));
+        ed.click_with(cx, name, Modifiers { shift: true, ..secondary });
+        assert!(told.take().is_empty(), "{mode:?}: with Shift nothing opens");
+        let (anchor, head) = ed.sel(cx);
+        assert_eq!((anchor, head.0), ((1, 3), 0), "{mode:?}: the selection reaches the click");
+
+        ed.select(cx, (0, 1, 3), (0, 1, 3));
+        ed.with(cx, |w, cx| {
+            let (button, position, modifiers) = (MouseButton::Left, name, secondary);
+            for click_count in [1, 2] {
+                let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
+                w.dispatch_event(down.to_platform_input(), cx);
+                frame(w, cx);
+                w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count }.to_platform_input(), cx);
+                frame(w, cx);
+            }
+        });
+        assert!(matches!(&told.take()[..], [Told::Open(Meant::Name(_))]), "{mode:?}: opened once");
+        assert_eq!(ed.sel(cx), ((1, 3), (1, 3)), "{mode:?}: and no word is selected");
+    }
+}
