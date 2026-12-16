@@ -1793,6 +1793,12 @@ fn note(msg: String, c: &crate::theme::Chrome) -> AnyElement {
     div().size_full().p_3().ui_body().text_color(c.muted).child(msg).into_any_element()
 }
 
+impl Focusable for Inspector {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();

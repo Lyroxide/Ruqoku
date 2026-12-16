@@ -1371,15 +1371,23 @@ impl Workspace {
     }
 
     /// Lists the project's foreshadowing: the Related tab of the
-    /// Manuscript, which is selected in the tree.
+    /// Manuscript, which is selected in the tree. The inspector takes the
+    /// keyboard, so Tab goes on to the list's filter and its notes.
     fn show_foreshadowing(&mut self, _: &ShowForeshadowing, window: &mut Window, cx: &mut Context<Self>) {
         let manuscript = self.project.read(cx).project().manifest().manuscript.clone();
-        self.leave_for_chrome(window, cx);
+        let revealed = self.leave_for_chrome(window, cx) || !self.state.inspector_visible;
         self.inspect_source = InspectSource::Tree;
         self.tree.update(cx, |t, cx| t.select_and_show(&manuscript, cx));
         self.state.inspector_visible = true;
         self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Related, window, cx));
         self.update_inspector(window, cx);
+        let inspector = self.inspector.read(cx).focus_handle(cx);
+        if revealed {
+            // The inspector is drawn on the next frame, and can only take the keyboard then.
+            window.on_next_frame(move |window, cx| inspector.focus(window, cx));
+        } else {
+            inspector.focus(window, cx);
+        }
         self.save_state(cx);
         cx.notify();
     }

@@ -12196,7 +12196,8 @@ fn the_related_tab_lists_the_links_leaving_and_arriving(cx: &mut TestAppContext)
 
 /// The Related tab of a root lists every foreshadowing note in the
 /// project, under the root it is in, with how many links pay it off, and
-/// narrows to what is open with no payoff yet. A command brings it up.
+/// narrows to what is open with no payoff yet. A command from the palette
+/// brings it up from the text, and the keyboard goes on into it.
 #[gpui::test]
 fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Comment, Kind};
@@ -12213,8 +12214,25 @@ fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
     p.queue().flush(Duration::from_secs(5)).unwrap();
     let win = open(cx, &f.root);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ShowForeshadowing), cx));
+    win.open_item(cx, &f.a);
     win.settle(cx);
+    assert!(win.editor_focused(cx, 0));
+    win.press(cx, "ctrl-shift-l");
+    win.press(cx, "ctrl-shift-p");
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("palette open").clone());
+    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Foreshadowing in the project", w, cx)));
+    win.press(cx, "enter");
+    for _ in 0..2 {
+        win.with(cx, |w, cx| {
+            w.simulate_next_frame(cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+    }
+    win.settle(cx);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    let in_inspector = win.with(cx, |w, cx| inspector.read(cx).focus_handle(cx).contains_focused(w, cx));
+    assert!(in_inspector, "the list takes the keyboard, though the tree is hidden");
     let tree = win.a11y(cx);
     let first = "“古い鍵”　地下室の鍵　A　Open　2 payoffs";
     let summary = "2 foreshadowing notes, 1 open with no payoff yet";
@@ -12222,7 +12240,11 @@ fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
         assert!(tree.contains(said), "the list says {said}");
     }
     assert!(!tree.contains("Snapshots"), "a root has no snapshots to show");
-    win.click_on(cx, "related-unpaid-true");
+    // Past the Details and Related tabs and the All filter.
+    for _ in 0..4 {
+        win.tab_from_button(cx);
+    }
+    win.press_focused_button(cx);
     win.settle(cx);
     let tree = win.a11y(cx);
     assert!(!tree.contains(first) && tree.contains("“思い出す”　傘の記憶"), "narrowed to what waits for a payoff");
