@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{App, Bounds, Context, Pixels, Window};
+use gpui_kit::{App, Bounds, Context, Pixels, Window, point};
 
 use ruqoku_core::doc::Pos;
 use ruqoku_core::names::{Name, NameIndex, NameMatch};
@@ -79,18 +79,66 @@ pub(super) fn emit_names(
     pb: f32,
     c: &GlyphCtx,
 ) {
+    if found.is_empty() || l.lines.is_empty() || l.clusters.is_empty() {
+        return;
+    }
     let (g, scroll) = (c.geom, c.scroll);
+    let (_, cb0) = g.unmap(c.cull.origin, scroll);
+    let (_, cb1) = g.unmap(point(c.cull.right(), c.cull.bottom()), scroll);
+    let (cull_min, cull_max) = (cb0.min(cb1), cb0.max(cb1));
+    let pitch = l.pitch.max(1.0);
+    let first_line = (((cull_min - pb - 4.0) / pitch).floor().max(0.0) as usize).saturating_sub(1).min(l.lines.len());
+    let last_line = ((((cull_max - pb) / pitch).ceil().max(0.0) as usize) + 2).min(l.lines.len());
+    if first_line >= last_line {
+        return;
+    }
+    let vis_start = l.lines[first_line].start;
+    let vis_end = l.lines[last_line - 1].end;
+    let start_idx = found.partition_point(|m| m.range.end <= vis_start);
     let thickness = (g.style.size / 20.0).round().clamp(1.0, 2.0);
-    for m in found {
+    let mut cluster_cursor = l.lines[first_line].first_cluster;
+
+    let mut push_run = |line: usize, i0: f32, i1: f32, start: DocPos, end: DocPos, names: &Arc<[Name]>| {
+        let (_, e1) = l.line_em(line);
+        let b = pb + e1 + 2.0;
+        let bounds = g.rect(i0, i1, b, b + thickness, scroll);
+        if c.cull.intersects(&bounds) {
+            f.names.push(NameMark { start, end, names: names.clone(), bounds });
+        }
+    };
+
+    for m in &found[start_idx..] {
+        if m.range.start >= vis_end {
+            break;
+        }
+        if cluster_cursor < l.clusters.len() && (l.clusters[cluster_cursor].end as usize) <= m.range.start {
+            cluster_cursor += l.clusters[cluster_cursor..].partition_point(|cl| (cl.end as usize) <= m.range.start);
+        }
         let start = DocPos::new(src, Pos::new(para, m.range.start));
         let end = DocPos::new(src, Pos::new(para, m.range.end));
-        for (line, i0, i1) in l.range_rects(m.range.clone()) {
-            let (_, e1) = l.line_em(line);
-            let b = pb + e1 + 2.0;
-            let bounds = g.rect(i0, i1, b, b + thickness, scroll);
-            if c.cull.intersects(&bounds) {
-                f.names.push(NameMark { start, end, names: m.names.clone(), bounds });
+        let mut cur: Option<(usize, f32, f32)> = None;
+        let mut ci = cluster_cursor;
+        while let Some(cl) = l.clusters.get(ci) {
+            if (cl.start as usize) >= m.range.end {
+                break;
             }
+            let line = cl.line as usize;
+            match &mut cur {
+                Some((ln, i0, i1)) if *ln == line => {
+                    *i0 = i0.min(cl.inline0);
+                    *i1 = i1.max(cl.inline1);
+                }
+                Some((ln, i0, i1)) => {
+                    push_run(*ln, *i0, *i1, start, end, &m.names);
+                    cur = Some((line, cl.inline0, cl.inline1));
+                }
+                None => cur = Some((line, cl.inline0, cl.inline1)),
+            }
+            ci += 1;
         }
+        if let Some((ln, i0, i1)) = cur {
+            push_run(ln, i0, i1, start, end, &m.names);
+        }
+        cluster_cursor = ci.saturating_sub(1);
     }
 }
