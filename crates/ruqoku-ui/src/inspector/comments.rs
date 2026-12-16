@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, Sizable};
+use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, MouseButton, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
@@ -288,6 +288,7 @@ impl Inspector {
                 .debug_selector(move || format!("kind-filter-{which:?}"))
                 .ghost()
                 .small()
+                .selected(kind == which)
                 .toggled(kind == which)
                 .label(format!("{} ({})", lang.t(which.label_key()), i18n::format_int(count)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -302,6 +303,7 @@ impl Inspector {
                 .debug_selector(move || format!("state-filter-{which:?}"))
                 .ghost()
                 .small()
+                .selected(chosen)
                 .toggled(chosen)
                 .label(format!("{label} ({})", i18n::format_int(count)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -405,7 +407,7 @@ impl Inspector {
             let payoffs = foreshadowing.then(|| {
                 let pays_off = |t: &&LinkFrom| t.link.target().and_then(|t| t.note()) == Some(cm.id.as_str());
                 let mine: Vec<&LinkFrom> = arriving.iter().filter(pays_off).collect();
-                self.payoffs(&mine, i, &c, cx)
+                self.payoffs(&mine, resolved, i, &c, cx)
             });
             let done_badge = match cm.kind {
                 Kind::Foreshadowing { .. } => "inspector.paid_off_badge",
@@ -613,8 +615,8 @@ impl Inspector {
     }
 
     /// The links that pay off the foreshadowing of card `i`, each opening
-    /// beside the text at its phrase.
-    fn payoffs(&mut self, links: &[&LinkFrom], i: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+    /// beside the text at its phrase. One still open says when none does.
+    fn payoffs(&mut self, links: &[&LinkFrom], paid: bool, i: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
         let heading = div()
@@ -635,7 +637,7 @@ impl Inspector {
             .gap_0p5()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(heading);
-        if links.is_empty() {
+        if links.is_empty() && !paid {
             rows = rows.child(div().ui_small().text_color(c.muted).child(lang.t("inspector.no_payoffs")));
         }
         for (k, t) in links.iter().enumerate() {

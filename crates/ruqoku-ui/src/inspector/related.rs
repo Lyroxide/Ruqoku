@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::{Icon, IconName, Sizable};
+use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{AnyElement, App, Context, ParentElement, Role, SharedString, Styled, div, prelude::*, px};
 
 use ruqoku_core::comments::{Comment, Kind, Target};
@@ -313,6 +313,8 @@ impl Inspector {
             })
             .ghost()
             .small()
+            .h_auto()
+            .py_1()
             .flex_1()
             .min_w_0()
             .accessibility_label(said)
@@ -377,6 +379,7 @@ impl Inspector {
                 .debug_selector(move || format!("related-unpaid-{which}"))
                 .ghost()
                 .small()
+                .selected(only == which)
                 .toggled(only == which)
                 .label(format!("{label} ({})", i18n::format_int(n)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -432,6 +435,8 @@ impl Inspector {
                     .debug_selector(move || format!("planted-{i}"))
                     .ghost()
                     .small()
+                    .h_auto()
+                    .py_1()
                     .w_full()
                     .accessibility_label(said)
                     .child(
