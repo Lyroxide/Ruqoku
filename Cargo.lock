@@ -6249,6 +6249,7 @@ dependencies = [
  "ruqoku-core",
  "ruqoku-text",
  "serde_json",
+ "tempfile",
  "tracing",
 ]
 

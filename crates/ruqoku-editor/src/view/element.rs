@@ -12,6 +12,7 @@ use ruqoku_text::layout::{PGlyph, ParagraphLayout};
 
 use super::EditorView;
 use super::geom::Geom;
+use super::names::NameMark;
 use crate::config::{self, EditorConfig};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +65,10 @@ pub(super) struct Frame {
     pub draws: Vec<Draw>,
     pub quads: Vec<(Bounds<Pixels>, Hsla)>,
     pub invisibles: Vec<InvisibleDraw>,
+    /// Drawn under the other lines, so that a revision note's or a
+    /// warning's stays whole where it crosses a name.
+    pub names: Vec<NameMark>,
+    pub name_ink: Hsla,
     pub lines: Vec<Stroke>,
     pub caret: Option<(Bounds<Pixels>, Hsla)>,
     pub vertical: bool,
@@ -281,6 +286,9 @@ impl Element for EditorElement {
                     }
                 }
             }
+            for m in &f.names {
+                paint_name(window, m.bounds, f.name_ink, f.vertical);
+            }
             for s in &f.lines {
                 paint_line(window, s, f.vertical);
             }
@@ -355,6 +363,30 @@ fn paint_polyline(window: &mut Window, pts: &[Point<Pixels>], thickness: f32, co
     }
     if let Ok(path) = pb.build() {
         window.paint_path(path, color);
+    }
+}
+
+/// A name's underline: dots as long as the line is thick, two lengths
+/// apart, set on whole device pixels so that each stays crisp. Its form
+/// tells it from the solid lines of a revision note and of text being
+/// composed, as its colour does.
+fn paint_name(window: &mut Window, b: Bounds<Pixels>, color: Hsla, vertical: bool) {
+    let scale = window.scale_factor();
+    let snap = |v: Pixels| px((v.as_f32() * scale).round() / scale);
+    let b = Bounds::from_corners(point(snap(b.left()), snap(b.top())), point(snap(b.right()), snap(b.bottom())));
+    let (along, dot) = if vertical { (b.size.height, b.size.width) } else { (b.size.width, b.size.height) };
+    if dot <= px(0.0) {
+        return;
+    }
+    let mut at = px(0.0);
+    while at < along {
+        let r = if vertical {
+            Bounds::new(point(b.left(), b.top() + at), gpui_kit::size(dot, dot.min(along - at)))
+        } else {
+            Bounds::new(point(b.left() + at, b.top()), gpui_kit::size(dot.min(along - at), dot))
+        };
+        window.paint_quad(fill(r, color));
+        at += dot * 3.0;
     }
 }
 

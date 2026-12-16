@@ -354,6 +354,7 @@ impl EditorView {
         let caret_width = settings.caret_width;
         let highlight_line = settings.highlight_current_line;
         let (show_invisibles, show_fullwidth_spaces) = (settings.show_invisibles, settings.show_fullwidth_spaces);
+        let underline_names = settings.underline_names;
         let to_hsla = |c: u32| -> Hsla { rgb(c).into() };
         let look = self.look.clone();
         let (bg, ink_c, secondary_c, dim_c, dark) = match &look {
@@ -527,6 +528,14 @@ impl EditorView {
             draws: Vec::new(),
             quads: Vec::new(),
             invisibles: Vec::new(),
+            names: Vec::new(),
+            // A slate blue: cool beside the amber of revision notes and
+            // the warm paper, and never the ink of text being composed.
+            name_ink: {
+                let mut h: Hsla = rgb(if dark { 0x86A8D4 } else { 0x4F79A8 }).into();
+                h.a = 0.9;
+                h
+            },
             lines: Vec::new(),
             caret: None,
             vertical: self.mode == WritingMode::Vertical,
@@ -594,6 +603,7 @@ impl EditorView {
                 RowRef::Para(src, i) => (src, i),
             };
             let Some(l) = self.layout_row(row, &g, &engine, cx) else { continue };
+            let names = (underline_names && self.comp_at(src, i).is_none()).then(|| self.names_in(row, src, cx));
             let comp = self.comp_at(src, i);
             let caret_para = (src, i) == (h.src, h.pos.para);
             let ink_of = |glyph: &PGlyph| {
@@ -641,6 +651,9 @@ impl EditorView {
                     }
                     k += 1;
                 }
+            }
+            if let Some(found) = &names {
+                super::names::emit_names(&mut f, found, src, i, &l, pb, &ctx);
             }
             if src == 0 && comp.is_none() {
                 self.changes.paint(&mut f, i, &self.rows.row(row).para, &l, pb, &ctx);

@@ -7,12 +7,14 @@ mod frame;
 mod geom;
 mod input;
 mod mouse;
+mod names;
 mod nav;
 mod pos;
 mod rows;
 
 pub use element::{InvisibleKind, InvisibleMark};
 pub use find::{FindMatch, FindQuery};
+pub use names::NameMark;
 pub use pos::{DocPos, ViewSelection};
 
 use std::collections::HashMap;
@@ -30,6 +32,7 @@ use ruqoku_core::assists;
 use ruqoku_core::buffer::Delta;
 use ruqoku_core::doc::{Document, ExplicitMark, Mark, Pos};
 use ruqoku_core::history::Selection;
+use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::text;
 use ruqoku_text::{Affinity, FaceId};
@@ -138,6 +141,8 @@ pub struct EditorView {
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
     find: Option<find::Find>,
     changes: changes::Changes,
+    /// The names underlined in the prose.
+    names: Arc<NameIndex>,
     look: Option<Look>,
     a11y: a11y::Cache,
     source_subs: Vec<Subscription>,
@@ -213,6 +218,7 @@ impl EditorView {
             group: None,
             find: None,
             changes: changes::Changes::default(),
+            names: Arc::new(NameIndex::default()),
             look: None,
             a11y: a11y::Cache::default(),
             source_subs: Vec::new(),

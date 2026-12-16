@@ -13,12 +13,13 @@ use ruqoku_core::font::FamilyId;
 use ruqoku_core::keymap::{Keymap, Overrides, Problem, command};
 use ruqoku_core::notation;
 use ruqoku_core::history::Sequence;
+use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::settings::{AppSettings, BoundaryStyle};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{
-    DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, ScrollPos,
-    ViewSelection,
+    DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, NameMark,
+    ScrollPos, ViewSelection,
 };
 use ruqoku_text::fonts::FontClass;
 use ruqoku_text::{FaceSource, Family, FontRegistry};
@@ -1925,4 +1926,234 @@ fn the_editor_is_a_text_field_for_assistive_technology(cx: &mut TestAppContext) 
     assert!(runs.iter().all(|r| r["aria"]["role"] == "TextRun"));
     let text: String = runs.iter().map(|r| r["aria"]["value"].as_str().unwrap()).collect();
     assert_eq!(text, "漢字の\n二段落目\n三");
+}
+
+/// A project with a marked folder of name pages, and the index of their names.
+struct Cast {
+    project: ruqoku_core::project::Project,
+    folder: ItemId,
+    _dir: tempfile::TempDir,
+}
+
+impl Cast {
+    fn new() -> Cast {
+        use ruqoku_core::project::{ItemKind, MetaChange, Place, Project, Template};
+        let dir = tempfile::tempdir().unwrap();
+        let root =
+            Project::create(dir.path(), "t", Template::Blank, WritingMode::Vertical, ruqoku_core::i18n::Lang::Ja).unwrap();
+        let mut project = Project::open_unlocked(&root, ruqoku_core::i18n::Lang::Ja).unwrap();
+        let research = project.manifest().research.clone();
+        let folder = project.create_item(ItemKind::Folder, "登場人物", Place::LastIn(research)).unwrap();
+        project.set_meta(std::slice::from_ref(&folder), MetaChange::RecogniseNames(true)).unwrap();
+        Cast { project, folder, _dir: dir }
+    }
+
+    fn page(&mut self, title: &str, aliases: &[&str]) -> ItemId {
+        use ruqoku_core::project::{Alias, ItemKind, MetaChange, PageNames, Place};
+        let id = self.project.create_item(ItemKind::Text, title, Place::LastIn(self.folder.clone())).unwrap();
+        let aliases = aliases.iter().map(|a| Alias { text: (*a).into(), reading: None }).collect();
+        let names = PageNames { aliases, ..PageNames::default() };
+        self.project.set_meta(std::slice::from_ref(&id), MetaChange::Names(names)).unwrap();
+        id
+    }
+
+    fn index(&self) -> Arc<NameIndex> {
+        Arc::new(NameIndex::build(&self.project))
+    }
+}
+
+impl Ed {
+    fn set_names(&self, cx: &mut TestAppContext, index: Arc<NameIndex>) {
+        let v = self.view.clone();
+        self.with(cx, move |w, cx| {
+            v.update(cx, |v, cx| v.set_names(index, cx));
+            frame(w, cx);
+        });
+    }
+
+    fn name_marks(&self, cx: &mut TestAppContext) -> Vec<NameMark> {
+        let v = self.view.clone();
+        self.with(cx, |w, cx| {
+            frame(w, cx);
+            let bounds = Bounds::new(Point::default(), size(px(SIZE.0), px(SIZE.1)));
+            v.update(cx, |v, cx| v.name_marks(bounds, w, cx))
+        })
+    }
+
+    /// The names underlined, each once however many lines it runs over,
+    /// with the document they are in.
+    fn underlined(&self, cx: &mut TestAppContext) -> Vec<(usize, String)> {
+        let mut marks = self.name_marks(cx);
+        marks.dedup_by(|a, b| (a.start, a.end) == (b.start, b.end));
+        let v = self.view.clone();
+        marks
+            .into_iter()
+            .map(|m| {
+                let para = v.read_with(cx, |v, cx| v.source(m.start.src).read(cx).doc().para(m.start.pos.para).clone());
+                (m.start.src, para.text[m.start.pos.off..m.end.pos.off].to_string())
+            })
+            .collect()
+    }
+}
+
+fn found(names: &[(usize, &str)]) -> Vec<(usize, String)> {
+    names.iter().map(|(src, s)| (*src, s.to_string())).collect()
+}
+
+const EPISODE: &str = "｜東京《とうきょう》から来た《《転校生》》の名前を、僕はまだ知らない。\n「明日も来る？」と彼女は訊いた。";
+
+#[gpui::test]
+fn names_are_underlined_beside_their_lines_in_both_writing_modes(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    c.page("転校生", &["彼女"]);
+    c.page("僕", &[]);
+    c.page("東京", &[]);
+    let m = model(cx, EPISODE, plain_assists());
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        assert!(ed.name_marks(cx).is_empty(), "{mode:?}: a view with no names underlines none");
+        ed.set_names(cx, c.index());
+        let want = found(&[(0, "東京"), (0, "転校生"), (0, "僕"), (0, "彼女")]);
+        assert_eq!(ed.underlined(cx), want, "{mode:?}");
+        let ink = glyph_ink(cx, &ed);
+        for mark in ed.name_marks(cx) {
+            let b = mark.bounds;
+            // The name's own glyphs stand just before the underline across
+            // the line: above it in 横, right of it in 縦, where the ruby
+            // and the emphasis dots are beyond them.
+            let beside = |p: &Point<Pixels>| match mode {
+                WritingMode::Horizontal => {
+                    p.x >= b.left() && p.x < b.right() && p.y < b.top() && p.y > b.top() - px(40.0)
+                }
+                WritingMode::Vertical => {
+                    p.y >= b.top() && p.y < b.bottom() && p.x > b.right() && p.x < b.right() + px(40.0)
+                }
+            };
+            assert!(ink.iter().any(|(p, _)| beside(p)), "{mode:?}: {b:?} is not beside its name's line");
+            let along = match mode {
+                WritingMode::Horizontal => b.size.width > b.size.height,
+                WritingMode::Vertical => b.size.height > b.size.width,
+            };
+            assert!(along, "{mode:?}: {b:?} runs along the line");
+        }
+    }
+    assert_eq!(m.read_with(cx, |m, _| m.doc().clone()), notation::read_document(EPISODE), "the text is untouched");
+}
+
+#[gpui::test]
+fn a_page_never_underlines_its_own_names_on_itself(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    let girl = c.page("転校生", &["彼女"]);
+    let me = c.page("僕", &[]);
+    let teacher = c.page("先生", &[]);
+    let hirota = c.page("広田", &["先生"]);
+    let page = doc_model(cx, &girl.to_string(), "転校生", "転校生は僕と先生に会った。彼女は笑った。", plain_assists());
+    let episode = model(cx, "転校生は僕と先生に会った。", plain_assists());
+    let ed = open(cx, &[page, episode], WritingMode::Horizontal);
+    ed.set_names(cx, c.index());
+    let want = found(&[(0, "僕"), (0, "先生"), (1, "転校生"), (1, "僕"), (1, "先生")]);
+    assert_eq!(ed.underlined(cx), want, "the page's title and alias go unmarked on it, and only there");
+    let claimed = |ed: &Ed, src: usize, cx: &mut TestAppContext| -> Vec<Vec<ItemId>> {
+        let marks = ed.name_marks(cx).into_iter().filter(|m| m.start.src == src);
+        marks.map(|m| m.names.iter().map(|n| n.page.clone()).collect()).collect()
+    };
+    assert_eq!(claimed(&ed, 1, cx)[2], [teacher.clone(), hirota.clone()], "a name two pages claim stands for both");
+
+    let teachers_page = doc_model(cx, &teacher.to_string(), "先生", "先生と僕。", plain_assists());
+    let ed = open(cx, &[teachers_page], WritingMode::Horizontal);
+    ed.set_names(cx, c.index());
+    assert_eq!(ed.underlined(cx), found(&[(0, "先生"), (0, "僕")]));
+    assert_eq!(claimed(&ed, 0, cx), [vec![hirota], vec![me]], "on 先生, its own name stands only for the other page");
+}
+
+#[gpui::test]
+fn a_name_is_underlined_once_typed_and_follows_the_names(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    c.page("東京", &[]);
+    let m = model(cx, "僕は", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    let before = c.index();
+    ed.set_names(cx, before.clone());
+    ed.press(cx, "end");
+    ed.type_text(cx, "東");
+    assert!(ed.underlined(cx).is_empty(), "half a name is none");
+    ed.type_text(cx, "京");
+    assert_eq!(ed.underlined(cx), found(&[(0, "東京")]));
+    assert_eq!(text(cx, &m), "僕は東京", "the underline is no part of the text");
+
+    c.page("僕", &[]);
+    ed.set_names(cx, c.index());
+    assert_eq!(ed.underlined(cx), found(&[(0, "僕"), (0, "東京")]), "a new page's name, in text already there");
+    ed.set_names(cx, before);
+    assert_eq!(ed.underlined(cx), found(&[(0, "東京")]));
+}
+
+#[gpui::test]
+fn text_being_composed_shows_no_underlines_in_its_paragraph(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    c.page("東京", &[]);
+    c.page("僕", &[]);
+    let m = model(cx, "東京へ\n僕は", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    ed.set_names(cx, c.index());
+    ed.press(cx, "ctrl-end");
+    ed.ime(cx, |ime, cx| ime.compose_text("とうきょう", None, cx));
+    assert_eq!(ed.underlined(cx), found(&[(0, "東京")]), "the composing paragraph's 僕 waits");
+    ed.ime(cx, |ime, cx| ime.commit_text("東京", cx));
+    assert_eq!(ed.underlined(cx), found(&[(0, "東京"), (0, "僕"), (0, "東京")]));
+    assert_eq!(text(cx, &m), "東京へ\n僕は東京");
+}
+
+#[gpui::test]
+fn the_setting_hides_the_underlines(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    c.page("東京", &[]);
+    let m = model(cx, "東京へ", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.set_names(cx, c.index());
+    assert_eq!(ed.underlined(cx).len(), 1);
+    settings(cx, |s| s.underline_names = false);
+    assert!(ed.name_marks(cx).is_empty());
+    settings(cx, |s| s.underline_names = true);
+    assert_eq!(ed.underlined(cx).len(), 1);
+}
+
+#[gpui::test]
+fn name_underlines_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut c = Cast::new();
+    c.page("東京", &[]);
+    let m = model(cx, "東京へ", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    ed.set_names(cx, c.index());
+    for dark in [false, true] {
+        cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
+        let paper = srgb(ed.paper(cx));
+        let [mark] = &ed.name_marks(cx)[..] else { panic!("one underline") };
+        let dots: Vec<gpui_kit::Hsla> = ed.with(cx, |w, cx| {
+            frame(w, cx);
+            let k = w.scale_factor();
+            w.painted_quads()
+                .iter()
+                .filter(|q| {
+                    let (x, y) = (q.bounds.origin.x.0 / k, q.bounds.origin.y.0 / k);
+                    let near = |a: f32, lo: Pixels, hi: Pixels| a >= lo.as_f32() - 1.0 && a <= hi.as_f32() + 1.0;
+                    near(x, mark.bounds.left(), mark.bounds.right()) && near(y, mark.bounds.top(), mark.bounds.bottom())
+                })
+                .filter(|q| q.bounds.size.width.0 / k <= 2.0)
+                .filter_map(|q| q.background.as_solid())
+                .collect()
+        });
+        assert!(dots.len() >= 4, "dark {dark}: the underline is dotted, not {dots:?}");
+        for dot in dots {
+            let on: [f32; 3] = std::array::from_fn(|k| paper[k] * (1.0 - dot.a) + srgb(dot)[k] * dot.a);
+            let contrast = contrast(on, paper);
+            assert!(contrast >= 3.0, "dark {dark}: {dot:?} has a contrast of only {contrast} with the paper");
+        }
+    }
 }

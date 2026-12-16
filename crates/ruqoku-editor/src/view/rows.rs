@@ -2,6 +2,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ruqoku_core::doc::{Document, Paragraph};
+use ruqoku_core::names::NameMatch;
 use ruqoku_text::layout::ParagraphLayout;
 
 use crate::fenwick::Fenwick;
@@ -79,6 +80,9 @@ pub(crate) struct Row {
     pub layout: Option<Arc<ParagraphLayout>>,
     measured: Option<f32>,
     chars: u32,
+    /// The names found in the paragraph, with the stamp of the index that
+    /// found them.
+    names: Option<(u64, Arc<[NameMatch]>)>,
 }
 
 impl Row {
@@ -91,7 +95,7 @@ impl Row {
         } else {
             (bytes / 3).max(1) as u32
         };
-        Row { para, layout: None, measured: None, chars }
+        Row { para, layout: None, measured: None, chars, names: None }
     }
 }
 
@@ -206,6 +210,16 @@ impl Rows {
             }
             true
         });
+    }
+
+    /// The names found in a row's paragraph by the index stamped `stamp`,
+    /// unless they were found by another or not yet.
+    pub fn names(&self, row: usize, stamp: u64) -> Option<Arc<[NameMatch]>> {
+        self.rows[row].names.as_ref().filter(|(s, _)| *s == stamp).map(|(_, found)| found.clone())
+    }
+
+    pub fn set_names(&mut self, row: usize, stamp: u64, found: Arc<[NameMatch]>) {
+        self.rows[row].names = Some((stamp, found));
     }
 
     pub fn start(&self, row: usize) -> f32 {
