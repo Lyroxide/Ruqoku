@@ -30,9 +30,9 @@ use ruqoku_core::project::{
 };
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, ComparePresentation, PaneState, ViewKind};
-use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, Translate, ViewSelection};
+use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, NameAt, Translate, ViewSelection};
 
-use crate::actions::CloseFind;
+use crate::actions::{CloseFind, LookUpName, OpenNamePage};
 use crate::cards::{CardsEvent, CardsView};
 use crate::compare_view::{CompareEvent, CompareView, Versions};
 use crate::image_view::ImageView;
@@ -1592,6 +1592,25 @@ impl Pane {
         self.name_card.update(cx, |card, cx| card.close(cx));
     }
 
+    /// The name at the editor's caret, or a hint that there is none.
+    fn name_at_caret(&mut self, cx: &mut Context<Self>) -> Option<NameAt> {
+        let editor = self.editor()?.clone();
+        let at = editor.update(cx, |e, cx| e.name_at_caret(cx));
+        if at.is_none() {
+            let hint = cx.t("name_card.none_at_caret");
+            self.notices.update(cx, |n, cx| n.text(hint, cx));
+        }
+        at
+    }
+
+    /// Opens the page `at` stands for in the other pane: of two, the one
+    /// it is the title of.
+    fn open_name(at: &NameAt, cx: &mut Context<Self>) {
+        if let Some(page) = at.pages().into_iter().next() {
+            cx.emit(PaneEvent::OpenInOther(page));
+        }
+    }
+
     fn editor_event(&mut self, ev: &EditorEvent, cx: &mut Context<Self>) {
         match ev {
             EditorEvent::Hint(s) => self.notices.update(cx, |n, cx| n.text(s.clone(), cx)),
@@ -1611,11 +1630,7 @@ impl Pane {
             EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
             EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
             EditorEvent::NamePointed(at) => self.name_card.update(cx, |card, cx| card.pointed(at.clone(), cx)),
-            EditorEvent::OpenName(at) => {
-                if let Some(page) = at.pages().into_iter().next() {
-                    cx.emit(PaneEvent::OpenInOther(page));
-                }
-            }
+            EditorEvent::OpenName(at) => Self::open_name(at, cx),
             EditorEvent::Snapshot { item, before, reason } => {
                 self.project.update(cx, |p, cx| p.auto_snapshot(item, before, *reason, cx));
             }
@@ -3152,6 +3167,16 @@ impl Pane {
                     this.close_find(window, cx);
                 } else {
                     cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &LookUpName, _, cx| {
+                if let Some(at) = this.name_at_caret(cx) {
+                    this.name_card.update(cx, |card, cx| card.show_at_caret(at, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenNamePage, _, cx| {
+                if let Some(at) = this.name_at_caret(cx) {
+                    Self::open_name(&at, cx);
                 }
             }))
             .on_drop(cx.listener(|this, d: &ExternalPaths, window, cx| {

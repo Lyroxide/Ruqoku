@@ -7389,6 +7389,80 @@ fn a_name_two_pages_claim_shows_both_and_each_title_opens_its_page(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_command_shows_the_card_for_the_name_at_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京から先生が来た", "四五");
+    card_cast(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    let (pane, doc) = (win.pane(cx, 0), win.doc(cx, 0));
+    let editor = pane.read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        win.with(cx, |w, cx| {
+            editor.update(cx, |e, cx| e.set_mode(mode, cx));
+            frame(w, cx);
+        });
+        win.press(cx, if mode == WritingMode::Horizontal { "home right" } else { "home down" });
+        win.press(cx, "ctrl-i");
+        assert!(win.shown(cx, "name-card"), "{mode:?}: at once");
+        let (card, name) = (win.bounds_of(cx, "name-card"), win.text_box(cx, 0, "東京"));
+        let at_caret = match mode {
+            WritingMode::Horizontal => card.top() >= name.bottom() && (card.left() - name.center().x).abs() < px(2.0),
+            WritingMode::Vertical => card.right() <= name.left() && (card.top() - name.center().y).abs() < px(2.0),
+        };
+        assert!(at_caret, "{mode:?}: the card {card:?} stands beside the line at the caret, in {name:?}");
+        let tree = win.a11y(cx);
+        assert!(tree.contains("日本の首都。"), "{mode:?}: a screen reader finds what the card says");
+        win.point_on(cx, "が来た");
+        win.wait(cx, 600);
+        assert!(win.shown(cx, "name-card"), "{mode:?}: the pointer leaves it be");
+
+        win.press(cx, "ctrl-f");
+        win.focus_pane(cx, 0);
+        win.press(cx, "ctrl-i");
+        win.press(cx, "escape");
+        assert!(!win.shown(cx, "name-card"), "{mode:?}: Escape closes it");
+        assert!(pane.read_with(cx, |p, _| p.find_open()), "{mode:?}: and nothing else");
+        win.press(cx, "escape");
+        win.type_text(cx, "x");
+        assert_eq!(text(cx, &doc), "東x京から先生が来た", "{mode:?}: typing goes on at the caret");
+        win.press(cx, "backspace");
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_command_opens_the_page_of_the_name_at_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京から先生が来た", "四五");
+    let pages = card_cast(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.underline_names = false));
+    win.with(cx, frame);
+    let hint = Lang::En.t("name_card.none_at_caret");
+
+    win.press(cx, "home right right right");
+    win.press(cx, "ctrl-i");
+    win.press(cx, "ctrl-enter");
+    assert!(!win.shown(cx, "name-card"));
+    assert_eq!(win.items(cx).len(), 1);
+    assert_eq!(win.notice_texts(cx).iter().filter(|t| **t == hint).count(), 1, "no name at the caret");
+
+    win.press(cx, "right right");
+    win.press(cx, "ctrl-i");
+    assert!(win.shown(cx, "name-card"), "with the underlines hidden, the command still shows the card");
+    win.press(cx, "escape");
+    win.press(cx, "ctrl-enter");
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(pages[2].clone())], "and opens the page titled 先生");
+    assert_eq!(win.caret(cx, 0), (0, 15), "the caret stays");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn with_the_underlines_hidden_the_pointer_shows_no_card(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();

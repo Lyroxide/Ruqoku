@@ -2347,6 +2347,8 @@ fn a_secondary_click_on_a_name_asks_for_its_page_and_leaves_the_caret(cx: &mut T
 #[gpui::test]
 fn the_name_at_the_caret_is_found_whether_underlined_or_not(cx: &mut TestAppContext) {
     setup(cx);
+    // The ruby box is drawn with GPUI Kit's inputs.
+    cx.update(gpui_kit::init);
     let mut c = Cast::new();
     let hirota = c.page("広田", &["先生"]);
     let teacher = c.page("先生", &[]);
@@ -2383,5 +2385,10 @@ fn the_name_at_the_caret_is_found_whether_underlined_or_not(cx: &mut TestAppCont
         ed.ime(cx, |ime, cx| ime.compose_text("あ", None, cx));
         assert_eq!(ed.name_at_caret(cx), None, "{mode:?}: while text is composed");
         ed.ime(cx, |ime, cx| ime.commit_text("", cx));
+        ed.select(cx, (0, 0, 6), (0, 0, 12));
+        ed.press(cx, "ctrl-r");
+        assert_eq!(ed.name_at_caret(cx), None, "{mode:?}: while the ruby box is open");
+        ed.press(cx, "escape");
+        assert!(ed.name_at_caret(cx).is_some(), "{mode:?}: once it is closed");
     }
 }

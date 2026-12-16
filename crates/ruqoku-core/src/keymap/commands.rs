@@ -326,6 +326,8 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::FindPrevious", "cmd.find_previous", W, &[(W, Any, "shift-f3"), (W, Mac, "cmd-shift-g")]),
     shown("ruqoku::FindInProject", "cmd.find_in_project", W, &[(W, Any, "secondary-shift-f")]),
     hidden("ruqoku::CloseFind", "cmd.close_find", E, &[(E, Any, "escape")]),
+    shown("ruqoku::LookUpName", "cmd.look_up_name", E, &[(E, Any, "secondary-i")]),
+    shown("ruqoku::OpenNamePage", "cmd.open_name_page", E, &[(E, Any, "secondary-enter")]),
     hidden("ruqoku::TreeUp", "cmd.tree_up", T, &[(T, Any, "up")]),
     hidden("ruqoku::TreeDown", "cmd.tree_down", T, &[(T, Any, "down")]),
     hidden("ruqoku::TreeSelectUp", "cmd.tree_select_up", T, &[(T, Any, "shift-up")]),

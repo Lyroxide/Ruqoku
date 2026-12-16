@@ -101,9 +101,11 @@ impl EditorView {
 
     /// The name at the caret, underlined or not: the one the caret is in or
     /// at either end of, the earlier where two meet. None while text is
-    /// composed, and before the view is first painted.
+    /// composed or the ruby or note box is open, and before the view is
+    /// first painted.
     pub fn name_at_caret(&mut self, cx: &mut Context<Self>) -> Option<NameAt> {
-        let g = self.geom.clone().filter(|_| self.composing.is_none())?;
+        let free = self.composing.is_none() && self.ruby.is_none() && self.comment.is_none();
+        let g = self.geom.clone().filter(|_| free)?;
         self.sync(cx);
         let h = self.sel.head;
         let row = self.rows.para_row(h.src, h.pos.para);

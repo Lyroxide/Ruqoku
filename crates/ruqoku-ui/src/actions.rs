@@ -30,6 +30,8 @@ gpui_kit::actions!(
         ToggleTypewriterScrolling,
         ToggleInvisibleCharacters,
         ToggleNameUnderlines,
+        LookUpName,
+        OpenNamePage,
         OpenProjectSettings,
         OpenTargets,
         OpenStatistics,
