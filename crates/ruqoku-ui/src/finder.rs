@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Escape, Input, InputState};
@@ -12,7 +13,7 @@ use ruqoku_core::comments::Target as LinkTarget;
 use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{COMMANDS, Keys};
-use ruqoku_core::names::Name;
+use ruqoku_core::names::{Name, NameIndex};
 use ruqoku_core::project::{ItemId, ItemKind, display_title};
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::ActiveKeymap;
@@ -49,7 +50,7 @@ pub enum FinderEvent {
     Dismissed,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Target {
     Item(ItemId),
     Command(&'static str),
@@ -87,6 +88,9 @@ pub struct Finder {
     scroll: UniformListScrollHandle,
     /// The version of the project's notes the entries were made from.
     notes_seen: u64,
+    /// The name index the entries were made from, which lookups go through
+    /// so that its places name the entries.
+    names: Arc<NameIndex>,
     _subs: Vec<Subscription>,
 }
 
@@ -100,7 +104,8 @@ impl Focusable for Finder {
 
 impl Finder {
     pub fn new(kind: FinderKind, project: &Entity<ProjectModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let entries = entries_for(kind, project, cx);
+        let names = project.read(cx).names().clone();
+        let entries = entries_for(kind, project, &names, cx);
         let placeholder = match kind {
             FinderKind::Items => "finder.items",
             FinderKind::Commands => "finder.commands",
@@ -111,7 +116,6 @@ impl Finder {
         let input = cx.new(|cx| InputState::new(window, cx));
         let mut shown = cx.lang();
         let model = project.clone();
-        let project = project.clone();
         // Enter reaches `ChooserConfirm` once the field passes it on, and
         // `Alt+Enter`, which the field leaves alone, `ChooserConfirmAside`.
         let subs = vec![
@@ -119,17 +123,22 @@ impl Finder {
             cx.observe_global_in::<EditorConfig>(window, move |this: &mut Self, _, cx| {
                 if cx.lang() != shown {
                     shown = cx.lang();
-                    this.entries = entries_for(kind, &project, cx);
-                    this.refilter(cx);
+                    this.rebuild(cx);
                 }
             }),
-            // Foreshadowing read from a document after the list opened joins it.
+            // Foreshadowing read from a document after the list opened joins
+            // it, and names follow the index as it changes.
             cx.observe(&model, move |this: &mut Self, project, cx| {
-                let version = project.read(cx).notes_version();
-                if kind == FinderKind::LinkTargets && version != this.notes_seen {
-                    this.notes_seen = version;
-                    this.entries = entries_for(kind, &project, cx);
-                    this.refilter(cx);
+                let stale = {
+                    let m = project.read(cx);
+                    match kind {
+                        FinderKind::LinkTargets => m.notes_version() != this.notes_seen,
+                        FinderKind::Names => !Arc::ptr_eq(m.names(), &this.names),
+                        _ => false,
+                    }
+                };
+                if stale {
+                    this.rebuild(cx);
                 }
             }),
             // Text still being composed narrows the list too, and the field
@@ -153,6 +162,7 @@ impl Finder {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             notes_seen,
+            names,
             _subs: subs,
         };
         f.refilter(cx);
@@ -187,11 +197,34 @@ impl Finder {
         self.refilter(cx);
     }
 
+    /// Narrows the list to what the query finds, the best row highlighted.
     fn refilter(&mut self, cx: &mut Context<Self>) {
+        self.filter(cx);
+        self.index = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Makes the entries again from the project as it is now, keeping the
+    /// highlight on what it was on, or, when that is gone, at its place.
+    /// The list stays where it was scrolled unless the highlight would
+    /// leave it.
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let held = self.shown.get(self.index).map(|(i, _)| self.entries[*i].target.clone());
+        self.notes_seen = self.project.read(cx).notes_version();
+        self.names = self.project.read(cx).names().clone();
+        self.entries = entries_for(self.kind, &self.project, &self.names, cx);
+        self.filter(cx);
+        let found = held.and_then(|t| self.shown.iter().position(|(i, _)| self.entries[*i].target == t));
+        self.index = found.unwrap_or(self.index).min(self.shown.len().saturating_sub(1));
+        self.scroll.scroll_to_item(self.index, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn filter(&mut self, cx: &App) {
         let q = self.input.read(cx).value().to_string();
         self.shown = if self.kind == FinderKind::Names {
-            let names = self.project.read(cx).names();
-            names.look_up(&q).into_iter().filter(|&i| i < self.entries.len()).map(|i| (i, Vec::new())).collect()
+            self.names.look_up(&q).into_iter().map(|i| (i, Vec::new())).collect()
         } else {
             fuzzy::rank(&q, &self.entries, |e| &e.search)
                 .into_iter()
@@ -202,9 +235,6 @@ impl Finder {
                 .collect()
         };
         self.query = q;
-        self.index = 0;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        cx.notify();
     }
 
     fn step(&mut self, d: isize, cx: &mut Context<Self>) {
@@ -276,11 +306,11 @@ impl Finder {
     }
 }
 
-fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, cx: &mut App) -> Vec<Entry> {
+fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, names: &NameIndex, cx: &mut App) -> Vec<Entry> {
     match kind {
         FinderKind::Items => item_entries(project, cx.lang(), cx),
         FinderKind::Commands => command_entries(cx.lang(), cx),
-        FinderKind::Names => name_entries(project, cx.lang(), cx),
+        FinderKind::Names => name_entries(project, names, cx.lang(), cx),
         FinderKind::NameFolders => folder_entries(project, cx.lang(), cx),
         FinderKind::LinkTargets => link_entries(project, cx.lang(), cx),
     }
@@ -335,13 +365,11 @@ fn folder_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<E
         .collect()
 }
 
-/// One row for each of the project's names, in the index's order, so the
-/// index's lookups give rows.
-fn name_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Entry> {
-    let model = project.read(cx);
-    let p = model.project();
-    model
-        .names()
+/// One row for each of the names in `names`, in its order, so its lookups
+/// give rows.
+fn name_entries(project: &Entity<ProjectModel>, names: &NameIndex, lang: Lang, cx: &App) -> Vec<Entry> {
+    let p = project.read(cx).project();
+    names
         .names()
         .iter()
         .map(|n| Entry {

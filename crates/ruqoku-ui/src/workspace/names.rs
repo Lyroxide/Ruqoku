@@ -255,7 +255,10 @@ impl Workspace {
                 Ok(_) => {
                     let (n, items) = (i18n::format_int(n), i18n::format_int(reps.len()));
                     let msg = cx.t_args("name_ruby.done", &[("n", &n), ("items", &items)]);
-                    self.notices.update(cx, |nt, cx| nt.text(msg, cx));
+                    // The editors' own undo starts afresh in the documents
+                    // changed, so the tree's undo is the way back.
+                    let undo = Some(NoticeAction::UndoTree);
+                    self.notices.update(cx, |nt, cx| nt.post_with(msg, Vec::new(), false, false, undo, cx));
                     self.inspector.update(cx, |i, cx| i.snapshots_changed(window, cx));
                     self.search.update(cx, |s, cx| s.refresh(cx));
                 }

@@ -2250,6 +2250,96 @@ fn names_get_their_ruby_after_a_review_in_open_and_closed_documents(cx: &mut Tes
     win.close(cx);
 }
 
+/// The notice that ruby was added to names offers Undo, which takes the
+/// ruby back in open and closed documents alike.
+#[gpui::test]
+fn the_notice_of_ruby_added_to_names_undoes_it(cx: &mut TestAppContext) {
+    use ruqoku_core::project::PageNames;
+    use ruqoku_ui::actions::RubyNamesInManuscript;
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "蒼穹を見た。", "蒼穹だ。");
+    let (_, pages) = name_pages(&f, &["蒼穹"]);
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let names = PageNames { reading: Some("そら".into()), ruby: true, ..PageNames::default() };
+    p.set_meta(&pages, MetaChange::Names(names)).unwrap();
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let project = win.project(cx);
+    let written = |cx: &mut TestAppContext, id: &ItemId| {
+        let doc = project.read_with(cx, |m, cx| m.current_body(id, cx)).unwrap();
+        notation::write_document(&doc).trim_end().to_string()
+    };
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(RubyNamesInManuscript), cx));
+    cx.run_until_parked();
+    assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_some()), "the places to choose from");
+    win.press(cx, "enter");
+    assert_eq!((written(cx, &f.a), written(cx, &f.b)), ("｜蒼穹《そら》を見た。".to_string(), "｜蒼穹《そら》だ。".to_string()));
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let done = notices.read_with(cx, |n, _| {
+        n.list().iter().find(|n| n.text == "Added ruby to 2 places in 2 documents").map(|n| n.action.clone())
+    });
+    assert_eq!(done, Some(Some(NoticeAction::UndoTree)), "the notice offers Undo");
+    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(NoticeAction::UndoTree)));
+    cx.run_until_parked();
+    assert_eq!(written(cx, &f.a), "蒼穹を見た。", "Undo takes the ruby back in the open document");
+    assert_eq!(written(cx, &f.b), "蒼穹だ。", "and in the closed one");
+    win.close(cx);
+}
+
+/// The names listed to insert follow the name pages as they change while
+/// the list is open: the highlighted name stays highlighted, and what is
+/// typed then finds the names as they are now.
+#[gpui::test]
+fn the_names_listed_to_insert_follow_the_pages_while_open(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{Alias, PageNames};
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "", "四五");
+    let (_, pages) = name_pages(&f, &["蒼穹", "宙"]);
+    let names = |reading: &str, aliases: Vec<Alias>| {
+        MetaChange::Names(PageNames { reading: Some(reading.into()), aliases, ..PageNames::default() })
+    };
+    let sky = || vec![Alias { text: "空".into(), reading: Some("そら".into()), ..Alias::default() }];
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.set_meta(&pages[..1], names("そうきゅう", sky())).unwrap();
+    p.set_meta(&pages[1..], names("そら", Vec::new())).unwrap();
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    let written = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| notation::write_document(m.doc()).trim_end().to_string());
+    let labels = |cx: &mut TestAppContext| {
+        let f = win.ws.read_with(cx, |ws, _| ws.finder().cloned()).expect("the names");
+        f.read_with(cx, |f, _| f.rows().iter().map(|r| r[0].to_string()).collect::<Vec<_>>())
+    };
+    let project = win.project(cx);
+    let first_page = std::slice::from_ref(&pages[0]);
+    let alias = |cx: &mut TestAppContext, aliases: Vec<Alias>| {
+        project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(first_page, names("そうきゅう", aliases))).unwrap());
+        cx.run_until_parked();
+    };
+
+    win.press(cx, "ctrl-j");
+    assert_eq!(labels(cx), ["蒼穹", "空", "宙"]);
+    win.press(cx, "down down");
+    alias(cx, Vec::new());
+    assert_eq!(labels(cx), ["蒼穹", "宙"], "a name taken away leaves the open list");
+    win.press(cx, "enter");
+    assert_eq!(written(cx), "宙", "the name highlighted is the one written");
+
+    win.press(cx, "ctrl-j");
+    alias(cx, sky());
+    win.type_text(cx, "そら");
+    assert_eq!(labels(cx), ["空", "宙"], "a name added while the list is open is found");
+    win.press(cx, "enter");
+    assert_eq!(written(cx), "宙空");
+    win.close(cx);
+}
+
 #[gpui::test]
 fn a_name_page_is_made_from_the_name_selected_in_the_prose(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::AddNamePage;
@@ -12297,6 +12387,163 @@ fn a_link_breaks_in_the_trash_and_mends_on_restore(cx: &mut TestAppContext) {
     let key = phrase(PLANTED_IN_A, "古い鍵");
     let beside = win.pane(cx, 1);
     assert_eq!(selected(cx, &beside), ((0, key.start.off), (0, key.end.off)), "at the note it points at");
+    win.close(cx);
+}
+
+/// Foreshadowing written while the list of what to link to is open joins
+/// the list, and the row highlighted stays the one Enter links to.
+#[gpui::test]
+fn the_link_list_keeps_its_highlight_as_foreshadowing_arrives(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::{Kind, Target};
+    setup(cx);
+    let f = fixture();
+    plant(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.b);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    let b = win.doc(cx, 0);
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
+    let remember = phrase(PAID_OFF_IN_B, "思い出す");
+    win.with(cx, |w, cx| {
+        editor.update(cx, |e, cx| e.select_range(0, remember.clone(), cx));
+        frame(w, cx);
+    });
+    win.press(cx, "ctrl-l");
+    win.settle(cx);
+    let list = win.ws.read_with(cx, |ws, _| ws.finder().cloned()).expect("the list of what to link to");
+    let labels = |cx: &mut TestAppContext| {
+        list.read_with(cx, |f, _| f.rows().iter().map(|r| r[0].to_string()).collect::<Vec<_>>())
+    };
+    assert_eq!(labels(cx), ["“古い鍵”", "A", "B"]);
+    win.press(cx, "down");
+    let opened = phrase(PAID_OFF_IN_B, "開いた");
+    win.with(cx, |_, cx| {
+        b.update(cx, |m, cx| {
+            m.add_comment(opened, Kind::FORESHADOWING, "扉の向こう".into(), cx);
+        })
+    });
+    win.wait(cx, 600);
+    assert_eq!(labels(cx), ["“古い鍵”", "“開いた”", "A", "B"], "foreshadowing written meanwhile joins the list");
+    win.press(cx, "enter");
+    win.settle(cx);
+    let made = b.read_with(cx, |m, _| m.comments().iter().find(|c| c.quote == "思い出す").map(|c| c.kind.clone()));
+    assert_eq!(made, Some(Kind::Link(Target::Document(f.a.clone()))), "the phrase links to the row highlighted");
+    win.close(cx);
+}
+
+/// Link to… selects the sentence at the caret while what it links to is
+/// chosen, and never leaves it selected for the next key to type over:
+/// closed without a choice, the selection is what the writer had; with a
+/// link made, the caret is at the end of the phrase.
+#[gpui::test]
+fn making_or_not_making_a_link_leaves_nothing_to_type_over(cx: &mut TestAppContext) {
+    const TEXT: &str = "雨が降る。傘を差した。";
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, TEXT, "四五");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    let pane = win.pane(cx, 0);
+    let a = win.doc(cx, 0);
+    let editor = pane.read_with(cx, |p, _| p.editor().cloned().unwrap());
+    let select = |cx: &mut TestAppContext, range: std::ops::Range<Pos>| {
+        win.with(cx, |w, cx| {
+            editor.update(cx, |e, cx| e.select_range(0, range, cx));
+            frame(w, cx);
+        })
+    };
+    let list_open = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.finder().is_some());
+
+    let at = phrase(TEXT, "差").start;
+    select(cx, at..at);
+    win.press(cx, "ctrl-l");
+    win.settle(cx);
+    assert!(list_open(cx), "the list of what to link to");
+    let (start, end) = selected(cx, &pane);
+    assert_ne!(start, end, "the sentence is selected while it is open");
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(!list_open(cx));
+    assert_eq!(selected(cx, &pane), ((0, at.off), (0, at.off)), "closed, the caret is where it was");
+    win.type_text(cx, "あ");
+    let typed = "雨が降る。傘をあ差した。";
+    assert_eq!(text(cx, &a), typed, "the next key types at the caret");
+
+    let own = phrase(typed, "傘を");
+    select(cx, own.clone());
+    win.press(cx, "ctrl-l");
+    win.settle(cx);
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert_eq!(selected(cx, &pane), ((0, own.start.off), (0, own.end.off)), "a selection of the writer's stays");
+
+    let at = phrase(typed, "降").start;
+    select(cx, at..at);
+    win.press(cx, "ctrl-l");
+    win.settle(cx);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(!list_open(cx));
+    let end = a.read_with(cx, |m, _| m.comments().iter().find(|c| c.target().is_some()).map(|c| c.end));
+    let end = end.expect("the link made");
+    assert!(end.off > at.off, "the link covers the sentence at the caret");
+    assert_eq!(selected(cx, &pane), ((0, end.off), (0, end.off)), "made, the caret is at the end of the phrase");
+    win.type_text(cx, "い");
+    let mut linked = typed.to_string();
+    linked.insert_str(end.off, "い");
+    assert_eq!(text(cx, &a), linked, "the next key types after the phrase");
+    win.close(cx);
+}
+
+/// A document whose links point into the Trash draws them broken from the
+/// moment it shows, alone or in the Continuous view, and a link into the
+/// Trash added to it later is drawn broken at once.
+#[gpui::test]
+fn links_into_the_trash_are_broken_as_soon_as_they_show(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::{Kind, Target};
+    setup(cx);
+    let f = fixture();
+    let (_, links) = plant(&f);
+    let win = open(cx, &f.root);
+    let manuscript = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    // Every document of the Manuscript is read once, so that each shows
+    // the moment it is opened again.
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_continuous(vec![manuscript.clone()], w, cx)));
+    win.settle(cx);
+    assert_eq!(win.sources(cx, 0), 2);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open(&f.a, w, cx)));
+    win.settle(cx);
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(std::slice::from_ref(&f.a))).unwrap());
+    win.settle(cx);
+
+    let broken_now = |p: &Pane, cx: &App| p.editor().map_or(0, |e| e.read(cx).broken_links().len());
+    let shown = win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.open(&f.b, w, cx));
+        broken_now(pane.read(cx), cx)
+    });
+    assert_eq!(shown, links.len(), "a document opened draws its links into the Trash broken from the first");
+    let shown = win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.open_continuous(vec![manuscript.clone()], w, cx));
+        broken_now(pane.read(cx), cx)
+    });
+    assert_eq!(shown, links.len(), "and so does the Continuous view");
+    win.settle(cx);
+
+    let b = project.read_with(cx, |m, _| m.open_doc(&f.b).cloned().unwrap());
+    let opened = phrase(PAID_OFF_IN_B, "開いた");
+    win.with(cx, |_, cx| {
+        b.update(cx, |m, cx| {
+            m.add_comment(opened, Kind::Link(Target::Document(f.a.clone())), String::new(), cx);
+        })
+    });
+    cx.run_until_parked();
+    let broken = pane.read_with(cx, |p, cx| broken_now(p, cx));
+    assert_eq!(broken, links.len() + 1, "a link into the Trash added later is broken at once");
     win.close(cx);
 }
 

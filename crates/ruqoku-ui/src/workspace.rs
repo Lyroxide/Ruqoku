@@ -141,8 +141,8 @@ pub struct Workspace {
     ruby_review: Option<names::RubyReview>,
     /// The name a new name page takes, while the folder for it is chosen.
     new_name: Option<(String, Option<String>)>,
-    /// The phrase a new link starts from, while what it links to is chosen.
-    new_link: Option<(Entity<ruqoku_editor::DocModel>, std::ops::Range<ruqoku_core::doc::Pos>)>,
+    /// The link being made, while what it links to is chosen.
+    new_link: Option<links::NewLink>,
     inspector: Entity<Inspector>,
     inspect_source: InspectSource,
     inspect_result: Option<ItemId>,
@@ -1428,6 +1428,9 @@ impl Workspace {
     }
 
     fn open_finder(&mut self, kind: FinderKind, window: &mut Window, cx: &mut Context<Self>) {
+        // A list opened over the list of what to link to replaces it, and
+        // no link is made.
+        self.drop_new_link(cx);
         let project = self.project.clone();
         let tree = self.tree.read(cx).focus_handle(cx);
         let from_tree = tree.contains_focused(window, cx);
@@ -1490,7 +1493,7 @@ impl Workspace {
                 FinderEvent::Insert(name) => ws.insert_name(name, window, cx),
                 FinderEvent::Chosen(folder) => ws.make_name_page(folder, window, cx),
                 FinderEvent::Link(target) => ws.make_link(target, cx),
-                FinderEvent::Dismissed => ws.new_link = None,
+                FinderEvent::Dismissed => ws.drop_new_link(cx),
             }
         });
         self.finder = Some((finder, sub));

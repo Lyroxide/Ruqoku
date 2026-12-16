@@ -264,6 +264,9 @@ impl Pane {
                         this.refresh_members(window, cx);
                     }
                 }
+                // Notes read again from the file, or a link added, may point
+                // into the Trash.
+                ProjectEvent::CommentsChanged(id) if this.shows(id) => this.mark_broken_links(cx),
                 _ => {}
             }),
         ];
@@ -1463,6 +1466,7 @@ impl Pane {
                 };
                 if !same {
                     e.update(cx, |e, cx| e.set_sources(models, cx));
+                    self.mark_broken_links(cx);
                     self.caret_moved(cx);
                 }
                 if let Some((id, range)) = self.pending_jump.take() {
@@ -1733,6 +1737,7 @@ impl Pane {
     }
 
     fn after_editor_shown(&mut self, cx: &mut Context<Self>) {
+        self.mark_broken_links(cx);
         self.caret_moved(cx);
         if let Some((id, c)) = self.pending_caret.take() {
             self.place_caret(&id, c, cx);
