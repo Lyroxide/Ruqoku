@@ -14,7 +14,7 @@ Each shortcut belongs to a place, and works while the keyboard focus is in that 
 - **Editor**: while the caret is in a document. Some keys differ in horizontal and vertical writing, because the arrow keys follow the direction of the text.
 - **Tree**, **Cards** and **Outline**: while that view has the focus.
 - **Lists**: the command palette, quick open, the formats of **Copy for posting…** and other lists you choose from.
-- **Settings**, **Ruby box** and **Compare view**.
+- **Settings**, **Ruby and note boxes** and **Compare view**.
 
 The same keys can do different things in different places. **Delete** moves the selected item to the trash in the tree and deletes the next character in the editor. When one place is inside another, the inner one wins: the tree's shortcuts work in the tree, and the project window's work everywhere else in the window.
 
@@ -161,22 +161,23 @@ These work while the caret is in the editor. In vertical writing, Up and Down mo
 | Paste without assists | **Ctrl+Shift+V** | **Ctrl+Shift+V** |
 | Ruby | **Ctrl+R** | **Ctrl+R** |
 | Emphasis dots | **Ctrl+Shift+R**, **Ctrl+B** | **Ctrl+Shift+R**, **Ctrl+B** |
-| Add revision note | **Ctrl+Alt+M** | **Ctrl+Alt+M** |
+| Add note | **Ctrl+Alt+M** | **Ctrl+Alt+M** |
 | Quick fix for warning at caret | **Ctrl+.** | **Ctrl+.** |
 | Zoom in | **Ctrl+=**, **Ctrl++** | **Ctrl+=**, **Ctrl++** |
 | Zoom out | **Ctrl+-** | **Ctrl+-** |
 | Reset zoom | **Ctrl+0** | **Ctrl+0** |
 | Close the find bar | **Esc** | **Esc** |
 
-### Names
+### Names and links
 
 | Command | Horizontal writing | Vertical writing |
 |---|---|---|
-| Look up name | **Ctrl+I** | **Ctrl+I** |
-| Open name's page | **Ctrl+Enter** | **Ctrl+Enter** |
+| Look up name or link | **Ctrl+I** | **Ctrl+I** |
+| Open name's page or link | **Ctrl+Enter** | **Ctrl+Enter** |
 | Insert name | **Ctrl+J** | **Ctrl+J** |
+| Link to… | **Ctrl+L** | **Ctrl+L** |
 
-While a name's card is open, **Esc** closes it. In the list of names, **Up** and **Down** choose a name, **Enter** inserts it and **Esc** closes the list. See [Names](../names/).
+While a name's or a link's card is open, **Esc** closes it. In the list of names or of what to link to, **Up** and **Down** choose a row, **Enter** inserts the name or makes the link, and **Esc** closes the list. See [Names](../names/) and [Writing Japanese](../writing/).
 
 ### On macOS
 
@@ -292,13 +293,14 @@ These work on the Settings page. While the search field holds text, the first **
 | Previous settings tab | **Ctrl+Page Up**, **Ctrl+Shift+Tab** | **Control+Page Up**, **Control+Shift+Tab** |
 | Close settings | **Esc** |  |
 
-## Ruby box
+## Ruby and note boxes
 
-This works in the box where you type a reading. See [Writing Japanese](../writing/).
+These work in the box where you type a reading, and in the box where you type a note. See [Writing Japanese](../writing/).
 
 | Command | Shortcut |
 |---|---|
 | Close without applying | **Esc** |
+| Switch the note's kind | **Tab**, **Shift+Tab** |
 
 ## Compare view
 

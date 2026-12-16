@@ -49,7 +49,7 @@ Every item in the tree has a folder in `items/`: documents, folders, pictures, w
 | `text.txt` | The body of a document or a folder. |
 | `synopsis.txt` | The synopsis, as plain text. |
 | `notes.txt` | The notes, as plain text. A web page keeps your notes here too. |
-| `comments.toml` | Anchored revision notes (comments) for the document, with their position, quote, text, timestamp and resolved state. |
+| `comments.toml` | The document's [notes](../writing/): revision notes, foreshadowing and links, each with its position, quote, text and timestamp. |
 | `snapshots/` | Snapshots. For each one, `<ID>.txt` holds the text and `<ID>.toml` its title, time, kind and character count. |
 | `asset.png`, `asset.jpg` or another picture file | A picture copied into the project with **File > Import image…**. |
 | `page.html` and `assets/` | A web page saved for reading offline, and its pictures. |
@@ -89,6 +89,37 @@ aliases = [{ text = "彼女", reading = "かのじょ", ruby = true }]
 `reading` is how the title reads. Each alias has its `text` and, when it has one, its `reading`. `ruby = true`, for the title or an alias, writes the reading as ruby over that name. `off = true` stops the page's names being recognised. A page with none of these has no `[names]` table. See [Names](../names/).
 
 `project.ruqoku` keeps the rule for where names get their ruby in its own `[names]` table, as `ruby = "first"` for the first place in each document or `ruby = "every"` for every place.
+
+`comments.toml` keeps each note in a `[[comments]]` table. Here a phrase is linked to a foreshadowing note in another document:
+
+```toml
+[[comments]]
+id = "01JF0000000000000000000003"
+start_para = 0
+start_off = 0
+end_para = 0
+end_off = 12
+quote = "鍵を回す"
+body = ""
+created = "2026-12-15T15:00:00Z"
+kind = "link"
+target = "01JCG8M3E7A4QX2T9K5W6B8RZD"
+target_note = "01JF0000000000000000000001"
+```
+
+| Key | What it holds |
+|---|---|
+| `id` | The note's ID, which a link to it names. |
+| `start_para`, `start_off`, `end_para`, `end_off` | Where the phrase starts and ends: the paragraph, counted from 0, and the offset in it, in bytes of UTF-8. |
+| `quote` | The phrase, shortened if it is long. When the text changes outside Ruqoku, the note finds its phrase again by it. |
+| `body` | The note's text. A link has none. |
+| `created` | When the note was made. |
+| `kind` | `"foreshadowing"` or `"link"`. A revision note has no `kind`. |
+| `resolved` | `true` once a revision note is resolved or a foreshadowing note paid off. Left out otherwise. |
+| `target` | A link's document, by its ID. |
+| `target_note` | The ID of the foreshadowing note a link points at, in that document. A link to a whole document has none. |
+
+A file written before notes had kinds reads as revision notes. A note of a kind Ruqoku doesn't know, or a link without a `target`, reads as a revision note. Ruqoku keeps a note's keys it doesn't know when it rewrites the file.
 
 ## The notation in text.txt
 

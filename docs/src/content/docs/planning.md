@@ -9,7 +9,7 @@ Planning in Ruqoku happens beside the story, not in it. The inspector holds a sy
 
 Press **Ctrl+Shift+I**, or choose **View > Show or hide the inspector**. The inspector opens at the right of the window. Press the same key again to hide it.
 
-The inspector follows the selection in the tree, collections, Cards or Outline, or the document in the active pane. **Details** brings the synopsis, memos and metadata together, and for a name page its reading and aliases under **Names**, as [Names](../names/) describes. Documents and folders with text also have a **Comments** tab, which lists their [revision notes](../writing/), a [Snapshots](../snapshots/) tab, and a **Related** tab, which lists where a name page's names appear, or the name pages a document names, as [Names](../names/) describes. When the inspector is narrow, the tabs you aren't on show only their icons. Rest the pointer on one to see its name.
+The inspector follows the selection in the tree, collections, Cards or Outline, or the document in the active pane. **Details** brings the synopsis, memos and metadata together, and for a name page its reading and aliases under **Names**, as [Names](../names/) describes. Documents and folders with text also have a **Comments** tab, which lists their [notes](../writing/), a [Snapshots](../snapshots/) tab, and a **Related** tab, which lists where a name page's names appear, or the name pages a document names, and the links leaving and arriving, as [Names](../names/) describes. The **Related** tab of the **Manuscript** and the other top-level folders lists the project's foreshadowing. When the inspector is narrow, the tabs you aren't on show only their icons. Rest the pointer on one to see its name.
 
 ## Write a synopsis and notes
 

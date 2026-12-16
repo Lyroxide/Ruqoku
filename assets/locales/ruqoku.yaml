@@ -756,7 +756,7 @@ cmd.open_targets: {en: "Targets", ja: "目標"}
 cmd.open_statistics: {en: "Statistics", ja: "統計"}
 cmd.open_writing_history: {en: "Writing history", ja: "執筆履歴"}
 cmd.reset_session: {en: "Reset session", ja: "セッションをリセット"}
-cmd.open_comments: {en: "Revision notes", ja: "推敲メモ"}
+cmd.open_comments: {en: "Comments", ja: "コメント"}
 cmd.open_snapshots: {en: "Snapshots", ja: "スナップショット"}
 cmd.open_related: {en: "Related", ja: "関連"}
 cmd.show_foreshadowing: {en: "Foreshadowing in the project", ja: "作品の伏線"}
@@ -1042,7 +1042,7 @@ inspector.reopen_foreshadowing: {en: "Reopen", ja: "未回収に戻す"}
 inspector.to_foreshadowing: {en: "Make it foreshadowing", ja: "伏線にする"}
 inspector.to_revision: {en: "Make it a revision note", ja: "推敲メモにする"}
 link.to_note: {en: "{quote} in {title}", ja: "{title}の{quote}"}
-link.trashed: {en: "{title} is in the Trash", ja: "{title}はゴミ箱にあります"}
+link.trashed: {en: "{title} is in the Trash", ja: "{title}はごみ箱にあります"}
 link.gone: {en: "What this link pointed at no longer exists", ja: "リンク先はもうありません"}
 link.no_phrase: {en: "Select the words to link, or put the caret in a sentence", ja: "リンクにする語句を選ぶか、文の中にカーソルを置いてください"}
 link.made: {en: "{phrase} now links to {target}", ja: "{phrase}を{target}にリンクしました"}

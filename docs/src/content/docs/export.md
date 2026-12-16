@@ -110,7 +110,7 @@ The dialog opens with **Selection** when you start it from the tree's context me
 |---|---|
 | **Profile** | The notation, as described above. The profile you used last is chosen at first. |
 | **Titles** | **Omit** writes no titles. **File’s title as its first line** starts each file with the title of the item it is made from. **Every document’s title** puts each document's title before its text. A blank line follows each title. |
-| **Revision notes** | **Omit** leaves revision notes out (the default for posting). For self-proofreading, choose **After each paragraph** or **At end of document** (either **open** notes only or **all** notes including resolved ones) to include each note with its quoted phrase and timestamp. |
+| **Revision notes** | **Omit** leaves revision notes out (the default for posting). For self-proofreading, choose **After each paragraph** or **At end of document** (either **open** notes only or **all** notes including resolved ones) to include each note with its quoted phrase and timestamp. Foreshadowing notes and links are never exported. |
 | **Blank lines between** | The blank lines between documents in one file, from 0 to 5. |
 | **Line** | A separator line between documents, or nothing. Type it, or pick one of the **Common lines**: `＊　＊　＊`, `◇　◇　◇`, `＊＊＊` or `――――`. |
 

@@ -1,6 +1,6 @@
 ---
 title: Names
-description: Mark the folders that hold your characters and places, give each name its reading and aliases, see the names underlined in your text, look up or open a name's page from where it appears, see every place a name appears, insert a name by its reading, give names their ruby, and make a name page from your text.
+description: Mark the folders that hold your characters and places, give each name its reading and aliases, see the names underlined in your text, look up or open a name's page or a link's target from where it appears, see every place a name appears, the links in a document and the project's foreshadowing, insert a name by its reading, give names their ruby, and make a name page from your text.
 ---
 
 A long story has many names. Keep a page for each character, place or thing in a folder, mark the folder, and Ruqoku underlines every name from those pages wherever it appears in your text. The text itself never changes.
@@ -46,7 +46,7 @@ A name page never underlines its own title and aliases in its own text. Names of
 
 ## The underline
 
-A name is underlined with a row of faint blue dots beside its line, on the side away from ruby and emphasis dots: under the text in horizontal writing, and to its left in vertical writing. Underlines show in the editor and the Continuous view. A document's title has none, and neither has the paragraph you are converting text in with your input method until you confirm it. A revision note's line is drawn over the dots.
+A name is underlined with a row of faint blue dots beside its line, on the side away from ruby and emphasis dots: under the text in horizontal writing, and to its left in vertical writing. Underlines show in the editor and the Continuous view. A document's title has none, and neither has the paragraph you are converting text in with your input method until you confirm it. A note's line is drawn over the dots, and a name inside a [link](../writing/) has none.
 
 The underline is drawn on the screen only. It is not saved in `text.txt`, and copying and exporting leave it out.
 
@@ -64,9 +64,17 @@ Rest the pointer on an underlined name, and after a moment a card shows the page
 
 When two pages share a name, the card shows both, the page whose title it is first. [Planning](../planning/) describes synopses, labels, statuses and custom fields.
 
-You can move the pointer onto the card to scroll it or click a title. The card closes when the pointer leaves both the name and the card, and when you scroll, click elsewhere or press a key. It doesn't appear while you are converting text with your input method, while you drag to select text, or while the ruby box or a revision note's box is open. The card never takes the keyboard focus, and the caret stays where it was.
+You can move the pointer onto the card to scroll it or click a title. The card closes when the pointer leaves both the name and the card, and when you scroll, click elsewhere or press a key. It doesn't appear while you are converting text with your input method, while you drag to select text, or while the ruby box or the note box is open. The card never takes the keyboard focus, and the caret stays where it was.
 
-To look up the name at the caret, press **Ctrl+I** (**Command+I** on macOS), or choose **Look up name** in the command palette. The card appears beside the caret at once. Press **Esc** to close it and go on typing where you were. A screen reader reads out the page's title and can read the rest of the card. If there is no name at the caret, Ruqoku says **No name at the caret**.
+To look up the name at the caret, press **Ctrl+I** (**Command+I** on macOS), or choose **Look up name or link** in the command palette. The card appears beside the caret at once. Press **Esc** to close it and go on typing where you were. A screen reader reads out the page's title and can read the rest of the card. If there is no name or link at the caret, Ruqoku says **No name or link at the caret**.
+
+### A link's card
+
+A [link](../writing/) has a card too, by the pointer or by **Ctrl+I**, and where a link covers a name, the card is the link's. A screen reader reads it as **Link to** and what the link points at, such as **Link to “古い鍵” in 第一話**.
+
+- For a foreshadowing note, the card shows the note's phrase, its text, and then its kind, whether it is paid off and its document. Click the phrase to follow the link.
+- For a document, the card shows the document as a name's card shows a page. Click its title to open it.
+- For a broken link, the card says why: the document is in the **Trash**, or what the link pointed at no longer exists.
 
 ## Open a name's page
 
@@ -74,11 +82,13 @@ There are three ways to open the page a name stands for:
 
 - **Ctrl+click** an underlined name (**Command+click** on macOS). A click without **Ctrl** only places the caret.
 - In a name's card, click the page's title.
-- Press **Ctrl+Enter** (**Command+Enter** on macOS), or choose **Open name's page** in the command palette, to open the page of the name at the caret.
+- Press **Ctrl+Enter** (**Command+Enter** on macOS), or choose **Open name's page or link** in the command palette, to open the page of the name at the caret.
 
 The page opens in the next pane, as with **Alt+click** in the tree. With only one pane, Ruqoku makes a new one on the right. See [Panes](../panes/). When a name stands for two pages, **Ctrl+click** and **Ctrl+Enter** open the page whose title it is before a page it is an alias of, and otherwise the page higher in the tree.
 
 While the underlines are hidden, resting the pointer on a name shows no card, and **Ctrl+click** only places the caret. **Ctrl+I** and **Ctrl+Enter** still work.
+
+**Ctrl+click** and **Ctrl+Enter** on a link follow it instead, as [Writing Japanese](../writing/) describes. To go back, press **Alt+Left** (**Command+[** on macOS) in the pane the page or link opened in.
 
 ## See where a name appears
 
@@ -98,6 +108,25 @@ Select any other document, such as a scene, and the **Related** tab lists the na
 - Click the target button at the end of its row to select the first place the text names it. The document's pane takes the keyboard, so you can type there at once.
 
 To gather every scene a character appears in, make a collection with the **Names in text** condition. See [Planning](../planning/).
+
+## See the links in a document
+
+At the end of any document's **Related** tab, its [links](../writing/) are listed under two headings, each with how many:
+
+- **Links from here**: the phrases in this document that link elsewhere, each with what it points at.
+- **Links to here**: the links in other documents that point at this document or at a foreshadowing note in it, each with its phrase, its document and the note it points at.
+
+Click a link to open the other end in the next pane: what a link from here points at, or the phrase of a link to here. The target button at the end of a link from here selects its phrase in the text.
+
+A broken link says why in place of its target, and has a button at the end of its row, **Remove the broken link**, which deletes that link. The text stays as it is. The lists keep up with your writing and with changes made to the files outside Ruqoku, as the names do.
+
+## See the project's foreshadowing
+
+Choose **Document > Foreshadowing in the project**, also in the command palette. Ruqoku selects the **Manuscript** and shows its **Related** tab, which lists every foreshadowing note in the project. The inspector takes the keyboard, so **Tab** goes on to the filter and the notes. Selecting the **Manuscript**, **Research** or another top-level folder and opening its **Related** tab shows the same list.
+
+The notes are grouped under the top-level folder they are in, the **Manuscript** first, in the order of the text. Each row shows the note's phrase, its text, its document, whether it is **Open** or **Paid off**, and how many payoffs link to it. The line at the top sums them up, such as **5 foreshadowing notes, 2 open with no payoff yet**. Notes in the **Trash** aren't listed.
+
+**All** lists every note. **Open, no payoff yet** lists only the notes still open that no link pays off yet: the threads you have left hanging. Click a note to open its document in the next pane with the phrase selected. To plant foreshadowing or mark it paid off, see [Writing Japanese](../writing/).
 
 ## Insert a name
 

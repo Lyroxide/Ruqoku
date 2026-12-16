@@ -1,6 +1,6 @@
 ---
 title: Writing Japanese
-description: Vertical and horizontal writing, the input method, caret movement, ruby, emphasis dots, typing assists, convention warnings, invisible characters and text zoom.
+description: Vertical and horizontal writing, the input method, caret movement, ruby, emphasis dots, typing assists, convention warnings, notes, foreshadowing, links, invisible characters and text zoom.
 ---
 
 This page covers the text itself: the writing direction, typing and moving the caret, ruby and emphasis dots, the small changes Ruqoku makes as you type, and the marks it can show over the text.
@@ -234,20 +234,50 @@ Japanese manuscripts usually leave out a `。` just before a closing bracket, as
 
 To turn the warnings off, turn off **Settings > Writing > Warn about 。 before a closing bracket**. **Closing brackets to watch** sets the brackets, `」』` by default.
 
-## Revision notes
+## Notes on your text
 
-To leave a timestamped revision TODO on a phrase or sentence without putting notes inside your prose:
+To leave a note on a phrase or sentence without writing it into your prose:
 
 1. Select a phrase or sentence, or place the caret inside a sentence.
-2. Press **Ctrl+Alt+M** (**Option+Command+M** on macOS), choose **Edit > Add revision note**, or right-click in the editor and choose **Add revision note**.
-3. Type the note (for example, "Plant foreshadowing here" or "Check tone") and press **Enter**. Focus returns to the editor right away so you can keep drafting.
+2. Press **Ctrl+Alt+M** (**Option+Command+M** on macOS), choose **Edit > Add note**, or right-click in the editor and choose **Add note**.
+3. At the top of the box, choose the kind of note. **Revision note** is chosen at first. Press **Tab** to switch to **Foreshadowing** and back, or click the kind.
+4. Type the note and press **Enter**. Focus returns to the editor right away so you can keep drafting.
 
 Press **Esc** or click outside the box to cancel.
 
-- Anchored phrases are softly highlighted in the editor, and the anchors follow your text as you edit or undo.
-- Open the inspector's **Comments** tab (or choose **Document > Revision notes**) to browse every revision note in reading order, filter by **All**, **Open** or **Resolved**, edit a note, mark it resolved, or delete it.
-- Click any note in the list to jump straight to its anchored phrase in the editor.
-- Revision notes are saved beside the document in `comments.toml` and never modify `text.txt`. To include them in a self-proofreading export, choose **Revision notes** in **File > Export…**. See [Copying and exporting](../export/).
+| Kind | What it is for | How the phrase is marked |
+|---|---|---|
+| **Revision note** | Something to fix, such as "Check the tone". Mark it resolved once it is done. | Amber |
+| **Foreshadowing** | A hint you plant for later, such as "The key opens the cellar". Mark it paid off once the story pays it off. | Violet |
+| **Link** | A phrase that leads to a document or to a foreshadowing note. See **Link a phrase** below. | A teal line, with no highlight |
+
+- A revision note or foreshadowing note is softly highlighted and underlined until it is resolved or paid off. The anchors follow your text as you edit or undo.
+- Notes are saved beside the document in `comments.toml` and never modify `text.txt`. Only revision notes can go into an export: choose **Revision notes** in **File > Export…** to include them for self-proofreading. See [Copying and exporting](../export/).
+
+### The Comments tab
+
+Open the inspector's **Comments** tab, or choose **Document > Comments**, to see the document's notes in reading order.
+
+- The buttons at the top choose a kind: **Revision notes**, **Foreshadowing** or **Links**, each with how many the document has. When the caret is in a note, the tab shows that note's kind.
+- Filter revision notes by **All**, **Open** or **Resolved**, and foreshadowing by **All**, **Open** or **Paid off**.
+- Edit a note, mark it resolved or paid off, delete it, or turn a revision note into foreshadowing and back. A note keeps whether it was done when its kind changes.
+- Click a note to jump to its phrase in the editor.
+
+Under each foreshadowing note, **Payoffs** lists the links that point at it, with how many there are. An open note with none says **No payoff yet**. Each shows its phrase and document. Click one to open that document in the next pane with the phrase selected.
+
+## Link a phrase
+
+A link ties a phrase to another document, such as a setting sheet or an earlier scene, or to one foreshadowing note, so you can jump there from the text. A link to a foreshadowing note is one of its payoffs. Nothing is written into the text.
+
+1. Select the phrase, or place the caret in a sentence to link the whole sentence.
+2. Press **Ctrl+L** (**Command+L** on macOS), choose **Edit > Link to…**, or right-click in the editor and choose **Link to…**. The command is also in the command palette.
+3. A list opens with the project's foreshadowing notes first, then its documents. A note's row shows its phrase, its text and its document. Type to narrow the list, while your input method is still composing too. Choose one with **Up** and **Down** and press **Enter**.
+
+A notice says what the phrase now links to. **Esc** closes the list and makes no link.
+
+To follow a link, **Ctrl+click** it (**Command+click** on macOS), or put the caret in it and press **Ctrl+Enter**. Its document opens in the next pane, at the top or with the foreshadowing note's phrase selected, and the text you were in keeps the keyboard. Resting the pointer on a link, or pressing **Ctrl+I** in it, shows a card with what it points at. Where a link covers a name, the link wins. See [Names](../names/).
+
+A link whose document or note is deleted, or whose document is in the **Trash**, is broken. Its line turns wavy, its card says why, and following it shows a notice instead. Restoring the document from the **Trash** mends the link. The **Related** tab lists the links leaving and arriving at a document, and has a button to remove a broken one. See [Names](../names/).
 
 ## Show invisible characters
 
