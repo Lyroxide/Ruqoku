@@ -2124,6 +2124,75 @@ fn the_name_underlines_switch_hides_them_and_is_kept(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+#[gpui::test]
+fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京へ", "四五");
+    let (folder, _) = name_pages(&f, &["東京"]);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    let manuscript = win.manuscript(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_items(std::slice::from_ref(&folder), cx));
+    cx.run_until_parked();
+    win.with(cx, frame);
+    let selector = |id: &ItemId, what: &str| -> &'static str { Box::leak(format!("{what}-{id}").into_boxed_str()) };
+    let menu = |cx: &mut TestAppContext, id: &ItemId| {
+        let row = win.bounds_of(cx, selector(id, "tr")).center();
+        win.with(cx, |w, cx| {
+            let (position, button, modifiers) = (row, MouseButton::Right, Modifiers::default());
+            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+        win.with(cx, frame);
+        win.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree")
+    };
+    let marked = |cx: &mut TestAppContext| win.project(cx).read_with(cx, |m, _| m.project().recognises_names(&folder));
+    assert!(win.shown(cx, selector(&folder, "tree-names")), "the row of a marked folder says so");
+    assert!(!win.shown(cx, selector(&manuscript, "tree-names")));
+    assert!(!menu(cx, &manuscript).contains("\"Recognise names\""), "the Manuscript holds no name pages");
+    win.press(cx, "escape");
+
+    // For a folder the menu runs New document, New folder, the three
+    // picture and web page items, Rename, Duplicate, Convert, Lock, then
+    // Recognise names.
+    for on in [false, true] {
+        assert!(menu(cx, &folder).contains("\"Recognise names\""));
+        win.press(cx, &["down"; 10].join(" "));
+        win.press(cx, "enter");
+        assert_eq!(marked(cx), on);
+        assert_eq!(win.shown(cx, selector(&folder, "tree-names")), on);
+        let names: &[&str] = if on { &["東京"] } else { &[] };
+        assert_eq!(win.underlined(cx, 0), names);
+    }
+    win.close(cx);
+}
+
+/// The tree marks roots and folders outside the Manuscript and the Trash,
+/// and unmarks them only once every one chosen is marked.
+#[gpui::test]
+fn what_the_tree_can_mark_to_recognise_names(_cx: &mut TestAppContext) {
+    use ruqoku_ui::tree::names_change;
+    let f = fixture();
+    let (cast, pages) = name_pages(&f, &["東京"]);
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let (research, manuscript) = (p.manifest().research.clone(), p.manifest().manuscript.clone());
+    let places = p.create_item(ItemKind::Folder, "Places", Place::LastIn(research.clone())).unwrap();
+    let chapter = p.create_item(ItemKind::Folder, "Chapter", Place::LastIn(manuscript.clone())).unwrap();
+    assert_eq!(names_change(&p, std::slice::from_ref(&cast)), Some(false), "a marked folder is unmarked");
+    assert_eq!(names_change(&p, &[cast.clone(), places.clone()]), Some(true), "one unmarked among them marks all");
+    assert_eq!(names_change(&p, std::slice::from_ref(&research)), Some(true), "a root outside the Manuscript");
+    for none in [vec![manuscript], vec![chapter], vec![pages[0].clone()], vec![places.clone(), pages[0].clone()]] {
+        assert_eq!(names_change(&p, &none), None, "{none:?}");
+    }
+    p.move_to_trash(std::slice::from_ref(&places)).unwrap();
+    assert_eq!(names_change(&p, std::slice::from_ref(&places)), None, "a folder in the Trash");
+}
+
 fn tree_titles(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
     let project = win.project(cx);
     project.read_with(cx, |p, _| manuscript_titles(p.project()))

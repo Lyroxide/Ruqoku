@@ -1344,6 +1344,7 @@ impl TreeView {
             let shown = self.shown.contains(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
             let root = it.kind == ItemKind::Root;
+            let names = it.recognise_names && p.recognises_names(&id);
             let icon: Icon = match it.kind {
                 ItemKind::Text => IconName::FileText.into(),
                 ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
@@ -1416,6 +1417,7 @@ impl TreeView {
                 .role(Role::TreeItem)
                 .aria_label(display_title(it, lang))
                 .when(it.locked && it.kind.has_text(), |d| d.aria_description(lang.t("doc.locked")))
+                .when(names, |d| d.aria_description(lang.t("tree.recognises_names")))
                 .aria_selected(selected)
                 .when(self.cursor.as_ref() == Some(&id), |d| d.aria_active_descendant())
                 .aria_level(depth + 1)
@@ -1469,6 +1471,16 @@ impl TreeView {
                             .debug_selector(|| format!("tree-locked-{id}"))
                             .flex_none()
                             .child(Icon::from(gpui_kit::assets::IconName::Lock).small().text_color(c.muted)),
+                    )
+                })
+                // A card at the end of a marked folder's row, in the same
+                // ink: the documents below it are name pages.
+                .when(names, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| format!("tree-names-{id}"))
+                            .flex_none()
+                            .child(Icon::from(gpui_kit::assets::IconName::IdCard).small().text_color(c.muted)),
                     )
                 })
                 .when(root && badge.is_none(), |d| {
@@ -1673,6 +1685,14 @@ fn context_menu(
                 .on_click(act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Locked(lock), cx))),
         );
     }
+    if let Some(mark) = names_change(p, &targets) {
+        let ids = targets.clone();
+        menu = menu.item(
+            PopupMenuItem::new(lang.t("tree.recognise_names"))
+                .checked(!mark)
+                .on_click(act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::RecogniseNames(mark), cx))),
+        );
+    }
     if !root {
         let (tree, ids) = (tree.clone(), targets.clone());
         let pick = move |change: MetaChange, cx: &mut App| {
@@ -1862,6 +1882,20 @@ pub fn lock_change(p: &Project, items: &[ItemId]) -> Option<(Vec<ItemId>, bool)>
     let texts: Vec<ItemId> = items.iter().filter(|id| p.is_document(id)).cloned().collect();
     let lock = texts.iter().any(|id| !p.is_locked(id));
     (!texts.is_empty()).then_some((texts, lock))
+}
+
+/// What marking `items` to recognise names does: true when they are
+/// marked, false when they are unmarked because every one is marked
+/// already. None unless each is a root or folder outside the Manuscript
+/// and the Trash.
+pub fn names_change(p: &Project, items: &[ItemId]) -> Option<bool> {
+    let markable = |id: &ItemId| {
+        p.item(id).is_some_and(|it| matches!(it.kind, ItemKind::Root | ItemKind::Folder))
+            && !p.in_manuscript(id)
+            && !p.in_trash(id)
+    };
+    let marked = |id: &ItemId| p.item(id).is_some_and(|it| it.recognise_names);
+    (!items.is_empty() && items.iter().all(markable)).then(|| !items.iter().all(marked))
 }
 
 fn with_descendants(p: &Project, ids: &[ItemId]) -> Vec<ItemId> {

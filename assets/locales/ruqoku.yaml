@@ -785,6 +785,8 @@ tree.convert_folder: {en: "Convert to folder", ja: "フォルダに変換"}
 tree.convert_document: {en: "Convert to document", ja: "文書に変換"}
 tree.lock: {en: "Lock", ja: "ロック"}
 tree.unlock: {en: "Unlock", ja: "ロックを解除"}
+tree.recognise_names: {en: "Recognise names", ja: "名前を認識"}
+tree.recognises_names: {en: "Recognises names", ja: "名前を認識中"}
 tree.open_in: {en: "Open in", ja: "ペインで開く"}
 tree.open_in_pane: {en: "Pane {n}: {title}", ja: "ペイン{n}：{title}"}
 tree.open_in_new_pane: {en: "New pane", ja: "新しいペイン"}
