@@ -1017,6 +1017,7 @@ inspector.alias_hint: {en: "Alias", ja: "別名"}
 inspector.reading_hint: {en: "Reading", ja: "読み"}
 inspector.add_alias: {en: "Add alias", ja: "別名を追加"}
 inspector.remove_alias: {en: "Remove alias", ja: "別名を削除"}
+name_card.about: {en: "About {name}", ja: "{name}について"}
 inspector.snapshots: {en: "Snapshots", ja: "スナップショット"}
 inspector.notes: {en: "Notes", ja: "メモ"}
 inspector.synopsis_hint: {en: "What happens here", ja: "ここで起こること"}

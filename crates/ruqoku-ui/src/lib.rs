@@ -17,6 +17,7 @@ mod motion;
 pub mod import_dialog;
 pub mod inspector;
 pub mod menus;
+pub mod name_card;
 pub mod notices;
 pub mod outline;
 pub mod pane;

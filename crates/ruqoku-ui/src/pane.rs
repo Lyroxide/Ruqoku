@@ -37,6 +37,7 @@ use crate::cards::{CardsEvent, CardsView};
 use crate::compare_view::{CompareEvent, CompareView, Versions};
 use crate::image_view::ImageView;
 use crate::motion;
+use crate::name_card::{NameCard, NameCardEvent};
 use crate::scale::{self, TypeScale};
 use crate::web_view::WebView;
 use crate::notices::Notices;
@@ -199,6 +200,8 @@ pub struct Pane {
     locked: bool,
     title_edit: Option<FieldEdit>,
     target_edit: Option<FieldEdit>,
+    /// What the name the writer points at or asks about stands for.
+    name_card: Entity<NameCard>,
     content_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -232,8 +235,12 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        let name_card = cx.new(|_| NameCard::new(project.clone(), window));
         let subs = vec![
             cx.on_focus_in(&focus, window, |_, _, cx| cx.emit(PaneEvent::Activated)),
+            cx.subscribe(&name_card, |_, _, ev: &NameCardEvent, cx| match ev {
+                NameCardEvent::Open(page) => cx.emit(PaneEvent::OpenInOther(page.clone())),
+            }),
             cx.on_focus(&focus, window, |this: &mut Self, window, cx| {
                 if let Some(h) = this.content_focus(cx) {
                     h.focus(window, cx);
@@ -288,6 +295,7 @@ impl Pane {
             locked: state.locked,
             title_edit: None,
             target_edit: None,
+            name_card,
             content_subs: Vec::new(),
             _subs: subs,
         }
@@ -709,6 +717,7 @@ impl Pane {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(window, cx);
         self.remember_caret(cx);
+        self.close_name_card(cx);
         self.content = PaneContent::Empty;
         self.content_subs.clear();
         self.pending.clear();
@@ -1355,6 +1364,7 @@ impl Pane {
 
     /// Empties the pane, as when what it showed is gone.
     fn clear_content(&mut self, cx: &mut Context<Self>) {
+        self.close_name_card(cx);
         self.content = PaneContent::Empty;
         self.content_subs.clear();
         cx.emit(PaneEvent::Changed);
@@ -1565,11 +1575,21 @@ impl Pane {
             }
             e
         });
+        self.close_name_card(cx);
         self.content_subs = vec![
             cx.subscribe(&editor, |this: &mut Self, _, ev: &EditorEvent, cx| this.editor_event(ev, cx)),
-            cx.observe(&editor, |_, _, cx| cx.notify()),
+            cx.observe(&editor, |this: &mut Self, editor, cx| {
+                if editor.read(cx).is_composing() {
+                    this.close_name_card(cx);
+                }
+                cx.notify();
+            }),
         ];
         editor
+    }
+
+    fn close_name_card(&mut self, cx: &mut Context<Self>) {
+        self.name_card.update(cx, |card, cx| card.close(cx));
     }
 
     fn editor_event(&mut self, ev: &EditorEvent, cx: &mut Context<Self>) {
@@ -1583,11 +1603,14 @@ impl Pane {
                 self.zoom = *z;
                 cx.emit(PaneEvent::Changed);
             }
-            EditorEvent::SelectionChanged => self.caret_moved(cx),
-            EditorEvent::Scrolled => {}
+            EditorEvent::SelectionChanged => {
+                self.close_name_card(cx);
+                self.caret_moved(cx);
+            }
+            EditorEvent::Scrolled => self.close_name_card(cx),
             EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
             EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
-            EditorEvent::NamePointed(_) => {}
+            EditorEvent::NamePointed(at) => self.name_card.update(cx, |card, cx| card.pointed(at.clone(), cx)),
             EditorEvent::OpenName(at) => {
                 if let Some(page) = at.pages().into_iter().next() {
                     cx.emit(PaneEvent::OpenInOther(page));
@@ -3154,7 +3177,7 @@ impl Pane {
                         .child(bar),
                 )
             });
-            return root.child(body().child(editor)).children(find);
+            return root.child(body().child(editor)).children(find).child(self.name_card.clone());
         }
         let menu = self.pane_menu(cx);
         // Beside the active pane, the others' headers sit back.
@@ -3376,7 +3399,7 @@ impl Pane {
                 )
                 .item(widgets::menu_item(lang.t("cmd.paste"), "rq_editor::Paste", cx).on_click(run_in_editor(&focus, ed::Paste)))
             });
-        root.child(band(header)).children(find).child(editor_wrap)
+        root.child(band(header)).children(find).child(editor_wrap).child(self.name_card.clone())
     }
 }
 

@@ -7227,9 +7227,8 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
 }
 
 impl Win {
-    /// The middle of where pane `i` draws the first `text` in its first
-    /// paragraph.
-    fn on_text(&self, cx: &mut TestAppContext, i: usize, text: &str) -> gpui_kit::Point<gpui_kit::Pixels> {
+    /// Where pane `i` draws the first `text` in its first paragraph.
+    fn text_box(&self, cx: &mut TestAppContext, i: usize, text: &str) -> Bounds<gpui_kit::Pixels> {
         use gpui_kit::EntityInputHandler;
         let editor = self.pane(cx, i).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
         let para = editor.read_with(cx, |e, cx| e.source(0).read(cx).doc().para(0).text.clone());
@@ -7237,8 +7236,176 @@ impl Win {
         let start = para[..at].encode_utf16().count();
         let range = start..start + text.encode_utf16().count();
         let b = self.with(cx, |w, cx| editor.update(cx, |e, cx| e.bounds_for_range(range, Bounds::default(), w, cx)));
-        b.expect("the text's bounds").center()
+        b.expect("the text's bounds")
     }
+
+    fn on_text(&self, cx: &mut TestAppContext, i: usize, text: &str) -> gpui_kit::Point<gpui_kit::Pixels> {
+        self.text_box(cx, i, text).center()
+    }
+
+    fn point_on(&self, cx: &mut TestAppContext, text: &str) {
+        let p = self.on_text(cx, 0, text);
+        self.point_at(cx, p.x.as_f32(), p.y.as_f32());
+    }
+
+    fn a11y(&self, cx: &mut TestAppContext) -> String {
+        self.with(cx, frame);
+        self.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree")
+    }
+}
+
+/// Name pages for the card: 東京, with a reading, an alias, a label, a
+/// field and a synopsis; 広田, whose alias 先生 is the title of the third,
+/// with text but no synopsis; and 先生, with a synopsis.
+fn card_cast(f: &Fixture) -> Vec<ItemId> {
+    use ruqoku_core::project::{Alias, CustomFieldType, CustomNumber, CustomValue, PageNames};
+    let (_, pages) = name_pages(f, &["東京", "広田", "先生"]);
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let tokyo = std::slice::from_ref(&pages[0]);
+    let alias = |text: &str| vec![Alias { text: text.into(), reading: None }];
+    let names = PageNames { reading: Some("とうきょう".into()), aliases: alias("トウキョウ"), ..PageNames::default() };
+    p.set_meta(tokyo, MetaChange::Names(names)).unwrap();
+    let names = PageNames { aliases: alias("先生"), ..PageNames::default() };
+    p.set_meta(std::slice::from_ref(&pages[1]), MetaChange::Names(names)).unwrap();
+    let field = p.add_custom_field("人口", CustomFieldType::Number).unwrap();
+    let value = Some(CustomValue::Number(CustomNumber::new(14_000_000.0).unwrap()));
+    p.set_meta(tokyo, MetaChange::Custom { field, value }).unwrap();
+    p.set_meta(tokyo, MetaChange::Label(Some("lbl-05".into()))).unwrap();
+    p.save_plain(&pages[0], TextKind::Synopsis, "日本の首都。");
+    p.save_plain(&pages[2], TextKind::Synopsis, "担任の先生。");
+    p.save_text(&pages[1], notation::read_document("広田は数学を教えている。\n二段落目。"), Vec::new());
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    pages
+}
+
+#[gpui::test]
+fn resting_on_a_name_shows_its_card_beside_it(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京から先生が来た", "四五");
+    card_cast(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        win.with(cx, |w, cx| {
+            editor.update(cx, |e, cx| e.set_mode(mode, cx));
+            frame(w, cx);
+        });
+        let caret = win.caret(cx, 0);
+        let name = win.text_box(cx, 0, "東京");
+        win.point_on(cx, "東京");
+        assert!(!win.shown(cx, "name-card"), "{mode:?}: not at once");
+        win.wait(cx, 600);
+        let card = win.bounds_of(cx, "name-card");
+        let tree = win.a11y(cx);
+        for said in ["About 東京", "とうきょう", "Aliases: トウキョウ", "Blue", "人口: 14,000,000", "日本の首都。"] {
+            assert!(tree.contains(said), "{mode:?}: the card says {said}");
+        }
+        let clear = match mode {
+            WritingMode::Horizontal => card.top() >= name.bottom(),
+            WritingMode::Vertical => card.right() <= name.left(),
+        };
+        assert!(clear, "{mode:?}: the card {card:?} stands beside the name {name:?}, not over it");
+        let window = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(820.0)));
+        assert!(window.contains(&card.origin) && window.contains(&card.bottom_right()), "{mode:?}: {card:?}");
+        assert_eq!(win.caret(cx, 0), caret, "{mode:?}: the caret stays");
+        assert!(win.editor_focused(cx, 0), "{mode:?}: the editor keeps the focus");
+
+        win.point_on(cx, "から");
+        win.wait(cx, 600);
+        assert!(!win.shown(cx, "name-card"), "{mode:?}: gone once the pointer has left it");
+        assert!(!win.a11y(cx).contains("日本の首都。"));
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_card_stays_while_the_pointer_crosses_into_it(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let long: Vec<String> = std::iter::once("東京から先生が来た".to_string()).chain((0..200).map(|i| format!("{i}行目。"))).collect();
+    set_texts(&f, &long.join("\n"), "四五");
+    card_cast(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let show = |cx: &mut TestAppContext| {
+        win.point_on(cx, "東京");
+        win.wait(cx, 600);
+        assert!(win.shown(cx, "name-card"));
+    };
+    show(cx);
+    let card = win.bounds_of(cx, "name-card").center();
+    win.point_at(cx, card.x.as_f32(), card.y.as_f32());
+    win.wait(cx, 600);
+    assert!(win.shown(cx, "name-card"), "the pointer moved from the name into the card");
+    win.point_on(cx, "東京");
+    win.wait(cx, 600);
+    assert!(win.shown(cx, "name-card"), "and back");
+    win.point_on(cx, "が来た");
+    win.wait(cx, 600);
+    assert!(!win.shown(cx, "name-card"), "off both");
+
+    show(cx);
+    let at = win.on_text(cx, 0, "東京");
+    wheel(cx, &win, (at.x.as_f32(), at.y.as_f32() + 200.0));
+    assert!(!win.shown(cx, "name-card"), "scrolling closes it");
+
+    win.point_on(cx, "から");
+    win.wait(cx, 600);
+    show(cx);
+    win.type_text(cx, "x");
+    assert!(!win.shown(cx, "name-card"), "a key closes it");
+    let doc = win.doc(cx, 0);
+    assert!(text(cx, &doc).starts_with("x東京"), "and goes on to the text at the caret");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_name_two_pages_claim_shows_both_and_each_title_opens_its_page(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京から先生が来た", "四五");
+    let pages = card_cast(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.point_on(cx, "先生");
+    win.wait(cx, 600);
+    let tree = win.a11y(cx);
+    assert!(tree.contains("担任の先生。"), "the page titled so, with its synopsis");
+    assert!(tree.contains("広田は数学を教えている。"), "the page with the alias, by the start of its text");
+    let (first, second) = (win.bounds_of(cx, "name-card-open-0"), win.bounds_of(cx, "name-card-open-1"));
+    assert!(first.top() < second.top());
+
+    win.click_at(cx, first.center().x.as_f32(), first.center().y.as_f32());
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(pages[2].clone())], "the page titled 先生 comes first");
+    assert!(!win.shown(cx, "name-card"));
+    assert_eq!(win.caret(cx, 0), (0, 27), "the caret stays");
+    assert!(win.editor_focused(cx, 0), "and the editor keeps the focus");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn with_the_underlines_hidden_the_pointer_shows_no_card(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "東京から先生が来た", "四五");
+    card_cast(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.underline_names = false));
+    win.with(cx, frame);
+    win.point_on(cx, "東京");
+    win.wait(cx, 600);
+    assert!(!win.shown(cx, "name-card"));
+    let spot = win.on_text(cx, 0, "東京");
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    win.click_at_with(cx, spot.x.as_f32(), spot.y.as_f32(), secondary);
+    assert_eq!(win.items(cx).len(), 1, "nor does a Ctrl+click open the page");
+    win.close(cx);
 }
 
 #[gpui::test]
