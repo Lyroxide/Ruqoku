@@ -3,10 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item as TItem, Table, Value, value};
 
+use crate::appearances::Cast;
 use crate::project::{CustomFieldKind, CustomNumber, CustomValue, Item, ItemId, ItemKind, Project};
 use crate::search::{Field, Matcher, Query, QueryOptions};
 use crate::timestamp::{self, Day, Timestamp};
@@ -199,6 +201,9 @@ pub enum Rule {
     Timestamp { field: TimeRuleField, op: TimeRuleOp },
     Location { op: LocationRuleOp, container: ItemId },
     IncludeInExport(bool),
+    /// The text names the name page `page`. Nothing matches while `page`
+    /// is gone or no name page.
+    Names { page: ItemId },
 }
 
 /// Format-preserving `collections.toml` document.
@@ -459,6 +464,7 @@ fn read_rule(tbl: &dyn toml_edit::TableLike) -> Option<Rule> {
             "is_off" => Some(Rule::IncludeInExport(false)),
             _ => None,
         },
+        "names" if op == "includes" => Some(Rule::Names { page: ItemId::parse(val?.as_str()?)? }),
         _ => {
             let field_id = field.strip_prefix("custom:").filter(|id| !id.is_empty())?;
             let cop = match op {
@@ -617,6 +623,7 @@ fn rule_to_inline_table(rule: &Rule) -> InlineTable {
             ("location".into(), (op, text(container.as_str())))
         }
         Rule::IncludeInExport(on) => ("include_in_export".into(), (if *on { "is_on" } else { "is_off" }, None)),
+        Rule::Names { page } => ("names".into(), ("includes", text(page.as_str()))),
     };
     let mut inline = InlineTable::new();
     inline.insert("field", Value::from(field));
@@ -636,7 +643,8 @@ fn ref_op(op: &RefRuleOp) -> (&'static str, Option<Value>) {
     }
 }
 
-/// Which disk-backed fields a set of rules needs before evaluation.
+/// Which disk-backed fields a set of rules needs before evaluation, and
+/// whether it needs the documents' casts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EvalNeeds {
     pub text: bool,
@@ -644,6 +652,7 @@ pub struct EvalNeeds {
     pub notes: bool,
     pub chars: bool,
     pub modified: bool,
+    pub casts: bool,
 }
 
 impl EvalNeeds {
@@ -657,6 +666,7 @@ impl EvalNeeds {
                 Rule::Characters { .. } => needs.chars = true,
                 Rule::Target(TargetRuleOp::IsMet | TargetRuleOp::IsNotMet) => needs.chars = true,
                 Rule::Timestamp { field: TimeRuleField::Modified, .. } => needs.modified = true,
+                Rule::Names { .. } => needs.casts = true,
                 _ => {}
             }
         }
@@ -676,6 +686,7 @@ pub struct EvalData {
     pub notes: HashMap<ItemId, String>,
     pub chars: HashMap<ItemId, usize>,
     pub modified: HashMap<ItemId, Timestamp>,
+    pub casts: HashMap<ItemId, Arc<Cast>>,
 }
 
 fn non_trash_items(project: &Project) -> Vec<ItemId> {
@@ -831,6 +842,7 @@ fn eval_direct_rule(project: &Project, item: &Item, rule: &Rule, data: &EvalData
             }
         }
         Rule::IncludeInExport(expected) => item.include_in_export == *expected,
+        Rule::Names { page } => project.is_name_page(page) && data.casts.get(&item.id).is_some_and(|c| c.names(page)),
     }
 }
 
@@ -1108,6 +1120,7 @@ mod tests {
             Rule::Location { op: LocationRuleOp::NotInside, container: id_a.clone() },
             Rule::IncludeInExport(true),
             Rule::IncludeInExport(false),
+            Rule::Names { page: id_a.clone() },
         ];
 
         let file = CollectionsFile::new(vec![
@@ -1540,6 +1553,57 @@ query = "x > 1"
             ),
             vec![ep1, note, img]
         );
+    }
+
+    #[test]
+    fn a_names_rule_lists_the_documents_that_name_its_page_while_it_is_one() {
+        use crate::names::NameIndex;
+        use crate::notation;
+        let dir = tempfile::tempdir().unwrap();
+        let root = Project::create(dir.path(), "Novel", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let rs = p.manifest().research.clone();
+        let people = p.create_item(ItemKind::Folder, "登場人物", Place::LastIn(rs)).unwrap();
+        p.set_meta(std::slice::from_ref(&people), MetaChange::RecogniseNames(true)).unwrap();
+        let girl = p.create_item(ItemKind::Text, "転校生", Place::LastIn(people.clone())).unwrap();
+        let boy = p.create_item(ItemKind::Text, "僕", Place::LastIn(people.clone())).unwrap();
+        let ep1 = p.create_item(ItemKind::Text, "第一話", Place::LastIn(ms.clone())).unwrap();
+        let ep2 = p.create_item(ItemKind::Text, "第二話", Place::LastIn(ms.clone())).unwrap();
+        let ep3 = p.create_item(ItemKind::Text, "第三話", Place::LastIn(ms)).unwrap();
+        let texts =
+            [(&ep1, "転校生が来た。"), (&ep2, "僕は待った。"), (&ep3, "僕と転校生。"), (&boy, "転校生は隣の席。")];
+        let index = NameIndex::build(&p);
+        let casts = texts
+            .into_iter()
+            .map(|(id, text)| (id.clone(), Arc::new(Cast::find(&index, id, &notation::read_document(text)))))
+            .collect();
+        let data = EvalData { casts, ..EvalData::default() };
+        let rule = Rule::Names { page: girl.clone() };
+        let eval =
+            |p: &Project| evaluate_rules(p, MatchMode::All, std::slice::from_ref(&rule), &data, Timestamp::now());
+        assert_eq!(eval(&p), [ep1.clone(), ep3.clone(), boy.clone()], "in tree order, name pages too");
+        assert_eq!(
+            EvalNeeds::for_rules(std::slice::from_ref(&rule)),
+            EvalNeeds { casts: true, ..EvalNeeds::default() }
+        );
+
+        p.rename(&girl, "美緒").unwrap();
+        assert_eq!(eval(&p), [ep1.clone(), ep3.clone(), boy.clone()], "the rule follows the page, not its title");
+        let off = crate::project::PageNames { off: true, ..Default::default() };
+        p.set_meta(std::slice::from_ref(&girl), MetaChange::Names(off)).unwrap();
+        assert!(eval(&p).is_empty(), "a page switched off is no name page");
+        p.undo().unwrap().unwrap();
+        p.move_to_trash(std::slice::from_ref(&girl)).unwrap();
+        assert!(eval(&p).is_empty(), "nor is a page in the trash");
+        p.undo().unwrap().unwrap();
+        p.set_meta(std::slice::from_ref(&people), MetaChange::RecogniseNames(false)).unwrap();
+        assert!(eval(&p).is_empty(), "nor one under a folder no longer marked");
+        p.undo().unwrap().unwrap();
+        assert_eq!(eval(&p), [ep1, ep3, boy]);
+        p.move_to_trash(std::slice::from_ref(&girl)).unwrap();
+        p.empty_trash();
+        assert!(eval(&p).is_empty(), "nor a page deleted");
     }
 
     #[test]

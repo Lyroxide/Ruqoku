@@ -9150,6 +9150,71 @@ fn collections_rule_based_live_and_disk_eval(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// The fixture with name pages 転校生 and 僕, A naming 転校生 and 僕's page
+/// naming 転校生 too. Returns the two pages.
+fn school_story(f: &Fixture) -> (ItemId, ItemId) {
+    set_texts(f, "転校生が来た。", "四五");
+    let (_, pages) = name_pages(f, &["転校生", "僕"]);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.save_text(&pages[1], notation::read_document("転校生は隣の席。"), Vec::new());
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    (pages[0].clone(), pages[1].clone())
+}
+
+#[gpui_kit::test]
+fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{CollectionKind, Rule};
+    use ruqoku_core::project::{Alias, PageNames};
+    setup(cx);
+    let f = fixture();
+    let (girl, boy) = school_story(&f);
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.click_on(cx, "sidebar-collections");
+    let collections = win.ws.read_with(cx, |ws, _| ws.collections().clone());
+    win.with(cx, |w, cx| collections.update(cx, |c, cx| c.start_create_rules(w, cx)));
+    let name = collections.read_with(cx, |c, _| c.editor_name_input().unwrap());
+    win.with(cx, |w, cx| name.update(cx, |s, cx| s.set_value("転校生の場面", w, cx)));
+    win.with(cx, frame);
+    win.click_on(cx, "col-rule-field-0");
+    assert!(win.a11y(cx).contains("\"Names in text\""), "a rule can look at the names a text holds");
+    // Title, Text, Synopsis, Notes, Label, Status, Keywords, then the names.
+    win.press(cx, &["down"; 8].join(" "));
+    win.press(cx, "enter");
+    assert!(collections.update(cx, |c, cx| c.save_edit(cx)), "the first name page is chosen to begin with");
+    let project = win.project(cx);
+    let rules = project.read_with(cx, |m, _| match &m.project().collections().last().unwrap().kind {
+        CollectionKind::Rules { rules, .. } => rules.clone(),
+        CollectionKind::Manual { .. } => panic!("a rule-based collection"),
+    });
+    assert_eq!(rules, [Rule::Names { page: girl.clone() }]);
+
+    let members = |cx: &mut TestAppContext| {
+        collections.update(cx, |c, cx| c.members(cx));
+        cx.run_until_parked();
+        win.with(cx, frame);
+        collections.update(cx, |c, cx| c.members(cx))
+    };
+    assert_eq!(members(cx), [f.a.clone(), boy.clone()], "the episode and the page whose texts name her");
+
+    win.open_item(cx, &f.b);
+    win.type_text(cx, "転校生");
+    assert_eq!(members(cx), [f.a.clone(), boy.clone()], "not while the text is being typed");
+    win.wait(cx, 1000);
+    assert_eq!(members(cx), [f.a.clone(), f.b.clone(), boy.clone()], "once it rests");
+
+    let aliases =
+        PageNames { aliases: vec![Alias { text: "転校生".into(), reading: None }], ..PageNames::default() };
+    let girl_only = std::slice::from_ref(&girl);
+    project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(girl_only, MetaChange::Names(aliases))).unwrap());
+    project.update(cx, |m, cx| m.command(cx, |p| p.rename(&girl, "澪")).unwrap());
+    assert_eq!(members(cx), [f.a.clone(), f.b.clone(), boy.clone()], "the rule follows the page as it is renamed");
+
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(girl_only)).unwrap());
+    assert!(members(cx).is_empty(), "a page in the Trash is named nowhere");
+    win.close(cx);
+}
+
 #[gpui_kit::test]
 fn collections_search_results_and_save_as_collection(cx: &mut TestAppContext) {
     use ruqoku_core::collections::CollectionRef;

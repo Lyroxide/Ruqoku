@@ -34,6 +34,10 @@ use ruqoku_core::web::{self, CaptureError, Captured, Fetch, FetchError, Limits, 
 use ruqoku_core::writing_history::{self, Segment, WritingHistory};
 use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, FirstEditWatch, Translate};
 
+mod appearances;
+
+use appearances::Appearances;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReachedTarget {
     Manuscript(usize),
@@ -174,7 +178,8 @@ pub struct ProjectModel {
     modified_scanning: bool,
     eval_gen: u64,
     rule_eval_cache: HashMap<String, RuleEvalEntry>,
-    rule_eval_pending: HashMap<String, (u64, u64)>,
+    rule_eval_pending: HashMap<String, RuleKey>,
+    appearances: Appearances,
     /// Thumbnails asked for, with the request that made each.
     thumbs: HashMap<ItemId, (u64, Thumb)>,
     /// Each image item's picture reference as last seen, to tell when it changes.
@@ -198,10 +203,14 @@ pub struct ProjectModel {
 }
 
 struct RuleEvalEntry {
-    revision: u64,
-    eval_gen: u64,
+    key: RuleKey,
     items: Vec<ItemId>,
 }
+
+/// What a rule-based collection's members were evaluated with: the item
+/// revision, the generation of the rest, and the version of the casts
+/// when its rules look at them, else 0.
+type RuleKey = (u64, u64, u64);
 
 struct Daily {
     day: Day,
@@ -280,6 +289,7 @@ impl ProjectModel {
             eval_gen: 0,
             rule_eval_cache: HashMap::new(),
             rule_eval_pending: HashMap::new(),
+            appearances: Appearances::default(),
             thumbs: HashMap::new(),
             pictures: HashMap::new(),
             pages: HashMap::new(),
@@ -447,6 +457,7 @@ impl ProjectModel {
         self.hidden.retain(|h| h != id);
         self.modified_times.remove(id);
         self.search_results.retain(|s| s != id);
+        self.forget_cast(id);
         self.eval_gen += 1;
     }
 
@@ -799,6 +810,7 @@ impl ProjectModel {
                 this.touch_modified(&item);
                 this.reseed_doc_target(&item, cx);
                 this.reseed_manuscript_if_complete(cx);
+                this.body_changed(&item, cx);
                 cx.emit(ProjectEvent::TextChanged(item.clone()));
             }
             DocEvent::CommentsChanged => {
@@ -884,6 +896,7 @@ impl ProjectModel {
             }
         }
 
+        self.body_changed(item, cx);
         cx.emit(ProjectEvent::TextChanged(item.clone()));
     }
 
@@ -967,6 +980,7 @@ impl ProjectModel {
                 }
                 (Text::Body(_), None) => {
                     self.counts.disk.remove(&t.id);
+                    self.body_changed(&t.id, cx);
                 }
                 (Text::Plain(text), _) => {
                     self.project.take_reload(t);
@@ -1153,11 +1167,13 @@ impl ProjectModel {
                         // without them the next note saved would drop the rest.
                         let comments = self.project.comments_file(id).read().unwrap_or_default();
                         self.insert_doc(id, doc.clone(), false, comments, cx);
+                        self.body_changed(id, cx);
                         cx.emit(ProjectEvent::Loaded(id.clone(), None));
                     }
                     None => {
                         self.counts.disk.insert(id.clone(), count::count_document(doc));
                         self.counts.manuscript_stats = None;
+                        self.body_changed(id, cx);
                     }
                 }
             }
@@ -1729,7 +1745,7 @@ impl ProjectModel {
         rules: &[collections::Rule],
         cx: &mut Context<Self>,
     ) -> Vec<ItemId> {
-        let key = (self.project.revision(), self.eval_gen);
+        let key = self.rule_key(rules);
         if self.rule_eval_pending.get(id) != Some(&key)
             && let Some(read) = self.read_rule_members(id, match_mode, rules, cx)
         {
@@ -1737,6 +1753,11 @@ impl ProjectModel {
             read.detach();
         }
         self.rule_eval_cache.get(id).map(|e| e.items.clone()).unwrap_or_default()
+    }
+
+    fn rule_key(&self, rules: &[collections::Rule]) -> RuleKey {
+        let casts = if EvalNeeds::for_rules(rules).casts { self.casts_version() } else { 0 };
+        (self.project.revision(), self.eval_gen, casts)
     }
 
     /// Reads what rule-based collections need from files, for those whose
@@ -1754,7 +1775,9 @@ impl ProjectModel {
 
     /// Evaluates a rule-based collection from what is in memory, or starts
     /// reading what its rules need from files and caches the members once
-    /// read. `None` when the members are cached already.
+    /// read. `None` when the members are cached already. Rules on the names
+    /// a text holds take the casts found so far, and the task ends once
+    /// the rest are.
     fn read_rule_members(
         &mut self,
         id: &str,
@@ -1762,23 +1785,29 @@ impl ProjectModel {
         rules: &[collections::Rule],
         cx: &mut Context<Self>,
     ) -> Option<Task<()>> {
-        let rev = self.project.revision();
-        let eval_gen = self.eval_gen;
-        if let Some(entry) = self.rule_eval_cache.get(id)
-            && entry.revision == rev
-            && entry.eval_gen == eval_gen
-        {
+        let key = self.rule_key(rules);
+        if self.rule_eval_cache.get(id).is_some_and(|entry| entry.key == key) {
             return None;
         }
+        let (rev, eval_gen, _) = key;
         let needs = EvalNeeds::for_rules(rules);
+        let mut data = EvalData::default();
+        let mut casts_found = None;
+        if needs.casts {
+            data.casts = self.casts(cx);
+            casts_found = self.casts_found();
+        }
         if !needs.needs_disk() {
-            let items = collections::evaluate_rules(&self.project, match_mode, rules, &EvalData::default(), Timestamp::now());
-            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { revision: rev, eval_gen, items });
-            return None;
+            let items = collections::evaluate_rules(&self.project, match_mode, rules, &data, Timestamp::now());
+            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { key, items });
+            return casts_found.map(|found| {
+                cx.spawn(async move |_, _| {
+                    let _ = found.recv().await;
+                })
+            });
         }
 
         let all_ids = non_trash_items(&self.project);
-        let mut data = EvalData::default();
         let mut missing_body: Vec<(ItemId, BodyFile)> = Vec::new();
         let mut missing_synopsis: Vec<(ItemId, PlainFile)> = Vec::new();
         let mut missing_notes: Vec<(ItemId, PlainFile)> = Vec::new();
@@ -1822,8 +1851,12 @@ impl ProjectModel {
             && missing_modified.is_empty()
         {
             let items = collections::evaluate_rules(&self.project, match_mode, rules, &data, Timestamp::now());
-            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { revision: rev, eval_gen, items });
-            return None;
+            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { key, items });
+            return casts_found.map(|found| {
+                cx.spawn(async move |_, _| {
+                    let _ = found.recv().await;
+                })
+            });
         }
 
         let col_id = id.to_string();
@@ -1866,8 +1899,11 @@ impl ProjectModel {
         });
         Some(cx.spawn(async move |this, cx| {
             let (texts, counts, synopses, notes, modified) = read.await;
+            if let Some(found) = casts_found {
+                let _ = found.recv().await;
+            }
             let _ = this.update(cx, |m, cx| {
-                if m.rule_eval_pending.get(&col_id) == Some(&(rev, eval_gen)) {
+                if m.rule_eval_pending.get(&col_id) == Some(&key) {
                     m.rule_eval_pending.remove(&col_id);
                 }
                 for (item_id, c) in &counts {
@@ -1895,12 +1931,14 @@ impl ProjectModel {
                     return;
                 };
                 let needs = EvalNeeds::for_rules(rules);
+                let casts = if needs.casts { m.casts_version() } else { 0 };
                 let mut eval_data = EvalData {
                     texts,
                     synopses,
                     notes,
                     chars: HashMap::new(),
                     modified: if needs.modified { m.modified_times.clone() } else { HashMap::new() },
+                    casts: if needs.casts { m.casts(cx) } else { HashMap::new() },
                 };
                 if needs.text {
                     for (item_id, doc_entity) in &m.docs {
@@ -1917,7 +1955,7 @@ impl ProjectModel {
                     }
                 }
                 let items = collections::evaluate_rules(&m.project, *match_mode, rules, &eval_data, Timestamp::now());
-                m.rule_eval_cache.insert(col_id, RuleEvalEntry { revision: rev, eval_gen, items });
+                m.rule_eval_cache.insert(col_id, RuleEvalEntry { key: (rev, eval_gen, casts), items });
                 cx.notify();
             });
         }))

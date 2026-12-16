@@ -161,6 +161,7 @@ Ruqoku says **Complete every rule before saving** if a rule has no value, and **
 | **Label** | **is**, **is not**, **is empty** | A label |
 | **Status** | **is**, **is not**, **is empty** | A status |
 | **Keywords** | **includes**, **does not include**, **is empty** | A keyword |
+| **Names in text** | **includes** | A [name page](../names/) |
 | **Kind** | **is**, **is not** | **Document**, **Folder**, **Image** or **Web page** |
 | **Characters** | **greater than**, **less than** | A number |
 | **Target** | **is set**, **is met**, **is not met** | None |
@@ -180,6 +181,7 @@ The fields **Label** and **Status** carry the names you gave them in project set
 - **Target** with **is met** means the document's count has reached its target.
 - **before** and **after** compare calendar days and leave out the day itself. **within last** looks back that many 24-hour days from now.
 - **Location** with **is inside** covers everything under the folder at any depth, but not the folder itself.
+- **Names in text** lists every document whose text names the page, by its title or an alias, such as each scene a character appears in. A page's own text doesn't count. The rule follows the page when you rename it, and lists nothing while the page is in the Trash or no longer a name page. See [Names](../names/).
 
 You can also save a project search as a collection. See [Find and search](../search/).
 

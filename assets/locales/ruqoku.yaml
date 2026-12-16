@@ -1376,6 +1376,7 @@ collection.error.invalid_number: {en: "Enter a valid number", ja: "有効な数�
 collection.error.incomplete_rule: {en: "Complete every rule before saving", ja: "すべての条件を設定してください"}
 collection.field.kind: {en: "Kind", ja: "種類"}
 collection.field.location: {en: "Location", ja: "場所"}
+collection.field.names: {en: "Names in text", ja: "本文の名前"}
 collection.kind.text: {en: "Document", ja: "文書"}
 collection.kind.folder: {en: "Folder", ja: "フォルダ"}
 collection.kind.image: {en: "Image", ja: "画像"}

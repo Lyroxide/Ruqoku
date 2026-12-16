@@ -53,6 +53,7 @@ enum RuleField {
     Label,
     Status,
     Keywords,
+    Names,
     Kind,
     Characters,
     Target,
@@ -102,6 +103,7 @@ enum ValueKindControl {
     Keyword,
     Kind,
     Location,
+    NamePage,
     Choice(String),
 }
 
@@ -626,7 +628,8 @@ impl CollectionsPanel {
     }
 
     fn set_rule_field(&mut self, index: usize, field: RuleField, window: &mut Window, cx: &mut Context<Self>) {
-        let manifest = self.project.read(cx).project().manifest().clone();
+        let project = self.project.read(cx).project();
+        let (manifest, first_page) = (project.manifest().clone(), name_pages_in_tree(project).next());
         if let Some(ed) = self.editing.as_mut()
             && let CollectionEditorKind::Rules { rules, .. } = &mut ed.kind
             && let Some(row) = rules.get_mut(index)
@@ -635,14 +638,15 @@ impl CollectionsPanel {
             let op = ops.first().copied().unwrap_or(RuleOp::Contains);
             row.field = field;
             row.op = op;
-            row.reset_value_for_op(&manifest, window, cx);
+            row.reset_value_for_op(&manifest, first_page.as_ref(), window, cx);
             ed.error = None;
             cx.notify();
         }
     }
 
     fn set_rule_op(&mut self, index: usize, op: RuleOp, window: &mut Window, cx: &mut Context<Self>) {
-        let manifest = self.project.read(cx).project().manifest().clone();
+        let project = self.project.read(cx).project();
+        let (manifest, first_page) = (project.manifest().clone(), name_pages_in_tree(project).next());
         if let Some(ed) = self.editing.as_mut()
             && let CollectionEditorKind::Rules { rules, .. } = &mut ed.kind
             && let Some(row) = rules.get_mut(index)
@@ -651,7 +655,7 @@ impl CollectionsPanel {
             let new_kind = value_control_kind(&row.field, op, &manifest);
             row.op = op;
             if old_kind != new_kind {
-                row.reset_value_for_op(&manifest, window, cx);
+                row.reset_value_for_op(&manifest, first_page.as_ref(), window, cx);
             }
             ed.error = None;
             cx.notify();
@@ -882,14 +886,17 @@ impl CollectionsPanel {
             );
             box_el = box_el.child(mode_row);
 
-            let (manifest, containers) = {
+            let (manifest, containers, name_pages) = {
                 let p = self.project.read(cx).project();
-                (p.manifest().clone(), containers_in_tree(p, lang))
+                let title = |id: &ItemId| p.item(id).map(|it| display_title(it, lang)).unwrap_or_default();
+                let pages: Vec<(ItemId, String)> = name_pages_in_tree(p).map(|id| (id.clone(), title(&id))).collect();
+                (p.manifest().clone(), containers_in_tree(p, lang), pages)
             };
             let weak = cx.entity().downgrade();
             let mut rules_col = div().id("col-rules-scroll").max_h(px(220.0)).overflow_y_scroll().flex().flex_col().gap_1p5();
             for (idx, row) in rules.iter().enumerate() {
-                rules_col = rules_col.child(render_rule_row(idx, row, &manifest, &containers, &weak, lang, c, cx));
+                rules_col =
+                    rules_col.child(render_rule_row(idx, row, &manifest, &containers, &name_pages, &weak, lang, c, cx));
             }
             box_el = box_el.child(rules_col).child(
                 div().child(
@@ -1272,6 +1279,7 @@ fn valid_ops(field: &RuleField, manifest: &Manifest) -> &'static [RuleOp] {
         }
         RuleField::Label | RuleField::Status => &[RuleOp::Is, RuleOp::IsNot, RuleOp::IsEmpty],
         RuleField::Keywords => &[RuleOp::Includes, RuleOp::NotIncludes, RuleOp::IsEmpty],
+        RuleField::Names => &[RuleOp::Includes],
         RuleField::Kind => &[RuleOp::Is, RuleOp::IsNot],
         RuleField::Characters => &[RuleOp::Gt, RuleOp::Lt],
         RuleField::Target => &[RuleOp::IsSet, RuleOp::IsMet, RuleOp::IsNotMet],
@@ -1305,6 +1313,7 @@ fn value_control_kind(field: &RuleField, op: RuleOp, manifest: &Manifest) -> Val
             RuleField::Label => ValueKindControl::Label,
             RuleField::Status => ValueKindControl::Status,
             RuleField::Keywords => ValueKindControl::Keyword,
+            RuleField::Names => ValueKindControl::NamePage,
             RuleField::Kind => ValueKindControl::Kind,
             RuleField::Characters => ValueKindControl::Number,
             RuleField::Created | RuleField::Modified => ValueKindControl::Date,
@@ -1330,6 +1339,7 @@ fn field_label(field: &RuleField, manifest: &Manifest, lang: Lang) -> String {
         RuleField::Label => manifest.label_title.clone(),
         RuleField::Status => manifest.status_title.clone(),
         RuleField::Keywords => lang.t("search.field.keywords"),
+        RuleField::Names => lang.t("collection.field.names"),
         RuleField::Kind => lang.t("collection.field.kind"),
         RuleField::Characters => lang.t("inspector.chars_own"),
         RuleField::Target => lang.t("inspector.target"),
@@ -1378,6 +1388,17 @@ fn kind_label(kind: ItemKind, lang: Lang) -> String {
         ItemKind::Image => "collection.kind.image",
         ItemKind::Webpage => "collection.kind.webpage",
     })
+}
+
+/// The name pages outside the Trash, in binder order.
+fn name_pages_in_tree(project: &Project) -> impl Iterator<Item = ItemId> {
+    let trash = project.manifest().trash.clone();
+    project
+        .roots()
+        .into_iter()
+        .filter(move |r| *r != trash)
+        .flat_map(|r| project.subtree(&r))
+        .filter(|id| project.is_name_page(id))
 }
 
 fn containers_in_tree(project: &Project, lang: Lang) -> Vec<(ItemId, String)> {
@@ -1499,12 +1520,21 @@ impl RuleRow {
             Rule::IncludeInExport(on) => {
                 (RuleField::IncludeInExport, if *on { RuleOp::IsOn } else { RuleOp::IsOff }, String::new(), String::new())
             }
+            Rule::Names { page } => (RuleField::Names, RuleOp::Includes, page.as_str().to_string(), String::new()),
         };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
         RuleRow { field, op, choice, input }
     }
 
-    fn reset_value_for_op(&mut self, m: &Manifest, window: &mut Window, cx: &mut Context<CollectionsPanel>) {
+    /// Puts a fresh value in for the row's field and operator. A name page
+    /// rule starts on `first_page`, the first name page in the binder.
+    fn reset_value_for_op(
+        &mut self,
+        m: &Manifest,
+        first_page: Option<&ItemId>,
+        window: &mut Window,
+        cx: &mut Context<CollectionsPanel>,
+    ) {
         match value_control_kind(&self.field, self.op, m) {
             ValueKindControl::None | ValueKindControl::Text => {
                 self.choice.clear();
@@ -1538,6 +1568,9 @@ impl RuleRow {
             }
             ValueKindControl::Location => {
                 self.choice = m.manuscript.as_str().to_string();
+            }
+            ValueKindControl::NamePage => {
+                self.choice = first_page.map(|p| p.as_str().to_string()).unwrap_or_default();
             }
             ValueKindControl::Choice(field_id) => {
                 self.choice = m
@@ -1646,6 +1679,12 @@ impl RuleRow {
                 RuleOp::IsOff => Ok(Rule::IncludeInExport(false)),
                 _ => Err("collection.error.incomplete_rule"),
             },
+            RuleField::Names => match self.op {
+                RuleOp::Includes => {
+                    Ok(Rule::Names { page: ItemId::parse(&self.choice).ok_or("collection.error.incomplete_rule")? })
+                }
+                _ => Err("collection.error.incomplete_rule"),
+            },
             RuleField::Custom(field_id) => {
                 let cf = manifest.custom_field(field_id).ok_or("collection.error.incomplete_rule")?;
                 let op = match (&cf.kind, self.op) {
@@ -1697,6 +1736,7 @@ fn render_rule_row(
     row: &RuleRow,
     manifest: &Manifest,
     containers: &[(ItemId, String)],
+    name_pages: &[(ItemId, String)],
     weak: &WeakEntity<CollectionsPanel>,
     lang: Lang,
     c: &Chrome,
@@ -1715,6 +1755,7 @@ fn render_rule_row(
         RuleField::Label,
         RuleField::Status,
         RuleField::Keywords,
+        RuleField::Names,
         RuleField::Kind,
         RuleField::Characters,
         RuleField::Target,
@@ -1840,6 +1881,11 @@ fn render_rule_row(
                 .collect();
             Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
         }
+        ValueKindControl::NamePage => {
+            let options: Vec<(String, String, Option<gpui_kit::Hsla>)> =
+                name_pages.iter().map(|(id, name)| (id.as_str().to_string(), name.clone(), None)).collect();
+            Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
+        }
         ValueKindControl::Choice(field_id) => {
             let options: Vec<(String, String, Option<gpui_kit::Hsla>)> = manifest
                 .custom_field(&field_id)
@@ -1869,7 +1915,15 @@ fn render_rule_row(
                 .items_center()
                 .justify_between()
                 .gap_1()
-                .child(div().flex().flex_wrap().items_center().gap_1().child(field_btn).child(op_btn))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(div().debug_selector(move || format!("col-rule-field-{idx}")).child(field_btn))
+                        .child(op_btn),
+                )
                 .child(remove_btn),
         )
         .when_some(value_el, |d, val| d.child(div().flex().items_center().gap_1().child(val)))
