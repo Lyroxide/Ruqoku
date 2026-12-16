@@ -204,12 +204,14 @@ impl Inspector {
                     .child(remove),
             );
         }
+        let add_label = lang.t("inspector.add_alias");
         let add = widgets::button("insp-names-add")
             .debug_selector(|| "insp-names-add".into())
             .ghost()
             .small()
             .icon(IconName::Plus)
-            .child(div().ui_small().child(lang.t("inspector.add_alias")))
+            .accessibility_label(add_label.clone())
+            .child(div().ui_small().child(add_label))
             .on_click(cx.listener(|this, _, window, cx| this.add_alias(window, cx)));
         let section = div()
             .id("inspector-names")

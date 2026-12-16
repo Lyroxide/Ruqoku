@@ -2215,6 +2215,12 @@ fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext)
     win.with(cx, frame);
     assert_eq!(win.inspected(cx), [tokyo.clone()]);
     assert!(win.shown(cx, "inspector-names"), "a page under a marked folder has its names");
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.with(cx, frame);
+    let json = win.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
+    for label in ["Recognise this page's names", "Title reading", "Aliases", "Add alias"] {
+        assert!(json.contains(&format!("\"label\": \"{label}\"")), "{label} is named for assistive technology");
+    }
     let project = win.project(cx);
     let names = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&tokyo).unwrap().names.clone());
     let alias = |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into) };
