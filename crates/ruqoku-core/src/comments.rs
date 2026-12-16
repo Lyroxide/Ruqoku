@@ -443,6 +443,7 @@ pub fn map_through_delta(comments: &mut [Comment], delta: &Delta, doc: &Document
         // undoing the deletion of the phrase brings it back there. The
         // narrowed replacement may put the insertion a little after the note.
         let mut inserted: Option<(Pos, Pos)> = None;
+        let mut text_touched = false;
         for rep in &reps {
             if let Some((a, b)) = inserted {
                 inserted = Some(map_range(a, b, rep));
@@ -455,18 +456,27 @@ pub fn map_through_delta(comments: &mut [Comment], delta: &Delta, doc: &Document
             {
                 inserted = Some((s, rep.inserted_end));
             }
+            if rep.range.start < rep.range.end {
+                if rep.range.start < e && s < rep.range.end {
+                    text_touched = true;
+                }
+            } else if s < rep.range.start && rep.range.start < e {
+                text_touched = true;
+            }
             (s, e) = map_range(s, e, rep);
         }
-        s = doc.clamp(s);
-        e = doc.clamp(e);
-        if s > e {
-            e = s;
+        let clamped_s = doc.clamp(s);
+        let clamped_e = doc.clamp(e).max(clamped_s);
+        if clamped_s != s || clamped_e != e {
+            text_touched = true;
         }
+        (s, e) = (clamped_s, clamped_e);
         if s == e
             && let Some((a, b)) = inserted
             && let Some((qs, qe)) = quote_within(doc, &c.quote, a..b)
         {
             (s, e) = (qs, qe);
+            text_touched = true;
         }
         if s != orig_s || e != orig_e {
             c.start = s;
@@ -476,7 +486,7 @@ pub fn map_through_delta(comments: &mut [Comment], delta: &Delta, doc: &Document
         // Keep the live quote synced while the anchor still spans text; if the
         // anchored text was deleted, retain the last quote so the writer knows
         // what the revision note referred to.
-        if c.start < c.end {
+        if (text_touched || c.quote.is_empty()) && c.start < c.end {
             let fresh = extract_quote(doc, c.start..c.end);
             if !fresh.is_empty() && fresh != c.quote {
                 c.quote = fresh;

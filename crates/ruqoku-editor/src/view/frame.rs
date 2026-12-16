@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Bounds, Context, FontId, Hsla, Pixels, Point, Window, point, px, rgb};
 
-use ruqoku_core::comments::Comment;
 use ruqoku_core::doc::Pos;
 use ruqoku_core::focus::Dimming;
 use ruqoku_core::project::WritingMode;
@@ -458,7 +457,8 @@ impl EditorView {
         let (for_writer, shown) = (self.autoscroll == Some(By::Writer), self.scroll);
         for _ in 0..3 {
             let before = (self.scroll, self.rows.total());
-            for row in self.visible_rows(viewport) {
+            let vis = self.visible_rows(viewport);
+            for row in vis {
                 self.layout_row(row, &g, &engine, cx);
             }
             if self.autoscroll.is_some()
@@ -582,7 +582,29 @@ impl EditorView {
             band.a = if dark { 0.08 } else { 0.05 };
             f.quads.push((g.rect(-pad, g.style.line_length + pad, mid - half, mid + half, scroll), band));
         }
-        for row in self.visible_rows(viewport) {
+        let vis = self.visible_rows(viewport);
+        let mut vis_comments: Vec<(usize, Vec<usize>)> = Vec::new();
+        for row in vis.clone() {
+            let RowRef::Para(src, para) = self.rows.locate(row) else { continue };
+            if self.source(src).read(cx).comments().is_empty() {
+                continue;
+            }
+            if let Some((_, list)) = vis_comments.iter_mut().find(|(s, _)| *s == src) {
+                list.push(para);
+            } else {
+                vis_comments.push((src, vec![para]));
+            }
+        }
+        for (src, paras) in &mut vis_comments {
+            let lo = paras.iter().copied().min().unwrap_or(0);
+            let hi = paras.iter().copied().max().unwrap_or(0);
+            let comments = self.source(*src).read(cx).comments();
+            let end = comments.partition_point(|c| c.start.para <= hi);
+            paras.clear();
+            paras.extend((0..end).filter(|&k| comments[k].end.para >= lo));
+        }
+        let mut link_buf: Vec<Range<usize>> = Vec::new();
+        for row in vis {
             let pb = self.rows.start(row);
             let (src, i) = match self.rows.locate(row) {
                 RowRef::Heading(src) => {
@@ -655,27 +677,33 @@ impl EditorView {
                     k += 1;
                 }
             }
+            let active_comments: &[usize] =
+                vis_comments.iter().find(|(s, _)| *s == src).map_or(&[], |(_, v)| v.as_slice());
             if let Some(found) = &names {
                 // A name a link covers is drawn, pointed at and opened as the link.
-                let para_len = self.rows.row(row).para.text.len();
-                let links = link_spans(self.source(src).read(cx).comments(), i, para_len);
-                if links.is_empty() {
-                    super::names::emit_names(&mut f, found, src, i, &l, pb, &ctx);
-                } else {
-                    let free = |m: &&ruqoku_core::names::NameMatch| {
-                        !links.iter().any(|r| r.start < m.range.end && m.range.start < r.end)
-                    };
-                    let found: Vec<_> = found.iter().filter(free).cloned().collect();
-                    super::names::emit_names(&mut f, &found, src, i, &l, pb, &ctx);
+                link_buf.clear();
+                if !active_comments.is_empty() {
+                    let para_len = self.rows.row(row).para.text.len();
+                    let comments = self.source(src).read(cx).comments();
+                    for &k in active_comments {
+                        let c = &comments[k];
+                        if c.target().is_some() && c.start < c.end && c.touches_para(i) {
+                            let a = if c.start.para == i { c.start.off.min(para_len) } else { 0 };
+                            let b = if c.end.para == i { c.end.off.min(para_len) } else { para_len };
+                            link_buf.push(a..b);
+                        }
+                    }
                 }
+                super::names::emit_names(&mut f, found, &link_buf, src, i, &l, pb, &ctx);
             }
             if src == 0 && comp.is_none() {
                 self.changes.paint(&mut f, i, &self.rows.row(row).para, &l, pb, &ctx);
             }
-            if comp.is_none() {
+            if comp.is_none() && !active_comments.is_empty() {
                 let comments = self.source(src).read(cx).comments();
                 let para_len = self.rows.row(row).para.text.len();
-                for c in comments {
+                for &k in active_comments {
+                    let c = &comments[k];
                     let is_active = self.active_comment.as_deref() == Some(c.id.as_str());
                     if (c.done() == Some(true) && !is_active) || !c.touches_para(i) {
                         continue;
@@ -824,20 +852,6 @@ impl EditorView {
         }
         f
     }
-}
-
-/// The parts of paragraph `para`, `len` bytes long, that links among
-/// `notes` cover.
-fn link_spans(notes: &[Comment], para: usize, len: usize) -> Vec<Range<usize>> {
-    notes
-        .iter()
-        .filter(|c| c.target().is_some() && c.start < c.end && c.touches_para(para))
-        .map(|c| {
-            let a = if c.start.para == para { c.start.off.min(len) } else { 0 };
-            let b = if c.end.para == para { c.end.off.min(len) } else { len };
-            a..b
-        })
-        .collect()
 }
 
 fn inset(a: f32, b: f32, pad: f32) -> (f32, f32) {

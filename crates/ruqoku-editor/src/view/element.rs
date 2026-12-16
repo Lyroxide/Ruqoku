@@ -190,9 +190,9 @@ impl Element for EditorElement {
     ) -> (Frame, Hitbox) {
         let visible = bounds.intersect(&window.content_mask().bounds);
         let frame = self.view.update(cx, |v, cx| {
-            let f = v.prepare_frame(visible, window, cx);
-            v.painted_names.clone_from(&f.names);
-            v.painted_links.clone_from(&f.links);
+            let mut f = v.prepare_frame(visible, window, cx);
+            v.painted_names = std::mem::take(&mut f.names);
+            v.painted_links = std::mem::take(&mut f.links);
             f
         });
         if frame.pending_layout {
@@ -293,7 +293,7 @@ impl Element for EditorElement {
                     }
                 }
             }
-            for m in &f.names {
+            for m in &self.view.read(cx).painted_names {
                 paint_name(window, m.bounds, f.name_ink, f.vertical);
             }
             for s in &f.lines {

@@ -134,14 +134,6 @@ fn thickness(g: &Geom) -> f32 {
     (g.style.size / 20.0).round().clamp(1.0, 2.0)
 }
 
-/// The underline from `i0` to `i1` along `line` of a paragraph laid out at
-/// `pb`, beside the line on the side away from its ruby.
-fn underline(g: &Geom, l: &ParagraphLayout, line: usize, i0: f32, i1: f32, pb: f32, scroll: f32) -> Bounds<Pixels> {
-    let (_, e1) = l.line_em(line);
-    let b = pb + e1 + 2.0;
-    g.rect(i0, i1, b, b + thickness(g), scroll)
-}
-
 /// The line from `i0` to `i1` along `line` of a paragraph laid out at
 /// `pb`, from the start of its pitch, where ruby stands, to the far edge
 /// of a name's underline.
@@ -168,10 +160,13 @@ fn others(m: NameMatch, page: &ItemId) -> Option<NameMatch> {
 }
 
 /// Underlines `found`, the names in paragraph `para` of `src`, on the side
-/// of each line away from its ruby and emphasis dots.
+/// of each line away from its ruby and emphasis dots, skipping any name
+/// covered by a link span in `covered`.
+#[allow(clippy::too_many_arguments, reason = "internal helper taking frame and layout geometry")]
 pub(super) fn emit_names(
     f: &mut Frame,
     found: &[NameMatch],
+    covered: &[std::ops::Range<usize>],
     src: usize,
     para: usize,
     l: &ParagraphLayout,
@@ -195,11 +190,14 @@ pub(super) fn emit_names(
     let vis_end = l.lines[last_line - 1].end;
     let start_idx = found.partition_point(|m| m.range.end <= vis_start);
     let mut cluster_cursor = l.lines[first_line].first_cluster;
+    let thick = thickness(g);
 
     let mut push_run = |line: usize, i0: f32, i1: f32, start: DocPos, end: DocPos, names: &Arc<[Name]>| {
-        let bounds = underline(g, l, line, i0, i1, pb, scroll);
+        let (_, e1) = l.line_em(line);
+        let b = pb + e1 + 2.0;
+        let bounds = g.rect(i0, i1, b, b + thick, scroll);
         if c.cull.intersects(&bounds) {
-            let area = area(g, l, line, i0, i1, pb, scroll);
+            let area = g.rect(i0, i1, pb + line as f32 * l.pitch, b + thick, scroll);
             f.names.push(NameMark { start, end, names: names.clone(), bounds, area });
         }
     };
@@ -207,6 +205,9 @@ pub(super) fn emit_names(
     for m in &found[start_idx..] {
         if m.range.start >= vis_end {
             break;
+        }
+        if !covered.is_empty() && covered.iter().any(|r| r.start < m.range.end && m.range.start < r.end) {
+            continue;
         }
         if cluster_cursor < l.clusters.len() && (l.clusters[cluster_cursor].end as usize) <= m.range.start {
             cluster_cursor += l.clusters[cluster_cursor..].partition_point(|cl| (cl.end as usize) <= m.range.start);
