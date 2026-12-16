@@ -92,6 +92,8 @@ To close the box without a change, press **Esc** or click outside it.
 
 To add ruby to kanji you have just typed, leave the caret right after them and press **Ctrl+R** without selecting anything. Ruqoku selects the kanji before the caret and opens the box for them.
 
+The names of your characters and places can get their ruby without the box. Insert a name with **Ctrl+J**, or add ruby to every name that lacks it in a document or the whole **Manuscript**. See **Give names their ruby** in [Names](../names/).
+
 ### Change or remove a reading
 
 1. Put the caret inside or right beside the ruby and press **Ctrl+R**, or double-click the reading. The box opens with the current reading selected.

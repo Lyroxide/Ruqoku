@@ -1,6 +1,6 @@
 ---
 title: Names
-description: Mark the folders that hold your characters and places, give each name its reading and aliases, see the names underlined in your text, look up or open a name's page from where it appears, and see every place a name appears.
+description: Mark the folders that hold your characters and places, give each name its reading and aliases, see the names underlined in your text, look up or open a name's page from where it appears, see every place a name appears, insert a name by its reading, give names their ruby, and make a name page from your text.
 ---
 
 A long story has many names. Keep a page for each character, place or thing in a folder, mark the folder, and Ruqoku underlines every name from those pages wherever it appears in your text. The text itself never changes.
@@ -24,6 +24,8 @@ Select a name page and open **Details** in the inspector. The **Names** section 
 | **Aliases** | Other names the page goes by, such as a nickname or a form of address like 先生, each with its own reading. |
 
 Click **Add alias**, type the alias and press **Enter**. Type its reading in the field beside it. To remove an alias, click the **×** at the end of its row.
+
+After each reading is a **《》** button, **Write the reading as ruby**. Turn it on for a name whose reading your readers need, and Ruqoku writes the reading as ruby over the name where the project's rule calls for it: when you insert the name, and when you add ruby to names. It is off for a new name, and a name with no reading gets no ruby. **Give names their ruby** below explains the rule.
 
 What you type is saved when you press **Enter** or leave the field, and **Ctrl+Z** in the tree undoes it. An alias left empty is removed. Spaces around a name or reading are dropped, and an alias written twice is kept once.
 
@@ -97,6 +99,49 @@ Select any other document, such as a scene, and the **Related** tab lists the na
 
 To gather every scene a character appears in, make a collection with the **Names in text** condition. See [Planning](../planning/).
 
+## Insert a name
+
+Press **Ctrl+J** in the text (**Command+J** on macOS), or choose **Edit > Insert name**. A list of the project's names opens. Each row shows the name, its reading and its page. A reading the name is written with as ruby is shown in 《》.
+
+Type the reading in kana, or part of the name. The list narrows as you type, while your input method is still composing too, so you don't need to convert the reading. Hiragana and katakana match each other, and so do full-width and half-width forms. Names whose reading starts with what you typed come first, in the order of their readings, and then names that contain it. Choose one with **Up** and **Down** and press **Enter**.
+
+The name goes in at the caret and replaces any selection. **Ctrl+Z** takes it out again in one step. **Esc** closes the list and leaves the text as it was. When the name's **《》** button is on, the name comes with its reading as ruby where the project's rule calls for it. Inserting a name works like pasting, so it doesn't indent a new paragraph.
+
+When the project has no names yet, Ruqoku says how to mark a folder instead of opening the list.
+
+## Give names their ruby
+
+**Settings > Project > Names > Ruby on names** sets where a name gets its ruby. See [Settings](../settings/).
+
+- **First in each document**, the default: the first place a document names a name. Ruby goes on a name unless an earlier place in the same document already writes that name with that ruby.
+- **Every time**: every place.
+
+Only names with the **《》** button on and a reading get ruby. Ruqoku never adds ruby by itself. The rule applies when you insert a name and when you add ruby to names as below.
+
+### Add ruby to names in your text
+
+Choose **Document > Add ruby to names in this document…** for the document at the caret, or **Project > Add ruby to names in the Manuscript…** for every document in the **Manuscript**. Both are in the command palette too.
+
+Ruqoku finds each place where the rule calls for ruby and the name has none, and lists the places by document in a preview. Each place shows its line with the reading after the name, and has its own check box. The check box by a document's title ticks all of its places. Untick the places to leave as they are and click **Add ruby**, or press **Enter**. **Esc** or **Cancel** closes the preview and changes nothing.
+
+- Ruqoku only adds ruby. A name that already carries other ruby keeps it, and the preview lists the place under **Has other ruby** so you can look at it. A name with emphasis dots is left alone.
+- When two pages give one spelling different readings, Ruqoku leaves that name alone.
+- The ruby goes into open and closed documents alike. With the tree focused, **Ctrl+Z** takes the whole change back at once, and Ruqoku keeps a snapshot of each document it changed from before, as **Replace in project** does. See [Find and search](../search/).
+- Locked documents keep their text, and a notice says how many.
+- Running the command again finds nothing more to add, apart from the places you left unticked.
+
+## Make a name page from your text
+
+Select a name in the text, within one paragraph, and choose **Edit > Add name page from selection**. The command is also in the text's right-click menu and in the command palette.
+
+Ruqoku makes a page titled with the selected text, without its ruby, in the folder marked for names. When ruby lies over the whole selection, its reading becomes the page's title reading, with the **《》** button on. Spaces around the selection are left out.
+
+- When several folders are marked, a list asks which one. Type to narrow it, and press **Enter**.
+- When no folder is marked, Ruqoku says so and how to mark one.
+- When the selection already is a name, Ruqoku says which page it belongs to instead of making another. The notice has an **Open** button for that page.
+
+A notice says what was made, with an **Open** button that opens the new page in the next pane. The name is underlined in your text at once. With the tree focused, **Ctrl+Z** moves the new page to the **Trash**.
+
 ## How names are saved
 
-A folder's mark and a page's names are kept in the item's `item.toml`, as [The project folder](../project-files/) describes.
+A folder's mark and a page's names are kept in the item's `item.toml`, and the rule for ruby on names in `project.ruqoku`, as [The project folder](../project-files/) describes.

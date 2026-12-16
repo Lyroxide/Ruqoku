@@ -28,7 +28,7 @@ This is the folder of the sample project, *Shiomachi Station*, with one item sho
 
 | File or folder | What it holds |
 |---|---|
-| `project.ruqoku` | The project settings: title, author, default writing mode, posting and export choices, targets, labels, statuses, keywords and custom fields. It also names the items that are **Manuscript**, **Research** and **Trash**. A folder is a Ruqoku project when it holds this file. |
+| `project.ruqoku` | The project settings: title, author, default writing mode, where names get their ruby, posting and export choices, targets, labels, statuses, keywords and custom fields. It also names the items that are **Manuscript**, **Research** and **Trash**. A folder is a Ruqoku project when it holds this file. |
 | `collections.toml` | Your collections. |
 | `.gitignore` | One line, `.ruqoku/`, so that git leaves out the hidden folder. |
 | `items/` | One folder for each item in the tree. |
@@ -82,10 +82,13 @@ A folder marked to recognise names has `recognise_names = true`. A name page kee
 ```toml
 [names]
 reading = "てんこうせい"
-aliases = [{ text = "彼女", reading = "かのじょ" }]
+ruby = true
+aliases = [{ text = "彼女", reading = "かのじょ", ruby = true }]
 ```
 
-`reading` is how the title reads. Each alias has its `text` and, when it has one, its `reading`. `off = true` stops the page's names being recognised. A page with none of these has no `[names]` table. See [Names](../names/).
+`reading` is how the title reads. Each alias has its `text` and, when it has one, its `reading`. `ruby = true`, for the title or an alias, writes the reading as ruby over that name. `off = true` stops the page's names being recognised. A page with none of these has no `[names]` table. See [Names](../names/).
+
+`project.ruqoku` keeps the rule for where names get their ruby in its own `[names]` table, as `ruby = "first"` for the first place in each document or `ruby = "every"` for every place.
 
 ## The notation in text.txt
 

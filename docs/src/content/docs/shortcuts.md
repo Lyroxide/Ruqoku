@@ -174,8 +174,9 @@ These work while the caret is in the editor. In vertical writing, Up and Down mo
 |---|---|---|
 | Look up name | **Ctrl+I** | **Ctrl+I** |
 | Open name's page | **Ctrl+Enter** | **Ctrl+Enter** |
+| Insert name | **Ctrl+J** | **Ctrl+J** |
 
-While a name's card is open, **Esc** closes it. See [Names](../names/).
+While a name's card is open, **Esc** closes it. In the list of names, **Up** and **Down** choose a name, **Enter** inserts it and **Esc** closes the list. See [Names](../names/).
 
 ### On macOS
 

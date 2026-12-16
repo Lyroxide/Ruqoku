@@ -227,6 +227,14 @@ These settings belong to the open project and are saved in its `project.ruqoku`.
 | **Author** | Your name, kept with the project. | Empty |
 | **Default writing mode** | The writing mode documents open in. **Ctrl+Shift+T** switches a pane to the other one. | The mode you chose when you created the project |
 
+### Names
+
+| Setting | What it does | Default |
+|---|---|---|
+| **Ruby on names** | Where a name whose reading is written as ruby gets its ruby, when you insert a name or add ruby to names: **First in each document** or **Every time**. | **First in each document** |
+
+[Names](../names/) explains the rule.
+
 ### Export and posting
 
 | Setting | What it does | Default |
