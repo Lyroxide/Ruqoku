@@ -35,6 +35,7 @@ Other ways to open an item in another pane:
 - Right-click a row and choose **Open in**, then a pane by its number and title, or **New pane**.
 - In Quick open, press **Alt+Enter**. See below.
 - In the editor, **Ctrl+click** an underlined name to open its page, or press **Ctrl+Enter** for the name at the caret. See [Names](../names/).
+- In the inspector's **Related** tab, click a place where a name appears, or one of the name pages a document names. See [Names](../names/).
 - In Cards and Outline, right-click a card or row and choose **Open in other pane**. Or turn on **Open selection in other pane** in the pane menu, and selecting a single card or row opens it in the other pane. See [Views](../views/).
 
 Opening several items at once in a pane shows them together in the Continuous view.

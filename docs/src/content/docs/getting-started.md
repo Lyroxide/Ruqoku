@@ -72,8 +72,9 @@ The inspector on the right shows details of the selected item.
 
 - **Details** holds the synopsis, memos, label, status and other metadata. For **Tomorrow’s ticket**, the synopsis reads "Mio finds a ticket dated tomorrow at her grandfather’s station. He has vanished."
 - **Snapshots** holds saved versions of a document's text.
+- **Related** lists the name pages a document names. For a character's page, it lists every document the character appears in.
 
-**Ctrl+Shift+I** shows or hides the inspector. In a narrow window, the inspector covers the right side of the editor instead of making room for itself. [Planning](../planning/) and [Snapshots and compare](../snapshots/) explain the tabs.
+**Ctrl+Shift+I** shows or hides the inspector. In a narrow window, the inspector covers the right side of the editor instead of making room for itself. [Planning](../planning/), [Snapshots and compare](../snapshots/) and [Names](../names/) explain the tabs.
 
 ### The status bar
 

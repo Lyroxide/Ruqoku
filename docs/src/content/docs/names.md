@@ -1,6 +1,6 @@
 ---
 title: Names
-description: Mark the folders that hold your characters and places, give each name its reading and aliases, see the names underlined in your text, and look up or open a name's page from where it appears.
+description: Mark the folders that hold your characters and places, give each name its reading and aliases, see the names underlined in your text, look up or open a name's page from where it appears, and see every place a name appears.
 ---
 
 A long story has many names. Keep a page for each character, place or thing in a folder, mark the folder, and Ruqoku underlines every name from those pages wherever it appears in your text. The text itself never changes.
@@ -77,6 +77,25 @@ There are three ways to open the page a name stands for:
 The page opens in the next pane, as with **Alt+click** in the tree. With only one pane, Ruqoku makes a new one on the right. See [Panes](../panes/). When a name stands for two pages, **Ctrl+click** and **Ctrl+Enter** open the page whose title it is before a page it is an alias of, and otherwise the page higher in the tree.
 
 While the underlines are hidden, resting the pointer on a name shows no card, and **Ctrl+click** only places the caret. **Ctrl+I** and **Ctrl+Enter** still work.
+
+## See where a name appears
+
+Select a name page and choose **Document > Related**, or click the **Related** tab in the inspector. The command is also in the command palette. The tab lists every document whose text holds the page's title or one of its aliases. The **Manuscript**'s documents come first, in their order, and the rest follow under **Elsewhere**. Each shows how many times it names the page.
+
+The line at the top sums them up, such as **3 times in 2 documents**. A page named nowhere says so, such as **No document names 転校生.** Documents in the **Trash** aren't listed, and the page's own text doesn't count.
+
+Click a document, or press **Enter** or **Space** on it, to list the places it names the page. Each place is a line of the text with the name highlighted, as in [Find and search](../search/). Click the document again to fold them away. Click a place to open the document in the next pane with the name selected. The pane you were in stays active, so you can open one place after another. With only one pane, Ruqoku makes a new one on the right.
+
+The first time you open the tab, Ruqoku looks through the project in the background, and the line at the top says **Looking through the project…** until it is done. After that, the list keeps up with your writing. A moment after you stop typing, the counts change. Changes made to the files outside Ruqoku and changes to the names themselves, such as a new alias, are counted too.
+
+## See the names in a document
+
+Select any other document, such as a scene, and the **Related** tab lists the name pages its text names: the scene's cast. They are in the order the text first names them, each with how many times. The line at the top says how many pages, or **No name page is named here.**
+
+- Click a page to open it in the next pane.
+- Click the target button at the end of its row to select the first place the text names it. The document's pane takes the keyboard, so you can type there at once.
+
+To gather every scene a character appears in, make a collection with the **Names in text** condition. See [Planning](../planning/).
 
 ## How names are saved
 
