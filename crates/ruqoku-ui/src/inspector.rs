@@ -582,7 +582,9 @@ impl Inspector {
             }
             ProjectEvent::TextChanged(id) if self.one() == Some(id) => {
                 self.modified = Some((id.clone(), Some(Timestamp::now())));
-                cx.notify();
+                if self.visible_tab(cx) == InspectorTab::Details {
+                    cx.notify();
+                }
             }
             ProjectEvent::Counted => cx.notify(),
             ProjectEvent::Loaded(id, None) if self.one() == Some(id) => {
