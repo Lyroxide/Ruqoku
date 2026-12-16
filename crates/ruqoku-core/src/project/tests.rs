@@ -125,6 +125,42 @@ fn inline_trash_table_round_trips() {
 }
 
 #[test]
+fn names_round_trip_tidied_with_unknown_keys_kept() {
+    let s = "kind = \"text\"\ntitle = \"駅長\"\norder = \"V\"\nrecognise_names = true\n\
+             [names]\nreading = \" えきちょう \"\nmood = \"kept\"\n\
+             aliases = [{ text = \" 祖父 \", reading = \"そふ\", note = \"x\" }, \"おじいちゃん\", { text = \"祖父\" }, \
+             { text = \"  \" }, { text = \"爺\", reading = \"\" }, 3]\n";
+    let it = Item::from_toml(ItemId::parse("a").unwrap(), s).unwrap();
+    assert!(it.recognise_names);
+    let alias = |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into) };
+    let tidy = PageNames {
+        off: false,
+        reading: Some("えきちょう".into()),
+        aliases: vec![alias("祖父", Some("そふ")), alias("おじいちゃん", None), alias("爺", None)],
+    };
+    assert_eq!(it.names, tidy);
+    let out = it.to_toml();
+    assert!(out.contains("mood = \"kept\"") && out.contains("recognise_names = true"), "{out}");
+    let again = Item::from_toml(ItemId::parse("a").unwrap(), &out).unwrap();
+    assert_eq!((&again.names, again.recognise_names), (&tidy, true));
+
+    let mut cleared = again;
+    cleared.names = PageNames { off: true, ..PageNames::default() };
+    cleared.recognise_names = false;
+    let out = cleared.to_toml();
+    assert!(!out.contains("recognise_names") && !out.contains("reading") && !out.contains("aliases"), "{out}");
+    assert!(out.contains("off = true") && out.contains("mood = \"kept\""), "{out}");
+
+    let table_form = "kind = \"text\"\ntitle = \"t\"\n[[names.aliases]]\ntext = \"甲\"\nreading = \"こう\"\n";
+    let it = Item::from_toml(ItemId::parse("b").unwrap(), table_form).unwrap();
+    assert_eq!(it.names.aliases, [alias("甲", Some("こう"))]);
+    let plain = Item::from_toml(ItemId::parse("c").unwrap(), "kind = \"text\"\ntitle = \"t\"\n").unwrap();
+    assert_eq!(plain.names, PageNames::default());
+    let out = plain.to_toml();
+    assert!(!out.contains("names"), "a default writes nothing: {out}");
+}
+
+#[test]
 fn robustness_on_load() {
     let (dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();

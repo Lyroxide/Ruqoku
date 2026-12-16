@@ -227,6 +227,109 @@ impl WebPageRef {
     }
 }
 
+/// What a document says about the names it stands for, when it is a name
+/// page: its title is always one. Kept whatever the item's kind or place.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PageNames {
+    /// The writer switched the page off: it is no name page wherever it is.
+    pub off: bool,
+    /// How the title reads.
+    pub reading: Option<String>,
+    pub aliases: Vec<Alias>,
+}
+
+/// Another name a page stands for, with how it reads.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Alias {
+    pub text: String,
+    pub reading: Option<String>,
+}
+
+impl PageNames {
+    /// Trims the reading and every alias and its reading, then drops those
+    /// left empty and each alias written before.
+    pub fn tidy(self) -> PageNames {
+        let mut aliases: Vec<Alias> = Vec::with_capacity(self.aliases.len());
+        for a in self.aliases {
+            let text = a.text.trim();
+            if !text.is_empty() && !aliases.iter().any(|b| b.text == text) {
+                aliases.push(Alias { text: text.to_string(), reading: trimmed(a.reading) });
+            }
+        }
+        PageNames { off: self.off, reading: trimmed(self.reading), aliases }
+    }
+
+    fn from_toml(t: &dyn toml_edit::TableLike) -> PageNames {
+        let alias = |t: &dyn toml_edit::TableLike| {
+            let text = t.get("text")?.as_str()?.to_string();
+            Some(Alias { text, reading: t.get("reading").and_then(|v| v.as_str()).map(str::to_string) })
+        };
+        let aliases = match t.get("aliases") {
+            Some(TItem::ArrayOfTables(a)) => a.iter().filter_map(|t| alias(t)).collect(),
+            Some(v) => v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| match v {
+                    toml_edit::Value::String(s) => Some(Alias { text: s.value().clone(), reading: None }),
+                    toml_edit::Value::InlineTable(t) => alias(t),
+                    _ => None,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        PageNames {
+            off: t.get("off").and_then(|v| v.as_bool()).unwrap_or(false),
+            reading: t.get("reading").and_then(|v| v.as_str()).map(str::to_string),
+            aliases,
+        }
+        .tidy()
+    }
+
+    /// Writes the `[names]` table's known keys, keeping the rest. A table
+    /// left empty goes.
+    fn write(&self, d: &mut DocumentMut) {
+        let mut tbl = d.get("names").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
+        if self.off {
+            tbl["off"] = value(true);
+        } else {
+            tbl.remove("off");
+        }
+        match &self.reading {
+            Some(r) => tbl["reading"] = value(r),
+            None => {
+                tbl.remove("reading");
+            }
+        }
+        if self.aliases.is_empty() {
+            tbl.remove("aliases");
+        } else {
+            let aliases: toml_edit::Array = self
+                .aliases
+                .iter()
+                .map(|a| {
+                    let mut t = toml_edit::InlineTable::new();
+                    t.insert("text", a.text.as_str().into());
+                    if let Some(r) = &a.reading {
+                        t.insert("reading", r.as_str().into());
+                    }
+                    toml_edit::Value::InlineTable(t)
+                })
+                .collect();
+            tbl["aliases"] = value(aliases);
+        }
+        if tbl.is_empty() {
+            d.remove("names");
+        } else {
+            d["names"] = TItem::Table(tbl);
+        }
+    }
+}
+
+fn trimmed(s: Option<String>) -> Option<String> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 /// A finite freeform card position `(x, y)` in board logical pixels.
 /// Rejects NaN and infinities, and normalises `-0.0` to `0.0`.
 #[derive(Clone, Copy, Debug)]
@@ -302,6 +405,11 @@ pub struct Item {
     pub custom: BTreeMap<String, CustomScalar>,
     /// Freeform card positions keyed by container or collection key.
     pub card_positions: BTreeMap<String, CardPos>,
+    /// The documents below this root or folder are name pages, which the
+    /// prose is checked for. Kept on any item; only a root's or folder's
+    /// counts.
+    pub recognise_names: bool,
+    pub names: PageNames,
     pub trash: Option<TrashInfo>,
     /// An image item's picture; none for other kinds, and for an image item
     /// whose reference cannot be used, which shows as missing.
@@ -333,6 +441,8 @@ impl Item {
             target: None,
             custom: BTreeMap::new(),
             card_positions: BTreeMap::new(),
+            recognise_names: false,
+            names: PageNames::default(),
             trash: None,
             image: None,
             webpage: None,
@@ -416,6 +526,12 @@ impl Item {
             d["custom"] = TItem::Table(tbl);
         }
         write_card_positions(&mut d, &self.card_positions);
+        if self.recognise_names {
+            d["recognise_names"] = value(true);
+        } else {
+            d.remove("recognise_names");
+        }
+        self.names.write(&mut d);
         match &self.trash {
             Some(t) => {
                 let mut tbl = d.get("trash").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
@@ -516,6 +632,8 @@ impl Item {
             target,
             custom,
             card_positions,
+            recognise_names: d.get("recognise_names").and_then(|v| v.as_bool()).unwrap_or(false),
+            names: d.get("names").and_then(|t| t.as_table_like()).map(PageNames::from_toml).unwrap_or_default(),
             trash,
             image,
             webpage,

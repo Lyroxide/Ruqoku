@@ -32,7 +32,8 @@ pub use commands::{
 pub use custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomScalar, CustomValue};
 pub use images::{ImageSource, NewImage};
 pub use item::{
-    AssetName, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, TrashInfo, WebPageRef, display_title,
+    Alias, AssetName, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, PageNames, TrashInfo, WebPageRef,
+    display_title,
 };
 pub use manifest::{KEYWORD_COLORS, Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS, value_colors};
 pub use rescan::{CommentsReload, Reload, Rescan, Scan, Scanner};
