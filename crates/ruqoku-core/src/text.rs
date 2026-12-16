@@ -88,10 +88,20 @@ fn local_anchor(s: &str, off: usize) -> usize {
 
 /// Byte offsets of every word boundary in `s`, including 0 and `s.len()`.
 pub fn word_boundaries(s: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    word_boundaries_into(s, &mut out);
+    out
+}
+
+/// Fills `out` with the byte offsets of every word boundary in `s`,
+/// including 0 and `s.len()`, reusing `out`'s allocation.
+pub fn word_boundaries_into(s: &str, out: &mut Vec<usize>) {
+    out.clear();
     if s.is_empty() {
-        return vec![0];
+        out.push(0);
+        return;
     }
-    WORDS.segment_str(s).collect()
+    out.extend(WORDS.segment_str(s));
 }
 
 /// Iterates over the grapheme clusters of `s` as `(start, cluster)`.

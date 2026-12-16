@@ -124,6 +124,95 @@ fn fold_cow(s: &str) -> Cow<'_, str> {
     if FoldNeed::ALL.needs_fold(s) { Cow::Owned(fold(s)) } else { Cow::Borrowed(s) }
 }
 
+/// Characters that are UAX #29 hard word-clause breaks (Word_Break=Other,
+/// WSegSpace, LF or CR) and reset ICU4X's CJK word segmenter.
+#[inline]
+fn is_clause_break(c: char) -> bool {
+    matches!(
+        c,
+        '。' | '、'
+            | '「'
+            | '」'
+            | '『'
+            | '』'
+            | '（'
+            | '）'
+            | '【'
+            | '】'
+            | '〈'
+            | '〉'
+            | '《'
+            | '》'
+            | '！'
+            | '？'
+            | '\u{3000}'
+            | ' '
+            | '\t'
+            | '\n'
+            | '\r'
+    )
+}
+
+#[inline]
+fn is_wseg_space(c: char) -> bool {
+    matches!(c, ' ' | '\u{3000}')
+}
+
+/// Narrow `text` around `range` to the local clause bounded by hard UAX #29
+/// breaks so `word_boundaries` only segments the clause containing a
+/// one-character match instead of the entire paragraph.
+fn clause_bounds(text: &str, range: &Range<usize>) -> Range<usize> {
+    let mut start = 0;
+    for (i, c) in text[..range.start].char_indices().rev() {
+        if is_clause_break(c) {
+            let after = i + c.len_utf8();
+            if text[after..]
+                .chars()
+                .next()
+                .is_some_and(|n| text::is_simple_grapheme(n) && !(is_wseg_space(c) && is_wseg_space(n)))
+            {
+                start = after;
+                break;
+            }
+        }
+    }
+    let mut end = text.len();
+    for (rel, c) in text[range.end..].char_indices() {
+        if is_clause_break(c) {
+            let prev = text[..range.end + rel].chars().next_back();
+            let crlf = c == '\n' && prev == Some('\r');
+            let space_run = is_wseg_space(c) && prev.is_some_and(is_wseg_space);
+            if !crlf && !space_run {
+                end = range.end + rel;
+                break;
+            }
+        }
+    }
+    start..end
+}
+
+#[derive(Default)]
+struct ClauseWords {
+    range: Range<usize>,
+    boundaries: Vec<usize>,
+}
+
+impl ClauseWords {
+    fn is_word(&mut self, text: &str, range: &Range<usize>) -> bool {
+        let clause = clause_bounds(text, range);
+        if clause == *range && text[range.clone()].chars().all(text::is_simple_grapheme) {
+            return true;
+        }
+        if self.range != clause {
+            text::word_boundaries_into(&text[clause.clone()], &mut self.boundaries);
+            self.range = clause.clone();
+        }
+        let rel_start = range.start - clause.start;
+        let rel_end = range.end - clause.start;
+        self.boundaries.binary_search(&rel_start).is_ok() && self.boundaries.binary_search(&rel_end).is_ok()
+    }
+}
+
 fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, &ItemId, bool)) {
     let manifest = p.manifest();
     let roots = p.roots();
@@ -279,7 +368,7 @@ impl NameIndex {
     /// overlapping.
     pub fn find(&self, text: &str) -> Vec<NameMatch> {
         let Some(re) = &self.re else { return Vec::new() };
-        let mut words: Option<Vec<usize>> = None;
+        let mut words = ClauseWords::default();
         let mut out = Vec::new();
         let mut at = 0;
         if self.fold_need.needs_fold(text) {
@@ -288,11 +377,8 @@ impl NameIndex {
                 at = m.end();
                 let spelling = &self.spellings[m.as_str()];
                 let range = shadow.original(m.range());
-                if spelling.short {
-                    let words = words.get_or_insert_with(|| text::word_boundaries(text));
-                    if words.binary_search(&range.start).is_err() || words.binary_search(&range.end).is_err() {
-                        continue;
-                    }
+                if spelling.short && !words.is_word(text, &range) {
+                    continue;
                 }
                 out.push(NameMatch { range, names: spelling.names.clone() });
             }
@@ -301,11 +387,8 @@ impl NameIndex {
                 at = m.end();
                 let spelling = &self.spellings[m.as_str()];
                 let range = m.range();
-                if spelling.short {
-                    let words = words.get_or_insert_with(|| text::word_boundaries(text));
-                    if words.binary_search(&range.start).is_err() || words.binary_search(&range.end).is_err() {
-                        continue;
-                    }
+                if spelling.short && !words.is_word(text, &range) {
+                    continue;
                 }
                 out.push(NameMatch { range, names: spelling.names.clone() });
             }
@@ -507,5 +590,68 @@ mod tests {
         let need = FoldNeed::from_spellings(["蒼井空", "メロス", "K"]);
         assert!(!need.needs_fold("「本当に！」（１２３）？　メロスは走った。"));
         assert!(need.needs_fold("「Ｋ！」"));
+    }
+
+    #[test]
+    fn clause_word_boundaries_agree_with_full_paragraph() {
+        let samples = [
+            "　空は青空を見た。空気が澄む。「空！」太郎さんとKは空さんを待った。野だが居ない。",
+            "　黒い外套を羽織った清は、静かに青い空の下へ歩き出した。",
+            "「Ｋ」と「Ｍ」が、ＡとＢの間で話した。K's bag, K.M., 3.14、空と海。",
+            "　空　空　　空。「空」「空」『空』（空）！空？空。",
+            "　カ\u{3099}空、\u{3000}\u{3099}空、空\u{3099}。",
+            "空　\u{0301}　空",
+            "空 \u{0301} 空",
+            "a\r\nb\r\nc",
+            "a\r\u{0301}\nb",
+            "🇯🇵。🇯🇵🇺🇸。🇺🇸",
+            "空\u{200D}😀。😀\u{200D}空",
+            "葛\u{E0100}空。空\u{FE0F}。",
+            "「\u{3099}空」。「空\u{3099}」",
+            "ｶﾞ空、ﾊﾟ空。ア・イ・ウ。",
+            "1,000。2.5、3:4。a_b。don't、can't。",
+        ];
+        for s in samples {
+            let full = text::word_boundaries(s);
+            let mut cw = ClauseWords::default();
+            for (start, g) in text::graphemes(s) {
+                let end = start + g.len();
+                let expected = full.binary_search(&start).is_ok() && full.binary_search(&end).is_ok();
+                let got = cw.is_word(s, &(start..end));
+                assert_eq!(got, expected, "grapheme mismatch for {g:?} at {start}..{end} in {s:?}");
+            }
+            for (start, ch) in s.char_indices() {
+                let end = start + ch.len_utf8();
+                let expected = full.binary_search(&start).is_ok() && full.binary_search(&end).is_ok();
+                let got = cw.is_word(s, &(start..end));
+                assert_eq!(got, expected, "char mismatch for {ch:?} at {start}..{end} in {s:?}");
+            }
+        }
+        // Check every clause-break character between diverse neighbours.
+        let breaks = [
+            '。', '、', '「', '」', '『', '』', '（', '）', '【', '】', '〈', '〉', '《', '》', '！', '？',
+            '\u{3000}', ' ', '\t', '\n', '\r',
+        ];
+        let neighbours = ["空", "あ", "ア", "K", "1", "　", " ", "\r", "\n", "空\u{3099}", "😀"];
+        for &brk in &breaks {
+            assert!(is_clause_break(brk));
+            let mut s = String::new();
+            for &l in &neighbours {
+                for &r in &neighbours {
+                    s.clear();
+                    s.push_str(l);
+                    s.push(brk);
+                    s.push_str(r);
+                    let full = text::word_boundaries(&s);
+                    let mut cw = ClauseWords::default();
+                    for (start, g) in text::graphemes(&s) {
+                        let end = start + g.len();
+                        let expected = full.binary_search(&start).is_ok() && full.binary_search(&end).is_ok();
+                        let got = cw.is_word(&s, &(start..end));
+                        assert_eq!(got, expected, "mismatch for {g:?} at {start}..{end} in {s:?}");
+                    }
+                }
+            }
+        }
     }
 }
