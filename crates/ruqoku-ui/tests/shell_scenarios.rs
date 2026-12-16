@@ -2075,7 +2075,7 @@ fn open_documents_underline_names_as_the_pages_change(cx: &mut TestAppContext) {
     project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "乙")).unwrap());
     assert!(Arc::ptr_eq(&before, &index(cx)), "a change to no name page keeps the index, and what views found with it");
 
-    let names = PageNames { aliases: vec![Alias { text: "彼女".into(), reading: None }], ..PageNames::default() };
+    let names = PageNames { aliases: vec![Alias { text: "彼女".into(), ..Alias::default() }], ..PageNames::default() };
     let tokyo = std::slice::from_ref(&pages[0]);
     project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(tokyo, MetaChange::Names(names))).unwrap());
     cx.run_until_parked();
@@ -2223,7 +2223,8 @@ fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext)
     }
     let project = win.project(cx);
     let names = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&tokyo).unwrap().names.clone());
-    let alias = |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into) };
+    let alias =
+        |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into), ..Alias::default() };
 
     let reading = inspector.read_with(cx, |i, _| i.title_reading_input().clone());
     win.focus_input(cx, &reading);
@@ -7262,7 +7263,7 @@ fn card_cast(f: &Fixture) -> Vec<ItemId> {
     let (_, pages) = name_pages(f, &["東京", "広田", "先生"]);
     let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let tokyo = std::slice::from_ref(&pages[0]);
-    let alias = |text: &str| vec![Alias { text: text.into(), reading: None }];
+    let alias = |text: &str| vec![Alias { text: text.into(), ..Alias::default() }];
     let names = PageNames { reading: Some("とうきょう".into()), aliases: alias("トウキョウ"), ..PageNames::default() };
     p.set_meta(tokyo, MetaChange::Names(names)).unwrap();
     let names = PageNames { aliases: alias("先生"), ..PageNames::default() };
@@ -9204,7 +9205,7 @@ fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppCont
     assert_eq!(members(cx), [f.a.clone(), f.b.clone(), boy.clone()], "once it rests");
 
     let aliases =
-        PageNames { aliases: vec![Alias { text: "転校生".into(), reading: None }], ..PageNames::default() };
+        PageNames { aliases: vec![Alias { text: "転校生".into(), ..Alias::default() }], ..PageNames::default() };
     let girl_only = std::slice::from_ref(&girl);
     project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(girl_only, MetaChange::Names(aliases))).unwrap());
     project.update(cx, |m, cx| m.command(cx, |p| p.rename(&girl, "澪")).unwrap());

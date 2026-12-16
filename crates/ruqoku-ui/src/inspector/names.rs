@@ -115,9 +115,18 @@ impl Inspector {
         let Some(id) = self.names.of.clone() else { return };
         let Some(now) = self.project.read(cx).project().item(&id).map(|it| it.names.clone()) else { return };
         let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
-        let aliases =
-            self.names.aliases.iter().map(|a| Alias { text: value(&a.text), reading: Some(value(&a.reading)) });
-        let names = PageNames { off: now.off, reading: Some(value(&self.names.reading)), aliases: aliases.collect() };
+        let ruby = |i: usize| now.aliases.get(i).is_some_and(|a| a.ruby);
+        let aliases = self.names.aliases.iter().enumerate().map(|(i, a)| Alias {
+            text: value(&a.text),
+            reading: Some(value(&a.reading)),
+            ruby: ruby(i),
+        });
+        let names = PageNames {
+            off: now.off,
+            reading: Some(value(&self.names.reading)),
+            ruby: now.ruby,
+            aliases: aliases.collect(),
+        };
         let names = names.tidy();
         if names != now {
             self.set_meta(MetaChange::Names(names), cx);

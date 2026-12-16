@@ -53,7 +53,8 @@ fn write_names(root: &Path, lang: Lang) -> io::Result<()> {
     let mut folder = Item::new(ItemKind::Root, &lang.t("sample.names"), None, order::spread(1).remove(0));
     folder.recognise_names = true;
     write_new_item(root, &folder)?;
-    let alias = |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into) };
+    let alias =
+        |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into), ruby: false };
     let pages = [
         ("澪", "みお", vec![], "sample.mio_synopsis"),
         (
@@ -66,7 +67,7 @@ fn write_names(root: &Path, lang: Lang) -> io::Result<()> {
     ];
     for ((title, reading, aliases, synopsis), key) in pages.into_iter().zip(order::spread(3)) {
         let mut page = Item::new(ItemKind::Text, title, Some(folder.id.clone()), key);
-        page.names = PageNames { off: false, reading: Some(reading.into()), aliases };
+        page.names = PageNames { reading: Some(reading.into()), aliases, ..PageNames::default() };
         let dir = write_new_item(root, &page)?;
         fsx::write_atomic(&dir.join(TextKind::Synopsis.file_name()), lang.t(synopsis).as_bytes())?;
     }

@@ -235,14 +235,18 @@ pub struct PageNames {
     pub off: bool,
     /// How the title reads.
     pub reading: Option<String>,
+    /// The title's reading is written over it as ruby in the prose.
+    pub ruby: bool,
     pub aliases: Vec<Alias>,
 }
 
 /// Another name a page stands for, with how it reads.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Alias {
     pub text: String,
     pub reading: Option<String>,
+    /// The reading is written over the alias as ruby in the prose.
+    pub ruby: bool,
 }
 
 impl PageNames {
@@ -253,16 +257,18 @@ impl PageNames {
         for a in self.aliases {
             let text = a.text.trim();
             if !text.is_empty() && !aliases.iter().any(|b| b.text == text) {
-                aliases.push(Alias { text: text.to_string(), reading: trimmed(a.reading) });
+                aliases.push(Alias { text: text.to_string(), reading: trimmed(a.reading), ruby: a.ruby });
             }
         }
-        PageNames { off: self.off, reading: trimmed(self.reading), aliases }
+        PageNames { off: self.off, reading: trimmed(self.reading), ruby: self.ruby, aliases }
     }
 
     fn from_toml(t: &dyn toml_edit::TableLike) -> PageNames {
+        let ruby = |t: &dyn toml_edit::TableLike| t.get("ruby").and_then(|v| v.as_bool()).unwrap_or(false);
         let alias = |t: &dyn toml_edit::TableLike| {
             let text = t.get("text")?.as_str()?.to_string();
-            Some(Alias { text, reading: t.get("reading").and_then(|v| v.as_str()).map(str::to_string) })
+            let reading = t.get("reading").and_then(|v| v.as_str()).map(str::to_string);
+            Some(Alias { text, reading, ruby: ruby(t) })
         };
         let aliases = match t.get("aliases") {
             Some(TItem::ArrayOfTables(a)) => a.iter().filter_map(|t| alias(t)).collect(),
@@ -271,7 +277,7 @@ impl PageNames {
                 .into_iter()
                 .flatten()
                 .filter_map(|v| match v {
-                    toml_edit::Value::String(s) => Some(Alias { text: s.value().clone(), reading: None }),
+                    toml_edit::Value::String(s) => Some(Alias { text: s.value().clone(), ..Alias::default() }),
                     toml_edit::Value::InlineTable(t) => alias(t),
                     _ => None,
                 })
@@ -281,6 +287,7 @@ impl PageNames {
         PageNames {
             off: t.get("off").and_then(|v| v.as_bool()).unwrap_or(false),
             reading: t.get("reading").and_then(|v| v.as_str()).map(str::to_string),
+            ruby: ruby(t),
             aliases,
         }
         .tidy()
@@ -301,6 +308,11 @@ impl PageNames {
                 tbl.remove("reading");
             }
         }
+        if self.ruby {
+            tbl["ruby"] = value(true);
+        } else {
+            tbl.remove("ruby");
+        }
         if self.aliases.is_empty() {
             tbl.remove("aliases");
         } else {
@@ -312,6 +324,9 @@ impl PageNames {
                     t.insert("text", a.text.as_str().into());
                     if let Some(r) = &a.reading {
                         t.insert("reading", r.as_str().into());
+                    }
+                    if a.ruby {
+                        t.insert("ruby", true.into());
                     }
                     toml_edit::Value::InlineTable(t)
                 })

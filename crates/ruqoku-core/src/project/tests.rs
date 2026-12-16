@@ -145,11 +145,12 @@ fn names_round_trip_tidied_with_unknown_keys_kept() {
              { text = \"  \" }, { text = \"爺\", reading = \"\" }, 3]\n";
     let it = Item::from_toml(ItemId::parse("a").unwrap(), s).unwrap();
     assert!(it.recognise_names);
-    let alias = |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into) };
+    let alias =
+        |text: &str, reading: Option<&str>| Alias { text: text.into(), reading: reading.map(Into::into), ..Alias::default() };
     let tidy = PageNames {
-        off: false,
         reading: Some("えきちょう".into()),
         aliases: vec![alias("祖父", Some("そふ")), alias("おじいちゃん", None), alias("爺", None)],
+        ..PageNames::default()
     };
     assert_eq!(it.names, tidy);
     let out = it.to_toml();
@@ -692,6 +693,29 @@ fn name_pages_are_documents_below_a_marked_folder_outside_manuscript_and_trash()
 }
 
 #[test]
+fn a_names_ruby_switch_is_kept_in_item_toml() {
+    let s = "kind = \"text\"\ntitle = \"蒼穹\"\n[names]\nreading = \"そら\"\nruby = true\n\
+             aliases = [{ text = \"天\", reading = \"あま\", ruby = true }, { text = \"空\", reading = \"そら\" }]\n";
+    let it = Item::from_toml(ItemId::parse("a").unwrap(), s).unwrap();
+    let alias = |text: &str, ruby| Alias { text: text.into(), reading: Some(if ruby { "あま" } else { "そら" }.into()), ruby };
+    let names = PageNames {
+        reading: Some("そら".into()),
+        ruby: true,
+        aliases: vec![alias("天", true), alias("空", false)],
+        ..PageNames::default()
+    };
+    assert_eq!(it.names, names);
+    let out = it.to_toml();
+    assert_eq!(Item::from_toml(ItemId::parse("a").unwrap(), &out).unwrap().names, names, "{out}");
+    assert_eq!(out.matches("ruby = true").count(), 2, "only the names switched on say so: {out}");
+
+    let mut off = it;
+    off.names = PageNames { reading: Some("そら".into()), ..PageNames::default() };
+    let out = off.to_toml();
+    assert!(!out.contains("ruby"), "a switch left off writes nothing: {out}");
+}
+
+#[test]
 fn names_and_marks_are_written_tidied_and_undone() {
     let (_dir, mut p) = new_project(Template::Blank);
     let research = p.manifest().research.clone();
@@ -701,22 +725,22 @@ fn names_and_marks_are_written_tidied_and_undone() {
     mark(&mut p, &cast, true);
     assert_eq!(p.take_touched_items(), [cast.clone()]);
     let messy = PageNames {
-        off: false,
         reading: Some(" えきちょう ".into()),
         aliases: vec![
-            Alias { text: "祖父 ".into(), reading: Some("そふ".into()) },
-            Alias { text: "祖父".into(), reading: None },
-            Alias { text: "".into(), reading: Some("なし".into()) },
+            Alias { text: "祖父 ".into(), reading: Some("そふ".into()), ruby: true },
+            Alias { text: "祖父".into(), reading: None, ruby: false },
+            Alias { text: "".into(), reading: Some("なし".into()), ruby: false },
         ],
+        ..PageNames::default()
     };
     let revision = p.revision();
     p.set_meta(std::slice::from_ref(&page), MetaChange::Names(messy)).unwrap();
     assert!(p.revision() > revision);
     assert_eq!(p.take_touched_items(), [page.clone()]);
     let tidy = PageNames {
-        off: false,
         reading: Some("えきちょう".into()),
-        aliases: vec![Alias { text: "祖父".into(), reading: Some("そふ".into()) }],
+        aliases: vec![Alias { text: "祖父".into(), reading: Some("そふ".into()), ruby: true }],
+        ..PageNames::default()
     };
     let q = reopen(&p);
     assert_eq!(q.item(&page).unwrap().names, tidy);

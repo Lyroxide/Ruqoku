@@ -1951,7 +1951,7 @@ impl Cast {
     fn page(&mut self, title: &str, aliases: &[&str]) -> ItemId {
         use ruqoku_core::project::{Alias, ItemKind, MetaChange, PageNames, Place};
         let id = self.project.create_item(ItemKind::Text, title, Place::LastIn(self.folder.clone())).unwrap();
-        let aliases = aliases.iter().map(|a| Alias { text: (*a).into(), reading: None }).collect();
+        let aliases = aliases.iter().map(|a| Alias { text: (*a).into(), ..Alias::default() }).collect();
         let names = PageNames { aliases, ..PageNames::default() };
         self.project.set_meta(std::slice::from_ref(&id), MetaChange::Names(names)).unwrap();
         id

@@ -43,8 +43,8 @@ fn main() {
         (world, "東京", "とうきょう", vec![]),
     ] {
         let page = p.create_item(ItemKind::Text, title, Place::LastIn(root.clone())).unwrap();
-        let aliases = aliases.into_iter().map(|(t, r)| Alias { text: t.into(), reading: Some(r.into()) }).collect();
-        let names = PageNames { off: false, reading: Some(reading.into()), aliases };
+        let aliases = aliases.into_iter().map(|(t, r)| Alias { text: t.into(), reading: Some(r.into()), ruby: false }).collect();
+        let names = PageNames { reading: Some(reading.into()), aliases, ..PageNames::default() };
         p.set_meta(std::slice::from_ref(&page), MetaChange::Names(names)).unwrap();
         pages.push(page);
     }

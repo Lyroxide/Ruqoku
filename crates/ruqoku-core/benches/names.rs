@@ -105,24 +105,24 @@ fn build_project(dir: &std::path::Path) -> (Project, Vec<String>) {
         if i < SHORT_NAMES.len() {
             let full = format!("{s}{}", SHORT_NAMES[i].0);
             let full_r = format!("{sr}{}", SHORT_NAMES[i].1);
-            aliases.push(Alias { text: full.clone(), reading: Some(full_r) });
+            aliases.push(Alias { text: full.clone(), reading: Some(full_r), ruby: false });
             cast_names.push(full);
         } else if i % 3 == 0 {
             let (t, tr) = TITLES[i % TITLES.len()];
             let nick = format!("{s}{t}");
-            aliases.push(Alias { text: nick.clone(), reading: Some(format!("{sr}{tr}")) });
+            aliases.push(Alias { text: nick.clone(), reading: Some(format!("{sr}{tr}")), ruby: false });
             cast_names.push(nick);
         } else if i % 3 == 1 {
-            aliases.push(Alias { text: s.to_string(), reading: Some(sr.to_string()) });
+            aliases.push(Alias { text: s.to_string(), reading: Some(sr.to_string()), ruby: false });
             cast_names.push(s.to_string());
         } else {
             let alt = format!("{g}{}", (i % 9) + 1);
-            aliases.push(Alias { text: alt.clone(), reading: None });
+            aliases.push(Alias { text: alt.clone(), reading: None, ruby: false });
             cast_names.push(alt);
         }
         cast_names.push(title.clone());
         let id = p.create_item(ItemKind::Text, &title, Place::LastIn(cast.clone())).unwrap();
-        let names = PageNames { off: false, reading: Some(reading), aliases };
+        let names = PageNames { reading: Some(reading), aliases, ..PageNames::default() };
         p.set_meta(std::slice::from_ref(&id), MetaChange::Names(names)).unwrap();
     }
     p.queue().flush(Duration::from_secs(60)).unwrap();

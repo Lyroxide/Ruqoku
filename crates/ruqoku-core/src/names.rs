@@ -27,9 +27,19 @@ use crate::text;
 pub struct Name {
     pub text: String,
     pub reading: Option<String>,
+    /// The reading is written over the name as ruby in the prose.
+    pub ruby: bool,
     pub page: ItemId,
     /// The page's title, rather than one of its aliases.
     pub is_title: bool,
+}
+
+impl Name {
+    /// The ruby the name is written with: its reading over the whole
+    /// name, when the writer asked for it and gave one.
+    pub fn canonical_ruby(&self) -> Option<&str> {
+        self.reading.as_deref().filter(|_| self.ruby)
+    }
 }
 
 /// A name found in a paragraph.
@@ -213,7 +223,9 @@ impl ClauseWords {
     }
 }
 
-fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, &ItemId, bool)) {
+/// Calls `emit` with each name's text, reading, ruby switch, page and
+/// whether it is the title.
+fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, bool, &ItemId, bool)) {
     let manifest = p.manifest();
     let roots = p.roots();
     let mut stack: Vec<(&ItemId, bool)> = Vec::new();
@@ -229,13 +241,13 @@ fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, &ItemId, bo
                 let title = it.title.trim();
                 if it.names.aliases.is_empty() {
                     if !title.is_empty() {
-                        emit(title, it.names.reading.as_deref(), &it.id, true);
+                        emit(title, it.names.reading.as_deref(), it.names.ruby, &it.id, true);
                     }
                 } else {
                     seen.clear();
                     if !title.is_empty() {
                         seen.push(fold_cow(title));
-                        emit(title, it.names.reading.as_deref(), &it.id, true);
+                        emit(title, it.names.reading.as_deref(), it.names.ruby, &it.id, true);
                     }
                     for a in &it.names.aliases {
                         let text = a.text.as_str();
@@ -245,7 +257,7 @@ fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, &ItemId, bo
                         let folded = fold_cow(text);
                         if !seen.iter().any(|s| s.as_ref() == folded.as_ref()) {
                             seen.push(folded);
-                            emit(text, a.reading.as_deref(), &it.id, false);
+                            emit(text, a.reading.as_deref(), a.ruby, &it.id, false);
                         }
                     }
                 }
@@ -260,9 +272,10 @@ fn visit_names(p: &Project, mut emit: impl FnMut(&str, Option<&str>, &ItemId, bo
     }
 }
 
-fn hash_entry(h: &mut DefaultHasher, text: &str, reading: Option<&str>, page: &ItemId, is_title: bool) {
+fn hash_entry(h: &mut DefaultHasher, text: &str, reading: Option<&str>, ruby: bool, page: &ItemId, is_title: bool) {
     text.hash(h);
     reading.hash(h);
+    ruby.hash(h);
     page.hash(h);
     is_title.hash(h);
 }
@@ -270,8 +283,8 @@ fn hash_entry(h: &mut DefaultHasher, text: &str, reading: Option<&str>, page: &I
 fn stamp_of_project(p: &Project) -> u64 {
     let mut h = DefaultHasher::new();
     let mut count = 0usize;
-    visit_names(p, |text, reading, page, is_title| {
-        hash_entry(&mut h, text, reading, page, is_title);
+    visit_names(p, |text, reading, ruby, page, is_title| {
+        hash_entry(&mut h, text, reading, ruby, page, is_title);
         count += 1;
     });
     count.hash(&mut h);
@@ -281,11 +294,12 @@ fn stamp_of_project(p: &Project) -> u64 {
 fn collect_names_and_stamp(p: &Project) -> (Vec<Name>, u64) {
     let mut names = Vec::new();
     let mut h = DefaultHasher::new();
-    visit_names(p, |text, reading, page, is_title| {
-        hash_entry(&mut h, text, reading, page, is_title);
+    visit_names(p, |text, reading, ruby, page, is_title| {
+        hash_entry(&mut h, text, reading, ruby, page, is_title);
         names.push(Name {
             text: text.to_string(),
             reading: reading.map(str::to_string),
+            ruby,
             page: page.clone(),
             is_title,
         });
@@ -423,9 +437,11 @@ mod tests {
 
         fn page(&mut self, title: &str, reading: Option<&str>, aliases: &[(&str, Option<&str>)]) -> ItemId {
             let id = self.p.create_item(ItemKind::Text, title, Place::LastIn(self.folder.clone())).unwrap();
-            let aliases =
-                aliases.iter().map(|(t, r)| Alias { text: (*t).into(), reading: r.map(Into::into) }).collect();
-            let names = PageNames { off: false, reading: reading.map(Into::into), aliases };
+            let aliases = aliases
+                .iter()
+                .map(|(t, r)| Alias { text: (*t).into(), reading: r.map(Into::into), ..Alias::default() })
+                .collect();
+            let names = PageNames { reading: reading.map(Into::into), aliases, ..PageNames::default() };
             self.p.set_meta(std::slice::from_ref(&id), MetaChange::Names(names)).unwrap();
             id
         }
@@ -510,7 +526,7 @@ mod tests {
         c.p.undo().unwrap().unwrap();
         assert_eq!((names(&c), c.index().stamp()), (vec!["澪".to_string()], before));
 
-        let off = PageNames { off: true, reading: Some("みお".into()), aliases: Vec::new() };
+        let off = PageNames { off: true, reading: Some("みお".into()), ..PageNames::default() };
         c.p.set_meta(std::slice::from_ref(&mio), MetaChange::Names(off)).unwrap();
         assert!(names(&c).is_empty(), "a page switched off");
         c.p.undo().unwrap().unwrap();
@@ -545,6 +561,27 @@ mod tests {
         assert_eq!(by("えき"), ["駅長"]);
         assert!(by("ゆ").is_empty());
         assert_eq!(by("").len(), 5);
+    }
+
+    #[test]
+    fn a_name_has_ruby_only_with_its_switch_on_and_a_reading() {
+        let mut c = Cast::new();
+        let sky = c.page("蒼穹", Some("そら"), &[("天", Some("あま")), ("ソラ", None)]);
+        let index = c.index();
+        fn ruby(index: &NameIndex) -> Vec<Option<&str>> {
+            index.names().iter().map(Name::canonical_ruby).collect()
+        }
+        assert_eq!(ruby(&index), [None, None, None], "the switches start off");
+
+        let aliases = vec![
+            Alias { text: "天".into(), reading: Some("あま".into()), ruby: true },
+            Alias { text: "ソラ".into(), reading: None, ruby: true },
+        ];
+        let names = PageNames { reading: Some("そら".into()), ruby: true, aliases, ..PageNames::default() };
+        c.p.set_meta(std::slice::from_ref(&sky), MetaChange::Names(names)).unwrap();
+        let switched = c.index();
+        assert_eq!(ruby(&switched), [Some("そら"), Some("あま"), None], "a name with no reading has none");
+        assert_ne!(switched.stamp(), index.stamp(), "the views see the change");
     }
 
     #[test]
