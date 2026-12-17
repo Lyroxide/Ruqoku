@@ -6,7 +6,6 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BIN="$ROOT/target/debug/ruqoku"
 RUN=${RUQOKU_TRY_DIR:-${TMPDIR:-/tmp}/ruqoku-try-$(id -u)}
-WORKSPACE=${RUQOKU_TRY_WORKSPACE:-4}
 SIZE=${RUQOKU_TRY_SIZE:-1520x990}
 SAMPLE="$RUN/projects/サンプル"
 
@@ -23,8 +22,8 @@ usage: scripts/app <command>
                              no project argument (use --fresh for first run).
   key KEY...                 send keys, each one like ctrl+s, ctrl+shift+t,
                              Return, End, a
-  paste TEXT                 paste TEXT through the clipboard, which is
-                             restored afterwards (IME input is not simulated)
+  paste TEXT                 requires RUQOKU_TRY_CLIPBOARD=1; temporarily
+                             replaces the shared clipboard (text only)
   shot [file]                screenshot the window, by default to $RUN/shot.png.
                              It captures the window itself, so other windows
                              on the workspace never show in it
@@ -33,8 +32,8 @@ usage: scripts/app <command>
   dir                        print the folder holding settings, state and the
                              sample project
 
-The app runs on Hyprland workspace $WORKSPACE (RUQOKU_TRY_WORKSPACE), so it
-never takes focus, and floats at ${SIZE/x/ by } (RUQOKU_TRY_SIZE). start
+The app opens silently on Hyprland's hidden special:ruqoku-test workspace
+(RUQOKU_TRY_WORKSPACE) and floats at ${SIZE/x/ by } (RUQOKU_TRY_SIZE). start
 refuses a binary older than the sources unless given --stale: run
 cargo test --workspace first, which links it.
 EOF
@@ -55,7 +54,7 @@ need_hyprland() {
         || die "this needs a Hyprland session, for hyprctl."
 }
 
-# The window's position and size as grim wants them, or nothing while it has none.
+# Report the actual window geometry after startup.
 geometry() {
     hyprctl clients -j | python3 -c '
 import json, sys
@@ -63,16 +62,6 @@ for c in json.load(sys.stdin):
     if c["pid"] == int(sys.argv[1]):
         print("%d,%d %dx%d" % (*c["at"], *c["size"]))
         break' "$1" || true
-}
-
-# The window's ext-foreign-toplevel identifier, which grim -T takes.
-toplevel() {
-    hyprctl clients -j | python3 -c '
-import json, sys
-for c in json.load(sys.stdin):
-    if c["pid"] == int(sys.argv[1]):
-        print(c["stableId"])
-        break' "$1"
 }
 
 dispatch() {
@@ -83,6 +72,10 @@ dispatch() {
 
 send_key() {
     local p=$1 spec=$2 mods="" key
+    case ${spec,,} in
+        ctrl+c|ctrl+x|ctrl+v|ctrl+shift+v|ctrl+insert|shift+insert|shift+delete)
+            need_clipboard ;;
+    esac
     key=${spec##*+}
     if [[ $spec == *+* ]]; then
         mods=${spec%+*}
@@ -91,6 +84,11 @@ send_key() {
     fi
     dispatch "hl.dsp.send_shortcut({ mods = \"$mods\", key = \"$key\", window = \"pid:$p\" })"
     sleep 0.15
+}
+
+need_clipboard() {
+    [[ ${RUQOKU_TRY_CLIPBOARD:-} == 1 ]] \
+        || die "Hyprland workspaces share the clipboard. Set RUQOKU_TRY_CLIPBOARD=1 to allow clipboard tests."
 }
 
 stale_source() {
@@ -128,23 +126,9 @@ start() {
         fi
         project=$SAMPLE
     fi
-    RUQOKU_CONFIG_DIR="$RUN/config" RUQOKU_STATE_DIR="$RUN/state" RUQOKU_LOG=${RUQOKU_LOG:-info} \
-        RUQOKU_DOCUMENTS_DIR="$RUN/projects" setsid "$BIN" ${project:+"$project"} >"$RUN/app.log" 2>&1 </dev/null &
-    local p=$!
+    local p
+    p=$(python3 "$ROOT/scripts/hyprland.py" launch "$RUN" "$BIN" "$SIZE" "$project")
     echo "$p" >"$RUN/pid"
-
-    local geom=""
-    for _ in $(seq 1 80); do
-        [[ -d /proc/$p ]] || { tail -20 "$RUN/app.log" >&2; die "the app exited during startup. Its log is above."; }
-        geom=$(geometry "$p")
-        [[ -n $geom ]] && break
-        sleep 0.25
-    done
-    [[ -n $geom ]] || die "no window appeared within 20 seconds. See scripts/app log."
-    dispatch "hl.dsp.window.move({ workspace = \"$WORKSPACE\", follow = false, window = \"pid:$p\" })"
-    dispatch "hl.dsp.window.float({ action = \"enable\", window = \"pid:$p\" })"
-    dispatch "hl.dsp.window.alter_zorder({ mode = \"top\", window = \"pid:$p\" })"
-    dispatch "hl.dsp.window.resize({ x = ${SIZE%x*}, y = ${SIZE#*x}, window = \"pid:$p\" })"
     sleep 1.5
     echo "pid $p, project $project, window $(geometry "$p")"
 }
@@ -174,26 +158,35 @@ case $cmd in
         ;;
     paste)
         need_hyprland
+        need_clipboard
         p=$(need_pid)
         (($#)) || die "paste needs the text"
-        saved=$(mktemp)
-        had=0
-        wl-paste -n >"$saved" 2>/dev/null && had=1
-        printf '%s' "$*" | wl-copy
+        tmp=$(mktemp -d)
+        replaced=0
+        restore_clipboard() {
+            # Leave anything copied by the user during the test alone.
+            if ((replaced)) && wl-paste -n -t text 2>/dev/null | cmp -s - "$tmp/text"; then
+                if [[ -f $tmp/saved ]]; then wl-copy <"$tmp/saved"; else wl-copy --clear; fi
+            fi
+            rm -f "$tmp/saved" "$tmp/text"
+            rmdir "$tmp"
+        }
+        trap restore_clipboard EXIT
+        if [[ -n $(wl-paste --list-types 2>/dev/null) ]]; then
+            wl-paste -n -t text >"$tmp/saved" || die "won't replace a non-text clipboard"
+        fi
+        printf '%s' "$*" >"$tmp/text"
+        wl-copy -t text/plain <"$tmp/text"
+        replaced=1
         sleep 0.1
         send_key "$p" ctrl+v
         sleep 0.2
-        if ((had)); then wl-copy <"$saved"; else wl-copy --clear; fi
-        rm -f "$saved"
         ;;
     shot)
         need_hyprland
         p=$(need_pid)
         out=${1:-$RUN/shot.png}
-        sleep 0.3
-        id=$(toplevel "$p")
-        [[ -n $id ]] || die "the app has no window to capture"
-        grim -T "$id" "$out"
+        python3 "$ROOT/scripts/hyprland.py" shot "$p" "$out"
         echo "$out"
         ;;
     log) tail -n "${1:-30}" "$RUN/app.log" | sed 's/\x1b\[[0-9;]*m//g' ;;
