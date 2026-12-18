@@ -620,7 +620,12 @@ impl Inspector {
             ProjectEvent::Loaded(..) | ProjectEvent::BatchLoaded(..) => cx.notify(),
             ProjectEvent::CommentsChanged(id) if self.one() == Some(id) => self.load_comments(window, cx),
             ProjectEvent::SnapshotTaken(id, _) if self.one() == Some(id) => self.list_snapshots(window, cx),
-            ProjectEvent::ThumbnailDone(id) | ProjectEvent::PictureChanged(id) if self.one() == Some(id) => cx.notify(),
+            ProjectEvent::ThumbnailDone(id) | ProjectEvent::PictureChanged(id)
+                if self.one() == Some(id)
+                    || self.comments.list.iter().any(|cm| matches!(&cm.kind, ruqoku_core::comments::Kind::Illustration(image) if image == id)) =>
+            {
+                cx.notify();
+            }
             _ => {}
         }
     }

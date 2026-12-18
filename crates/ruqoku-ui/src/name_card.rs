@@ -348,6 +348,7 @@ impl NameCard {
             Kind::Foreshadowing { .. } => lang.t("comment.kind_foreshadowing"),
             Kind::Revision { .. } => lang.t("comment.kind_revision"),
             Kind::Link(_) => lang.t("inspector.link"),
+            Kind::Illustration(_) => lang.t("illustration.kind"),
         };
         let place = [Some(kind), state, Some(end.title.clone())].into_iter().flatten().collect::<Vec<_>>().join("　");
         let body = (!note.body.is_empty()).then(|| say("body", note.body.clone()).ui_body().line_clamp(6));

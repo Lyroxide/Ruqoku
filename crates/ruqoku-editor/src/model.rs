@@ -5,7 +5,7 @@ use gpui_kit::{Context, EventEmitter};
 
 use ruqoku_core::assists::AssistConfig;
 use ruqoku_core::buffer::{Buffer, Delta};
-use ruqoku_core::comments::{self, Comment, Kind};
+use ruqoku_core::comments::{self, Comment, CommentHistory, Kind};
 use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::history::Sequence;
 use ruqoku_core::project::ItemId;
@@ -46,6 +46,7 @@ pub struct DocModel {
     buffer: Buffer,
     config: DocConfig,
     comments: Vec<Comment>,
+    comment_history: CommentHistory,
     watch_from: Option<FirstEditWatch>,
     last_delta: Option<Arc<Delta>>,
 }
@@ -81,6 +82,7 @@ impl DocModel {
             buffer: Buffer::new(doc, read_only, sequence),
             config,
             comments: Vec::new(),
+            comment_history: CommentHistory::default(),
             watch_from: None,
             last_delta: None,
         }
@@ -104,6 +106,7 @@ impl DocModel {
         comments::sort_comments(&mut list);
         if self.comments != list {
             self.comments = list;
+            self.comment_history = CommentHistory::default();
             cx.notify();
         }
     }
@@ -242,6 +245,7 @@ impl DocModel {
     /// Replaces the text from outside its own editing — a split, a merge,
     /// a restored snapshot, a reload — with a fresh history.
     pub fn reset(&mut self, doc: Document, cx: &mut Context<Self>) {
+        self.comment_history = CommentHistory::default();
         self.apply(false, cx, |b| b.reset(doc));
     }
 
@@ -284,7 +288,7 @@ impl DocModel {
         if let Some(d) = &delta {
             self.last_delta = Some(d.clone());
             let comments_moved = if writing {
-                comments::map_through_delta(&mut self.comments, d, self.buffer.doc())
+                self.comment_history.map_through_delta(&mut self.comments, d, self.buffer.doc())
             } else {
                 comments::reanchor_comments(&mut self.comments, self.buffer.doc())
             };

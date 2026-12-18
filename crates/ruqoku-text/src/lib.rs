@@ -1,5 +1,7 @@
 pub mod fonts;
 pub mod layout;
+pub mod pdf;
+pub mod proof;
 pub mod shaping;
 
 pub use fonts::{

@@ -3649,14 +3649,14 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
 
     in_settings(cx);
     record(cx, Recording::Add(row(split)));
-    sw.press(cx, "f8");
-    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f8"]);
+    sw.press(cx, "f10");
+    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f10"]);
     let (reset, cancel) = cx.update(|cx| (cx.t("shortcuts.reset_all"), cx.t("common.cancel")));
     sw.with(cx, |w, cx| editor.update(cx, |e, cx| e.reset_all(w, cx)));
     cx.run_until_parked();
     cx.simulate_prompt_answer(&cancel);
     cx.run_until_parked();
-    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f8"]);
+    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f10"]);
     sw.with(cx, |w, cx| editor.update(cx, |e, cx| e.reset_all(w, cx)));
     cx.run_until_parked();
     cx.simulate_prompt_answer(&reset);
@@ -11522,6 +11522,215 @@ fn image_items_open_in_the_viewer_and_come_back(cx: &mut TestAppContext) {
     assert!(win.shown(cx, "image-picture"), "the workspace shows the picture again");
     let view = win.image_view(cx, 0);
     assert_eq!(view.read_with(cx, |v, _| v.summary())[1], "3 × 2", "turning is for viewing only");
+    win.close(cx);
+}
+
+fn preview_pages(cx: &mut TestAppContext, win: &Win) -> usize {
+    win.press(cx, "f8");
+    win.settle(cx);
+    let pages = win.ws.read_with(cx, |ws, cx| ws.export_dialog().unwrap().read(cx).page_count());
+    win.press(cx, "escape");
+    win.settle(cx);
+    pages
+}
+
+#[gpui::test]
+fn a_repaired_comments_file_restores_the_plate_to_the_open_document_and_preview(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::{self, Comment, Kind};
+    setup(cx);
+    let f = fixture();
+    let path = text_path(&f, &f.a).with_file_name("comments.toml");
+    fs::write(&path, "[[comments").unwrap();
+    let win = open(cx, &f.root);
+    let image = f._dir.path().join("地図.png");
+    fs::write(&image, png(3, 2)).unwrap();
+    let id = win.import_images(cx, vec![image], false).remove(0);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    let doc = win.doc(cx, 0);
+    assert_eq!(preview_pages(cx, &win), 0, "unknown illustrations block printing");
+    let plate = doc.read_with(cx, |m, _| {
+        let at = m.doc().end();
+        Comment::new(m.doc(), at..at, Kind::Illustration(id), "地図".into())
+    });
+    fs::write(&path, comments::to_toml(std::slice::from_ref(&plate))).unwrap();
+    outside(cx, &win, &[path]);
+    assert_eq!(doc.read_with(cx, |m, _| m.comments().to_vec()), [plate]);
+    assert_eq!(preview_pages(cx, &win), 2, "the repaired page and illustration both print");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn adding_a_note_does_not_bypass_an_unreadable_illustration_conflict(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::Kind;
+    setup(cx);
+    let f = fixture();
+    let path = text_path(&f, &f.a).with_file_name("comments.toml");
+    fs::write(&path, "[[comments").unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    win.doc(cx, 0).update(cx, |m, cx| {
+        let at = m.doc().start();
+        m.add_comment(at..at, Kind::REVISION, "見直す".into(), cx);
+    });
+    flush(cx, &win);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path.clone()]);
+    assert_eq!(preview_pages(cx, &win), 0, "the new note has not replaced the damaged file");
+    win.ws(cx, |ws, _, cx| ws.resolve_conflict(path, true, cx));
+    win.flush(cx);
+    assert_eq!(preview_pages(cx, &win), 1, "Keep mine accepts the local notes for export");
+    win.close(cx);
+}
+
+fn illustrated_document(cx: &mut TestAppContext) -> (Fixture, Win, ItemId) {
+    use ruqoku_ui::actions::InsertIllustration;
+    let (f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let map = dir.path().join("地図.png");
+    fs::write(&map, png(3, 2)).unwrap();
+    let id = win.import_images(cx, vec![map], false).remove(0);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(InsertIllustration), cx));
+    win.settle(cx);
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().cloned().unwrap());
+    finder.read_with(cx, |f, _| {
+        assert_eq!(f.kind(), FinderKind::Illustrations);
+        assert_eq!(f.rows().len(), 1);
+        assert_eq!(f.rows()[0][0], "地図");
+    });
+    win.press(cx, "enter");
+    win.settle(cx);
+    (f, win, id)
+}
+
+#[gpui::test]
+fn an_illustration_can_be_placed_and_removed_without_changing_prose_or_the_image(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::Kind;
+    use ruqoku_core::workspace::InspectorTab;
+    let (_f, win, id) = illustrated_document(cx);
+    let model = win.doc(cx, 0);
+    model.read_with(cx, |m, _| {
+        let note = &m.comments()[0];
+        assert_eq!(note.kind, Kind::Illustration(id.clone()));
+        assert_eq!(note.body, "地図");
+        assert_eq!(note.start, m.doc().end());
+        assert_eq!(m.doc().plain_text(), "一二三");
+    });
+    win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx)));
+    win.settle(cx);
+    win.click_on(cx, "kind-filter-Illustrations");
+    win.settle(cx);
+    assert!(!win.shown(cx, "comment-resolve-0"));
+    assert!(!win.shown(cx, "comment-switch-0"));
+    win.click_on(cx, "comment-delete-0");
+    win.settle(cx);
+    assert!(model.read_with(cx, |m, _| m.comments().is_empty()));
+    assert!(win.project(cx).read_with(cx, |m, _| m.project().image_source(&id).is_some()));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_render_preview_pages_right_to_left_and_returns_to_the_same_caret(cx: &mut TestAppContext) {
+    use ruqoku_core::export::Scope;
+    let (_f, win, _) = illustrated_document(cx);
+    let dialog = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned());
+    let caret = win.caret(cx, 0);
+    win.press(cx, "f8");
+    win.settle(cx);
+    let preview = dialog(cx).expect("F8 shows the typeset document");
+    preview.read_with(cx, |d, _| {
+        assert_eq!(d.choice().scope, Scope::Document);
+        assert_eq!(d.page_count(), 2, "one page of prose and the illustration");
+        assert_eq!(d.page(), 0);
+        assert!(d.names().unwrap()[0].ends_with(".pdf"));
+    });
+    for (key, page) in [("left", 1), ("left", 1), ("right", 0), ("pagedown", 1), ("pageup", 0)] {
+        win.press(cx, key);
+        win.settle(cx);
+        assert_eq!(preview.read_with(cx, |d, _| d.page()), page, "{key}");
+    }
+    win.press(cx, "f8");
+    win.settle(cx);
+    assert!(dialog(cx).is_none() && win.editor_focused(cx, 0));
+    assert_eq!(win.caret(cx, 0), caret);
+    win.press(cx, "enter");
+    win.type_text(cx, "続き");
+    win.press(cx, "f8");
+    win.settle(cx);
+    assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.page_count()), 3, "live text after the plate");
+    assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.page()), 2, "opens at the caret after the plate");
+    win.press(cx, "right");
+    win.press(cx, "up");
+    win.settle(cx);
+    let (layout, page) = dialog(cx).unwrap().read_with(cx, |d, _| (d.layout(), d.page()));
+    assert_eq!(layout, ruqoku_core::book::Layout::Manuscript);
+    assert_eq!(page, 1, "changing the layout keeps the same illustration in view");
+    win.press(cx, "ctrl-tab");
+    win.settle(cx);
+    assert!(dialog(cx).unwrap().read_with(cx, |d, _| d.names().unwrap()[0].ends_with(".epub")));
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(dialog(cx).is_none() && win.editor_focused(cx, 0));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_export_dialog_writes_illustrated_print_and_book_files(cx: &mut TestAppContext) {
+    use ruqoku_core::book::Layout;
+    use ruqoku_core::export::Scope;
+    use ruqoku_ui::export_dialog::Format;
+    let (_f, win, _) = illustrated_document(cx);
+    win.press(cx, "enter");
+    win.type_text(cx, "続き");
+    let out = tempfile::TempDir::new().unwrap();
+    let dialog = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned());
+    for (format, extension) in [(Format::Pdf, ".pdf"), (Format::Epub, ".epub"), (Format::Docx, ".docx")] {
+        win.press(cx, "ctrl-shift-e");
+        win.settle(cx);
+        let export = dialog(cx).unwrap();
+        export.update(cx, |d, cx| {
+            assert_eq!(d.choice().scope, Scope::Manuscript);
+            assert!(d.names().unwrap().iter().all(|name| name.ends_with(".txt")));
+            d.set_scope(Scope::Document, cx);
+            d.set_format(format, cx);
+            if format == Format::Pdf {
+                d.set_layout(Layout::Manuscript, cx);
+            }
+        });
+        win.settle(cx);
+        let names = export.read_with(cx, |d, _| d.names().expect("files ready"));
+        assert_eq!(names.len(), 1);
+        assert!(names[0].ends_with(extension));
+        let pages = export.read_with(cx, |d, _| d.page_count());
+        assert_eq!(pages, if format == Format::Pdf { 3 } else { 0 });
+        let dir = out.path().to_path_buf();
+        win.press(cx, "enter");
+        cx.simulate_path_prompt_response(move |_| Some(vec![dir]));
+        win.settle(cx);
+        assert!(dialog(cx).is_none());
+        let bytes = fs::read(out.path().join(&names[0])).unwrap();
+        let contains = |s: &[u8]| bytes.windows(s.len()).any(|w| w == s);
+        match format {
+            Format::Pdf => {
+                assert!(bytes.starts_with(b"%PDF-") && contains(b"/Subtype /Image"));
+                assert!(contains(format!("/Count {pages}").as_bytes()), "every preview page went to print");
+            }
+            Format::Epub => {
+                assert!(bytes.starts_with(b"PK") && contains(b"EPUB/package.opf"));
+                assert!(contains(b"EPUB/i2.png"), "the illustration comes after the first section");
+            }
+            Format::Docx => {
+                assert!(bytes.starts_with(b"PK") && contains(b"word/document.xml"));
+                assert!(contains(b"word/media/i1.png"));
+            }
+            Format::Text => unreachable!(),
+        }
+    }
     win.close(cx);
 }
 

@@ -12,6 +12,9 @@ workspace = true
 
 [dependencies]
 ruqoku-core.workspace = true
+pdf-writer.workspace = true
+subsetter.workspace = true
+miniz_oxide.workspace = true
 harfrust.workspace = true
 read-fonts.workspace = true
 write-fonts.workspace = true

@@ -157,6 +157,7 @@ pub struct Workspace {
     templates: Option<(Entity<crate::templates::Dialog>, Subscription)>,
     import: Option<PendingImport>,
     export: Option<(Entity<ExportDialog>, Subscription)>,
+    print_layout: ruqoku_core::book::Layout,
     notices: Entity<Notices>,
     chooser: Option<(Entity<Chooser>, Subscription)>,
     stats: Option<(Entity<StatsPopover>, Subscription)>,
@@ -324,6 +325,7 @@ impl Workspace {
             templates: None,
             import: None,
             export: None,
+            print_layout: Default::default(),
             notices,
             chooser: None,
             stats: None,
@@ -1499,6 +1501,7 @@ impl Workspace {
                     }
                 }
                 FinderEvent::Insert(name) => ws.insert_name(name, window, cx),
+                FinderEvent::Chosen(id) if kind == FinderKind::Illustrations => ws.insert_illustration(id, cx),
                 FinderEvent::Chosen(folder) => ws.make_name_page(folder, window, cx),
                 FinderEvent::Link(target) => ws.make_link(target, cx),
                 FinderEvent::Dismissed => ws.drop_new_link(cx),

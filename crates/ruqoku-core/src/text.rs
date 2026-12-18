@@ -3,11 +3,15 @@
 //! Grapheme boundaries come from one place (ICU4X) so that the document
 //! model, counting and the text engine always agree on what a character is.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use icu_properties::props::{BinaryProperty, Emoji, EmojiPresentation, Script};
 use icu_properties::{CodePointMapData, CodePointSetData};
 use icu_segmenter::{GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, WordSegmenter, WordSegmenterBorrowed};
+
+use crate::doc::Span;
+use crate::settings::Tcy;
 
 pub const FULLWIDTH_SPACE: char = '\u{3000}';
 pub const BAR: char = '｜';
@@ -42,6 +46,53 @@ pub fn grapheme_boundaries(s: &str) -> Vec<usize> {
     }
     out.push(s.len());
     out
+}
+
+/// Tate-chu-yoko candidates, in grapheme indices. Only whole runs of ASCII
+/// digits or !? surrounded by non-alphanumerics turn horizontally. The
+/// entire run must be plain or inside the same ruby or emphasis span.
+pub fn tcy_groups(s: &str, bounds: &[usize], tcy: Tcy, spans: &[Span]) -> Vec<Range<usize>> {
+    let max = match tcy {
+        Tcy::Off => return Vec::new(),
+        Tcy::TwoDigits => 2,
+        Tcy::UpToThreeDigits => 3,
+    };
+    let ascii = |i: usize| match &s.as_bytes()[bounds[i]..bounds[i + 1]] {
+        [b] => *b,
+        _ => 0,
+    };
+    let class = |i| match ascii(i) {
+        b'0'..=b'9' => Some(true),
+        b'!' | b'?' => Some(false),
+        _ => None,
+    };
+    let n = bounds.len() - 1;
+    let same_span = |start, end| {
+        let first = spans.partition_point(|span| span.end <= start);
+        spans.get(first).is_none_or(|span| span.start >= end || (span.start <= start && end <= span.end))
+    };
+    let mut groups = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let Some(digits) = class(i) else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + 1;
+        while j < n && class(j) == Some(digits) {
+            j += 1;
+        }
+        let limit = if digits { max } else { 2 };
+        if (2..=limit).contains(&(j - i))
+            && (i == 0 || !ascii(i - 1).is_ascii_alphanumeric())
+            && (j == n || !ascii(j).is_ascii_alphanumeric())
+            && same_span(bounds[i], bounds[j])
+        {
+            groups.push(i..j);
+        }
+        i = j;
+    }
+    groups
 }
 
 static WORDS: LazyLock<WordSegmenterBorrowed<'static>> = LazyLock::new(|| WordSegmenter::new_auto(Default::default()));

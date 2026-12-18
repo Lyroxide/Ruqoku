@@ -10,6 +10,8 @@ pub fn line(kind: &Kind, dark: bool) -> Hsla {
         (Kind::Foreshadowing { .. }, true) => 0xC39BF0,
         (Kind::Link(_), false) => 0x0A7D74,
         (Kind::Link(_), true) => 0x46C6B8,
+        (Kind::Illustration(_), false) => 0x126DB2,
+        (Kind::Illustration(_), true) => 0x71B8FA,
     })
     .into()
 }
@@ -22,7 +24,7 @@ pub fn wash(kind: &Kind, dark: bool) -> Option<Hsla> {
         (Kind::Revision { .. }, true) => 0xD4A017,
         (Kind::Foreshadowing { .. }, false) => 0xB487E3,
         (Kind::Foreshadowing { .. }, true) => 0x9C70D8,
-        (Kind::Link(_), _) => return None,
+        (Kind::Link(_) | Kind::Illustration(_), _) => return None,
     };
     Some(rgb(hex).into())
 }

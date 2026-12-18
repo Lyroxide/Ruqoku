@@ -1,6 +1,6 @@
 ---
 title: Research
-description: Keep notes, pictures and saved web pages in Research, apart from the manuscript and out of every export.
+description: Keep notes, pictures and saved web pages in Research, apart from the manuscript.
 ---
 
 Research is the place for material that is not part of the story: notes on a period, maps, photographs, articles from the web. Every project has a **Research** folder at the top of the tree. What you keep there stays in the project but never goes into the text you export.
@@ -9,7 +9,7 @@ Research is the place for material that is not part of the story: notes on a per
 
 Ruqoku treats everything outside the **Manuscript** as material, not story.
 
-- Export writes only items in the Manuscript. See [Copying and exporting](../export/).
+- Export writes only items in the Manuscript. A picture in Research appears in a PDF, EPUB or DOCX only where you [insert it as an illustration](../writing/). See [Copying and exporting](../export/).
 - Writing outside the Manuscript counts as **Outside manuscript** in the statistics, not toward the manuscript's total. See [Targets and statistics](../targets/).
 - Images and web pages can't go in **原稿** (Manuscript). Ruqoku says **Only documents and folders can go in the Manuscript** if you try. Put them in **資料** (Research), or in another top-level folder outside the Manuscript, such as **登場人物** (Characters) in a **Web novel** project.
 - New paragraphs in documents outside the Manuscript are not indented. **Settings > Writing** sets this with **Indent new paragraphs (elsewhere)**. See [Settings](../settings/).

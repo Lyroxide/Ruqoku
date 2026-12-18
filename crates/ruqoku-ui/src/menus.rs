@@ -74,6 +74,7 @@ const FILE_ITEMS: &[Entry] = &[
     cmd("cmd.import_image", || Box::new(ImportImage)),
     cmd("cmd.link_image", || Box::new(LinkImage)),
     cmd("cmd.add_web_page", || Box::new(AddWebPage)),
+    cmd("cmd.print_preview", || Box::new(PrintPreview)),
     cmd("cmd.export", || Box::new(Export)),
     cmd("cmd.copy_for_posting", || Box::new(CopyForPosting)),
     Entry::Submenu { label_key: "menu.copy_as", items: COPY_AS_ITEMS },
@@ -112,6 +113,7 @@ const EDIT_ITEMS: &[Entry] = &[
     cmd("cmd.add_name_page", || Box::new(AddNamePage)),
     cmd("cmd.add_comment", || Box::new(ed::AddComment)),
     cmd("cmd.add_link", || Box::new(AddLink)),
+    cmd("cmd.insert_illustration", || Box::new(InsertIllustration)),
     cmd("cmd.format_indentation", || Box::new(ed::FormatIndentation)),
     cmd("cmd.quick_fix", || Box::new(ed::QuickFix)),
 ];

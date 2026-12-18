@@ -35,6 +35,8 @@ pub enum FinderKind {
     NameFolders,
     /// The project's foreshadowing and documents, to link a phrase to one.
     LinkTargets,
+    /// Project pictures to place between paragraphs.
+    Illustrations,
 }
 
 #[derive(Clone, Debug)]
@@ -108,6 +110,7 @@ impl Finder {
             FinderKind::Names => "finder.names",
             FinderKind::NameFolders => "finder.name_folders",
             FinderKind::LinkTargets => "finder.link_targets",
+            FinderKind::Illustrations => "finder.illustrations",
         };
         let input = cx.new(|cx| InputState::new(window, cx));
         let mut shown = cx.lang();
@@ -303,6 +306,17 @@ fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, names: &NameInd
         FinderKind::Names => name_entries(project, names, cx.lang(), cx),
         FinderKind::NameFolders => folder_entries(project, cx.lang(), cx),
         FinderKind::LinkTargets => link_entries(project, cx.lang(), cx),
+        FinderKind::Illustrations => item_entries(project, cx.lang(), cx)
+            .into_iter()
+            .filter_map(|mut e| {
+                let Target::Item(id) = e.target else { return None };
+                if project.read(cx).project().item(&id)?.kind != ItemKind::Image {
+                    return None;
+                }
+                e.target = Target::Chosen(id);
+                Some(e)
+            })
+            .collect(),
     }
 }
 
@@ -432,6 +446,7 @@ impl Render for Finder {
             FinderKind::Names => "cmd.insert_name",
             FinderKind::NameFolders => "cmd.add_name_page",
             FinderKind::LinkTargets => "cmd.add_link",
+            FinderKind::Illustrations => "cmd.insert_illustration",
         });
         let list = if self.shown.is_empty() {
             div()
@@ -442,7 +457,11 @@ impl Render for Finder {
                 .py_2()
                 .ui_body()
                 .text_color(c.muted)
-                .child(cx.t("finder.nothing"))
+                .child(cx.t(if self.kind == FinderKind::Illustrations && self.entries.is_empty() {
+                    "illustration.no_images"
+                } else {
+                    "finder.nothing"
+                }))
                 .into_any_element()
         } else {
             let h = self.shown.len().min(MAX_ROWS) as f32 * ROW;

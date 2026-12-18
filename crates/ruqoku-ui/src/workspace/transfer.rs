@@ -5,7 +5,6 @@ use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathP
 
 use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::export::{self, Files, Profile, Split, Titles};
-use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, ItemKind, Place, ReadError, display_title};
 use ruqoku_core::web::{CaptureError, WebUrl};
@@ -340,21 +339,33 @@ impl Workspace {
     }
 
     pub(super) fn open_export(&mut self, selection: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_export(selection, false, window, cx);
+    }
+
+    pub(super) fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export.is_some() {
+            self.close_export(window, cx);
+        } else {
+            self.prepare_export(None, true, window, cx);
+        }
+    }
+
+    fn prepare_export(&mut self, selection: Option<Vec<ItemId>>, proof: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
         let reads = self.project.update(cx, |m, cx| m.read_collections(cx));
         if reads.is_empty() {
-            return self.show_export(selection, window, cx);
+            return self.show_export(selection, proof, window, cx);
         }
         cx.spawn_in(window, async move |ws, cx| {
             for read in reads {
                 read.await;
             }
-            let _ = ws.update_in(cx, |ws, window, cx| ws.show_export(selection, window, cx));
+            let _ = ws.update_in(cx, |ws, window, cx| ws.show_export(selection, proof, window, cx));
         })
         .detach();
     }
 
-    fn show_export(&mut self, selection: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_export(&mut self, selection: Option<Vec<ItemId>>, proof: bool, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         let user_collections: Vec<(String, String, Vec<ItemId>)> = self.project.update(cx, |m, cx| {
             let cols: Vec<(String, String)> =
@@ -387,6 +398,10 @@ impl Workspace {
         model.queue().flush_soon();
         let p = model.project();
         let m = p.manifest();
+        let active = document.as_ref().is_some_and(|id| p.in_manuscript(id));
+        let initial = if proof && active { export::Scope::Document } else { initial };
+        let caret = self.active_pane().read(cx).editor().map(|e| e.read(cx).selection().head.pos);
+        let publication = export_dialog::Publication::new(p, proof, self.print_layout, caret);
         let title = |id: &ItemId| match p.item(id) {
             _ if *id == m.manuscript => m.title.clone(),
             Some(it) => display_title(it, lang),
@@ -429,7 +444,7 @@ impl Workspace {
         let files = Files { split: Split::TopLevel, template: export::DEFAULT_TEMPLATE.into(), titles: Titles::Omit };
         let choice = export_dialog::Choice { scope: initial, profile, files, opts };
         let texts: Vec<_> = texts.into_iter().map(|(id, (t, c))| (id, t, c)).collect();
-        let dialog = cx.new(|cx| ExportDialog::new(scopes, collection_labels, texts, choice, window, cx));
+        let dialog = cx.new(|cx| ExportDialog::new(scopes, collection_labels, texts, choice, publication, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, dialog, ev: &ExportEvent, window, cx| match ev {
             ExportEvent::Choose(pending) => ws.choose_export_folder(dialog.clone(), pending.clone(), window, cx),
             ExportEvent::Cancel => ws.close_export(window, cx),
@@ -440,8 +455,10 @@ impl Workspace {
     }
 
     fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.export.take().is_some();
-        self.overlay_closed(open, window, cx);
+        if let Some((dialog, _)) = self.export.take() {
+            self.print_layout = dialog.read(cx).layout();
+            self.overlay_closed(true, window, cx);
+        }
     }
 
     fn is_export(&self, dialog: &Entity<ExportDialog>) -> bool {
@@ -479,7 +496,7 @@ impl Workspace {
             return;
         }
         let root = self.project.read(cx).project().root().to_path_buf();
-        let paths: Vec<PathBuf> = pending.files.iter().map(|f| dir.join(&f.name)).collect();
+        let paths: Vec<PathBuf> = pending.output.names().iter().map(|name| dir.join(name)).collect();
         let target = dir.clone();
         let check = cx.background_spawn(async move {
             let inside = target.canonicalize().ok().zip(root.canonicalize().ok()).is_some_and(|(d, r)| d.starts_with(r));
@@ -524,15 +541,14 @@ impl Workspace {
     fn write_export(&mut self, dir: PathBuf, pending: Pending, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         self.close_export(window, cx);
-        self.state.last_profile = Some(pending.profile);
-        self.save_state(cx);
-        let (files, to) = (pending.files.clone(), dir.clone());
-        let write = cx.background_spawn(async move {
-            for f in files.iter() {
-                fsx::write_atomic(&to.join(&f.name), f.text.as_bytes()).map_err(|e| format!("{}: {e}", f.name))?;
-            }
-            Ok::<(), String>(())
-        });
+        if let Some(profile) = pending.output.profile() {
+            self.state.last_profile = Some(profile);
+            self.save_state(cx);
+        }
+        let file_count = pending.output.names().len();
+        let profile = pending.output.label(lang);
+        let to = dir.clone();
+        let write = cx.background_spawn(async move { pending.output.write(&to) });
         cx.spawn(async move |ws, cx| {
             let r = write.await;
             let _ = ws.update(cx, |ws: &mut Workspace, cx| {
@@ -541,9 +557,9 @@ impl Workspace {
                         let msg = lang.t_args(
                             "export.done",
                             &[
-                                ("n", &i18n::format_int(pending.files.len())),
+                                ("n", &i18n::format_int(file_count)),
                                 ("path", &dir.display().to_string()),
-                                ("profile", &lang.t(pending.profile.key())),
+                                ("profile", &profile),
                             ],
                         );
                         n.post_with(msg, pending.detail, false, true, Some(NoticeAction::OpenFolder(dir)), cx)

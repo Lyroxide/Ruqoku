@@ -112,6 +112,8 @@ pub enum CreateError {
 pub enum ReadError {
     #[error("the item's folder or file is a link, which is not followed")]
     Redirected,
+    #[error("could not parse comments.toml")]
+    MalformedComments,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -121,6 +123,7 @@ impl ReadError {
     pub fn message(&self, lang: Lang) -> String {
         match self {
             ReadError::Redirected => lang.t("io.redirected"),
+            ReadError::MalformedComments => lang.t("io.malformed_comments"),
             ReadError::Io(e) => e.to_string(),
         }
     }
@@ -256,12 +259,12 @@ impl BodyFile {
     /// file or folder is refused. What was read is noted for
     /// the check before the next write.
     pub fn read(&self) -> Result<Body, ReadError> {
-        let bytes = match read_noted(&self.dir, &self.path, &self.queue, &self.seen)? {
-            Read::Pending(Content::Text { doc, .. }) => return Ok(Body { doc, invalid_utf8: false }),
-            Read::Pending(c) => c.recoverable(),
-            Read::File(b) => b,
-        };
-        Ok(body_from(bytes.as_deref().unwrap_or_default()))
+        let read = read_item(&self.dir, &self.path, &self.queue)?;
+        if let Read::Pending(Content::Text { doc, .. }) = read {
+            return Ok(Body { doc, invalid_utf8: false });
+        }
+        read.note(&self.path, &self.seen);
+        Ok(body_from(&read.bytes()))
     }
 
     pub fn path(&self) -> &Path {
@@ -282,11 +285,9 @@ impl PlainFile {
     /// Reads the text; a missing file is empty. Line endings become
     /// line feeds.
     pub fn read(&self) -> Result<String, ReadError> {
-        let bytes = match read_noted(&self.dir, &self.path, &self.queue, &self.seen)? {
-            Read::Pending(c) => c.recoverable(),
-            Read::File(b) => b,
-        };
-        Ok(bytes.map(|b| notation::normalize_line_endings(&String::from_utf8_lossy(&b))).unwrap_or_default())
+        let read = read_item(&self.dir, &self.path, &self.queue)?;
+        read.note(&self.path, &self.seen);
+        Ok(notation::normalize_line_endings(&String::from_utf8_lossy(&read.bytes())))
     }
 }
 
@@ -305,31 +306,69 @@ impl CommentsFile {
     /// are held as a conflict, as over a file changed outside Ruqoku, so the
     /// writer chooses before the file is replaced.
     pub fn read(&self) -> Result<Vec<Comment>, ReadError> {
-        let bytes = match read_noted(&self.dir, &self.path, &self.queue, &self.seen)? {
-            Read::Pending(c) => c.recoverable(),
-            Read::File(b) => b,
-        };
-        let Some(bytes) = bytes else {
-            return Ok(Vec::new());
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        match comments::from_toml(&text) {
-            Ok(list) => Ok(list),
+        match self.read_list() {
+            Err(ReadError::MalformedComments) => Ok(Vec::new()),
+            result => result,
+        }
+    }
+
+    fn read_list(&self) -> Result<Vec<Comment>, ReadError> {
+        let read = read_item(&self.dir, &self.path, &self.queue)
+            .inspect_err(|_| self.seen.note_unreadable(&self.path))?;
+        match comments::from_toml(&String::from_utf8_lossy(&read.bytes())) {
+            Ok(list) => {
+                read.note(&self.path, &self.seen);
+                Ok(list)
+            }
             Err(e) => {
                 tracing::warn!(path = %self.path.display(), error = %e, "could not parse comments.toml");
-                self.seen.note_read(&self.path, None);
-                Ok(Vec::new())
+                self.seen.note_unreadable(&self.path);
+                Err(ReadError::MalformedComments)
             }
         }
+    }
+
+    /// Open buffers and pending notes can both be missing illustrations
+    /// until a repaired file is taken or the writer chooses Keep mine.
+    pub fn check_for_export(&self) -> Result<(), ReadError> {
+        if self.seen.unreadable(&self.path) {
+            Err(ReadError::MalformedComments)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn read_checked(&self) -> Result<Vec<Comment>, ReadError> {
+        let list = self.read_list()?;
+        self.check_for_export()?;
+        Ok(list)
     }
 }
 
 enum Read {
     Pending(Content),
-    File(Option<Vec<u8>>),
+    File(Option<(Vec<u8>, fs::Metadata)>),
 }
 
-fn read_noted(dir: &Path, path: &Path, queue: &Weak<SaveQueue>, seen: &Fingerprints) -> Result<Read, ReadError> {
+impl Read {
+    fn bytes(&self) -> std::borrow::Cow<'_, [u8]> {
+        match self {
+            Read::Pending(Content::Bytes(bytes)) => bytes.as_slice().into(),
+            Read::Pending(c) => c.bytes().into(),
+            Read::File(Some((bytes, _))) => bytes.as_slice().into(),
+            Read::File(None) => Default::default(),
+        }
+    }
+
+    /// Only a successful read from disk can acknowledge an external version.
+    fn note(&self, path: &Path, seen: &Fingerprints) {
+        if let Read::File(file) = self {
+            seen.note_read(path, file.as_ref().map(|(bytes, meta)| (bytes.as_slice(), meta)));
+        }
+    }
+}
+
+fn read_item(dir: &Path, path: &Path, queue: &Weak<SaveQueue>) -> Result<Read, ReadError> {
     if fsx::is_redirection(dir) || fsx::is_redirection(path) {
         return Err(ReadError::Redirected);
     }
@@ -337,14 +376,8 @@ fn read_noted(dir: &Path, path: &Path, queue: &Weak<SaveQueue>, seen: &Fingerpri
         return Ok(Read::Pending(c));
     }
     match fsx::read_with_meta(path) {
-        Ok((bytes, meta)) => {
-            seen.note_read(path, Some((&bytes, &meta)));
-            Ok(Read::File(Some(bytes)))
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            seen.note_read(path, None);
-            Ok(Read::File(None))
-        }
+        Ok(file) => Ok(Read::File(Some(file))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Read::File(None)),
         Err(e) => Err(e.into()),
     }
 }

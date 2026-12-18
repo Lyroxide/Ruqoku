@@ -3449,6 +3449,13 @@ impl Pane {
                 .items_center()
                 .gap_2()
                 .when(!narrow, |d| d.child(self.mode_button(mode, cx)).child(header_rule(&chrome(cx), false)))
+                .when(self.item().is_some_and(|id| self.project.read(cx).project().in_manuscript(id)), |d| {
+                    d.child(
+                        widgets::bar_icon("print-preview")
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::PrintPreview), cx))
+                            .icon_key_tip(IconName::BookOpen, lang.t("cmd.print_preview"), "ruqoku::PrintPreview", cx),
+                    )
+                })
                 .child(view_switch)
                 .child(menu),
         );
@@ -3470,6 +3477,10 @@ impl Pane {
                 .item(
                     widgets::menu_item(lang.t("cmd.add_link"), "ruqoku::AddLink", cx)
                         .on_click(run_in_editor(&focus, crate::actions::AddLink)),
+                )
+                .item(
+                    widgets::menu_item(lang.t("cmd.insert_illustration"), "ruqoku::InsertIllustration", cx)
+                        .on_click(run_in_editor(&focus, crate::actions::InsertIllustration)),
                 )
                 .item(
                     widgets::menu_item(lang.t("cmd.open_comments"), "ruqoku::OpenComments", cx)

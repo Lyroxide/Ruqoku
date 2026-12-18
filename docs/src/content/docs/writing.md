@@ -22,7 +22,7 @@ In vertical writing:
 - Characters run from top to bottom, and lines run from right to left. The text starts at the right edge.
 - The pane scrolls sideways. Turn the mouse wheel down to move forward through the text, to the left.
 - Ruby and emphasis dots stand to the right of the line. In horizontal writing they stand above it.
-- Half-width letters and digits lie on their side. Two half-width digits, or `!!`, `!?`, `?!` and `??`, stand upright side by side in the space of one character (縦中横). **Settings > Writing > Horizontal-in-vertical** sets this to **2 digits**, the default, **Up to 3 digits** or **Off**.
+- Half-width letters and digits lie on their side. Two half-width digits, or `!!`, `!?`, `?!` and `??`, stand upright side by side in the space of one character (縦中横). If only part of the group has ruby or emphasis, the characters stay separate. **Settings > Writing > Horizontal-in-vertical** sets this to **2 digits**, the default, **Up to 3 digits** or **Off**.
 
 The font, size, line spacing, letter spacing and line length are set separately for each direction in **Settings > Editor**. Choose the direction in **Settings for** first. [Settings](../settings/) and [Fonts](../fonts/) have the details.
 
@@ -234,6 +234,18 @@ Japanese manuscripts usually leave out a `。` just before a closing bracket, as
 
 To turn the warnings off, turn off **Settings > Writing > Warn about 。 before a closing bracket**. **Closing brackets to watch** sets the brackets, `」』` by default.
 
+## Insert an illustration
+
+1. Add a picture to the project with **File > Import image…**. See [Research](../research/) for other ways to add pictures.
+2. In the manuscript, put the caret in the paragraph **before** the picture. For a picture before the opening text, use a blank first paragraph.
+3. Choose **Edit > Insert illustration…** or right-click and choose **Insert illustration…**. Type to narrow the list of pictures, then press **Enter** or click one.
+
+A blue mark appears at the end of the paragraph. The picture appears on its own page in the preview, PDF, EPUB and DOCX. On a blank paragraph, it takes the place of the blank line. It adds no characters to the document, text exports or copies for posting.
+
+Choose **Document > Comments**, then **Illustrations**, to see thumbnails. Click the pencil to edit the alternative text for EPUB and DOCX. It starts as the picture's title. Click the trash button to remove this placement without deleting the picture. To move it, remove it here and insert it again.
+
+Placements follow edits within a document. Undoing a paragraph join puts the picture back beside its original paragraph. Placements stay with the original document when you split, merge or duplicate documents, so check them again afterward.
+
 ## Notes on your text
 
 To leave a note on a phrase or sentence without writing it into your prose:
@@ -252,13 +264,13 @@ Press **Esc** or click outside the box to cancel.
 | **Link** | A phrase that leads to a document or to a foreshadowing note. See **Link a phrase** below. | A teal line, with no highlight |
 
 - A revision note or foreshadowing note is softly highlighted and underlined until it is resolved or paid off. The anchors follow your text as you edit or undo.
-- Notes are saved beside the document in `comments.toml` and never modify `text.txt`. Only revision notes can go into an export: choose **Revision notes** in **File > Export…** to include them for self-proofreading. See [Copying and exporting](../export/).
+- Notes are saved beside the document in `comments.toml` and never modify `text.txt`. Only revision notes can go into a text export: choose **Revision notes** in **File > Export…** to include them for self-proofreading. See [Copying and exporting](../export/).
 
 ### The Comments tab
 
 Open the inspector's **Comments** tab, or choose **Document > Comments**, to see the document's notes in reading order.
 
-- The buttons at the top choose a kind: **Revision notes**, **Foreshadowing** or **Links**, each with how many the document has. When the caret is in a note, the tab shows that note's kind.
+- The buttons at the top choose a kind: **Revision notes**, **Foreshadowing**, **Links** or **Illustrations**, each with how many the document has. When the caret is in a note, the tab shows that note's kind.
 - Filter revision notes by **All**, **Open** or **Resolved**, and foreshadowing by **All**, **Open** or **Paid off**.
 - Edit a note, mark it resolved or paid off, delete it, or turn a revision note into foreshadowing and back. A note keeps whether it was done when its kind changes.
 - Click a note to jump to its phrase in the editor.

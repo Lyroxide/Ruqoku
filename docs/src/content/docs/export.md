@@ -1,18 +1,75 @@
 ---
 title: Copying and exporting
-description: Copy text for posting to カクヨム or 小説家になろう, and export the manuscript as text files.
+description: Preview vertical pages, export a PDF, EPUB, DOCX or text files, and copy text for カクヨム or 小説家になろう.
 ---
 
-There are two ways to take your story out of Ruqoku. **Copy for posting** puts the text on the clipboard, ready to paste into a posting site. **Export** writes text files to a folder. Both turn ruby and emphasis into the notation you choose and check the text against the site's rules. Ruqoku never posts anything itself.
+Press **F8** to see the current document on paper. Use **File > Export…** (**Ctrl+Shift+E**) to write files, or **Copy for posting** to put text on the clipboard. Ruqoku never posts anything itself.
 
 ## What goes out
 
 - Every document and folder with text in the chosen items goes out, in the order of the tree or of the collection.
 - An item whose **Include in export** box is cleared in the inspector's **Details** tab is left out. See [Planning](../planning/).
-- Empty documents are skipped.
-- Synopses and notes never go out. Neither do fonts or vertical layout, because the result is plain text.
+- Empty documents are skipped. A document with only an illustration still goes into a PDF, EPUB or DOCX.
+- Synopses and memos stay in the project. Only text files can include revision notes.
 
-Between two documents Ruqoku puts blank lines, and a separator line if you set one. The defaults are in **Settings > Project**:
+## Print preview
+
+Open a document in **Manuscript** and press **F8**, click the book icon in the pane toolbar or choose **File > Print preview**. The preview opens near the caret. It shows vertical pages even when you're editing horizontally.
+
+Choose a layout and check the page number. Use **Zoom in** for a closer look at ruby and punctuation. **Left** or **Page Down** turns to the next page, **Right** or **Page Up** to the previous one. **Home** and **End** go to the first and last pages. Press **F8** again, press **Esc** or click **Back to editing** to resume writing.
+
+The preview and PDF use the same glyphs and page breaks for the same layout. To check page numbers across the whole manuscript, choose **PDF** and the **Manuscript** scope in **Export…**.
+
+## Export a book
+
+1. Choose **File > Export…**. Under **Format**, change **Text** to **PDF**, **EPUB** or **DOCX**.
+2. Choose the scope: **Manuscript**, the tree **Selection**, the current **Document** or a **Collection**. Check the pages for PDF or the **Contents** list for EPUB and DOCX.
+3. Click **Export…**, choose a folder outside the project, and click **Export here**. Ruqoku writes one file named after the project and asks before replacing an existing file.
+
+Each document starts on a new page in PDF and DOCX, or a new chapter in EPUB. Document titles go into the EPUB table of contents and the running heads of the book-size PDFs. They aren't added to the body. To print a heading in the text, write it in the document.
+
+### PDF for print or submission
+
+Choose the layout that matches your paper and column count. For example, **40字×34行** means 40 characters down and 34 columns across, starting at the right.
+
+| Paper | Characters × columns | Type |
+|---|---|---|
+| A6 paperback (bunko, 105 × 148 mm) | 42 × 17 | 8 pt |
+| B6 (128 × 182 mm) | 42 × 17 | 10 pt |
+| A5 (148 × 210 mm) | 42 × 17 | 11.5 pt |
+| A4 landscape | 40 × 34 | 12 pt |
+| A4 portrait | 42 × 17 | 16 pt |
+| A4 landscape, manuscript paper (原稿用紙) | 20 × 20 | 22 pt, ruled cells |
+
+Book sizes have a running title and a page number at the outer edge. The A4 layouts omit the running title and project author and keep punctuation inside the column. Check the contest's rules before submitting. The project title is still in the file name and metadata.
+
+Ruqoku uses your vertical writing font and embeds the glyphs it needs. The paper layout sets the printed type size and spacing, so changing the size on screen doesn't change the printout. The PDF keeps ruby, emphasis and your **Horizontal-in-vertical** setting.
+
+On the A4 grids, a long reading can use free space beside adjacent cells without moving the text. Ruqoku won't shrink ruby below one third of the body size. If a reading still won't fit, the preview identifies the document and base text. Shorten or split the ruby, or choose another layout.
+
+If a character is missing, choose a [font](../fonts/) that has it or replace the character. Emoji can't be printed. If a font doesn't allow embedding the glyphs used in the PDF, the preview names it, even if it's a fallback. Choose another vertical writing font before exporting.
+
+### EPUB for a reader or tablet
+
+EPUB 3 turns pages right to left and sets the text vertically, with ruby, emphasis and horizontal-in-vertical numbers. The text reflows: the reader's screen, fonts and settings decide where pages break. Check the exported file in the reader you plan to use.
+
+To include a cover, first click the cover space beside the project title in **Collections** and choose a picture. Then turn on **Include project cover** in EPUB export. It's off by default.
+
+### DOCX for editing
+
+Choose the paper layout as for PDF. Ruqoku writes editable vertical Japanese text with Word ruby, the closest available emphasis marks and a document grid for the chosen character and column counts. Word and other readers lay out the pages using the fonts available to them. Check the result there before submitting. Only PDF draws the ruled cells on manuscript paper.
+
+### Illustrations between paragraphs
+
+Choose **Edit > Insert illustration…** and select an image from **Research**. It goes after the current paragraph, or takes its place if the paragraph is empty. You can edit its alternative text in the inspector. See [Writing Japanese](../writing/).
+
+The picture gets its own page in print and its own place in the EPUB reading order. If a picture is missing, restore it or remove the placement before exporting the book. Posting copies and text files leave out both pictures and alternative text.
+
+If Ruqoku can't read a document's `comments.toml`, it stops book export so pictures won't be left out. After repairing the file or [resolving a save conflict](../saving/), reopen the preview to check the placements.
+
+## Text files and posting
+
+Text files and posting copies leave out fonts and page layout. Between two documents Ruqoku puts blank lines, and a separator line if you set one. The defaults are in **Settings > Project**:
 
 | Setting | Default |
 |---|---|
@@ -21,7 +78,7 @@ Between two documents Ruqoku puts blank lines, and a separator line if you set o
 
 With a separator line, at least one blank line goes on each side of it.
 
-## Choose a profile
+### Choose a profile
 
 A profile is the notation the text is written in.
 
@@ -83,7 +140,7 @@ The ruby box checks a reading against the ruby limits of both sites as you type 
 ## Export text files
 
 1. Choose **File > Export…**, or press **Ctrl+Shift+E**. To export particular items, select them in the tree and choose **Export…** from its context menu.
-2. Choose the scope, the profile and how the text is cut into files. The right side of the dialog shows the files under **Files to write**.
+2. Leave **Format** at **Text**. Choose the scope, the profile and how the text is cut into files. The right side of the dialog shows the files under **Files to write**.
 3. Read the opening of a file below the list, up to 40 lines, as it will be written. With several files, click one in the list to choose which.
 4. Click **Export…**, choose a folder, and click **Export here**.
 

@@ -294,6 +294,7 @@ conflict.mine: {en: "Mine (this window)", ja: "こちら（このウィンドウ
 conflict.theirs: {en: "Theirs (on disk)", ja: "外部の変更（ディスク上）"}
 conflict.close: {en: "Close", ja: "閉じる"}
 io.redirected: {en: "the folder is a link, which is not followed", ja: "フォルダがリンクのため、たどりません"}
+io.malformed_comments: {en: "Could not read comments.toml to check for illustrations", ja: "comments.toml を読み取れないため、挿絵を確認できません"}
 io.folder_removed: {en: "its folder was removed", ja: "フォルダが削除されています"}
 io.timed_out: {en: "the write did not finish in time", ja: "書き込みが時間内に終わりませんでした"}
 io.conflict: {en: "the file was changed outside Ruqoku", ja: "鏤刻の外でファイルが変更されています"}
@@ -720,6 +721,30 @@ cmd.copy_narou: {en: "Copy for 小説家になろう", ja: "小説家になろ�
 cmd.copy_plain_readings: {en: "Copy as plain text with readings", ja: "読み付きのプレーンテキストとしてコピー"}
 cmd.copy_plain_text: {en: "Copy as plain text", ja: "プレーンテキストとしてコピー"}
 cmd.export: {en: "Export…", ja: "書き出し…"}
+cmd.print_preview: {en: "Print preview", ja: "印刷プレビュー"}
+book.format: {en: "Format", ja: "形式"}
+book.text: {en: "Text", ja: "テキスト"}
+book.edit: {en: "Back to editing", ja: "編集に戻る"}
+book.bunko: {en: "A6 paperback · 42 × 17", ja: "文庫判（A6）42字×17行"}
+book.b6: {en: "B6 book · 42 × 17", ja: "B6判　42字×17行"}
+book.a5: {en: "A5 book · 42 × 17", ja: "A5判　42字×17行"}
+book.contest40: {en: "A4 landscape · 40 × 34", ja: "A4横　40字×34行"}
+book.contest42: {en: "A4 portrait · 42 × 17", ja: "A4縦　42字×17行"}
+book.manuscript: {en: "A4 manuscript · 20 × 20", ja: "原稿用紙（A4横）20字×20行"}
+book.cover: {en: "Include project cover", ja: "プロジェクトの表紙を含める"}
+book.next: {en: "Next page", ja: "次のページ"}
+book.previous: {en: "Previous page", ja: "前のページ"}
+book.zoom_in: {en: "Zoom in", ja: "拡大"}
+book.zoom_out: {en: "Zoom out", ja: "縮小"}
+book.contents: {en: "Contents", ja: "目次"}
+book.docx: {en: "Vertical Word document", ja: "縦書きのWord文書"}
+book.epub: {en: "Vertical EPUB 3 · Reflowable", ja: "縦書きのEPUB 3（リフロー型）"}
+book.art_error: {en: "Illustration in “{title}”: {error}", ja: "「{title}」の挿絵：{error}"}
+book.missing: {en: "Cannot print “{glyph}” with the current fonts.", ja: "現在のフォントでは「{glyph}」を印刷できません。"}
+book.font_embedding: {en: "“{font}” does not allow PDF subset embedding. Choose a different vertical writing font.", ja: "「{font}」はPDFへのサブセット埋め込みを許可していません。別の縦書き用フォントを選んでください。"}
+book.reading: {en: "{title}: The reading on “{base}” is too long for this layout. Shorten or split the ruby, or choose another layout.", ja: "「{title}」の「{base}」のルビがこの組み方では収まりません。読みを短くするか、ルビを分けるか、別の組み方を選んでください。"}
+book.pictures: {en: "{n} illustrations", ja: "挿絵{n}点"}
+book.pictures.one: {en: "{n} illustration", ja: "挿絵{n}点"}
 cmd.import_text_files: {en: "Import text files…", ja: "テキストファイルを読み込む…"}
 cmd.import_image: {en: "Import image…", ja: "画像を読み込む…"}
 cmd.link_image: {en: "Link image instead of copying…", ja: "画像をコピーせずにリンク…"}
@@ -1525,3 +1550,13 @@ collection.op.is_on: {en: "is on", ja: "オン"}
 collection.op.is_off: {en: "is off", ja: "オフ"}
 collection.op.is_checked: {en: "is checked", ja: "チェックあり"}
 collection.op.is_not_checked: {en: "is not checked", ja: "チェックなし"}
+
+cmd.insert_illustration: {en: "Insert illustration…", ja: "挿絵を挿入…"}
+finder.illustrations: {en: "Choose a picture for this paragraph", ja: "この段落に挿入する画像を選ぶ"}
+illustration.kind: {en: "Illustrations", ja: "挿絵"}
+illustration.no_images: {en: "No pictures in this project. Add one with File > Import image…", ja: "プロジェクトに画像がありません。「ファイル」>「画像を読み込む…」で追加できます。"}
+illustration.manuscript_only: {en: "Choose a paragraph in the Manuscript", ja: "原稿の段落を選んでください"}
+illustration.inserted: {en: "Inserted {title} at the end of this paragraph", ja: "この段落の末尾に「{title}」を挿入しました"}
+illustration.none: {en: "No illustrations yet. Choose {key} in the manuscript.", ja: "挿絵はまだありません。原稿で「{key}」を選びます。"}
+illustration.edit_alt: {en: "Edit alternative text", ja: "代替テキストを編集"}
+illustration.remove: {en: "Remove illustration from text", ja: "本文から挿絵を外す"}

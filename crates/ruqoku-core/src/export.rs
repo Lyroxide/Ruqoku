@@ -1018,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    fn foreshadowing_and_links_never_reach_an_export() {
+    fn foreshadowing_links_and_illustrations_never_reach_text_exports() {
         use crate::comments::Target;
         use crate::doc::Pos;
         use crate::project::ItemId;
@@ -1035,6 +1035,7 @@ mod tests {
             note(0, "潮待".len(), Kind::FORESHADOWING, "駅名の伏線"),
             paid,
             note(1, "「まだ間に合う」".len(), Kind::Link(target), "設定資料へ"),
+            note(1, 0, Kind::Illustration(ItemId::parse("station").unwrap()), "駅の挿絵"),
         ];
         let member = |c| [Member { title: "第一話", parent: "", depth: 1, doc: Some(&doc), comments: c }];
         let (all, just) = (member(&comments[..]), member(&comments[..1]));
@@ -1050,7 +1051,7 @@ mod tests {
             let with_revision = export_files_in(&just, profile, &opts, &f_cfg, Lang::Ja);
             assert_eq!(with_all[0].text, with_revision[0].text, "{profile:?} {how:?}");
             assert!(with_all[0].text.contains("描写を足す"), "{profile:?} {how:?}");
-            for kept in ["駅名の伏線", "回収済みの伏線", "設定資料へ"] {
+            for kept in ["駅名の伏線", "回収済みの伏線", "設定資料へ", "駅の挿絵"] {
                 assert!(!with_all[0].text.contains(kept), "{profile:?} {how:?} prints {kept}");
             }
         }

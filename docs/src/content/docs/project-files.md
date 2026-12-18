@@ -49,7 +49,7 @@ Every item in the tree has a folder in `items/`: documents, folders, pictures, w
 | `text.txt` | The body of a document or a folder. |
 | `synopsis.txt` | The synopsis, as plain text. |
 | `notes.txt` | The notes, as plain text. A web page keeps your notes here too. |
-| `comments.toml` | The document's [notes](../writing/): revision notes, foreshadowing and links, each with its position, quote, text and timestamp. |
+| `comments.toml` | The document's [notes and illustrations](../writing/): revision notes, foreshadowing, links and picture placements, each with its position, quote, text and timestamp. |
 | `snapshots/` | Snapshots. For each one, `<ID>.txt` holds the text and `<ID>.toml` its title, time, kind and character count. |
 | `asset.png`, `asset.jpg` or another picture file | A picture copied into the project with **File > Import image…**. |
 | `page.html` and `assets/` | A web page saved for reading offline, and its pictures. |
@@ -112,11 +112,11 @@ target_note = "01JF0000000000000000000001"
 | `id` | The note's ID, which a link to it names. |
 | `start_para`, `start_off`, `end_para`, `end_off` | Where the phrase starts and ends: the paragraph, counted from 0, and the offset in it, in bytes of UTF-8. |
 | `quote` | The phrase, shortened if it is long. When the text changes outside Ruqoku, the note finds its phrase again by it. |
-| `body` | The note's text. A link has none. |
+| `body` | The note's text or an illustration's alternative text. A link has none. |
 | `created` | When the note was made. |
-| `kind` | `"foreshadowing"` or `"link"`. A revision note has no `kind`. |
+| `kind` | `"foreshadowing"`, `"link"` or `"illustration"`. A revision note has no `kind`. |
 | `resolved` | `true` once a revision note is resolved or a foreshadowing note paid off. Left out otherwise. |
-| `target` | A link's document, by its ID. |
+| `target` | The ID of a link's document or an illustration's image item. |
 | `target_note` | The ID of the foreshadowing note a link points at, in that document. A link to a whole document has none. |
 
 A file written before notes had kinds reads as revision notes. A note of a kind Ruqoku doesn't know, or a link without a `target`, reads as a revision note. Ruqoku keeps a note's keys it doesn't know when it rewrites the file.

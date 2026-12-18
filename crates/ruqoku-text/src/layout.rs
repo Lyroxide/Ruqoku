@@ -19,7 +19,7 @@ use icu_properties::props::VerticalOrientation;
 use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 
-use ruqoku_core::doc::{ExplicitMark, Mark, Paragraph, SpanKind};
+use ruqoku_core::doc::{ExplicitMark, Mark, Paragraph, Span, SpanKind};
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::Tcy;
 use ruqoku_core::text::{self, Strictness};
@@ -212,24 +212,44 @@ impl Engine {
     }
 
     pub fn layout(&self, para: &Paragraph, style: &Style) -> ParagraphLayout {
+        self.layout_paragraph(para, style, false)
+    }
+
+    pub(crate) fn layout_paragraph(&self, para: &Paragraph, style: &Style, grid: bool) -> ParagraphLayout {
         let faces: Vec<Arc<Face>> = style.chain.iter().map(|&f| self.fonts.face(f)).collect();
-        let base = self.shape_text(&para.text, style.size, style, &faces, style.tcy);
+        let mut base = self.shape_text(&para.text, style.size, style, &faces, style.tcy, &para.spans);
+        if grid {
+            // A manuscript cell holds one grapheme, or one combined group of digits.
+            for g in &mut base.glyphs {
+                let i = g.cluster as usize;
+                if !matches!(base.kinds[i], CK::Tcy { .. }) {
+                    g.d_inline += (style.size - base.adv[i]) / 2.;
+                }
+            }
+            for (width, kind) in base.adv.iter_mut().zip(&base.kinds) {
+                if !matches!(kind, CK::Tcy { .. }) {
+                    *width = style.size;
+                }
+            }
+        }
         let ruby_size = style.ruby_size();
         let rubies: Vec<(usize, Shaped)> = para
             .spans
             .iter()
             .enumerate()
             .filter_map(|(i, s)| match &s.kind {
-                SpanKind::Ruby(r) => Some((i, self.shape_text(r, ruby_size, style, &faces, Tcy::Off))),
+                SpanKind::Ruby(r) => Some((i, self.shape_text(r, ruby_size, style, &faces, Tcy::Off, &[]))),
                 _ => None,
             })
             .collect();
-        let units = measure(para, &base, &rubies, style);
+        let units = measure(para, &base, &rubies, style, grid);
         let breaks = break_lines(&para.text, &base, &units, style);
         position(para, &base, &rubies, &units, &breaks, style, &faces)
     }
 
-    fn shape_text(&self, s: &str, size: f32, style: &Style, faces: &[Arc<Face>], tcy: Tcy) -> Shaped {
+    fn shape_text(
+        &self, s: &str, size: f32, style: &Style, faces: &[Arc<Face>], tcy: Tcy, spans: &[Span],
+    ) -> Shaped {
         let bounds = text::grapheme_boundaries(s);
         let n = bounds.len() - 1;
         let vertical = style.vertical();
@@ -270,50 +290,8 @@ impl Engine {
             kinds.push(k);
         }
         drop(tr_guard);
-        let mut tcy_groups: Vec<Range<usize>> = Vec::new();
-        if vertical && tcy != Tcy::Off {
-            let max = if tcy == Tcy::UpToThreeDigits { 3 } else { 2 };
-            let ch = |i: usize| -> Option<char> {
-                let g = &s[bounds[i]..bounds[i + 1]];
-                let mut it = g.chars();
-                let c = it.next()?;
-                it.next().is_none().then_some(c)
-            };
-            let mut i = 0;
-            while i < n {
-                let Some(c) = ch(i) else {
-                    i += 1;
-                    continue;
-                };
-                let class = |c: char| -> u8 {
-                    if c.is_ascii_digit() {
-                        1
-                    } else if c == '!' || c == '?' {
-                        2
-                    } else {
-                        0
-                    }
-                };
-                let cl = class(c);
-                if cl == 0 {
-                    i += 1;
-                    continue;
-                }
-                let mut j = i + 1;
-                while j < n && ch(j).is_some_and(|d| class(d) == cl) {
-                    j += 1;
-                }
-                let len = j - i;
-                let ok_len = if cl == 1 { (2..=max).contains(&len) } else { len == 2 };
-                let alnum = |k: usize| ch(k).is_some_and(|d| d.is_ascii_alphanumeric());
-                let isolated = (i == 0 || !alnum(i - 1)) && (j >= n || !alnum(j));
-                let covered = (i..j).all(|k| matches!(kinds[k], CK::Text { .. }));
-                if ok_len && isolated && covered {
-                    tcy_groups.push(i..j);
-                }
-                i = j;
-            }
-        }
+        let mut tcy_groups = if vertical { text::tcy_groups(s, &bounds, tcy, spans) } else { Vec::new() };
+        tcy_groups.retain(|r| r.clone().all(|k| matches!(kinds[k], CK::Text { .. })));
         for (gi, r) in tcy_groups.iter().enumerate() {
             for k in r.clone() {
                 kinds[k] = CK::Tcy { group: gi as u32 };
@@ -579,7 +557,7 @@ enum UKind {
     Plain,
     Tab,
     Tcy,
-    Ruby { span: usize, ruby: usize, part: Range<usize>, base_adv: f32, ruby_adv: f32, compress: f32, truncated: bool },
+    Ruby { span: usize, ruby: usize, base_adv: f32, fit: FittedRuby, grid: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -607,6 +585,7 @@ struct RubySpan {
     end: usize,
 }
 
+#[derive(Clone, Debug)]
 struct FittedRuby {
     part: Range<usize>,
     compress: f32,
@@ -614,7 +593,7 @@ struct FittedRuby {
     advance: f32,
 }
 
-fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &Style) -> Vec<Unit> {
+fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &Style, grid: bool) -> Vec<Unit> {
     let n = base.n();
     let ls = style.letter_spacing * style.size;
     let cadv = |i: usize| base.adv[i] + ls;
@@ -659,7 +638,7 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
             let parts = if base_adv <= style.line_length || end - i < 2 {
                 1
             } else {
-                let unit = base_adv.max(rs.adv.iter().sum());
+                let unit = if grid { base_adv } else { base_adv.max(rs.adv.iter().sum()) };
                 ((unit / style.line_length).ceil() as usize).clamp(2, end - i)
             };
             let nb = end - i;
@@ -670,20 +649,11 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
                 let b1 = i + nb * (p + 1) / parts;
                 let r1 = if p + 1 == parts { nr } else { (nr * (b1 - i) / nb).max(r0) };
                 let badv: f32 = (b0..b1).map(cadv).sum();
-                let fit = fit_ruby(&rs.adv, r0..r1, style.line_length);
-                units.push(Unit::new(
-                    b0..b1,
-                    badv.max(fit.advance),
-                    UKind::Ruby {
-                        span,
-                        ruby: ri,
-                        part: fit.part,
-                        base_adv: badv,
-                        ruby_adv: fit.advance,
-                        compress: fit.compress,
-                        truncated: fit.truncated,
-                    },
-                ));
+                // A grid breaks on the base alone. Fit the reading once both line edges are known.
+                let fit = fit_ruby(&rs.adv, r0..r1, if grid { f32::INFINITY } else { style.line_length });
+                let advance = if grid { badv } else { badv.max(fit.advance) };
+                let kind = UKind::Ruby { span, ruby: ri, base_adv: badv, fit, grid };
+                units.push(Unit::new(b0..b1, advance, kind));
                 r0 = r1;
             }
             i = end;
@@ -701,7 +671,9 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
         }
         i += 1;
     }
-    overhang(&mut units, para, base, style);
+    if !grid {
+        overhang(&mut units, para, base, style);
+    }
     units
 }
 
@@ -750,8 +722,8 @@ fn overhang(units: &mut [Unit], para: &Paragraph, base: &Shaped, style: &Style) 
     };
     let most = style.ruby_size();
     let apart = most / 2.0;
-    let wants = |u: &Unit| match u.kind {
-        UKind::Ruby { base_adv, ruby_adv, .. } => ((ruby_adv - base_adv) / 2.0).min(most),
+    let wants = |u: &Unit| match &u.kind {
+        UKind::Ruby { base_adv, fit, .. } => ((fit.advance - base_adv) / 2.0).min(most),
         _ => 0.0,
     };
     // How much of each unit the reading before it already covers.
@@ -775,6 +747,28 @@ fn overhang(units: &mut [Unit], para: &Paragraph, base: &Shaped, style: &Style) 
         }
         units[u].adv -= units[u].before + units[u].after;
     }
+}
+
+/// The fixed grid can lend at most the adjoining cell's annotation space.
+/// Two readings sharing that cell take half each. Never borrow past a line
+/// edge or into another reading or emphasis mark.
+fn grid_ruby_room(para: &Paragraph, base: &Shaped, line: &[Unit], i: usize, em: f32) -> (f32, f32) {
+    let room = |unit: &Unit, beyond: Option<&Unit>| {
+        let at = base.bounds[unit.clusters.start];
+        let span = para.spans.partition_point(|s| s.end <= at);
+        if para.spans.get(span).is_some_and(|s| s.start <= at) {
+            return 0.0;
+        }
+        match beyond.map(|u| &u.kind) {
+            Some(UKind::Ruby { base_adv, fit, .. }) if fit.advance > *base_adv => em / 2.0,
+            _ => em,
+        }
+    };
+    let mut prev = line[..i].iter().rev();
+    let mut next = line[i + 1..].iter();
+    let before = prev.next().map_or(0.0, |u| room(u, prev.next()));
+    let after = next.next().map_or(em, |u| room(u, next.next()));
+    (before, after)
 }
 
 fn fit_ruby(adv: &[f32], part: Range<usize>, line_length: f32) -> FittedRuby {
@@ -961,7 +955,7 @@ fn position(
                     }
                     pen += u.adv;
                 }
-                UKind::Ruby { span: si, ruby, part, base_adv, ruby_adv, compress, truncated } => {
+                UKind::Ruby { span: si, ruby, base_adv, fit, grid } => {
                     // The reading is centred on its base and reaches
                     // over the neighbours by `before` and `after`, except
                     // across a line edge, where it is flush with the line.
@@ -975,8 +969,19 @@ fn position(
                         cur += base.adv[c] + ls;
                     }
                     let rs = &rubies[*ruby].1;
-                    let r0 = origin + (full - ruby_adv) / 2.0;
-                    let ruby_em = em_start - ruby_size;
+                    let (r0, scale) = if *grid && fit.advance > full {
+                        let (lead, trail) = grid_ruby_room(para, base, &units[ustart..uend], k, style.size);
+                        let start = pen - lead;
+                        let end = (pen + full + trail).min(style.line_length);
+                        let length = fit.advance.min(end - start);
+                        let centered = pen + (full - length) / 2.0;
+                        (centered.min(end - length).max(start), length / fit.advance)
+                    } else {
+                        (origin + (full - fit.advance) / 2.0, 1.0)
+                    };
+                    let ruby_em = em_start - ruby_size * scale;
+                    let compress = fit.compress * scale;
+                    let part = &fit.part;
                     let mut rpen = 0.0;
                     let mut starts = vec![0f32; rs.n() + 1];
                     for (k, start) in starts.iter_mut().enumerate().take(rs.n()) {
@@ -996,9 +1001,9 @@ fn position(
                             layer: Layer::Ruby,
                             face: g.face,
                             glyph: g.glyph,
-                            size: g.size,
+                            size: g.size * scale,
                             inline: r0 + (starts[k] - starts[first]) + g.d_inline * compress,
-                            block: ruby_em + g.d_block,
+                            block: ruby_em + g.d_block * scale,
                             cluster: u.clusters.start as u32,
                         });
                     }
@@ -1006,10 +1011,11 @@ fn position(
                         span: *si,
                         line: li as u32,
                         inline0: r0,
-                        inline1: r0 + ruby_adv,
+                        inline1: r0 + fit.advance * scale,
                         block0: ruby_em,
                         block1: em_start,
-                        truncated: *truncated,
+                        // At most three full-width kana per base cell (4 pt on the 12 pt grid).
+                        truncated: fit.truncated || scale < 2.0 / 3.0,
                     });
                     pen += full - before - after;
                 }
@@ -1468,6 +1474,31 @@ mod tests {
     }
 
     #[test]
+    fn grid_ruby_uses_only_free_annotation_space_in_the_same_column() {
+        let e = engine();
+        let mut st = style(&e, WritingMode::Vertical, 3.0);
+        st.hanging = false;
+        for (s, base, reading) in [
+            ("あ｜光《ひかり》が", (20., 40.), (15., 45.)),
+            ("あい｜光《ひかり》が", (40., 60.), (30., 60.)),
+            ("あいう｜光《ひかり》が", (0., 20.), (0., 30.)),
+            ("《《あ》》｜光《ひかり》が", (20., 40.), (20., 50.)),
+            ("あ｜光《ひかり》《《が》》", (20., 40.), (10., 40.)),
+        ] {
+            let p = notation::read_paragraph(s);
+            let layout = e.layout_paragraph(&p, &st, true);
+            let span = p.spans.iter().position(|s| s.kind.is_ruby()).unwrap();
+            assert_extents(st.mode, ruby_extents(&layout, &p, span), (base, reading), s);
+            assert!(layout.glyphs.iter().filter(|g| g.layer == Layer::Ruby).all(|g| close(g.size, 10.0)));
+        }
+        let p = notation::read_paragraph("｜妹《いもうと》と｜妹《いもうと》");
+        let l = e.layout_paragraph(&p, &st, true);
+        assert_extents(st.mode, ruby_extents(&l, &p, 0), ((0., 20.), (0., 30.)), "first reading");
+        assert_extents(st.mode, ruby_extents(&l, &p, 1), ((40., 60.), (30., 60.)), "second reading");
+        assert!(l.glyphs.iter().filter(|g| g.layer == Layer::Ruby).all(|g| close(g.size, 7.5)));
+    }
+
+    #[test]
     fn ruby_sits_flush_with_line_edges() {
         let e = engine();
         for mode in MODES {
@@ -1554,6 +1585,29 @@ mod tests {
         assert_eq!(g.kind, GlyphKind::Emoji("😀".into()));
         let l = e.layout(&Paragraph::new("あ👍🏽い"), &st);
         assert!(l.glyphs.iter().any(|g| g.kind == GlyphKind::Emoji("👍🏽".into())));
+    }
+
+    #[test]
+    fn tcy_cannot_cross_a_ruby_or_emphasis_boundary() {
+        let e = engine();
+        let mut st = style(&e, WritingMode::Vertical, 40.0);
+        st.tcy = Tcy::UpToThreeDigits;
+        for s in ["｜1《いち》2", "1｜2《に》", "9《《0》》", "《《!》》?", "1｜2《に》3"] {
+            let p = notation::read_paragraph(s);
+            let l = e.layout(&p, &st);
+            assert_eq!(l.clusters.len(), p.len(), "{s}");
+            assert!(l.clusters.iter().all(|c| c.tcy.is_none()), "{s}");
+            assert_eq!(l.rubies.len(), usize::from(p.spans[0].kind.is_ruby()), "{s}");
+        }
+        for s in ["｜12《じゅうに》", "《《123》》", "｜第12話《だいじゅうにわ》"] {
+            let p = notation::read_paragraph(s);
+            let l = e.layout(&p, &st);
+            assert_eq!(
+                l.clusters.iter().filter(|c| c.tcy.is_some()).count(),
+                p.text.chars().filter(char::is_ascii_digit).count(),
+                "{s}"
+            );
+        }
     }
 
     #[test]

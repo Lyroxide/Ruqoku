@@ -1372,13 +1372,25 @@ fn unreadable_revision_notes_are_not_saved_over_unasked() {
     let path = p.item_dir(&a).join(COMMENTS_FILE);
     let broken = "[[comments]]\nid = \"01\"\nstart_para = \"one\"\n";
     fs::write(&path, broken).unwrap();
-    assert!(p.comments_file(&a).read().unwrap().is_empty());
+    let file = p.comments_file(&a);
+    assert!(file.read().unwrap().is_empty());
+    assert!(matches!(file.read_checked(), Err(ReadError::MalformedComments)));
     let range = Pos::new(0, 0)..Pos::new(0, "あい".len());
     let note = Comment::new(&doc("あいうえお"), range, Kind::REVISION, "見直す".into());
-    p.save_comments(&a, &[note]);
+    p.save_comments(&a, std::slice::from_ref(&note));
+    assert!(matches!(file.read_checked(), Err(ReadError::MalformedComments)), "even while the save is pending");
     flush(&p);
     assert_eq!(p.queue().conflicts(), [path.clone()]);
+    assert_eq!(file.read().unwrap(), [note], "a reopened editor sees the held notes");
+    assert!(matches!(file.read_checked(), Err(ReadError::MalformedComments)), "a book cannot use them yet");
     assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+    p.queue().use_theirs(&path);
+    assert!(file.check_for_export().is_err(), "Use theirs did not repair the file");
+    fs::remove_file(&path).unwrap();
+    let reload = rescan(&[path], &mut p);
+    assert_eq!(reload.comments.len(), 1, "deletion of a damaged file is a change");
+    p.take_comments_reload(&reload.comments[0]);
+    file.check_for_export().unwrap();
 }
 
 #[test]

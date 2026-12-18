@@ -8,10 +8,10 @@ The documentation site in `docs/` is the user guide, an Astro Starlight project 
 
 | Crate | Uses GPUI | Holds |
 |---|---|---|
-| `ruqoku-core` | no | the document model: buffer, edits, undo |
-| `ruqoku-text` | no | fonts, shaping and segmentation |
+| `ruqoku-core` | no | the document model (buffer, edits, undo) and the publication model with EPUB and DOCX export |
+| `ruqoku-text` | no | fonts, shaping, segmentation, print layout, pagination and PDF export |
 | `ruqoku-editor` | yes, with test-support in tests | the editor model and view |
-| `ruqoku-ui` | yes | the workspace and panes |
+| `ruqoku-ui` | yes | the workspace, panes, print preview and export controls |
 | `ruqoku` | yes, through `ruqoku-ui` | the app binary |
 
 ## Building and testing

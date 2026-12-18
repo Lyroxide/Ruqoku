@@ -46,6 +46,7 @@ These work anywhere in a project window. They are grouped by the menu that holds
 | New document | **Ctrl+N** |
 | New folder | **Ctrl+Shift+N** |
 | Copy for posting… | **Ctrl+Shift+C** |
+| Print preview | **F8** |
 | Export… | **Ctrl+Shift+E** |
 | Take snapshot | **Ctrl+Shift+S** |
 
@@ -99,6 +100,20 @@ These work anywhere in a project window. They are grouped by the menu that holds
 | Forward in pane | **Alt+Right** | **Command+]** |
 | Previous document | **Alt+Page Up** |  |
 | Next document | **Alt+Page Down** |  |
+
+## Print preview
+
+In [Print preview](../export/), pages turn from right to left.
+
+| Command | Shortcut |
+|---|---|
+| Next page | **Left**, **Page Down** |
+| Previous page | **Right**, **Page Up** |
+| First page | **Home** |
+| Last page | **End** |
+| Back to editing | **F8**, **Esc** |
+| Previous or next paper layout | **Up**, **Down** |
+| Next or previous export format | **Ctrl+Tab**, **Ctrl+Shift+Tab** |
 
 ## Editor
 

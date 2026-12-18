@@ -4,8 +4,8 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, MouseButton, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, AppContext, Context, Entity, MouseButton, ObjectFit, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img, prelude::*, px,
 };
 
 use ruqoku_core::comments::{self, Comment, Kind, Target};
@@ -16,7 +16,7 @@ use ruqoku_core::project::{ItemId, display_title};
 use ruqoku_editor::{EditorConfig, Translate, note_ink};
 
 use super::{Inspector, InspectorEvent};
-use crate::project::LinkFrom;
+use crate::project::{LinkFrom, Thumb};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
@@ -35,16 +35,23 @@ pub(super) enum KindFilter {
     Revision,
     Foreshadowing,
     Links,
+    Illustrations,
 }
 
 impl KindFilter {
-    const ALL: [KindFilter; 3] = [KindFilter::Revision, KindFilter::Foreshadowing, KindFilter::Links];
+    const ALL: [KindFilter; 4] = [
+        KindFilter::Revision,
+        KindFilter::Foreshadowing,
+        KindFilter::Links,
+        KindFilter::Illustrations,
+    ];
 
     fn of(kind: &Kind) -> KindFilter {
         match kind {
             Kind::Revision { .. } => KindFilter::Revision,
             Kind::Foreshadowing { .. } => KindFilter::Foreshadowing,
             Kind::Link(_) => KindFilter::Links,
+            Kind::Illustration(_) => KindFilter::Illustrations,
         }
     }
 
@@ -57,6 +64,7 @@ impl KindFilter {
             KindFilter::Revision => "inspector.kind_revision",
             KindFilter::Foreshadowing => "inspector.kind_foreshadowing",
             KindFilter::Links => "inspector.kind_links",
+            KindFilter::Illustrations => "illustration.kind",
         }
     }
 }
@@ -166,7 +174,7 @@ impl Inspector {
         let Some(next) = self.comments.list.iter().find(|c| c.id == comment_id).and_then(|c| match c.kind {
             Kind::Revision { resolved } => Some(Kind::Foreshadowing { paid_off: resolved }),
             Kind::Foreshadowing { paid_off } => Some(Kind::Revision { resolved: paid_off }),
-            Kind::Link(_) => None,
+            Kind::Link(_) | Kind::Illustration(_) => None,
         }) else {
             return;
         };
@@ -311,7 +319,7 @@ impl Inspector {
         let row = || div().flex_none().flex().flex_wrap().items_center().gap_1();
         let filter_bar = (total > 0).then(|| {
             let kinds = KindFilter::ALL.into_iter().fold(row(), |r, k| r.child(kind_pill(k, cx)));
-            let states = (kind != KindFilter::Links).then(|| {
+            let states = matches!(kind, KindFilter::Revision | KindFilter::Foreshadowing).then(|| {
                 let (open, done) = match kind {
                     KindFilter::Foreshadowing => ("inspector.foreshadowing_open", "inspector.comments_paid_off"),
                     _ => ("inspector.comments_open", "inspector.comments_resolved"),
@@ -340,6 +348,7 @@ impl Inspector {
             // command's name where it has none.
             let (action, name, empty) = match kind {
                 KindFilter::Links => ("ruqoku::AddLink", "cmd.add_link", "inspector.no_links"),
+                KindFilter::Illustrations => ("ruqoku::InsertIllustration", "cmd.insert_illustration", "illustration.none"),
                 KindFilter::Foreshadowing => ("rq_editor::AddComment", "cmd.add_comment", "inspector.no_foreshadowing"),
                 KindFilter::Revision => ("rq_editor::AddComment", "cmd.add_comment", "inspector.no_comments"),
             };
@@ -377,6 +386,8 @@ impl Inspector {
             };
             let resolved = cm.done() == Some(true);
             let foreshadowing = matches!(cm.kind, Kind::Foreshadowing { .. });
+            let illustration = matches!(cm.kind, Kind::Illustration(_));
+            let edit_label = lang.t(if illustration { "illustration.edit_alt" } else { "inspector.edit_comment" });
             let ink = note_ink::line(&cm.kind, dark);
             let body_el = if is_editing
                 && let Some(input) = editing_input.clone()
@@ -385,7 +396,7 @@ impl Inspector {
                     div()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit_comment(cx)))
-                        .child(Input::new(&input).small().aria_label(lang.t("inspector.edit_comment")))
+                        .child(Input::new(&input).small().aria_label(edit_label.clone()))
                         .into_any_element(),
                 )
             } else {
@@ -398,7 +409,10 @@ impl Inspector {
                 })
             };
             let target = cm.target().cloned();
-            let end = target.as_ref().map(|t| self.link_end(t, i, &c, cx));
+            let end = match &cm.kind {
+                Kind::Illustration(id) => Some(self.illustration(id, &c, cx)),
+                _ => target.as_ref().map(|t| self.link_end(t, i, &c, cx)),
+            };
             let payoffs = foreshadowing.then(|| {
                 let pays_off = |t: &&LinkFrom| t.link.target().and_then(|t| t.note()) == Some(cm.id.as_str());
                 let mine: Vec<&LinkFrom> = arriving.iter().filter(pays_off).collect();
@@ -420,6 +434,7 @@ impl Inspector {
                 Kind::Revision { .. } => lang.t("comment.kind_revision"),
                 Kind::Foreshadowing { .. } => lang.t("comment.kind_foreshadowing"),
                 Kind::Link(_) => lang.t("inspector.link"),
+                Kind::Illustration(_) => lang.t("illustration.kind"),
             };
             let mut actions = div()
                 .flex()
@@ -434,7 +449,7 @@ impl Inspector {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(InspectorEvent::Follow(target.clone()))))
                         .icon_tip(gpui_kit::assets::IconName::ArrowUpRight, lang.t("inspector.follow_link")),
                 );
-            } else {
+            } else if !illustration {
                 let switch_tip =
                     lang.t(if foreshadowing { "inspector.to_revision" } else { "inspector.to_foreshadowing" });
                 actions = actions
@@ -466,7 +481,7 @@ impl Inspector {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.start_edit_comment(edit_id.clone(), window, cx);
                         }))
-                        .icon_tip(gpui_kit::assets::IconName::PenLine, lang.t("inspector.edit_comment")),
+                        .icon_tip(gpui_kit::assets::IconName::PenLine, edit_label),
                 )
                 .child(
                     widgets::button(SharedString::from(format!("cm-d-{}", cm.id)))
@@ -476,7 +491,10 @@ impl Inspector {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.delete_comment(del_id.clone(), cx);
                         }))
-                        .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete")),
+                        .icon_tip(
+                            gpui_kit::assets::IconName::Trash,
+                            lang.t(if illustration { "illustration.remove" } else { "inspector.delete" }),
+                        ),
                 );
             list = list.child(
                 div()
@@ -572,6 +590,22 @@ impl Inspector {
             .child(div().flex_none().h(px(1.0)).bg(c.border))
             .child(list)
             .into_any_element()
+    }
+
+    fn illustration(&self, id: &ItemId, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let p = self.project.read(cx).project();
+        let warning = |message: String| div().ui_small().text_color(c.warning).child(message).into_any_element();
+        if p.in_trash(id) {
+            let title = p.item(id).map(|it| display_title(it, lang)).unwrap_or_default();
+            return warning(lang.t_args("link.trashed", &[("title", &title)]));
+        }
+        match self.project.update(cx, |m, cx| m.thumb(id, cx)) {
+            Some(Thumb::Ready(path)) => img(path).w_full().h(px(128.0)).object_fit(ObjectFit::Contain).into_any_element(),
+            Some(Thumb::Pending) => div().h(px(128.0)).bg(c.hover).into_any_element(),
+            Some(Thumb::Failed(err)) => warning(err.message(lang)),
+            None => warning(lang.t("image.missing")),
+        }
     }
 
     fn link_end(&mut self, target: &Target, i: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {

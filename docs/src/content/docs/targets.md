@@ -104,7 +104,7 @@ The table has a column for the **Manuscript**, for the **Document** the active p
 |---|---|
 | **Characters** | Characters, spaces left out. |
 | **Paragraphs** | Paragraphs that are not empty. |
-| **400-character pages** | Pages of Japanese manuscript paper, 20 lines of 20 characters. Each paragraph starts a new line, and an empty paragraph takes one line. |
+| **400-character pages** | An estimate in sheets of Japanese manuscript paper, 20 lines of 20 characters. Each paragraph starts a new line, and an empty paragraph takes one line. For the actual PDF page count, use [Export](../export/). |
 | **Documents** | Documents and folders with text. |
 | **Average length** | The characters divided by the number of documents. |
 | **Reading time** | The characters divided by your reading speed, rounded up to a minute. |

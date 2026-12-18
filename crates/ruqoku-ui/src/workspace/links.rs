@@ -6,7 +6,7 @@ use gpui_kit::{App, Context, Entity, WeakEntity, Window};
 use ruqoku_core::comments::{Kind, Target};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::links::Reach;
-use ruqoku_core::project::display_title;
+use ruqoku_core::project::{ItemId, ItemKind, display_title};
 use ruqoku_editor::{DocModel, DocPos, EditorView, Translate, ViewSelection};
 
 use super::Workspace;
@@ -35,6 +35,37 @@ impl NewLink {
 }
 
 impl Workspace {
+    pub(super) fn choose_illustration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane().clone();
+        pane.update(cx, |p, cx| p.commit_composition(window, cx));
+        let Some(editor) = pane.read(cx).editor() else { return };
+        let item = editor.read(cx).caret_source().read(cx).item();
+        if !self.project.read(cx).project().in_manuscript(item) {
+            let msg = cx.t("illustration.manuscript_only");
+            self.notices.update(cx, |n, cx| n.text(msg, cx));
+            return;
+        }
+        self.open_finder(FinderKind::Illustrations, window, cx);
+    }
+
+    pub(super) fn insert_illustration(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_pane().read(cx).editor().cloned() else { return };
+        let caret = editor.read(cx).selection().head;
+        let model = editor.read(cx).caret_source().clone();
+        let p = self.project.read(cx).project();
+        let Some(image) = p.item(id).filter(|it| it.kind == ItemKind::Image) else { return };
+        if !p.in_manuscript(model.read(cx).item()) || p.in_trash(id) {
+            return;
+        }
+        let title = display_title(image, cx.lang());
+        let note = model.update(cx, |m, cx| {
+            m.add_comment(caret.pos..caret.pos, Kind::Illustration(id.clone()), title.clone(), cx)
+        });
+        editor.update(cx, |e, cx| e.set_selection(ViewSelection::caret(DocPos::new(caret.src, note.start)), cx));
+        let msg = cx.t_args("illustration.inserted", &[("title", &title)]);
+        self.notices.update(cx, |n, cx| n.text(msg, cx));
+    }
+
     pub(super) fn choose_link_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
         pane.update(cx, |p, cx| p.commit_composition(window, cx));

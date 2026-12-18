@@ -188,6 +188,9 @@ pub enum SaveStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Seen {
     Absent,
+    /// A read failed. A pending replacement must not hide this, and a
+    /// rescan must notice even a repair that removes the file.
+    Unreadable,
     Present { len: u64, modified: Option<SystemTime>, hash: [u8; 32] },
 }
 
@@ -252,6 +255,14 @@ impl Fingerprints {
     /// open file, or None when there was none.
     pub fn note_read(&self, path: &Path, read: Option<(&[u8], &std::fs::Metadata)>) {
         self.set(path, Some(seen_of(read)));
+    }
+
+    pub(crate) fn note_unreadable(&self, path: &Path) {
+        self.set(path, Some(Seen::Unreadable));
+    }
+
+    pub(crate) fn unreadable(&self, path: &Path) -> bool {
+        matches!(self.lock().seen.get(path), Some(Seen::Unreadable))
     }
 
     /// Notes a file never read as missing, as Ruqoku found it.
@@ -346,8 +357,8 @@ impl Fingerprints {
             Err(_) => return OnDisk::Unchanged,
         };
         match (&seen, meta) {
-            (Seen::Absent, None) => return OnDisk::Unchanged,
-            (Seen::Absent, Some(_)) | (Seen::Present { .. }, None) => return OnDisk::Changed,
+            (Seen::Absent | Seen::Unreadable, None) => return OnDisk::Unchanged,
+            (Seen::Absent | Seen::Unreadable, Some(_)) | (Seen::Present { .. }, None) => return OnDisk::Changed,
             (Seen::Present { len, modified, .. }, Some(m)) if *len == m.len() && *modified == m.modified().ok() => {
                 return OnDisk::Unchanged;
             }

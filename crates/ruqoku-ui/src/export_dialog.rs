@@ -1,3 +1,7 @@
+mod publication;
+
+pub use publication::{Format, Output, Publication};
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -57,8 +61,7 @@ pub struct Choice {
 
 #[derive(Clone)]
 pub struct Pending {
-    pub files: Arc<Vec<OutFile>>,
-    pub profile: Profile,
+    pub output: Output,
     pub detail: Vec<(String, Option<Jump>)>,
 }
 
@@ -67,7 +70,7 @@ pub enum ExportEvent {
     Cancel,
 }
 
-type Texts = HashMap<ItemId, (Result<Document, String>, Vec<Comment>)>;
+type Texts = HashMap<ItemId, (Result<Document, String>, Result<Vec<Comment>, String>)>;
 
 struct Preview {
     generation: u64,
@@ -103,6 +106,7 @@ pub struct ExportDialog {
     separator: Entity<InputState>,
     generation: u64,
     preview: Option<Preview>,
+    publication: Publication,
     making: Task<()>,
     scroll: UniformListScrollHandle,
     /// Whether the line endings and encoding are shown rather than summed up.
@@ -126,6 +130,7 @@ impl ExportDialog {
         collections: Vec<(String, String)>,
         texts: Vec<(ItemId, ExportText, ExportComments)>,
         choice: Choice,
+        publication: Publication,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -162,7 +167,19 @@ impl ExportDialog {
         let read = cx.background_spawn(async move {
             texts
                 .into_iter()
-                .map(|(id, t, c)| (id, (t.read().map_err(|e| e.message(lang)), c.read())))
+                .map(|(id, t, c)| {
+                    let doc = t.read().map_err(|e| e.message(lang));
+                    let comments = match c {
+                        ExportComments::Open(list) => list,
+                        ExportComments::File(file) => file.read_checked().map_err(|e| e.message(lang)).map(|mut list| {
+                            if let Ok(doc) = &doc {
+                                ruqoku_core::comments::reanchor_comments(&mut list, doc);
+                            }
+                            list
+                        }),
+                    };
+                    (id, (doc, comments))
+                })
                 .collect::<Texts>()
         });
         let making = cx.spawn(async move |this, cx| {
@@ -189,6 +206,7 @@ impl ExportDialog {
             separator,
             generation: 0,
             preview: None,
+            publication,
             making,
             scroll: UniformListScrollHandle::new(),
             more: false,
@@ -203,6 +221,9 @@ impl ExportDialog {
 
     /// The names of the files the current choice writes, once made.
     pub fn names(&self) -> Option<Vec<String>> {
+        if self.publication.format != Format::Text {
+            return Some(self.publication.ready()?.names());
+        }
         let files = self.current()?.files.as_ref().ok()?;
         Some(files.iter().map(|f| f.name.clone()).collect())
     }
@@ -305,6 +326,10 @@ impl ExportDialog {
         let (Some(texts), Some(members)) = (self.texts.clone(), self.members(&self.choice.scope).cloned()) else {
             return;
         };
+        if self.publication.format != Format::Text {
+            self.compose(texts, members, cx);
+            return;
+        }
         if self.invalid().is_some() {
             return;
         }
@@ -322,6 +347,9 @@ impl ExportDialog {
     /// What Export writes: the files of the current choice, once made, if
     /// there are any.
     pub fn pending(&self, cx: &App) -> Option<Pending> {
+        if self.publication.format != Format::Text {
+            return Some(Pending { output: self.publication.ready()?.clone(), detail: Vec::new() });
+        }
         let p = self.current()?;
         let files = p.files.as_ref().ok().filter(|f| !f.is_empty())?.clone();
         let lang = cx.lang();
@@ -331,7 +359,7 @@ impl ExportDialog {
             .flat_map(|f| &f.problems)
             .map(|pr| problem_line(pr, members.get(pr.doc).map(|m| &m.id), lang))
             .collect();
-        Some(Pending { files, profile: self.choice.profile, detail })
+        Some(Pending { output: Output::Text(files, self.choice.profile), detail })
     }
 
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -410,7 +438,7 @@ fn make_files(members: &[ScopeMember], texts: &Texts, choice: &Choice, lang: Lan
     let mut docs = Vec::with_capacity(members.len());
     for m in members {
         docs.push(match texts.get(&m.id).filter(|_| m.exportable_text) {
-            Some((Ok(d), comments)) => (Some(d), comments.as_slice()),
+            Some((Ok(d), comments)) => (Some(d), comments.as_deref().unwrap_or_default()),
             Some((Err(e), _)) => {
                 return Err(lang.t_args("export.read_failed", &[("title", &m.title), ("error", e)]));
             }
@@ -425,8 +453,99 @@ fn make_files(members: &[ScopeMember], texts: &Texts, choice: &Choice, lang: Lan
     Ok(export::export_files_in(&members, choice.profile, &choice.opts, &choice.files, lang))
 }
 
+impl ExportDialog {
+    fn scope_picker(&self, cx: &Context<Self>) -> Div {
+        let lang = cx.lang();
+        let current_tab = match &self.choice.scope {
+            Scope::Manuscript => ScopeTab::Manuscript,
+            Scope::Selection => ScopeTab::Selection,
+            Scope::Document => ScopeTab::Document,
+            Scope::Collection(_) => ScopeTab::Collection,
+        };
+        let mut scope_options = vec![
+            (
+                ScopeTab::Manuscript,
+                lang.t(Scope::Manuscript.key()),
+                self.members(&Scope::Manuscript).is_some(),
+            ),
+            (
+                ScopeTab::Selection,
+                lang.t(Scope::Selection.key()),
+                self.members(&Scope::Selection).is_some(),
+            ),
+            (
+                ScopeTab::Document,
+                lang.t(Scope::Document.key()),
+                self.members(&Scope::Document).is_some(),
+            ),
+        ];
+        if !self.collections.is_empty() {
+            scope_options.push((ScopeTab::Collection, lang.t("export.scope.collection"), true));
+        }
+        let scope_buttons = widgets::wide_choices("export-scope", scope_options, current_tab, cx, |this, tab, _, cx| {
+            let next = match tab {
+                ScopeTab::Manuscript => Scope::Manuscript,
+                ScopeTab::Selection => Scope::Selection,
+                ScopeTab::Document => Scope::Document,
+                ScopeTab::Collection => {
+                    let Some(id) = this
+                        .last_collection
+                        .clone()
+                        .or_else(|| this.collections.first().map(|(id, _)| id.clone()))
+                    else {
+                        return;
+                    };
+                    Scope::Collection(id)
+                }
+            };
+            this.set_scope(next, cx);
+        });
+        let collection_picker = self.choice.scope.collection_id().map(|selected_id| {
+            let selected_id = selected_id.to_string();
+            let chosen_name = self
+                .collections
+                .iter()
+                .find(|(id, _)| *id == selected_id)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default();
+            let cols = self.collections.clone();
+            let weak = cx.entity().downgrade();
+            widgets::button("export-collection-picker")
+                .small()
+                .label(chosen_name)
+                .icon(IconName::ChevronDown)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (id, name) in &cols {
+                        let id_click = id.clone();
+                        let w = weak.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(*id == selected_id)
+                                .on_click(move |_, _, cx| {
+                                    let _ = w.update(cx, |d, cx| d.set_scope(Scope::Collection(id_click.clone()), cx));
+                                }),
+                        );
+                    }
+                    menu
+                })
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(scope_buttons)
+            .children(collection_picker)
+    }
+}
+
 impl Render for ExportDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.publication.format != Format::Text {
+            return self.render_publication(window, cx);
+        }
         let lang = cx.lang();
         let c = chrome(cx);
         let invalid = self.invalid();
@@ -504,88 +623,7 @@ impl Render for ExportDialog {
                 .child(label(key))
                 .child(content)
         };
-        let current_tab = match &self.choice.scope {
-            Scope::Manuscript => ScopeTab::Manuscript,
-            Scope::Selection => ScopeTab::Selection,
-            Scope::Document => ScopeTab::Document,
-            Scope::Collection(_) => ScopeTab::Collection,
-        };
-        let mut scope_options = vec![
-            (
-                ScopeTab::Manuscript,
-                lang.t(Scope::Manuscript.key()),
-                self.members(&Scope::Manuscript).is_some(),
-            ),
-            (
-                ScopeTab::Selection,
-                lang.t(Scope::Selection.key()),
-                self.members(&Scope::Selection).is_some(),
-            ),
-            (
-                ScopeTab::Document,
-                lang.t(Scope::Document.key()),
-                self.members(&Scope::Document).is_some(),
-            ),
-        ];
-        if !self.collections.is_empty() {
-            scope_options.push((ScopeTab::Collection, lang.t("export.scope.collection"), true));
-        }
-        let scope_buttons = widgets::wide_choices("export-scope", scope_options, current_tab, cx, |this, tab, _, cx| {
-            let next = match tab {
-                ScopeTab::Manuscript => Scope::Manuscript,
-                ScopeTab::Selection => Scope::Selection,
-                ScopeTab::Document => Scope::Document,
-                ScopeTab::Collection => {
-                    let Some(id) = this
-                        .last_collection
-                        .clone()
-                        .or_else(|| this.collections.first().map(|(id, _)| id.clone()))
-                    else {
-                        return;
-                    };
-                    Scope::Collection(id)
-                }
-            };
-            this.set_scope(next, cx);
-        });
-        let collection_picker = self.choice.scope.collection_id().map(|selected_id| {
-            let selected_id = selected_id.to_string();
-            let chosen_name = self
-                .collections
-                .iter()
-                .find(|(id, _)| *id == selected_id)
-                .map(|(_, name)| name.clone())
-                .unwrap_or_default();
-            let cols = self.collections.clone();
-            let weak = cx.entity().downgrade();
-            widgets::button("export-collection-picker")
-                .small()
-                .label(chosen_name)
-                .icon(IconName::ChevronDown)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (id, name) in &cols {
-                        let id_click = id.clone();
-                        let w = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(name.clone())
-                                .checked(*id == selected_id)
-                                .on_click(move |_, _, cx| {
-                                    let _ = w.update(cx, |d, cx| d.set_scope(Scope::Collection(id_click.clone()), cx));
-                                }),
-                        );
-                    }
-                    menu
-                })
-        });
-        let scope = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
-            .child(scope_buttons)
-            .children(collection_picker);
+        let scope = self.scope_picker(cx);
         // Long names, and profiles a project may add to, go in menus rather
         // than in segments that would wrap.
         let menu = |b: AnyElement| div().flex_1().min_w_0().child(b).into_any_element();
@@ -741,6 +779,7 @@ impl Render for ExportDialog {
             .flex()
             .flex_col()
             .gap_3()
+            .child(row("book.format", self.format_picker(cx)))
             .child(row("export.scope", scope.into_any_element()))
             .child(
                 group("export.group.text")
@@ -766,6 +805,7 @@ impl Render for ExportDialog {
         let panel = div()
             .key_context(CHOOSER)
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::page_key))
             .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx)))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ExportEvent::Cancel)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ExportEvent::Cancel)))

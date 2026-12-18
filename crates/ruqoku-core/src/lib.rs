@@ -4,6 +4,7 @@
 
 pub mod appearances;
 pub mod assists;
+pub mod book;
 pub mod buffer;
 pub mod cards;
 pub mod collections;
@@ -11,7 +12,9 @@ pub mod comments;
 pub mod compare;
 pub mod count;
 pub mod doc;
+pub mod docx;
 pub mod edit;
+pub mod epub;
 pub mod export;
 pub mod focus;
 pub mod font;

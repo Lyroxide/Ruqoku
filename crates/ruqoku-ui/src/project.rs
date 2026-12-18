@@ -1644,11 +1644,14 @@ impl ProjectModel {
         ExportText::Open(Document::from_paragraphs(paras))
     }
 
-    /// A document's revision notes as export takes them, readable on any thread.
+    /// A document's notes and illustrations as export takes them, readable on any thread.
     pub fn export_comments(&self, id: &ItemId, cx: &App) -> ExportComments {
+        let file = self.project.comments_file(id);
         match self.docs.get(id) {
-            Some(m) => ExportComments::Open(m.read(cx).comments().to_vec()),
-            None => ExportComments::File(self.project.comments_file(id)),
+            Some(m) => ExportComments::Open(
+                file.check_for_export().map(|()| m.read(cx).comments().to_vec()).map_err(|e| e.message(cx.lang())),
+            ),
+            None => ExportComments::File(file),
         }
     }
 
@@ -2111,17 +2114,8 @@ impl ExportText {
 }
 
 pub enum ExportComments {
-    Open(Vec<Comment>),
+    Open(Result<Vec<Comment>, String>),
     File(CommentsFile),
-}
-
-impl ExportComments {
-    pub fn read(self) -> Vec<Comment> {
-        match self {
-            ExportComments::Open(list) => list,
-            ExportComments::File(f) => f.read().unwrap_or_default(),
-        }
-    }
 }
 
 #[derive(Default)]

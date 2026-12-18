@@ -345,8 +345,9 @@ fn keys_are_added_reassigned_and_removed() {
     let o = Overrides::parse("[workspace]\n\"ruqoku::SplitDown\" = [\"f8 a\", \"f8 b\", \"f9\"]\n").unwrap();
     let k = Keymap::new(pc, &o);
     let f8 = keys("f8", pc);
-    assert_eq!(k.rivals(split, w, &f8).len(), 2);
+    assert_eq!(k.rivals(split, w, &f8).len(), 3, "two chords and the default print preview binding");
     let k = Keymap::new(pc, &k.adding(split, w, &f8));
+    assert!(bound(&k, "ruqoku::PrintPreview", w).is_empty());
     assert_eq!(bound(&k, "ruqoku::SplitDown", w), ["f9"]);
     assert_eq!(bound(&k, split.id, w), ["ctrl-\\", "f8"]);
 

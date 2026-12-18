@@ -224,7 +224,7 @@ These settings belong to the open project and are saved in its `project.ruqoku`.
 | Setting | What it does | Default |
 |---|---|---|
 | **Title** | The project's name. It appears in the search field at the top of the window and in the list of recent projects. It can't be empty. | The title you gave the project |
-| **Author** | Your name, kept with the project. | Empty |
+| **Author** | Your name, stored in the project and in the metadata of exported books. The A4 layouts omit it. | Empty |
 | **Default writing mode** | The writing mode documents open in. **Ctrl+Shift+T** switches a pane to the other one. | The mode you chose when you created the project |
 
 ### Names
@@ -241,8 +241,8 @@ These settings belong to the open project and are saved in its `project.ruqoku`.
 |---|---|---|
 | **Keep explicit marks when posting** | When you copy for posting, writes an emphasis mark other than the standard one, such as ●, as that mark instead of the site's usual emphasis. | Off |
 | **小説家になろう emphasis character** | The character that stands for an emphasis mark in text for 小説家になろう. | **Middle dot** ・ |
-| **Blank lines between documents** | Blank lines between documents when you copy or export several, from 0 to 5. | 1 |
-| **Separator line between documents** | A line of text, such as ＊＊＊, between documents when you copy or export several. | Empty |
+| **Blank lines between documents** | Blank lines between documents in a posting copy or text file, from 0 to 5. | 1 |
+| **Separator line between documents** | A line of text, such as ＊＊＊, between documents in a posting copy or text file. | Empty |
 
 [Copying and exporting](../export/) explains the posting and export settings.
 
