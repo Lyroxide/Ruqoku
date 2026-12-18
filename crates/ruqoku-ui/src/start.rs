@@ -173,7 +173,7 @@ impl StartScreen {
             div().flex().flex_col().gap_1().child(div().ui_body().text_color(c.muted).child(label)).child(body)
         };
         let parent = f.parent.display().to_string();
-        div()
+        project_panel(&c)
             .id("new-project")
             .role(Role::Dialog)
             .aria_label(lang.t("start.new"))
@@ -419,7 +419,7 @@ impl StartScreen {
                 .child(self.recent_list(cx))
         };
         let mincho = fonts_ui::ensure_gpui_family(&FamilyId::default(), cx);
-        div()
+        project_panel(&c)
             .min_h_0()
             .flex()
             .flex_col()
@@ -533,21 +533,26 @@ impl Render for StartScreen {
     }
 }
 
+fn paper_color(c: &Chrome) -> Hsla {
+    if c.dark { gpui_kit::rgb(0x1d1d1e).into() } else { c.bg }
+}
+
+/// Fade the ruling back to paper wherever the form or recent projects reach.
+fn project_panel(c: &Chrome) -> gpui_kit::Div {
+    let paper = paper_color(c);
+    let wash = gpui_kit::BoxShadow::new(px(0.), px(0.), paper).blur_radius(px(30.)).spread_radius(px(40.));
+    div().bg(paper).shadow(vec![wash])
+}
+
 pub(crate) fn screen(start: &Entity<StartScreen>, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
-    let mut c = chrome(cx);
-    if c.dark {
-        c.bg = gpui_kit::rgb(0x1d1d1e).into();
-    }
+    let c = chrome(cx);
     let view = window.viewport_size();
     let width = view.width.as_f32();
     let height = view.height.as_f32();
     let side = (width * 0.35).min(height * 0.60).min(840.).round();
     let gap = (width * 0.05).min(136.);
     let column = (width * 0.39).clamp(430., 640.);
-    let margin = (width - side - column - gap) / 2.;
-    let maple = (margin + column * 0.18).clamp(0., height * 0.45);
-    let shore = (width / 3.).min(height * 0.42);
-    let mist: Hsla = gpui_kit::rgb(0xa3b5bf).into();
+    let cell = (width / 36.).min(height / 21.).clamp(18., 64.).floor();
     // The main window's, so the bar holds still as a project opens.
     let title_bar = widgets::title_bar_with(
         cx.t("app.name"),
@@ -557,7 +562,7 @@ pub(crate) fn screen(start: &Entity<StartScreen>, window: &mut Window, cx: &mut 
         window,
         cx,
     );
-    div().size_full().flex().flex_col().bg(c.bg).text_color(c.fg).child(title_bar).child(
+    div().size_full().flex().flex_col().bg(paper_color(&c)).text_color(c.fg).child(title_bar).child(
         div()
             .flex_1()
             .min_h_0()
@@ -568,28 +573,55 @@ pub(crate) fn screen(start: &Entity<StartScreen>, window: &mut Window, cx: &mut 
             .justify_center()
             .gap(px(gap))
             .px_6()
-            .child(div().pb(px(shore * 0.38)).child(imprint(side, &c)))
-            .child(img(app::MAPLE).absolute().right_0().top_0().w(px(maple)).h(px(maple / 2.)).opacity(0.80))
-            .child(div().absolute().left_0().right_0().bottom_0().h(px(shore * 0.84)).bg(gpui_kit::linear_gradient(
-                180.,
-                gpui_kit::linear_color_stop(mist.opacity(0.), 0.),
-                gpui_kit::linear_color_stop(mist.opacity(if c.dark { 0.38 } else { 0.24 }), 1.),
-            )))
-            // Lay the translucent shore over the brush so its moving mask
-            // never cuts into the pine, even on a narrow window.
-            .child(
-                img(app::SHORE)
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(shore))
-                    .object_fit(gpui_kit::ObjectFit::Fill)
-                    .opacity(if c.dark { 0.60 } else { 0.82 }),
-            )
+            .child(manuscript(cell, c.accent))
+            .child(imprint(side, &c))
             // Don't recheck the recent projects on disk with every brush frame.
-            .child(div().w(px(column)).h_full().min_w_0().pb(px(shore * 0.23)).child(widgets::panel(start, window))),
+            .child(div().w(px(column)).h_full().min_w_0().child(widgets::panel(start, window))),
     )
+}
+
+fn manuscript(cell: f32, accent: Hsla) -> impl IntoElement {
+    use gpui_kit::{Bounds, fill, linear_color_stop, linear_gradient};
+
+    let inset = (cell * 0.5).round();
+    let border = (cell * 0.16).round();
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            // Work inwards from each corner. The double border starts just outside cell zero.
+            for (right, cols, rows, opacity) in [(true, 15, 12, 0.68), (false, 8, 6, 0.56)] {
+                let x = if right { bounds.right() - px(inset) } else { bounds.left() + px(inset) };
+                let y = if right { bounds.top() + px(inset) } else { bounds.bottom() - px(inset) };
+                let mut line = |dx, dy, w, h, angle, fade: f32| {
+                    let origin = if right { point(x - px(dx + w), y + px(dy)) } else { point(x + px(dx), y - px(dy + h)) };
+                    // Hold full colour for the first fifth of the grid, not of each individual line.
+                    let ramp = fade / 0.8;
+                    let wash = linear_gradient(
+                        if right { angle + 180. } else { angle },
+                        linear_color_stop(accent.opacity(opacity * ramp.min(1.)), (1. - 1. / ramp).max(0.)),
+                        linear_color_stop(accent.opacity(0.), 1.),
+                    );
+                    window.paint_quad(fill(Bounds::new(origin, size(px(w), px(h))), wash));
+                };
+                // End every line on the same diagonal, with matching opacity at crossings.
+                for i in -1..cols.max(rows) {
+                    let start = if i < 0 { -border } else { 0. };
+                    let offset = start + cell * i.max(0) as f32;
+                    if i < cols {
+                        let fade = 1. - i.max(0) as f32 / cols as f32;
+                        line(offset, start, 1., (cell * rows as f32 * fade).round() - start, 0., fade);
+                    }
+                    if i < rows {
+                        let fade = 1. - i.max(0) as f32 / rows as f32;
+                        line(start, offset, (cell * cols as f32 * fade).round() - start, 1., 90., fade);
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
 }
 
 /// A call to action's content: its icon, and its words in the titles' size.
@@ -598,7 +630,7 @@ fn cta(icon: Icon, label: String) -> gpui_kit::Div {
 }
 
 fn imprint(side: f32, c: &Chrome) -> impl IntoElement {
-    let paper = c.bg;
+    let paper = paper_color(c);
     let ink = c.fg;
     let dry = if c.dark { 0.52 } else { 0.88 };
     let animation = Animation::new(Duration::from_millis(1200)).with_max_fps(60.);

@@ -11,7 +11,7 @@ This guide writes shortcuts for Windows and Linux. On macOS, read **Ctrl** as **
 
 ## Choose your language
 
-The start screen opens in your system's language. On your first visit, look for the cover of *Shiomachi Station* and **Try the sample** below **New project** and **Open project**. Later, **Try the sample** sits beside **Recent projects**.
+The start screen opens in your system's language. Look to the right of the brush circle for **New project** and **Open project**. On your first visit, the cover of *Shiomachi Station* and **Try the sample** appear below these buttons. Later, **Try the sample** sits beside **Recent projects**.
 
 1. Look at the bottom right of the start screen. Next to a globe are **English** and **日本語**.
 2. Choose the language you want for the menus, buttons and messages. The start screen changes at once.
