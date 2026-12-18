@@ -16,7 +16,10 @@ mod sample;
 mod snapshots;
 mod templates;
 mod webpages;
-pub use templates::{CaptureOptions, DocumentDefaults, DocumentTemplate, ProjectBlueprint, TargetDefault, TemplateLibrary};
+pub use templates::{
+    CaptureOptions, DocumentDefaults, DocumentTemplate, ProjectBlueprint, TargetDefault, TemplateDefault,
+    TemplateLibrary,
+};
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests;
@@ -66,7 +69,6 @@ pub const COLLECTIONS: &str = "collections.toml";
 pub const COMMENTS_FILE: &str = "comments.toml";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-// Built-in tree titles and editor text are Japanese regardless of the interface.
 const CONTENT_LANG: Lang = Lang::Ja;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -425,7 +427,7 @@ impl Project {
         let trash = root_item("root.trash", 7, false);
         if template == Template::WebNovel {
             for (item, sheet) in items[2..5].iter_mut().zip(["character", "location", "beats"]) {
-                item.defaults.template = Some(sheet.into());
+                item.defaults.template = TemplateDefault::Set(sheet.into());
             }
             if let Some(t) = target {
                 items[0].defaults.target = TargetDefault::Set(t);

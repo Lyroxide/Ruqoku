@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomScalar, CustomValue};
 use super::item::{CardPos, IndentAssist, Item, ItemId, ItemKind, PageNames, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
-use super::{COLLECTIONS, Manifest, Project, TextKind, normalize_color};
+use super::{COLLECTIONS, Manifest, Project, TemplateDefault, TextKind, normalize_color};
 use crate::collections::CollectionKind;
 use crate::doc::{Document, Paragraph, Pos};
 use crate::journal::Operation;
@@ -700,10 +700,9 @@ impl Project {
         self.check_container(&parent, [kind])
     }
 
-    /// Only intentional new documents inherit defaults, never imports or copies.
     pub fn create_item(&mut self, kind: ItemKind, title: &str, place: Place) -> Result<ItemId, StoreError> {
         if kind == ItemKind::Text {
-            return self.create_document(title, place, None, None);
+            return self.create_document(title, place, TemplateDefault::Inherit, None);
         }
         let (id, changed) = self.run(|p| p.create_in(kind, title, &place))?;
         self.record(Some(id.clone()), changed);
@@ -713,10 +712,10 @@ impl Project {
     /// Creates a name page titled `title`, with `names`, last in `folder`,
     /// as one step that undo takes back whole.
     pub fn create_name_page(&mut self, folder: &ItemId, title: &str, names: PageNames) -> Result<ItemId, StoreError> {
-        self.create_document(title, Place::LastIn(folder.clone()), None, Some(names))
+        self.create_document(title, Place::LastIn(folder.clone()), TemplateDefault::Inherit, Some(names))
     }
 
-    pub fn default_template_at(&self, place: &Place) -> Result<Option<String>, StoreError> {
+    pub fn default_template_at(&self, place: &Place) -> Result<TemplateDefault, StoreError> {
         let (parent, _) = self.locate(place, &[])?;
         Ok(self.document_defaults(&parent).template)
     }
@@ -725,12 +724,12 @@ impl Project {
         &mut self,
         title: &str,
         place: Place,
-        template: Option<&str>,
+        template: TemplateDefault,
         names: Option<PageNames>,
     ) -> Result<ItemId, StoreError> {
         let (parent, _) = self.locate(&place, &[])?;
         let defaults = self.document_defaults(&parent);
-        let key = template.or(defaults.template.as_deref()).unwrap_or("blank");
+        let key = template.key().or(defaults.template.key()).unwrap_or("blank");
         let seed = self.document_template(key).ok_or(StoreError::UnknownValue)?;
         let (id, changed) = self.transact(|p| {
             let id = p.create_in(ItemKind::Text, title, &place)?;
@@ -775,7 +774,7 @@ impl Project {
     pub(super) fn set_meta_in(&mut self, ids: &[ItemId], change: &MetaChange) -> Result<(), StoreError> {
         let m = &self.manifest;
         let known = match change {
-            MetaChange::Defaults(d) => d.template.as_deref().is_none_or(|key| self.has_template(key)),
+            MetaChange::Defaults(d) => d.template.key().is_none_or(|key| self.has_template(key)),
             MetaChange::Label(Some(l)) => m.label(l).is_some(),
             MetaChange::Status(Some(s)) => m.status(s).is_some(),
             MetaChange::Keywords(ks) => ks.iter().all(|k| m.keyword(k).is_some()),

@@ -94,7 +94,7 @@ fn template_web_novel_target_and_sheets_do_not_change_imported_text() {
     let mut p = reopen(&p);
     assert_eq!(p.document_template(&copy).unwrap().target(), target);
     let research = p.manifest().research.clone();
-    let id = p.create_document("sheet", Place::LastIn(research), Some(&key), None).unwrap();
+    let id = p.create_document("sheet", Place::LastIn(research), TemplateDefault::Set(key), None).unwrap();
     assert_eq!(p.item(&id).unwrap().target, target);
     assert_eq!(p.body_file(&id).read().unwrap().doc, body);
 }
@@ -108,7 +108,10 @@ fn template_inheritance_is_independent_and_creation_is_one_step() {
     let target = DocumentTarget::new(2500, Some(3000)).unwrap();
     p.set_meta(
         &[ms],
-        MetaChange::Defaults(DocumentDefaults { target: TargetDefault::Set(target), template: Some("beats".into()) }),
+        MetaChange::Defaults(DocumentDefaults {
+            target: TargetDefault::Set(target),
+            template: TemplateDefault::Set("beats".into()),
+        }),
     )
     .unwrap();
     p.save_plain(&ep, TextKind::Synopsis, "summary");
@@ -119,7 +122,7 @@ fn template_inheritance_is_independent_and_creation_is_one_step() {
     let key = p.save_document_template(seed, "My sheet", None).unwrap();
     p.set_meta(
         std::slice::from_ref(&chapter),
-        MetaChange::Defaults(DocumentDefaults { template: Some(key.clone()), ..Default::default() }),
+        MetaChange::Defaults(DocumentDefaults { template: TemplateDefault::Set(key.clone()), ..Default::default() }),
     )
     .unwrap();
     let mut p = reopen(&p);
@@ -134,15 +137,18 @@ fn template_inheritance_is_independent_and_creation_is_one_step() {
     assert_eq!(p.body_file(&id).read().unwrap().doc, notation::read_document("｜東京《とうきょう》"));
     p.set_meta(
         std::slice::from_ref(&chapter),
-        MetaChange::Defaults(DocumentDefaults { target: TargetDefault::Off, template: Some(key.clone()) }),
+        MetaChange::Defaults(DocumentDefaults {
+            target: TargetDefault::Off,
+            template: TemplateDefault::Set(key.clone()),
+        }),
     )
     .unwrap();
-    let blank = p.create_document("", Place::After(id.clone()), Some("blank"), None).unwrap();
+    let blank = p.create_document("", Place::After(id.clone()), TemplateDefault::Set("blank".into()), None).unwrap();
     assert!(p.body_file(&blank).read().unwrap().doc.is_empty());
     assert_eq!(p.item(&blank).unwrap().target, None);
     p.delete_document_template(&key).unwrap();
     let p = reopen(&p);
-    assert_eq!(p.item(&chapter).unwrap().defaults.template.as_deref(), Some("blank"));
+    assert_eq!(p.item(&chapter).unwrap().defaults.template.key(), Some("blank"));
     assert_eq!(p.item(&id).unwrap().target, Some(target));
     assert!(p.document_template(&key).is_none());
 }
@@ -150,7 +156,7 @@ fn template_inheritance_is_independent_and_creation_is_one_step() {
 #[test]
 fn template_project_is_private_by_default_and_remaps_selected_content() {
     let (_dir, mut p) = new_project(Template::WebNovel);
-    let plot = p.items().find(|i| i.defaults.template.as_deref() == Some("beats")).unwrap().id.clone();
+    let plot = p.items().find(|i| i.defaults.template.key() == Some("beats")).unwrap().id.clone();
     let beat = p.create_item(ItemKind::Text, "Plot secret", Place::LastIn(plot.clone())).unwrap();
     let position = CardPos::new(12.0, 34.0).unwrap();
     p.set_card_positions(plot.as_str(), &[(beat.clone(), position)]).unwrap();
@@ -198,12 +204,15 @@ fn template_bad_rows_do_not_block_the_project_or_erase_future_fields() {
     let target = DocumentTarget::new(2500, None).unwrap();
     p.set_meta(
         &[ms],
-        MetaChange::Defaults(DocumentDefaults { template: Some(good.clone()), target: TargetDefault::Set(target) }),
+        MetaChange::Defaults(DocumentDefaults {
+            template: TemplateDefault::Set(good.clone()),
+            target: TargetDefault::Set(target),
+        }),
     )
     .unwrap();
     p.set_meta(
         std::slice::from_ref(&ch),
-        MetaChange::Defaults(DocumentDefaults { template: Some(bad.clone()), ..Default::default() }),
+        MetaChange::Defaults(DocumentDefaults { template: TemplateDefault::Set(bad.clone()), ..Default::default() }),
     )
     .unwrap();
     drop(p);
@@ -220,7 +229,7 @@ fn template_bad_rows_do_not_block_the_project_or_erase_future_fields() {
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
     assert_eq!(p.manifest.templates.len(), 1);
     assert!(p.document_template(&bad).is_none());
-    assert_eq!(p.default_template_at(&Place::LastIn(ch.clone())).unwrap().as_deref(), Some("blank"));
+    assert_eq!(p.default_template_at(&Place::LastIn(ch.clone())).unwrap().key(), Some("blank"));
     let id = p.create_item(ItemKind::Text, "new", Place::LastIn(ch)).unwrap();
     assert_eq!(p.item(&id).unwrap().target, Some(target));
     assert!(p.body_file(&id).read().unwrap().doc.is_empty());
@@ -242,7 +251,11 @@ fn template_library_skips_bad_files_and_copies_only_the_requested_settings() {
     p.update_manifest(|m| m.targets.deadline = crate::timestamp::parse_day("2027-02-01"));
     let seed = p.capture_document(&id, &Document::from_plain("prompt")).unwrap();
     let key = p.save_document_template(seed, "Seed", None).unwrap();
-    p.set_meta(&[ms], MetaChange::Defaults(DocumentDefaults { template: Some(key), ..Default::default() })).unwrap();
+    p.set_meta(
+        &[ms],
+        MetaChange::Defaults(DocumentDefaults { template: TemplateDefault::Set(key), ..Default::default() }),
+    )
+    .unwrap();
     let options = CaptureOptions { schema: false, ..Default::default() };
     let mut data = p.capture_project("Original", "", &options, &HashMap::new()).unwrap();
     let dir = tmp();

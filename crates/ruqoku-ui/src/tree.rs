@@ -23,7 +23,8 @@ use ruqoku_core::images::ImageError;
 use ruqoku_core::import;
 use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::project::{
-    DropAt, ItemId, ItemKind, MetaChange, NewImage, Nudge, Outcome, Place, Project, StoreError, display_title,
+    DropAt, ItemId, ItemKind, MetaChange, NewImage, Nudge, Outcome, Place, Project, StoreError, TemplateDefault,
+    display_title,
 };
 use ruqoku_core::settings::{TreeBadge, TreeLabel};
 use ruqoku_core::targets::TargetStatus;
@@ -647,7 +648,7 @@ impl TreeView {
         cx: &mut Context<Self>,
     ) {
         match self.command(cx, |s| match key {
-            Some(key) => s.create_document("", place, Some(key), None),
+            Some(key) => s.create_document("", place, TemplateDefault::Set(key.into()), None),
             None => s.create_item(kind, "", place),
         }) {
             Ok(id) => {

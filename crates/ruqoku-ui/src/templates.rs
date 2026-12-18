@@ -6,7 +6,7 @@ use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::{Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*, px};
 use ruqoku_core::project::{
     CaptureOptions, DocumentTarget, DocumentTemplate, ItemId, ItemKind, MetaChange, Place, ProjectBlueprint,
-    TargetDefault,
+    TargetDefault, TemplateDefault,
 };
 use ruqoku_editor::{Translate, keymap::context::CHOOSER};
 
@@ -59,8 +59,8 @@ impl Defaults {
         let p = self.project.read(cx).project();
         let Some(it) = p.item(&self.id) else { return };
         let mut d = it.defaults.clone();
-        if d.template.as_deref().is_some_and(|key| p.document_template(key).is_none()) {
-            d.template = Some("blank".into());
+        if d.template.key().is_some_and(|key| p.document_template(key).is_none()) {
+            d.template = TemplateDefault::Set("blank".into());
         }
         edit(&mut d);
         if d != it.defaults {
@@ -105,11 +105,11 @@ impl Render for Defaults {
         let effective = it.parent.as_ref().map(|id| p.document_defaults(id)).unwrap_or_default();
         let name = sheets
             .iter()
-            .find(|t| Some(&t.key) == effective.template.as_ref())
+            .find(|t| Some(t.key.as_str()) == effective.template.key())
             .map(|t| t.name.clone())
             .unwrap_or_else(|| cx.t("template.blank"));
         let current =
-            it.defaults.template.as_ref().map(|k| sheets.iter().position(|t| t.key == *k).unwrap_or(sheets.len()));
+            it.defaults.template.key().map(|k| sheets.iter().position(|t| t.key == k).unwrap_or(sheets.len()));
         let mut options = vec![(None, format!("{} ({name})", cx.t("sheet.inherit")))];
         options.extend(sheets.iter().enumerate().map(|(i, t)| (Some(i), t.name.clone())));
         if current == Some(sheets.len()) {
@@ -120,9 +120,9 @@ impl Render for Defaults {
             TargetDefault::Inherit => it
                 .defaults
                 .template
-                .as_ref()
-                .or(effective.template.as_ref())
-                .and_then(|k| sheets.iter().find(|t| &t.key == k))
+                .key()
+                .or(effective.template.key())
+                .and_then(|k| sheets.iter().find(|t| t.key == k))
                 .and_then(|t| t.target()),
             TargetDefault::Off => None,
         };
@@ -147,7 +147,10 @@ impl Render for Defaults {
                 cx,
                 move |this, i, _, cx| {
                     if i != current {
-                        this.change(cx, |d| d.template = i.map(|idx| keys[idx].clone()));
+                        this.change(cx, |d| {
+                            d.template =
+                                i.map_or(TemplateDefault::Inherit, |idx| TemplateDefault::Set(keys[idx].clone()))
+                        });
                     }
                 },
             )))
@@ -240,8 +243,8 @@ impl Dialog {
             Mode::Document => (p.manifest().templates.clone(), Default::default()),
         };
         let selected = (mode == Mode::Create).then(|| {
-            let default = p.default_template_at(place).ok().flatten();
-            sheets.iter().position(|t| Some(&t.key) == default.as_ref()).unwrap_or(0)
+            let default = p.default_template_at(place).unwrap_or_default();
+            sheets.iter().position(|t| Some(t.key.as_str()) == default.key()).unwrap_or(0)
         });
         let initial = match mode {
             Mode::Create => sheets[selected.unwrap()].name.clone(),

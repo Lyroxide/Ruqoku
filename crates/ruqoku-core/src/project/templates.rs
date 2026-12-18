@@ -1,5 +1,3 @@
-//! Document seeds live with the manifest so edits and removing their bindings
-//! use the same journal and conflict handling as the project's metadata schema.
 use super::*;
 use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, DocumentMut, Item as TItem, value};
@@ -13,9 +11,24 @@ pub enum TargetDefault {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TemplateDefault {
+    #[default]
+    Inherit,
+    Set(String),
+}
+
+impl TemplateDefault {
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            Self::Inherit => None,
+            Self::Set(key) => Some(key),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DocumentDefaults {
-    /// None inherits. "blank" explicitly suppresses an ancestor's sheet.
-    pub template: Option<String>,
+    pub template: TemplateDefault,
     pub target: TargetDefault,
 }
 
@@ -23,7 +36,10 @@ impl DocumentDefaults {
     pub(super) fn read(d: &DocumentMut) -> Self {
         let number = |k: &str| d.get(k)?.as_integer()?.try_into().ok();
         Self {
-            template: d.get("document_template").and_then(|v| v.as_str()).map(str::to_owned),
+            template: match d.get("document_template").and_then(|v| v.as_str()) {
+                None => TemplateDefault::Inherit,
+                Some(key) => TemplateDefault::Set(key.into()),
+            },
             target: match number("document_target") {
                 None => TargetDefault::Inherit,
                 Some(n) => {
@@ -34,7 +50,7 @@ impl DocumentDefaults {
     }
 
     pub(super) fn write(&self, d: &mut DocumentMut) {
-        if let Some(key) = &self.template {
+        if let Some(key) = self.template.key() {
             d["document_template"] = value(key);
         } else {
             d.remove("document_template");
@@ -80,13 +96,9 @@ impl DocumentTemplate {
         builtin(&self.key)
     }
 
-    /// Recognise untouched sheets, including English sheets from older projects.
-    pub fn is_empty_sheet(doc: &Document) -> bool {
+    pub fn is_untouched_sheet(doc: &Document) -> bool {
         static SHEETS: std::sync::LazyLock<Vec<Document>> = std::sync::LazyLock::new(|| {
-            Lang::ALL
-                .into_iter()
-                .flat_map(|lang| BUILTINS.iter().filter_map(move |b| b.2.map(|k| notation::read_document(&lang.t(k)))))
-                .collect()
+            BUILTINS.iter().filter_map(|b| b.2.map(|k| notation::read_document(&CONTENT_LANG.t(k)))).collect()
         });
         SHEETS.contains(doc)
     }
@@ -142,10 +154,8 @@ pub(super) fn write_templates(templates: &[DocumentTemplate], d: &mut DocumentMu
         row["notes"] = value(&t.notes);
         tables.push(row);
     }
-    // Leave malformed rows available for recovery. Don't retain a valid
-    // duplicate that could reappear when the first copy is deleted.
     if let Some(old) = d.get("document_templates").and_then(TItem::as_array_of_tables) {
-        for row in old.iter().filter(|row| read_template(row).is_none()) {
+        for row in unreadable_rows(old) {
             tables.push(row.clone());
         }
     } else if templates.is_empty() {
@@ -156,6 +166,10 @@ pub(super) fn write_templates(templates: &[DocumentTemplate], d: &mut DocumentMu
     } else {
         d["document_templates"] = TItem::ArrayOfTables(tables);
     }
+}
+
+fn unreadable_rows(rows: &ArrayOfTables) -> impl Iterator<Item = &toml_edit::Table> {
+    rows.iter().filter(|row| read_template(row).is_none())
 }
 
 fn read_template(row: &toml_edit::Table) -> Option<DocumentTemplate> {
@@ -201,19 +215,19 @@ impl Project {
         let mut defaults = DocumentDefaults::default();
         for it in std::iter::once(parent).chain(self.ancestors(parent)).filter_map(|id| self.item(id)) {
             if matches!(it.kind, ItemKind::Root | ItemKind::Folder) {
-                if defaults.template.is_none() {
+                if defaults.template == TemplateDefault::Inherit {
                     defaults.template.clone_from(&it.defaults.template);
                 }
                 if defaults.target == TargetDefault::Inherit {
                     defaults.target = it.defaults.target;
                 }
             }
-            if defaults.template.is_some() && defaults.target != TargetDefault::Inherit {
+            if defaults.template != TemplateDefault::Inherit && defaults.target != TargetDefault::Inherit {
                 break;
             }
         }
-        if defaults.template.as_deref().is_some_and(|key| !self.has_template(key)) {
-            defaults.template = Some("blank".into());
+        if defaults.template.key().is_some_and(|key| !self.has_template(key)) {
+            defaults.template = TemplateDefault::Set("blank".into());
         }
         defaults
     }
@@ -243,7 +257,6 @@ impl Project {
             it.custom.retain(|k, _| valid.contains(k));
             return Some(seed);
         };
-        // Only the picker label follows the interface language.
         let name = self.lang.t(label);
         let body = content.map(|key| CONTENT_LANG.t(key)).unwrap_or_default();
         Some(DocumentTemplate {
@@ -317,12 +330,11 @@ impl Project {
         if !self.manifest.templates.iter().any(|t| t.key == key) {
             return Err(StoreError::UnknownValue);
         }
-        let users =
-            self.items().filter(|it| it.defaults.template.as_deref() == Some(key)).map(|it| it.id.clone()).collect();
+        let users = self.items().filter(|it| it.defaults.template.key() == Some(key)).map(|it| it.id.clone()).collect();
         self.rewrite_items_and_manifest(
             users,
             "items",
-            |it| it.defaults.template = Some("blank".into()),
+            |it| it.defaults.template = TemplateDefault::Set("blank".into()),
             |m| m.templates.retain(|t| t.key != key),
         )
     }
@@ -601,9 +613,8 @@ impl ProjectBlueprint {
         let mut cf = CollectionsFile::from_toml(&self.collections).map_err(|_| invalid())?;
         let mut ids: HashMap<ItemId, ItemId> = HashMap::new();
         let mut items = vec![];
-        // Omitting containers can bring children with identical order keys
-        // together. Assign keys in the captured depth-first order.
-        for (e, order) in self.entries.iter().zip(order::spread(self.entries.len())) {
+        let keys_in_capture_order = order::spread(self.entries.len());
+        for (e, order) in self.entries.iter().zip(keys_in_capture_order) {
             let id = ItemId::parse(&e.id).ok_or_else(invalid)?;
             let mut it = Item::from_toml(id.clone(), &e.item).map_err(|_| invalid())?;
             if !it.kind.can_have_children() || (it.kind == ItemKind::Root) != it.parent.is_none() {

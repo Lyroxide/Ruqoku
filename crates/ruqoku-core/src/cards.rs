@@ -381,7 +381,7 @@ pub fn drop_zone(fraction_x: f32, can_hold: bool, rtl: bool) -> DropAt {
 /// `max_chars` characters with `…` if truncated. Scans at most `max_chars + 1`
 /// characters without copying the rest of the document.
 pub fn text_standin(doc: &Document, max_chars: usize) -> String {
-    if max_chars == 0 || crate::project::DocumentTemplate::is_empty_sheet(doc) {
+    if max_chars == 0 || crate::project::DocumentTemplate::is_untouched_sheet(doc) {
         return String::new();
     }
     let mut out = String::new();

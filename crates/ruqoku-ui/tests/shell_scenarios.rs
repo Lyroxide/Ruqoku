@@ -2026,8 +2026,6 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.with(cx, frame);
     let row = win.bounds_of(cx, Box::leak(format!("tr-{}", f.a).into_boxed_str())).center();
-    // Five creation/template commands, three picture and web page items,
-    // Rename, Duplicate, Convert, then the lock.
     let choose_lock = |cx: &mut TestAppContext, label: &str| {
         win.with(cx, |w, cx| {
             let (position, button) = (row, MouseButton::Right);
@@ -2038,11 +2036,21 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
             frame(w, cx);
         });
         cx.run_until_parked();
-        win.with(cx, frame);
-        let json = win.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
-        assert!(json.contains(&format!("\"{label}\"")), "the menu offers {label}");
-        win.press(cx, &["down"; 12].join(" "));
-        win.press(cx, "enter");
+        let entries = [
+            "New document",
+            "New child document",
+            "Save document as template…",
+            "New document from template…",
+            "New folder",
+            "Import image…",
+            "Link image instead of copying…",
+            "Add web page…",
+            "Rename",
+            "Duplicate",
+            "Convert to folder",
+            label,
+        ];
+        win.choose_from_menu(cx, &entries);
     };
     choose_lock(cx, "Lock");
     let project = win.project(cx);
@@ -2536,10 +2544,22 @@ fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
 
     for on in [false, true] {
         let items = menu(cx, &folder);
-        assert!(items.contains("\"Recognise names\""));
         assert!(!items.contains("\"Save document as template…\""));
-        win.press(cx, &["down"; 12].join(" "));
-        win.press(cx, "enter");
+        let entries = [
+            "New document",
+            "New child document",
+            "New document from template…",
+            "New folder",
+            "Import image…",
+            "Link image instead of copying…",
+            "Add web page…",
+            "Rename",
+            "Duplicate",
+            "Convert to document",
+            "Lock",
+            "Recognise names",
+        ];
+        win.choose_from_menu(cx, &entries);
         assert_eq!(marked(cx), on);
         assert_eq!(win.shown(cx, selector(&folder, "tree-names")), on);
         let names: &[&str] = if on { &["東京"] } else { &[] };
@@ -5891,7 +5911,7 @@ fn session_ledger_tracks_edits_undo_redo_non_writing_and_reset(cx: &mut TestAppC
 
 #[gpui::test]
 fn template_commands_save_the_open_document_and_seed_a_new_sibling(cx: &mut TestAppContext) {
-    use ruqoku_core::project::{DocumentDefaults, DocumentTarget, TargetDefault};
+    use ruqoku_core::project::{DocumentDefaults, DocumentTarget, TargetDefault, TemplateDefault};
     use ruqoku_ui::actions::{NewFromTemplate, SaveDocumentTemplate, SaveProjectTemplate};
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -5913,7 +5933,10 @@ fn template_commands_save_the_open_document_and_seed_a_new_sibling(cx: &mut Test
             m.command(cx, |p| {
                 p.set_meta(
                     &[ms],
-                    MetaChange::Defaults(DocumentDefaults { target: TargetDefault::Set(target), template: Some(key) }),
+                    MetaChange::Defaults(DocumentDefaults {
+                        target: TargetDefault::Set(target),
+                        template: TemplateDefault::Set(key),
+                    }),
                 )
             })
         })
@@ -6016,7 +6039,7 @@ fn template_defaults_commit_on_selection_and_seed_cards_on_enter(cx: &mut TestAp
     win.press(cx, "down down down enter");
     win.settle(cx);
     let defaults = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().document_defaults(&ms));
-    assert_eq!(defaults(cx).template.as_deref(), Some("character"));
+    assert_eq!(defaults(cx).template.key(), Some("character"));
     win.click_on(cx, "default-inspector.target");
     win.type_text(cx, "2500");
     win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_items(vec![f.a.clone()], w, cx)));
@@ -8536,7 +8559,6 @@ fn flush_app_files(cx: &mut TestAppContext) {
 }
 
 impl Win {
-    // Let a dismissal by the backdrop take effect between mouse-down and mouse-up.
     fn click_popup(&self, cx: &mut TestAppContext, selector: &'static str) {
         self.settle(cx);
         let position = self.bounds_of(cx, selector).center();
@@ -8551,6 +8573,15 @@ impl Win {
             w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
         });
         self.settle(cx);
+    }
+
+    fn choose_from_menu(&self, cx: &mut TestAppContext, top_to_chosen: &[&str]) {
+        let json = self.a11y(cx);
+        for entry in top_to_chosen {
+            assert!(json.contains(&format!("\"{entry}\"")), "the menu offers {entry}");
+        }
+        self.press(cx, &vec!["down"; top_to_chosen.len()].join(" "));
+        self.press(cx, "enter");
     }
 
     fn click_on(&self, cx: &mut TestAppContext, selector: &'static str) {
