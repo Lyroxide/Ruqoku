@@ -189,6 +189,7 @@ impl ReplacePreview {
                     let partly = it.checked && it.count() < it.changes();
                     div().h(px(ROW)).px_2().flex().items_center().child(
                         Checkbox::new(SharedString::from(format!("replace-item-{i}")))
+                            .debug_selector(move || format!("replace-item-{i}").into())
                             .checked(it.checked)
                             .indeterminate(partly)
                             .disabled(it.changes() == 0)
@@ -228,6 +229,7 @@ impl ReplacePreview {
                     match l.tick {
                         Tick::Own(t) => row.child(
                             Checkbox::new(SharedString::from(format!("replace-line-{i}-{k}")))
+                                .debug_selector(move || format!("replace-line-{i}-{k}").into())
                                 .checked(t)
                                 .accessibility_label(text)
                                 .min_w_0()
@@ -265,6 +267,7 @@ impl Render for ReplacePreview {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx)))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(PreviewEvent::Cancel)))
+            .occlude()
             .w(px(600.0))
             .max_w(gpui_kit::relative(0.9))
             .flex()
@@ -303,6 +306,7 @@ impl Render for ReplacePreview {
                     )
                     .child(
                         widgets::button("replace-confirm")
+                            .debug_selector(|| "replace-confirm".into())
                             .primary()
                             .small()
                             .disabled(n == 0)

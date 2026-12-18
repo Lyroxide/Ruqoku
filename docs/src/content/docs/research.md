@@ -11,7 +11,7 @@ Ruqoku treats everything outside the **Manuscript** as material, not story.
 
 - Export writes only items in the Manuscript. See [Copying and exporting](../export/).
 - Writing outside the Manuscript counts as **Outside manuscript** in the statistics, not toward the manuscript's total. See [Targets and statistics](../targets/).
-- Images and web pages can't go in the Manuscript. Ruqoku says **Only documents and folders can go in the Manuscript** if you try. Put them in Research, or in another top-level folder outside the Manuscript, such as **Characters** in a **Web novel** project.
+- Images and web pages can't go in **原稿** (Manuscript). Ruqoku says **Only documents and folders can go in the Manuscript** if you try. Put them in **資料** (Research), or in another top-level folder outside the Manuscript, such as **登場人物** (Characters) in a **Web novel** project.
 - New paragraphs in documents outside the Manuscript are not indented. **Settings > Writing** sets this with **Indent new paragraphs (elsewhere)**. See [Settings](../settings/).
 
 Project search looks in Research too. To leave Research out, turn off its button in the search panel. See [Find and search](../search/).

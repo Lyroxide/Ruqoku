@@ -11,7 +11,7 @@ Right-click a folder outside the **Manuscript**, or a top-level folder such as *
 
 Every document under a marked folder is a name page, however deep it sits. Folders are not name pages, so the title of a folder that groups pages, such as **Family**, is not a name. The **Manuscript** and the **Trash** can't be marked, and a page moved to the **Trash** stops counting.
 
-In a project made from the **Web novel** template, **Characters** and **World** are marked from the start. In the **Sample story**, **Characters and places** is.
+In a project made from the **Web novel** template, **登場人物** (Characters) and **世界観** (World) are marked from the start. In the **Sample story**, **登場人物と舞台** (Characters and places) is.
 
 ## Give a name its reading and aliases
 
@@ -153,7 +153,9 @@ Only names with the **《》** button on and a reading get ruby. Ruqoku never ad
 
 Choose **Document > Add ruby to names in this document…** for the document at the caret, or **Project > Add ruby to names in the Manuscript…** for every document in the **Manuscript**. Both are in the command palette too.
 
-Ruqoku finds each place where the rule calls for ruby and the name has none, and lists the places by document in a preview. Each place shows its line with the reading after the name, and has its own check box. The check box by a document's title ticks all of its places. Untick the places to leave as they are and click **Add ruby**, or press **Enter**. **Esc** or **Cancel** closes the preview and changes nothing.
+Ruqoku finds each place where the rule calls for ruby and the name has none, and lists the places by document in a preview. Each line shows the reading after the name. Click a checkbox to include or skip one occurrence, or the checkbox by a document's title to change all its occurrences at once.
+
+Click **Add ruby** or press **Enter** to apply the checked changes. **Esc** or **Cancel** closes the preview and changes nothing.
 
 - Ruqoku only adds ruby. A name that already carries other ruby keeps it, and the preview lists the place under **Has other ruby** so you can look at it. A name with emphasis dots is left alone.
 - When two pages give one spelling different readings, Ruqoku leaves that name alone.
@@ -163,11 +165,13 @@ Ruqoku finds each place where the rule calls for ruby and the name has none, and
 
 ## Make a name page from your text
 
+New name pages use the destination folder's [document template and target](../project-tree/). In a new Web novel, **登場人物** starts each page with a character sheet and **世界観** with a location sheet. Until you edit a built-in sheet, the name card omits its headings. Add a synopsis to control what the card shows.
+
 Select a name in the text, within one paragraph, and choose **Edit > Add name page from selection**. The command is also in the text's right-click menu and in the command palette.
 
 Ruqoku makes a page titled with the selected text, without its ruby, in the folder marked for names. When ruby lies over the whole selection, its reading becomes the page's title reading, with the **《》** button on. Spaces around the selection are left out.
 
-- When several folders are marked, a list asks which one. Type to narrow it, and press **Enter**.
+- When several folders are marked, click a folder in the list or press **Enter** to choose the highlighted one. Type to narrow the list.
 - When no folder is marked, Ruqoku says so and how to mark one.
 - When the selection already is a name, Ruqoku says which page it belongs to instead of making another. The notice has an **Open** button for that page.
 

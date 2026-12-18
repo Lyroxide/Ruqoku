@@ -1,7 +1,7 @@
 //! A fresh, editable story, never a project opened in the installation folder.
 //! The manuscript is Japanese in both languages. Its planning material is localised.
 
-use super::{Alias, DocumentTarget, Item, ItemKind, Manifest, PageNames, TextKind, write_new_item};
+use super::{Alias, CONTENT_LANG, DocumentTarget, Item, ItemKind, Manifest, PageNames, TextKind, write_new_item};
 use crate::i18n::Lang;
 use crate::{fsx, notation, order};
 use std::io;
@@ -15,13 +15,13 @@ pub(super) fn write(root: &Path, manifest: &Manifest, lang: Lang) -> io::Result<
     ];
     let chapter = Item::new(
         ItemKind::Folder,
-        &lang.t("sample.chapter"),
+        &CONTENT_LANG.t("sample.chapter"),
         Some(manifest.manuscript.clone()),
         order::spread(1).remove(0),
     );
     write_new_item(root, &chapter)?;
     for (i, ((title, synopsis, notes, body), key)) in scenes.into_iter().zip(order::spread(scenes.len())).enumerate() {
-        let mut scene = Item::new(ItemKind::Text, &lang.t(title), Some(chapter.id.clone()), key);
+        let mut scene = Item::new(ItemKind::Text, &CONTENT_LANG.t(title), Some(chapter.id.clone()), key);
         scene.status = Some(manifest.statuses[3 - i].id.clone());
         scene.label = Some(manifest.labels[[4, 1, 4][i]].id.clone());
         scene.target = DocumentTarget::new(300, None);
@@ -37,17 +37,17 @@ pub(super) fn write(root: &Path, manifest: &Manifest, lang: Lang) -> io::Result<
     }
     let research = Item::new(
         ItemKind::Text,
-        &lang.t("sample.timetable"),
+        &CONTENT_LANG.t("sample.timetable"),
         Some(manifest.research.clone()),
         order::spread(1).remove(0),
     );
     let dir = write_new_item(root, &research)?;
-    fsx::write_atomic(&dir.join(TextKind::Body.file_name()), lang.t("sample.timetable_text").as_bytes())?;
+    fsx::write_atomic(&dir.join(TextKind::Body.file_name()), CONTENT_LANG.t("sample.timetable_text").as_bytes())?;
     write_names(root, lang)
 }
 
 fn write_names(root: &Path, lang: Lang) -> io::Result<()> {
-    let mut folder = Item::new(ItemKind::Root, &lang.t("sample.names"), None, order::spread(1).remove(0));
+    let mut folder = Item::new(ItemKind::Root, &CONTENT_LANG.t("sample.names"), None, order::spread(1).remove(0));
     folder.recognise_names = true;
     write_new_item(root, &folder)?;
     let alias =
@@ -96,11 +96,12 @@ mod tests {
                 assert!(!p.body_file(id).read().unwrap().doc.para(0).text.is_empty());
             }
             let first = &docs[0];
-            assert_eq!(p.item(first).unwrap().title, lang.t("sample.ticket"));
+            assert_eq!(p.item(first).unwrap().title, "明日の切符");
+            assert_eq!(p.plain_file(first, TextKind::Synopsis).read().unwrap(), lang.t("sample.ticket_synopsis"));
             let text = notation::write_document(&p.body_file(first).read().unwrap().doc);
             assert!(text.contains("《しおまち》") && text.contains("《《明日》》"));
             let note = &p.children(&p.manifest().research)[0];
-            assert_eq!(p.item(note).unwrap().title, lang.t("sample.timetable"));
+            assert_eq!(p.item(note).unwrap().title, "潮待駅の時刻表");
             assert!(!docs.contains(note));
             let index = NameIndex::build(&p);
             let names: Vec<&str> = index.names().iter().map(|n| n.text.as_str()).collect();
@@ -117,7 +118,7 @@ mod tests {
             drop(p);
             assert!(matches!(create(), Err(CreateError::NotEmpty)));
             let reopened = Project::open(&root, false, Lang::En).unwrap();
-            assert_eq!(reopened.item(first).unwrap().title, lang.t("sample.ticket"));
+            assert_eq!(reopened.item(first).unwrap().title, "明日の切符");
             assert_eq!(reopened.body_file(first).read().unwrap().doc.para(0).text, "次の朝");
         }
     }

@@ -123,6 +123,7 @@ pub enum MetaChange {
     /// Locks a document's or folder's text, or unlocks it.
     Locked(bool),
     Target(Option<DocumentTarget>),
+    Defaults(super::DocumentDefaults),
     /// Gives each item a target of this many characters, keeping its upper
     /// limit where that is at or above the target. 0 clears the target.
     TargetChars(usize),
@@ -699,9 +700,11 @@ impl Project {
         self.check_container(&parent, [kind])
     }
 
-    /// Creates an item at `place`. It starts empty: its text file is
-    /// written with its first text.
+    /// Only intentional new documents inherit defaults, never imports or copies.
     pub fn create_item(&mut self, kind: ItemKind, title: &str, place: Place) -> Result<ItemId, StoreError> {
+        if kind == ItemKind::Text {
+            return self.create_document(title, place, None, None);
+        }
         let (id, changed) = self.run(|p| p.create_in(kind, title, &place))?;
         self.record(Some(id.clone()), changed);
         Ok(id)
@@ -710,12 +713,36 @@ impl Project {
     /// Creates a name page titled `title`, with `names`, last in `folder`,
     /// as one step that undo takes back whole.
     pub fn create_name_page(&mut self, folder: &ItemId, title: &str, names: PageNames) -> Result<ItemId, StoreError> {
-        let (id, changed) = self.run(|p| {
-            let id = p.create_in(ItemKind::Text, title, &Place::LastIn(folder.clone()))?;
-            p.set_meta_in(std::slice::from_ref(&id), &MetaChange::Names(names))?;
+        self.create_document(title, Place::LastIn(folder.clone()), None, Some(names))
+    }
+
+    pub fn default_template_at(&self, place: &Place) -> Result<Option<String>, StoreError> {
+        let (parent, _) = self.locate(place, &[])?;
+        Ok(self.document_defaults(&parent).template)
+    }
+
+    pub fn create_document(
+        &mut self,
+        title: &str,
+        place: Place,
+        template: Option<&str>,
+        names: Option<PageNames>,
+    ) -> Result<ItemId, StoreError> {
+        let (parent, _) = self.locate(&place, &[])?;
+        let defaults = self.document_defaults(&parent);
+        let key = template.or(defaults.template.as_deref()).unwrap_or("blank");
+        let seed = self.document_template(key).ok_or(StoreError::UnknownValue)?;
+        let (id, changed) = self.transact(|p| {
+            let id = p.create_in(ItemKind::Text, title, &place)?;
+            let it = p.item_mut(&id).ok_or(StoreError::NoSuchItem)?;
+            seed.apply(it, defaults.target);
+            if let Some(names) = names {
+                p.set_meta_in(std::slice::from_ref(&id), &MetaChange::Names(names))?;
+            }
             Ok(id)
         })?;
-        self.record(Some(id.clone()), changed);
+        let done = Outcome { subject: Some(id.clone()), items: vec![id.clone()], texts: seed.texts(&id) };
+        self.finish(Operation::journaled(&self.root, "items"), changed, vec![], done);
         Ok(id)
     }
 
@@ -748,6 +775,7 @@ impl Project {
     pub(super) fn set_meta_in(&mut self, ids: &[ItemId], change: &MetaChange) -> Result<(), StoreError> {
         let m = &self.manifest;
         let known = match change {
+            MetaChange::Defaults(d) => d.template.as_deref().is_none_or(|key| self.has_template(key)),
             MetaChange::Label(Some(l)) => m.label(l).is_some(),
             MetaChange::Status(Some(s)) => m.status(s).is_some(),
             MetaChange::Keywords(ks) => ks.iter().all(|k| m.keyword(k).is_some()),
@@ -788,6 +816,8 @@ impl Project {
             }
             let it = self.item_mut(id).ok_or(StoreError::NoSuchItem)?;
             match change.clone() {
+                MetaChange::Defaults(d) if matches!(it.kind, ItemKind::Folder | ItemKind::Root) => it.defaults = d,
+                MetaChange::Defaults(_) => return Err(StoreError::CannotHold),
                 MetaChange::Title(t) => it.title = t,
                 MetaChange::Label(l) => it.label = l,
                 MetaChange::Status(s) => it.status = s,
@@ -1353,7 +1383,7 @@ impl Project {
         self.rewrite_items_and_manifest(users, name, item, manifest)
     }
 
-    fn rewrite_items_and_manifest(
+    pub(super) fn rewrite_items_and_manifest(
         &mut self,
         users: Vec<ItemId>,
         name: &'static str,
@@ -1803,6 +1833,7 @@ impl Project {
         let id = self.create_in(src.kind, title, place)?;
         let it = self.item_mut(&id).ok_or(StoreError::NoSuchItem)?;
         it.include_in_export = src.include_in_export;
+        it.defaults = src.defaults;
         it.indent_assist = src.indent_assist;
         it.label = src.label;
         it.status = src.status;

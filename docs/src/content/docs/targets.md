@@ -39,6 +39,10 @@ The inspector's **Details** tab has the same **Target** field, and an **Upper li
 
 The percentage stays below 100% until you reach the target, and above 0% once the document has a character. The figure turns green when you reach the target. When the document passes its upper limit, the status bar adds **over** and the inspector shows **Over limit**.
 
+## Set a target for new episodes
+
+In **Project > Targets > New manuscript documents**, enter a target and an optional upper limit. This edits the same defaults as **Details** on the Manuscript folder. For example, set 2,500 and 3,000. A new episode in any chapter starts with that target unless a folder closer to it overrides it. Choose **None** to suppress even a template's suggested target, or **Inherit** to use the nearest folder setting, then the sheet's target if no folder specifies one. This never changes existing episodes or the whole manuscript goal.
+
 ## Set the manuscript target and deadline
 
 Choose **Project > Targets**. Settings opens at **Targets**, and the project's own targets are under **Project targets**.

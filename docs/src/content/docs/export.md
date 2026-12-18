@@ -50,7 +50,7 @@ Two settings in **Settings > Project** change how emphasis is written:
 
    Like export, it copies only documents in **Manuscript**.
 2. Press **Ctrl+Shift+C**, or choose **File > Copy for posting…**.
-3. Choose a profile in the list with **Up** and **Down**, then press **Enter**. Press **Esc** to cancel.
+3. Click a profile to copy, or choose one with **Up** and **Down** and press **Enter**. Press **Esc** to cancel.
 4. Paste the text into the site's editor, and check it in the site's own preview before you publish.
 
 The list shows the profiles in the order of the table above, and the profile you used last is selected.

@@ -1486,6 +1486,29 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn copy_for_posting_uses_the_clicked_profile(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "｜東京《とうきょう》", "四五");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-shift-c");
+    win.settle(cx);
+    assert!(win.shown(cx, "chooser-3"));
+    win.click_at(cx, 10.0, 10.0);
+    assert!(!win.shown(cx, "chooser-3"), "a click outside still cancels");
+    assert!(cx.read_from_clipboard().is_none());
+
+    win.press(cx, "ctrl-shift-c");
+    win.click_popup(cx, "chooser-3");
+    assert!(!win.shown(cx, "chooser-3"));
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+    assert_eq!(copied.trim(), "東京", "the clicked plain text profile omits the reading");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn only_the_latest_copy_for_posting_reaches_the_clipboard(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.focus_tree(cx);
@@ -1928,8 +1951,9 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
         preview.read_with(cx, |p, _| p.items().iter().map(|it| (it.id.clone(), it.lines.len())).collect());
     assert_eq!(lines, [(f.a.clone(), 1), (f.b.clone(), 3)], "B's synopsis too");
 
-    preview.update(cx, |p, cx| p.set_checked(0, false, cx));
-    win.press(cx, "enter");
+    win.click_popup(cx, "replace-item-0");
+    assert!(!preview.read_with(cx, |p, _| p.items()[0].checked));
+    win.click_popup(cx, "replace-confirm");
     assert!(win.ws.read_with(cx, |ws, _| ws.replace_preview().is_none()));
     let project = win.project(cx);
     let body = |cx: &mut TestAppContext, id: &ItemId| {
@@ -2002,8 +2026,8 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.with(cx, frame);
     let row = win.bounds_of(cx, Box::leak(format!("tr-{}", f.a).into_boxed_str())).center();
-    // For one document the menu runs New document, New folder, the three
-    // picture and web page items, Rename, Duplicate, Convert, then the lock.
+    // Five creation/template commands, three picture and web page items,
+    // Rename, Duplicate, Convert, then the lock.
     let choose_lock = |cx: &mut TestAppContext, label: &str| {
         win.with(cx, |w, cx| {
             let (position, button) = (row, MouseButton::Right);
@@ -2017,7 +2041,7 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
         win.with(cx, frame);
         let json = win.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
         assert!(json.contains(&format!("\"{label}\"")), "the menu offers {label}");
-        win.press(cx, &["down"; 9].join(" "));
+        win.press(cx, &["down"; 12].join(" "));
         win.press(cx, "enter");
     };
     choose_lock(cx, "Lock");
@@ -2221,8 +2245,9 @@ fn names_get_their_ruby_after_a_review_in_open_and_closed_documents(cx: &mut Tes
         ],
         "the first place of each name in each document, and one with other ruby listed"
     );
-    preview.update(cx, |p, cx| p.set_line(1, 2, false, cx));
-    win.press(cx, "enter");
+    win.click_popup(cx, "replace-line-1-2");
+    assert!(preview.read_with(cx, |p, _| p.items()[1].lines[2].tick == Tick::Own(false)));
+    win.click_popup(cx, "replace-confirm");
     assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_none()));
     assert_eq!(written(cx, &f.a), "｜蒼穹《そら》を見た。蒼穹は青い。", "the open document");
     assert_eq!(written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。蒼穹だ。", "the closed one, but not the place left out");
@@ -2403,6 +2428,38 @@ fn a_name_page_is_made_from_the_name_selected_in_the_prose(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn clicking_a_name_folder_creates_the_page_in_that_root(cx: &mut TestAppContext) {
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "novel", Template::WebNovel, WritingMode::Horizontal, Lang::Ja).unwrap();
+    let win = open(cx, &root);
+    let project = win.project(cx);
+    let (episode, cast) = project.read_with(cx, |m, _| {
+        let p = m.project();
+        let chapter = &p.children(&p.manifest().manuscript)[0];
+        (p.children(chapter)[0].clone(), p.name_folders()[0].clone())
+    });
+    win.open_item(cx, &episode);
+    win.focus_pane(cx, 0);
+    win.type_text(cx, "田中");
+    win.press(cx, "ctrl-a");
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::AddNamePage), cx));
+    win.click_popup(cx, "finder-0");
+    let page = project.read_with(cx, |m, _| {
+        let p = m.project();
+        let pages = p.children(&cast);
+        assert_eq!(pages.len(), 1, "clicking the highlighted folder creates one page");
+        assert_eq!(p.item(&pages[0]).unwrap().title, "田中");
+        pages[0].clone()
+    });
+    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.item() == Some(&episode)));
+    win.open_item(cx, &page);
+    let doc = win.doc(cx, 0);
+    assert!(text(cx, &doc).starts_with("プロフィール"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_project_without_names_says_how_to_have_them(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -2478,8 +2535,10 @@ fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
     win.press(cx, "escape");
 
     for on in [false, true] {
-        assert!(menu(cx, &folder).contains("\"Recognise names\""));
-        win.press(cx, &["down"; 10].join(" "));
+        let items = menu(cx, &folder);
+        assert!(items.contains("\"Recognise names\""));
+        assert!(!items.contains("\"Save document as template…\""));
+        win.press(cx, &["down"; 12].join(" "));
         win.press(cx, "enter");
         assert_eq!(marked(cx), on);
         assert_eq!(win.shown(cx, selector(&folder, "tree-names")), on);
@@ -5831,6 +5890,160 @@ fn session_ledger_tracks_edits_undo_redo_non_writing_and_reset(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn template_commands_save_the_open_document_and_seed_a_new_sibling(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{DocumentDefaults, DocumentTarget, TargetDefault};
+    use ruqoku_ui::actions::{NewFromTemplate, SaveDocumentTemplate, SaveProjectTemplate};
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(SaveDocumentTemplate), cx);
+        frame(w, cx);
+    });
+    win.settle(cx);
+    assert!(win.shown(cx, "template-dialog"));
+    win.press(cx, "enter");
+    win.settle(cx);
+    let key = project.read_with(cx, |m, _| m.project().manifest().templates[0].key.clone());
+    let ms = win.manuscript(cx);
+    let target = DocumentTarget::new(2500, None).unwrap();
+    project
+        .update(cx, |m, cx| {
+            m.command(cx, |p| {
+                p.set_meta(
+                    &[ms],
+                    MetaChange::Defaults(DocumentDefaults { target: TargetDefault::Set(target), template: Some(key) }),
+                )
+            })
+        })
+        .unwrap();
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-n");
+    win.settle(cx);
+    let id = win.tree(cx).read_with(cx, |t, cx| t.selection(cx)[0].clone());
+    assert_ne!(id, f.a);
+    project.read_with(cx, |m, cx| {
+        assert_eq!(m.project().item(&id).unwrap().target, Some(target));
+        assert_eq!(m.current_body(&id, cx).unwrap(), m.current_body(&f.a, cx).unwrap());
+    });
+    win.press(cx, "enter");
+    win.focus_pane(cx, 0);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(NewFromTemplate), cx));
+    win.settle(cx);
+    assert!(win.shown(cx, "template-dialog"));
+    win.press(cx, "enter");
+    win.settle(cx);
+    let next = win.tree(cx).read_with(cx, |t, cx| t.selection(cx)[0].clone());
+    project.read_with(cx, |m, cx| {
+        assert_eq!(m.project().children(&m.project().manifest().manuscript)[2], next);
+        assert_eq!(m.current_body(&next, cx).unwrap(), m.current_body(&f.a, cx).unwrap());
+    });
+    win.press(cx, "enter");
+    win.focus_pane(cx, 0);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(SaveProjectTemplate), cx));
+    win.settle(cx);
+    assert!(win.shown(cx, "template-dialog"));
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(!win.shown(cx, "template-dialog"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn template_picker_manages_sheets_then_creates_the_chosen_sibling(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::NewFromTemplate;
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(NewFromTemplate), cx));
+    win.settle(cx);
+    win.click_on(cx, "template-picker");
+    win.press(cx, "down down enter");
+    win.settle(cx);
+    for (name, action) in [("cast", "sheet.duplicate"), ("actors", "sheet.rename")] {
+        win.click_on(cx, "sheet-name");
+        win.press(cx, "ctrl-a");
+        win.type_text(cx, name);
+        win.click_on(cx, action);
+        win.settle(cx);
+        assert!(win.shown(cx, "template-dialog"));
+        project.read_with(cx, |m, _| {
+            let sheets = &m.project().manifest().templates;
+            assert_eq!(sheets.len(), 1);
+            assert_eq!(sheets[0].name, name);
+            assert!(sheets[0].body.contains("プロフィール"));
+        });
+    }
+    win.click_on(cx, "sheet.delete");
+    assert_eq!(project.read_with(cx, |m, _| m.project().manifest().templates.len()), 1);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(win.shown(cx, "template-dialog"));
+    assert!(project.read_with(cx, |m, _| m.project().manifest().templates.is_empty()));
+    win.click_on(cx, "template-picker");
+    win.press(cx, "down down down enter");
+    win.settle(cx);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(!win.shown(cx, "template-dialog"));
+    let id = win.tree(cx).read_with(cx, |t, cx| t.selection(cx)[0].clone());
+    project.read_with(cx, |m, cx| {
+        assert_eq!(m.project().children(&m.project().manifest().manuscript), &[f.a.clone(), id.clone(), f.b.clone()]);
+        assert!(m.current_body(&id, cx).unwrap().plain_text().contains("地理"));
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn template_defaults_commit_on_selection_and_seed_cards_on_enter(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{DocumentTarget, TargetDefault};
+    use ruqoku_core::workspace::InspectorTab;
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| {
+        inspector.update(cx, |i, cx| {
+            i.set_items(vec![ms.clone()], w, cx);
+            i.set_tab(InspectorTab::Details, w, cx);
+        });
+        frame(w, cx);
+    });
+    win.settle(cx);
+    win.click_on(cx, "default-sheet-field");
+    win.press(cx, "down down down enter");
+    win.settle(cx);
+    let defaults = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().document_defaults(&ms));
+    assert_eq!(defaults(cx).template.as_deref(), Some("character"));
+    win.click_on(cx, "default-inspector.target");
+    win.type_text(cx, "2500");
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_items(vec![f.a.clone()], w, cx)));
+    let target = DocumentTarget::new(2500, None).unwrap();
+    assert_eq!(defaults(cx).target, TargetDefault::Set(target));
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    win.focus_pane(cx, 0);
+    win.press(cx, "enter");
+    let id = cards.read_with(cx, |v, _| v.selection()[0].clone());
+    project.read_with(cx, |m, cx| {
+        assert_ne!(id, f.a);
+        assert_eq!(m.project().item(&id).unwrap().target, Some(target));
+        assert!(m.current_body(&id, cx).unwrap().plain_text().contains("プロフィール"));
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
 fn document_target_persists_undoes_and_renders_in_inspector_footer_and_tree(cx: &mut TestAppContext) {
     use ruqoku_core::targets::DocumentTarget;
     use ruqoku_core::workspace::InspectorTab;
@@ -6165,6 +6378,38 @@ fn the_writing_history_fits_the_smallest_window(cx: &mut TestAppContext) {
     let footer = gpui_kit::VisualTestContext::from_window(win.window, cx).debug_bounds("history-footer");
     let footer = footer.expect("the footer");
     assert!(footer.bottom() <= height, "the footer runs to {:?}, past the window's {height:?}", footer.bottom());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn template_settings_reject_bad_limits_and_commit_valid_defaults(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{DocumentTarget, TargetDefault};
+    let (_f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let project = win.project(cx);
+    let weak = project.downgrade();
+    let handle = cx.open_window(size(px(900.0), px(2200.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
+    let sw = Win { window: handle.into(), ws: win.ws.clone() };
+    sw.with(cx, |w, _| w.activate_window());
+    handle.update(cx, |p, w, cx| p.set_category(Category::Targets, w, cx)).unwrap();
+    sw.settle(cx);
+    let ms = win.manuscript(cx);
+    let target = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().document_defaults(&ms).target);
+    sw.click_on(cx, "default-inspector.target");
+    sw.type_text(cx, "2500");
+    sw.press(cx, "enter");
+    sw.click_on(cx, "default-inspector.target_max");
+    sw.type_text(cx, "10");
+    sw.press(cx, "enter");
+    assert!(sw.shown(cx, "default-error"));
+    assert_eq!(target(cx), TargetDefault::Set(DocumentTarget::new(2500, None).unwrap()));
+    sw.press(cx, "ctrl-a");
+    sw.type_text(cx, "3000");
+    handle.update(cx, |p, w, cx| p.commit_pending(w, cx)).unwrap();
+    assert_eq!(target(cx), TargetDefault::Set(DocumentTarget::new(2500, Some(3000)).unwrap()));
+    cx.update_window(handle.into(), |_, w, _| w.remove_window()).unwrap();
     win.close(cx);
 }
 
@@ -8291,6 +8536,23 @@ fn flush_app_files(cx: &mut TestAppContext) {
 }
 
 impl Win {
+    // Let a dismissal by the backdrop take effect between mouse-down and mouse-up.
+    fn click_popup(&self, cx: &mut TestAppContext, selector: &'static str) {
+        self.settle(cx);
+        let position = self.bounds_of(cx, selector).center();
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.with(cx, |w, cx| {
+            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+        });
+        self.settle(cx);
+        assert!(self.shown(cx, selector), "pressing {selector} dismissed the popup before mouse-up");
+        self.with(cx, |w, cx| {
+            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+        });
+        self.settle(cx);
+    }
+
     fn click_on(&self, cx: &mut TestAppContext, selector: &'static str) {
         let at = self.bounds_of(cx, selector).center();
         self.click_at(cx, at.x.as_f32(), at.y.as_f32());
@@ -9674,7 +9936,7 @@ fn the_related_tab_lists_where_a_name_page_is_named(cx: &mut TestAppContext) {
     let tree = win.a11y(cx);
     assert!(!tree.contains("Looking through the project…"));
     assert!(tree.contains("\"label\": \"3 times in 2 documents\""), "how often and where");
-    assert!(read_before(&tree, "Manuscript", "A　2 times"), "the Manuscript's documents first");
+    assert!(read_before(&tree, "原稿", "A　2 times"), "the Manuscript's documents first");
     assert!(read_before(&tree, "A　2 times", "Elsewhere") && read_before(&tree, "Elsewhere", "僕　1 time"));
     assert!(!win.shown(cx, "related-place-0-0"), "the places are folded away");
 
@@ -12301,7 +12563,7 @@ fn a_phrase_links_to_what_is_chosen_from_the_list(cx: &mut TestAppContext) {
         let rows = list.read_with(cx, |f, _| f.rows().iter().map(|r| r.map(String::from)).collect::<Vec<_>>());
         rows.into_iter().map(|[label, note, detail]| format!("{label}|{note}|{detail}")).collect::<Vec<_>>()
     };
-    assert_eq!(rows(cx), ["“古い鍵”|地下室の鍵|Foreshadowing　A", "A||Manuscript", "B||Manuscript"]);
+    assert_eq!(rows(cx), ["“古い鍵”|地下室の鍵|Foreshadowing　A", "A||原稿", "B||原稿"]);
     let input = list.read_with(cx, |f, _| f.input().clone());
     let only_the_key = ["“古い鍵”|地下室の鍵|Foreshadowing　A"];
     win.with(cx, |w, cx| input.update(cx, |s, cx| s.replace_and_mark_text_in_range(None, "地下", None, w, cx)));
@@ -12493,7 +12755,7 @@ fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
     let tree = win.a11y(cx);
     let first = "“古い鍵”　地下室の鍵　A　Open　2 payoffs";
     let summary = "2 foreshadowing notes, 1 open with no payoff yet";
-    for said in [summary, "Manuscript", first, "“思い出す”　傘の記憶　B　Open　0 payoffs"] {
+    for said in [summary, "原稿", first, "“思い出す”　傘の記憶　B　Open　0 payoffs"] {
         assert!(tree.contains(said), "the list says {said}");
     }
     assert!(!tree.contains("Snapshots"), "a root has no snapshots to show");

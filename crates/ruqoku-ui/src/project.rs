@@ -232,6 +232,7 @@ impl ProjectModel {
     pub fn new(project: Project, cx: &mut Context<Self>) -> Self {
         let subs = vec![
             cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
+                this.project.set_template_language(cx.lang());
                 this.sync_docs(cx);
                 this.snapshot_settings(cx);
             }),
@@ -242,6 +243,7 @@ impl ProjectModel {
             (s.snapshot_limit as usize, s.day_start_hour)
         };
         let mut project = project;
+        project.set_template_language(cx.lang());
         project.set_snapshot_limit(snapshot_limit);
         let root = project.root().to_path_buf();
         let start = cx.background_spawn(async move { FolderWatcher::start(&root) });
@@ -1139,7 +1141,7 @@ impl ProjectModel {
         }
     }
 
-    fn open_texts(&self, cx: &App) -> HashMap<ItemId, Document> {
+    pub(crate) fn open_texts(&self, cx: &App) -> HashMap<ItemId, Document> {
         self.docs.iter().map(|(id, m)| (id.clone(), m.read(cx).doc().clone())).collect()
     }
 

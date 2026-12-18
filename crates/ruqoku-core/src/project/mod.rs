@@ -14,7 +14,9 @@ mod manifest;
 mod rescan;
 mod sample;
 mod snapshots;
+mod templates;
 mod webpages;
+pub use templates::{CaptureOptions, DocumentDefaults, DocumentTemplate, ProjectBlueprint, TargetDefault, TemplateLibrary};
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests;
@@ -63,6 +65,9 @@ pub const MANIFEST: &str = "project.ruqoku";
 pub const COLLECTIONS: &str = "collections.toml";
 pub const COMMENTS_FILE: &str = "comments.toml";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// Built-in tree titles and editor text are Japanese regardless of the interface.
+const CONTENT_LANG: Lang = Lang::Ja;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -343,6 +348,7 @@ fn read_noted(dir: &Path, path: &Path, queue: &Weak<SaveQueue>, seen: &Fingerpri
 }
 
 pub struct Project {
+    lang: Lang,
     root: PathBuf,
     manifest: Manifest,
     collections: CollectionsFile,
@@ -374,14 +380,25 @@ impl std::fmt::Debug for Project {
 }
 
 impl Project {
-    /// Creates a project folder `<parent>/<title>/`, naming
-    /// what it holds in `lang`.
+    /// Creates a project folder `<parent>/<title>/`. Metadata labels and
+    /// collection names use `lang`, independently of the built-in tree titles.
     pub fn create(
         parent: &Path,
         title: &str,
         template: Template,
         mode: WritingMode,
         lang: Lang,
+    ) -> Result<PathBuf, CreateError> {
+        Self::create_with_target(parent, title, template, mode, lang, None)
+    }
+
+    pub fn create_with_target(
+        parent: &Path,
+        title: &str,
+        template: Template,
+        mode: WritingMode,
+        lang: Lang,
+        target: Option<DocumentTarget>,
     ) -> Result<PathBuf, CreateError> {
         let dir = parent.join(crate::util::sanitize_folder_name(title));
         if dir.exists() && fs::read_dir(&dir)?.next().is_some() {
@@ -391,7 +408,7 @@ impl Project {
         let mut items: Vec<Item> = Vec::new();
         let keys = order::spread(8);
         let mut root_item = |key: &str, k: usize, recognise_names: bool| {
-            let mut it = Item::new(ItemKind::Root, &lang.t(key), None, keys[k].clone());
+            let mut it = Item::new(ItemKind::Root, &CONTENT_LANG.t(key), None, keys[k].clone());
             it.recognise_names = recognise_names;
             let id = it.id.clone();
             items.push(it);
@@ -407,9 +424,16 @@ impl Project {
         }
         let trash = root_item("root.trash", 7, false);
         if template == Template::WebNovel {
+            for (item, sheet) in items[2..5].iter_mut().zip(["character", "location", "beats"]) {
+                item.defaults.template = Some(sheet.into());
+            }
+            if let Some(t) = target {
+                items[0].defaults.target = TargetDefault::Set(t);
+            }
             let first = order::spread(1).remove(0);
-            let ch = Item::new(ItemKind::Folder, &lang.t("template.chapter1"), Some(manuscript.clone()), first.clone());
-            let ep = Item::new(ItemKind::Text, &lang.t("template.episode1"), Some(ch.id.clone()), first);
+            let ch = Item::new(ItemKind::Folder, &CONTENT_LANG.t("template.chapter1"), Some(manuscript.clone()), first.clone());
+            let mut ep = Item::new(ItemKind::Text, &CONTENT_LANG.t("template.episode1"), Some(ch.id.clone()), first);
+            ep.target = target;
             items.push(ch);
             items.push(ep);
         }
@@ -459,8 +483,8 @@ impl Project {
         Ok((manifest, bytes, meta))
     }
 
-    /// Opens a project, acquiring the single-writer lock. What
-    /// loading repairs is named in `lang`.
+    /// Opens a project, acquiring the single-writer lock. The recovery
+    /// folder uses `lang`; missing roots get their usual default titles.
     pub fn open(path: &Path, force_lock: bool, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
         let verified = Self::read_and_verify_manifest(&root, lang)?;
@@ -641,6 +665,7 @@ impl Project {
             }
         }
         let mut p = Project {
+            lang,
             root,
             manifest,
             collections,
@@ -664,12 +689,12 @@ impl Project {
     }
 
     fn repair_structure(&mut self, unreadable: Vec<ItemId>, lang: Lang) {
-        self.recreate_missing_roots(lang);
+        self.recreate_missing_roots();
         self.detach_root_parents();
         self.recover_invalid_items(unreadable, lang);
     }
 
-    fn recreate_missing_roots(&mut self, lang: Lang) {
+    fn recreate_missing_roots(&mut self) {
         for (id, key) in [
             (self.manifest.manuscript.clone(), "root.manuscript"),
             (self.manifest.research.clone(), "root.research"),
@@ -678,7 +703,7 @@ impl Project {
             let ok = self.items.get(&id).is_some_and(|i| i.kind == ItemKind::Root);
             if !ok {
                 self.queue.fingerprints().note_absent_unless_seen(&self.item_dir(&id).join("item.toml"));
-                let mut it = Item::new(ItemKind::Root, &lang.t(key), None, "V".into());
+                let mut it = Item::new(ItemKind::Root, &CONTENT_LANG.t(key), None, "V".into());
                 it.id = id.clone();
                 self.items.insert(id.clone(), it);
                 self.repaired(Repair { item: id.to_string(), kind: RepairKind::RootRecreated });

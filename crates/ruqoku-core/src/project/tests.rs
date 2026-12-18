@@ -47,6 +47,228 @@ fn reopen(p: &Project) -> Project {
     Project::open_unlocked(p.root(), Lang::En).unwrap()
 }
 
+#[test]
+fn template_labels_follow_the_ui_but_sheet_text_stays_japanese() {
+    let (_dir, mut p) = new_project(Template::WebNovel);
+    for (key, heading) in [("character", "プロフィール"), ("location", "概要"), ("beats", "導入")] {
+        p.set_template_language(Lang::En);
+        let english_ui = p.document_template(key).unwrap();
+        p.set_template_language(Lang::Ja);
+        let japanese_ui = p.document_template(key).unwrap();
+        assert_ne!(english_ui.name, japanese_ui.name);
+        assert!(english_ui.preview().starts_with(heading));
+        assert_eq!(english_ui.body, japanese_ui.body);
+    }
+}
+
+#[test]
+fn template_web_novel_target_and_sheets_do_not_change_imported_text() {
+    let dir = tmp();
+    let target = DocumentTarget::new(3000, Some(3500));
+    let root = Project::create_with_target(&dir, "story", Template::WebNovel, WritingMode::Vertical, Lang::Ja, target)
+        .unwrap();
+    let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+    let ms = p.manifest().manuscript.clone();
+    let ep = p.children(&p.children(&ms)[0])[0].clone();
+    assert_eq!(p.item(&ep).unwrap().target, target);
+    let cast = p.roots()[1].clone();
+    p.rename(&cast, "Cast").unwrap();
+    let id = p.create_name_page(&cast, "Aki", PageNames::default()).unwrap();
+    let body = p.body_file(&id).read().unwrap().doc;
+    assert!(notation::write_document(&body).contains("プロフィール"));
+    assert!(crate::cards::text_standin(&body, 80).is_empty());
+    let edited = Document::from_plain(&format!("{}Aki", body.plain_text()));
+    assert!(crate::cards::text_standin(&edited, 80).contains("Aki"));
+    let imported = p
+        .import_documents(vec![("import".into(), notation::read_document("original"))], Place::LastIn(cast))
+        .unwrap()
+        .items[0]
+        .clone();
+    assert_eq!(p.body_file(&imported).read().unwrap().doc, notation::read_document("original"));
+    p.move_items(std::slice::from_ref(&imported), Place::After(ep.clone())).unwrap();
+    assert_eq!(p.item(&imported).unwrap().target, None);
+    let seed = p.capture_document(&ep, &body).unwrap();
+    let key = p.save_document_template(seed, "A", None).unwrap();
+    let other = p.document_template(&key).unwrap();
+    let copy = p.save_document_template(other, "B", None).unwrap();
+    let mut p = reopen(&p);
+    assert_eq!(p.document_template(&copy).unwrap().target(), target);
+    let research = p.manifest().research.clone();
+    let id = p.create_document("sheet", Place::LastIn(research), Some(&key), None).unwrap();
+    assert_eq!(p.item(&id).unwrap().target, target);
+    assert_eq!(p.body_file(&id).read().unwrap().doc, body);
+}
+
+#[test]
+fn template_inheritance_is_independent_and_creation_is_one_step() {
+    let (_dir, mut p) = new_project(Template::WebNovel);
+    let ms = p.manifest.manuscript.clone();
+    let chapter = p.children(&ms)[0].clone();
+    let ep = p.children(&chapter)[0].clone();
+    let target = DocumentTarget::new(2500, Some(3000)).unwrap();
+    p.set_meta(
+        &[ms],
+        MetaChange::Defaults(DocumentDefaults { target: TargetDefault::Set(target), template: Some("beats".into()) }),
+    )
+    .unwrap();
+    p.save_plain(&ep, TextKind::Synopsis, "summary");
+    p.save_plain(&ep, TextKind::Notes, "memo");
+    let seed = p.capture_document(&ep, &notation::read_document("｜東京《とうきょう》")).unwrap();
+    assert_eq!(seed.preview(), "東京\n\nsummary\n\nmemo");
+    assert_eq!(p.save_document_template(seed.clone(), &Lang::Ja.t("sheet.beats"), None), Err(StoreError::NameTaken));
+    let key = p.save_document_template(seed, "My sheet", None).unwrap();
+    p.set_meta(
+        std::slice::from_ref(&chapter),
+        MetaChange::Defaults(DocumentDefaults { template: Some(key.clone()), ..Default::default() }),
+    )
+    .unwrap();
+    let mut p = reopen(&p);
+    let id = p.create_item(ItemKind::Text, "next", Place::After(ep.clone())).unwrap();
+    assert_eq!(p.item(&ep).unwrap().target, None);
+    assert_eq!(p.item(&id).unwrap().target, Some(target));
+    assert_eq!(p.plain_file(&id, TextKind::Notes).read().unwrap(), "memo");
+    assert_eq!(p.plain_file(&id, TextKind::Synopsis).read().unwrap(), "summary");
+    p.undo().unwrap().unwrap();
+    assert!(p.in_trash(&id));
+    p.redo().unwrap().unwrap();
+    assert_eq!(p.body_file(&id).read().unwrap().doc, notation::read_document("｜東京《とうきょう》"));
+    p.set_meta(
+        std::slice::from_ref(&chapter),
+        MetaChange::Defaults(DocumentDefaults { target: TargetDefault::Off, template: Some(key.clone()) }),
+    )
+    .unwrap();
+    let blank = p.create_document("", Place::After(id.clone()), Some("blank"), None).unwrap();
+    assert!(p.body_file(&blank).read().unwrap().doc.is_empty());
+    assert_eq!(p.item(&blank).unwrap().target, None);
+    p.delete_document_template(&key).unwrap();
+    let p = reopen(&p);
+    assert_eq!(p.item(&chapter).unwrap().defaults.template.as_deref(), Some("blank"));
+    assert_eq!(p.item(&id).unwrap().target, Some(target));
+    assert!(p.document_template(&key).is_none());
+}
+
+#[test]
+fn template_project_is_private_by_default_and_remaps_selected_content() {
+    let (_dir, mut p) = new_project(Template::WebNovel);
+    let plot = p.items().find(|i| i.defaults.template.as_deref() == Some("beats")).unwrap().id.clone();
+    let beat = p.create_item(ItemKind::Text, "Plot secret", Place::LastIn(plot.clone())).unwrap();
+    let position = CardPos::new(12.0, 34.0).unwrap();
+    p.set_card_positions(plot.as_str(), &[(beat.clone(), position)]).unwrap();
+    p.create_collection(
+        "Names",
+        None,
+        CollectionKind::Rules { match_mode: MatchMode::All, rules: vec![Rule::Names { page: beat.clone() }] },
+    )
+    .unwrap();
+    let ms = p.manifest.manuscript.clone();
+    let doc = p.create_item(ItemKind::Text, "Title secret", Place::LastIn(ms.clone())).unwrap();
+    let open = HashMap::from([(doc, notation::read_document("private prose"))]);
+    let clean = p.capture_project("Default", "", &CaptureOptions::default(), &open).unwrap();
+    let raw = toml::to_string(&clean).unwrap();
+    assert!(!raw.contains("secret") && !raw.contains("private prose") && !raw.contains(ms.as_str()));
+    let options = CaptureOptions { contents: HashSet::from([plot]), ..Default::default() };
+    let template = p.capture_project("Selected", "", &options, &open).unwrap();
+    let dir = tmp();
+    template.save(&dir, None).unwrap();
+    let (_, template) = ProjectBlueprint::list(&dir).entries.pop().unwrap();
+    let folder = template.create(&dir, "Next", WritingMode::Vertical, Lang::En).unwrap();
+    let copy = Project::open_unlocked(&folder, Lang::En).unwrap();
+    assert_ne!(copy.manifest.id, p.manifest.id);
+    assert_ne!(copy.manifest.manuscript, ms);
+    let copied = copy.items().find(|i| i.title == "Plot secret").unwrap();
+    assert_ne!(copied.id, beat);
+    assert_eq!(copied.card_positions.get(copied.parent.as_ref().unwrap().as_str()), Some(&position));
+    let CollectionKind::Rules { rules, .. } = &copy.collections()[1].kind else { panic!() };
+    assert_eq!(rules, &[Rule::Names { page: copied.id.clone() }]);
+    assert!(!copy.body_file(&copied.id).read().unwrap().doc.is_empty());
+    assert!(!copy.items().any(|it| it.title == "Title secret"));
+    let CollectionKind::Rules { rules, .. } = &copy.collections()[0].kind else { panic!() };
+    assert!(rules.iter().any(|r| matches!(r,Rule::Location {container,..} if *container==copy.manifest.manuscript)));
+}
+
+#[test]
+fn template_bad_rows_do_not_block_the_project_or_erase_future_fields() {
+    use toml_edit::{DocumentMut, value};
+    let (dir, mut p) = new_project(Template::WebNovel);
+    let ms = p.manifest.manuscript.clone();
+    let ch = p.children(&ms)[0].clone();
+    let seed = p.document_template("beats").unwrap();
+    let good = p.save_document_template(seed.clone(), "Working", None).unwrap();
+    let bad = p.save_document_template(seed, "Broken", None).unwrap();
+    let target = DocumentTarget::new(2500, None).unwrap();
+    p.set_meta(
+        &[ms],
+        MetaChange::Defaults(DocumentDefaults { template: Some(good.clone()), target: TargetDefault::Set(target) }),
+    )
+    .unwrap();
+    p.set_meta(
+        std::slice::from_ref(&ch),
+        MetaChange::Defaults(DocumentDefaults { template: Some(bad.clone()), ..Default::default() }),
+    )
+    .unwrap();
+    drop(p);
+    let file = dir.join(MANIFEST);
+    let mut raw: DocumentMut = fs::read_to_string(&file).unwrap().parse().unwrap();
+    let rows = raw["document_templates"].as_array_of_tables_mut().unwrap();
+    rows.get_mut(0).unwrap()["future"] = value("keep");
+    rows.get_mut(1).unwrap().remove("body");
+    let mut extra = rows.get(0).unwrap().clone();
+    rows.push(extra.clone());
+    extra["id"] = value("character");
+    rows.push(extra);
+    fs::write(&file, raw.to_string()).unwrap();
+    let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+    assert_eq!(p.manifest.templates.len(), 1);
+    assert!(p.document_template(&bad).is_none());
+    assert_eq!(p.default_template_at(&Place::LastIn(ch.clone())).unwrap().as_deref(), Some("blank"));
+    let id = p.create_item(ItemKind::Text, "new", Place::LastIn(ch)).unwrap();
+    assert_eq!(p.item(&id).unwrap().target, Some(target));
+    assert!(p.body_file(&id).read().unwrap().doc.is_empty());
+    let replacement = p.capture_document(&id, &Document::from_plain("edited")).unwrap();
+    p.save_document_template(replacement, "Renamed", Some(&good)).unwrap();
+    let p = reopen(&p);
+    assert_eq!(p.document_template(&good).unwrap().preview(), "edited");
+    let raw: DocumentMut = fs::read_to_string(file).unwrap().parse().unwrap();
+    assert_eq!(raw["document_templates"][0]["future"].as_str(), Some("keep"));
+}
+
+#[test]
+fn template_library_skips_bad_files_and_copies_only_the_requested_settings() {
+    let (_source, mut p) = new_project(Template::Blank);
+    let ms = p.manifest.manuscript.clone();
+    let id = p.create_item(ItemKind::Text, "Draft", Place::LastIn(ms.clone())).unwrap();
+    let label = p.manifest.labels[0].id.clone();
+    p.set_meta(std::slice::from_ref(&id), MetaChange::Label(Some(label))).unwrap();
+    p.update_manifest(|m| m.targets.deadline = crate::timestamp::parse_day("2027-02-01"));
+    let seed = p.capture_document(&id, &Document::from_plain("prompt")).unwrap();
+    let key = p.save_document_template(seed, "Seed", None).unwrap();
+    p.set_meta(&[ms], MetaChange::Defaults(DocumentDefaults { template: Some(key), ..Default::default() })).unwrap();
+    let options = CaptureOptions { schema: false, ..Default::default() };
+    let mut data = p.capture_project("Original", "", &options, &HashMap::new()).unwrap();
+    let dir = tmp();
+    let original = data.save(&dir, None).unwrap();
+    data.name = "Renamed".into();
+    assert_eq!(data.save(&dir, Some(&original)).unwrap(), original);
+    data.name = "Duplicate".into();
+    let duplicate = data.save(&dir, None).unwrap();
+    assert_ne!(duplicate, original);
+    fs::write(dir.join("bad.toml"), [0xff]).unwrap();
+    fs::write(dir.join("invalid.toml"), "not toml").unwrap();
+    let library = ProjectBlueprint::list(&dir);
+    assert!(library.incomplete);
+    assert_eq!(library.entries.len(), 2);
+    ProjectBlueprint::delete(&dir, &duplicate).unwrap();
+    let (_, saved) = ProjectBlueprint::list(&dir).entries.pop().unwrap();
+    assert_eq!(saved.name, "Renamed");
+    let folder = saved.create(&dir, "New", WritingMode::Vertical, Lang::En).unwrap();
+    let mut next = Project::open_unlocked(&folder, Lang::En).unwrap();
+    assert_eq!(next.manifest.targets.deadline, None);
+    assert!(p.manifest.targets.deadline.is_some());
+    let doc = next.create_item(ItemKind::Text, "", Place::LastIn(next.manifest.manuscript.clone())).unwrap();
+    assert_eq!(next.item(&doc).unwrap().label, None);
+    assert_eq!(next.body_file(&doc).read().unwrap().doc.plain_text(), "prompt");
+}
+
 fn open_failing(dir: &Path, committer: impl fsx::Committer + 'static) -> Project {
     let timing =
         Timing { idle: Duration::from_millis(20), max: Duration::from_millis(100), retry: Duration::from_secs(60) };
@@ -59,6 +281,22 @@ fn titles(p: &Project, parent: &ItemId) -> Vec<String> {
 
 fn text(p: &mut Project, kind: ItemKind, title: &str, place: Place) -> ItemId {
     p.create_item(kind, title, place).unwrap()
+}
+
+#[test]
+fn english_ui_creates_japanese_tree_titles_without_translating_saved_names() {
+    let (_dir, mut p) = new_project(Template::WebNovel);
+    let roots = p.roots();
+    let names: Vec<_> = roots.iter().map(|id| p.item(id).unwrap().title.as_str()).collect();
+    assert_eq!(names, ["原稿", "登場人物", "世界観", "プロット", "資料", "ごみ箱"]);
+    let ms = &p.manifest().manuscript;
+    assert_eq!(titles(&p, ms), ["第一章"]);
+    let chapter = p.children(ms)[0].clone();
+    assert_eq!(titles(&p, &chapter), ["第一話"]);
+    p.rename(&chapter, "Chapter 1").unwrap();
+    flush(&p);
+    let reopened = Project::open_unlocked(p.root(), Lang::Ja).unwrap();
+    assert_eq!(reopened.item(&chapter).unwrap().title, "Chapter 1");
 }
 
 #[test]
@@ -2087,6 +2325,7 @@ fn save_repairs_leaves_a_restored_root() {
     drop(p);
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
     assert!(p.has_unsaved_repairs());
+    assert_eq!(p.item(&p.manifest().research).unwrap().title, "資料");
     let restored = [bytes.as_slice(), b"# restored\n"].concat();
     fs::write(&meta, &restored).unwrap();
     p.save_repairs();

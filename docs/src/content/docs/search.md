@@ -115,7 +115,7 @@ When a match is in a synopsis or notes, the inspector opens on the **Details** t
 2. Type the replacement in **Replace with**.
 3. Click **Replace in project…**, or press **Enter** in **Replace with**.
 4. Check the preview, **Replace in project**. It lists each item with a checkbox and its number of changes. Each change shows the old text struck through and the new text after it.
-5. Clear the checkbox of any item you want to leave as it is. The summary, such as **12 changes in 5 items**, follows your choice.
+5. Click an item's checkbox to leave it out. Click again to include it. The summary, such as **12 changes in 5 items**, follows your choice.
 6. Click **Replace**, or press **Enter**. Click **Cancel**, or press **Esc**, to change nothing.
 
 The notice says how many matches were replaced in how many items.

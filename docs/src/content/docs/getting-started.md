@@ -16,7 +16,7 @@ The start screen opens in your system's language. Look to the right of the brush
 1. Look at the bottom right of the start screen. Next to a globe are **English** and **日本語**.
 2. Choose the language you want for the menus, buttons and messages. The start screen changes at once.
 
-You can change the language at any time in **Settings > General > Interface language**, or by clicking the language name at the right end of the status bar. Ruqoku writes some names into a new project, such as **Manuscript** and **Chapter 1**. They are in the language you use when you create the project, and they stay as written when you change the language later.
+Change the language in **Settings > General > Interface language**, or click the language name at the right end of the status bar. Built-in templates use Japanese folder and document titles even with English menus. Changing the interface language never renames items in an existing project.
 
 ## Make a copy of the sample
 
@@ -24,9 +24,9 @@ The sample is a short story, *Shiomachi Station*, with ruby, emphasis dots, syno
 
 1. Choose **Try the sample**. A form opens. **Title** reads *Shiomachi Station*, and **Location** is your Documents folder.
 2. To keep the project somewhere else, choose **Choose…** next to **Location** and pick a folder.
-3. Choose **Create**. Ruqoku makes a folder named after the title in that location, opens the project, and shows the scene **Tomorrow’s ticket** in vertical writing.
+3. Choose **Create**. Ruqoku makes a folder named after the title in that location, opens the project, and shows the scene **明日の切符** (Tomorrow’s ticket) in vertical writing.
 
-The copy is yours to change. The story itself is in Japanese whatever the interface language. The chapter and scene titles, synopses and notes are in the language you chose. Ruqoku creates a project only in a folder that is new or empty. To make a second copy, give it another title or location.
+The copy is yours to change. The story and its chapter and scene titles are in Japanese. Synopses and notes use the interface language at creation. Ruqoku creates a project only in a folder that is new or empty. To make a second copy, give it another title or location.
 
 ## Tour the window
 
@@ -42,21 +42,22 @@ At the right are four buttons: show or hide the tree, show or hide the inspector
 
 ### The project tree
 
-The tree on the left holds everything in the project. It has three top-level folders:
+The sample's tree has four top-level folders:
 
-- **Manuscript** holds the story in reading order.
-- **Research** holds material that stays out of the story. The sample has a *Station timetable* there.
-- **Trash** holds what you delete until you empty it.
+- **原稿** (Manuscript) holds the story in reading order.
+- **登場人物と舞台** (Characters and places) holds the sample's name pages.
+- **資料** (Research) holds material that stays out of the story, such as **潮待駅の時刻表** (Station timetable).
+- **ごみ箱** (Trash) holds what you delete until you empty it.
 
-1. Find the chapter **The last train** under **Manuscript**, and expand it if its scenes are hidden. You see three scenes: **Tomorrow’s ticket**, **At low tide** and **The reply**.
-2. Click **At low tide**. It opens in the editor.
-3. Click **Tomorrow’s ticket** to go back.
+1. Find **終列車** (The last train) under **原稿**. Expand it to see **明日の切符**, **引き潮のホーム** (At low tide) and **返事** (The reply).
+2. Click **引き潮のホーム**. It opens in the editor.
+3. Click **明日の切符** to go back.
 
 Above the tree are three tabs: **Tree**, **Collections** and **Search**. **Ctrl+Shift+L** shows or hides the whole panel. [The project tree](../project-tree/) tells you how to add, move and delete items.
 
 ### The editor
 
-The editor shows the open document. In the first line of **Tomorrow’s ticket**, a small reading, しおまち, stands beside 潮待, and dots stand beside 明日.
+The editor shows the open document. In the first line of **明日の切符**, a small reading, しおまち, stands beside 潮待, and dots stand beside 明日.
 
 Above the text, the pane header shows where the document sits in the tree. At its right are the **縦** and **横** toggle for the writing direction, the view switch, and the pane menu.
 
@@ -70,7 +71,7 @@ Above the text, the pane header shows where the document sits in the tree. At it
 
 The inspector on the right shows details of the selected item.
 
-- **Details** holds the synopsis, memos, label, status and other metadata. For **Tomorrow’s ticket**, the synopsis reads "Mio finds a ticket dated tomorrow at her grandfather’s station. He has vanished."
+- **Details** holds the synopsis, memos, label, status and other metadata. For **明日の切符**, the synopsis reads "Mio finds a ticket dated tomorrow at her grandfather’s station. He has vanished."
 - **Snapshots** holds saved versions of a document's text.
 - **Related** lists the name pages a document names. For a character's page, it lists every document the character appears in.
 
@@ -90,7 +91,7 @@ The status bar shows the state of your work. From left to right:
 | Zoom | The text zoom, when it is not 100% | Reset the zoom |
 | Language | **English** or **日本語** | Switch the interface language |
 
-Each scene of the sample has a target of 300 characters, so the status bar shows a bar for **Tomorrow’s ticket**. [Targets and statistics](../targets/) explains the counts. If a change can't be saved, buttons appear beside the save state. [Saving and recovery](../saving/) tells you what to do.
+Each scene of the sample has a target of 300 characters, so the status bar shows a bar for **明日の切符**. [Targets and statistics](../targets/) explains the counts. If a change can't be saved, buttons appear beside the save state. [Saving and recovery](../saving/) tells you what to do.
 
 Short messages, such as the result of a command, appear at the bottom right above the status bar and fade after a few seconds.
 
@@ -121,15 +122,27 @@ The help shows the pages of this guide in the interface language. It needs no in
 3. Check **Location**.
 4. Choose a **Template**. The table below shows what each one starts with.
 5. Choose a **Writing mode**, **Vertical** or **Horizontal**. Panes use it until you switch them. You can change it later in **Settings > Project > Default writing mode**.
-6. Choose **Create**. With **Web novel**, **Episode 1** opens. With **Blank**, the editor shows a **New document** button.
+6. Choose **Create**. With **Web novel**, **第一話** (Episode 1) opens. With **Blank**, the editor shows a **New document** button.
 
 | Template | What the project starts with |
 |---|---|
-| **Web novel** | **Chapter 1** with **Episode 1** in **Manuscript**, top-level **Characters**, **World** and **Plot** folders beside **Research** and **Trash**, and an **Unfinished** collection |
-| **Blank** | **Manuscript**, **Research** and **Trash** |
+| **Web novel** | **原稿 > 第一章 > 第一話** (Manuscript > Chapter 1 > Episode 1), **登場人物** (Characters), **世界観** (World), **プロット** (Plot), **資料**, **ごみ箱** and an **Unfinished** collection |
+| **Blank** | **原稿**, **資料** and **ごみ箱** |
 | **Sample story** | A copy of *Shiomachi Station* |
 
 To leave the form, choose **Cancel** or press **Esc**. In the project, **Ctrl+N** adds a document and **Ctrl+Shift+N** adds a folder.
+
+With **Web novel**, set an optional episode target of 2,500, 3,000 or a custom number of characters. It applies to **第一話** and new documents in **原稿**. **登場人物**, **世界観** and **プロット** start with [document templates](../project-tree/) for new pages.
+
+## Reuse a project setup
+
+The new project can keep your character targets, but it always starts without a deadline. Set its own date in [Targets](../targets/).
+
+Choose **File > Save project as template…**. Give the template a name and an optional description. By default you keep folders, document templates, folder defaults, metadata definitions, writing settings, targets and smart collections. Smart collections require the metadata definitions. A rule that refers to an omitted item leaves that collection out.
+
+Document titles and prose are off by default. To reuse a beat sheet, select **プロット** under **Include text, synopses and notes under**. This includes all descendants. Check the selected folders, template text, names and collection rules for private material before saving. Trash, pictures, web pages, revision comments, history and snapshots are never included.
+
+In **New project**, choose a saved setup under **My templates**. Each project is independent. To rename, duplicate, replace or delete a personal template, select it in **Save project as template…**. Enter a different name for a duplicate. Replacing captures the current project with the options shown. Templates are stored on this computer, not in the source project.
 
 ## Open a project
 

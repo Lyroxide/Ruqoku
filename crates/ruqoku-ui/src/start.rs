@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
-use ruqoku_core::project::{CreateError, Project, Template, WritingMode};
+use ruqoku_core::project::{CreateError, DocumentTarget, Project, ProjectBlueprint, Template, WritingMode};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::settings::paths;
 use ruqoku_core::timestamp::Timestamp;
@@ -34,6 +34,11 @@ pub enum StartEvent {
 }
 
 struct NewForm {
+    library: Vec<ProjectBlueprint>,
+    library_incomplete: bool,
+    personal: Option<usize>,
+    preset: usize,
+    custom: Entity<InputState>,
     title: Entity<InputState>,
     parent: PathBuf,
     template: Template,
@@ -84,7 +89,13 @@ impl StartScreen {
             }),
         ];
         title.update(cx, |s, cx| s.focus(window, cx));
+        let library = ProjectBlueprint::list(&ProjectBlueprint::library());
         self.form = Some(NewForm {
+            library: library.entries.into_iter().map(|(_, b)| b).collect(),
+            library_incomplete: library.incomplete,
+            personal: None,
+            preset: 0,
+            custom: cx.new(|cx| InputState::new(window, cx)),
             title,
             parent: paths::documents_dir(),
             template,
@@ -108,6 +119,7 @@ impl StartScreen {
         // Only translate the supplied sample name, never a writer's draft.
         if let Some(f) = &self.form
             && f.template == Template::Sample
+            && f.personal.is_none()
             && f.title.read(cx).value().as_ref() == cx.t("sample.title")
         {
             f.title.update(cx, |s, cx| s.set_value(lang.t("sample.title"), window, cx));
@@ -142,7 +154,24 @@ impl StartScreen {
             cx.notify();
             return;
         }
-        match Project::create(&f.parent, &title, f.template, f.mode, lang) {
+        let result = if let Some(i) = f.personal {
+            f.library[i].create(&f.parent, &title, f.mode, lang)
+        } else {
+            let chars = if f.template != Template::WebNovel {
+                0
+            } else if f.preset == 1 {
+                let Some(n) = widgets::parse_count(&f.custom.read(cx).value()).filter(|&n| n > 0) else {
+                    f.error = Some(("sheet.episode_invalid", String::new()));
+                    cx.notify();
+                    return;
+                };
+                n
+            } else {
+                f.preset
+            };
+            Project::create_with_target(&f.parent, &title, f.template, f.mode, lang, DocumentTarget::new(chars, None))
+        };
+        match result {
             Ok(path) => {
                 self.form = None;
                 cx.emit(StartEvent::Created(path));
@@ -161,9 +190,9 @@ impl StartScreen {
         let lang = cx.lang();
         let c = chrome(cx);
         let templates = [
-            (Template::WebNovel, lang.t("template.web_novel"), true),
-            (Template::Blank, lang.t("template.blank"), true),
-            (Template::Sample, lang.t("template.sample"), true),
+            (Some(Template::WebNovel), lang.t("template.web_novel"), true),
+            (Some(Template::Blank), lang.t("template.blank"), true),
+            (Some(Template::Sample), lang.t("template.sample"), true),
         ];
         let modes = [
             (WritingMode::Vertical, lang.t("mode.vertical"), true),
@@ -218,15 +247,67 @@ impl StartScreen {
             ))
             .child(field(
                 lang.t("new.template"),
-                widgets::wide_choices("new-template", templates, f.template, cx, |s, template, _, cx| {
-                    if let Some(f) = &mut s.form {
-                        f.template = template;
-                        cx.notify();
-                    }
-                })
+                widgets::wide_choices(
+                    "new-template",
+                    templates,
+                    f.personal.is_none().then_some(f.template),
+                    cx,
+                    |s, template, _, cx| {
+                        if let Some(f) = &mut s.form {
+                            f.template = template.unwrap_or(Template::Blank);
+                            f.personal = None;
+                            f.error = None;
+                            cx.notify();
+                        }
+                    },
+                )
                 .aria_label(lang.t("new.template"))
                 .into_any_element(),
             ))
+            .when(f.library_incomplete, |d| {
+                d.child(div().ui_small().text_color(c.danger).child(lang.t("sheet.unreadable")))
+            })
+            .when(!f.library.is_empty(), |d| {
+                let mut options = vec![(None, lang.t("sheet.none"))];
+                options.extend(f.library.iter().enumerate().map(|(i, b)| (Some(i), b.name.clone())));
+                d.child(field(
+                    lang.t("sheet.library"),
+                    widgets::menu_choice("personal", options, f.personal, cx, |this, i, _, cx| {
+                        if let Some(f) = &mut this.form {
+                            f.personal = i;
+                            f.error = None;
+                            if let Some(mode) = i.and_then(|i| f.library[i].mode(cx.lang())) {
+                                f.mode = mode;
+                            }
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .when_some(f.personal, |d, i| d.child(div().ui_small().child(f.library[i].description.clone())))
+            })
+            .when(f.personal.is_none() && f.template == Template::WebNovel, |d| {
+                let choices = [
+                    (0, lang.t("sheet.none"), true),
+                    (2500, "2,500".into(), true),
+                    (3000, "3,000".into(), true),
+                    (1, lang.t("sheet.custom"), true),
+                ];
+                d.child(field(
+                    lang.t("sheet.episode"),
+                    widgets::wide_choices("episode-target", choices, f.preset, cx, |this, v, w, cx| {
+                        if let Some(f) = &mut this.form {
+                            f.preset = v;
+                            f.error = None;
+                            if v == 1 {
+                                f.custom.update(cx, |s, cx| s.focus(w, cx));
+                            }
+                            cx.notify();
+                        }
+                    })
+                    .into_any_element(),
+                ))
+                .when(f.preset == 1, |d| d.child(Input::new(&f.custom).small().aria_label(lang.t("sheet.episode"))))
+            })
             .child(field(
                 lang.t("new.mode"),
                 widgets::wide_choices("new-mode", modes, f.mode, cx, |s, mode, _, cx| {
@@ -767,6 +848,67 @@ fn language_on_the_start_screen_and_during_creation(cx: &mut gpui_kit::TestAppCo
     choose(cx, Lang::Ja);
     queue.flush(Duration::from_secs(5)).unwrap();
     assert_eq!(AppSettings::load_from(&path).0.language, Some(Lang::Ja));
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn template_start_form_creates_episodes_and_independent_personal_projects(cx: &mut gpui_kit::TestAppContext) {
+    use ruqoku_core::project::{CaptureOptions, ItemKind, Place};
+    use ruqoku_core::settings::AppSettings;
+    use ruqoku_editor::{EditorConfig, keymap};
+    use ruqoku_text::FontRegistry;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
+        cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
+        keymap::install_defaults(cx);
+    });
+    let dir = tempfile::TempDir::new().unwrap();
+    let window = cx.open_window(size(px(900.), px(800.)), |_, cx| StartScreen {
+        recent: RecentList::default(),
+        form: None,
+        focus: cx.focus_handle(),
+    });
+    window
+        .update(cx, |s, w, cx| {
+            s.show_new_form(w, cx);
+            let f = s.form.as_mut().unwrap();
+            f.parent = dir.path().into();
+            f.title.update(cx, |i, cx| i.set_value("First", w, cx));
+            f.preset = 1;
+            s.create(w, cx);
+            let f = s.form.as_mut().unwrap();
+            assert_eq!(f.error.as_ref().unwrap().0, "sheet.episode_invalid");
+            f.custom.update(cx, |i, cx| i.set_value("２５００", w, cx));
+            s.create(w, cx);
+            assert!(s.form.is_none());
+        })
+        .unwrap();
+    let first = Project::open_unlocked(&dir.path().join("First"), Lang::En).unwrap();
+    let chapter = &first.children(&first.manifest().manuscript)[0];
+    let episode = &first.children(chapter)[0];
+    let target = DocumentTarget::new(2500, None);
+    assert_eq!(first.item(episode).unwrap().target, target);
+    let blueprint = first.capture_project("Personal", "", &CaptureOptions::default(), &Default::default()).unwrap();
+    window
+        .update(cx, |s, w, cx| {
+            s.show_new_form(w, cx);
+            let f = s.form.as_mut().unwrap();
+            f.parent = dir.path().into();
+            f.title.update(cx, |i, cx| i.set_value("Next", w, cx));
+            f.library = vec![blueprint];
+            f.personal = Some(0);
+            s.create(w, cx);
+            assert!(s.form.is_none());
+        })
+        .unwrap();
+    let mut next = Project::open_unlocked(&dir.path().join("Next"), Lang::En).unwrap();
+    let ch = next.children(&next.manifest().manuscript)[0].clone();
+    assert_ne!(&ch, chapter);
+    assert!(next.children(&ch).is_empty());
+    let id = next.create_item(ItemKind::Text, "Episode", Place::LastIn(ch)).unwrap();
+    assert_eq!(next.item(&id).unwrap().target, target);
 }
 
 #[cfg(test)]

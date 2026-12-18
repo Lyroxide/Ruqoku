@@ -70,6 +70,7 @@ impl Render for Chooser {
             .on_action(cx.listener(|this, _: &ChooserDown, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.pick(this.index, cx)))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ChooserEvent::Dismissed)))
+            .occlude()
             .w(px(280.0))
             .p_1()
             .flex()
@@ -85,6 +86,7 @@ impl Render for Chooser {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("chooser-{i}")))
+                    .debug_selector(move || format!("chooser-{i}").into())
                     .role(Role::ListBoxOption)
                     .aria_label(lang.t(p.key()))
                     .aria_selected(i == self.index)

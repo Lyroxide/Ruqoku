@@ -75,6 +75,7 @@ pub struct Keyword {
 #[derive(Clone, Debug)]
 pub struct Manifest {
     toml: DocumentMut,
+    pub templates: Vec<super::DocumentTemplate>,
     pub id: String,
     pub title: String,
     pub author: String,
@@ -120,6 +121,7 @@ impl Manifest {
         let [manuscript, research, trash] = roots;
         Manifest {
             toml: DocumentMut::new(),
+            templates: Vec::new(),
             id: util::new_ulid(),
             title: title.to_string(),
             author: String::new(),
@@ -254,6 +256,7 @@ impl Manifest {
 
     pub(super) fn to_toml(&self) -> String {
         let mut d = self.toml.clone();
+        super::templates::write_templates(&self.templates, &mut d);
         d["format"] = value(FORMAT);
         d["id"] = value(&self.id);
         d["title"] = value(&self.title);
@@ -358,6 +361,7 @@ impl Manifest {
                 .map(|(id, t)| Keyword { id, name: row(t, "name"), color: row(t, "color") })
                 .collect(),
             custom_fields: read_custom_fields(&d),
+            templates: super::templates::read_templates(&d),
             toml: d,
         })
     }

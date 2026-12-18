@@ -32,6 +32,7 @@ pub mod shortcuts;
 pub mod snapshot_prompt;
 pub mod start;
 pub mod stats_popover;
+mod templates;
 pub mod theme;
 pub mod tree;
 pub mod updates;

@@ -414,6 +414,7 @@ pub struct Item {
     pub keywords: Vec<String>,
     /// Per-document character target.
     pub target: Option<DocumentTarget>,
+    pub defaults: super::DocumentDefaults,
     /// Custom field values keyed by field ID.
     pub custom: BTreeMap<String, CustomScalar>,
     /// Freeform card positions keyed by container or collection key.
@@ -452,6 +453,7 @@ impl Item {
             status: None,
             keywords: Vec::new(),
             target: None,
+            defaults: Default::default(),
             custom: BTreeMap::new(),
             card_positions: BTreeMap::new(),
             recognise_names: false,
@@ -480,7 +482,12 @@ impl Item {
     }
 
     pub(super) fn to_toml(&self) -> String {
+        self.to_document().to_string()
+    }
+
+    pub(super) fn to_document(&self) -> DocumentMut {
         let mut d = self.toml.clone();
+        self.defaults.write(&mut d);
         d["id"] = value(self.id.as_str());
         d["kind"] = value(util::name_of(&self.kind));
         d["title"] = value(&self.title);
@@ -574,11 +581,15 @@ impl Item {
             w.write(&mut tbl);
             d["webpage"] = TItem::Table(tbl);
         }
-        d.to_string()
+        d
     }
 
     pub(super) fn from_toml(id: ItemId, s: &str) -> Result<Item, String> {
         let d = DocumentMut::from_str(s).map_err(|e| e.to_string())?;
+        Self::from_document(id, d)
+    }
+
+    pub(super) fn from_document(id: ItemId, d: DocumentMut) -> Result<Item, String> {
         let kind = d
             .get("kind")
             .and_then(|v| v.as_str())
@@ -643,6 +654,7 @@ impl Item {
             status: str_of("status"),
             keywords,
             target,
+            defaults: super::DocumentDefaults::read(&d),
             custom,
             card_positions,
             recognise_names: d.get("recognise_names").and_then(|v| v.as_bool()).unwrap_or(false),

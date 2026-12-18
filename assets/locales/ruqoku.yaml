@@ -66,6 +66,50 @@ root.research: {en: "Research", ja: "資料"}
 root.trash: {en: "Trash", ja: "ごみ箱"}
 root.recovered: {en: "Recovered", ja: "復旧"}
 template.blank: {en: "Blank", ja: "白紙"}
+sheet.defaults: {en: "New document defaults", ja: "新規文書の初期設定"}
+sheet.target_mode: {en: "Character target", ja: "目標文字数の設定"}
+sheet.manuscript: {en: "New manuscript documents", ja: "原稿内の新規文書"}
+sheet.inherit: {en: "Inherit", ja: "継承"}
+sheet.none: {en: "None", ja: "なし"}
+sheet.custom: {en: "Custom", ja: "指定"}
+sheet.invalid: {en: "Enter a positive target and an optional limit at least as high.", ja: "正の目標文字数を入力してください。上限は目標以上に設定できます。"}
+sheet.episode: {en: "Episode target (characters)", ja: "各話の目標文字数"}
+sheet.episode_invalid: {en: "Enter a positive number of characters.", ja: "目標文字数は1以上の整数で入力してください。"}
+sheet.unreadable: {en: "Some project templates could not be loaded. Check the template files and their permissions.", ja: "一部のプロジェクトテンプレートを読み込めませんでした。ファイルとアクセス権を確認してください。"}
+sheet.write_failed: {en: "Could not save the template. Check available space and folder permissions.", ja: "テンプレートを保存できませんでした。空き容量とフォルダのアクセス権を確認してください。"}
+sheet.delete_failed: {en: "Could not delete the template. Check the file and folder permissions.", ja: "テンプレートを削除できませんでした。ファイルとフォルダのアクセス権を確認してください。"}
+sheet.missing: {en: "Missing template (using Blank)", ja: "テンプレートなし（白紙を使用）"}
+sheet.library: {en: "My templates", ja: "マイテンプレート"}
+sheet.create: {en: "New document from template…", ja: "テンプレートから新規文書…"}
+sheet.child: {en: "New child document", ja: "子文書を作成"}
+sheet.save_doc: {en: "Save document as template…", ja: "文書をテンプレートとして保存…"}
+sheet.save_project: {en: "Save project as template…", ja: "プロジェクトをテンプレートとして保存…"}
+sheet.name: {en: "Template name", ja: "テンプレート名"}
+sheet.description: {en: "Description", ja: "説明"}
+sheet.save: {en: "Save", ja: "保存"}
+sheet.use: {en: "Create document", ja: "文書を作成"}
+sheet.rename: {en: "Rename", ja: "名前を変更"}
+sheet.update: {en: "Replace", ja: "上書き保存"}
+sheet.duplicate: {en: "Duplicate", ja: "複製"}
+sheet.delete: {en: "Delete", ja: "削除"}
+sheet.confirm_delete: {en: "Delete this template? Folders using it will use Blank.", ja: "テンプレートを削除しますか？使用中のフォルダは白紙に戻ります。"}
+sheet.confirm_project: {en: "Delete this project template?", ja: "プロジェクトテンプレートを削除しますか？"}
+sheet.confirm_update: {en: "Replace this template with the current selection?", ja: "現在の選択内容でテンプレートを上書きしますか？"}
+sheet.new: {en: "New template", ja: "新規テンプレート"}
+sheet.folders: {en: "Folder structure", ja: "フォルダ構成"}
+sheet.sheets: {en: "Document templates and folder defaults", ja: "文書テンプレートとフォルダの初期設定"}
+sheet.schema: {en: "Labels, statuses, keywords and custom fields", ja: "ラベル、ステータス、キーワード、カスタム項目"}
+sheet.settings: {en: "Targets and writing settings", ja: "目標と執筆設定"}
+sheet.collections: {en: "Smart collections", ja: "スマートコレクション"}
+sheet.titles: {en: "Include empty documents with their titles", ja: "文書のタイトルを残して空の文書を含める"}
+sheet.content: {en: "Include text, synopses and notes under", ja: "本文・あらすじ・メモを含めるフォルダ"}
+sheet.document: {en: "Select a document first.", ja: "文書を選択してください。"}
+sheet.character: {en: "Character sheet", ja: "キャラクターシート"}
+sheet.location: {en: "Location sheet", ja: "ロケーションシート"}
+sheet.beats: {en: "Episode beat sheet", ja: "エピソード構成表"}
+sheet.character_body: {en: "Profile\n\nAppearance\n\nPersonality\n\nMotivation\n\nRelationships\n\nBackground\n", ja: "プロフィール\n\n外見\n\n性格\n\n動機\n\n人間関係\n\n生い立ち\n"}
+sheet.location_body: {en: "Overview\n\nGeography\n\nAtmosphere\n\nHistory\n\nRelated characters\n", ja: "概要\n\n地理\n\n雰囲気\n\n歴史\n\n関係する人物\n"}
+sheet.beats_body: {en: "Opening\n\nObjective\n\nConflict\n\nTurning point\n\nResolution\n\nHook\n", ja: "導入\n\n目的\n\n葛藤\n\n転機\n\n決着\n\n次話への引き\n"}
 template.web_novel: {en: "Web novel", ja: "Web小説"}
 template.sample: {en: "Sample story", ja: "サンプル"}
 template.chapter1: {en: "Chapter 1", ja: "第一章"}

@@ -154,6 +154,7 @@ pub struct Workspace {
     finder: Option<(Entity<Finder>, Subscription)>,
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
     web_prompt: Option<(Entity<WebPrompt>, Subscription)>,
+    templates: Option<(Entity<crate::templates::Dialog>, Subscription)>,
     import: Option<PendingImport>,
     export: Option<(Entity<ExportDialog>, Subscription)>,
     notices: Entity<Notices>,
@@ -320,6 +321,7 @@ impl Workspace {
             finder: None,
             snapshot_prompt: None,
             web_prompt: None,
+            templates: None,
             import: None,
             export: None,
             notices,
@@ -1316,6 +1318,30 @@ impl Workspace {
         self.state.tree_visible = true;
         self.tree.update(cx, |t, cx| t.create(kind, editing, window, cx));
         self.save_state(cx);
+        cx.notify();
+    }
+
+    fn templates(&mut self, mode: crate::templates::Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.templates.is_some() {
+            return;
+        }
+        let editing = self.editing(window, cx);
+        let place = self.tree.read(cx).new_item_place(editing.clone(), cx);
+        let item = editing
+            .or_else(|| self.tree.read(cx).selection(cx).into_iter().next())
+            .or_else(|| self.active_pane().read(cx).item().cloned());
+        let dialog = cx.new(|cx| crate::templates::Dialog::new(mode, self.project.clone(), item, &place, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, move |ws, _, ev: &crate::templates::Closed, window, cx| {
+            let open = ws.templates.take().is_some();
+            ws.overlay_closed(open, window, cx);
+            if let Some(key) = &ev.0 {
+                ws.leave_for_chrome(window, cx);
+                ws.state.tree_visible = true;
+                ws.tree.update(cx, |t, cx| t.create_placed(ItemKind::Text, place.clone(), Some(key), window, cx));
+                ws.save_state(cx);
+            }
+        });
+        self.templates = Some((dialog, sub));
         cx.notify();
     }
 

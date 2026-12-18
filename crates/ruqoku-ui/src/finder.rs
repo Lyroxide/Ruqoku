@@ -265,6 +265,7 @@ impl Finder {
             out.push(
                 div()
                     .id(SharedString::from(format!("finder-{i}")))
+                    .debug_selector(move || format!("finder-{i}").into())
                     .role(Role::ListBoxOption)
                     .aria_label(e.label.clone())
                     .aria_selected(row == self.index)
@@ -470,6 +471,7 @@ impl Render for Finder {
             .on_action(cx.listener(|this, _: &ChooserConfirmAside, _, cx| this.confirm(this.index, true, cx)))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(FinderEvent::Dismissed)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(FinderEvent::Dismissed)))
+            .occlude()
             .w(px(560.0))
             .p_2()
             .flex()

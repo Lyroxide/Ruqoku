@@ -86,6 +86,7 @@ struct CustomInputRow {
 }
 
 pub struct Inspector {
+    defaults: Option<Entity<crate::templates::Defaults>>,
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
     focus: FocusHandle,
@@ -213,6 +214,7 @@ impl Inspector {
             target_chars,
             target_max,
             synced_target: (String::new(), String::new()),
+            defaults: None,
             custom_inputs: HashMap::new(),
             synced_custom: HashMap::new(),
             date_picker: None,
@@ -476,6 +478,9 @@ impl Inspector {
     /// can hear that it was left only after another item is picked, when
     /// it already shows that item.
     fn commit_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(defaults) = &self.defaults {
+            defaults.update(cx, |d, cx| d.commit(cx));
+        }
         self.commit_target(window, cx);
         let custom: Vec<String> = self.custom_inputs.keys().cloned().collect();
         for field in custom {
@@ -499,6 +504,10 @@ impl Inspector {
         self.reveal.take_if(|r| !items.contains(&r.id));
         self.unreveal(cx);
         self.items = items;
+        self.defaults = self
+            .one()
+            .cloned()
+            .map(|id| cx.new(|cx| crate::templates::Defaults::new(self.project.clone(), id, window, cx)));
         self.scroll = gpui_kit::ScrollHandle::new();
         self.prune_memos(cx);
         self.snapshot_title.update(cx, |s, cx| s.set_value("", window, cx));
@@ -1061,6 +1070,12 @@ impl Inspector {
             .gap_2();
         let p = self.project.read(cx).project();
         let items: Vec<_> = self.metadata_items(cx).cloned().collect();
+        if let Some(id) = self.one()
+            && p.item(id).is_some_and(|it| matches!(it.kind, ItemKind::Root | ItemKind::Folder))
+            && !p.in_trash(id)
+        {
+            body = body.children(self.defaults.clone());
+        }
         if items.is_empty() {
             if !self.items.iter().any(|id| p.item(id).is_some()) {
                 return note(lang.t("inspector.nothing"), &c);

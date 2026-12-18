@@ -635,7 +635,21 @@ impl TreeView {
 
     pub fn create(&mut self, kind: ItemKind, editing: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.new_item_place(editing, cx);
-        match self.command(cx, |s| s.create_item(kind, "", place)) {
+        self.create_placed(kind, place, None, window, cx);
+    }
+
+    pub(crate) fn create_placed(
+        &mut self,
+        kind: ItemKind,
+        place: Place,
+        key: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.command(cx, |s| match key {
+            Some(key) => s.create_document("", place, Some(key), None),
+            None => s.create_item(kind, "", place),
+        }) {
             Ok(id) => {
                 self.select_and_show(&id, cx);
                 if kind == ItemKind::Text {
@@ -1645,14 +1659,33 @@ fn context_menu(
         .item(widgets::menu_item(lang.t("item.new_document"), "ruqoku::NewDocument", cx).on_click(act(
             tree,
             move |t, w, cx| t.create_at(&i1, ItemKind::Text, w, cx),
-        )))
-        .item(widgets::menu_item(lang.t("item.new_folder"), "ruqoku::NewFolder", cx).on_click(act(
-            tree,
-            move |t, w, cx| t.create_at(&i2, ItemKind::Folder, w, cx),
-        )))
-        .item(widgets::menu_item(lang.t("cmd.import_image"), "ruqoku::ImportImage", cx).on_click(dispatch(tree, ImportImage)))
+        )));
+    if one && p.item(id).is_some_and(|it| it.kind.can_have_children()) {
+        let parent = id.clone();
+        menu = menu.item(PopupMenuItem::new(lang.t("sheet.child")).on_click(act(tree, move |t, w, cx| {
+            t.create_placed(ItemKind::Text, Place::LastIn(parent.clone()), None, w, cx);
+        })));
+    }
+    if one && !texts.is_empty() && (!all_kind(ItemKind::Folder)
+        || project.read(cx).current_body(id, cx).is_ok_and(|doc| !doc.is_empty()))
+    {
+        menu = menu.item(PopupMenuItem::new(lang.t("sheet.save_doc")).on_click(dispatch(tree, SaveDocumentTemplate)));
+    }
+    menu = menu
+        .item(PopupMenuItem::new(lang.t("sheet.create")).on_click(dispatch(tree, NewFromTemplate)))
+        .item(
+            widgets::menu_item(lang.t("item.new_folder"), "ruqoku::NewFolder", cx)
+                .on_click(act(tree, move |t, w, cx| t.create_at(&i2, ItemKind::Folder, w, cx))),
+        )
+        .item(
+            widgets::menu_item(lang.t("cmd.import_image"), "ruqoku::ImportImage", cx)
+                .on_click(dispatch(tree, ImportImage)),
+        )
         .item(widgets::menu_item(lang.t("cmd.link_image"), "ruqoku::LinkImage", cx).on_click(dispatch(tree, LinkImage)))
-        .item(widgets::menu_item(lang.t("cmd.add_web_page"), "ruqoku::AddWebPage", cx).on_click(dispatch(tree, AddWebPage)))
+        .item(
+            widgets::menu_item(lang.t("cmd.add_web_page"), "ruqoku::AddWebPage", cx)
+                .on_click(dispatch(tree, AddWebPage)),
+        )
         .separator();
     if one && !p.is_fixed_root(id) {
         menu = menu.item(

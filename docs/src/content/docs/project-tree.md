@@ -7,15 +7,15 @@ The tree on the left of the window holds every item in your project: documents, 
 
 ## Top-level folders hold everything else
 
-Every project has three folders at the top of the tree.
+Every project has these three folders. Built-in templates use their Japanese names even with English menus. Older projects and personal templates keep their saved names.
 
 | Folder | What it holds |
 |---|---|
-| **Manuscript** | The story itself. Export and **Copy for posting…** read the documents in it, in tree order. Only documents and folders can go here. |
-| **Research** | Notes, pictures and web pages that are not part of the story. |
-| **Trash** | Items you have deleted. They stay here until you empty the trash. |
+| **原稿** (Manuscript) | The story itself. Export and **Copy for posting…** read the documents in it, in tree order. Only documents and folders can go here. |
+| **資料** (Research) | Notes, pictures and web pages that are not part of the story. |
+| **ごみ箱** (Trash) | Items you have deleted. They stay here until you empty the trash. |
 
-A project made from the Web novel template also has **Characters**, **World** and **Plot** between **Manuscript** and **Research**. You can rename those three. You can't rename **Manuscript**, **Research** or **Trash**, and you can't move or delete any top-level folder.
+A **Web novel** project also has **登場人物** (Characters), **世界観** (World) and **プロット** (Plot) between **原稿** and **資料**. You can rename those three. You can't rename **原稿**, **資料** or **ごみ箱**, and you can't move or delete any top-level folder.
 
 The small number beside each top-level folder counts its immediate children. A row badge such as the character count replaces that number when available.
 
@@ -32,6 +32,18 @@ If Ruqoku finds items it can't place when it opens a damaged project, it puts th
 3. Type a title and press **Enter**.
 
 The new item goes directly after the document you are writing in, or after the selected row if the tree has focus. If that row is a top-level folder, the new item goes at the end of it. With nothing selected, or with the selection in the trash, it goes at the end of **Manuscript**. A new document opens in the active pane.
+
+## Start from a document template
+
+**Character sheet**, **Location sheet** and **Episode beat sheet** use Japanese headings in both the preview and the new document, even when the menus are in English. Your own templates keep the text you saved.
+
+**New document from template…** starts with the destination folder's sheet selected. If the sheet is missing, new documents start blank and **Details** flags the missing template. Choose another sheet or **Inherit** to replace that setting.
+
+Right-click a folder or document and choose **New child document** to create inside it instead of after it. In **Inspector > Details > New document defaults**, choose a sheet for a folder or top-level folder. **Inherit** uses the nearest parent setting. **Blank** stops inheritance. The [target](../targets/) is independent of the sheet.
+
+**Ctrl+N**, new cards (including **Enter** in Cards) and new name pages use the destination folder's defaults. **Enter** in the tree still opens the selection. **File > New document from template…** previews a sheet and overrides the default for one document. Its headings are ordinary text that counts toward the document length.
+
+Choose **File > Save document as template…** to keep the text, synopsis, notes, target and planning fields in this project. A folder must have text of its own. Choose an existing template to replace it. To rename or duplicate a sheet, enter a new name before choosing the operation. Built-ins can only be duplicated. Their English and Japanese names are reserved. Press **Enter** to confirm replacement or deletion. Deleting a custom sheet resets its folder bindings to Blank and clears tree undo history. Existing documents never change. Imports, copies, moves and splits do not apply folder defaults.
 
 ## Open an item
 

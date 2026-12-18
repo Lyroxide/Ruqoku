@@ -262,6 +262,7 @@ pub struct SettingsPage {
     author: Option<Entity<InputState>>,
     separator: Option<Entity<InputState>>,
     ms_target: Option<Entity<InputState>>,
+    defaults: Option<Entity<crate::templates::Defaults>>,
     deadline: Option<Entity<InputState>>,
     deadline_invalid: bool,
     session_fixed: Option<Entity<InputState>>,
@@ -380,8 +381,10 @@ impl SettingsPage {
         let (mut title, mut author, mut separator, mut values, mut custom_fields) = (None, None, None, None, None);
         let (mut proj_pairs, mut proj_closing) = (None, None);
         let (mut ms_target, mut deadline, mut session_fixed) = (None, None, None);
+        let mut defaults = None;
         if let Some(p) = project.as_ref().and_then(|p| p.upgrade()) {
             let m = p.read(cx).project().manifest().clone();
+            defaults = Some(cx.new(|cx| crate::templates::Defaults::new(p.clone(), m.manuscript.clone(), window, cx)));
             let pa = p.read(cx).effective_assists(cx);
             let t = cx.new(|cx| InputState::new(window, cx).default_value(m.title.clone()));
             let a = cx.new(|cx| InputState::new(window, cx).default_value(m.author.clone()));
@@ -496,6 +499,7 @@ impl SettingsPage {
             author,
             separator,
             ms_target,
+            defaults,
             deadline,
             deadline_invalid: false,
             session_fixed,
@@ -593,6 +597,9 @@ impl SettingsPage {
     }
 
     pub fn commit_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(defaults) = &self.defaults {
+            defaults.update(cx, |d, cx| d.commit(cx));
+        }
         let fields = [
             (ProjectField::Title, self.title.clone()),
             (ProjectField::Author, self.author.clone()),
@@ -2140,7 +2147,17 @@ impl SettingsPage {
             ),
         });
 
-        vec![Group::untitled(app), Group::titled("settings.project_targets", out)]
+        let mut groups = vec![Group::untitled(app), Group::titled("settings.project_targets", out)];
+        if let Some(defaults) = &self.defaults {
+            groups.push(Group::titled(
+                "sheet.manuscript",
+                vec![Entry {
+                    terms: terms_of(&["sheet.manuscript", "sheet.defaults", "inspector.target"]),
+                    element: defaults.clone().into_any_element(),
+                }],
+            ));
+        }
+        groups
     }
 
     fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {

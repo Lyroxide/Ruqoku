@@ -547,6 +547,7 @@ impl Render for Workspace {
         let finder = self.finder.as_ref().map(|(f, _)| f.clone());
         let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
         let web_prompt = self.web_prompt.as_ref().map(|(p, _)| p.clone());
+        let templates = self.templates.as_ref().map(|(p, _)| p.clone());
         let import = self.import.as_ref().map(|p| p.dialog.clone());
         let export = self.export.as_ref().map(|(d, _)| d.clone());
         let history = self.history.as_ref().map(|(h, _)| h.clone());
@@ -679,6 +680,17 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|ws, _: &CopyPlainText, window, cx| ws.copy_direct(Profile::PlainText, window, cx)))
             .on_action(cx.listener(|ws, _: &NewDocument, window, cx| ws.create(ItemKind::Text, window, cx)))
+            .on_action(
+                cx.listener(|ws, _: &NewFromTemplate, w, cx| ws.templates(crate::templates::Mode::Create, w, cx)),
+            )
+            .on_action(
+                cx.listener(|ws, _: &SaveDocumentTemplate, w, cx| {
+                    ws.templates(crate::templates::Mode::Document, w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|ws, _: &SaveProjectTemplate, w, cx| ws.templates(crate::templates::Mode::Project, w, cx)),
+            )
             .on_action(cx.listener(|ws, _: &NewFolder, window, cx| ws.create(ItemKind::Folder, window, cx)))
             .on_action(cx.listener(|ws, _: &DismissNotices, _, cx| ws.notices.update(cx, |n, cx| n.clear(cx))))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize_drag))
@@ -702,6 +714,7 @@ impl Render for Workspace {
             .when_some(finder, |d, f| d.child(f))
             .when_some(snapshot_prompt, |d, p| d.child(p))
             .when_some(web_prompt, |d, p| d.child(p))
+            .when_some(templates, |d, p| d.child(p))
             .when_some(import, |d, p| d.child(p))
             .when_some(export, |d, p| d.child(p))
             .when_some(history, |d, h| d.child(h))
