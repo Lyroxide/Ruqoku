@@ -12,13 +12,15 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    ParentElement, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::comments::Comment;
 use ruqoku_core::doc::Document;
-use ruqoku_core::export::{self, CommentExport, ExportOptions, Files, Member, OutFile, Profile, Scope, Split, Titles};
+use ruqoku_core::export::{
+    self, CommentExport, ExportOptions, Files, Heading, Member, OutFile, Preferences, Profile, Scope, Split, Titles,
+};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::ItemId;
 use ruqoku_editor::Translate;
@@ -30,7 +32,7 @@ use crate::posting::{problem_line, problem_text};
 use crate::project::{ExportComments, ExportText};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
-use crate::widgets;
+use crate::widgets::{self, IconButton};
 
 /// The separator lines offered beside the free-text field, none first.
 const SEPARATOR_PRESETS: [&str; 5] = ["", "＊　＊　＊", "◇　◇　◇", "＊＊＊", "――――"];
@@ -57,6 +59,46 @@ pub struct Choice {
     pub profile: Profile,
     pub files: Files,
     pub opts: ExportOptions,
+    project: ExportOptions,
+}
+
+impl Choice {
+    pub(crate) fn new(scope: Scope, profile: Profile, project: ExportOptions, saved: Preferences) -> Self {
+        let mut opts = project.clone();
+        opts.crlf = saved.crlf;
+        opts.bom = saved.bom;
+        if let Some(n) = saved.separator_blank_lines.filter(|&n| n <= 5) {
+            opts.separator_blank_lines = n;
+        }
+        if let Some(line) = saved.separator_line {
+            opts.separator_line = line;
+        }
+        let mut files = saved.files;
+        if files.template.trim().is_empty() {
+            files.template = export::DEFAULT_TEMPLATE.into();
+        }
+        Self { scope, profile, files, opts, project }
+    }
+
+    pub(crate) fn preferences(&self, previous: Option<&Preferences>) -> Preferences {
+        let mut files = self.files.clone();
+        if files.template.trim().is_empty() {
+            files.template = previous
+                .map(|p| p.files.template.as_str())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(export::DEFAULT_TEMPLATE)
+                .into();
+        }
+        let opts = &self.opts;
+        Preferences {
+            files,
+            separator_blank_lines: (opts.separator_blank_lines != self.project.separator_blank_lines)
+                .then_some(opts.separator_blank_lines),
+            separator_line: (opts.separator_line != self.project.separator_line).then(|| opts.separator_line.clone()),
+            crlf: opts.crlf,
+            bom: opts.bom,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -109,6 +151,7 @@ pub struct ExportDialog {
     publication: Publication,
     making: Task<()>,
     scroll: UniformListScrollHandle,
+    options_scroll: ScrollHandle,
     /// Whether the line endings and encoding are shown rather than summed up.
     more: bool,
     /// The file whose opening the preview shows.
@@ -160,8 +203,8 @@ impl ExportDialog {
             }),
         ];
         let mut blank_lines: Vec<usize> = (0..=5).collect();
-        if !blank_lines.contains(&choice.opts.separator_blank_lines) {
-            blank_lines.push(choice.opts.separator_blank_lines);
+        if !blank_lines.contains(&choice.project.separator_blank_lines) {
+            blank_lines.push(choice.project.separator_blank_lines);
         }
         let lang = cx.lang();
         let read = cx.background_spawn(async move {
@@ -209,6 +252,7 @@ impl ExportDialog {
             publication,
             making,
             scroll: UniformListScrollHandle::new(),
+            options_scroll: ScrollHandle::new(),
             more: false,
             peek: 0,
             _subs: subs,
@@ -293,6 +337,11 @@ impl ExportDialog {
         if self.choice != before {
             self.changed(cx);
         }
+    }
+
+    fn set_separator(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.separator.update(cx, |s, cx| s.set_value(line.clone(), window, cx));
+        self.choose(cx, |c| c.opts.separator_line = line);
     }
 
     pub fn collections(&self) -> &[(String, String)] {
@@ -454,6 +503,16 @@ fn make_files(members: &[ScopeMember], texts: &Texts, choice: &Choice, lang: Lan
 }
 
 impl ExportDialog {
+    fn heading_picker(&self, cx: &Context<Self>) -> AnyElement {
+        widgets::menu_choice(
+            "export-heading",
+            Heading::ALL.map(|h| (h, cx.lang().t(h.key()))).to_vec(),
+            self.choice.files.heading,
+            cx,
+            |this, v, _, cx| this.choose(cx, |choice| choice.files.heading = v),
+        )
+    }
+
     fn scope_picker(&self, cx: &Context<Self>) -> Div {
         let lang = cx.lang();
         let current_tab = match &self.choice.scope {
@@ -612,9 +671,10 @@ impl Render for ExportDialog {
                 .text_color(widgets::label_ink(&c))
                 .child(lang.t(key))
         };
-        let row = |key: &str, content: AnyElement| {
+        let row = |key: &'static str, content: AnyElement| {
             div()
-                .id(SharedString::from(key.to_string()))
+                .id(key)
+                .debug_selector(move || key.into())
                 .role(Role::Group)
                 .aria_label(lang.t(key))
                 .flex()
@@ -632,12 +692,7 @@ impl Render for ExportDialog {
         let short = |b: AnyElement| div().w(px(176.0)).flex_none().child(b).into_any_element();
         let profiles = Profile::ALL.map(|p| (p, lang.t(p.key()))).to_vec();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
-            this.choose(cx, |choice| {
-                choice.profile = v;
-                if v != Profile::Pixiv && choice.files.titles.pixiv_pages() {
-                    choice.files.titles = Titles::Omit;
-                }
-            })
+            this.choose(cx, |choice| choice.profile = v)
         });
         let split = widgets::menu_choice(
             "export-split",
@@ -646,10 +701,11 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.split = v),
         );
-        let titles = widgets::menu_choice(
+        let titles = self.choice.files.titles.for_profile(self.choice.profile);
+        let title_menu = widgets::menu_choice(
             "export-titles",
             Titles::choices(self.choice.profile).iter().map(|&t| (t, lang.t(t.key()))).collect(),
-            self.choice.files.titles,
+            titles,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.titles = v),
         );
@@ -727,10 +783,7 @@ impl Render for ExportDialog {
                         let w = weak.clone();
                         menu = menu.item(PopupMenuItem::new(label).checked(current_line == line).on_click(
                             move |_, window, cx| {
-                                let _ = w.update(cx, |this, cx| {
-                                    this.separator.update(cx, |s, cx| s.set_value(line, window, cx));
-                                    this.choose(cx, |c| c.opts.separator_line = line.to_string());
-                                });
+                                let _ = w.update(cx, |this, cx| this.set_separator(line.to_owned(), window, cx));
                             },
                         ));
                     }
@@ -740,6 +793,35 @@ impl Render for ExportDialog {
         );
         let separator_line =
             Input::new(&self.separator).small().aria_label(lang.t("export.line")).suffix(presets).into_any_element();
+        let separator_field = |id, control, changed, reset: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(menu(control))
+                .child(div().flex_none().size(scale::CONTROL).when(changed, |d| {
+                    d.child(
+                        widgets::bar_icon(id)
+                            .on_click(cx.listener(move |this, _, window, cx| reset(this, window, cx)))
+                            .icon_tip(IconName::Undo, lang.t("export.restore_separator")),
+                    )
+                }))
+                .into_any_element()
+        };
+        let blank = separator_field(
+            "export-reset-blank",
+            blank,
+            self.choice.opts.separator_blank_lines != self.choice.project.separator_blank_lines,
+            |this, _, cx| this.choose(cx, |c| c.opts.separator_blank_lines = c.project.separator_blank_lines),
+        );
+        let separator_line = separator_field(
+            "export-reset-line",
+            separator_line,
+            self.choice.opts.separator_line != self.choice.project.separator_line,
+            |this, window, cx| this.set_separator(this.choice.project.separator_line.clone(), window, cx),
+        );
         // Line endings and encoding are for the odd site or tool that needs
         // them: folded under the file fields with what they are set to.
         let more = self.more;
@@ -753,46 +835,52 @@ impl Render for ExportDialog {
             .ml(px(-11.0))
             .child(
                 widgets::button("export-more")
+                    .debug_selector(|| "export-more".into())
                     .ghost()
                     .small()
                     .icon(if more { IconName::ChevronDown } else { IconName::ChevronRight })
                     .label(lang.t("export.more"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.more = !this.more;
+                        if this.more {
+                            this.options_scroll.scroll_to_bottom();
+                        }
                         cx.notify();
                     })),
             )
             .when(!more, |d| d.child(div().ui_body().text_color(c.muted).child(written_as)));
         // What to export, then how its text is written, then how it's put
         // into files: three groups under hairlines rather than one long stack.
+        // Leave room for the heading menu and both encoding rows on short screens.
+        let height = window.viewport_size().height;
+        let gap = if height < px(680.) { px(4.) } else if height < px(800.) { px(8.) } else { px(12.) };
         let group = |heading: &str| {
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .pt_3()
+                .gap(gap)
+                .pt(gap)
                 .border_t_1()
                 .border_color(c.border)
                 .child(widgets::section_label(lang.t(heading), &c))
         };
+        let show_heading = titles != Titles::Omit || self.choice.files.template.contains("{heading}");
         let options = div()
-            // Room for the scope's four segments on one line beside the labels.
-            .w(px(600.0))
-            .flex_none()
             .px_4()
-            .py_3()
+            .py(gap)
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(gap)
             .child(row("book.format", self.format_picker(cx)))
             .child(row("export.scope", scope.into_any_element()))
             .child(
                 group("export.group.text")
                     .child(row("export.profile", menu(profile)))
-                    .child(row("export.titles", menu(titles)))
+                    .child(row("export.titles", menu(title_menu)))
+                    .when(show_heading, |d| d.child(row("export.heading", menu(self.heading_picker(cx)))))
                     .child(row("export.comments", menu(comments)))
-                    .when(!self.choice.files.titles.pixiv_pages(), |d| {
-                        d.child(row("export.separator", menu(blank))).child(row("export.line", menu(separator_line)))
+                    .when(!titles.pixiv_pages(), |d| {
+                        d.child(row("export.separator", blank)).child(row("export.line", separator_line))
                     }),
             )
             .child(
@@ -805,6 +893,14 @@ impl Render for ExportDialog {
                             .child(row("export.encoding", short(encoding)))
                     }),
             );
+        let options = div()
+            .id("export-options")
+            .debug_selector(|| "export-options".into())
+            .w(px(600.0))
+            .flex_none()
+            .track_scroll(&self.options_scroll)
+            .overflow_y_scroll()
+            .child(options);
         let panel = div()
             .key_context(CHOOSER)
             .track_focus(&self.focus)
@@ -817,6 +913,7 @@ impl Render for ExportDialog {
             .occlude()
             .w(px(1000.0))
             .max_w(gpui_kit::relative(0.9))
+            .max_h(height - px(24.0))
             .flex()
             .flex_col()
             .bg(c.bg)
@@ -835,7 +932,7 @@ impl Render for ExportDialog {
             // The column is laid over the room the settings leave, so its
             // text never makes the dialog taller than they do.
             .child(
-                div().flex().child(options).child(
+                div().flex().min_h_0().child(options).child(
                     div().flex_1().min_w_0().relative().border_l_1().border_color(c.border).bg(c.sidebar).child(
                         div()
                             .absolute()
@@ -865,5 +962,23 @@ impl Render for ExportDialog {
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             ));
         widgets::centred_modal("export-backdrop", cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel)), panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restoring_export_rejects_invalid_fields() {
+        let saved = Preferences {
+            files: Files { template: " ".into(), ..Default::default() },
+            separator_blank_lines: Some(usize::MAX),
+            ..Default::default()
+        };
+        let project = ExportOptions { separator_blank_lines: 3, ..Default::default() };
+        let choice = Choice::new(Scope::Manuscript, Profile::Kakuyomu, project, saved);
+        assert_eq!(choice.files.template, export::DEFAULT_TEMPLATE);
+        assert_eq!(choice.opts.separator_blank_lines, 3);
     }
 }

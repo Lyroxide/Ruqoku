@@ -12,6 +12,14 @@ Press **F8** to see the current document on paper. Use **File > Export…** (**C
 - Empty documents are skipped. A document with only an illustration still goes into a PDF, EPUB or DOCX.
 - Synopses and memos stay in the project. Only text files can include revision notes.
 
+## Automatic numbering
+
+You can call a scene `駅での再会` in the tree and publish it as `第一話`. For text files, set **Headings** to **Heading per document**, then choose **Episode (第一話)** under **Heading style**. To name the files the same way, choose **One per document** and set **File names** to `{heading}.txt`. The default `{n}_{title}.txt` still includes your working title.
+
+Ruqoku numbers the headings from one in the order they go out. Empty, excluded and illustration-only documents don't take a number. Numbering continues across files, but starts at one for a selection, a single document or a collection. Reorder the scenes and export again to renumber them. Nothing changes in the tree or in your text.
+
+**Heading style** is shared by text and book exports. Choose **Original title** to use your own titles, or use `第一話`, `第1話`, `第一章` or `第1章`. **Copy for posting** doesn't insert headings.
+
 ## Print preview
 
 Open a document in **Manuscript** and press **F8**, click the book icon in the pane toolbar or choose **File > Print preview**. The preview opens near the caret. It shows vertical pages even when you're editing horizontally.
@@ -26,7 +34,9 @@ The preview and PDF use the same glyphs and page breaks for the same layout. To 
 2. Choose the scope: **Manuscript**, the tree **Selection**, the current **Document** or a **Collection**. Check the pages for PDF or the **Contents** list for EPUB and DOCX.
 3. Click **Export…**, choose a folder outside the project, and click **Export here**. Ruqoku writes one file named after the project and asks before replacing an existing file.
 
-Each document starts on a new page in PDF and DOCX, or a new chapter in EPUB. Document titles go into the EPUB table of contents and the running heads of the book-size PDFs. They aren't added to the body. To print a heading in the text, write it in the document.
+Each document starts on a new page in PDF and DOCX, or a new chapter in EPUB. **Heading style** sets the chapter names in the EPUB table of contents and the running heads of book-size PDFs. A4 layouts have no running heads. For DOCX, numbered headings become Word bookmarks; original working titles aren't written to the file.
+
+These formats don't add headings to the body. To print a heading in the text, write it in the document.
 
 ### PDF for print or submission
 
@@ -45,7 +55,7 @@ Book sizes have a running title and a page number at the outer edge. The A4 layo
 
 Ruqoku uses your vertical writing font and embeds the glyphs it needs. The paper layout sets the printed type size and spacing, so changing the size on screen doesn't change the printout. The PDF keeps ruby, emphasis and your **Horizontal-in-vertical** setting.
 
-On the A4 grids, a long reading can use free space beside adjacent cells without moving the text. Ruqoku won't shrink ruby below one third of the body size. If a reading still won't fit, the preview identifies the document and base text. Shorten or split the ruby, or choose another layout.
+On the A4 grids, a long reading can use free space beside adjacent cells without moving the text. Ruqoku won't shrink ruby below one third of the body size. If a reading still won't fit, the preview shows the document's title from the tree and the base text, even with numbering on. Shorten or split the ruby, or choose another layout.
 
 If a character is missing, choose a [font](../fonts/) that has it or replace the character. Emoji can't be printed. If a font doesn't allow embedding the glyphs used in the PDF, the preview names it, even if it's a fallback. Choose another vertical writing font before exporting.
 
@@ -64,6 +74,8 @@ Choose the paper layout as for PDF. Ruqoku writes editable vertical Japanese tex
 Choose **Edit > Insert illustration…** and select an image from **Research**. It goes after the current paragraph, or takes its place if the paragraph is empty. You can edit its alternative text in the inspector. See [Writing Japanese](../writing/).
 
 The picture gets its own page in print and its own place in the EPUB reading order. If a picture is missing, restore it or remove the placement before exporting the book. Posting copies and text files leave out both pictures and alternative text.
+
+With automatic numbering on, a document containing only illustrations appears as `挿絵` in the EPUB table of contents and gets no Word bookmark. A document with both text and illustrations gets one number as usual.
 
 If Ruqoku can't read a document's `comments.toml`, it stops book export so pictures won't be left out. After repairing the file or [resolving a save conflict](../saving/), reopen the preview to check the placements.
 
@@ -151,7 +163,7 @@ Ruqoku also flags possible conflicts, such as `&`, `"`, `<` or `>` in 小説家�
 3. Read the opening of a file below the list, up to 40 lines, as it will be written. With several files, click one in the list to choose which.
 4. Click **Export…**, choose a folder, and click **Export here**.
 
-Press **Esc** or click **Cancel** to close the dialog without exporting.
+Press **Esc** or click **Cancel** to close the dialog without exporting. Even then, Ruqoku remembers the profile, heading placement and style, separators, split, last valid file name pattern, line endings and encoding for this project. The profile is shared with **Copy for posting**. **Revision notes** always reopens at **Omit**.
 
 The bottom bar gives the number of files and characters, and the number of problems the checks found. Problems are listed in red under their file.
 
@@ -173,14 +185,17 @@ The dialog opens with **Selection** when you start it from the tree's context me
 | Setting | What it does |
 |---|---|
 | **Profile** | The notation, as described above. The profile you used last is chosen at first. |
-| **Titles** | **Omit** writes no titles. **File’s title as its first line** starts each file with the title of the item it is made from. **Every document’s title** puts each document's title before its text. A blank line follows each title. |
+| **Headings** | **Omit** writes no headings. **Heading per file** puts a heading on the first line of each file. **Heading per document** adds one before each document's text. A blank line follows each heading. |
+| **Heading style** | Use the original title or number the headings automatically. Appears when you insert headings or use `{heading}` in the file name. |
 | **Revision notes** | **Omit** leaves revision notes out (the default for posting). For self-proofreading, choose **After each paragraph** or **At end of document** (either **open** notes only or **all** notes including resolved ones) to include each note with its quoted phrase and timestamp. Foreshadowing notes and links are never exported. |
 | **Blank lines between** | The blank lines between documents in one file, from 0 to 5. |
 | **Line** | A separator line between documents, or nothing. Type it, or pick one of the **Common lines**: `＊　＊　＊`, `◇　◇　◇`, `＊＊＊` or `――――`. |
 
-**Blank lines between** and **Line** start from the project's settings. A change in the dialog applies to that export only.
+**Blank lines between** and **Line** each follow the project's settings until you change them here. Click the undo arrow to the right of either field to use the project setting again. These changes don't affect posting copies.
 
-For a single **pixiv小説** work, choose **One file** under **Split**. Under **Titles**, choose **Chapters by top-level item, pages by document** to turn folders into chapters, or **Chapter and page per document**. Both insert `[chapter:第一章]` with the chosen title and use `[newpage]` between nonempty documents instead of the usual separator. A title containing `]` is left as text with a warning. These options apply only to file export.
+For a single **pixiv小説** work, choose **One file** under **Split**. Under **Headings**, choose **Chapters by top-level item, pages by document** to turn folders into chapters, or **Chapter and page per document**. Both insert `[chapter:第一章]` with the chosen heading and use `[newpage]` between nonempty documents instead of the usual separator. A heading containing `]` is left as text with a warning. These options apply only to file export.
+
+Other profiles show **Omit** for either pixiv option. Switching back to **pixiv小説** restores your choice unless you pick another **Headings** option.
 
 ### Files
 
@@ -194,6 +209,7 @@ For a single **pixiv小説** work, choose **One file** under **Split**. Under **
 **File names** is a pattern for each file's name. It is `{n}_{title}.txt` at first.
 
 - `{n}` is the file's number, with at least two digits: 01, 02 and so on.
+- `{heading}` uses the file's number and **Heading style**, for example `第二話` for the second file, even if each file contains several documents. With **Original title** it works like `{title}`.
 - `{title}` is the title of the item the file is made from. A file of the whole manuscript takes the project's title.
 - `{parent}` is the title of that item's parent. For an item directly in **Manuscript**, it is the project's title.
 
@@ -215,5 +231,3 @@ If some of the files already exist in the folder, Ruqoku asks before it replaces
 When the files are written, a notice such as **Exported 4 files to /home/you/Documents (カクヨム)** lists any problems. Click **Open folder** in it to see the files.
 
 If a document can't be read, nothing is exported, and a notice names the document.
-
-The profile you choose is remembered for the next copy or export. The other choices start from their defaults each time.

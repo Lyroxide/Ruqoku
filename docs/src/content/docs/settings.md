@@ -244,7 +244,7 @@ These settings belong to the open project and are saved in its `project.ruqoku`.
 | **Blank lines between documents** | Blank lines between documents in a posting copy or text file, from 0 to 5. | 1 |
 | **Separator line between documents** | A line of text, such as ＊＊＊, between documents in a posting copy or text file. | Empty |
 
-[Copying and exporting](../export/) explains the posting and export settings.
+Posting copies always use these separators. Text files use them unless you set different values in **Export**. To follow the project settings again, click the undo arrow beside the changed field in **Export**. See [Copying and exporting](../export/).
 
 ### Typing assists
 

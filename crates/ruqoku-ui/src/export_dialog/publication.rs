@@ -7,15 +7,13 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
     Bounds, GlyphId, Image, ImageFormat, KeyDownEvent, TransformationMatrix, canvas, fill, img, point, rgb, size,
 };
-use ruqoku_core::book::{Artwork, Block, Book, Layout};
+use ruqoku_core::book::{Artwork, Block, Book, ChapterSet, Layout};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::project::{Project, WritingMode};
 use ruqoku_core::{docx, epub, fsx};
 use ruqoku_editor::{EditorConfig, config};
 use ruqoku_text::pdf;
 use ruqoku_text::proof::{Proof, ProofError, Typesetter};
-
-use crate::widgets::IconButton;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -43,21 +41,14 @@ pub enum Output {
     Text(Arc<Vec<OutFile>>, Profile),
     Pdf(String, Arc<Proof>),
     Epub(String, Arc<Book>),
-    Docx(String, Arc<Book>, Layout),
+    Docx { name: String, book: Arc<Book>, layout: Layout, numbered: bool },
 }
 
 impl Output {
     pub fn names(&self) -> Vec<String> {
         match self {
             Self::Text(files, _) => files.iter().map(|f| f.name.clone()).collect(),
-            Self::Pdf(name, _) | Self::Epub(name, _) | Self::Docx(name, ..) => vec![name.clone()],
-        }
-    }
-
-    pub fn profile(&self) -> Option<Profile> {
-        match self {
-            Self::Text(_, profile) => Some(*profile),
-            _ => None,
+            Self::Pdf(name, _) | Self::Epub(name, _) | Self::Docx { name, .. } => vec![name.clone()],
         }
     }
 
@@ -66,7 +57,7 @@ impl Output {
             Self::Text(_, profile) => lang.t(profile.key()),
             Self::Pdf(..) => Format::Pdf.label(lang),
             Self::Epub(..) => Format::Epub.label(lang),
-            Self::Docx(..) => Format::Docx.label(lang),
+            Self::Docx { .. } => Format::Docx.label(lang),
         }
     }
 
@@ -77,7 +68,7 @@ impl Output {
             Self::Text(files, _) => return files.iter().try_for_each(|f| write(&f.name, f.text.as_bytes())),
             Self::Pdf(name, proof) => (name, pdf::encode(proof)),
             Self::Epub(name, book) => (name, epub::encode(book)),
-            Self::Docx(name, book, layout) => (name, docx::encode(book, layout.paper())),
+            Self::Docx { name, book, layout, numbered } => (name, docx::encode(book, layout.paper(), *numbered)),
         };
         write(name, &result.map_err(|e| format!("{name}: {e}"))?)
     }
@@ -187,6 +178,7 @@ impl ExportDialog {
             hanging: settings.hanging,
         });
         let (lang, generation) = (cx.lang(), self.generation);
+        let heading = self.choice.files.heading;
         let caret = p.caret.filter(|_| self.choice.scope == Scope::Document);
         let bookmark = p
             .bookmark
@@ -201,21 +193,23 @@ impl ExportDialog {
                     docs.push((m.title.as_str(), doc.as_ref().map_err(failed)?, notes.as_deref().map_err(failed)?));
                 }
             }
-            book.chapters = art.chapters(docs.iter().copied()).map_err(|(title, e)| {
-                lang.t_args("book.art_error", &[("title", title), ("error", &e.message(lang))])
-            })?;
-            if book.chapters.is_empty() {
+            let ChapterSet { chapters, source_titles } =
+                art.chapters(docs.iter().copied(), heading).map_err(|(title, e)| {
+                    lang.t_args("book.art_error", &[("title", title), ("error", &e.message(lang))])
+                })?;
+            if chapters.is_empty() {
                 return Err(lang.t("export.nothing"));
             }
-            let name = |ext| export::file_name(&format!("{{title}}.{ext}"), "", &book.title, "");
+            book.chapters = chapters;
+            let name = |ext| export::file_name(&format!("{{title}}.{ext}"), "", &book.title, "", "");
             let mut page = 0;
             let output = match format {
                 Format::Pdf => {
                     let proof = setter.unwrap().paginate(&book, layout.paper()).map_err(|e| match e {
                         ProofError::Image(e) => e.message(lang),
                         ProofError::Missing(s) => lang.t_args("book.missing", &[("glyph", &s)]),
-                        ProofError::Reading { title, base } => {
-                            lang.t_args("book.reading", &[("title", &title), ("base", &base)])
+                        ProofError::Reading { chapter, base } => {
+                            lang.t_args("book.reading", &[("title", source_titles[chapter]), ("base", &base)])
                         }
                     })?;
                     if let Some(font) = pdf::restricted_font(&proof) {
@@ -236,7 +230,12 @@ impl ExportDialog {
                     }
                     Output::Epub(name("epub"), Arc::new(book))
                 }
-                Format::Docx => Output::Docx(name("docx"), Arc::new(book), layout),
+                Format::Docx => Output::Docx {
+                    name: name("docx"),
+                    book: Arc::new(book),
+                    layout,
+                    numbered: heading != Heading::Original,
+                },
                 Format::Text => unreachable!(),
             };
             Ok((output, page))
@@ -348,6 +347,16 @@ impl ExportDialog {
                     },
                 )))
             })
+            .when(p.format != Format::Pdf || p.layout.paper().running_title, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_color(widgets::label_ink(&c)).child(lang.t("export.heading")))
+                        .child(div().w(px(176.)).child(self.heading_picker(cx))),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -434,7 +443,7 @@ impl ExportDialog {
                     );
                 paper_view(proof.clone(), p, window)
             }
-            Some(Ok(Output::Epub(_, book) | Output::Docx(_, book, _))) => {
+            Some(Ok(Output::Epub(_, book) | Output::Docx { book, .. })) => {
                 let subtitle = if p.format == Format::Epub { "book.epub" } else { "book.docx" };
                 let items = book.chapters.iter().enumerate().map(|(i, chapter)| {
                     let n = chapter.blocks.iter().filter(|b| matches!(b, Block::Illustration { .. })).count();
@@ -445,7 +454,9 @@ impl ExportDialog {
                         .py_2()
                         .border_t_1()
                         .border_color(c.border)
-                        .child(div().ui_small().text_color(c.muted).w(px(32.)).child((i + 1).to_string()))
+                        .when(self.choice.files.heading == Heading::Original, |d| {
+                            d.child(div().ui_small().text_color(c.muted).w(px(32.)).child((i + 1).to_string()))
+                        })
                         .child(div().flex_1().min_w_0().truncate().child(chapter.title.clone()))
                         .when(n > 0, |d| {
                             d.child(

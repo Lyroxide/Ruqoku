@@ -3308,7 +3308,192 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
     export_to(cx, &dir);
     cx.simulate_prompt_answer(&replace);
     cx.run_until_parked();
-    assert_eq!(fs::read_to_string(dir.join("01_B.txt")).unwrap(), "四五");
+    assert_eq!(fs::read_to_string(dir.join("01_B.txt")).unwrap(), "B\n\n四五", "the new scope keeps title insertion");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn export_remembers_the_format_but_renumbers_the_current_manuscript(cx: &mut TestAppContext) {
+    use ruqoku_core::export::{CommentExport, Heading, Scope, Split, Titles};
+    let (f, win) = start(cx);
+    let dialog = |win: &Win, cx: &mut TestAppContext| {
+        win.settle(cx);
+        win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned().unwrap())
+    };
+    emit(cx, &win, TreeEvent::Run(TreeCommand::Export, vec![f.b.clone()]));
+    dialog(&win, cx).update(cx, |d, cx| {
+        d.choose(cx, |c| {
+            c.profile = Profile::PlainText;
+            c.files.split = Split::One;
+            c.files.titles = Titles::Every;
+            c.files.heading = Heading::EpisodeKanji;
+            c.files.template = "{heading}.txt".into();
+            c.opts.separator_line = "＊".into();
+            c.opts.separator_blank_lines = 2;
+            c.opts.crlf = true;
+            c.opts.bom = true;
+            c.opts.comments = CommentExport::InlineAll;
+        });
+    });
+    win.press(cx, "escape");
+    win.press(cx, "ctrl-shift-e");
+    dialog(&win, cx).read_with(cx, |d, _| {
+        assert_eq!(d.choice().scope, Scope::Manuscript);
+        assert_eq!(d.choice().profile, Profile::PlainText);
+        assert_eq!(d.choice().opts.comments, CommentExport::Omit);
+        assert_eq!(d.names().unwrap(), ["第一話.txt"]);
+        assert_eq!(d.opening().unwrap(), ["\u{feff}第一話", "", "一二三", "", "", "＊", "", "", "第二話", "", "四五"]);
+    });
+    win.press(cx, "escape");
+    win.close(cx);
+
+    {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        p.reorder_children(&ms, &[f.b.clone(), f.a.clone()]).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+    }
+    let win = open(cx, &f.root);
+    win.press(cx, "ctrl-shift-e");
+    let export = dialog(&win, cx);
+    let preview = export.read_with(cx, |d, _| d.opening().unwrap());
+    let out = tempfile::TempDir::new().unwrap();
+    let dir = out.path().to_owned();
+    win.press(cx, "enter");
+    cx.simulate_path_prompt_response(move |_| Some(vec![dir]));
+    win.settle(cx);
+    let written = fs::read_to_string(out.path().join("第一話.txt")).unwrap();
+    assert_eq!(written, "\u{feff}第一話\r\n\r\n四五\r\n\r\n\r\n＊\r\n\r\n\r\n第二話\r\n\r\n一二三");
+    assert_eq!(preview.join("\r\n"), written);
+    assert_eq!(tree_titles(cx, &win), ["B", "A"]);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), "一二三\n");
+    assert_eq!(fs::read_to_string(text_path(&f, &f.b)).unwrap(), "四五\n");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn export_keeps_pixiv_headings_when_posting_changes_the_profile(cx: &mut TestAppContext) {
+    use ruqoku_core::export::{Split, Titles};
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    let open_export = |cx: &mut TestAppContext| {
+        win.press(cx, "ctrl-shift-e");
+        win.settle(cx);
+        win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned().unwrap())
+    };
+    open_export(cx).update(cx, |d, cx| {
+        d.choose(cx, |c| {
+            c.profile = Profile::Pixiv;
+            c.files.split = Split::One;
+            c.files.titles = Titles::PixivDocuments;
+        });
+    });
+    win.press(cx, "escape");
+    win.press(cx, "ctrl-shift-c");
+    win.click_popup(cx, "profile.kakuyomu");
+    open_export(cx).read_with(cx, |d, _| {
+        assert_eq!(d.choice().profile, Profile::Kakuyomu);
+        assert_eq!(d.opening().unwrap(), ["一二三", "", "四五"]);
+    });
+    assert!(!win.shown(cx, "export.heading") && win.shown(cx, "export.line"));
+    win.press(cx, "escape");
+
+    let dialog = open_export(cx);
+    dialog.update(cx, |d, cx| d.choose(cx, |c| c.profile = Profile::Pixiv));
+    win.settle(cx);
+    assert!(win.shown(cx, "export.heading") && !win.shown(cx, "export.line"));
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.opening().unwrap()),
+        ["[chapter:A]", "一二三", "[newpage]", "[chapter:B]", "四五"]
+    );
+    dialog.update(cx, |d, cx| {
+        d.choose(cx, |c| c.profile = Profile::Kakuyomu);
+        d.choose(cx, |c| c.files.titles = Titles::Omit);
+    });
+    win.press(cx, "escape");
+    let dialog = open_export(cx);
+    dialog.update(cx, |d, cx| d.choose(cx, |c| c.profile = Profile::Pixiv));
+    win.settle(cx);
+    assert_eq!(dialog.read_with(cx, |d, _| d.opening().unwrap()), ["一二三", "", "四五"]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn export_keeps_numbering_and_encoding_in_view_on_a_short_screen(cx: &mut TestAppContext) {
+    use ruqoku_core::export::Titles;
+    use ruqoku_core::workspace::MIN_WINDOW;
+    setup(cx);
+    let f = fixture();
+    let win = open_sized(cx, &f.root, size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)));
+    win.press(cx, "ctrl-shift-e");
+    win.settle(cx);
+    let dialog = win.ws.read_with(cx, |ws, _| ws.export_dialog().unwrap().clone());
+    assert!(!win.shown(cx, "export.heading"));
+    dialog.update(cx, |d, cx| d.choose(cx, |c| c.files.titles = Titles::Every));
+    win.settle(cx);
+    win.click_on(cx, "export-more");
+    win.settle(cx);
+    let options = win.bounds_of(cx, "export-options");
+    for key in ["export.heading", "export.line_endings", "export.encoding"] {
+        let row = win.bounds_of(cx, key);
+        assert!(row.top() >= options.top() && row.bottom() <= options.bottom(), "{key}: {row:?} outside {options:?}");
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn export_separators_can_return_to_project_defaults(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let project = win.project(cx);
+    let set_defaults = |cx: &mut TestAppContext, n, line: &str| {
+        project.update(cx, |p, cx| {
+            p.update_manifest(cx, |m| {
+                m.separator_blank_lines = n;
+                m.separator_line = line.into();
+            });
+        });
+    };
+    let open_export = |cx: &mut TestAppContext| {
+        win.press(cx, "ctrl-shift-e");
+        win.settle(cx);
+        win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned().unwrap())
+    };
+    set_defaults(cx, 2, "＊");
+    open_export(cx).update(cx, |d, cx| {
+        d.choose(cx, |c| {
+            c.opts.separator_line.clear();
+            c.files.template = "{n}.txt".into();
+        });
+    });
+    win.press(cx, "escape");
+    set_defaults(cx, 3, "◇");
+    open_export(cx).update(cx, |d, cx| {
+        assert_eq!(d.choice().opts.separator_line, "", "explicitly no separator line");
+        assert_eq!(d.choice().opts.separator_blank_lines, 3, "unmodified setting still follows the project");
+        d.choose(cx, |c| {
+            c.opts.separator_blank_lines = 0;
+            c.files.template = "  ".into();
+        });
+    });
+    win.press(cx, "escape");
+    let export = open_export(cx);
+    assert_eq!(export.read_with(cx, |d, _| d.names().unwrap()), ["01.txt", "02.txt"], "last valid template");
+    let presets = win.bounds_of(cx, "export-line-presets-tip");
+    assert!(presets.right() <= win.bounds_of(cx, "export-reset-line-tip").left());
+    win.click_on(cx, "export-reset-line-tip");
+    win.click_on(cx, "export-reset-blank-tip");
+    assert_eq!(win.bounds_of(cx, "export-line-presets-tip"), presets, "the separator stays in place");
+    export.read_with(cx, |d, _| {
+        assert_eq!(d.choice().opts.separator_line, "◇");
+        assert_eq!(d.choice().opts.separator_blank_lines, 3);
+    });
+    win.press(cx, "escape");
+    set_defaults(cx, 1, "＊＊＊");
+    open_export(cx).read_with(cx, |d, _| {
+        assert_eq!(d.choice().opts.separator_line, "＊＊＊");
+        assert_eq!(d.choice().opts.separator_blank_lines, 1);
+    });
     win.close(cx);
 }
 
@@ -11113,7 +11298,7 @@ fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
     use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, Rule, TextRuleField, TextRuleOp};
-    use ruqoku_core::export::{Scope, Split};
+    use ruqoku_core::export::{Heading, Scope, Split, Titles};
     use ruqoku_ui::actions::CopyPlainText;
 
     setup(cx);
@@ -11202,6 +11387,16 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
         vec!["01_B.txt", "02_Ch.txt", "03_A.txt"],
         "manual order, skips research, excluded, and descendants"
     );
+    dialog(cx).unwrap().update(cx, |d, cx| {
+        d.choose(cx, |c| {
+            c.files.titles = Titles::Every;
+            c.files.heading = Heading::ChapterArabic;
+        });
+        d.peek(1, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.opening().unwrap()), ["第2章", "", "序"]);
+    dialog(cx).unwrap().update(cx, |d, cx| d.choose(cx, |c| c.files.titles = Titles::Omit));
 
     dialog(cx).unwrap().update(cx, |d, cx| d.set_scope(Scope::Collection(col2_id.clone()), cx));
     assert_eq!(names(cx), vec!["01_A.txt"]);
@@ -12802,10 +12997,60 @@ fn the_render_preview_pages_right_to_left_and_returns_to_the_same_caret(cx: &mut
 }
 
 #[gpui::test]
+fn export_keeps_an_illustration_without_spending_an_episode_number(cx: &mut TestAppContext) {
+    use ruqoku_core::export::{Heading, Titles};
+    use ruqoku_ui::export_dialog::{Format, Output};
+
+    let (_f, win, _) = illustrated_document(cx);
+    win.press(cx, "ctrl-a backspace");
+    win.press(cx, "ctrl-shift-e");
+    win.settle(cx);
+    let dialog = win.ws.read_with(cx, |ws, _| ws.export_dialog().unwrap().clone());
+    let output = |cx: &mut TestAppContext, format| {
+        dialog.update(cx, |d, cx| d.set_format(format, cx));
+        win.settle(cx);
+        dialog.read_with(cx, |d, cx| d.pending(cx).unwrap().output)
+    };
+    let Output::Epub(_, original) = output(cx, Format::Epub) else { panic!() };
+    assert_eq!(original.chapters[0].title, "A");
+    dialog.update(cx, |d, cx| {
+        d.choose(cx, |c| {
+            c.files.titles = Titles::Every;
+            c.files.heading = Heading::EpisodeKanji;
+        });
+    });
+    let Output::Text(files, _) = output(cx, Format::Text) else { panic!() };
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].text.lines().collect::<Vec<_>>(), ["第一話", "", "四五"]);
+    let Output::Pdf(_, proof) = output(cx, Format::Pdf) else { panic!() };
+    assert_eq!(proof.pages.len(), 2);
+    assert!(proof.pages[0].picture.is_some());
+    let text: String = proof.pages[1].glyphs.iter().filter_map(|g| g.text.as_deref()).collect();
+    assert!(text.ends_with("第一話"), "{text}");
+
+    let dir = tempfile::tempdir().unwrap();
+    for format in [Format::Epub, Format::Docx] {
+        let file = output(cx, format);
+        file.write(dir.path()).unwrap();
+        let bytes = fs::read(dir.path().join(&file.names()[0])).unwrap();
+        let contains = |s: &str| bytes.windows(s.len()).any(|w| w == s.as_bytes());
+        if format == Format::Epub {
+            assert!(contains(">挿絵</a>") && contains(">第一話</a>"));
+            assert!(!contains(">A</a>"));
+        } else {
+            assert!(contains(r#"w:name="第一話""#));
+            assert!(!contains(r#"w:name="挿絵""#));
+        }
+        assert!(!contains("第二話"));
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
 fn the_export_dialog_writes_illustrated_print_and_book_files(cx: &mut TestAppContext) {
     use ruqoku_core::book::Layout;
-    use ruqoku_core::export::Scope;
-    use ruqoku_ui::export_dialog::Format;
+    use ruqoku_core::export::{Heading, Scope};
+    use ruqoku_ui::export_dialog::{Format, Output};
     let (_f, win, _) = illustrated_document(cx);
     win.press(cx, "enter");
     win.type_text(cx, "続き");
@@ -12821,10 +13066,17 @@ fn the_export_dialog_writes_illustrated_print_and_book_files(cx: &mut TestAppCon
             d.set_scope(Scope::Document, cx);
             d.set_format(format, cx);
             if format == Format::Pdf {
-                d.set_layout(Layout::Manuscript, cx);
+                d.choose(cx, |c| c.files.heading = Heading::ChapterKanji);
             }
         });
         win.settle(cx);
+        if format == Format::Pdf {
+            let Output::Pdf(_, proof) = export.read_with(cx, |d, cx| d.pending(cx).unwrap().output) else { panic!() };
+            let text: String = proof.pages[0].glyphs.iter().filter_map(|g| g.text.as_deref()).collect();
+            assert!(text.ends_with("第一章"), "the running head uses the generated title: {text}");
+            export.update(cx, |d, cx| d.set_layout(Layout::Manuscript, cx));
+            win.settle(cx);
+        }
         let names = export.read_with(cx, |d, _| d.names().expect("files ready"));
         assert_eq!(names.len(), 1);
         assert!(names[0].ends_with(extension));
@@ -12845,10 +13097,12 @@ fn the_export_dialog_writes_illustrated_print_and_book_files(cx: &mut TestAppCon
             Format::Epub => {
                 assert!(bytes.starts_with(b"PK") && contains(b"EPUB/package.opf"));
                 assert!(contains(b"EPUB/i2.png"), "the illustration comes after the first section");
+                assert!(contains(">第一章</a>".as_bytes()));
             }
             Format::Docx => {
                 assert!(bytes.starts_with(b"PK") && contains(b"word/document.xml"));
                 assert!(contains(b"word/media/i1.png"));
+                assert!(contains(r#"w:name="第一章""#.as_bytes()));
             }
             Format::Text => unreachable!(),
         }

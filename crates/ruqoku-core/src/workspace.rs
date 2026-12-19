@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::collections::{CollectionRef, Subject};
-use crate::export::Profile;
+use crate::export::{self, Profile};
 use crate::import;
 use crate::layout::Layout;
 use crate::project::{ItemId, WritingMode};
@@ -200,10 +200,12 @@ pub struct WorkspaceState {
     /// The active pane's number in reading order.
     pub active_pane: usize,
     pub window: Option<WindowState>,
-    /// The profile last used for Copy for posting in this project.
+    /// The profile shared by Copy for posting and Export in this project.
     /// One this version does not know reads as none.
     #[serde(deserialize_with = "known_or_none")]
     pub last_profile: Option<Profile>,
+    #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub last_export: Option<export::Preferences>,
     /// What the import dialog was last set to in this project. One
     /// with a value this version does not know reads as none.
     #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
@@ -290,6 +292,7 @@ impl Default for WorkspaceState {
             active_pane: 0,
             window: None,
             last_profile: None,
+            last_export: None,
             last_import: None,
             inspector_visible: true,
             inspector_width: INSPECTOR_WIDTHS.0,
@@ -542,6 +545,20 @@ mod tests {
         assert_eq!((s.tree_width, s.last_import), (300.0, None));
         let s: WorkspaceState = serde_json::from_str(r#"{"last_import": {"source": "narou"}}"#).unwrap();
         assert_eq!(s.last_import, Some(import::Choice { source: import::Source::Narou, ..import::Choice::default() }));
+    }
+
+    #[test]
+    fn export_preferences_are_optional_and_unknown_values_do_not_lose_the_workspace() {
+        let old: WorkspaceState = serde_json::from_str(r#"{"last_profile":"pixiv"}"#).unwrap();
+        assert_eq!((old.last_profile, old.last_export), (Some(Profile::Pixiv), None));
+        let partial: WorkspaceState = serde_json::from_str(r#"{"last_export":{"files":{"split":"one"}}}"#).unwrap();
+        let files = export::Files { split: export::Split::One, ..Default::default() };
+        assert_eq!(partial.last_export, Some(export::Preferences { files, ..Default::default() }));
+        let future: WorkspaceState = serde_json::from_str(
+            r#"{"tree_width":300,"last_profile":"pixiv","last_export":{"files":{"heading":"unknown"}}}"#,
+        )
+        .unwrap();
+        assert_eq!((future.tree_width, future.last_profile, future.last_export), (300.0, Some(Profile::Pixiv), None));
     }
 
     #[test]
