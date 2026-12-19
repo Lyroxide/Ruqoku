@@ -14,7 +14,7 @@ use ruqoku_core::names::{Name, RubyRule};
 use ruqoku_core::notation;
 use ruqoku_core::project::Reason;
 use ruqoku_core::settings::TabInserts;
-use ruqoku_core::warnings;
+use ruqoku_core::{text, warnings};
 use ruqoku_text::Affinity;
 
 use super::{DocPos, EditorEvent, EditorView, ViewSelection};
@@ -23,6 +23,12 @@ use crate::comment::{CommentPopover, CommentPopoverEvent};
 use crate::config::Translate;
 use crate::model::DocModel;
 use crate::ruby::{RubyPopover, RubyPopoverEvent};
+
+enum Format {
+    Periods,
+    Indent,
+    Tidy,
+}
 
 impl EditorView {
     pub(super) fn edit_doc<R>(&mut self, src: usize, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> R) -> R {
@@ -533,18 +539,49 @@ impl EditorView {
 
     pub(super) fn quick_fix(&mut self, _: &QuickFix, _: &mut Window, cx: &mut Context<Self>) {
         let h = self.sel.head;
-        let m = self.source(h.src).read(cx);
-        if m.config().warn_closing.is_empty() {
+        if self.composing.is_some() || self.refuses_edit(h.src, cx) {
             return;
         }
+        let m = self.source(h.src).read(cx);
+        let p = m.doc().para(h.pos.para);
         let mut ws = Vec::new();
-        warnings::paragraph_warnings(&m.doc().para(h.pos.para).text, h.pos.para, &m.config().warn_closing, &mut ws);
-        let Some(w) = ws.into_iter().find(|w| h.pos.off >= w.start && h.pos.off <= w.end + 3) else {
+        warnings::paragraph_warnings(p, h.pos.para, &m.config().checks, &mut ws);
+        let at_caret = ws.iter().find(|w| w.pos() == h.pos).or_else(|| {
+            ws.iter().find(|w| {
+                (w.start..=w.end).contains(&h.pos.off)
+                    || (w.rule == warnings::Rule::Period && text::next_boundary(&p.text, w.end) == h.pos.off)
+            })
+        });
+        let Some(w) = at_caret else {
             self.hint("warning.none_at_caret", cx);
             return;
         };
-        self.sel = ViewSelection::local(h.src, Selection::new(Pos::new(w.para, w.start), Pos::new(w.para, w.end)));
-        self.delete_selection(StepKind::Command, cx);
+        self.apply_findings(h.src, std::slice::from_ref(w), cx);
+        self.touch(cx);
+    }
+
+    pub fn goto_next_warning(&mut self, cx: &mut Context<Self>) {
+        if self.composing.is_some() {
+            return;
+        }
+        let h = self.sel.head;
+        let n = self.sources.len();
+        let mut ws = Vec::new();
+        for k in 0..=n {
+            let src = (h.src + k) % n;
+            let m = self.source(src).read(cx);
+            let start = if k == 0 { h.pos.para } else { 0 };
+            let end = if k == n { h.pos.para + 1 } else { m.doc().len() };
+            for i in start..end {
+                ws.clear();
+                warnings::paragraph_warnings(m.doc().para(i), i, &m.config().checks, &mut ws);
+                if let Some(w) = ws.iter().find(|w| k != 0 || w.pos() > h.pos) {
+                    self.change_selection(ViewSelection::caret(DocPos::new(src, w.pos())), Affinity::Downstream, cx);
+                    self.hint(w.rule.hint(), cx);
+                    return;
+                }
+            }
+        }
     }
 
     pub(super) fn remove_all_period_warnings(
@@ -553,81 +590,101 @@ impl EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for src in 0..self.sources.len() {
-            let closing = self.source(src).read(cx).config().warn_closing.clone();
-            if closing.is_empty() {
-                continue;
-            }
-            let before = self.sel_in(src).unwrap_or_default();
-            self.edit_doc(src, cx, |b| {
-                b.command(StepKind::Command, before, |d| {
-                    let ws = warnings::document_warnings(d, &closing);
-                    let mut changes = Vec::new();
-                    for w in ws.iter().rev() {
-                        let e = edit::delete(d, Pos::new(w.para, w.start)..Pos::new(w.para, w.end));
-                        changes.push(e.change);
-                    }
-                    (changes, before, ())
-                })
-            });
-        }
-        self.touch(cx);
-    }
-
-    pub fn goto_next_warning(&mut self, cx: &mut Context<Self>) {
-        let h = self.sel.head;
-        let n = self.sources.len();
-        for k in 0..=n {
-            let src = (h.src + k) % n;
-            let m = self.source(src).read(cx);
-            let ws = warnings::document_warnings(m.doc(), &m.config().warn_closing);
-            let found = if k == 0 {
-                ws.iter().find(|w| w.pos() > h.pos).copied()
-            } else if k == n {
-                ws.first().filter(|w| w.pos() <= h.pos).copied()
-            } else {
-                ws.first().copied()
-            };
-            if let Some(w) = found {
-                self.change_selection(ViewSelection::caret(DocPos::new(src, w.pos())), Affinity::Downstream, cx);
-                return;
-            }
-        }
+        self.format_documents(Format::Periods, cx);
     }
 
     pub(super) fn format_indentation(&mut self, _: &FormatIndentation, _: &mut Window, cx: &mut Context<Self>) {
-        let parts: Vec<(usize, std::ops::Range<usize>)> = if self.sel.is_empty() {
-            (0..self.sources.len()).map(|src| (src, 0..self.rows.paras(src))).collect()
+        self.format_documents(Format::Indent, cx);
+    }
+
+    pub(super) fn tidy_manuscript(&mut self, _: &TidyManuscript, _: &mut Window, cx: &mut Context<Self>) {
+        self.format_documents(Format::Tidy, cx);
+    }
+
+    fn apply_findings(&mut self, src: usize, ws: &[warnings::Warning], cx: &mut Context<Self>) {
+        let before = if self.sel.touches(src) {
+            let r = self.range_in(src, cx);
+            if self.sel.anchor <= self.sel.head {
+                Selection::new(r.start, r.end)
+            } else {
+                Selection::new(r.end, r.start)
+            }
         } else {
-            self.selected_ranges(cx).into_iter().map(|(src, r)| (src, r.start.para..r.end.para + 1)).collect()
+            Selection::default()
         };
-        let mut total = None;
-        for (src, range) in parts {
-            let (sup, text, item) = {
-                let m = self.source(src).read(cx);
-                (m.config().assist.indent_suppressing.clone(), m.doc().clone(), m.item().clone())
-            };
-            let whole = range.start == 0 && range.end >= text.len();
-            let before = self.sel_in(src).unwrap_or_default();
-            let r = self.edit_doc(src, cx, |b| {
-                b.command(StepKind::Command, before, |d| {
-                    let (ch, after) = edit::format_indentation(d, range, &sup, before);
-                    let count = ch.len();
-                    (ch, after, (count, after))
-                })
-            });
-            if let Some((c, after)) = r {
-                if whole && c > 0 {
-                    cx.emit(EditorEvent::Snapshot { item, before: text, reason: Reason::Format });
-                }
-                *total.get_or_insert(0) += c;
-                if self.sel.in_one().is_some_and(|(s, _)| s == src) {
-                    self.sel = ViewSelection::local(src, after);
-                }
+        let after = self.edit_doc(src, cx, |b| {
+            b.command(StepKind::Command, before, |d| {
+                let (changes, after) = warnings::apply(d, ws, before);
+                (changes, after, after)
+            })
+        });
+        if let Some(after) = after {
+            if self.sel.anchor.src == src {
+                self.sel.anchor.pos = after.anchor;
+            }
+            if self.sel.head.src == src {
+                self.sel.head.pos = after.head;
             }
         }
-        if let Some(n) = total {
-            cx.emit(EditorEvent::Hint(cx.t_args("format.indent_done", &[("n", &i18n::format_int(n))])));
+    }
+
+    fn format_documents(&mut self, format: Format, cx: &mut Context<Self>) {
+        if self.composing.is_some() {
+            return;
+        }
+        let parts: Vec<_> = if self.sel.is_empty() || matches!(format, Format::Periods) {
+            (0..self.sources.len()).map(|src| (src, 0..self.rows.paras(src))).collect()
+        } else {
+            self.selected_ranges(cx)
+                .into_iter()
+                .filter_map(|(src, r)| {
+                    // Selecting up to the start of the next paragraph
+                    // doesn't select any of its text.
+                    let end = r.end.para + usize::from(r.end.off != 0 || src != self.sel.end().src);
+                    (r.start.para < end).then_some((src, r.start.para..end))
+                })
+                .collect()
+        };
+        if parts.len() == 1 && self.refuses_edit(parts[0].0, cx) {
+            return;
+        }
+        let mut total = 0;
+        for (src, range) in parts {
+            let m = self.source(src).read(cx);
+            if !m.buffer().is_editable() {
+                continue;
+            }
+            let cfg = m.config();
+            let checks = match format {
+                Format::Indent => {
+                    warnings::Checks { indent: Some(cfg.assist.indent_suppressing.clone()), ..Default::default() }
+                }
+                Format::Periods => warnings::Checks { closing: cfg.checks.closing.clone(), ..Default::default() },
+                Format::Tidy => cfg.checks.clone(),
+            };
+            let whole = range.start == 0 && range.end == m.doc().len();
+            let ws = warnings::document_warnings(m.doc(), range, &checks);
+            if ws.is_empty() {
+                continue;
+            }
+            let snapshot = (whole && !matches!(format, Format::Periods)).then(|| EditorEvent::Snapshot {
+                item: m.item().clone(),
+                before: m.doc().clone(),
+                reason: Reason::Format,
+            });
+            self.apply_findings(src, &ws, cx);
+            if let Some(event) = snapshot {
+                cx.emit(event);
+            }
+            total += ws.len();
+        }
+        let key = match format {
+            Format::Tidy => Some("format.tidy_done"),
+            Format::Indent => Some("format.indent_done"),
+            Format::Periods => None,
+        };
+        if let Some(key) = key {
+            cx.emit(EditorEvent::Hint(cx.t_args(key, &[("n", &i18n::format_int(total))])));
         }
         self.touch(cx);
     }

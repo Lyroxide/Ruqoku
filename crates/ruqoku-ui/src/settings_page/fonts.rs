@@ -55,7 +55,7 @@ enum Item {
 /// Paragraphs of the sample, with ruby and dialogue.
 pub(super) fn sample_view(mode: WritingMode, window: &mut Window, cx: &mut App) -> Entity<EditorView> {
     let doc = notation::read_document(&cx.t("fonts.preview_sample"));
-    let config = DocConfig { warn_closing: Vec::new(), ..DocConfig::default() };
+    let config = DocConfig { checks: Default::default(), ..DocConfig::default() };
     let model = cx.new(|_| DocModel::new(ItemId::generate(), "", doc, true, config, Sequence::new()));
     cx.new(|cx| EditorView::with_sources(vec![model], mode, window, cx))
 }

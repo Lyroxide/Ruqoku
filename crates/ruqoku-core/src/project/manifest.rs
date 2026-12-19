@@ -559,23 +559,29 @@ fn write_custom_fields(d: &mut DocumentMut, fields: &[CustomField]) {
     }
 }
 
-const ASSIST_KEYS: [&str; 11] = [
+const ASSIST_KEYS: &[&str] = &[
     "bracket_pairing",
     "pairs",
     "wrap_selection",
     "convert_notation",
+    "substitute_marks",
+    "space_after_marks",
     "indent_manuscript",
     "indent_elsewhere",
     "indent_suppressing",
     "indent_pasted",
     "warn_period",
     "warn_closing",
+    "warn_paired_marks",
+    "warn_spacing",
+    "warn_indent",
+    "warn_trailing",
     "tab_inserts",
 ];
 
 fn write_assists(t: &mut Table, assists: Option<&AssistSettings>) {
     let Some(a) = assists else {
-        for k in ASSIST_KEYS {
+        for &k in ASSIST_KEYS {
             t.remove(k);
         }
         return;
@@ -584,6 +590,8 @@ fn write_assists(t: &mut Table, assists: Option<&AssistSettings>) {
     t["pairs"] = value(&a.pairs);
     t["wrap_selection"] = value(a.wrap_selection);
     t["convert_notation"] = value(a.convert_notation);
+    t["substitute_marks"] = value(a.substitute_marks);
+    t["space_after_marks"] = value(a.space_after_marks);
     t["indent_manuscript"] = value(a.indent_manuscript);
     t["indent_elsewhere"] = value(a.indent_elsewhere);
     match &a.indent_suppressing {
@@ -595,6 +603,10 @@ fn write_assists(t: &mut Table, assists: Option<&AssistSettings>) {
     t["indent_pasted"] = value(a.indent_pasted);
     t["warn_period"] = value(a.warn_period);
     t["warn_closing"] = value(&a.warn_closing);
+    t["warn_paired_marks"] = value(a.warn_paired_marks);
+    t["warn_spacing"] = value(a.warn_spacing);
+    t["warn_indent"] = value(a.warn_indent);
+    t["warn_trailing"] = value(a.warn_trailing);
     t["tab_inserts"] = value(util::name_of(&a.tab_inserts));
 }
 
@@ -612,12 +624,18 @@ fn read_assists(t: &dyn toml_edit::TableLike) -> Option<AssistSettings> {
         pairs: s("pairs", d.pairs),
         wrap_selection: b("wrap_selection", d.wrap_selection),
         convert_notation: b("convert_notation", d.convert_notation),
+        substitute_marks: b("substitute_marks", false),
+        space_after_marks: b("space_after_marks", false),
         indent_manuscript: b("indent_manuscript", d.indent_manuscript),
         indent_elsewhere: b("indent_elsewhere", d.indent_elsewhere),
         indent_suppressing: t.get("indent_suppressing").and_then(|v| v.as_str()).map(str::to_string),
         indent_pasted: b("indent_pasted", d.indent_pasted),
         warn_period: b("warn_period", d.warn_period),
         warn_closing: s("warn_closing", d.warn_closing),
+        warn_paired_marks: b("warn_paired_marks", d.warn_paired_marks),
+        warn_spacing: b("warn_spacing", d.warn_spacing),
+        warn_indent: b("warn_indent", d.warn_indent),
+        warn_trailing: b("warn_trailing", d.warn_trailing),
         tab_inserts: named(t.get("tab_inserts")).unwrap_or(d.tab_inserts),
     })
 }
@@ -704,6 +722,10 @@ mod tests {
             indent_pasted: true,
             warn_period: false,
             warn_closing: "」".into(),
+            warn_paired_marks: false,
+            warn_spacing: false,
+            warn_indent: false,
+            warn_trailing: false,
             tab_inserts: TabInserts::Tab,
             ..AssistSettings::default()
         });

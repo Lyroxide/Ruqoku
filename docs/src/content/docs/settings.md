@@ -157,9 +157,24 @@ These settings change what happens as you type. [Writing Japanese](../writing/) 
 | **Indent new paragraphs (Manuscript)** | On |
 | **Indent new paragraphs (elsewhere)** | Off |
 | **Apply indentation to pasted paragraphs** | Off |
+| **Convert ... to …… and -- to ―― (Manuscript)** | On for new settings |
+| **Insert a full-width space after ！ or ？ (Manuscript)** | On for new settings |
+| **Tab inserts** | **Full-width space** |
+
+When you upgrade, the two new punctuation assists stay off until you turn them on.
+
+### Writing checks and tidying
+
+Choose which conventions to mark with a wavy underline and correct with **Edit > Tidy Manuscript**. These settings don't change what you type. See [Writing Japanese](../writing/) for examples.
+
+| Setting | Default |
+|---|---|
+| **Paired ellipses and dashes** | On |
+| **Full-width space after ！ or ？** | On |
+| **Paragraph indentation (Manuscript)** | On |
+| **Trailing whitespace** | On |
 | **Warn about 。 before a closing bracket** | On |
 | **Closing brackets to watch** | 」』 |
-| **Tab inserts** | **Full-width space** |
 
 ## Views
 
@@ -248,7 +263,7 @@ Posting copies always use these separators. Text files use them unless you set d
 
 ### Typing assists
 
-**Use application defaults** is on at first. Turn it off to give this project its own copy of the typing assists. Changes to the copy affect only this project.
+**Use application defaults** is on at first. Turn it off to give this project its own typing assists and writing checks. Changes to those settings affect only this project.
 
 ### Labels, statuses, keywords and custom fields
 

@@ -9,13 +9,13 @@ use ruqoku_core::comments::{self, Comment, CommentHistory, Kind};
 use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::history::Sequence;
 use ruqoku_core::project::ItemId;
-use ruqoku_core::settings::TabInserts;
+use ruqoku_core::settings::{AssistSettings, TabInserts};
+use ruqoku_core::warnings::Checks;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocConfig {
     pub assist: AssistConfig,
-    /// Closing brackets watched by the `。」` warning, or empty when it is off.
-    pub warn_closing: Vec<char>,
+    pub checks: Checks,
     pub indent_pasted: bool,
     pub tab_inserts: TabInserts,
 }
@@ -24,7 +24,7 @@ impl Default for DocConfig {
     fn default() -> Self {
         DocConfig {
             assist: AssistConfig::default(),
-            warn_closing: vec!['」', '』'],
+            checks: AssistSettings::default().checks(true),
             indent_pasted: false,
             tab_inserts: TabInserts::FullWidthSpace,
         }

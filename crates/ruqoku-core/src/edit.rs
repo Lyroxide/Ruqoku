@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::doc::{Document, Mark, Paragraph, Pos, Span, SpanKind, allowed_in_ruby_base};
 use crate::history::Selection;
-use crate::text;
+use crate::{text, warnings};
 
 /// How inserted content interacts with a span it lands strictly inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -599,33 +599,8 @@ pub fn format_indentation(
     suppressing: &[char],
     sel: Selection,
 ) -> (Vec<Change>, Selection) {
-    let mut changes = Vec::new();
-    let (mut a, mut b) = (sel.start(), sel.end());
-    let empty = sel.is_empty();
-    for i in paras {
-        let p = doc.para(i);
-        let first = p.text.chars().next();
-        let Some(first) = first else { continue };
-        let edit = if !first.is_whitespace() && !suppressing.contains(&first) {
-            Some(insert_text(doc, Pos::new(i, 0)..Pos::new(i, 0), "\u{3000}"))
-        } else if first == text::FULLWIDTH_SPACE {
-            let second = p.text[3..].chars().next();
-            if second.is_some_and(|c| suppressing.contains(&c)) {
-                Some(delete(doc, Pos::new(i, 0)..Pos::new(i, 3)))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let Some(e) = edit {
-            a = e.map(a, empty);
-            b = e.map(b, true);
-            changes.push(e.change);
-        }
-    }
-    let sel = if sel.anchor <= sel.head { Selection::new(a, b) } else { Selection::new(b, a) };
-    (changes, sel)
+    let checks = warnings::Checks { indent: Some(suppressing.to_vec()), ..Default::default() };
+    warnings::apply(doc, &warnings::document_warnings(doc, paras, &checks), sel)
 }
 
 #[cfg(test)]

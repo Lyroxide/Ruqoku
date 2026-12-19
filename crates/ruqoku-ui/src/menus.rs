@@ -121,6 +121,7 @@ const EDIT_ITEMS: &[Entry] = &[
     cmd("cmd.add_comment", || Box::new(ed::AddComment)),
     cmd("cmd.add_link", || Box::new(AddLink)),
     cmd("cmd.insert_illustration", || Box::new(InsertIllustration)),
+    cmd("cmd.tidy_manuscript", || Box::new(ed::TidyManuscript)),
     cmd("cmd.format_indentation", || Box::new(ed::FormatIndentation)),
     cmd("cmd.quick_fix", || Box::new(ed::QuickFix)),
 ];

@@ -877,6 +877,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::quick_fix))
             .on_action(cx.listener(Self::remove_all_period_warnings))
             .on_action(cx.listener(Self::format_indentation))
+            .on_action(cx.listener(Self::tidy_manuscript))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))

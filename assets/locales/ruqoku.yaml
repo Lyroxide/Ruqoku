@@ -205,6 +205,18 @@ accent.teal: {en: "Teal", ja: "青緑"}
 ruby.advisory: {en: "Check ruby length or symbols for {sites}", ja: "{sites}でルビの字数や記号にご注意ください"}
 emphasis.select_first: {en: "Select text first", ja: "先に文字を選択してください"}
 warning.none_at_caret: {en: "No warning at the caret", ja: "カーソル位置に警告はありません"}
+warning.period: {en: "Remove 。 before the closing bracket", ja: "閉じ括弧の前の「。」を取り除きます"}
+warning.dots: {en: "Replace ... with ……", ja: "半角のピリオド3つを「……」に置き換えます"}
+warning.hyphens: {en: "Replace -- with ――", ja: "半角のハイフン2つを「――」に置き換えます"}
+warning.ellipsis: {en: "Add one … to complete the pair", ja: "「…」を1つ足して三点リーダを偶数個にします"}
+warning.dash: {en: "Add one ― to complete the pair", ja: "「―」を1つ足してダッシュを偶数個にします"}
+warning.space: {en: "Insert a full-width space after the punctuation", ja: "感嘆符・疑問符の後ろに全角スペースを入れます"}
+warning.narrow: {en: "Replace the half-width space with a full-width space", ja: "半角スペースを全角スペースに置き換えます"}
+warning.indent: {en: "Indent this paragraph with a full-width space", ja: "段落の先頭に全角スペースを入れます"}
+warning.outdent: {en: "Remove the indent before the opening bracket", ja: "開き括弧の前の全角スペースを取り除きます"}
+warning.trailing: {en: "Remove trailing whitespace", ja: "段落末の空白を取り除きます"}
+format.tidy_done: {en: "Tidied manuscript: {n} corrections", ja: "原稿を整えました（{n}か所）"}
+format.tidy_done.one: {en: "Tidied manuscript: {n} correction", ja: "原稿を整えました（{n}か所）"}
 format.indent_done: {en: "Indented {n} paragraphs", ja: "{n}段落を字下げしました"}
 format.indent_done.one: {en: "Indented {n} paragraph", ja: "{n}段落を字下げしました"}
 
@@ -510,6 +522,7 @@ settings.general: {en: "General", ja: "一般"}
 settings.editor: {en: "Editor", ja: "エディタ"}
 settings.typesetting: {en: "Typesetting", ja: "組版"}
 settings.assists: {en: "Typing assists", ja: "入力補助"}
+settings.writing_checks: {en: "Writing checks and tidying", ja: "表記チェックと原稿の整形"}
 settings.project: {en: "Project", ja: "プロジェクト"}
 settings.details: {en: "Details", ja: "作品情報"}
 settings.names: {en: "Names", ja: "名前"}
@@ -606,6 +619,12 @@ settings.convert_notation: {en: "Convert typed notation to ruby and emphasis", j
 settings.indent_manuscript: {en: "Indent new paragraphs (Manuscript)", ja: "段落の字下げ（原稿）"}
 settings.indent_elsewhere: {en: "Indent new paragraphs (elsewhere)", ja: "段落の字下げ（原稿以外）"}
 settings.indent_pasted: {en: "Apply indentation to pasted paragraphs", ja: "貼り付けた段落も字下げする"}
+settings.substitute_marks: {en: "Convert ... to …… and -- to ―― (Manuscript)", ja: "「...」を「……」、「--」を「――」に変換（原稿）"}
+settings.space_after_marks: {en: "Insert a full-width space after ！ or ？ (Manuscript)", ja: "感嘆符・疑問符の後ろに全角スペースを入れる（原稿）"}
+settings.warn_paired_marks: {en: "Paired ellipses and dashes", ja: "三点リーダとダッシュを偶数個にそろえる"}
+settings.warn_spacing: {en: "Full-width space after ！ or ？", ja: "感嘆符・疑問符の後ろの全角アキ"}
+settings.warn_indent: {en: "Paragraph indentation (Manuscript)", ja: "段落の字下げ（原稿）のチェック"}
+settings.warn_trailing: {en: "Trailing whitespace", ja: "段落末の空白"}
 settings.warn_period: {en: "Warn about 。 before a closing bracket", ja: "閉じ括弧の前の「。」を警告"}
 settings.warn_closing: {en: "Closing brackets to watch", ja: "警告の対象とする閉じ括弧"}
 settings.tab_inserts: {en: "Tab inserts", ja: "Tabキーで入力する文字"}
@@ -710,6 +729,7 @@ cmd.next_note_kind: {en: "Switch the note's kind", ja: "メモの種類を切り
 cmd.quick_fix: {en: "Quick fix for warning at caret", ja: "カーソル位置の警告を修正"}
 cmd.remove_all_period_warnings: {en: "Remove every 。 before a closing bracket", ja: "閉じ括弧の前の「。」をすべて削除"}
 cmd.format_indentation: {en: "Format paragraph indentation", ja: "段落の字下げを整える"}
+cmd.tidy_manuscript: {en: "Tidy Manuscript", ja: "原稿を整える"}
 cmd.zoom_in: {en: "Zoom in", ja: "文字を拡大"}
 cmd.zoom_out: {en: "Zoom out", ja: "文字を縮小"}
 cmd.zoom_reset: {en: "Reset zoom", ja: "文字の拡大率を元に戻す"}

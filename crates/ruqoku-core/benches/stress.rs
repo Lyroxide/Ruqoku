@@ -133,11 +133,11 @@ fn main() -> ExitCode {
     report("count::count_document (3.1M chars)", &count_a);
 
     // 5. warnings::document_warnings
-    let closing = ['」', '』'];
+    let checks = ruqoku_core::settings::AssistSettings::default().checks(true);
     let warn_a: Vec<_> = (0..5)
         .map(|_| {
             let t = Instant::now();
-            let w = warnings::document_warnings(&doc_a, &closing);
+            let w = warnings::document_warnings(&doc_a, 0..doc_a.len(), &checks);
             let dt = t.elapsed();
             std::hint::black_box(w.len());
             dt

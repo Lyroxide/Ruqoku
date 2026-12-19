@@ -222,6 +222,7 @@ pub static COMMANDS: &[Command] = &[
     shown("rq_editor::QuickFix", "cmd.quick_fix", E, &[(E, Any, "secondary-.")]),
     shown("rq_editor::RemoveAllPeriodWarnings", "cmd.remove_all_period_warnings", E, &[]),
     shown("rq_editor::FormatIndentation", "cmd.format_indentation", E, &[]),
+    shown("rq_editor::TidyManuscript", "cmd.tidy_manuscript", E, &[]),
     shown("rq_editor::ZoomIn", "cmd.zoom_in", E, &[(E, Any, "secondary-="), (E, Any, "secondary-+")]),
     shown("rq_editor::ZoomOut", "cmd.zoom_out", E, &[(E, Any, "secondary--")]),
     shown("rq_editor::ZoomReset", "cmd.zoom_reset", E, &[(E, Any, "secondary-0")]),

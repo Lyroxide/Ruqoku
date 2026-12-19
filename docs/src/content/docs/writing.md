@@ -209,6 +209,15 @@ With **Convert typed notation to ruby and emphasis** on, typing the closing `》
 
 If `《》` is in **Bracket pairs**, moving past the `》` that pairing added converts nothing. You can use `《》` as ordinary brackets that way.
 
+### Punctuation as you type
+
+In **Manuscript**, two typing assists can save you a trip to the symbol palette:
+
+- Type `...` for `……` or `--` for `――`. A single `…` or `―` stays as you type it. Ruqoku skips shortcuts next to half-width letters or digits, as in `1...2`.
+- Type `え！？本当` and you get `え！？　本当`. The full-width space goes in when you type the next letter or number. Nothing goes between the marks, before a closing bracket or at the end of a paragraph.
+
+Both assists wait for you to confirm an input method conversion. Neither changes pasted text. When you upgrade, turn them on in **Settings > Writing > Typing assists** to use them with your existing settings.
+
 ### Undo an assist
 
 What an assist changes is its own undo step, right after the step for what you typed. Press **Ctrl+Z** once to take back the assist and keep exactly what you typed. Press it again to take back the typing.
@@ -226,15 +235,27 @@ For example, type `「` in an empty paragraph of the manuscript. Bracket pairing
 
 To copy a whole scene for a posting site, see [Copying and exporting](../export/).
 
-## Fix convention warnings
+## Check and tidy a manuscript
 
-Japanese manuscripts usually leave out a `。` just before a closing bracket, as in `「はい。」`. Ruqoku marks such a `。` with a wavy underline. A warning never changes your text, and it is not saved or exported.
+Ruqoku marks possible corrections with a wavy underline. The warnings themselves never change your text and aren't saved or exported.
 
-- The status bar shows the number of warnings in the active document, such as **3 warnings**. Click it to move the caret to the next one. The command palette has the same command, **Next warning**.
-- To remove one `。`, put the caret just before or after it and press **Ctrl+.**, or choose **Edit > Quick fix for warning at caret**. Ruqoku deletes the `。`. If there is no warning there, the notice **No warning at the caret** appears.
-- To remove every one in the open document, run **Remove every 。 before a closing bracket** from the command palette. In a Continuous view, it works on every document in the view.
+- Click **3 warnings** in the status bar, or run **Next warning** from the command palette, to move to the next mark and see the suggested change.
+- Press **Ctrl+.** or choose **Edit > Quick fix for warning at caret** to apply just that change.
+- Choose **Edit > Tidy Manuscript** to fix all enabled warnings in the selected paragraphs. Without a selection it checks the whole document, or every document in the Continuous view. Locked and read-only documents stay as they are.
 
-To turn the warnings off, turn off **Settings > Writing > Warn about 。 before a closing bracket**. **Closing brackets to watch** sets the brackets, `」』` by default.
+Choose the rules in **Settings > Writing > Writing checks and tidying**. These switches control both the warnings and **Tidy Manuscript**, independently of typing assists.
+
+| Check | What changes |
+|---|---|
+| Ellipses and dashes | `...` becomes `……` and `--` becomes `――`. An odd run of `…` or `―` gets one more mark. Longer even runs and the long vowel mark in `コーヒー` stay as they are. |
+| Spacing | Before the next letter or number, `！` and `？` get a full-width space in place of a missing space or a single half-width space. `「本当！？」` stays as it is. |
+| Paragraph indentation | In **Manuscript**, add a missing indent or remove it before an opening bracket. A line that wraps isn't a new paragraph. |
+| Trailing whitespace | Remove spaces and tabs at the ends of paragraphs. Leave blank lines alone. |
+| Periods before closing brackets | `「はい。」` becomes `「はい」`. **Closing brackets to watch** defaults to `」』`. Ordinary sentence endings keep their `。`. |
+
+To remove only the periods, run **Remove every 。 before a closing bracket** from the command palette. It works on every document in the current view, even with a selection.
+
+After tidying, a notice shows how many corrections were made. **Ctrl+Z** undoes them one document at a time. Before tidying a whole document, Ruqoku takes a [snapshot](../snapshots/) if anything will change.
 
 ## Insert an illustration
 

@@ -1465,6 +1465,48 @@ fn auto_snapshots(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> Vec<(Optio
 }
 
 #[gpui::test]
+fn tidy_manuscript_respects_project_checks_and_only_snapshots_real_changes(cx: &mut TestAppContext) {
+    use ruqoku_core::settings::AssistSettings;
+    setup(cx);
+    let f = fixture();
+    let original = "一…\n「え？二。」";
+    set_texts(&f, original, "三");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    let project = win.project(cx);
+    let doc = win.doc(cx, 0);
+    let count = |cx: &mut TestAppContext| project.update(cx, |p, cx| p.warnings(&f.a, cx));
+    assert_eq!(count(cx), 4);
+    project.update(cx, |p, cx| {
+        p.update_manifest(cx, |man| {
+            man.use_app_assists = false;
+            man.assists = Some(AssistSettings {
+                warn_period: false,
+                warn_paired_marks: false,
+                space_after_marks: false,
+                ..AssistSettings::default()
+            });
+        })
+    });
+    assert_eq!(count(cx), 2);
+    assert!(!doc.read_with(cx, |m, _| m.config().assist.space_after_marks));
+    let tidy = |cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::TidyManuscript), cx));
+        cx.run_until_parked();
+    };
+    tidy(cx);
+    assert_eq!(text(cx, &doc), "　一…\n「え？　二。」");
+    assert_eq!(count(cx), 0);
+    tidy(cx);
+    assert_eq!(auto_snapshots(cx, &win, &f.a), [(Some(Reason::Format), original.to_string())]);
+    win.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &doc), original);
+    assert_eq!(count(cx), 2);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn formatting_a_whole_document_snapshots_it(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();

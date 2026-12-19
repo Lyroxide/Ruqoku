@@ -37,7 +37,7 @@ Ruqoku takes a snapshot by itself before an operation that changes a lot of text
 | **Before splitting** | Splitting a document, with **Ctrl+K** or **Ctrl+Shift+K** |
 | **Before merging** | Merging documents, with **Ctrl+Shift+M** |
 | **Before replacing** | **Replace all** in the find bar, or a replace in project |
-| **Before formatting** | **Format paragraph indentation** over a whole document |
+| **Before formatting** | **Tidy Manuscript** or **Format paragraph indentation** changes a whole document |
 | **Before resolving a conflict** | Choosing a version when another program changed the file. See [Saving and recovery](../saving/). |
 | **Before using recovered text** | Using text recovered after Ruqoku stopped unexpectedly. See [Saving and recovery](../saving/). |
 | **First edit of the day** | Your first change to a document each day, when the setting below is on |
