@@ -11141,6 +11141,40 @@ fn board_filter_preserves_positions_and_follows_only_the_same_subject(cx: &mut T
 }
 
 #[gpui::test]
+fn board_filter_keeps_the_synopsis_open_when_tab_renames_away_the_match(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let pane = win.pane(cx, 0);
+    let ms = win.manuscript(cx);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| {
+        p.open_cards(vec![ms], w, cx);
+        p.focus(w, cx);
+    }));
+    win.settle(cx);
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
+    win.type_text(cx, "A");
+    win.press(cx, "enter f2");
+    win.type_text(cx, "First");
+    win.press(cx, "tab");
+    win.settle(cx);
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), [f.a.clone()]);
+    assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_some()));
+    win.type_text(cx, "Rain");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    win.settle(cx);
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), [f.a.clone()], "the synopsis now matches");
+    win.press(cx, "f2 tab");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
+    win.type_text(cx, "Snow");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    win.settle(cx);
+    assert!(cards.read_with(cx, |v, _| v.cards().is_empty()));
+    assert!(win.shown(cx, "board-filter"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn board_filter_reveals_matches_beyond_collapsed_rows_without_selecting_their_parents(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let ms = win.manuscript(cx);

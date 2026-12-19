@@ -86,7 +86,7 @@ If you select several items in the tree and open Cards, you see those items grou
 
 Opening the card of a folder, or of a document with items under it, shows the cards inside it. Opening any other document's card shows the document in the editor.
 
-A new card is a new document placed after the selected card, or at the end. Type its title and press **Enter** to start the synopsis. When you rename an existing card, **Enter** finishes the rename. **Tab** moves from either title to the synopsis.
+A new card is a new document placed after the selected card, or at the end. Type its title and press **Enter** to start the synopsis. When you rename an existing card, **Enter** finishes the rename. **Tab** moves from either title to the synopsis. Even if the new title no longer matches a filter, the card stays until you finish editing the synopsis.
 
 In the synopsis, **Enter** starts another line. Press **Ctrl+Enter** or click elsewhere to keep the synopsis, or **Esc** to cancel it. Back on the board, press **Enter** to start the next card.
 

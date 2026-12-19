@@ -481,8 +481,13 @@ impl CardsView {
         let project = self.project.read(cx).project();
         if let Some(filter) = &self.filter {
             let lang = cx.lang();
+            // Tab may have just renamed the card out of the results. Keep
+            // the synopsis editor in the view until the writer is done.
             self.cards = self.all_cards.iter()
-                .filter(|id| filter.matches(project, id, self.texts.get(*id).map(|t| t.synopsis.as_str()), lang))
+                .filter(|&id| {
+                    matches!(&self.editing, Some(CardEdit::Synopsis { item, .. }) if item == id)
+                        || filter.matches(project, id, self.texts.get(id).map(|t| t.synopsis.as_str()), lang)
+                })
                 .cloned()
                 .collect();
         } else {
@@ -1008,6 +1013,8 @@ impl CardsView {
                 let new = input.read(cx).value().to_string();
                 if new != original {
                     self.project.update(cx, |p, cx| p.save_plain(&item, TextKind::Synopsis, &new, cx));
+                } else if self.filter.is_some() {
+                    self.apply_filter(cx);
                 }
             }
         }
@@ -1018,7 +1025,10 @@ impl CardsView {
     }
 
     pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.take().is_some() {
+        if let Some(edit) = self.editing.take() {
+            if self.filter.is_some() && matches!(edit, CardEdit::Synopsis { .. }) {
+                self.apply_filter(cx);
+            }
             self.focus.focus(window, cx);
             cx.notify();
         }

@@ -1278,6 +1278,15 @@ mod tests {
         assert_eq!(proj.rows[1].depth, 1);
         assert_eq!(p.item(&proj.rows[49].id).unwrap().title, "Scene 49");
 
+        let filter = crate::search::BoardFilter::new("scene 17").unwrap();
+        let (rows, hits) = filtered_rows(&proj.rows, |id| filter.matches(&p, id, Some("雨の降る放課後"), Lang::En));
+        assert_eq!(hits.len(), 40);
+        assert_eq!(rows.len(), 80);
+        for pair in rows.chunks_exact(2) {
+            assert!(pair[0].has_children && !hits.contains(&pair[0].id));
+            assert_eq!(p.item(&pair[1].id).unwrap().title, "Scene 17");
+        }
+
         let collapsed: HashSet<ItemId> = proj.containers.iter().cloned().collect();
         let proj_collapsed = build_projection(
             &p,

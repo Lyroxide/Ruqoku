@@ -3430,7 +3430,17 @@ impl Pane {
             _ => None,
         };
         if let Some((controls, view)) = board {
-            let (inline, below) = if self.bounds().size.width < px(INLINE_TOOLS_WIDTH) {
+            // Reserve room for the subject and filter even with the lane
+            // pickers or the Freeform order and zoom controls on screen.
+            let mut inline_width = INLINE_TOOLS_WIDTH;
+            if self.is_cards() {
+                inline_width += match self.cards_board.arrangement {
+                    CardArrangement::Grid => 0.0,
+                    CardArrangement::Lanes => 210.0,
+                    CardArrangement::Freeform => 400.0,
+                };
+            }
+            let (inline, below) = if self.bounds().size.width < px(inline_width) {
                 (None, Some(tool_row(controls.into_any_element())))
             } else {
                 (Some(controls), None)
