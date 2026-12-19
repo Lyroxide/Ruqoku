@@ -20,12 +20,13 @@ use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::outline::{
     ColumnSpec, OutlineColumn, OutlineConfig, OutlineProjection, OutlineRow, OutlineSort, OutlineTotals, RowMetrics,
-    SortDirection, build_flat_projection, build_projection,
+    SortDirection, build_flat_projection, build_projection, filtered_rows,
 };
 use ruqoku_core::project::{
     CustomFieldKind, CustomFieldType, CustomValue, DropAt, ItemId, ItemKind, Manifest, MetaChange, Place, Project,
     StoreError, TextKind, display_title,
 };
+use ruqoku_core::search::BoardFilter;
 use ruqoku_core::targets::{DocumentTarget, TargetStatus};
 use ruqoku_core::timestamp::{self, Day, Timestamp};
 use ruqoku_editor::keymap::context::OUTLINE;
@@ -260,6 +261,13 @@ const END_GUTTER: f32 = 12.0;
 /// near the rows they're on.
 const TITLE_MEASURE: f32 = 720.0;
 
+struct FilteredOutline {
+    query: BoardFilter,
+    // Don't recount or sort the subject on every keystroke.
+    expanded: Vec<OutlineRow>,
+    hits: HashSet<ItemId>,
+}
+
 pub struct OutlineView {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
@@ -267,6 +275,7 @@ pub struct OutlineView {
     subject: Subject,
     config: OutlineConfig,
     collapsed: HashSet<ItemId>,
+    filter: Option<FilteredOutline>,
     sort: Option<OutlineSort>,
     projection: OutlineProjection,
     projection_rev: Option<u64>,
@@ -331,6 +340,7 @@ impl OutlineView {
             subject,
             config: initial_config,
             collapsed: HashSet::new(),
+            filter: None,
             sort: None,
             projection: OutlineProjection::default(),
             projection_rev: None,
@@ -370,6 +380,7 @@ impl OutlineView {
     pub fn set_subject(&mut self, subject: Subject, cx: &mut Context<Self>) {
         if self.subject != subject {
             self.subject = subject;
+            self.filter = None;
             self.last_collection_members.clear();
             self.projection_dirty = true;
             self.rebuild_projection(cx);
@@ -386,7 +397,7 @@ impl OutlineView {
     }
 
     fn can_reorder_rows(&self, cx: &App) -> bool {
-        if self.sort.is_some() {
+        if self.sort.is_some() || self.filter.is_some() {
             return false;
         }
         match &self.subject {
@@ -493,6 +504,27 @@ impl OutlineView {
         &self.projection.rows
     }
 
+    pub(crate) fn filter_counts(&self) -> Option<(usize, usize)> {
+        self.filter.as_ref().map(|f| (f.hits.len(), f.expanded.len()))
+    }
+
+    pub(crate) fn set_filter(&mut self, filter: Option<BoardFilter>, cx: &mut Context<Self>) {
+        self.drop = None;
+        match (&mut self.filter, filter) {
+            (None, None) => return,
+            (Some(active), Some(query)) => {
+                active.query = query;
+                self.apply_filter(cx);
+            }
+            (_, next) => {
+                self.filter = next.map(|query| FilteredOutline { query, expanded: Vec::new(), hits: HashSet::new() });
+                self.projection_dirty = true;
+                self.rebuild_projection(cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn totals(&self) -> OutlineTotals {
         self.projection.totals.clone()
     }
@@ -523,10 +555,13 @@ impl OutlineView {
     }
 
     pub fn is_expanded(&self, id: &ItemId) -> bool {
-        !self.collapsed.contains(id)
+        self.filter.is_some() || !self.collapsed.contains(id)
     }
 
     pub fn toggle_expanded(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if self.filter.is_some() {
+            return;
+        }
         let collapsing = !self.collapsed.contains(id);
         if collapsing {
             self.collapsed.insert(id.clone());
@@ -542,7 +577,7 @@ impl OutlineView {
     }
 
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
-        if !self.collapsed.is_empty() {
+        if self.filter.is_none() && !self.collapsed.is_empty() {
             self.collapsed.clear();
             self.projection_dirty = true;
             self.rebuild_projection(cx);
@@ -551,6 +586,9 @@ impl OutlineView {
     }
 
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        if self.filter.is_some() {
+            return;
+        }
         let before = self.collapsed.len();
         for id in &self.projection.containers {
             self.collapsed.insert(id.clone());
@@ -715,7 +753,9 @@ impl OutlineView {
                     chars: counts.get(id).copied().unwrap_or(0),
                     modified: self.modified.get(id).copied().flatten(),
                 };
-                build_projection(p, subject_items, &self.collapsed, self.sort.clone(), &metrics)
+                let expanded = HashSet::new();
+                let collapsed = if self.filter.is_some() { &expanded } else { &self.collapsed };
+                build_projection(p, subject_items, collapsed, self.sort.clone(), &metrics)
             }
         };
 
@@ -730,7 +770,25 @@ impl OutlineView {
         self.modified.retain(|id, _| all_set.contains(id));
         self.loading_modified.retain(|id| all_set.contains(id));
         self.load_all_synopses(cx);
+        if let Some(filter) = &mut self.filter {
+            filter.expanded = std::mem::take(&mut self.projection.rows);
+        }
+        self.apply_filter(cx);
 
+        if self.sort.as_ref().is_some_and(|s| s.column == OutlineColumn::Modified) {
+            let all = self.projection.all_items.clone();
+            self.load_modified_for(&all, cx);
+        }
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        if let Some(filter) = &mut self.filter {
+            let project = self.project.read(cx).project();
+            let lang = cx.lang();
+            (self.projection.rows, filter.hits) = filtered_rows(&filter.expanded, |id| {
+                filter.query.matches(project, id, self.synopses.get(id).map(String::as_str), lang)
+            });
+        }
         let visible_set: HashSet<&ItemId> = self.projection.rows.iter().map(|r| &r.id).collect();
         let before = self.selection.len();
         self.selection.retain(|id| visible_set.contains(id));
@@ -743,15 +801,10 @@ impl OutlineView {
         if self.selection.len() != before {
             cx.emit(OutlineEvent::SelectionChanged);
         }
-
-        if self.sort.as_ref().is_some_and(|s| s.column == OutlineColumn::Modified) {
-            let all = self.projection.all_items.clone();
-            self.load_modified_for(&all, cx);
-        }
     }
 
     fn load_synopses_for(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
-        if !self.config.show_synopsis {
+        if !self.config.show_synopsis && self.filter.is_none() {
             return;
         }
         let mut jobs = Vec::new();
@@ -788,6 +841,9 @@ impl OutlineView {
                     }
                 }
                 if changed {
+                    if this.filter.is_some() {
+                        this.apply_filter(cx);
+                    }
                     cx.notify();
                 }
             });
@@ -845,6 +901,9 @@ impl OutlineView {
         match ev {
             ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.projection.all_items.contains(id) => {
                 self.synopses.insert(id.clone(), text.clone());
+                if self.filter.is_some() {
+                    self.apply_filter(cx);
+                }
                 if is_collection {
                     self.projection_dirty = true;
                 }
@@ -937,7 +996,9 @@ impl OutlineView {
             return self.select_only(id, cx);
         };
         let (lo, hi) = (a.min(b), a.max(b));
-        let next: Vec<ItemId> = self.projection.rows[lo..=hi].iter().map(|r| r.id.clone()).collect();
+        let next: Vec<ItemId> = self.projection.rows[lo..=hi].iter()
+            .filter(|r| r.id == anchor || r.id == *id || self.filter.as_ref().is_none_or(|f| f.hits.contains(&r.id)))
+            .map(|r| r.id.clone()).collect();
         let changed = self.selection != next;
         self.selection = next;
         self.cursor = Some(id.clone());
@@ -951,13 +1012,15 @@ impl OutlineView {
         if self.projection.rows.is_empty() {
             return;
         }
-        let all: Vec<ItemId> = self.projection.rows.iter().map(|r| r.id.clone()).collect();
+        let all: Vec<ItemId> = self.projection.rows.iter()
+            .filter(|r| self.filter.as_ref().is_none_or(|f| f.hits.contains(&r.id)))
+            .map(|r| r.id.clone()).collect();
         let changed = self.selection != all;
         self.selection = all;
-        if self.cursor.is_none() {
-            self.cursor = self.projection.rows.first().map(|r| r.id.clone());
+        if self.cursor.as_ref().is_none_or(|id| !self.selection.contains(id)) {
+            self.cursor = self.selection.first().cloned();
         }
-        if self.anchor.is_none() {
+        if self.anchor.as_ref().is_none_or(|id| !self.selection.contains(id)) {
             self.anchor = self.cursor.clone();
         }
         if changed {
@@ -1040,7 +1103,7 @@ impl OutlineView {
         let Some(s) = self.cursor.clone() else { return };
         let Some(idx) = self.row_index(&s) else { return };
         let row = &self.projection.rows[idx];
-        if row.has_children && row.expanded {
+        if row.has_children && row.expanded && self.filter.is_none() {
             self.collapsed.insert(s.clone());
             self.projection_dirty = true;
             self.rebuild_projection(cx);
@@ -1535,7 +1598,7 @@ impl OutlineView {
     /// manuscript.
     pub fn drop_items(&mut self, target: Option<(&ItemId, DropAt)>, items: &[ItemId], cx: &mut Context<Self>) {
         self.drop = None;
-        if self.sort.is_some() || items.is_empty() {
+        if !self.can_reorder_rows(cx) || items.is_empty() {
             cx.notify();
             return;
         }
@@ -1968,7 +2031,7 @@ impl OutlineView {
                 }),
             );
 
-        if !is_editing_this {
+        if !is_editing_this && self.filter.is_none() {
             row_div = row_div
                 .on_drag(DraggedItems::new(dragged, snap.drag_label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()));
             if ctx.can_reorder {
@@ -2099,7 +2162,7 @@ impl OutlineView {
         match col {
             OutlineColumn::Title => {
                 let indent = row.depth as f32 * widgets::INDENT;
-                let chevron: AnyElement = if row.has_children {
+                let chevron: AnyElement = if row.has_children && self.filter.is_none() {
                     let id_tw = id.clone();
                     div()
                         .id(SharedString::from(format!("ol-tw-{id}")))
@@ -3041,6 +3104,7 @@ fn row_context_menu(
 
     if let Some(r) = row_info
         && r.has_children
+        && v.read(cx).filter.is_none()
     {
         let id_tw = id.clone();
         let key = if r.expanded { "outline.collapse" } else { "outline.expand" };
@@ -3184,12 +3248,12 @@ impl Render for OutlineView {
                 .justify_center()
                 .ui_body()
                 .text_color(c.muted)
-                .child(lang.t("outline.empty"))
+                .child(lang.t(if self.filter.is_some() { "board.filter_none" } else { "outline.empty" }))
         });
 
         let dragging = cx.has_active_drag();
-        let sorted = self.sort.is_some();
-        let can_drop_end = !sorted && (self.projection.reorder_parent.is_some() || self.manual_collection_id(cx).is_some());
+        let can_drop_end = self.can_reorder_rows(cx)
+            && (self.projection.reorder_parent.is_some() || self.manual_collection_id(cx).is_some());
         let list_end_bar = (dragging && self.drop == Some(OutlineDrop::ListEnd) && can_drop_end)
             .then(|| div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(c.accent));
 

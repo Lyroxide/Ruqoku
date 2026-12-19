@@ -430,6 +430,29 @@ pub struct OutlineProjection {
     pub reorder_parent: Option<ItemId>,
 }
 
+/// Filter a fully expanded outline, keeping the path to each hit but
+/// distinguishing those ancestors from the rows Select All should act on.
+pub fn filtered_rows(
+    rows: &[OutlineRow],
+    matches: impl Fn(&ItemId) -> bool,
+) -> (Vec<OutlineRow>, HashSet<ItemId>) {
+    let mut kept: Vec<OutlineRow> = Vec::new();
+    let mut hits = HashSet::new();
+    // In reverse preorder the nearest kept row is deeper precisely when
+    // we're looking at one of its ancestors.
+    for row in rows.iter().rev() {
+        let parent = kept.last().is_some_and(|next| next.depth > row.depth);
+        if matches(&row.id) {
+            hits.insert(row.id.clone());
+        } else if !parent {
+            continue;
+        }
+        kept.push(OutlineRow { has_children: parent, ..row.clone() });
+    }
+    kept.reverse();
+    (kept, hits)
+}
+
 struct Node {
     id: ItemId,
     own_chars: usize,

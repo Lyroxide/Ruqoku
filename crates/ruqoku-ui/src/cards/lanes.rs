@@ -90,7 +90,7 @@ impl CardsView {
     }
 
     fn drag_over_lanes(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let next = if !bounds.contains(&pos) {
+        let next = if self.filter.is_some() || !bounds.contains(&pos) {
             None
         } else {
             let local = self.lanes_board_local(pos);
@@ -114,7 +114,7 @@ impl CardsView {
     /// in Lanes view.
     pub fn drop_in_lanes(&mut self, lane_idx: usize, slot: Option<usize>, items: &[ItemId], cx: &mut Context<Self>) {
         self.drop = None;
-        if items.is_empty() {
+        if self.filter.is_some() || items.is_empty() {
             cx.notify();
             return;
         }
@@ -361,7 +361,7 @@ impl CardsView {
         .absolute()
         .inset_0();
 
-        let empty_hint = (count == 0).then(|| Self::render_empty_hint(lang, c));
+        let empty_hint = (count == 0).then(|| self.render_empty_hint(lang, c));
         let rubber_band_overlay = self.render_rubber_band(c);
 
         let lanes_board = div()

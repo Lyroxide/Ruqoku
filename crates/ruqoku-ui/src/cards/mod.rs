@@ -20,6 +20,7 @@ use ruqoku_core::cards::{self, CardArrangement, CardFace, CardField, CardsBoardS
 use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n;
 use ruqoku_core::project::{CardPos, DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, display_title};
+use ruqoku_core::search::BoardFilter;
 use ruqoku_core::settings::{CardLabel, GridDirection};
 use ruqoku_core::targets::TargetStatus;
 use ruqoku_editor::keymap::context::CARDS;
@@ -44,6 +45,7 @@ const FALLBACK_VIEWPORT_HEIGHT: f32 = 600.0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum CardsEvent {
     SelectionChanged,
+    ClearFilter,
     OpenItem(ItemId),
     OpenInOther(ItemId),
     BoardStateChanged(CardsBoardState),
@@ -134,6 +136,10 @@ pub struct CardsView {
     notices: Entity<Notices>,
     focus: FocusHandle,
     subject: Subject,
+    // Totals, text loading and derived Freeform positions use the full
+    // subject. Selection, navigation and drawing use only visible cards.
+    all_cards: Vec<ItemId>,
+    filter: Option<BoardFilter>,
     cards: Vec<ItemId>,
     container: Option<ItemId>,
     /// The runs a multi-selection's cards fall into under headings in the
@@ -198,6 +204,8 @@ impl CardsView {
             notices,
             focus: cx.focus_handle(),
             subject,
+            all_cards: Vec::new(),
+            filter: None,
             cards: Vec::new(),
             container: None,
             runs: Vec::new(),
@@ -242,6 +250,7 @@ impl CardsView {
     pub fn set_subject(&mut self, subject: Subject, cx: &mut Context<Self>) {
         if self.subject != subject {
             self.subject = subject;
+            self.filter = None;
             self.cards_at = None;
             self.drop = None;
             self.rubber_band = None;
@@ -289,7 +298,26 @@ impl CardsView {
     }
 
     fn can_reorder(&self, cx: &App) -> bool {
-        self.container.is_some() || self.manual_collection_id(cx).is_some()
+        self.filter.is_none() && (self.container.is_some() || self.manual_collection_id(cx).is_some())
+    }
+
+    pub(crate) fn filter_counts(&self) -> Option<(usize, usize)> {
+        self.filter.as_ref().map(|_| (self.cards.len(), self.all_cards.len()))
+    }
+
+    pub(crate) fn set_filter(&mut self, filter: Option<BoardFilter>, cx: &mut Context<Self>) {
+        if filter.is_none() && self.filter.is_none() {
+            return;
+        }
+        self.filter = filter;
+        self.drop = None;
+        self.rubber_band = None;
+        self.freeform.interaction = FreeformInteraction::Idle;
+        self.freeform.grab = None;
+        self.freeform.external_drop_pos = None;
+        self.freeform.order_preview = None;
+        self.apply_filter(cx);
+        cx.notify();
     }
 
     pub fn cards(&self) -> &[ItemId] {
@@ -350,7 +378,7 @@ impl CardsView {
         let total = self.project.update(cx, |m, cx| {
             let mut seen = HashSet::new();
             let mut sum = 0;
-            for card in &self.cards {
+            for card in &self.all_cards {
                 if is_collection {
                     if m.project().is_document(card) && seen.insert(card.clone()) {
                         sum += m.counts(card, cx).unwrap_or_default().no_whitespace;
@@ -365,7 +393,7 @@ impl CardsView {
             }
             sum
         });
-        (self.cards.len(), total, self.selection().len())
+        (self.all_cards.len(), total, self.selection().len())
     }
 
     fn is_rtl(cx: &App) -> bool {
@@ -415,7 +443,7 @@ impl CardsView {
             Subject::Collection(col) => {
                 let col = col.clone();
                 let cards = self.project.update(cx, |m, cx| m.collection_members(&col, cx));
-                if self.cards_at == Some(rev) && self.cards == cards && self.container.is_none() {
+                if self.cards_at == Some(rev) && self.all_cards == cards && self.container.is_none() {
                     return;
                 }
                 (cards, None)
@@ -434,14 +462,36 @@ impl CardsView {
             }
             docs
         };
-        self.runs = match &self.subject {
-            Subject::Items(ids) => cards::parent_runs(self.project.read(cx).project(), ids, &cards),
-            Subject::Collection(_) => Vec::new(),
-        };
         self.cards_at = Some(rev);
-        self.cards = cards;
+        self.all_cards = cards;
         self.container = container;
 
+        let card_set: HashSet<&ItemId> = self.all_cards.iter().collect();
+        self.texts.retain(|id, _| card_set.contains(id));
+        self.loading_texts.retain(|id| card_set.contains(id));
+        self.freeform.ephemeral.retain(|id, _| card_set.contains(id));
+        self.apply_filter(cx);
+        if !docs.is_empty() {
+            self.project.update(cx, |m, cx| m.ensure_counted(&docs, cx));
+        }
+        self.load_missing_texts(cx);
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.read(cx).project();
+        if let Some(filter) = &self.filter {
+            let lang = cx.lang();
+            self.cards = self.all_cards.iter()
+                .filter(|id| filter.matches(project, id, self.texts.get(*id).map(|t| t.synopsis.as_str()), lang))
+                .cloned()
+                .collect();
+        } else {
+            self.cards.clone_from(&self.all_cards);
+        }
+        self.runs = match &self.subject {
+            Subject::Items(ids) => cards::parent_runs(project, ids, &self.cards),
+            Subject::Collection(_) => Vec::new(),
+        };
         let card_set: HashSet<&ItemId> = self.cards.iter().collect();
         let before = self.selection.len();
         self.selection.retain(|id| card_set.contains(id));
@@ -454,15 +504,6 @@ impl CardsView {
         if self.selection.len() != before {
             cx.emit(CardsEvent::SelectionChanged);
         }
-
-        self.texts.retain(|id, _| card_set.contains(id));
-        self.loading_texts.retain(|id| card_set.contains(id));
-        self.freeform.ephemeral.retain(|id, _| card_set.contains(id));
-
-        if !docs.is_empty() {
-            self.project.update(cx, |m, cx| m.ensure_counted(&docs, cx));
-        }
-        self.load_missing_texts(cx);
     }
 
     fn load_missing_texts(&mut self, cx: &mut Context<Self>) {
@@ -470,7 +511,7 @@ impl CardsView {
         {
             let m = self.project.read(cx);
             let p = m.project();
-            for id in &self.cards {
+            for id in &self.all_cards {
                 if self.texts.contains_key(id) || self.loading_texts.contains(id) {
                     continue;
                 }
@@ -518,10 +559,12 @@ impl CardsView {
             let loaded = read.await;
             let _ = this.update(cx, |this: &mut CardsView, cx| {
                 for (id, text) in loaded {
-                    this.loading_texts.remove(&id);
-                    if this.cards.contains(&id) {
+                    if this.loading_texts.remove(&id) {
                         this.texts.entry(id).or_insert(text);
                     }
+                }
+                if this.filter.is_some() {
+                    this.apply_filter(cx);
                 }
                 cx.notify();
             });
@@ -532,7 +575,7 @@ impl CardsView {
     fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
         let is_collection = matches!(self.subject, Subject::Collection(_));
         match ev {
-            ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.cards.contains(id) => {
+            ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.all_cards.contains(id) => {
                 if text.trim().is_empty() {
                     let standin = self.compute_open_standin(id, cx);
                     if standin.is_some() || !self.project.read(cx).project().is_document(id) {
@@ -548,6 +591,9 @@ impl CardsView {
                 if is_collection {
                     self.refresh_cards(cx);
                 }
+                if self.filter.is_some() {
+                    self.apply_filter(cx);
+                }
                 cx.notify();
             }
             ProjectEvent::PlainSaved(_) if is_collection => {
@@ -556,7 +602,7 @@ impl CardsView {
             }
             ProjectEvent::TextChanged(id) => {
                 let mut changed = false;
-                if self.cards.contains(id) {
+                if self.all_cards.contains(id) {
                     let needs_standin = self.texts.get(id).is_some_and(|t| t.synopsis.trim().is_empty());
                     if needs_standin {
                         if let Some(standin) = self.compute_open_standin(id, cx) {
@@ -832,6 +878,8 @@ impl CardsView {
     pub fn new_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(container) = self.container.clone() else { return };
         self.commit_edit(false, window, cx);
+        self.set_filter(None, cx);
+        cx.emit(CardsEvent::ClearFilter);
         let freeform_anchor = (self.board.arrangement == CardArrangement::Freeform).then(|| {
             let existing = self.resolve_freeform_positions(cx);
             let anchor = self
@@ -1055,7 +1103,7 @@ impl CardsView {
     /// `target: Some((id, at))` drops relative to a card; `None` appends to the end.
     pub fn drop_items(&mut self, target: Option<(&ItemId, DropAt)>, items: &[ItemId], cx: &mut Context<Self>) {
         self.drop = None;
-        if items.is_empty() {
+        if !self.can_reorder(cx) || items.is_empty() {
             cx.notify();
             return;
         }
@@ -1342,7 +1390,7 @@ impl CardsView {
         out
     }
 
-    fn render_empty_hint(lang: i18n::Lang, c: &Chrome) -> Div {
+    fn render_empty_hint(&self, lang: i18n::Lang, c: &Chrome) -> Div {
         div()
             .absolute()
             .inset_0()
@@ -1351,7 +1399,7 @@ impl CardsView {
             .justify_center()
             .ui_body()
             .text_color(c.muted)
-            .child(lang.t("cards.empty"))
+            .child(lang.t(if self.filter.is_some() { "board.filter_none" } else { "cards.empty" }))
     }
 
     fn render_card_box(
@@ -1805,7 +1853,7 @@ impl CardsView {
                 }),
             );
 
-        if freeform_mode && !is_editing_this {
+        if freeform_mode && !is_editing_this && self.filter.is_none() {
             card = card.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, _| {
@@ -1814,7 +1862,7 @@ impl CardsView {
             );
         }
 
-        if !is_editing_this {
+        if !is_editing_this && self.filter.is_none() {
             card = card.on_drag(DraggedItems::new(dragged, drag_label), |d: &DraggedItems, _, _, cx| {
                 cx.new(|_| d.clone())
             });
@@ -1921,7 +1969,7 @@ impl CardsView {
         .absolute()
         .inset_0();
 
-        let empty_hint = (count == 0).then(|| Self::render_empty_hint(lang, c));
+        let empty_hint = (count == 0).then(|| self.render_empty_hint(lang, c));
         let rubber_band_overlay = self.render_rubber_band(c);
         let headings = self.render_run_headings(cols, card_w, card_h, gap, c, cx);
 

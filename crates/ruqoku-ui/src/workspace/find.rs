@@ -27,6 +27,8 @@ impl Workspace {
             pane.update(cx, |p, cx| p.open_find(replace, window, cx));
         } else if let Some(page) = pane.read(cx).web_view().cloned() {
             page.update(cx, |v, cx| v.open_find(window, cx));
+        } else if !replace && (pane.read(cx).is_cards() || pane.read(cx).is_outline()) {
+            pane.update(cx, |p, cx| p.open_board_filter(window, cx));
         }
     }
 

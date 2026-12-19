@@ -1030,6 +1030,10 @@ cmd.cards_apply_order: {en: "Apply card order to manuscript", ja: "カードの�
 cards.spacing_compact: {en: "Compact", ja: "狭い"}
 cards.spacing_normal: {en: "Normal", ja: "標準"}
 cards.spacing_wide: {en: "Wide", ja: "広い"}
+board.filter: {en: "Filter", ja: "絞り込み"}
+board.filter_hint: {en: "Filter by title, synopsis or metadata", ja: "タイトル、あらすじ、メタデータで絞り込み"}
+board.filter_count: {en: "Filtered, {n} of {total}", ja: "絞り込み中　{total}件中{n}件"}
+board.filter_none: {en: "No matching items", ja: "一致する項目はありません"}
 cards.empty: {en: "No cards here yet", ja: "カードはまだありません"}
 cards.new_card: {en: "New card", ja: "新しいカード"}
 cards.n_cards: {en: "{n} cards", ja: "{n}枚のカード"}

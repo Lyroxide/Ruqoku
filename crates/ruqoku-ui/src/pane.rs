@@ -1,3 +1,4 @@
+mod board_filter;
 mod find;
 
 use std::cell::Cell;
@@ -200,6 +201,7 @@ pub struct Pane {
     can_split: bool,
     can_close: bool,
     find: Option<find::FindBar>,
+    board_filter: Option<board_filter::FilterBar>,
     /// In focus mode, its appearance; the pane then shows only the text.
     look: Option<Look>,
     history: NavHistory,
@@ -304,6 +306,7 @@ impl Pane {
             can_split: true,
             can_close: false,
             find: None,
+            board_filter: None,
             look: None,
             history: NavHistory::default(),
             locked: state.locked,
@@ -736,8 +739,11 @@ impl Pane {
         }
     }
 
-    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reset(&mut self, next_board: Option<&Subject>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(window, cx);
+        if self.board_filter.is_some() && (next_board.is_none() || self.pane_subject().as_ref() != next_board) {
+            self.board_filter = None;
+        }
         self.remember_caret(cx);
         self.close_name_card(cx);
         self.content = PaneContent::Empty;
@@ -760,7 +766,7 @@ impl Pane {
     /// a notice.
     pub fn open(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(|e| e.view == ViewKind::Editor && e.item.as_ref() == Some(id), cx);
-        self.reset(window, cx);
+        self.reset(None, window, cx);
         self.load(id, window, cx);
     }
 
@@ -824,7 +830,7 @@ impl Pane {
         };
         let subject = Subject::Collection(collection);
         self.leave(|e| e.view == view && e.subject == subject, cx);
-        self.reset(window, cx);
+        self.reset(matches!(view, ViewKind::Cards | ViewKind::Outline).then_some(&subject), window, cx);
         match view {
             ViewKind::Continuous | ViewKind::Editor => self.show_continuous(subject, window, cx),
             ViewKind::Cards => self.show_cards(subject, None, window, cx),
@@ -837,7 +843,7 @@ impl Pane {
     pub fn open_continuous(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let subject = Subject::Items(subject);
         self.leave(|e| e.view == ViewKind::Continuous && e.subject == subject, cx);
-        self.reset(window, cx);
+        self.reset(None, window, cx);
         self.show_continuous(subject, window, cx);
     }
 
@@ -877,7 +883,7 @@ impl Pane {
     ) {
         let subject = Subject::Items(subject);
         self.leave(|e| e.view == kind && e.subject == subject, cx);
-        self.reset(window, cx);
+        self.reset(Some(&subject), window, cx);
         match kind {
             ViewKind::Outline => self.show_outline(subject, select, window, cx),
             _ => self.show_cards(subject, select, window, cx),
@@ -910,6 +916,10 @@ impl Pane {
                     }
                     cx.notify();
                 }
+                CardsEvent::ClearFilter => {
+                    this.board_filter = None;
+                    cx.notify();
+                }
                 CardsEvent::OpenItem(id) => {
                     let container = is_container(this.project.read(cx).project(), id);
                     if container {
@@ -933,6 +943,7 @@ impl Pane {
             cx.observe(&view, |_, _, cx| cx.notify()),
         ];
         self.content = PaneContent::Cards { subject, view };
+        self.apply_board_filter(cx);
         cx.emit(PaneEvent::Changed);
         cx.notify();
     }
@@ -986,6 +997,7 @@ impl Pane {
             cx.observe(&view, |_, _, cx| cx.notify()),
         ];
         self.content = PaneContent::Outline { subject, view };
+        self.apply_board_filter(cx);
         cx.emit(PaneEvent::Changed);
         cx.notify();
     }
@@ -1145,7 +1157,7 @@ impl Pane {
             return;
         };
         let focused = self.focus.contains_focused(window, cx);
-        self.reset(window, cx);
+        self.reset(matches!(to.view, ViewKind::Cards | ViewKind::Outline).then_some(&to.subject), window, cx);
         self.mode = to.mode;
         match to.view {
             ViewKind::Editor => {
@@ -1386,6 +1398,7 @@ impl Pane {
                         self.clear_content(cx);
                     } else if ids.len() != before {
                         let next = Subject::Items(ids.clone());
+                        self.board_filter = None;
                         match &self.content {
                             PaneContent::Cards { view, .. } => view.update(cx, |v, cx| v.set_subject(next, cx)),
                             PaneContent::Outline { view, .. } => view.update(cx, |v, cx| v.set_subject(next, cx)),
@@ -1401,6 +1414,7 @@ impl Pane {
     /// Empties the pane, as when what it showed is gone.
     fn clear_content(&mut self, cx: &mut Context<Self>) {
         self.close_name_card(cx);
+        self.board_filter = None;
         self.content = PaneContent::Empty;
         self.content_subs.clear();
         cx.emit(PaneEvent::Changed);
@@ -1721,7 +1735,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         self.leave(|e| e.view == ViewKind::Editor && e.item.as_ref() == Some(&item), cx);
-        self.reset(window, cx);
+        self.reset(None, window, cx);
         self.find = None;
         let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
         let (project, zoom) = (self.project.clone(), self.zoom);
@@ -1751,7 +1765,7 @@ impl Pane {
         let PaneContent::Compare { item, .. } = &self.content else { return };
         let item = item.clone();
         let focused = self.focus.contains_focused(window, cx);
-        self.reset(window, cx);
+        self.reset(None, window, cx);
         self.load(&item, window, cx);
         if focused {
             self.focus(window, cx);
@@ -2751,16 +2765,19 @@ impl Pane {
                     }))
             });
 
+        let filtering = view.read(cx).filter_counts().is_some();
         let view_exp = view.clone();
         let view_col = view;
         let expand_all = widgets::tool("outline-expand-all").icon(AssetIcon::ListChevronsUpDown);
         let expand_all = expand_all.label(lang.t("outline.expand_all"))
+            .disabled(filtering)
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_exp.update(cx, |v, cx| v.expand_all(cx));
                 this.focus(window, cx);
             }));
         let collapse_all = widgets::tool("outline-collapse-all").icon(AssetIcon::ListChevronsDownUp);
         let collapse_all = collapse_all.label(lang.t("outline.collapse_all"))
+            .disabled(filtering)
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_col.update(cx, |v, cx| v.collapse_all(cx));
                 this.focus(window, cx);
@@ -3124,6 +3141,7 @@ impl Pane {
                     let v = view.read(cx);
                     (v.cards().is_empty(), v.can_apply_order(cx), (v.freeform_zoom() * 100.0).round() as i32)
                 };
+                let filtering = view.read(cx).filter_counts().is_some();
                 let v_tidy = view.clone();
                 let v_apply = view.clone();
                 let v_out = view.clone();
@@ -3134,7 +3152,7 @@ impl Pane {
                 left = left
                     .child(
                         widgets::tool("cards-tidy").label(lang.t("cards.tidy"))
-                            .disabled(cards_empty)
+                            .disabled(cards_empty || filtering)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 v_tidy.update(cx, |v, cx| v.tidy_freeform(cx));
                                 this.focus(window, cx);
@@ -3353,12 +3371,18 @@ impl Pane {
             .when(behind, |d| d.opacity(0.9).hover(|d| d.opacity(1.0)));
         let bounds = self.bounds.clone();
         let view = cx.entity_id();
+        let planning = self.is_cards() || self.is_outline();
         let root = root.overflow_hidden().child(
             canvas(
                 move |b, window, _| {
+                    // In a narrow window the inspector overlays the pane.
+                    // Keep the board tools and filter inside its visible part.
+                    let b = if planning { b.intersect(&window.content_mask().bounds) } else { b };
                     let previous = bounds.replace(b);
                     let widths = [MODE_WIDTH, NAV_WIDTH, VIEW_NAME_WIDTH, INLINE_TOOLS_WIDTH];
-                    if widths.iter().any(|&w| (previous.size.width < px(w)) != (b.size.width < px(w))) {
+                    if (planning && previous.size.width != b.size.width)
+                        || widths.iter().any(|&w| (previous.size.width < px(w)) != (b.size.width < px(w)))
+                    {
                         window.on_next_frame(move |_, cx| cx.notify(view));
                     }
                 },
@@ -3418,10 +3442,22 @@ impl Pane {
                     .items_center()
                     .gap_2()
                     .when_some(inline, |d, tools| d.child(tools).child(header_rule(&c, true)))
+                    .child(self.board_filter_button(cx))
                     .child(self.view_switch(cx))
                     .child(menu),
             );
-            return root.child(band(header)).children(below).child(body().child(view));
+            let visible = self.bounds().size.width;
+            return root.child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .when(visible > px(0.0), |d| d.max_w(visible))
+                    .child(band(header))
+                    .children(below)
+                    .children(self.render_board_filter(cx))
+                    .child(body().child(view)),
+            );
         }
 
         if let PaneContent::Compare { view, .. } = &self.content {

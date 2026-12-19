@@ -363,6 +363,31 @@ impl Subject<'_> {
     }
 }
 
+/// A literal filter for Cards and Outline. Only the item's own planning
+/// fields count, not the body excerpt shown when its synopsis is blank.
+pub struct BoardFilter(Option<Matcher>);
+
+impl BoardFilter {
+    pub fn new(query: &str) -> Option<Self> {
+        let query = query.trim();
+        // Even a literal can exceed the matcher's size limit. In that case
+        // show no matches, rather than making every item actionable again.
+        (!query.is_empty()).then(|| Self(Matcher::new(&Query::literal(query)).ok()))
+    }
+
+    pub fn matches(&self, p: &Project, id: &ItemId, synopsis: Option<&str>, lang: crate::i18n::Lang) -> bool {
+        let (Some(m), Some(item)) = (&self.0, p.item(id)) else { return false };
+        let manifest = p.manifest();
+        m.is_match(&crate::project::display_title(item, lang))
+            || synopsis.is_some_and(|s| m.is_match(s))
+            || item.label.as_deref().and_then(|id| manifest.label(id)).is_some_and(|l| m.is_match(&l.name))
+            || item.status.as_deref().and_then(|id| manifest.status(id)).is_some_and(|s| m.is_match(&s.name))
+            || item.keywords.iter().filter_map(|id| manifest.keyword(id)).any(|k| m.is_match(&k.name))
+            || item.custom.keys().filter_map(|id| manifest.custom_field(id))
+                .filter_map(|field| item.custom_value_text(field)).any(|v| m.is_match(&v))
+    }
+}
+
 impl Matcher {
     pub fn new(q: &Query) -> Result<Matcher, QueryError> {
         if q.text.is_empty() {

@@ -17,9 +17,9 @@ impl CardsView {
         let p = self.project.read(cx).project();
         let board_key = BoardKey::for_subject(&self.subject);
         let rtl = Self::is_rtl(cx);
-        cards::freeform_resolve_positions(
+        let positions = cards::freeform_resolve_positions(
             p,
-            &self.cards,
+            &self.all_cards,
             &board_key,
             &self.freeform.ephemeral,
             FreeformBoard {
@@ -28,7 +28,16 @@ impl CardsView {
                 viewport_w: self.effective_viewport().0,
                 rtl,
             },
-        )
+        );
+        if self.filter.is_none() {
+            return positions;
+        }
+        // Visible cards form a subsequence. Resolve the whole board first so
+        // that a filtered-out card never gives up its unpinned position.
+        let mut visible = self.cards.iter().peekable();
+        self.all_cards.iter().zip(positions)
+            .filter_map(|(id, pos)| visible.next_if_eq(&id).map(|_| pos))
+            .collect()
     }
 
     pub fn freeform_positions(&self, cx: &App) -> Vec<(ItemId, CardPos)> {
@@ -86,7 +95,7 @@ impl CardsView {
     }
 
     pub fn move_freeform_cards(&mut self, moves: &[(ItemId, CardPos)], cx: &mut Context<Self>) {
-        if moves.is_empty() {
+        if self.filter.is_some() || moves.is_empty() {
             return;
         }
         let board_key = BoardKey::for_subject(&self.subject);
@@ -133,7 +142,7 @@ impl CardsView {
     }
 
     pub fn tidy_freeform(&mut self, cx: &mut Context<Self>) {
-        if self.cards.is_empty() {
+        if self.filter.is_some() || self.cards.is_empty() {
             return;
         }
         let positions = self.resolve_freeform_positions(cx);
@@ -284,6 +293,9 @@ impl CardsView {
     }
 
     fn drag_over_freeform(&mut self, ev: &DragMoveEvent<DraggedItems>, cx: &mut Context<Self>) {
+        if self.filter.is_some() {
+            return;
+        }
         let dragged = ev.drag(cx);
         let all_on_board = !dragged.items.is_empty() && dragged.items.iter().all(|id| self.cards.contains(id));
         if all_on_board {
@@ -323,6 +335,9 @@ impl CardsView {
     }
 
     fn drop_in_freeform(&mut self, d: &DraggedItems, cx: &mut Context<Self>) {
+        if self.filter.is_some() {
+            return;
+        }
         self.freeform.grab = None;
         let ext_pos = self.freeform.external_drop_pos.take();
         if let FreeformInteraction::DraggingCards { items, delta: (dx, dy), .. } =
@@ -437,7 +452,7 @@ impl CardsView {
         .absolute()
         .inset_0();
 
-        let empty_hint = card_ids.is_empty().then(|| Self::render_empty_hint(lang, c));
+        let empty_hint = card_ids.is_empty().then(|| self.render_empty_hint(lang, c));
         let rubber_band_overlay = self.render_rubber_band(c);
 
         div()

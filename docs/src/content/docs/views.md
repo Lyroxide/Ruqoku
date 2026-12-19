@@ -44,6 +44,14 @@ The Continuous view shows every document in a folder or a selection as one text,
 
 In [Settings](../settings/), on the **Views** tab under **Continuous**, **Show document titles between documents** turns the titles on or off, and **Boundary between documents** draws a **Line** or leaves **Extra space only**.
 
+## Filter Cards or Outline
+
+Click **Filter** in the pane header or press **Ctrl+F**. Type part of a title, synopsis, label, status, keyword or custom field value. The filter ignores case and character width. It also checks fields you aren't showing, but not the document text.
+
+**Enter** returns to the matches. The filter stays in this pane when you switch between Cards and Outline for the same items. Press **Esc** in the field or close the bar to clear it. Opening a different folder or collection, leaving these views or adding a card also clears it.
+
+Outline shows the parents of matching rows, even in collapsed folders. Only matches count towards the filter result and **Select all**. Totals still cover the whole folder or collection. Cards keep their Freeform positions. Clear the filter before dragging or reordering items.
+
 ## Plan scenes in Cards
 
 Cards show the items inside a folder as index cards, in tree order. Use them to draft synopses and to see the shape of a chapter.

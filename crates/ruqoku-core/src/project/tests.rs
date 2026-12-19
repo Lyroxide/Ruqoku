@@ -862,6 +862,37 @@ fn nudges() {
 }
 
 #[test]
+fn board_filter_searches_visible_values_not_ids_or_body_text() {
+    use crate::search::BoardFilter;
+
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "夜の駅", "本編");
+    p.update_manifest(|m| {
+        m.keywords.push(Keyword { id: "kw-01".into(), name: "回想".into(), color: String::new() });
+        m.labels[0].name = "人物".into();
+        m.statuses[0].name = "Draft".into();
+    });
+    let field = p.add_custom_field("POV", CustomFieldType::Choice).unwrap();
+    let option = p.add_choice_option(&field, "Ｍｉｏ", None).unwrap();
+    for change in [
+        MetaChange::Label(Some(p.manifest().labels[0].id.clone())),
+        MetaChange::Status(Some(p.manifest().statuses[0].id.clone())),
+        MetaChange::Keywords(vec!["kw-01".into()]),
+        MetaChange::Custom { field, value: Some(CustomValue::Choice(option.clone())) },
+    ] {
+        p.set_meta(std::slice::from_ref(&a), change).unwrap();
+    }
+    let matches = |q| BoardFilter::new(q).unwrap().matches(&p, &a, Some("雨\n夕焼け"), Lang::En);
+    for q in ["駅", "夕焼", "回想", "人物", "draft", " mio "] {
+        assert!(matches(q), "{q}");
+    }
+    for q in ["本編", "kw-01", "POV", ".*", &option] {
+        assert!(!matches(q), "{q}");
+    }
+    assert!(BoardFilter::new("  ").is_none());
+}
+
+#[test]
 fn metadata_is_typed_and_written() {
     let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();

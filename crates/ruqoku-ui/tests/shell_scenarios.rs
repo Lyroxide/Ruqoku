@@ -7057,6 +7057,18 @@ fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
         vec![scenes[2].clone()],
         "two cards fit beside the inspector, so the third wraps below the first"
     );
+    let right = win.bounds_of(cx, "inspector").left();
+    assert!(win.bounds_of(cx, "board-filter-toggle").right() <= right);
+    win.click_on(cx, "board-filter-toggle");
+    win.type_text(cx, "absent");
+    win.settle(cx);
+    assert!(win.bounds_of(cx, "board-filter").right() <= right);
+    assert!(cards.read_with(cx, |v, _| v.cards().is_empty()));
+    win.with(cx, |w, cx| cards.update(cx, |v, cx| v.new_card(w, cx)));
+    win.settle(cx);
+    assert!(!win.shown(cx, "board-filter"));
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().len()), 4);
+    assert!(cards.read_with(cx, |v, _| v.title_input().is_some()));
     win.close(cx);
 }
 
@@ -11073,6 +11085,95 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
         "exported collection file preserves manual order and skips descendants/research/excluded"
     );
 
+    win.close(cx);
+}
+
+#[gpui::test]
+fn board_filter_preserves_positions_and_follows_only_the_same_subject(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    let project = win.project(cx);
+    project.update(cx, |p, cx| p.save_plain(&f.b, TextKind::Synopsis, "scene\nＴｏｋｙｏ", cx));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| {
+        p.open_cards(vec![ms.clone()], w, cx);
+        p.set_cards_arrangement(CardArrangement::Freeform, cx);
+        p.focus(w, cx);
+    }));
+    win.settle(cx);
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let before = cards.read_with(cx, |v, cx| v.freeform_positions(cx));
+    cards.update(cx, |v, cx| v.select_all(cx));
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
+    assert!(win.shown(cx, "board-filter"));
+    win.type_text(cx, "tokyo");
+    win.settle(cx);
+    cards.update(cx, |v, cx| {
+        assert_eq!(v.selection(), [f.b.clone()]);
+        assert_eq!(v.freeform_positions(cx), [before[1].clone()], "the hidden first card still takes its space");
+        assert_eq!(v.footer_stats(cx), (2, 5, 1));
+        v.tidy_freeform(cx);
+        v.drop_items(None, std::slice::from_ref(&f.a), cx);
+    });
+    win.press(cx, "enter");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-3" } else { "ctrl-3" });
+    win.settle(cx);
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    outline.update(cx, |v, cx| {
+        assert_eq!(v.rows().iter().map(|r| &r.id).collect::<Vec<_>>(), [&f.b]);
+        assert_eq!(v.totals().item_count, 2);
+        assert_eq!(v.totals().total_chars, 5);
+        v.drop_items(None, std::slice::from_ref(&f.a), cx);
+    });
+    project.update(cx, |p, cx| p.save_plain(&f.a, TextKind::Synopsis, "Tokyo", cx));
+    win.settle(cx);
+    assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 2, "an edit can reveal a hidden row");
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_cards(vec![ms], w, cx)));
+    win.settle(cx);
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    assert_eq!(cards.read_with(cx, |v, cx| v.freeform_positions(cx)), before);
+    assert!(win.shown(cx, "board-filter"));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_cards(vec![f.a.clone()], w, cx)));
+    win.settle(cx);
+    assert!(!win.shown(cx, "board-filter"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn board_filter_reveals_matches_beyond_collapsed_rows_without_selecting_their_parents(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    let project = win.project(cx);
+    let child = project.update(cx, |m, cx| {
+        let id = m.command(cx, |p| p.create_item(ItemKind::Text, "Scene", Place::LastIn(f.a.clone()))).unwrap();
+        m.save_plain(&id, TextKind::Synopsis, "雨上がり", cx);
+        id
+    });
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_outline(vec![ms], w, cx)));
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    outline.update(cx, |v, cx| {
+        v.set_show_synopsis(false, cx);
+        v.collapse_all(cx);
+        assert_eq!(v.rows().len(), 2);
+    });
+    win.settle(cx);
+    win.click_on(cx, "board-filter-toggle");
+    win.type_text(cx, "雨");
+    win.settle(cx);
+    outline.update(cx, |v, cx| {
+        assert_eq!(v.rows().iter().map(|r| (&r.id, r.depth)).collect::<Vec<_>>(), [(&f.a, 0), (&child, 1)]);
+        v.select_all(cx);
+        assert_eq!(v.selection(), [child]);
+    });
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(!win.shown(cx, "board-filter"));
+    outline.read_with(cx, |v, _| {
+        assert_eq!(v.rows().iter().map(|r| &r.id).collect::<Vec<_>>(), [&f.a, &f.b]);
+        assert!(!v.is_expanded(&f.a));
+    });
     win.close(cx);
 }
 
